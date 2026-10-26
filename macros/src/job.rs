@@ -5,6 +5,8 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{Expr, ExprLit, FnArg, ImplItem, ImplItemFn, ItemImpl, Lit, Meta, ReturnType, Token, Type};
 
+use crate::syntax::{self, is_dependency, is_reference_to};
+
 #[derive(Default)]
 pub(crate) struct Options {
     pub(crate) name: Option<syn::LitStr>,
@@ -345,13 +347,7 @@ fn borrowing_method<'a>(implementation: &'a ItemImpl, name: &str) -> syn::Result
         signature.inputs.first(),
         Some(FnArg::Receiver(receiver)) if receiver.reference.is_some() && receiver.mutability.is_none() && receiver.colon_token.is_none()
     ) && signature.inputs.len() == 1;
-    if signature.asyncness.is_some()
-        || signature.unsafety.is_some()
-        || signature.abi.is_some()
-        || !signature.generics.params.is_empty()
-        || signature.generics.where_clause.is_some()
-        || !takes_only_self
-    {
+    if signature.asyncness.is_some() || !syntax::is_plain(signature) || !takes_only_self {
         return Err(syn::Error::new_spanned(
             signature,
             format!("`{name}` must be a safe, non-async method without generic parameters, taking only `&self`"),
@@ -370,18 +366,10 @@ pub(crate) fn method<'a>(implementation: &'a ItemImpl, name: &str) -> syn::Resul
     };
 
     let signature = &method.sig;
-    if signature.asyncness.is_none()
-        || signature.unsafety.is_some()
-        || signature.constness.is_some()
-        || signature.abi.is_some()
-        || !signature.generics.params.is_empty()
-        || signature.generics.where_clause.is_some()
-    {
-        return Err(syn::Error::new_spanned(
-            signature,
-            format!("`{name}` must be a safe async method without generic parameters"),
-        ));
-    }
+    syntax::require_async(
+        signature,
+        format!("`{name}` must be a safe async method without generic parameters"),
+    )?;
     if !matches!(signature.inputs.first(), Some(FnArg::Receiver(receiver)) if receiver.reference.is_none() && receiver.colon_token.is_none())
     {
         return Err(syn::Error::new_spanned(
@@ -391,15 +379,6 @@ pub(crate) fn method<'a>(implementation: &'a ItemImpl, name: &str) -> syn::Resul
     }
 
     Ok(Some(method))
-}
-
-pub(crate) fn is_dependency(ty: &Type) -> bool {
-    matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Inject" || segment.ident == "Section"))
-}
-
-pub(crate) fn is_reference_to(ty: &Type, name: &str) -> bool {
-    matches!(ty, Type::Reference(reference) if reference.mutability.is_none()
-        && matches!(&*reference.elem, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == name)))
 }
 
 #[cfg(test)]

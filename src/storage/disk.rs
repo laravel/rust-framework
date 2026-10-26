@@ -1,7 +1,8 @@
 use super::{Error, Result, local::Local};
+use crate::config::filesystems::Promotion;
 use bytes::{Bytes, BytesMut};
 use futures_util::{Stream, StreamExt};
-use std::{pin::Pin, sync::Arc, time::SystemTime};
+use std::{fmt, pin::Pin, sync::Arc, time::SystemTime};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 /// An owned, fallible stream of file contents.
@@ -11,6 +12,7 @@ pub type EntryStream = Pin<Box<dyn Stream<Item = Result<String>> + Send + 'stati
 
 /// File attributes.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Metadata {
     /// Length in bytes.
     pub size: u64,
@@ -21,6 +23,7 @@ pub struct Metadata {
 }
 
 /// An opened file with attributes from the same file as the returned stream.
+#[non_exhaustive]
 pub struct ReadFile {
     /// File attributes.
     pub metadata: Metadata,
@@ -28,9 +31,17 @@ pub struct ReadFile {
     pub stream: ByteStream,
 }
 
+impl fmt::Debug for ReadFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReadFile")
+            .field("metadata", &self.metadata)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A cheaply cloned disk handle. Clones retain fake disk directories and backend resources.
 /// Run disk operations within an application context, including when using a retained handle.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Disk(pub(crate) Arc<Backend>);
 
 pub(crate) enum Backend {
@@ -40,9 +51,32 @@ pub(crate) enum Backend {
     ReadThrough {
         primary: Disk,
         fallback: Disk,
-        promote: bool,
-        throw: bool,
+        promotion: Promotion,
     },
+}
+
+impl fmt::Debug for Backend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Local(local) => f
+                .debug_struct("Local")
+                .field("root", &local.config.root)
+                .field("fake", &local.fake)
+                .finish_non_exhaustive(),
+            #[cfg(feature = "s3")]
+            Self::S3(s3) => f.debug_struct("S3").field("config", &s3.config).finish_non_exhaustive(),
+            Self::ReadThrough {
+                primary,
+                fallback,
+                promotion,
+            } => f
+                .debug_struct("ReadThrough")
+                .field("primary", primary)
+                .field("fallback", fallback)
+                .field("promotion", promotion)
+                .finish(),
+        }
+    }
 }
 
 impl Disk {
@@ -64,14 +98,13 @@ impl Disk {
                 Backend::ReadThrough {
                     primary,
                     fallback,
-                    promote,
-                    throw,
+                    promotion,
                 } => {
                     if primary.exists(path).await? {
                         return primary.read(path).await;
                     }
                     let mut read = fallback.read(path).await?;
-                    if !promote {
+                    if *promotion == Promotion::Disabled {
                         return Ok(read);
                     }
                     let file = crate::task::spawn_blocking(tempfile::tempfile)
@@ -93,9 +126,11 @@ impl Disk {
                     })
                     .await
                     .map_err(|e| Error::Backend(Box::new(e)))??;
-                    let result = primary.write_stream(path, super::local::stream_file(upload)).await;
-                    if *throw {
-                        result?;
+                    if let Err(error) = primary.write_stream(path, super::local::stream_file(upload)).await {
+                        if *promotion == Promotion::Required {
+                            return Err(error);
+                        }
+                        crate::report(error);
                     }
                     let mut spool = tokio::fs::File::from_std(file);
                     spool.rewind().await?;
@@ -307,7 +342,7 @@ impl Disk {
                 .deletes_destination(&path, &primary.write_disk(), &destination)
                 .await?
             {
-                return Err(Error::Invalid("Cannot move a file onto itself".into()));
+                return Err(Error::invalid_path(&destination, "can't move a file onto itself"));
             }
             if primary.exists(&path).await? {
                 Box::pin(primary.move_to(&path, &destination)).await?;
@@ -478,7 +513,7 @@ impl Disk {
             Backend::S3(s3) => s3.presign(&path, expires, upload).await,
             _ => {
                 let _ = (expires, path);
-                Err(Error::Unsupported("Local disks use application-signed URLs".into()))
+                Err(Error::Unsupported("local disks use application-signed URLs".into()))
             }
         }
     }
@@ -533,6 +568,8 @@ impl Disk {
 }
 
 /// A pending cross-disk copy or move.
+#[derive(Debug)]
+#[must_use = "a transfer does nothing until it's awaited"]
 pub struct Transfer {
     source: Disk,
     destination: Disk,
@@ -569,7 +606,7 @@ impl Transfer {
                     .deletes_destination(&path, &destination_disk, &destination)
                     .await?)
         {
-            return Err(Error::Invalid("Cannot transfer a file onto itself".into()));
+            return Err(Error::invalid_path(&destination, "can't transfer a file onto itself"));
         }
         #[cfg(feature = "s3")]
         if let (Backend::S3(source), Backend::S3(target)) = (&*self.source.0, &*destination_disk.0)
@@ -598,25 +635,27 @@ impl Transfer {
 
 pub(crate) fn normalize(path: &str, allow_empty: bool) -> Result<String> {
     if path.starts_with('/') || path.contains('\\') || path.chars().any(char::is_control) {
-        return Err(Error::Invalid(
-            "Storage paths must be relative and contain no control characters or backslashes".into(),
+        return Err(Error::invalid_path(
+            path,
+            "storage paths must be relative and contain no control characters or backslashes",
         ));
     }
     let mut parts = Vec::new();
     for part in path.split('/') {
         if part.starts_with(".omega-storage-") {
-            return Err(Error::Invalid(
-                "The .omega-storage- prefix is reserved for unpublished writes".into(),
+            return Err(Error::invalid_path(
+                path,
+                "the `.omega-storage-` prefix is reserved for unpublished writes",
             ));
         }
         match part {
             "" | "." => {}
-            ".." => return Err(Error::Invalid("Parent traversal is forbidden".into())),
+            ".." => return Err(Error::invalid_path(path, "parent traversal is forbidden")),
             _ => parts.push(part),
         }
     }
     if parts.is_empty() && !allow_empty {
-        return Err(Error::Invalid("An object path is required".into()));
+        return Err(Error::invalid_path(path, "an object path is required"));
     }
     Ok(parts.join("/"))
 }

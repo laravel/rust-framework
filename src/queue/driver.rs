@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,7 +26,7 @@ pub const LEASE: Duration = Duration::from_secs(60);
 /// ```
 /// use std::time::Duration;
 ///
-/// use laravel::queue::{Driver, ReservedJob};
+/// use laravel::queue::{Driver, Reservation, ReservedJob};
 ///
 /// struct BeanstalkdDriver { /* a client */ }
 /// struct BeanstalkdJob { /* a reserved job's ID, tube and body */ }
@@ -54,19 +55,19 @@ pub const LEASE: Duration = Duration::from_secs(60);
 ///     fn payload(&self) -> &str { "{}" }
 ///     fn attempts(&self) -> u32 { 1 }
 ///
-///     async fn renew(&self) -> laravel::Result<bool> {
+///     async fn renew(&self) -> laravel::Result<Reservation> {
 ///         // touch id...
-///         # Ok(true)
+///         # Ok(Reservation::Held)
 ///     }
 ///
-///     async fn delete(&self) -> laravel::Result<bool> {
+///     async fn delete(&self) -> laravel::Result<Reservation> {
 ///         // delete id...
-///         # Ok(true)
+///         # Ok(Reservation::Held)
 ///     }
 ///
-///     async fn release(&self, delay: Duration) -> laravel::Result<bool> {
+///     async fn release(&self, delay: Duration) -> laravel::Result<Reservation> {
 ///         // release id with the delay...
-///         # Ok(true)
+///         # Ok(Reservation::Held)
 ///     }
 /// }
 /// ```
@@ -176,8 +177,9 @@ impl QueueSizes {
 
 /// One reservation of a job, which a worker runs and then settles.
 ///
-/// `renew`, `delete` and `release` return `false`, and `fail` returns [`Failed::Lost`], when the
-/// reservation lapsed and another worker took the job, so the worker leaves it alone.
+/// When the reservation lapsed and another worker took the job, `renew`, `delete` and `release`
+/// return [`Reservation::Lost`], and `fail` returns [`Failed::Lost`]. The worker then leaves the
+/// job alone.
 pub trait ReservedJob: Send + Sync + 'static {
     /// The queue the job was reserved from.
     fn queue(&self) -> &str;
@@ -194,14 +196,14 @@ pub trait ReservedJob: Send + Sync + 'static {
     /// # Errors
     ///
     /// Fails when the backend can't be reached.
-    fn renew(&self) -> impl Future<Output = Result<bool>> + Send;
+    fn renew(&self) -> impl Future<Output = Result<Reservation>> + Send;
 
     /// Remove the job, and say whether it was still this worker's.
     ///
     /// # Errors
     ///
     /// Fails when the backend can't be reached.
-    fn delete(&self) -> impl Future<Output = Result<bool>> + Send;
+    fn delete(&self) -> impl Future<Output = Result<Reservation>> + Send;
 
     /// Put the job back on its queue, available after `delay`, as the same job with its attempts,
     /// and say whether it was still this worker's.
@@ -209,7 +211,7 @@ pub trait ReservedJob: Send + Sync + 'static {
     /// # Errors
     ///
     /// Fails when the backend can't be reached.
-    fn release(&self, delay: Duration) -> impl Future<Output = Result<bool>> + Send;
+    fn release(&self, delay: Duration) -> impl Future<Output = Result<Reservation>> + Send;
 
     /// Remove a job that failed for good with `error`, and say what became of it.
     ///
@@ -223,17 +225,34 @@ pub trait ReservedJob: Send + Sync + 'static {
     fn fail(&self, error: &Error) -> impl Future<Output = Result<Failed>> + Send {
         let _ = error;
         async move {
-            Ok(if self.delete().await? {
-                Failed::Removed
-            } else {
-                Failed::Lost
+            Ok(match self.delete().await? {
+                Reservation::Held => Failed::Removed,
+                Reservation::Lost => Failed::Lost,
             })
         }
     }
 }
 
+/// Whether a job was still a worker's when the worker renewed, deleted or released it, as
+/// [`ReservedJob`] reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reservation {
+    /// The job was still this worker's, so the change took effect.
+    Held,
+    /// The reservation lapsed and another worker took the job, so this worker leaves it alone.
+    Lost,
+}
+
+#[cfg(any(feature = "database", feature = "redis", feature = "sqs"))]
+impl Reservation {
+    pub(crate) const fn held_if(held: bool) -> Self {
+        if held { Self::Held } else { Self::Lost }
+    }
+}
+
 /// What became of a job that failed for good, as [`ReservedJob::fail`] reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Failed {
     /// The job was removed, and the worker keeps it with the application's failed jobs.
     Removed,
@@ -280,9 +299,9 @@ pub(crate) trait ErasedJob: Send + Sync {
     fn queue(&self) -> &str;
     fn payload(&self) -> &str;
     fn attempts(&self) -> u32;
-    fn renew(&self) -> BoxFuture<'_, Result<bool>>;
-    fn delete(&self) -> BoxFuture<'_, Result<bool>>;
-    fn release(&self, delay: Duration) -> BoxFuture<'_, Result<bool>>;
+    fn renew(&self) -> BoxFuture<'_, Result<Reservation>>;
+    fn delete(&self) -> BoxFuture<'_, Result<Reservation>>;
+    fn release(&self, delay: Duration) -> BoxFuture<'_, Result<Reservation>>;
     fn fail<'a>(&'a self, error: &'a Error) -> BoxFuture<'a, Result<Failed>>;
 }
 
@@ -299,15 +318,15 @@ impl<J: ReservedJob> ErasedJob for J {
         ReservedJob::attempts(self)
     }
 
-    fn renew(&self) -> BoxFuture<'_, Result<bool>> {
+    fn renew(&self) -> BoxFuture<'_, Result<Reservation>> {
         Box::pin(ReservedJob::renew(self))
     }
 
-    fn delete(&self) -> BoxFuture<'_, Result<bool>> {
+    fn delete(&self) -> BoxFuture<'_, Result<Reservation>> {
         Box::pin(ReservedJob::delete(self))
     }
 
-    fn release(&self, delay: Duration) -> BoxFuture<'_, Result<bool>> {
+    fn release(&self, delay: Duration) -> BoxFuture<'_, Result<Reservation>> {
         Box::pin(ReservedJob::release(self, delay))
     }
 
@@ -339,9 +358,9 @@ pub(crate) struct Factories(pub(super) HashMap<String, Factory>);
 /// #     fn queue(&self) -> &str { "default" }
 /// #     fn payload(&self) -> &str { "{}" }
 /// #     fn attempts(&self) -> u32 { 1 }
-/// #     async fn renew(&self) -> laravel::Result<bool> { Ok(true) }
-/// #     async fn delete(&self) -> laravel::Result<bool> { Ok(true) }
-/// #     async fn release(&self, _: Duration) -> laravel::Result<bool> { Ok(true) }
+/// #     async fn renew(&self) -> laravel::Result<laravel::queue::Reservation> { Ok(laravel::queue::Reservation::Held) }
+/// #     async fn delete(&self) -> laravel::Result<laravel::queue::Reservation> { Ok(laravel::queue::Reservation::Held) }
+/// #     async fn release(&self, _: Duration) -> laravel::Result<laravel::queue::Reservation> { Ok(laravel::queue::Reservation::Held) }
 /// # }
 /// # impl laravel::queue::Driver for BeanstalkdDriver {
 /// #     type Job = BeanstalkdJob;
@@ -366,6 +385,14 @@ pub(crate) struct Factories(pub(super) HashMap<String, Factory>);
 #[derive(Default)]
 pub struct Drivers {
     factories: HashMap<String, Factory>,
+}
+
+impl fmt::Debug for Drivers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut names: Vec<_> = self.factories.keys().collect();
+        names.sort();
+        f.debug_struct("Drivers").field("drivers", &names).finish()
+    }
 }
 
 impl Drivers {
@@ -398,7 +425,7 @@ impl Drivers {
                 && !self.factories.contains_key(&connection.driver.to_ascii_lowercase())
             {
                 return Err(format!(
-                    "the queue connection [{name}] uses the driver [{}], which isn't registered",
+                    "queue connection `{name}` uses the driver `{}`, which isn't registered",
                     connection.driver
                 ));
             }
@@ -449,7 +476,7 @@ impl ConnectionDefinition {
             return Err(Error::msg(
                 500,
                 format!(
-                    "Queue connection [{}] has no settings, but its driver expects [{}].",
+                    "queue connection `{}` has no settings, but its driver expects `{}`",
                     self.name,
                     std::any::type_name::<T>(),
                 ),
@@ -460,7 +487,7 @@ impl ConnectionDefinition {
             Error::msg(
                 500,
                 format!(
-                    "Queue connection [{}] has settings of type [{}], but its driver expects [{}].",
+                    "queue connection `{}` has settings of type `{}`, but its driver expects `{}`",
                     self.name,
                     settings.type_name(),
                     std::any::type_name::<T>(),

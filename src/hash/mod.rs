@@ -49,8 +49,9 @@ pub const MAX_PASSWORD_BYTES: usize = 72;
 ///
 /// Panics outside of the application, as described for [`Context`], or
 /// without a Tokio runtime.
-pub async fn make(password: &str) -> crate::Result<PasswordHash> {
+pub async fn make(password: impl AsRef<str>) -> crate::Result<PasswordHash> {
     let rounds = rounds("laravel::hash::make()");
+    let password = password.as_ref();
 
     if password.len() > MAX_PASSWORD_BYTES {
         return Err(Error::new(422, PasswordTooLong));
@@ -79,14 +80,14 @@ pub async fn make(password: &str) -> crate::Result<PasswordHash> {
 /// # Panics
 ///
 /// Panics without a Tokio runtime.
-pub async fn check(password: &str, hash: impl AsRef<str>) -> bool {
+pub async fn check(password: impl AsRef<str>, hash: impl AsRef<str>) -> bool {
     let hash = hash.as_ref();
 
     if !is_bcrypt(hash) {
         return false;
     }
 
-    let (password, hash) = (password.to_owned(), hash.to_owned());
+    let (password, hash) = (password.as_ref().to_owned(), hash.to_owned());
 
     tokio::task::spawn_blocking(move || bcrypt::verify(password, &hash).unwrap_or(false))
         .await
@@ -116,6 +117,15 @@ pub fn needs_rehash(hash: impl AsRef<str>) -> bool {
     cost(hash.as_ref()) != Some(rounds)
 }
 
+/// Spend the time a [`check`] takes, without a hash to check against, so a failed login takes as
+/// long whether or not the account exists.
+pub(crate) async fn waste_time(password: &str) {
+    let rounds = rounds("laravel::auth");
+    let password = password.as_bytes()[..password.len().min(MAX_PASSWORD_BYTES)].to_vec();
+
+    let _ = tokio::task::spawn_blocking(move || bcrypt::hash(password, rounds)).await;
+}
+
 #[track_caller]
 fn rounds(helper: &str) -> u32 {
     Context::expect(helper).config().hashing.rounds
@@ -135,8 +145,7 @@ fn cost(hash: &str) -> Option<u32> {
 
 /// A password over [`MAX_PASSWORD_BYTES`], which [`make`] refuses to hash.
 ///
-/// Validate a password's length before hashing it. A `max_length = 72` rule counts characters,
-/// not bytes, so a password with multi-byte characters can pass the rule and still fail here.
+/// Declare form fields as [`Password`], so a password this long fails validation instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("The password may not be longer than 72 bytes.")]
 pub struct PasswordTooLong;
@@ -199,6 +208,69 @@ impl From<&str> for PasswordHash {
 impl From<PasswordHash> for String {
     fn from(hash: PasswordHash) -> Self {
         hash.0
+    }
+}
+
+/// A plain-text password from a form, such as a login or sign-up form's `password` field.
+///
+/// It deserializes from a string. Its debug output is `Password([redacted])`, and it implements
+/// neither `Serialize` nor `Display`, so a form struct that holds one can't write the password to a
+/// log line or a response by accident. [`make`] hashes it, and [`check`] checks it, directly.
+///
+/// In a struct that derives `Validate`, a `Password` field must be a string of at most
+/// [`MAX_PASSWORD_BYTES`], so a password too long to hash fails validation with a message on the
+/// field.
+///
+/// ```
+/// use laravel::hash::Password;
+///
+/// #[derive(Debug, serde::Deserialize)]
+/// struct Login {
+///     email: String,
+///     password: Password,
+/// }
+///
+/// # fn main() -> Result<(), serde_json::Error> {
+/// let login: Login = serde_json::from_str(r#"{"email": "taylor@example.com", "password": "secret"}"#)?;
+///
+/// assert_eq!(login.password.as_str(), "secret");
+/// assert!(!format!("{login:?}").contains("secret"));
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(transparent)]
+pub struct Password(String);
+
+impl Password {
+    /// The password, as it was submitted.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Password {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Password([redacted])")
+    }
+}
+
+impl AsRef<str> for Password {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for Password {
+    fn from(password: String) -> Self {
+        Self(password)
+    }
+}
+
+impl From<&str> for Password {
+    fn from(password: &str) -> Self {
+        Self(password.to_owned())
     }
 }
 

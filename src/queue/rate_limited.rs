@@ -57,7 +57,7 @@ impl RateLimited {
         let name = limiter.into();
         let limits = Context::current()
             .and_then(|context| context.services().built::<Limiters>())
-            .ok_or_else(|| Error::msg(500, "Job rate limiters can only be used inside the application"))
+            .ok_or_else(|| Error::msg(500, "job rate limiters can only be used inside the application"))
             .and_then(|limiters| limiters.job_limits(&name, job));
 
         Self {

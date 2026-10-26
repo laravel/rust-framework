@@ -5,6 +5,9 @@ use std::fmt;
 use std::sync::Arc;
 
 /// A custom driver's settings, of the driver's own type. Clones share them.
+///
+/// Two settings are equal only when they're the same settings or clones of them, not when they
+/// hold equal values, since the settings' type needn't implement `PartialEq`.
 #[derive(Clone)]
 pub struct DriverSettings {
     value: Arc<dyn Settings>,

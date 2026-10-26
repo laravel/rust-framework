@@ -17,6 +17,7 @@ use crate::url::Expiration;
 
 /// A temporary upload's URL and the method and headers the client must send unchanged.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SignedRequest {
     /// The signed, externally reachable URL.
     pub url: String,
@@ -27,7 +28,7 @@ pub struct SignedRequest {
 }
 
 /// A disk file served through the request's response boundary, without reopening an unchecked host path.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 #[must_use]
 pub struct FileResponse {
     disk: Disk,
@@ -259,11 +260,11 @@ pub(crate) fn validate(config: &Filesystems) -> Result<(), Vec<String>> {
                     .any(|part| part.is_empty() || part == "." || part == "..")
             {
                 errors.push(format!(
-                    "Storage disk `{name}` needs a non-root URL mount with plain path segments"
+                    "storage disk `{name}` needs a non-root URL mount with plain path segments"
                 ));
             }
             if !mounts.insert(mount) {
-                errors.push(format!("Storage URL mount `{mount}` is configured more than once"));
+                errors.push(format!("storage URL mount `{mount}` is configured more than once"));
             }
         }
     }

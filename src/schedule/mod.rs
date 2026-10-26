@@ -142,7 +142,7 @@ impl Schedule {
     pub(crate) fn validate(&mut self, commands: &Commands) -> Result<(), String> {
         for task in &mut self.tasks {
             task.validate(commands)
-                .map_err(|error| format!("Scheduled task [{}]: {error}", task.description))?;
+                .map_err(|error| format!("scheduled task `{}`: {error}", task.description))?;
         }
         Ok(())
     }
@@ -158,6 +158,7 @@ impl fmt::Debug for Schedule {
 
 /// A scheduled task's definition, included in lifecycle events.
 #[derive(Clone, Debug, Serialize)]
+#[non_exhaustive]
 pub struct TaskInfo {
     /// The explicit name, or the callback's or command's description.
     pub name: String,
@@ -175,13 +176,16 @@ pub struct TaskInfo {
 ///
 /// Hook handlers take `Event<TaskResult>`, followed by optional `Inject<T>` services.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct TaskResult {
     /// The task that ran.
     pub task: TaskInfo,
     /// The process status, or zero for a successful callback. Signals have no numeric status.
     pub exit_code: Option<i32>,
     /// The execution or completion-hook error, if one occurred.
-    pub error: Option<String>,
+    ///
+    /// Check what failed with [`Error::is`](crate::Error::is).
+    pub error: Option<crate::Error>,
     /// The time spent in before hooks and task execution, excluding completion hooks.
     pub duration: Duration,
     /// The output file, resolved against the application base path.

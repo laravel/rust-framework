@@ -492,3 +492,38 @@ async fn collection_and_conditional_semantics_match_classic_fixtures() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_later_nested_or_each_replaces_the_earlier_one() {
+    let rules = Rules::new().each::<Address>("address").nested::<Address>("address");
+    let input = json!({"address": {"city": "longer"}});
+    let Err(laravel::validation::ValidationError::Invalid(errors)) = rules.validate(input.as_object().unwrap()).await
+    else {
+        panic!("the city is too long");
+    };
+    assert_eq!(
+        errors.errors().keys().collect::<Vec<_>>(),
+        ["address.city"],
+        "{:?}",
+        errors.errors()
+    );
+
+    let rules = Rules::new().nested::<Address>("addresses").each::<Address>("addresses");
+    let input = json!({"addresses": [{"city": "Paris"}]});
+    rules.validate(input.as_object().unwrap()).await.unwrap();
+}
+
+#[tokio::test]
+async fn list_entry_settings_without_list_rules_fail_validation() {
+    for rules in [
+        Rules::new().field("tags", [Rule::Required]).item_label("tags", "tag"),
+        Rules::new().nested::<Address>("tags").nullable_items("tags"),
+    ] {
+        let input = json!({"tags": ["rust"]});
+        let Err(laravel::validation::ValidationError::Failed(error)) = rules.validate(input.as_object().unwrap()).await
+        else {
+            panic!("the settings have no entries to apply to");
+        };
+        assert!(error.to_string().contains("no `each` or `each_value`"), "{error}");
+    }
+}

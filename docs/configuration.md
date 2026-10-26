@@ -70,7 +70,7 @@ When the variable is missing or empty, Laravel Omega records the problem, and th
 Reading an invalid value, such as `APP_DEBUG=maybe`, returns `None` and records the problem, so the rest of your configuration can still load. After every config file runs, the application refuses to start and lists every invalid variable at once:
 
 ```text
-The environment is invalid:
+the environment is invalid:
   - `APP_DEBUG` is set to `maybe`, which is invalid: provided string was not `true` or `false`
   - `SESSION_LIFETIME` is set to `forever`, which is invalid: invalid digit found in string
 ```

@@ -179,7 +179,7 @@ console.table(["Name", "Queue"], [["Taylor", "high"], ["Jess", "default"]]);
 
 The console drops styling when output is redirected or captured in tests, when `NO_COLOR=1` is set, or when `TERM=dumb`.
 
-Built-in messages use square brackets for identifiers, such as `Cache store [redis] is not defined.` Common argument errors follow the same convention, such as `Unknown command [route:lis].` and `Unexpected argument [--por].`, without suggestion tips. Invalid values have a separate headline, followed by the parser or validator's unchanged detail. Available choices and usage remain visible when supplied by the parser. Argument errors exit with status `2`, including in quiet mode.
+Built-in status messages are sentences that put identifiers in backticks, such as ``Cache cleared `redis`.`` Errors start with a lowercase word and have no trailing period, such as ``cache store `redis` isn't defined``. Common argument errors follow the same convention, such as ``unknown command `route:lis` `` and ``unexpected argument `--por` ``, without suggestion tips. Invalid values have a separate headline, followed by the parser or validator's unchanged detail. Available choices and usage remain visible when supplied by the parser. Argument errors exit with status `2`, including in quiet mode.
 
 Command help uses the same expanded layout through `help <command>`, `<command> --help`, and `<command> -h`. Route and schedule listings write compact JSON to stdout with `--json`. Empty text listings show an info message on stderr and leave stdout empty; empty JSON listings write `[]` to stdout.
 
@@ -452,7 +452,7 @@ let project = console.ask("Project?")
 
 Down selects a suggestion, Tab accepts it, and Enter submits. Suggestions don't restrict the answer, so add validation if you need it, and keep suggestion closures fast. `.placeholder(...)` shows a hint without making it the default.
 
-Placeholders and autocomplete apply only to `ask`, and search applies only to menus. Unsupported combinations return `PromptError::InvalidConfiguration`.
+Multiline editing, placeholders, and autocomplete apply only to `ask`, and search applies only to menus. Other prompts don't offer these methods. An `ask` prompt that combines `multiline` with `autocomplete` returns `PromptError::InvalidConfiguration`.
 
 To show a titled message on stderr, use a note:
 

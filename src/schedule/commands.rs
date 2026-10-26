@@ -116,7 +116,7 @@ impl Run {
                         Ok(task_failed) => failed |= task_failed,
                         Err(error) => {
                             failed = true;
-                            let message = Progress::Error(format!("Task failed [{}]: {error}", schedule.tasks[index].description));
+                            let message = Progress::Error(format!("task `{}` failed: {error}", schedule.tasks[index].description));
                             Context::expect("scheduled execution failure").report(error);
                             if let Err(error) = write_progress(message, console) {
                                 output_error.get_or_insert(error);
@@ -198,7 +198,7 @@ impl Invocation {
                         let result = TaskResult {
                             task: task.info(),
                             exit_code: None,
-                            error: Some(error.to_string()),
+                            error: Some(error.clone()),
                             duration: Duration::ZERO,
                             output: None,
                         };
@@ -209,7 +209,7 @@ impl Invocation {
                 };
                 let outcome = catch(async {
                     self.output
-                        .send(Progress::Info(format!("Running [{}]", task.description)))
+                        .send(Progress::Info(format!("Running `{}`.", task.description)))
                         .await?;
                     let failed = emit(ScheduledTaskStarting { task: task.info() }).await;
                     Ok((failed, task.execute(&self.app, self.captured).await))
@@ -262,23 +262,22 @@ impl Invocation {
     }
 
     async fn fail(&self, result: TaskResult) -> Result<()> {
-        let error = result.error.as_deref().unwrap_or("task failed.");
-        self.output
-            .send(Progress::Error(format!("Task failed [{}]: {error}", result.task.name)))
-            .await?;
+        let message = match &result.error {
+            Some(error) => format!("task `{}` failed: {error}", result.task.name),
+            None => format!("task `{}` failed", result.task.name),
+        };
+        self.output.send(Progress::Error(message)).await?;
         emit(ScheduledTaskFailed { result }).await;
         Ok(())
     }
 }
 
-async fn release(overlap: Option<Lock>) -> Result<(), String> {
+async fn release(overlap: Option<Lock>) -> Result<()> {
     let Some(lock) = overlap else {
         return Ok(());
     };
-    catch(lock.release()).await.map(drop).map_err(|error| {
-        let message = error.to_string();
-        Context::expect("scheduled overlap lock release").report(error);
-        message
+    catch(lock.release()).await.map(drop).inspect_err(|error| {
+        Context::expect("scheduled overlap lock release").report(error.clone());
     })
 }
 
@@ -375,7 +374,7 @@ impl<'a> JsonListing<'a> {
             crate::Error::msg(
                 500,
                 format!(
-                    "Scheduled task [{}] has no occurrence within four years.",
+                    "scheduled task `{}` has no occurrence within four years",
                     task.description
                 ),
             )
@@ -435,7 +434,7 @@ impl ClearCache {
                 && lock.is_locked().await?
             {
                 lock.force_release().await?;
-                console.success(format!("Overlap lock cleared [{}].", task.description));
+                console.success(format!("Overlap lock cleared `{}`.", task.description));
                 cleared = true;
             }
         }
@@ -455,7 +454,7 @@ struct Work;
 impl Work {
     async fn handle(self, app: &Application, console: &mut Console) -> Result<u8> {
         if console.is_captured() {
-            console.error("The schedule:work command requires the application's binary. Use schedule:run to test scheduled tasks in-process.");
+            console.error("the `schedule:work` command requires the application's binary; use `schedule:run` to test scheduled tasks in-process");
             return Ok(1);
         }
         let mut stop = trap_stop(&self)?;
@@ -473,7 +472,7 @@ impl Work {
                 Ok(()) = stop.changed() => break,
                 result = runs.next(), if !runs.is_empty() => {
                     if let Some(Err(error)) = result {
-                        console.error(format!("Failed to wait for scheduler process: {error}"));
+                        console.error(format!("failed to wait for the scheduler process: {error}"));
                     }
                 }
                 () = &mut timer => {

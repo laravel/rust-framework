@@ -11,6 +11,7 @@ mod reverb;
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
+use std::fmt;
 use std::future::IntoFuture;
 use std::panic::Location;
 use std::sync::LazyLock;
@@ -74,7 +75,10 @@ impl Channel {
         {
             return Err(Error::msg(
                 500,
-                "A broadcast channel must contain ASCII letters, digits, or _ - = @ , . ;, up to 200 bytes including its prefix",
+                format!(
+                    "the broadcast channel `{prefix}{}` must contain ASCII letters, digits, or _ - = @ , . ;, up to 200 bytes including its prefix",
+                    name.escape_debug()
+                ),
             ));
         }
         Ok(Self(format!("{prefix}{name}")))
@@ -165,7 +169,6 @@ pub fn event<E: Broadcast>(event: E) -> PendingBroadcast<E> {
     PendingBroadcast {
         event,
         options: Options::default(),
-        others: false,
         caller: Location::caller(),
     }
 }
@@ -175,23 +178,30 @@ pub fn event<E: Broadcast>(event: E) -> PendingBroadcast<E> {
 pub struct PendingBroadcast<E> {
     event: E,
     options: Options,
-    others: bool,
     caller: &'static Location<'static>,
+}
+
+impl<E> fmt::Debug for PendingBroadcast<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingBroadcast")
+            .field("event", &std::any::type_name::<E>())
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<E: Broadcast> PendingBroadcast<E> {
     /// Exclude the request's `X-Socket-ID` connection. Without a header, nobody is excluded.
     /// A malformed header fails dispatch when awaited. This does not exclude the user's other sockets.
     pub fn to_others(mut self) -> Self {
-        self.others = true;
+        self.options.exclude = Exclude::Others;
         self
     }
 
     /// Exclude one explicit socket, including when dispatching outside HTTP.
     /// An ID without the form `digits.digits` fails dispatch when awaited.
     pub fn except_socket(mut self, socket: impl Into<String>) -> Self {
-        self.options.socket = Some(socket.into());
-        self.others = false;
+        self.options.exclude = Exclude::Socket(socket.into());
         self
     }
 
@@ -221,7 +231,7 @@ impl<E: Broadcast> IntoFuture for PendingBroadcast<E> {
     fn into_future(mut self) -> Self::IntoFuture {
         Box::pin(async move {
             let context = Context::expect_for("laravel::broadcast::event()", self.caller);
-            self.options.resolve_socket(&context, self.others)?;
+            self.options.resolve_socket(&context)?;
             crate::event::dispatch_with(self.event, self.options).await
         })
     }
@@ -238,26 +248,41 @@ fn validate_socket(socket: &str) -> Result<()> {
     if !valid {
         return Err(Error::msg(
             400,
-            "A broadcast socket ID must have the form digits.digits",
+            "A broadcast socket ID must have the form `digits.digits`.",
         ));
     }
     Ok(())
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Options {
     connection: Option<String>,
-    socket: Option<String>,
+    exclude: Exclude,
     queue_connection: Option<String>,
     queue: Option<String>,
 }
 
+/// The connection a broadcast leaves out.
+#[derive(Debug, Default)]
+enum Exclude {
+    #[default]
+    None,
+    /// The current request's `X-Socket-ID` connection, resolved when the broadcast is awaited.
+    Others,
+    Socket(String),
+}
+
 impl Options {
-    fn resolve_socket(&mut self, context: &Context, others: bool) -> Result<()> {
-        if others {
-            self.socket = context.broadcast_socket().map(str::to_owned);
+    fn resolve_socket(&mut self, context: &Context) -> Result<()> {
+        if let Exclude::Others = self.exclude {
+            self.exclude = context
+                .broadcast_socket()
+                .map_or(Exclude::None, |socket| Exclude::Socket(socket.to_owned()));
         }
-        self.socket.as_deref().map_or(Ok(()), validate_socket)
+        match &self.exclude {
+            Exclude::Socket(socket) => validate_socket(socket),
+            Exclude::None | Exclude::Others => Ok(()),
+        }
     }
 }
 
@@ -311,7 +336,7 @@ async fn publish(connection: &str, message: &Message) -> Result<()> {
         Some(ConnectionConfig::Discard) => Ok(()),
         None => Err(Error::msg(
             500,
-            format!("Broadcast connection [{connection}] is not configured"),
+            format!("broadcast connection `{connection}` isn't configured"),
         )),
     }
 }
@@ -321,17 +346,18 @@ pub(crate) fn validate(config: &crate::config::Config) -> std::result::Result<()
     match config.broadcast.connections.get(connection) {
         Some(ConnectionConfig::Reverb(settings)) => crate::config::broadcast::validate(settings)?,
         Some(ConnectionConfig::Log | ConnectionConfig::Discard) => {}
-        None => return Err(format!("Broadcast connection [{connection}] is not configured")),
+        None => return Err(format!("broadcast connection `{connection}` isn't configured")),
     }
     if let Some(connection) = &config.broadcast.queue_connection
         && !config.queue.connections.contains_key(connection)
     {
-        return Err(format!("Broadcast queue connection [{connection}] is not configured"));
+        return Err(format!("broadcast queue connection `{connection}` isn't configured"));
     }
     Ok(())
 }
 
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct __Registration {
     type_id: fn() -> TypeId,
     prepare: fn(&(dyn Any + Send + Sync)) -> Result<Option<Message>>,
@@ -376,7 +402,10 @@ fn validate_name(name: &str) -> Result<()> {
     if name.is_empty() || name.len() > 200 || name.starts_with("pusher:") || name.chars().any(char::is_control) {
         return Err(Error::msg(
             500,
-            "A broadcast event name must contain 1–200 bytes, no control characters, and cannot start with pusher:",
+            format!(
+                "the broadcast event name `{}` must contain 1–200 bytes, no control characters, and can't start with `pusher:`",
+                name.escape_debug()
+            ),
         ));
     }
     Ok(())
@@ -385,7 +414,10 @@ fn validate_name(name: &str) -> Result<()> {
 fn encode_payload(payload: impl Serialize) -> Result<String> {
     let payload = serde_json::to_value(payload)?;
     if !payload.is_object() {
-        return Err(Error::msg(500, "A broadcast payload must be a JSON object"));
+        return Err(Error::msg(
+            500,
+            format!("a broadcast payload must be a JSON object, not `{payload}`"),
+        ));
     }
     Ok(serde_json::to_string(&payload)?)
 }
@@ -416,7 +448,10 @@ pub(crate) async fn dispatch<E: 'static>(event: &(dyn Any + Send + Sync), option
 }
 
 async fn deliver(mut message: Message, options: Options, now: bool, event_type: Option<TypeId>) -> Result<()> {
-    message.socket = options.socket;
+    message.socket = match options.exclude {
+        Exclude::Socket(socket) => Some(socket),
+        Exclude::None | Exclude::Others => None,
+    };
     let context = Context::expect("broadcast dispatch");
     let config = &context.config().broadcast;
     let connection = options.connection.unwrap_or_else(|| config.default.clone());
@@ -452,7 +487,7 @@ async fn deliver(mut message: Message, options: Options, now: bool, event_type: 
         None => {
             return Err(Error::msg(
                 500,
-                format!("Broadcast connection [{connection}] is not configured"),
+                format!("broadcast connection `{connection}` isn't configured"),
             ));
         }
     }

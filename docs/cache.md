@@ -524,7 +524,23 @@ Keys are written without the cache prefix, and values are never logged. For `man
 <a name="custom-drivers"></a>
 ## Custom drivers
 
-A store is any type that implements `laravel::cache::Store`. Its six async methods keep encoded string values by key. The `Repository` handles serialization, prefixes, lifetimes, logging, and memoization. Methods like `increment_or_add`, `touch`, `many`, `put_many`, and the [rate limiter's](rate-limiting.md#how-requests-are-counted) `hit` and `hits` have default implementations built on the required methods, and a store can override them with a single atomic step. `prune` does nothing unless the store overrides it. Locks are optional. To support them, implement `acquire_lock`, `release_lock`, `force_release_lock`, `refresh_lock`, and `lock_owner`. Without them, locking the store is an error.
+A store is any type that implements `laravel::cache::Store`. Its six async methods keep encoded string values by key. The `Repository` handles serialization, prefixes, lifetimes, logging, and memoization. Methods like `increment_or_add`, `touch`, `many`, `put_many`, and the [rate limiter's](rate-limiting.md#how-requests-are-counted) `hit` and `hits` have default implementations built on the required methods, and a store can override them with a single atomic step. `prune` does nothing unless the store overrides it. Locks are optional. To support them, implement `laravel::cache::LockStore` and its five methods: `acquire_lock`, `release_lock`, `force_release_lock`, `refresh_lock`, and `lock_owner`. Then return the store from `Store::locks`:
+
+```rust
+impl Store for MemcachedStore {
+    fn locks(&self) -> Option<&impl LockStore> {
+        Some(self)
+    }
+
+    // get, put, add, increment, forget, and flush...
+}
+
+impl LockStore for MemcachedStore {
+    // acquire_lock, release_lock, force_release_lock, refresh_lock, and lock_owner...
+}
+```
+
+A store that doesn't override `locks` has no locks, and locking it is an error.
 
 You register drivers by name, as with [session drivers](session.md#session-stores-of-your-own). A package usually registers its store as a singleton that reads settings from the package's own config section, and the driver's factory resolves that singleton:
 

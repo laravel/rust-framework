@@ -136,7 +136,7 @@ impl Router {
         let handler =
             method_filter(methods).map_or_else(MethodRouter::new, |filter| axum::routing::on(filter, handler));
         let mut route = self.route(methods, uri, handler, type_name::<H>());
-        route.handler_type = Some(TypeId::of::<H>());
+        route.target = Target::Handler(TypeId::of::<H>());
 
         let index = self.routes.len();
         self.routes.push(route);
@@ -222,8 +222,7 @@ impl Router {
 
         let route = self.on(ANY, from, handler);
         route.handler_name = format!("redirect {status} → {to}");
-        route.redirect_to = Some(to.to_owned());
-        route.handler_type = None;
+        route.target = Target::Redirect(to.to_owned());
         route
     }
 
@@ -248,7 +247,7 @@ impl Router {
         });
 
         route.handler_name = format!("view {name}");
-        route.handler_type = None;
+        route.target = Target::Unlinked;
         route
     }
 
@@ -274,7 +273,7 @@ impl Router {
         });
 
         route.handler_name = format!("inertia {component}");
-        route.handler_type = None;
+        route.target = Target::Unlinked;
         route
     }
 
@@ -353,8 +352,7 @@ impl Router {
             middleware: self.attributes.middleware.clone(),
             excluded: Vec::new(),
             handler_name: handler_name.to_owned(),
-            handler_type: None,
-            redirect_to: None,
+            target: Target::Unlinked,
             problem: None,
             handler,
             location: Location::caller(),
@@ -445,11 +443,30 @@ pub struct Route {
     pub(crate) middleware: MiddlewareGroup,
     pub(crate) excluded: Vec<TypeId>,
     pub(crate) handler_name: String,
-    pub(crate) handler_type: Option<TypeId>,
-    pub(crate) redirect_to: Option<String>,
+    pub(crate) target: Target,
     pub(crate) problem: Option<String>,
     pub(crate) handler: MethodRouter,
     pub(crate) location: &'static Location<'static>,
+}
+
+/// What a route runs, which decides whether [`url::route`](crate::url::route) can link to it.
+#[derive(Debug)]
+pub(crate) enum Target {
+    /// A handler, which links to the route.
+    Handler(TypeId),
+    /// A redirect to this destination, whose parameters are checked against the route's.
+    Redirect(String),
+    /// A view, an Inertia page or a fallback, which nothing links to.
+    Unlinked,
+}
+
+impl Target {
+    pub(crate) const fn handler_type(&self) -> Option<TypeId> {
+        match self {
+            Self::Handler(handler) => Some(*handler),
+            Self::Redirect(_) | Self::Unlinked => None,
+        }
+    }
 }
 
 impl Route {

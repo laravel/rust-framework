@@ -70,7 +70,7 @@ pub(super) fn title(value: &str) -> String {
         } else {
             title.extend(c.to_lowercase());
         }
-        word_starts = !c.is_alphanumeric() && c != '\'';
+        word_starts = !c.is_alphanumeric() && !matches!(c, '\'' | '’');
     }
 
     title
@@ -123,6 +123,7 @@ mod tests {
     #[case("jefferson costella", "Jefferson Costella")]
     #[case("jefFErson coSTella", "Jefferson Costella")]
     #[case("it's a 1st-class o'neil", "It's A 1st-Class O'neil")]
+    #[case("don’t stop", "Don’t Stop")]
     #[case("öffentliche überraschungen", "Öffentliche Überraschungen")]
     #[case("", "")]
     fn titles_capitalize_each_word(#[case] value: &str, #[case] expected: &str) {
@@ -137,6 +138,7 @@ mod tests {
     #[case("steve_jobs", "Steve Jobs")]
     #[case("laravel-omega_framework", "Laravel Omega Framework")]
     #[case("  spaced   out  ", "Spaced Out")]
+    #[case("don’t_stop", "Don’t Stop")]
     #[case("", "")]
     fn headlines_split_words_and_capitalize_them(#[case] value: &str, #[case] expected: &str) {
         assert_eq!(headline(value), expected);

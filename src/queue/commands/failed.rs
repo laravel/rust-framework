@@ -99,7 +99,7 @@ impl Retry {
             let job = match job {
                 Ok(job) => job,
                 Err(id) => {
-                    console.error(format!("No failed job has the ID [{id}]."));
+                    console.error(format!("no failed job has the ID `{id}`"));
                     failing = true;
                     continue;
                 }
@@ -116,7 +116,7 @@ async fn retry_from_cloud(manager: &QueueManager, url: &str, console: &mut Conso
     use crate::queue::cloud::{Events, dashboard};
 
     let Some(cloud) = manager.cloud() else {
-        console.error(format!("No failed job has the ID [{url}]."));
+        console.error(format!("no failed job has the ID `{url}`"));
         return false;
     };
     let jobs = match dashboard::jobs(url).await {
@@ -127,7 +127,7 @@ async fn retry_from_cloud(manager: &QueueManager, url: &str, console: &mut Conso
         }
     };
     if jobs.is_empty() {
-        console.error(format!("No failed jobs were found at [{url}]."));
+        console.error(format!("no failed jobs were found at `{url}`"));
         return false;
     }
 
@@ -146,12 +146,12 @@ async fn retry_from_cloud(manager: &QueueManager, url: &str, console: &mut Conso
             Ok(()) => {
                 events.retried(&job).await;
                 console.info(format!(
-                    "Pushed failed job [{}] back onto the [{}] queue.",
+                    "Pushed failed job `{}` back onto the `{}` queue.",
                     job.id, job.queue
                 ));
             }
             Err(error) => {
-                console.error(format!("Failed job [{}] couldn't be retried: {error}", job.id));
+                console.error(format!("failed job `{}` couldn't be retried: {error}", job.id));
                 retried = false;
             }
         }
@@ -169,13 +169,13 @@ pub(super) async fn retry_and_report(
     match retry(manager, failed, job).await {
         Ok(()) => {
             console.success(format!(
-                "Pushed failed job [{}] back onto the [{}] queue.",
+                "Pushed failed job `{}` back onto the `{}` queue.",
                 job.id, job.queue
             ));
             true
         }
         Err(error) => {
-            console.error(format!("Failed job [{}] couldn't be retried: {error}", job.id));
+            console.error(format!("failed job `{}` couldn't be retried: {error}", job.id));
             false
         }
     }
@@ -214,11 +214,11 @@ impl Forget {
             Err(_) => false,
         };
         if !forgotten {
-            console.error(format!("No failed job has the ID [{}].", self.id));
+            console.error(format!("no failed job has the ID `{}`", self.id));
             return Ok(1);
         }
 
-        console.info(format!("Deleted failed job [{}].", self.id));
+        console.info(format!("Deleted failed job `{}`.", self.id));
         Ok(0)
     }
 }
@@ -252,7 +252,7 @@ impl Flush {
     }
 }
 
-pub(super) const NOT_KEPT: &str = "Failed jobs aren't kept, since [config.queue.failed] is [FailedJobs::Discard].";
+pub(super) const NOT_KEPT: &str = "Failed jobs aren't kept, since `config.queue.failed` is `FailedJobs::Discard`.";
 
 fn job_name(job: &FailedJob) -> String {
     serde_json::from_str::<Value>(&job.payload)

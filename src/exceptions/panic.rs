@@ -77,8 +77,8 @@ impl Panic {
 impl fmt::Display for Panic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.location {
-            Some(location) => write!(f, "Panic at {location}: {}", self.message),
-            None => write!(f, "Panic: {}", self.message),
+            Some(location) => write!(f, "panic at {location}: {}", self.message),
+            None => write!(f, "panic: {}", self.message),
         }
     }
 }
@@ -112,7 +112,7 @@ mod tests {
         let resumed =
             panic::catch_unwind(AssertUnwindSafe(|| panic::resume_unwind(Box::new("the second")))).unwrap_err();
 
-        assert_eq!(into_error(&*resumed).to_string(), "Panic: the second");
+        assert_eq!(into_error(&*resumed).to_string(), "panic: the second");
     }
 
     #[test]
@@ -122,7 +122,7 @@ mod tests {
         let panicked = panic::catch_unwind(|| panic!("the handler failed")).unwrap_err();
 
         let message = into_error(&*panicked).to_string();
-        assert!(message.starts_with("Panic at src/exceptions/panic.rs:"), "{message}");
+        assert!(message.starts_with("panic at src/exceptions/panic.rs:"), "{message}");
         assert!(message.ends_with(": the handler failed"), "{message}");
     }
 }

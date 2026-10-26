@@ -55,7 +55,7 @@ impl MakesConsoleRequests for Application {
     fn command(&self, command: &str) -> TestCommand {
         let arguments = shlex::split(command)
             .map(|arguments| arguments.into_iter().map(OsString::from).collect())
-            .ok_or_else(|| "The command line contains an unmatched quote or escape.".to_owned());
+            .ok_or_else(|| "the command line contains an unmatched quote or escape".to_owned());
 
         TestCommand::new(self, arguments)
     }

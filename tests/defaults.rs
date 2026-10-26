@@ -547,6 +547,41 @@ async fn configured_proxies_report_the_client() {
 }
 
 #[tokio::test]
+async fn invalid_proxies_are_an_error_that_keeps_the_trusted_proxies() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.get("/ip", |request: Request| async move {
+                    request.ip().map(|ip| ip.to_string()).unwrap_or_default()
+                });
+            });
+        })
+        .with_middleware(|middleware, _| {
+            middleware.try_trust_proxies(["10.0.0.0/8"]).unwrap();
+            let error = middleware
+                .try_trust_proxies(["192.168.0.1", "proxy.internal"])
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "`proxy.internal` isn't an IP address or network, such as `10.0.0.0/8`"
+            );
+        })
+        .create();
+
+    app.get("/api/ip")
+        .with_ip([10, 0, 0, 1])
+        .header("x-forwarded-for", "203.0.113.7")
+        .await
+        .assert_see("203.0.113.7");
+    app.get("/api/ip")
+        .with_ip([192, 168, 0, 1])
+        .header("x-forwarded-for", "203.0.113.7")
+        .await
+        .assert_see("192.168.0.1");
+}
+
+#[tokio::test]
 async fn configured_hosts_are_the_only_ones_trusted() {
     let app = Application::configure()
         .replace_env(PRODUCTION.iter().copied().collect())

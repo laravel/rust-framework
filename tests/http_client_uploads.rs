@@ -191,9 +191,11 @@ async fn unreadable_files_and_attachments_on_raw_bodies_are_invalid() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&error, Error::Invalid(message) if message.contains("`/missing/q3.pdf` can't be read")),
+            matches!(&error, Error::Invalid(invalid) if invalid.to_string().contains("`/missing/q3.pdf` can't be read")),
             "{error}"
         );
+        let cause = std::error::Error::source(&error).and_then(|source| source.downcast_ref::<std::io::Error>());
+        assert_eq!(cause.map(std::io::Error::kind), Some(std::io::ErrorKind::NotFound));
 
         let error = client::post("https://example.com")
             .json(json!({ "a": 1 }))
@@ -201,7 +203,7 @@ async fn unreadable_files_and_attachments_on_raw_bodies_are_invalid() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&error, Error::Invalid(message) if message.contains("can't be attached to a JSON or raw body")),
+            matches!(&error, Error::Invalid(invalid) if invalid.to_string().contains("can't be attached to a JSON or raw body")),
             "{error}"
         );
     })

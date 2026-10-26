@@ -1,8 +1,17 @@
 //! Laravel Omega's procedural macros. Use them through the `laravel` crate, which
-//! re-exports them as `laravel::embed!`, `#[laravel::test]`, `#[laravel::console::command]`,
-//! `#[laravel::event::listener]`, `laravel::event::Event`, `#[laravel::queue::job]`,
-//! `#[laravel::queue::middleware]`, `#[laravel::queue::callback]`,
-//! `laravel::validation::Validate`, and `laravel::db::{query!, FromRow, Json, Enum}`.
+//! re-exports them:
+//!
+//! - `laravel::embed!`, `#[laravel::once]` and `#[laravel::test]`
+//! - `laravel::config::Section`
+//! - `#[laravel::console::command]`
+//! - `#[laravel::container::singleton]` and `laravel::container::Service`
+//! - `laravel::db::{query!, FromRow, Json, Enum}`
+//! - `#[laravel::event::listener]` and `laravel::event::Event`
+//! - `laravel::exceptions::Status`
+//! - `#[laravel::http::middleware]`
+//! - `#[laravel::queue::job]`, `#[laravel::queue::middleware]` and `#[laravel::queue::callback]`
+//! - `laravel::routing::resource!`
+//! - `laravel::validation::Validate`
 
 mod command;
 mod database_enum;
@@ -20,6 +29,7 @@ mod resource;
 mod section;
 mod service;
 mod status;
+mod syntax;
 mod testing;
 mod validation;
 
@@ -255,11 +265,11 @@ fn embed_directory(relative: &str) -> Result<proc_macro2::TokenStream, String> {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").map_err(|_| "`CARGO_MANIFEST_DIR` isn't set".to_owned())?;
     let directory = Path::new(&manifest).join(relative);
     if !directory.is_dir() {
-        return Err(format!("there's no directory {} to embed", directory.display()));
+        return Err(format!("there's no directory `{}` to embed", directory.display()));
     }
 
     let mut files = Vec::new();
-    collect(&directory, "", &mut files).map_err(|error| format!("{} can't be read: {error}", directory.display()))?;
+    collect(&directory, "", &mut files).map_err(|error| format!("`{}` can't be read: {error}", directory.display()))?;
     files.sort();
 
     let directory = path_string(&directory)?;
@@ -290,7 +300,7 @@ fn collect(directory: &Path, prefix: &str, files: &mut Vec<(String, PathBuf)>) -
             format!("{prefix}/{name}")
         };
         let path = entry.path();
-        if entry.file_type()?.is_dir() {
+        if path.is_dir() {
             collect(&path, &relative, files)?;
         } else {
             files.push((relative, path));
@@ -302,5 +312,5 @@ fn collect(directory: &Path, prefix: &str, files: &mut Vec<(String, PathBuf)>) -
 fn path_string(path: &Path) -> Result<String, String> {
     path.to_str()
         .map(str::to_owned)
-        .ok_or_else(|| format!("{} isn't valid UTF-8", path.display()))
+        .ok_or_else(|| format!("`{}` isn't valid UTF-8", path.display()))
 }

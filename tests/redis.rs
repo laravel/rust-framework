@@ -53,7 +53,7 @@ fn lookups_fail_for_undefined_and_invalid_connections_without_revealing_credenti
     let sharded = manager.connection("sharded").unwrap_err().to_string();
     let default = manager.default_connection().unwrap_err().to_string();
 
-    assert_eq!(undefined, "Redis connection `missing` is not defined");
+    assert_eq!(undefined, "Redis connection `missing` isn't defined");
     assert!(
         invalid.starts_with("Redis connection `invalid` is invalid"),
         "{invalid}"
@@ -63,7 +63,7 @@ fn lookups_fail_for_undefined_and_invalid_connections_without_revealing_credenti
         sharded,
         "Redis connection `sharded` is a cluster, which only has database 0"
     );
-    assert_eq!(default, "Redis connection `default` is not defined");
+    assert_eq!(default, "Redis connection `default` isn't defined");
 }
 
 #[tokio::test]

@@ -12,6 +12,7 @@ use serde::{Serialize, Serializer};
 use tower::ServiceExt;
 
 static STOPPED: AtomicBool = AtomicBool::new(false);
+static ABANDONED_PRODUCER_RAN: AtomicBool = AtomicBool::new(false);
 
 struct Unserializable;
 
@@ -61,6 +62,14 @@ fn app(reported: Arc<Mutex<Vec<String>>>) -> Application {
                             tokio::time::sleep(Duration::from_millis(5)).await;
                         }
                     })
+                });
+                route.get("/abandoned", || async {
+                    let streamed = Streamed::channel(|_| async {
+                        ABANDONED_PRODUCER_RAN.store(true, Ordering::SeqCst);
+                        Ok(())
+                    });
+                    drop(streamed);
+                    "not streamed"
                 });
                 route.get("/users", || async {
                     JsonStream::new(laravel::stream::iter([
@@ -158,6 +167,17 @@ async fn producers_stop_when_the_client_goes() {
     .await
     .expect("the producer stops");
     assert!(reported.lock().unwrap().is_empty(), "a client leaving isn't a failure");
+}
+
+#[tokio::test]
+async fn producers_of_responses_that_are_not_returned_never_run() {
+    app(Arc::default())
+        .get("/api/abandoned")
+        .await
+        .assert_see("not streamed");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    assert!(!ABANDONED_PRODUCER_RAN.load(Ordering::SeqCst));
 }
 
 #[tokio::test]

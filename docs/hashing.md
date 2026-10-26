@@ -91,17 +91,19 @@ if hash::check(&input.password, &user.password).await {
 
 Bcrypt uses only the first 72 bytes of a password. If `make` ignored the rest, anyone who knew the first 72 bytes could log in. Instead, `make` refuses a longer password with a `PasswordTooLong` error, which responds with a `422`.
 
-To show users a validation message instead of that error, limit the password field's length in [validation](validation.md):
+To show users a validation message instead of that error, declare the form's password field as a `Password`. In a struct that derives `Validate`, a `Password` field must be a string of at most 72 bytes, so a longer password fails validation with a message on the field:
 
 ```rust
+use laravel::hash::Password;
+
 #[derive(Deserialize, Validate)]
 struct NewPassword {
-    #[validate(required, min_length = 8, max_length = 72, confirmed)]
-    password: String,
+    #[validate(required, min_length = 8, confirmed)]
+    password: Password,
 }
 ```
 
-`max_length` counts characters, not bytes. In UTF-8, an accented letter takes 2 bytes and an emoji takes 4, so a password of 40 accented letters passes `max_length = 72` but is 80 bytes long. To handle that case, match the error with `error.is::<hash::PasswordTooLong>()`. The limit is `hash::MAX_PASSWORD_BYTES`.
+`Password` also keeps the plain-text password out of logs. Its debug output is `Password([redacted])`, and it doesn't implement `Serialize`. `make` and `check` take it directly. The limit is `hash::MAX_PASSWORD_BYTES`.
 
 `check` accepts a longer password and compares its first 72 bytes. Hashes that another application made from long passwords still verify.
 

@@ -54,7 +54,10 @@ pub struct JobFailed {
     /// The job.
     pub job: JobInfo,
     /// The error it failed with.
-    pub error: String,
+    ///
+    /// Check what failed with [`Error::is`](crate::Error::is), such as
+    /// `error.is::<JobTimedOut>()` for [`JobTimedOut`](crate::queue::JobTimedOut).
+    pub error: crate::Error,
 }
 
 /// How an attempt of a job ended.

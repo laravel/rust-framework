@@ -5,6 +5,8 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{Attribute, FnArg, ImplItem, ImplItemFn, ItemFn, ItemImpl, LitStr, Meta, Pat, ReturnType, Token, Type};
 
+use crate::syntax::{self, is_dependency, is_mut_reference_to, is_reference_to};
+
 pub(crate) fn expand(implementation: ItemImpl) -> syn::Result<TokenStream> {
     if implementation.trait_.is_some()
         || !implementation.generics.params.is_empty()
@@ -133,19 +135,10 @@ enum Parameter<'a> {
 
 pub(crate) fn expand_function(options: Options, mut function: ItemFn) -> syn::Result<TokenStream> {
     let signature = &function.sig;
-    if signature.asyncness.is_none()
-        || signature.unsafety.is_some()
-        || signature.constness.is_some()
-        || signature.abi.is_some()
-        || !signature.generics.params.is_empty()
-        || signature.generics.where_clause.is_some()
-        || signature.variadic.is_some()
-    {
-        return Err(syn::Error::new_spanned(
-            signature,
-            "a command function must be a safe async function without generic parameters",
-        ));
-    }
+    syntax::require_async(
+        signature,
+        "a command function must be a safe async function without generic parameters",
+    )?;
     if !options.names_command() {
         return Err(syn::Error::new_spanned(
             &signature.ident,
@@ -179,14 +172,22 @@ pub(crate) fn expand_function(options: Options, mut function: ItemFn) -> syn::Re
         let FnArg::Typed(argument) = input else {
             return Err(syn::Error::new_spanned(input, "a command function can't take `self`"));
         };
-        let field_attributes: Vec<Attribute> = std::mem::take(&mut argument.attrs)
-            .into_iter()
-            .filter(|attribute| {
+        let (field_attributes, parameter_attributes): (Vec<Attribute>, Vec<Attribute>) =
+            std::mem::take(&mut argument.attrs).into_iter().partition(|attribute| {
                 ["doc", "arg", "command", "clap", "value"]
                     .iter()
                     .any(|name| attribute.path().is_ident(name))
-            })
-            .collect();
+            });
+        if let Some(condition) = parameter_attributes
+            .iter()
+            .find(|attribute| attribute.path().is_ident("cfg"))
+        {
+            return Err(syn::Error::new_spanned(
+                condition,
+                "a command's parameters can't be conditional; put `#[cfg(..)]` on the command instead",
+            ));
+        }
+        argument.attrs = parameter_attributes;
         let ty = &*argument.ty;
 
         let parameter = if is_console(ty) {
@@ -325,18 +326,10 @@ fn handler(implementation: &ItemImpl) -> syn::Result<&ImplItemFn> {
         .ok_or_else(|| syn::Error::new_spanned(implementation, "a command requires an async `handle` method"))?;
 
     let signature = &handler.sig;
-    if signature.asyncness.is_none()
-        || signature.unsafety.is_some()
-        || signature.constness.is_some()
-        || signature.abi.is_some()
-        || !signature.generics.params.is_empty()
-        || signature.generics.where_clause.is_some()
-    {
-        return Err(syn::Error::new_spanned(
-            signature,
-            "`handle` must be a safe async method without generic parameters",
-        ));
-    }
+    syntax::require_async(
+        signature,
+        "`handle` must be a safe async method without generic parameters",
+    )?;
 
     if !matches!(signature.inputs.first(), Some(FnArg::Receiver(receiver)) if receiver.reference.is_none() && receiver.colon_token.is_none())
     {
@@ -350,20 +343,11 @@ fn handler(implementation: &ItemImpl) -> syn::Result<&ImplItemFn> {
 }
 
 fn is_console(ty: &Type) -> bool {
-    is_reference_to(ty, true, "Console")
+    is_mut_reference_to(ty, "Console")
 }
 
 fn is_application(ty: &Type) -> bool {
-    is_reference_to(ty, false, "Application")
-}
-
-fn is_dependency(ty: &Type) -> bool {
-    matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Inject" || segment.ident == "Section"))
-}
-
-fn is_reference_to(ty: &Type, mutable: bool, name: &str) -> bool {
-    matches!(ty, Type::Reference(reference) if reference.mutability.is_some() == mutable
-        && matches!(&*reference.elem, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == name)))
+    is_reference_to(ty, "Application")
 }
 
 #[cfg(test)]
@@ -412,10 +396,47 @@ mod tests {
                 "async fn work(/// Docs.\n mailer: Inject<Mailer>) {}",
                 "only the command's own arguments",
             ),
+            (
+                "\"work\"",
+                "async fn work(#[cfg(test)] force: bool) {}",
+                "can't be conditional",
+            ),
         ] {
             let options: Options = syn::parse_str(options).unwrap();
             let error = expand_function(options, syn::parse_str(input).unwrap()).unwrap_err();
             assert!(error.to_string().contains(expected), "{input}: {error}");
         }
+    }
+
+    #[test]
+    fn functions_keep_their_parameters_lint_attributes() {
+        let options: Options = syn::parse_str("\"work\"").unwrap();
+        let input = "async fn work(/// Skip the backup.\n #[arg(long)] #[expect(unused_variables, reason = \"later\")] force: bool, #[allow(unused_variables)] mailer: Inject<Mailer>) {}";
+        let output = expand_function(options, syn::parse_str(input).unwrap()).unwrap();
+        let file: syn::File = syn::parse2(output).unwrap();
+        let syn::Item::Fn(function) = &file.items[0] else {
+            panic!("the function comes first");
+        };
+        let attributes: Vec<_> = function
+            .sig
+            .inputs
+            .iter()
+            .map(|input| {
+                let FnArg::Typed(argument) = input else { unreachable!() };
+                argument
+                    .attrs
+                    .iter()
+                    .map(|attribute| quote!(#attribute).to_string())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+
+        assert_eq!(
+            attributes,
+            [
+                vec![quote!(#[expect(unused_variables, reason = "later")]).to_string()],
+                vec![quote!(#[allow(unused_variables)]).to_string()],
+            ]
+        );
     }
 }

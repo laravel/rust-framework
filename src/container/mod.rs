@@ -60,7 +60,7 @@ enum Source {
     Factory(Factory, Lifetime),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Lifetime {
     Singleton,
     Transient,
@@ -579,6 +579,15 @@ pub struct __Service<'a, T> {
     service: PhantomData<fn() -> T>,
 }
 
+impl<T> fmt::Debug for __Service<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("__Service")
+            .field("service", &std::any::type_name::<T>())
+            .field("lifetime", &self.lifetime)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<T: Send + Sync + 'static> __Service<'_, T> {
     /// Resolve `C` through the service, using the same lifetime.
     #[doc(hidden)]
@@ -703,6 +712,7 @@ pub use inventory as __inventory;
 
 /// A discovered service: what [`Registrar::discover`] registers for its crate.
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct __Registration {
     pub crate_name: &'static str,
     pub name: fn() -> &'static str,
@@ -1027,7 +1037,7 @@ impl Services {
         async move {
             let built = run_factory(&app, scope, async move { factory(resolver).await })
                 .await
-                .map_err(|error| error.for_boot(format!("Building `{name}`, registered by {registered_by}, failed")));
+                .map_err(|error| error.for_boot(format!("building `{name}`, registered by {registered_by}, failed")));
 
             if let Some(slot) = slot.upgrade().filter(|_| matches!(lifetime, Lifetime::Singleton)) {
                 *slot.state.lock().unwrap_or_else(PoisonError::into_inner) = match &built {
@@ -1071,7 +1081,7 @@ async fn run_factory<T>(
 ) -> Result<T> {
     let app = app
         .upgrade()
-        .ok_or_else(|| boot_error("The application was dropped before its services were built"))?;
+        .ok_or_else(|| boot_error("the application was dropped before its services were built"))?;
 
     let _finish = FinishBuild { scope: scope.clone() };
     let context = Context::building(app, scope);
@@ -1161,7 +1171,7 @@ impl Resolver {
         let services = self
             .services
             .upgrade()
-            .ok_or_else(|| boot_error("The application was dropped before its services were built"))?;
+            .ok_or_else(|| boot_error("the application was dropped before its services were built"))?;
 
         Services(services).resolve_for(self.dependent.as_ref()).await
     }
@@ -1186,7 +1196,7 @@ impl Resolver {
             let services = resolver
                 .services
                 .upgrade()
-                .ok_or_else(|| boot_error("The application was dropped before its services were built"))?;
+                .ok_or_else(|| boot_error("the application was dropped before its services were built"))?;
             let app = services.app.clone();
             drop(services);
 
@@ -1420,7 +1430,7 @@ pub(crate) fn built<T: ?Sized + Send + Sync + 'static>(helper: &str) -> Inject<T
 
 pub(crate) fn unregistered(name: &str, needed_by: &str) -> Error {
     boot_error(format!(
-        "There's no `{name}` service{needed_by}: register it with a `#[singleton]` function, `app.singleton(..)` \
+        "there's no `{name}` service{needed_by}: register it with a `#[singleton]` function, `app.singleton(..)` \
          or `app.instance(..)` (use `#[singleton(as = ..)]`, `app.singleton_as(..)` or `app.instance_as(..)` for \
          trait objects)"
     ))

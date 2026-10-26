@@ -4,7 +4,8 @@ use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{FnArg, ImplItemFn, Item, ItemFn, ItemImpl, Meta, ReturnType, Type};
 
-use crate::job::{is_dependency, is_reference_to, method, string};
+use crate::job::{method, string};
+use crate::syntax::{self, is_dependency, is_reference_to};
 
 #[derive(Default)]
 pub(crate) struct Options {
@@ -41,19 +42,10 @@ pub(crate) fn expand_item(options: Options, item: Item) -> syn::Result<TokenStre
 
 fn expand_function(options: Options, mut function: ItemFn) -> syn::Result<TokenStream> {
     let signature = &function.sig;
-    if signature.asyncness.is_none()
-        || signature.unsafety.is_some()
-        || signature.constness.is_some()
-        || signature.abi.is_some()
-        || !signature.generics.params.is_empty()
-        || signature.generics.where_clause.is_some()
-        || signature.variadic.is_some()
-    {
-        return Err(syn::Error::new_spanned(
-            signature,
-            "a callback must be a safe async function without generic parameters",
-        ));
-    }
+    syntax::require_async(
+        signature,
+        "a callback must be a safe async function without generic parameters",
+    )?;
 
     let mut captures = Vec::new();
     let mut fields = Vec::new();
@@ -246,7 +238,7 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
                     return ::std::result::Result::Err(::laravel::Error::msg(
                         500,
                         ::std::format!(
-                            "The callback [{}] takes a `&Batch`, so only a batch can call its `catch`",
+                            "the callback `{}` takes a `&Batch`, so only a batch can call its `catch`",
                             <Self as ::laravel::queue::Callback>::NAME,
                         ),
                     ));

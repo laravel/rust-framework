@@ -37,6 +37,7 @@ use crate::{Error, Result};
 ///     .await?;
 /// # Ok(()) }
 /// ```
+#[derive(Debug)]
 #[must_use = "a job is dispatched only when the dispatch is awaited"]
 pub struct PendingDispatch<J> {
     job: J,
@@ -173,6 +174,7 @@ impl<J: Job> IntoFuture for PendingDispatch<J> {
 /// queue::bulk(jobs).on_queue("notifications").await?;
 /// # Ok(()) }
 /// ```
+#[derive(Debug)]
 #[must_use = "jobs are dispatched only when the bulk dispatch is awaited"]
 pub struct PendingBulk {
     jobs: Result<Vec<Link>>,
@@ -210,7 +212,7 @@ impl PendingBulk {
             .into_iter()
             .map(|link| match link {
                 Link::Job(job) => Ok(job),
-                Link::Batch { .. } => Err(Error::msg(500, "Bulk dispatches take jobs, not batches")),
+                Link::Batch { .. } => Err(Error::msg(500, "bulk dispatches take jobs, not batches")),
             })
             .collect::<Result<Vec<_>>>()?;
         let context = Context::expect_for("laravel::queue::bulk()", self.caller);

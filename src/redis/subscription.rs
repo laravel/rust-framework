@@ -63,7 +63,7 @@ impl Listener {
         let connecting = tokio::time::timeout(self.connect_timeout, self.client.get_async_pubsub());
         let mut pubsub = connecting
             .await
-            .map_err(|_| crate::Error::msg(500, "Opening a Redis subscription timed out"))??;
+            .map_err(|_| crate::Error::msg(500, "opening a Redis subscription timed out"))??;
         self.listen(&mut pubsub).await?;
 
         Ok(pubsub.into_on_message())

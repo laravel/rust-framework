@@ -21,7 +21,7 @@ use crate::http::Request;
 /// ```
 /// use std::time::Duration;
 ///
-/// use laravel::session::{Identity, SessionStore};
+/// use laravel::session::{Identity, SessionStore, Write};
 ///
 /// struct MemcachedStore { /* a client */ }
 ///
@@ -31,7 +31,14 @@ use crate::http::Request;
 ///         # Ok(None)
 ///     }
 ///
-///     async fn write(&self, id: &str, payload: String, lifetime: Duration, _identity: &Identity) -> laravel::Result<()> {
+///     async fn write(
+///         &self,
+///         id: &str,
+///         payload: String,
+///         lifetime: Duration,
+///         _identity: &Identity,
+///         _write: Write,
+///     ) -> laravel::Result<()> {
 ///         // set session:{id} 0 lifetime payload: Memcached expires it, so there's no garbage to collect...
 ///         # Ok(())
 ///     }
@@ -58,6 +65,14 @@ pub trait SessionStore: Send + Sync + 'static {
     /// use `lifetime`, and stores that keep who a session belongs to can
     /// use `identity`, from the request saving it.
     ///
+    /// `write` is [`Write::Existing`] when [`read`](Self::read) found the
+    /// session at the start of the request. Another request may have destroyed
+    /// the session since then, such as by logging out. If the store can write
+    /// only to a session that's still stored, it should, so the destroyed
+    /// session stays destroyed. The `database` driver does this. For
+    /// [`Write::New`], such as for a new or regenerated ID, the store creates
+    /// the session or overwrites an expired copy.
+    ///
     /// # Errors
     ///
     /// Fails when the store can't be written.
@@ -67,6 +82,7 @@ pub trait SessionStore: Send + Sync + 'static {
         payload: String,
         lifetime: Duration,
         identity: &Identity,
+        write: Write,
     ) -> impl Future<Output = Result<()>> + Send;
 
     /// Remove a session, such as after its ID was regenerated.
@@ -75,6 +91,21 @@ pub trait SessionStore: Send + Sync + 'static {
     ///
     /// Fails when the store can't be written. A missing session isn't an error.
     fn destroy(&self, id: &str) -> impl Future<Output = Result<()>> + Send;
+
+    /// Remove every session of the user whose ID is `user_id`, as
+    /// [`Identity::user_id`] gives it, except the session `except`. Laravel Omega
+    /// calls it when a user changes their password, after it writes the
+    /// current session. Does nothing by default, for stores that can't find
+    /// sessions by user. Those sessions stay stored, but they can't log the
+    /// user in, because they hold the old password's fingerprint.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written. The request carries on.
+    fn destroy_others(&self, user_id: &serde_json::Value, except: &str) -> impl Future<Output = Result<()>> + Send {
+        let _ = (user_id, except);
+        async { Ok(()) }
+    }
 
     /// Remove sessions idle longer than `lifetime`, now and then, as the
     /// session config's lottery decides. Does nothing by default, for
@@ -89,17 +120,37 @@ pub trait SessionStore: Send + Sync + 'static {
     }
 }
 
+/// Whether a [`SessionStore::write`] saves a session the request read, or a new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Write {
+    /// The request read the session from the store, though another request may have destroyed it since.
+    Existing,
+    /// The session is new, or has a regenerated ID, so the store hasn't seen it.
+    New,
+}
+
 impl<S: SessionStore> SessionStore for Arc<S> {
     async fn read(&self, id: &str, lifetime: Duration) -> Result<Option<String>> {
         self.as_ref().read(id, lifetime).await
     }
 
-    async fn write(&self, id: &str, payload: String, lifetime: Duration, identity: &Identity) -> Result<()> {
-        self.as_ref().write(id, payload, lifetime, identity).await
+    async fn write(
+        &self,
+        id: &str,
+        payload: String,
+        lifetime: Duration,
+        identity: &Identity,
+        write: Write,
+    ) -> Result<()> {
+        self.as_ref().write(id, payload, lifetime, identity, write).await
     }
 
     async fn destroy(&self, id: &str) -> Result<()> {
         self.as_ref().destroy(id).await
+    }
+
+    async fn destroy_others(&self, user_id: &serde_json::Value, except: &str) -> Result<()> {
+        self.as_ref().destroy_others(user_id, except).await
     }
 
     async fn collect_garbage(&self, lifetime: Duration) -> Result<()> {
@@ -108,12 +159,14 @@ impl<S: SessionStore> SessionStore for Arc<S> {
 }
 
 /// Who a session belongs to, as of the request saving it: the client's IP
-/// address and user agent. Stores may keep it so users can see where
-/// they're signed in, as the `database` driver does.
+/// address and user agent, and the ID of the user logged in with the
+/// default guard. Stores may keep it so users can see where they're signed
+/// in, as the `database` driver does.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Identity {
     ip_address: Option<IpAddr>,
     user_agent: Option<String>,
+    pub(super) user_id: Option<serde_json::Value>,
 }
 
 const USER_AGENT_LENGTH: usize = 500;
@@ -130,6 +183,7 @@ impl Identity {
         Self {
             ip_address: request.ip(),
             user_agent,
+            user_id: None,
         }
     }
 
@@ -141,6 +195,13 @@ impl Identity {
     /// The client's `User-Agent` header, up to its first 500 characters.
     pub fn user_agent(&self) -> Option<&str> {
         self.user_agent.as_deref()
+    }
+
+    /// The ID of the user logged in with the session through the default
+    /// [guard](crate::auth::Guards), as it serializes, such as a number or a
+    /// string. `None` for a guest.
+    pub fn user_id(&self) -> Option<&serde_json::Value> {
+        self.user_id.as_ref()
     }
 }
 
@@ -176,7 +237,14 @@ impl SessionStore for FileStore {
         Ok(tokio::fs::read_to_string(path).await.ok())
     }
 
-    async fn write(&self, id: &str, payload: String, _lifetime: Duration, _identity: &Identity) -> Result<()> {
+    async fn write(
+        &self,
+        id: &str,
+        payload: String,
+        _lifetime: Duration,
+        _identity: &Identity,
+        _write: Write,
+    ) -> Result<()> {
         static WRITES: AtomicU64 = AtomicU64::new(0);
 
         tokio::fs::create_dir_all(&self.directory).await?;
@@ -240,11 +308,19 @@ fn is_expired(modified: SystemTime, lifetime: Duration) -> bool {
 /// Clones share the sessions, which are lost when the process exits.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryStore {
-    sessions: Arc<Mutex<HashMap<String, (String, SystemTime)>>>,
+    sessions: Arc<Mutex<HashMap<String, Stored>>>,
+}
+
+/// A session in a [`MemoryStore`]: its payload, when it was written, and its user's ID.
+#[derive(Debug)]
+struct Stored {
+    payload: String,
+    written: SystemTime,
+    user_id: Option<serde_json::Value>,
 }
 
 impl MemoryStore {
-    fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<String, (String, SystemTime)>> {
+    fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<String, Stored>> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -254,13 +330,24 @@ impl SessionStore for MemoryStore {
         Ok(self
             .sessions()
             .get(id)
-            .filter(|(_, written)| !is_expired(*written, lifetime))
-            .map(|(payload, _)| payload.clone()))
+            .filter(|stored| !is_expired(stored.written, lifetime))
+            .map(|stored| stored.payload.clone()))
     }
 
-    async fn write(&self, id: &str, payload: String, _lifetime: Duration, _identity: &Identity) -> Result<()> {
-        self.sessions()
-            .insert(id.to_owned(), (payload, crate::clock::system_now()));
+    async fn write(
+        &self,
+        id: &str,
+        payload: String,
+        _lifetime: Duration,
+        identity: &Identity,
+        _write: Write,
+    ) -> Result<()> {
+        let stored = Stored {
+            payload,
+            written: crate::clock::system_now(),
+            user_id: identity.user_id().cloned(),
+        };
+        self.sessions().insert(id.to_owned(), stored);
         Ok(())
     }
 
@@ -269,9 +356,15 @@ impl SessionStore for MemoryStore {
         Ok(())
     }
 
+    async fn destroy_others(&self, user_id: &serde_json::Value, except: &str) -> Result<()> {
+        self.sessions()
+            .retain(|id, stored| id == except || stored.user_id.as_ref() != Some(user_id));
+        Ok(())
+    }
+
     async fn collect_garbage(&self, lifetime: Duration) -> Result<()> {
         self.sessions()
-            .retain(|_, (_, written)| !is_expired(*written, lifetime));
+            .retain(|_, stored| !is_expired(stored.written, lifetime));
         Ok(())
     }
 }
@@ -284,8 +377,10 @@ pub(super) trait ErasedStore: Send + Sync {
         payload: String,
         lifetime: Duration,
         identity: &'a Identity,
+        write: Write,
     ) -> BoxFuture<'a, Result<()>>;
     fn destroy<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<()>>;
+    fn destroy_others<'a>(&'a self, user_id: &'a serde_json::Value, except: &'a str) -> BoxFuture<'a, Result<()>>;
     fn collect_garbage(&self, lifetime: Duration) -> BoxFuture<'_, Result<()>>;
 }
 
@@ -300,12 +395,17 @@ impl<S: SessionStore> ErasedStore for S {
         payload: String,
         lifetime: Duration,
         identity: &'a Identity,
+        write: Write,
     ) -> BoxFuture<'a, Result<()>> {
-        Box::pin(SessionStore::write(self, id, payload, lifetime, identity))
+        Box::pin(SessionStore::write(self, id, payload, lifetime, identity, write))
     }
 
     fn destroy<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<()>> {
         Box::pin(SessionStore::destroy(self, id))
+    }
+
+    fn destroy_others<'a>(&'a self, user_id: &'a serde_json::Value, except: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(SessionStore::destroy_others(self, user_id, except))
     }
 
     fn collect_garbage(&self, lifetime: Duration) -> BoxFuture<'_, Result<()>> {
@@ -317,7 +417,7 @@ impl<S: SessionStore> ErasedStore for S {
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use super::{FileStore, Identity, MemoryStore, SessionStore, is_expired};
+    use super::{FileStore, Identity, MemoryStore, SessionStore, Write, is_expired};
 
     const HOUR: Duration = Duration::from_secs(3600);
 
@@ -325,7 +425,7 @@ mod tests {
     async fn memory_stores_keep_sessions_until_they_expire() {
         let store = MemoryStore::default();
         store
-            .write("abc", "payload".to_owned(), HOUR, &Identity::default())
+            .write("abc", "payload".to_owned(), HOUR, &Identity::default(), Write::New)
             .await
             .unwrap();
 
@@ -337,11 +437,11 @@ mod tests {
     async fn memory_stores_destroy_and_collect_sessions() {
         let store = MemoryStore::default();
         store
-            .write("kept", "{}".to_owned(), HOUR, &Identity::default())
+            .write("kept", "{}".to_owned(), HOUR, &Identity::default(), Write::New)
             .await
             .unwrap();
         store
-            .write("destroyed", "{}".to_owned(), HOUR, &Identity::default())
+            .write("destroyed", "{}".to_owned(), HOUR, &Identity::default(), Write::New)
             .await
             .unwrap();
         store.destroy("destroyed").await.unwrap();
@@ -351,6 +451,32 @@ mod tests {
 
         store.collect_garbage(Duration::ZERO).await.unwrap();
         assert!(store.sessions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn memory_stores_destroy_a_users_other_sessions() {
+        let store = MemoryStore::default();
+        let user = |id: u64| Identity {
+            user_id: Some(id.into()),
+            ..Identity::default()
+        };
+        for (id, identity) in [
+            ("current", user(7)),
+            ("other", user(7)),
+            ("someone", user(8)),
+            ("guest", Identity::default()),
+        ] {
+            store
+                .write(id, "{}".to_owned(), HOUR, &identity, Write::New)
+                .await
+                .unwrap();
+        }
+
+        store.destroy_others(&7.into(), "current").await.unwrap();
+
+        let mut kept: Vec<_> = store.sessions().keys().cloned().collect();
+        kept.sort();
+        assert_eq!(kept, ["current", "guest", "someone"]);
     }
 
     #[tokio::test]
@@ -375,7 +501,7 @@ mod tests {
         let store = FileStore::new(&directory);
 
         store
-            .write("abc", "payload".to_owned(), HOUR, &Identity::default())
+            .write("abc", "payload".to_owned(), HOUR, &Identity::default(), Write::New)
             .await
             .unwrap();
         assert_eq!(store.read("abc", HOUR).await.unwrap().as_deref(), Some("payload"));
@@ -399,7 +525,11 @@ mod tests {
             let writes = payloads.iter().map(|payload| {
                 let store = store.clone();
                 let payload = payload.clone();
-                tokio::spawn(async move { store.write("abc", payload, HOUR, &Identity::default()).await })
+                tokio::spawn(async move {
+                    store
+                        .write("abc", payload, HOUR, &Identity::default(), Write::New)
+                        .await
+                })
             });
 
             for write in futures_util::future::join_all(writes).await {

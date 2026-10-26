@@ -1242,3 +1242,14 @@ mod transactions {
         .await
     }
 }
+
+mod shadowed_prelude {
+    #[expect(dead_code, reason = "it only shadows the prelude's `Ok`")]
+    struct Ok;
+
+    #[derive(laravel::event::Event)]
+    #[event(broadcast(public = "orders"))]
+    pub struct Placed {
+        pub id: u64,
+    }
+}

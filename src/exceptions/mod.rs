@@ -47,7 +47,7 @@ use crate::validation::InvalidInput;
 ///     BelowMinimum(u64),
 ///
 ///     // No status, so a `500`...
-///     #[error("The payment provider failed")]
+///     #[error("the payment provider failed")]
 ///     Provider,
 /// }
 /// ```
@@ -66,6 +66,7 @@ pub use laravel_omega_macros::Status;
 pub use inventory as __inventory;
 
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct __Status {
     pub of: fn(&Error) -> Option<StatusCode>,
 }
@@ -515,7 +516,8 @@ pub(crate) struct Handled {
     pub(crate) reported: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+// Not `Debug`, since formatting the reports under their lock would format application errors...
+#[derive(Clone, Default)]
 pub(crate) struct RecordReports(pub(crate) Arc<std::sync::Mutex<Vec<Arc<Error>>>>);
 
 #[cfg(feature = "inertia")]

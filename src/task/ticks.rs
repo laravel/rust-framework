@@ -89,14 +89,14 @@ impl Ticks {
     pub(crate) fn validate(&self) -> Result<(), String> {
         for (index, tick) in self.ticks.iter().enumerate() {
             tick.validate()
-                .map_err(|error| format!("Tick `{}`: {error}", tick.label()))?;
+                .map_err(|error| format!("tick `{}`: {error}", tick.label()))?;
 
             if let Some(name) = &tick.name
                 && self.ticks[..index]
                     .iter()
                     .any(|other| other.name.as_ref() == Some(name))
             {
-                return Err(format!("Two ticks are named `{name}`: give each a name of its own"));
+                return Err(format!("two ticks are named `{name}`: give each a name of its own"));
             }
         }
         Ok(())

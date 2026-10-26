@@ -161,6 +161,6 @@ let ordered = str::uuid7();          // a version 7 UUID, which sorts by time
 let ulid = str::ulid();              // a ULID, such as 01K7XRWX0E4CMFRGZ8F5T0XFJN
 ```
 
-`password` includes at least one letter, one digit, and one symbol when it's at least three characters long. `uuid7` and `ulid` start with the system time in milliseconds, so IDs created later sort after earlier ones, which keeps database indexes compact. They return the `Uuid` and `Ulid` types, which `laravel::str` re-exports. Laravel Omega's database layer and route parameters accept both.
+`password` includes at least one letter, one digit, and one symbol when it's at least three characters long. `uuid7` and `ulid` start with the system time in milliseconds, so they sort by the millisecond they were created in, which keeps database indexes compact. IDs from the same millisecond sort in random order. They return the `Uuid` and `Ulid` types, which `laravel::str` re-exports. Laravel Omega's database layer and route parameters accept both.
 
 These functions panic if the operating system can't provide random numbers.

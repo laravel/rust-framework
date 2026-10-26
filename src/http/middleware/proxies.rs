@@ -47,9 +47,26 @@ const FORWARDED_HEADERS: [&str; 6] = [
     "x-forwarded-proto",
 ];
 
+/// A proxy given to [`MiddlewareConfig::try_trust_proxies`](super::MiddlewareConfig::try_trust_proxies)
+/// isn't an IP address or network.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{0}` isn't an IP address or network, such as `10.0.0.0/8`")]
+pub struct InvalidProxy(String);
+
 impl TrustProxies {
     #[track_caller]
     pub(crate) fn at<I, S>(proxies: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        match Self::try_at(proxies) {
+            Ok(trusted) => trusted,
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    pub(crate) fn try_at<I, S>(proxies: I) -> Result<Self, InvalidProxy>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
@@ -60,22 +77,22 @@ impl TrustProxies {
             let proxy = proxy.as_ref().trim();
 
             if proxy == "*" {
-                return Self {
+                return Ok(Self {
                     proxies: Proxies::All,
                     laravel_cloud: false,
-                };
+                });
             }
 
-            let Ok(network) = IpNet::from_str(proxy).or_else(|_| IpAddr::from_str(proxy).map(IpNet::from)) else {
-                panic!("`{proxy}` isn't an IP address or network, such as `10.0.0.0/8`")
-            };
+            let network = IpNet::from_str(proxy)
+                .or_else(|_| IpAddr::from_str(proxy).map(IpNet::from))
+                .map_err(|_| InvalidProxy(proxy.to_owned()))?;
             networks.push(network);
         }
 
-        Self {
+        Ok(Self {
             proxies: Proxies::Networks(networks),
             laravel_cloud: false,
-        }
+        })
     }
 
     pub(crate) const fn on_laravel_cloud(mut self, laravel_cloud: bool) -> Self {

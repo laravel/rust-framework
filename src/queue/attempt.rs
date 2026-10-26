@@ -166,7 +166,7 @@ impl Attempt {
             self.fail(Error::msg(
                 500,
                 format!(
-                    "The job [{}] added jobs to its batch, but it isn't one of a batch's jobs",
+                    "the job `{}` added jobs to its batch, but it isn't one of a batch's jobs",
                     self.name
                 ),
             ));

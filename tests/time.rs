@@ -54,6 +54,21 @@ async fn frozen_time_stands_still_until_it_travels_back() {
     assert!(now(&app).await > frozen);
 }
 
+#[tokio::test]
+async fn time_can_travel_to_the_unix_epoch() {
+    let app = app();
+
+    app.travel_to(laravel::time::Timestamp::UNIX_EPOCH);
+
+    assert_eq!(now(&app).await.timestamp(), laravel::time::Timestamp::UNIX_EPOCH);
+}
+
+#[test]
+#[should_panic(expected = "tests can only travel to times between 1970 and 2554, not 1969-12-31T23:59:59Z")]
+fn traveling_before_1970_names_the_time() {
+    app().travel_to(laravel::time::Timestamp::from_second(-1).unwrap());
+}
+
 #[test]
 fn dates_serialize_as_text() {
     let created_at: laravel::time::Timestamp = "2026-10-05T19:30:00Z".parse().unwrap();
@@ -193,7 +208,7 @@ mod dates {
     }
 
     #[test]
-    #[should_panic(expected = "The date can't be formatted with `%H`")]
+    #[should_panic(expected = "the date can't be formatted with `%H`")]
     fn formatting_a_time_of_day_from_a_date_panics() {
         let _ = civil::date(2026, 10, 5).format("%H");
     }

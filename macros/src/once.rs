@@ -1,22 +1,15 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{FnArg, ItemFn, Type};
+use syn::{FnArg, ItemFn, Pat, Type};
+
+use crate::syntax;
 
 pub(crate) fn expand(function: ItemFn) -> syn::Result<TokenStream> {
     let signature = &function.sig;
-    if signature.asyncness.is_none()
-        || signature.unsafety.is_some()
-        || signature.constness.is_some()
-        || signature.abi.is_some()
-        || !signature.generics.params.is_empty()
-        || signature.generics.where_clause.is_some()
-        || signature.variadic.is_some()
-    {
-        return Err(syn::Error::new_spanned(
-            signature,
-            "`once` requires a safe async function without generic parameters",
-        ));
-    }
+    syntax::require_async(
+        signature,
+        "`once` requires a safe async function without generic parameters",
+    )?;
 
     let mut parameters = Vec::new();
     let mut bindings = Vec::new();
@@ -33,7 +26,10 @@ pub(crate) fn expand(function: ItemFn) -> syn::Result<TokenStream> {
                 "`once` remembers results by the function's arguments, which must be owned values, such as a `String` rather than a `&str`",
             ));
         }
-        let binding = format_ident!("__laravel_argument_{index}");
+        let binding = match &*argument.pat {
+            Pat::Ident(pattern) if pattern.by_ref.is_none() && pattern.subpat.is_none() => pattern.ident.clone(),
+            _ => format_ident!("__laravel_argument_{index}"),
+        };
         let ty = &argument.ty;
         parameters.push(quote!(#binding: #ty));
         bindings.push(binding);
@@ -108,6 +104,19 @@ mod tests {
             let error = expand(syn::parse_str(input).unwrap()).unwrap_err();
             assert!(error.to_string().contains(message), "{input}: {error}");
         }
+    }
+
+    #[test]
+    fn the_signature_keeps_plain_parameter_names() {
+        let input = "async fn user(mut id: u64, (team, role): (u64, String)) -> User {}";
+        let output = expand(syn::parse_str(input).unwrap()).unwrap();
+        let function: ItemFn = syn::parse2(output).unwrap();
+        let signature = &function.sig;
+
+        assert_eq!(
+            quote!(#signature).to_string(),
+            quote!(async fn user(id: u64, __laravel_argument_1: (u64, String)) -> User).to_string()
+        );
     }
 
     #[test]

@@ -148,8 +148,8 @@ async fn events_are_asserted_not_dispatched_by_what_they_carry() {
         assert_eq!(
             matched.downcast_ref::<String>().map(String::as_str),
             Some(
-                "Unexpected event `integration::event_fakes::OrderPlaced` matching the predicate: \
-                 1 of 1 recorded event(s) of this type match."
+                "unexpected event `integration::event_fakes::OrderPlaced` matching the predicate: \
+                 1 of 1 recorded event(s) of this type match"
             )
         );
     })
@@ -425,7 +425,7 @@ async fn assertion_failures_name_the_event_and_observed_count() {
             events.assert_dispatched_where::<OrderPlaced>(|event| event.id == 0)
         }))
         .unwrap_err();
-        assert!(message(error).contains("Recorded 1 event(s)"));
+        assert!(message(error).contains("recorded 1 event(s)"));
         let error = catch_unwind(AssertUnwindSafe(|| events.assert_not_dispatched::<OrderPlaced>())).unwrap_err();
         assert!(message(error).contains("recorded 1"));
         let error = catch_unwind(AssertUnwindSafe(|| events.assert_nothing_dispatched())).unwrap_err();

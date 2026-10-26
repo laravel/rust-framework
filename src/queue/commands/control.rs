@@ -98,7 +98,7 @@ impl Continue {
             console.info(format!("{paused} isn't paused."));
         }
         if store.has(ALL_PAUSED).await? {
-            console.warn("All queues are still paused. Continue them with [queue:continue --all].");
+            console.warn("All queues are still paused. Continue them with `queue:continue --all`.");
         }
         Ok(())
     }
@@ -137,7 +137,7 @@ impl fmt::Display for Paused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::All => f.write_str("All queues"),
-            Self::Queue { connection, queue } => write!(f, "Queue [{connection}:{queue}]"),
+            Self::Queue { connection, queue } => write!(f, "Queue `{connection}:{queue}`"),
         }
     }
 }
@@ -149,15 +149,15 @@ fn shared_store(console: &mut Console) -> Result<Repository> {
             return Err(Error::msg(
                 500,
                 format!(
-                    "The default cache store [{}] keeps nothing, so no worker would see this. Set [CACHE_STORE] \
-                     to a shared store, such as [database] or [redis].",
+                    "the default cache store `{}` keeps nothing, so no worker would see this; set `CACHE_STORE` \
+                     to a shared store, such as `database` or `redis`",
                     cache.default
                 ),
             ));
         }
         Some(StoreConfig::Memory) => console.warn(format!(
-            "The default cache store [{}] is kept in this process's memory, so workers in other processes won't \
-             see this. Set [CACHE_STORE] to a shared store, such as [database] or [redis].",
+            "The default cache store `{}` is kept in this process's memory, so workers in other processes won't \
+             see this. Set `CACHE_STORE` to a shared store, such as `database` or `redis`.",
             cache.default
         )),
         _ => {}
@@ -211,7 +211,7 @@ impl Signals {
                     let paused = all || value.is_some();
                     if paused != *was_paused {
                         console.info(format!(
-                            "Queue [{queue}] {}.",
+                            "Queue `{queue}` {}.",
                             if paused { "paused" } else { "resumed" }
                         ));
                         *was_paused = paused;

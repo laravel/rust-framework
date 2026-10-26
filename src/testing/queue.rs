@@ -196,7 +196,7 @@ impl TestJobResult {
     pub fn assert_batch_cancelled(&self) -> &Self {
         assert!(
             self.cancelled_batch,
-            "Expected job `{}` to cancel its batch, but it {} without cancelling it.",
+            "expected job `{}` to cancel its batch, but it {} without cancelling it",
             self.job,
             self.ended(),
         );
@@ -223,7 +223,7 @@ impl TestJobResult {
     pub fn assert_succeeded(&self) -> &Self {
         assert!(
             matches!(self.outcome, Outcome::Succeeded),
-            "Expected job `{}` to succeed, but it {}.",
+            "expected job `{}` to succeed, but it {}",
             self.job,
             self.ended(),
         );
@@ -239,7 +239,7 @@ impl TestJobResult {
     pub fn assert_released(&self) -> &Self {
         assert!(
             matches!(self.outcome, Outcome::Released(_)),
-            "Expected job `{}` to be released, but it {}.",
+            "expected job `{}` to be released, but it {}",
             self.job,
             self.ended(),
         );
@@ -256,7 +256,7 @@ impl TestJobResult {
         let expected = crate::clock::exact_duration(delay);
         assert!(
             matches!(self.outcome, Outcome::Released(delay) if delay == expected),
-            "Expected job `{}` to be released for {expected:?}, but it {}.",
+            "expected job `{}` to be released for {expected:?}, but it {}",
             self.job,
             self.ended(),
         );
@@ -272,7 +272,7 @@ impl TestJobResult {
     pub fn assert_deleted(&self) -> &Self {
         assert!(
             matches!(self.outcome, Outcome::Deleted),
-            "Expected job `{}` to be deleted, but it {}.",
+            "expected job `{}` to be deleted, but it {}",
             self.job,
             self.ended(),
         );
@@ -288,7 +288,7 @@ impl TestJobResult {
     pub fn assert_failed(&self) -> &Self {
         assert!(
             self.error().is_some(),
-            "Expected job `{}` to fail, but it {}.",
+            "expected job `{}` to fail, but it {}",
             self.job,
             self.ended(),
         );
@@ -304,7 +304,7 @@ impl TestJobResult {
     pub fn assert_failed_with<E: StdError + Send + Sync + 'static>(&self) -> &Self {
         assert!(
             self.error().is_some_and(Error::is::<E>),
-            "Expected job `{}` to fail with `{}`, but it {}.",
+            "expected job `{}` to fail with `{}`, but it {}",
             self.job,
             std::any::type_name::<E>(),
             self.ended(),
@@ -496,7 +496,7 @@ impl TestCallbackResult {
     pub fn assert_succeeded(&self) -> &Self {
         if let Err(error) = &self.result {
             panic!(
-                "Expected callback `{}` to succeed, but it failed: {error}",
+                "expected callback `{}` to succeed, but it failed: {error}",
                 self.callback
             );
         }
@@ -512,7 +512,7 @@ impl TestCallbackResult {
     pub fn assert_failed(&self) -> &Self {
         assert!(
             self.result.is_err(),
-            "Expected callback `{}` to fail, but it succeeded.",
+            "expected callback `{}` to fail, but it succeeded",
             self.callback
         );
         self

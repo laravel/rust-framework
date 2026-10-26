@@ -110,7 +110,7 @@ impl Options {
                                 || channel.path.is_ident("private")
                                 || channel.path.is_ident("presence")
                             {
-                                let kind = channel.path.get_ident().unwrap().clone();
+                                let kind = channel.path.get_ident().expect("the path is a channel kind").clone();
                                 broadcast.channels.push((kind, channel.value()?.parse()?));
                             } else {
                                 return Err(channel.error("expected `public`, `private`, `presence`, or `name`"));
@@ -188,7 +188,7 @@ impl Broadcast {
             if skip || !matches!(field.vis, Visibility::Public(_)) {
                 continue;
             }
-            let ident = field.ident.as_ref().unwrap();
+            let ident = field.ident.as_ref().expect("broadcast events have named fields");
             let key = rename.unwrap_or_else(|| LitStr::new(ident.to_string().trim_start_matches("r#"), ident.span()));
             if !keys.insert(key.value()) {
                 return Err(syn::Error::new_spanned(key, "duplicate broadcast payload key"));
@@ -219,7 +219,7 @@ impl Broadcast {
                 #[automatically_derived]
                 impl ::laravel::broadcast::Broadcast for #name {
                     fn broadcast_on(&self) -> ::laravel::Result<::std::vec::Vec<::laravel::broadcast::Channel>> {
-                        Ok(::std::vec![#(#channels),*])
+                        ::laravel::Result::Ok(::std::vec![#(#channels),*])
                     }
                     #broadcast_name
                 }
@@ -234,7 +234,7 @@ impl Broadcast {
                 fn __payload(&self) -> ::laravel::Result<::laravel::broadcast::__serde_json::Value> {
                     let #mutable payload = ::laravel::broadcast::__serde_json::Map::new();
                     #(#payload)*
-                    Ok(::laravel::broadcast::__serde_json::Value::Object(payload))
+                    ::laravel::Result::Ok(::laravel::broadcast::__serde_json::Value::Object(payload))
                 }
             }
             #implementation

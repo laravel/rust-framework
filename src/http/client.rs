@@ -46,7 +46,7 @@ mod template;
 use http::Method;
 
 pub use self::attachment::Attachment;
-pub use self::error::{ConnectionError, DecodeError, Error};
+pub use self::error::{ConnectionError, DecodeError, Error, InvalidRequest};
 pub(crate) use self::fake::Fakes;
 pub use self::fake::{FakeHandler, FakeResponse, HttpFake, Sequence, failed_connection, fake, response, sequence};
 pub use self::pending::PendingRequest;
@@ -56,6 +56,9 @@ pub use self::retry::Backoff;
 pub use self::service::Client;
 pub(crate) use self::service::ClientServiceProvider;
 pub use self::stream::{ServerSentEvent, StreamedResponse};
+/// The [reqwest](https://docs.rs/reqwest) crate the client is built on, for naming its types in
+/// [`configure_transport`](Client::configure_transport) callbacks.
+pub use reqwest;
 
 /// Start a `GET` request.
 ///

@@ -1,3 +1,4 @@
+use std::fmt;
 use std::future::IntoFuture;
 use std::marker::PhantomData;
 use std::panic::Location;
@@ -5,7 +6,7 @@ use std::panic::Location;
 use futures_util::future::BoxFuture;
 use serde::Serialize;
 
-use super::{Channel, Message, Options, deliver, encode_payload, validate_name};
+use super::{Channel, Exclude, Message, Options, deliver, encode_payload, validate_name};
 use crate::Result;
 use crate::context::Context;
 
@@ -44,6 +45,7 @@ pub fn presence(name: impl Into<String>) -> PendingChannel {
 
 /// A channel for a one-off message. Call [`send`](Self::send) or [`send_now`](Self::send_now),
 /// then set delivery options on the returned [`PendingSend`].
+#[derive(Debug)]
 #[must_use = "a channel broadcast is sent only when send or send_now is awaited"]
 pub struct PendingChannel {
     channel: Result<Channel>,
@@ -77,7 +79,6 @@ impl PendingChannel {
             payload,
             now: false,
             options: Options::default(),
-            others: false,
             lifetime: PhantomData,
         }
     }
@@ -110,8 +111,18 @@ pub struct PendingSend<'a, P> {
     payload: P,
     now: bool,
     options: Options,
-    others: bool,
     lifetime: PhantomData<&'a ()>,
+}
+
+impl<P> fmt::Debug for PendingSend<'_, P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingSend")
+            .field("channel", &self.channel)
+            .field("name", &self.name)
+            .field("now", &self.now)
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<P> PendingSend<'_, P> {
@@ -119,7 +130,7 @@ impl<P> PendingSend<'_, P> {
     /// Without a header, nobody is excluded. A malformed header fails the send.
     /// Overrides a previous call to `except_socket`.
     pub fn to_others(mut self) -> Self {
-        self.others = true;
+        self.options.exclude = Exclude::Others;
         self
     }
 
@@ -127,8 +138,7 @@ impl<P> PendingSend<'_, P> {
     /// Overrides a previous call to `to_others`. An ID without the form
     /// `digits.digits` fails the send when awaited.
     pub fn except_socket(mut self, socket: impl Into<String>) -> Self {
-        self.options.socket = Some(socket.into());
-        self.others = false;
+        self.options.exclude = Exclude::Socket(socket.into());
         self
     }
 
@@ -159,7 +169,7 @@ impl<'a, P: Serialize + Send + 'a> IntoFuture for PendingSend<'a, P> {
         Box::pin(async move {
             let context = Context::expect_for("laravel::broadcast::send()", self.caller);
             let channel = self.channel?;
-            self.options.resolve_socket(&context, self.others)?;
+            self.options.resolve_socket(&context)?;
             validate_name(&self.name)?;
             let message = Message {
                 name: self.name,

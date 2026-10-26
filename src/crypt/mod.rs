@@ -99,6 +99,7 @@ pub fn decrypt<T: DeserializeOwned>(payload: &str) -> crate::Result<T> {
 
 /// An encryption cipher.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Cipher {
     /// AES-128 in CBC mode, with an HMAC-SHA256 MAC.
     Aes128Cbc,
@@ -229,7 +230,10 @@ impl Encrypter {
     /// Panics when the operating system can't provide random bytes.
     #[must_use]
     pub fn generate_key(cipher: Cipher) -> String {
-        let key = random_bytes(cipher.key_size()).unwrap_or_else(|error| panic!("{error}"));
+        let mut key = vec![0; cipher.key_size()];
+        getrandom::fill(&mut key).unwrap_or_else(|error| {
+            panic!("couldn't generate an application key: the operating system couldn't provide random bytes ({error})")
+        });
 
         format!("base64:{}", BASE64.encode(key))
     }
@@ -391,15 +395,20 @@ impl fmt::Debug for Encrypter {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct AppEncrypter(Arc<Result<Encrypter, KeyError>>);
+pub(crate) struct AppEncrypter(Result<Arc<Encrypter>, KeyError>);
 
 impl AppEncrypter {
     pub(crate) fn new(encrypter: Result<Encrypter, KeyError>) -> Self {
-        Self(Arc::new(encrypter))
+        Self(encrypter.map(Arc::new))
     }
 
     pub(crate) fn get(&self) -> Result<&Encrypter, KeyError> {
-        self.0.as_ref().as_ref().map_err(Clone::clone)
+        self.0.as_deref().map_err(Clone::clone)
+    }
+
+    /// The encrypter for keeping past a borrow, sharing its keys rather than copying them.
+    pub(crate) fn shared(&self) -> Result<Arc<Encrypter>, KeyError> {
+        self.0.clone()
     }
 }
 
@@ -513,16 +522,17 @@ fn gcm_decrypt<C: KeyInit + AeadInOut>(key: &[u8], iv: &[u8], ciphertext: &[u8],
 
 /// The application key is missing or invalid.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum KeyError {
     /// There's no `APP_KEY`.
-    #[error("No application encryption key has been specified. Run `cargo run -- key:generate` to create one.")]
+    #[error("no application encryption key has been specified; run `cargo run -- key:generate` to create one")]
     Missing,
     /// The key isn't valid base64.
-    #[error("The application encryption key isn't valid base64.")]
+    #[error("the application encryption key isn't valid base64")]
     InvalidEncoding,
     /// The key isn't the cipher's key size.
     #[error(
-        "The application encryption key is {length} bytes, but {cipher} needs {}. Run `cargo run -- key:generate` to create a new one.",
+        "the application encryption key is {length} bytes, but {cipher} needs {}; run `cargo run -- key:generate` to create a new one",
         .cipher.key_size()
     )]
     InvalidLength {
@@ -533,7 +543,7 @@ pub enum KeyError {
     },
     /// A previous key isn't valid base64, or isn't the cipher's key size.
     #[error(
-        "Key {position} of `APP_PREVIOUS_KEYS` isn't a valid {cipher} key. List previous keys as they were set in `APP_KEY`, with their `base64:` prefix."
+        "key {position} of `APP_PREVIOUS_KEYS` isn't a valid {cipher} key; list previous keys as they were set in `APP_KEY`, with their `base64:` prefix"
     )]
     InvalidPreviousKey {
         /// The cipher.
@@ -543,27 +553,29 @@ pub enum KeyError {
     },
     /// The cipher isn't supported.
     #[error(
-        "The cipher `{0}` isn't supported. Supported ciphers are: aes-128-cbc, aes-256-cbc, aes-128-gcm, aes-256-gcm."
+        "the cipher `{0}` isn't supported; supported ciphers are: aes-128-cbc, aes-256-cbc, aes-128-gcm, aes-256-gcm"
     )]
     UnsupportedCipher(String),
 }
 
 /// A value couldn't be encrypted.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum EncryptError {
     /// The value couldn't be serialized as JSON.
-    #[error("Could not encrypt the data: {0}")]
+    #[error("couldn't serialize the data for encryption")]
     Serialize(#[from] serde_json::Error),
     /// The operating system couldn't provide random bytes for the IV.
-    #[error("Could not encrypt the data: the operating system couldn't provide random bytes ({0})")]
+    #[error("couldn't encrypt the data: the operating system couldn't provide random bytes ({0})")]
     Random(getrandom::Error),
     /// The cipher failed.
-    #[error("Could not encrypt the data.")]
+    #[error("couldn't encrypt the data")]
     Failed,
 }
 
 /// A payload couldn't be decrypted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum DecryptError {
     /// The payload isn't an encrypted payload.
     #[error("The payload is invalid.")]

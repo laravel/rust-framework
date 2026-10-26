@@ -66,11 +66,11 @@ impl Domain {
                 Label::Parameter(name) => {
                     let value = params
                         .take(name)
-                        .ok_or_else(|| Error::msg(500, format!("Missing domain parameter `{name}`")))?;
+                        .ok_or_else(|| Error::msg(500, format!("missing domain parameter `{name}`")))?;
                     if !is_label(&value) {
                         return Err(Error::msg(
                             500,
-                            format!("Domain parameter `{name}` must be a single host label"),
+                            format!("domain parameter `{name}` must be a single host label"),
                         ));
                     }
                     value.to_ascii_lowercase()

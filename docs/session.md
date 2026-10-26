@@ -73,7 +73,7 @@ Every request with a session writes its row, so each row describes the session a
 | Column | Holds |
 | --- | --- |
 | `id` | The session ID. |
-| `user_id` | The signed-in user. It's always `NULL` for now. The column is there for authentication, which Laravel Omega doesn't have yet. If your users have UUIDs, make it a `UUID` or `CHAR(36)` column instead. |
+| `user_id` | The ID of the user logged in through the default [session guard](authentication.md#registering-a-guard), or `NULL` for a guest. If your users have UUIDs, make it a `UUID` or `CHAR(36)` column instead. |
 | `ip_address` | The client's IP address, as `request.ip()` reports it, through a [trusted proxy](middleware.md#trusting-proxies) when there is one. |
 | `user_agent` | The client's `User-Agent` header, up to its first 500 characters. |
 | `payload` | The session's data as JSON, encrypted when `SESSION_ENCRYPT=true`. |
@@ -82,6 +82,10 @@ Every request with a session writes its row, so each row describes the session a
 Together, these let you show users where they're signed in. The indexes speed up finding a user's sessions and deleting expired ones. IP addresses and user agents are personal data, and `SESSION_ENCRYPT` encrypts only the payload, so protect the table as you would any other personal data.
 
 `SESSION_CONNECTION` names the [database connection](database.md#configuration) to use and falls back to the default connection. `SESSION_TABLE` names the table, `sessions` by default. The table name may be qualified by its schema, such as `app.sessions`, and may contain only letters, digits, and underscores. Any other name stops the application from starting. Laravel Omega always reads sessions from the writer, never a [read replica](database.md#read-and-write-connections), so a request sees what the previous one stored, and session queries never join a transaction you have open.
+
+A request updates its session's row only if the row existed when the request read the session. If another request deletes the row in the meantime, such as by logging out, the row stays deleted. The next request with the old session cookie starts a new session.
+
+When a user changes their password with [`update_password`](authentication.md#changing-a-password), Laravel Omega deletes the rows of the user's other sessions. The table then lists only the sessions that can still log the user in.
 
 Laravel Omega treats a session that has been idle longer than `SESSION_LIFETIME` as missing. Its row stays in the table until cleanup. On 2 in 100 requests, the `lottery` setting's default, the request first deletes every expired session and then runs as usual.
 
@@ -235,9 +239,12 @@ To keep sessions somewhere the built-in drivers don't cover, such as Memcached, 
 | Method | Contract |
 | --- | --- |
 | `read(id, lifetime)` | Return the opaque stored payload as `Some(String)`, or `None` for a missing or expired session. Storage failures return an error. |
-| `write(id, payload, lifetime, identity)` | Persist the payload and refresh its lifetime. `identity` has the client's `ip_address()` and `user_agent()`, for stores that keep them. Storage failures return an error. |
+| `write(id, payload, lifetime, identity, write)` | Persist the payload and refresh its lifetime. `identity` has the client's `ip_address()` and `user_agent()`, for stores that keep them. `write` is `Write::Existing` when `read` found the session at the start of the request, and `Write::New` otherwise. Storage failures return an error. |
 | `destroy(id)` | Remove the session. Destroying a session that's already missing succeeds. |
+| `destroy_others(user_id, except)` | Optionally remove the user's sessions other than `except`, after a password change. `user_id` matches what `identity.user_id()` returned when `write` stored the session. The default does nothing. Laravel Omega logs failures without failing the request. |
 | `collect_garbage(lifetime)` | Optionally remove expired sessions. The default does nothing. Laravel Omega logs failures without failing the request. |
+
+A request can still be running when another request destroys its session, such as a logout in another tab. When the slower request writes, it stores the destroyed session again unless the store prevents it. If your store can write a key only when the key already exists, use that write for `Write::Existing`. For `Write::New`, create the session or overwrite an expired copy. The `database` driver works this way. The `file`, `memory`, and `redis` drivers always overwrite.
 
 The first three methods are required, and all of them are asynchronous. Stores are shared across requests, so they must be `Send + Sync + 'static`. Laravel Omega handles serialization, encryption, cookies, IDs, and flash data, so your store only saves payloads and returns them unchanged. Session IDs are 40 ASCII letters and digits, so they're safe to use in keys and file names.
 
@@ -259,7 +266,7 @@ use cloudflare_kv::Client as KvClient;
 use laravel::config::{Config, Env};
 use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
-use laravel::session::{Identity, SessionStore};
+use laravel::session::{Identity, SessionStore, Write};
 
 #[derive(Clone)]
 pub struct KvSessionConfig {
@@ -277,7 +284,14 @@ impl SessionStore for KvSessionStore {
         Ok(self.client.get(&format!("{}{id}", self.prefix)).await?)
     }
 
-    async fn write(&self, id: &str, payload: String, lifetime: Duration, _identity: &Identity) -> laravel::Result<()> {
+    async fn write(
+        &self,
+        id: &str,
+        payload: String,
+        lifetime: Duration,
+        _identity: &Identity,
+        _write: Write,
+    ) -> laravel::Result<()> {
         self.client.put(&format!("{}{id}", self.prefix), payload, lifetime).await?;
         Ok(())
     }

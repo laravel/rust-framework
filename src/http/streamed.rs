@@ -3,6 +3,7 @@ use std::panic::AssertUnwindSafe;
 
 use axum::body::{Body, Bytes};
 use axum::response::{IntoResponse, Response};
+use futures_util::future::BoxFuture;
 use futures_util::{FutureExt, Stream, StreamExt, stream};
 use http::{HeaderValue, header};
 use serde::Serialize;
@@ -38,6 +39,7 @@ use crate::exceptions::panic;
 #[must_use = "a streamed response does nothing unless it's returned"]
 pub struct Streamed {
     body: Body,
+    producer: Option<BoxFuture<'static, ()>>,
     headers: PendingHeaders,
 }
 
@@ -56,6 +58,7 @@ impl Streamed {
 
     /// Send what a producer sends, as it sends it. The producer runs in
     /// the request's context, so helpers such as `view()` work in it.
+    /// It starts once the response is returned.
     ///
     /// [`Sender::send`] fails once the client has gone, so `?` stops the
     /// producer without reporting anything. Any other error the
@@ -70,8 +73,7 @@ impl Streamed {
         let failures = sender.clone();
         let produced = produce(Sender(sender));
 
-        let context = Context::current();
-        let task = async move {
+        let producer = async move {
             let error = match AssertUnwindSafe(produced).catch_unwind().await {
                 Ok(Ok(())) => return,
                 Ok(Err(error)) if error.is::<ClientGone>() => return,
@@ -84,15 +86,14 @@ impl Streamed {
             }
             let _ = failures.send(Err(StreamFailed)).await;
         };
-        match context {
-            Some(context) => tokio::spawn(context.scope(task).instrument(tracing::Span::current())),
-            None => tokio::spawn(task.instrument(tracing::Span::current())),
-        };
 
         let chunks = stream::unfold(receiver, |mut receiver| async move {
             receiver.recv().await.map(|chunk| (chunk, receiver))
         });
-        Self::with_body(Body::from_stream(chunks))
+        Self {
+            producer: Some(producer.boxed()),
+            ..Self::with_body(Body::from_stream(chunks))
+        }
     }
 
     /// The response's content type, such as `text/markdown`, rather than
@@ -105,6 +106,7 @@ impl Streamed {
     fn with_body(body: Body) -> Self {
         Self {
             body,
+            producer: None,
             headers: PendingHeaders::default(),
         }
     }
@@ -112,6 +114,14 @@ impl Streamed {
 
 impl IntoResponse for Streamed {
     fn into_response(self) -> Response {
+        if let Some(producer) = self.producer {
+            let producer = producer.instrument(tracing::Span::current());
+            match Context::current() {
+                Some(context) => tokio::spawn(context.scope(producer)),
+                None => tokio::spawn(producer),
+            };
+        }
+
         let mut response = Response::new(self.body);
         let headers = response.headers_mut();
         headers.insert(

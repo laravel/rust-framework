@@ -184,7 +184,7 @@ mod tests {
         let reports = reports.0.lock().unwrap();
         assert_eq!(reports.len(), 1, "{reports:?}");
         let message = reports[0].to_string();
-        assert!(message.starts_with("Panic at src/context/body.rs:"), "{message}");
+        assert!(message.starts_with("panic at src/context/body.rs:"), "{message}");
         assert!(message.ends_with(": the stream broke"), "{message}");
     }
 

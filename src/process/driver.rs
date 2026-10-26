@@ -60,20 +60,20 @@ pub(super) async fn drive(
     while status.is_none() {
         tokio::select! {
             read = read(&mut stdout, &mut stdout_buffer), if stdout.is_some() => {
-                let read = read.with_context(|| format!("Failed to read the output of `{command}`"))?;
+                let read = read.with_context(|| format!("failed to read the output of `{command}`"))?;
                 if received(&mut sink, OutputKind::Stdout, &mut stdout, &stdout_buffer[..read]) {
                     idle_deadline = idle_timeout.and_then(|timeout| Instant::now().checked_add(timeout));
                 }
             }
             read = read(&mut stderr, &mut stderr_buffer), if stderr.is_some() => {
-                let read = read.with_context(|| format!("Failed to read the error output of `{command}`"))?;
+                let read = read.with_context(|| format!("failed to read the error output of `{command}`"))?;
                 if received(&mut sink, OutputKind::Stderr, &mut stderr, &stderr_buffer[..read]) {
                     idle_deadline = idle_timeout.and_then(|timeout| Instant::now().checked_add(timeout));
                 }
             }
             () = &mut write_input, if writing => writing = false,
             exited = child.0.wait() => {
-                status = Some(exited.with_context(|| format!("Failed to wait for `{command}`"))?);
+                status = Some(exited.with_context(|| format!("failed to wait for `{command}`"))?);
             }
             control = receive(&mut controls), if controls.is_some() => match control {
                 Some(Control::Signal(signal)) => send(&child, signal),
@@ -90,17 +90,19 @@ pub(super) async fn drive(
             }
         }
     }
+    // The process has been reaped, so later signals fail rather than go nowhere...
+    drop(controls);
 
     let drained = Instant::now() + DRAIN;
     while (stdout.is_some() || stderr.is_some()) && Instant::now() < drained {
         tokio::select! {
             biased;
             read = read(&mut stdout, &mut stdout_buffer), if stdout.is_some() => {
-                let read = read.with_context(|| format!("Failed to read the output of `{command}`"))?;
+                let read = read.with_context(|| format!("failed to read the output of `{command}`"))?;
                 received(&mut sink, OutputKind::Stdout, &mut stdout, &stdout_buffer[..read]);
             }
             read = read(&mut stderr, &mut stderr_buffer), if stderr.is_some() => {
-                let read = read.with_context(|| format!("Failed to read the error output of `{command}`"))?;
+                let read = read.with_context(|| format!("failed to read the error output of `{command}`"))?;
                 received(&mut sink, OutputKind::Stderr, &mut stderr, &stderr_buffer[..read]);
             }
             () = sleep_until(drained) => {}
@@ -341,6 +343,8 @@ mod tests {
     fn invocation() -> Invocation {
         Invocation {
             command: "example".into(),
+            #[cfg(windows)]
+            shell: false,
             program: "example".into(),
             arguments: Vec::new(),
             path: ".".into(),

@@ -37,13 +37,18 @@ impl LazyStore {
         }
 
         let _waiting = container::wait_for_work(&Context::expect("laravel::cache"), &self.work)?;
-        let creation = {
+        let (creation, failed) = {
             let mut creation = self.creation();
             match &*creation {
-                Some(attempt) if !matches!(attempt.peek(), Some(Err(_))) => attempt.clone(),
-                _ => creation.insert(self.create()).clone(),
+                Some(attempt) if !matches!(attempt.peek(), Some(Err(_))) => (attempt.clone(), None),
+                _ => {
+                    let attempt = self.create();
+                    (attempt.clone(), creation.replace(attempt))
+                }
             }
         };
+        // Drop a failed attempt after the lock, since its error can wrap an application error...
+        drop(failed);
 
         creation.await
     }
@@ -58,7 +63,7 @@ impl LazyStore {
         async move {
             create
                 .await
-                .map_err(|error| error.for_boot(format!("Failed to create cache store [{name}].")))
+                .map_err(|error| error.for_boot(format!("failed to create cache store `{name}`")))
         }
         .boxed()
         .shared()

@@ -51,7 +51,7 @@ impl Profile {
             .multiselect("Roles?", ["admin", "editor", "viewer"])
             .searchable()
             .default(["editor"])
-            .validate(|roles: &Vec<String>| {
+            .validate(|roles: &[String]| {
                 if roles.len() > 2 {
                     Err("Select at most two roles.")
                 } else {
@@ -91,25 +91,32 @@ struct Input {
 #[laravel::console::command]
 impl Input {
     async fn handle(self, console: &mut Console) -> laravel::Result<()> {
+        let reject_invalid = |value: &String| {
+            if value == "invalid" {
+                Err("Value was rejected.")
+            } else {
+                Ok(())
+            }
+        };
         match self.kind.as_str() {
-            "text" | "password" => {
-                let prompt = if self.kind == "password" {
-                    console.password("Value?")
-                } else {
-                    console.ask("Value?")
-                };
-                let mut prompt = prompt.required(self.required).validate(|value: &String| {
-                    if value == "invalid" {
-                        Err("Value was rejected.")
-                    } else {
-                        Ok(())
-                    }
-                });
+            "text" => {
+                let mut prompt = console.ask("Value?").required(self.required).validate(reject_invalid);
                 if let Some(default) = self.default {
                     prompt = prompt.default(default);
                 }
                 if self.invalid_configuration {
                     prompt = prompt.multiline().autocomplete(["valid"]);
+                }
+                let value = prompt.await?;
+                console.line(format!("Accepted {} characters.", value.len()));
+            }
+            "password" => {
+                let mut prompt = console
+                    .password("Value?")
+                    .required(self.required)
+                    .validate(reject_invalid);
+                if let Some(default) = self.default {
+                    prompt = prompt.default(default);
                 }
                 let value = prompt.await?;
                 console.line(format!("Accepted {} characters.", value.len()));
@@ -229,7 +236,7 @@ async fn all_extended_prompts_have_consistent_noninteractive_defaults() {
             .command(&format!("input {kind} -n"))
             .await
             .assert_failed()
-            .assert_error_output_contains("Supply a default");
+            .assert_error_output_contains("supply a default");
     }
 }
 
@@ -244,13 +251,13 @@ async fn empty_input_and_selections_can_be_allowed_or_required() {
             .command(&format!("input {kind} --default='' --required -n"))
             .await
             .assert_failed()
-            .assert_error_output_contains("Input required");
+            .assert_error_output_contains("input required");
     }
     app()
         .command("input text --default='   ' --required -n")
         .await
         .assert_failed()
-        .assert_error_output_contains("Input required");
+        .assert_error_output_contains("input required");
     app()
         .command("input multiple")
         .expects_multiselect("Values?", Vec::<String>::new())
@@ -291,7 +298,7 @@ async fn required_confirmations_must_be_accepted() {
         .command("input confirm --default=no --required -n")
         .await
         .assert_failed()
-        .assert_error_output_contains("Input required");
+        .assert_error_output_contains("input required");
     app()
         .command("input confirm --required")
         .expects_confirmation("Accept?", true)
@@ -317,7 +324,7 @@ async fn defaults_must_pass_validation_and_match_menu_values() {
         .command("input multiple --default=missing -n")
         .await
         .assert_failed()
-        .assert_error_output_contains("is not an option");
+        .assert_error_output_contains("isn't an option");
     app()
         .command("input multiple --default=one,one -n")
         .await
@@ -327,7 +334,7 @@ async fn defaults_must_pass_validation_and_match_menu_values() {
         .command("input text --default=valid --invalid-configuration -n")
         .await
         .assert_failed()
-        .assert_error_output_contains("multiline input cannot use autocomplete");
+        .assert_error_output_contains("multiline input can't use autocomplete");
 }
 
 #[tokio::test]
@@ -399,7 +406,7 @@ async fn unused_password_expectations_are_redacted_from_failure_diagnostics() {
     .await
     .unwrap_err();
     let message = panic.downcast_ref::<String>().unwrap();
-    assert!(message.contains("did not ask"));
+    assert!(message.contains("didn't ask"));
     assert!(!message.contains("never-print-this"));
 }
 

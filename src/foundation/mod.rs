@@ -100,6 +100,7 @@ impl Application {
             exceptions: Vec::new(),
             commands: Vec::new(),
             events: Vec::new(),
+            auth: Vec::new(),
             sessions: Vec::new(),
             cache: Vec::new(),
             queue: Vec::new(),
@@ -153,7 +154,7 @@ impl Application {
     /// first to handle the error instead.
     pub async fn scope<F: Future>(&self, future: F) -> F::Output {
         if let Err(error) = self.boot().await {
-            panic!("The application failed to boot: {error}");
+            panic!("the application failed to boot: {error}");
         }
 
         Context::new(Arc::clone(&self.shared), None).scope(future).await
@@ -185,7 +186,7 @@ impl Application {
     /// registered the service, or when building it fails.
     pub async fn resolve<T: ?Sized + Send + Sync + 'static>(&self) -> Inject<T> {
         if let Err(error) = self.boot().await {
-            panic!("The application failed to boot: {error}");
+            panic!("the application failed to boot: {error}");
         }
 
         match container::inject(&self.shared.services).await {
@@ -224,12 +225,12 @@ impl Application {
     /// ```
     pub async fn tick(&self, name: &str) -> crate::Result<()> {
         if let Err(error) = self.boot().await {
-            panic!("The application failed to boot: {error}");
+            panic!("the application failed to boot: {error}");
         }
 
         match crate::task::ticks::run_named(&self.shared, name).await {
             Some(result) => result,
-            None => panic!("No tick is named `{name}`"),
+            None => panic!("no tick is named `{name}`"),
         }
     }
 
@@ -296,6 +297,7 @@ type ServicesFile = Box<dyn FnOnce(&mut Registrar)>;
 type ExceptionsFile = Box<dyn FnOnce(&mut Exceptions, &Config)>;
 type ViewsFile = Box<dyn FnOnce(&mut ViewConfig, &Config)>;
 type EventsFile = Box<dyn FnOnce(&mut Dispatcher, &Config)>;
+type AuthFile = Box<dyn FnOnce(&mut crate::auth::Guards, &Config)>;
 type SessionsFile = Box<dyn FnOnce(&mut Drivers, &Config)>;
 type CacheFile = Box<dyn FnOnce(&mut crate::cache::Drivers, &Config)>;
 type QueueFile = Box<dyn FnOnce(&mut crate::queue::Drivers, &Config)>;
@@ -321,6 +323,7 @@ pub struct ApplicationBuilder {
     exceptions: Vec<ExceptionsFile>,
     commands: Vec<CommandsFile>,
     events: Vec<EventsFile>,
+    auth: Vec<AuthFile>,
     sessions: Vec<SessionsFile>,
     cache: Vec<CacheFile>,
     queue: Vec<QueueFile>,
@@ -474,6 +477,37 @@ impl ApplicationBuilder {
         self
     }
 
+    /// Register the application's [guards](crate::auth::Guards), which log users in and out.
+    /// The first guard is the default guard.
+    ///
+    /// ```
+    /// # use laravel::auth::{Authenticatable, UserProvider};
+    /// # use laravel::hash::PasswordHash;
+    /// # #[derive(Clone)] struct User;
+    /// # impl Authenticatable for User {
+    /// #     type Id = u64;
+    /// #     fn auth_id(&self) -> u64 { 1 }
+    /// #     fn auth_password(&self) -> Option<&PasswordHash> { None }
+    /// #     fn remember_token(&self) -> Option<&str> { None }
+    /// # }
+    /// # struct Users;
+    /// # impl UserProvider for Users {
+    /// #     type User = User;
+    /// #     async fn find(&self, _: &u64) -> laravel::Result<Option<User>> { Ok(None) }
+    /// #     async fn find_for_login(&self, _: &str) -> laravel::Result<Option<User>> { Ok(None) }
+    /// #     async fn update_password(&self, _: &User, _: &PasswordHash) -> laravel::Result<()> { Ok(()) }
+    /// #     async fn update_remember_token(&self, _: &User, _: &str) -> laravel::Result<()> { Ok(()) }
+    /// # }
+    /// # async fn login() {}
+    /// laravel::Application::configure().with_auth(|guards, _| {
+    ///     guards.session::<Users>("web").redirect_guests_to(login);
+    /// });
+    /// ```
+    pub fn with_auth(mut self, configure: impl FnOnce(&mut crate::auth::Guards, &Config) + 'static) -> Self {
+        self.auth.push(Box::new(configure));
+        self
+    }
+
     /// Register session drivers after every provider's registrations.
     /// Application registrations replace package defaults of the same name.
     ///
@@ -519,9 +553,9 @@ impl ApplicationBuilder {
     /// #     fn queue(&self) -> &str { "default" }
     /// #     fn payload(&self) -> &str { "{}" }
     /// #     fn attempts(&self) -> u32 { 1 }
-    /// #     async fn renew(&self) -> laravel::Result<bool> { Ok(true) }
-    /// #     async fn delete(&self) -> laravel::Result<bool> { Ok(true) }
-    /// #     async fn release(&self, _: Duration) -> laravel::Result<bool> { Ok(true) }
+    /// #     async fn renew(&self) -> laravel::Result<laravel::queue::Reservation> { Ok(laravel::queue::Reservation::Held) }
+    /// #     async fn delete(&self) -> laravel::Result<laravel::queue::Reservation> { Ok(laravel::queue::Reservation::Held) }
+    /// #     async fn release(&self, _: Duration) -> laravel::Result<laravel::queue::Reservation> { Ok(laravel::queue::Reservation::Held) }
     /// # }
     /// # impl laravel::queue::Driver for Beanstalkd {
     /// #     type Job = Reserved;
@@ -701,6 +735,7 @@ impl ApplicationBuilder {
     ///
     /// When the application can't be built, `run` prints the [`StartupError`],
     /// and the process exits with status `1`.
+    #[must_use = "return the exit code from `main`, or the process exits with status 0 when startup fails"]
     pub fn run(self) -> ExitCode {
         match self.try_create() {
             Ok(application) => application.run(),
@@ -805,6 +840,12 @@ impl ApplicationBuilder {
         for configure in std::mem::take(&mut self.events) {
             configure(&mut registrar.events, config);
         }
+
+        let mut guards = crate::auth::Guards::default();
+        for configure in std::mem::take(&mut self.auth) {
+            configure(&mut guards, config);
+        }
+        registrar.instance(guards.finish());
 
         for configure in std::mem::take(&mut self.sessions) {
             configure(&mut registrar.sessions, config);
@@ -969,40 +1010,41 @@ struct RegisteredDrivers {
 
 /// Why an application couldn't be created.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum StartupError {
     /// Console command definitions conflict or contain invalid argument declarations.
-    #[error("The application's console commands are invalid: {0}")]
+    #[error("the application's console commands are invalid: {0}")]
     Commands(String),
     /// A scheduled task contains invalid frequencies, options or an unknown command.
-    #[error("The application's schedule is invalid: {0}")]
+    #[error("the application's schedule is invalid: {0}")]
     Schedule(String),
     /// A tick's name, interval or jitter is invalid, two ticks have the same name,
     /// or a tick injects a service that isn't registered.
-    #[error("The application's ticks are invalid: {0}")]
+    #[error("the application's ticks are invalid: {0}")]
     Ticks(String),
     /// The selected session driver is not registered.
-    #[error("The application's session driver is invalid: {0}")]
+    #[error("the application's session driver is invalid: {0}")]
     Session(String),
     /// A cache store uses a driver that is not registered.
-    #[error("The application's cache stores are invalid: {0}")]
+    #[error("the application's cache stores are invalid: {0}")]
     Cache(String),
     /// The default queue connection isn't defined, a connection is invalid, or two jobs share a name.
-    #[error("The application's queue is invalid: {0}")]
+    #[error("the application's queue is invalid: {0}")]
     Queue(String),
     /// Broadcasting selects an undefined connection or invalid Reverb settings.
-    #[error("The application's broadcasting is invalid: {0}")]
+    #[error("the application's broadcasting is invalid: {0}")]
     Broadcast(String),
     /// Environment variables are set to values that are invalid for their settings.
     #[error(transparent)]
     Env(#[from] InvalidEnv),
     /// Routes are invalid, such as two for the same method and URI.
-    #[error("The application's routes are invalid:\n  - {}", .0.join("\n  - "))]
+    #[error("the application's routes are invalid:\n  - {}", .0.join("\n  - "))]
     Routes(Vec<String>),
     /// Two discovered services in one crate are registered under the same type.
-    #[error("The application's services are invalid:\n  - {}", .0.join("\n  - "))]
+    #[error("the application's services are invalid:\n  - {}", .0.join("\n  - "))]
     Services(Vec<String>),
     /// Two log channels write to the same destination, such as `stderr`.
-    #[error("The `{0}` log channel is listed twice: each destination may have one channel")]
+    #[error("the `{0}` log channel is listed twice: each destination may have one channel")]
     DuplicateLogChannel(&'static str),
 }
 

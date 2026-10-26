@@ -472,8 +472,8 @@ fn undefined_named_limiters_stop_the_application_from_starting() {
     assert_eq!(
         problems,
         [
-            "Rate limiter [api] is used by `Throttle::using` but isn't defined",
-            "Rate limiter [feed] is used by `Throttle::using` but isn't defined",
+            "rate limiter `api` is used by `Throttle::using` but isn't defined",
+            "rate limiter `feed` is used by `Throttle::using` but isn't defined",
         ]
     );
 }
@@ -486,7 +486,7 @@ async fn an_undefined_limiter_store_stops_the_application_from_booting() {
 
     let error = app.boot().await.unwrap_err();
     assert!(
-        format!("{error:#}").contains("Rate limiter cache store [limits] is not defined."),
+        format!("{error:#}").contains("rate limiter cache store `limits` isn't defined"),
         "{error:#}"
     );
 }
@@ -674,7 +674,7 @@ async fn an_undefined_job_limiter_fails_the_attempt() {
             .error()
             .unwrap()
             .to_string()
-            .contains("Job rate limiter [undefined] is not defined."),
+            .contains("job rate limiter `undefined` isn't defined"),
         "{:?}",
         result.error()
     );

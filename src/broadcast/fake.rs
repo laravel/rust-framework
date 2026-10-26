@@ -1,4 +1,5 @@
-use std::any::TypeId;
+use std::any::{TypeId, type_name};
+use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
@@ -77,12 +78,14 @@ impl BroadcastFake {
     ///
     /// # Panics
     ///
-    /// Panics if no broadcast of this type was recorded.
+    /// Panics if no broadcast of this type was recorded, listing the recorded broadcasts.
+    #[track_caller]
     pub fn assert_broadcasted<E: Broadcast>(&self) -> &Self {
         assert!(
             !self.broadcasted::<E>().is_empty(),
-            "Event [{}] was not broadcast",
-            std::any::type_name::<E>()
+            "event `{}` wasn't broadcast; recorded broadcasts: {:?}",
+            type_name::<E>(),
+            self.recorded(),
         );
         self
     }
@@ -91,12 +94,15 @@ impl BroadcastFake {
     ///
     /// # Panics
     ///
-    /// Panics if no recorded broadcast matches.
+    /// Panics if no recorded broadcast matches, listing the payloads of this type's broadcasts.
+    #[track_caller]
     pub fn assert_broadcasted_where<E: Broadcast>(&self, predicate: impl Fn(&Broadcasted) -> bool) -> &Self {
+        let broadcasts = self.broadcasted::<E>();
+        let payloads: Vec<String> = broadcasts.iter().map(|record| record.payload.to_string()).collect();
         assert!(
-            self.broadcasted::<E>().iter().any(predicate),
-            "No matching broadcast of [{}]",
-            std::any::type_name::<E>()
+            broadcasts.iter().any(predicate),
+            "no matching broadcast of `{}`; recorded payloads of this type: {payloads:?}",
+            type_name::<E>(),
         );
         self
     }
@@ -105,13 +111,15 @@ impl BroadcastFake {
     ///
     /// # Panics
     ///
-    /// Panics when the count differs.
+    /// Panics when the count differs, listing the recorded broadcasts.
+    #[track_caller]
     pub fn assert_broadcasted_times<E: Broadcast>(&self, expected: usize) -> &Self {
         assert_eq!(
             self.broadcasted::<E>().len(),
             expected,
-            "Unexpected broadcast count for [{}]",
-            std::any::type_name::<E>()
+            "unexpected broadcast count for `{}`; recorded broadcasts: {:?}",
+            type_name::<E>(),
+            self.recorded(),
         );
         self
     }
@@ -121,6 +129,7 @@ impl BroadcastFake {
     /// # Panics
     ///
     /// Panics if this event was broadcast.
+    #[track_caller]
     pub fn assert_not_broadcasted<E: Broadcast>(&self) -> &Self {
         self.assert_broadcasted_times::<E>(0)
     }
@@ -129,13 +138,28 @@ impl BroadcastFake {
     ///
     /// # Panics
     ///
-    /// Panics if any broadcast was recorded.
+    /// Panics if any broadcast was recorded, listing them.
+    #[track_caller]
     pub fn assert_nothing_broadcasted(&self) -> &Self {
-        assert!(
-            self.recording.records().is_empty(),
-            "Unexpected broadcasts were recorded"
-        );
+        let recorded = self.recorded();
+        assert!(recorded.is_empty(), "unexpected broadcasts were recorded: {recorded:?}");
         self
+    }
+
+    fn recorded(&self) -> Vec<String> {
+        self.recording
+            .records()
+            .iter()
+            .map(|(_, record)| format!("{} on {}", record.name, record.channels.join(", ")))
+            .collect()
+    }
+}
+
+impl fmt::Debug for BroadcastFake {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BroadcastFake")
+            .field("recorded_broadcasts", &self.recorded())
+            .finish_non_exhaustive()
     }
 }
 

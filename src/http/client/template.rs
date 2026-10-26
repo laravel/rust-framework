@@ -34,7 +34,7 @@ pub(super) fn expand(url: &str, parameters: &[(String, String)]) -> Result<Strin
         };
         let Some((_, value)) = parameters.iter().rev().find(|(key, _)| key == name) else {
             return Err(format!(
-                "The HTTP request's URL has a `{{{placeholder}}}` placeholder without a value: give it one with \
+                "the HTTP request's URL has a `{{{placeholder}}}` placeholder without a value: give it one with \
                  `url_parameters`"
             ));
         };
@@ -44,7 +44,7 @@ pub(super) fn expand(url: &str, parameters: &[(String, String)]) -> Result<Strin
         } else {
             // Parsing resolves `.` and `..` path segments, even encoded, and an empty one changes the path...
             if value == "." || value == ".." || value.is_empty() {
-                return Err(format!("The URL parameter `{name}` can't be `{value}`"));
+                return Err(format!("the URL parameter `{name}` can't be `{value}`"));
             }
             expanded.extend(utf8_percent_encode(value, SEGMENT));
         }

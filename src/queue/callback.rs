@@ -53,7 +53,7 @@ pub(crate) struct EncodedCallback {
 impl EncodedCallback {
     pub(crate) fn new<C: Callback>(callback: C) -> Result<Self> {
         let data = serde_json::to_value(callback)
-            .map_err(|error| Error::msg(500, format!("The callback [{}] couldn't be encoded: {error}", C::NAME)))?;
+            .map_err(|error| Error::msg(500, format!("the callback `{}` couldn't be encoded: {error}", C::NAME)))?;
 
         Ok(Self {
             callback: C::NAME.to_owned(),
@@ -67,7 +67,7 @@ impl EncodedCallback {
             None => Err(Error::msg(
                 500,
                 format!(
-                    "No callback named [{}] is registered: was it renamed, or removed, after it was dispatched?",
+                    "no callback named `{}` is registered: was it renamed, or removed, after it was dispatched?",
                     self.callback
                 ),
             )),
@@ -95,6 +95,7 @@ type OnCatch = for<'a> fn(Value, Option<&'a Batch>, &'a Error) -> Result<BoxFutu
 
 /// A callback type a batch or chain can call by name, registered by [`#[callback]`](macro@super::callback).
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct __CallbackRegistration {
     name: &'static str,
     type_name: fn() -> &'static str,
@@ -143,7 +144,7 @@ impl __CallbackRegistration {
         called.unwrap_or_else(|| {
             Err(Error::msg(
                 500,
-                format!("The callback [{}] has no `{method}` method", self.name),
+                format!("the callback `{}` has no `{method}` method", self.name),
             ))
         })
     }
@@ -171,7 +172,7 @@ fn finally<C: Finally>(data: Value, batch: &Batch) -> Result<BoxFuture<'_, Resul
 
 fn decode<C: Callback>(data: Value) -> Result<C> {
     serde_json::from_value(data)
-        .map_err(|error| Error::msg(500, format!("The callback [{}] couldn't be decoded: {error}", C::NAME)))
+        .map_err(|error| Error::msg(500, format!("the callback `{}` couldn't be decoded: {error}", C::NAME)))
 }
 
 fn registry() -> &'static HashMap<&'static str, &'static __CallbackRegistration> {

@@ -61,7 +61,7 @@ where
             if error.programmer_error {
                 Error::msg(
                     500,
-                    format!("The route's parameters don't fit the handler's `Params`: {error}"),
+                    format!("the route's parameters don't fit the handler's `Params`: {error}"),
                 )
             } else {
                 abort(404)

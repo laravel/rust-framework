@@ -127,6 +127,7 @@ impl UploadedFile {
 }
 
 /// A borrowed upload waiting to be copied into durable storage. Awaiting returns its disk-relative key.
+#[derive(Debug)]
 #[must_use = "an upload is not persisted until awaited"]
 pub struct PendingStore<'a> {
     file: &'a UploadedFile,
@@ -241,7 +242,7 @@ pub async fn read(
                 if text_read > text_limit {
                     return Err(Error::msg(
                         StatusCode::PAYLOAD_TOO_LARGE,
-                        "The form's text fields are over the body limit",
+                        "The form's text fields are over the body limit.",
                     ));
                 }
                 text.extend_from_slice(&chunk);
@@ -262,7 +263,7 @@ pub async fn read(
             return Err(Error::msg(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 format!(
-                    "The form uploads more than {} files (`SERVER_MAX_FILE_UPLOADS`)",
+                    "The form uploads more than {} files (`SERVER_MAX_FILE_UPLOADS`).",
                     server.max_file_uploads
                 ),
             ));
@@ -284,7 +285,7 @@ async fn store(mut field: multer::Field<'_>, first_chunk: Option<Bytes>, client_
         .map_err(|error| {
             Error::msg(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Can't store the upload: {error}"),
+                format!("can't store the upload: {error}"),
             )
         })?;
     let (file, path) = temporary.into_parts();

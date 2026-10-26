@@ -220,7 +220,7 @@ async fn dispatching_to_an_undefined_connection_fails() {
         .await
         .unwrap_err();
 
-    assert_eq!(error.to_string(), "Queue connection [beanstalkd] is not defined.");
+    assert_eq!(error.to_string(), "queue connection `beanstalkd` isn't defined");
     assert_eq!(
         app.scope(async { queue::manager().connection_names() }).await,
         ["database", "discard", "redis", "sqs", "sync"],
@@ -235,7 +235,7 @@ async fn the_application_refuses_to_start_with_an_undefined_default_connection()
         .unwrap_err();
     assert_eq!(
         undefined,
-        StartupError::Queue("the default queue connection [beanstalkd] isn't defined".into())
+        StartupError::Queue("the default queue connection `beanstalkd` isn't defined".into())
     );
 }
 
@@ -373,7 +373,7 @@ async fn selective_fakes_let_other_jobs_run_and_dropping_a_fake_restores_dispatc
 
 #[tokio::test]
 #[should_panic(
-    expected = "Expected job `integration::queue::Ping` to be pushed at least once. Recorded jobs: [\"podcasts.renamed\"]"
+    expected = "expected job `integration::queue::Ping` to be pushed at least once; recorded jobs: [\"podcasts.renamed\"]"
 )]
 async fn failed_fake_assertions_name_the_recorded_jobs() {
     let app = configure("sync").create();
@@ -445,7 +445,7 @@ async fn test_jobs_report_how_an_attempt_ended() {
 
 #[tokio::test]
 #[should_panic(
-    expected = "Expected job `integration::queue::ProcessPodcast` to be released for 60s, but it was released for 30s."
+    expected = "expected job `integration::queue::ProcessPodcast` to be released for 60s, but it was released for 30s"
 )]
 async fn failed_test_job_assertions_say_how_the_job_ended() {
     let app = configure("discard").create();
@@ -468,7 +468,7 @@ async fn missing_services_fail_the_job_naming_it() {
     let result = app.job(NeedsMailer).await;
     let error = result.assert_failed().error().unwrap().to_string();
     assert!(
-        error.contains("Injecting job [integration::queue::NeedsMailer] failed"),
+        error.contains("injecting job `integration::queue::NeedsMailer` failed"),
         "{error}"
     );
 }
@@ -621,7 +621,7 @@ pub(crate) mod database {
             .try_create()
             .unwrap_err();
         assert!(
-            matches!(&invalid, StartupError::Queue(message) if message.contains("the queue connection [jobs] uses the table")),
+            matches!(&invalid, StartupError::Queue(message) if message.contains("queue connection `jobs` uses the table")),
             "{invalid:?}"
         );
     }

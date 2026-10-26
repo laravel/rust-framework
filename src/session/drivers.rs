@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -29,6 +30,14 @@ type Factory = Arc<dyn Fn(Resolver) -> BoxFuture<'static, Result<Backend>> + Sen
 #[derive(Default)]
 pub struct Drivers {
     factories: HashMap<String, Factory>,
+}
+
+impl fmt::Debug for Drivers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut names: Vec<_> = self.factories.keys().collect();
+        names.sort();
+        f.debug_struct("Drivers").field("drivers", &names).finish()
+    }
 }
 
 impl Drivers {
@@ -79,16 +88,16 @@ impl Drivers {
                 return Ok(());
             }
             #[cfg(not(feature = "redis"))]
-            Driver::Redis => return Err(anyhow::anyhow!("The redis session driver needs the `redis` feature").into()),
+            Driver::Redis => return Err(anyhow::anyhow!("the `redis` session driver needs the `redis` feature").into()),
             Driver::Memory => Backend::Store(Box::new(MemoryStore::default())),
             Driver::Cookie => Backend::Cookie,
             Driver::Custom(name) if name == "array" => {
                 return Err(anyhow::anyhow!(
-                    "The session driver `array` is not registered: the in-memory driver is `memory`"
+                    "the session driver `array` isn't registered: the in-memory driver is `memory`"
                 )
                 .into());
             }
-            Driver::Custom(name) => return Err(anyhow::anyhow!("The session driver `{name}` is not registered").into()),
+            Driver::Custom(name) => return Err(anyhow::anyhow!("the session driver `{name}` isn't registered").into()),
         };
         app.instance(backend);
 
@@ -104,7 +113,7 @@ fn register_database(app: &mut Registrar) -> Result<()> {
 #[cfg(not(feature = "database"))]
 fn register_database(_app: &mut Registrar) -> Result<()> {
     Err(anyhow::anyhow!(
-        "The database session driver needs a database driver feature: `database-sqlite`, `database-postgres` or `database-mysql`"
+        "the `database` session driver needs a database driver feature: `database-sqlite`, `database-postgres` or `database-mysql`"
     )
     .into())
 }

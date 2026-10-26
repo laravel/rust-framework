@@ -37,6 +37,7 @@ use crate::Result;
 /// # Ok(())
 /// # }
 /// ```
+#[must_use = "dropping a `RunningProcess` kills the process"]
 pub struct RunningProcess {
     command: String,
     id: u32,
@@ -95,6 +96,10 @@ impl RunningProcess {
     }
 
     /// The operating system's ID for the process, or `0` for a faked process.
+    ///
+    /// `0` isn't a real process ID. Passed to `kill` or another signal API, it targets the
+    /// caller's own process group. Send signals with `signal` instead, which does nothing for a
+    /// faked process.
     pub fn id(&self) -> u32 {
         self.id
     }
@@ -122,7 +127,7 @@ impl RunningProcess {
     #[track_caller]
     pub fn chunks(&mut self) -> Chunks {
         let Some(chunks) = self.chunks.take() else {
-            panic!("The output of `{}` was already taken", self.command)
+            panic!("the output of `{}` was already taken", self.command)
         };
 
         chunks
@@ -151,7 +156,7 @@ impl RunningProcess {
     /// Panics when the chunks were already taken.
     pub async fn wait_until(&mut self, mut predicate: impl FnMut(&Output) -> bool) -> bool {
         let Some(chunks) = self.chunks.as_mut() else {
-            panic!("The output of `{}` was already taken", self.command)
+            panic!("the output of `{}` was already taken", self.command)
         };
 
         while let Some(output) = chunks.next().await {
@@ -180,17 +185,28 @@ impl RunningProcess {
     ///
     /// # Errors
     ///
-    /// Fails when the process has already finished.
+    /// Fails when the signal number isn't a valid signal, or the process has already finished.
     #[cfg(unix)]
     pub fn signal(&self, signal: Signal) -> Result<()> {
         let Outcome::Running(driver) = &self.outcome else {
             return Ok(());
         };
 
+        if !is_signal(signal.number()) {
+            return Err(crate::Error::msg(
+                500,
+                format!(
+                    "can't send signal {} to `{}`: it isn't a signal",
+                    signal.number(),
+                    self.command
+                ),
+            ));
+        }
+
         driver
             .controls
             .send(Control::Signal(signal))
-            .map_err(|_| crate::Error::msg(500, format!("The process `{}` has already finished", self.command)))
+            .map_err(|_| crate::Error::msg(500, format!("the process `{}` has already finished", self.command)))
     }
 
     /// Stop the process gracefully, and return its result.
@@ -260,6 +276,16 @@ impl RunningProcess {
             Outcome::Running(mut driver) => result((&mut driver.task).await),
             Outcome::Faked(result) => result,
         }
+    }
+}
+
+#[cfg(unix)]
+fn is_signal(number: i32) -> bool {
+    // SAFETY: both calls only write to the set they're given, which lives on this stack...
+    unsafe {
+        let mut set = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, number) == 0
     }
 }
 

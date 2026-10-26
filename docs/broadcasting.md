@@ -261,22 +261,22 @@ Public channels need no authorization endpoint. Private and presence channels re
 
 ```rust
 use laravel::OrAbort;
+use laravel::auth::Auth;
 use laravel::broadcast::{Channels, Member};
 use laravel::container::Inject;
-use laravel::http::Request;
 use laravel::routing::Params;
 use serde_json::json;
 
 pub fn routes(channel: &mut Channels) {
 	channel.private("orders.{order}", authorize_order);
 	channel.presence("rooms.{room}",
-		|Params(room): Params<u64>, rooms: Inject<Rooms>, request: Request| async move {
-			let account = request.extension::<CurrentAccount>().or_abort(401)?;
-			if !rooms.can_join(account.id, room).await? {
+		|Params(room): Params<u64>, rooms: Inject<Rooms>, auth: Auth<User>| async move {
+			let user = auth.user().await?.or_abort(403)?;
+			if !rooms.can_join(user.id, room).await? {
 				return Ok(None);
 			}
-			Ok(Some(Member::new(account.id.to_string(), json!({
-				"name": account.display_name,
+			Ok(Some(Member::new(user.id.to_string(), json!({
+				"name": user.name,
 			}))?))
 		},
 	);
@@ -285,14 +285,16 @@ pub fn routes(channel: &mut Channels) {
 async fn authorize_order(
 	Params(order): Params<u64>,
 	orders: Inject<Orders>,
-	request: Request,
+	auth: Auth<User>,
 ) -> laravel::Result<bool> {
-	let account = request.extension::<CurrentAccount>().or_abort(401)?;
-	orders.can_view(account.id, order).await
+	let Some(user) = auth.user().await? else {
+		return Ok(false);
+	};
+	orders.can_view(user.id, order).await
 }
 ```
 
-`Orders`, `Rooms`, and `CurrentAccount` are application types. Application middleware must establish the account from a trusted session or credential. Registering a channel does not authenticate anyone. `true` or `Ok(true)` grants access even without a signed-in account. Never use a submitted user ID as proof of identity.
+`Orders` and `Rooms` are application types. [`Auth`](authentication.md) returns the user who logged in with the session. Registering a channel does not authenticate anyone. `true` or `Ok(true)` grants access even to a guest. Never use a submitted user ID as proof of identity.
 
 Presence member information is visible to other subscribers. Return only information those subscribers may read.
 
@@ -341,7 +343,7 @@ For a custom path, middleware, or broadcast connection, use `Channels` as an ord
 let mut channels = Channels::default();
 channels.via("secondary");
 routes::channels::routes(&mut channels);
-route.post("/realtime/auth", channels).middleware(AuthenticateAccount);
+route.post("/realtime/auth", channels).middleware(Authenticate);
 ```
 
 Place this route in the appropriate web or API route file. For cookie-based endpoints, keep the web group's CSRF protection. For bearer-token endpoints, verify credentials through application middleware or callbacks.

@@ -1,5 +1,6 @@
 use std::fmt;
 use std::io::IsTerminal;
+use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use tracing::{Event, Metadata, Subscriber};
@@ -124,23 +125,24 @@ impl Drop for LogGuard {
 
 /// Why the logger couldn't be installed.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum LoggingError {
     /// The `daily` channel's directory can't be written.
-    #[error("Log files can't be written in `{path}`: {source}")]
+    #[error("log files can't be written in `{}`", path.display())]
     Files {
         /// The directory.
-        path: String,
+        path: PathBuf,
         /// Why the directory can't be written.
         source: rolling::InitError,
     },
     /// The process already has a logger, such as one a test installed.
-    #[error("A logger is already installed")]
+    #[error("a logger is already installed")]
     AlreadyInstalled,
     /// The OpenTelemetry exporter's configuration is invalid, such as an
     /// endpoint that isn't a URL.
     #[cfg(feature = "opentelemetry")]
-    #[error("Traces can't be exported to OpenTelemetry: {0}")]
-    OpenTelemetry(String),
+    #[error("traces can't be exported to OpenTelemetry")]
+    OpenTelemetry(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
 impl Application {
@@ -220,10 +222,7 @@ impl Application {
                     .filename_suffix("log")
                     .max_log_files(config.days)
                     .build(&path)
-                    .map_err(|source| LoggingError::Files {
-                        path: path.display().to_string(),
-                        source,
-                    })?;
+                    .map_err(|source| LoggingError::Files { path, source })?;
 
                 let (writer, guard) = tracing_appender::non_blocking(files);
                 (writer, guard, false)

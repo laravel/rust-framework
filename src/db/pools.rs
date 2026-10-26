@@ -168,7 +168,7 @@ impl Group {
 
         (&**pools as &dyn Any)
             .downcast_ref::<Vec<Pool<DB>>>()
-            .ok_or_else(|| Error::msg(500, "Database pool backend mismatch"))
+            .ok_or_else(|| Error::msg(500, "database pool backend mismatch"))
     }
 
     fn preferred(&self, state: Option<&RoutingState>, count: usize) -> Result<usize> {
@@ -224,7 +224,7 @@ impl Group {
             }
         }
 
-        let context = format!("Could not acquire a connection to database `{}`", entry.name);
+        let context = format!("couldn't acquire a connection to database `{}`", entry.name);
         Err(anyhow::Error::new(last_error).context(context).into())
     }
 
@@ -257,11 +257,11 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>) -> Result
     if !DB::accepts(&source) {
         return Err(Error::msg(
             500,
-            format!("Database endpoint for `{}` does not use {}", entry.name, DB::NAME),
+            format!("database endpoint for `{}` doesn't use {}", entry.name, DB::NAME),
         ));
     }
     if config.max_connections == 0 {
-        return Err(Error::msg(500, "Database max_connections must be greater than zero"));
+        return Err(Error::msg(500, "database `max_connections` must be greater than zero"));
     }
 
     shuffled_hosts(endpoint)?
@@ -301,6 +301,6 @@ fn random_index(count: usize) -> Result<usize> {
         return Ok(0);
     }
     let mut bytes = [0; size_of::<usize>()];
-    getrandom::fill(&mut bytes).map_err(|_| Error::msg(500, "Could not randomize database hosts"))?;
+    getrandom::fill(&mut bytes).map_err(|_| Error::msg(500, "couldn't randomize database hosts"))?;
     Ok(usize::from_ne_bytes(bytes) % count)
 }

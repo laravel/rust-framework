@@ -147,7 +147,7 @@ async fn named_connections_are_isolated_and_concurrent_lookups_share_a_pool() ->
     assert_eq!(row.try_get::<i64, _>("value")?, 17);
     let missing_line = line!() + 1;
     let missing = manager.connection_for::<Sqlite>("missing").unwrap_err();
-    assert_eq!(missing.to_string(), "Database connection `missing` is not defined");
+    assert_eq!(missing.to_string(), "database connection `missing` isn't defined");
     assert_eq!(missing.location().unwrap().file(), file!());
     assert_eq!(missing.location().unwrap().line(), missing_line);
     manager.set_default_connection("missing-default");
@@ -155,7 +155,7 @@ async fn named_connections_are_isolated_and_concurrent_lookups_share_a_pool() ->
     let missing = manager.default_connection_for::<Sqlite>().unwrap_err();
     assert_eq!(
         missing.to_string(),
-        "Database connection `missing-default` is not defined"
+        "database connection `missing-default` isn't defined"
     );
     assert_eq!(missing.location().unwrap().file(), file!());
     assert_eq!(missing.location().unwrap().line(), default_line);
@@ -932,6 +932,7 @@ async fn after_commit_preserves_nested_order_and_discards_rolled_back_descendant
                     })
                     .await?;
                 grandchild.commit().await?;
+                record_after_commit(Arc::clone(&records), 31).await?;
                 failed.rollback().await?;
 
                 let sibling = tx.begin().await?;
@@ -944,6 +945,7 @@ async fn after_commit_preserves_nested_order_and_discards_rolled_back_descendant
                         }
                     })
                     .await?;
+                record_after_commit(Arc::clone(&records), 51).await?;
                 sibling.commit().await?;
                 record_after_commit(Arc::clone(&records), 11).await?;
                 assert!(records.lock().unwrap().is_empty());
@@ -951,7 +953,7 @@ async fn after_commit_preserves_nested_order_and_discards_rolled_back_descendant
             }
         })
         .await?;
-    assert_eq!(*records.lock().unwrap(), [20, 21, 50, 10, 11]);
+    assert_eq!(*records.lock().unwrap(), [20, 21, 50, 51, 10, 11]);
 
     let result: laravel::Result<()> = connection
         .transaction({
@@ -970,9 +972,9 @@ async fn after_commit_preserves_nested_order_and_discards_rolled_back_descendant
         })
         .await;
     assert!(result.is_err());
-    assert_eq!(*records.lock().unwrap(), [20, 21, 50, 10, 11]);
+    assert_eq!(*records.lock().unwrap(), [20, 21, 50, 51, 10, 11]);
     record_after_commit(Arc::clone(&records), 99).await?;
-    assert_eq!(*records.lock().unwrap(), [20, 21, 50, 10, 11, 99]);
+    assert_eq!(*records.lock().unwrap(), [20, 21, 50, 51, 10, 11, 99]);
     Ok(())
 }
 
@@ -1122,8 +1124,6 @@ async fn postgres_canceled_begin_discards_the_lease_and_canceled_savepoint_inval
 #[tokio::test]
 #[ignore = "requires OMEGA_TEST_POSTGRES_URL pointing to a disposable database"]
 async fn postgres_caught_statement_error_cannot_commit_or_dispatch_callbacks() -> laravel::Result<()> {
-    use std::sync::atomic::AtomicBool;
-
     use laravel::db::sqlx::Postgres;
     let manager = application().resolve::<DatabaseManager>().await;
     let connection =
@@ -1143,14 +1143,6 @@ async fn postgres_caught_statement_error_cannot_commit_or_dispatch_callbacks() -
         Ok(())
     })
     .await?;
-    let rolled_back = Arc::new(AtomicBool::new(false));
-    tx.after_rollback({
-        let rolled_back = Arc::clone(&rolled_back);
-        move || async move {
-            rolled_back.store(true, Ordering::SeqCst);
-            Ok(())
-        }
-    })?;
     assert!(
         tx.query("INSERT INTO omega_aborted_records VALUES (1)")
             .insert()
@@ -1158,7 +1150,6 @@ async fn postgres_caught_statement_error_cannot_commit_or_dispatch_callbacks() -
             .is_err()
     );
     assert!(tx.commit().await.is_err());
-    assert!(rolled_back.load(Ordering::SeqCst));
     assert!(records.lock().unwrap().is_empty());
     assert!(
         connection
@@ -1345,8 +1336,7 @@ async fn assert_rejects_nested_begin() -> laravel::Result<()> {
     let error = tokio::time::timeout(Duration::from_secs(5), connection.begin())
         .await
         .expect("a nested begin on the same connection must not wait for its pool")
-        .err()
-        .expect("a nested begin on the same connection fails");
+        .expect_err("a nested begin on the same connection fails");
     assert!(error.to_string().contains("already has a transaction open"));
     Ok(())
 }
@@ -1356,12 +1346,6 @@ async fn transactions_begun_inside_another_transactions_closure_keep_their_own_c
     let app = application();
     app.scope(async {
         let records = Arc::new(Mutex::new(Vec::new()));
-        let rollback = |records: Arc<Mutex<Vec<i64>>>, value| {
-            db::after_rollback(move || async move {
-                records.lock().unwrap().push(value);
-                Ok(())
-            })
-        };
         let reporting = db::connection_for::<Sqlite>("reporting")?;
         let result: laravel::Result<()> = db::default_connection_for::<Sqlite>()?
             .transaction({
@@ -1375,7 +1359,6 @@ async fn transactions_begun_inside_another_transactions_closure_keep_their_own_c
                             async move |tx| {
                                 tx.query("CREATE TABLE notes (body TEXT)").statement().await?;
                                 record_after_commit(Arc::clone(&records), 2).await?;
-                                rollback(records, -2).await?;
                                 assert_rejects_nested_begin().await
                             }
                         })
@@ -1392,13 +1375,12 @@ async fn transactions_begun_inside_another_transactions_closure_keep_their_own_c
                     assert_rejects_nested_begin().await?;
 
                     record_after_commit(Arc::clone(&records), 4).await?;
-                    rollback(Arc::clone(&records), -1).await?;
                     Err(laravel::Error::msg(409, "Roll back the outer transaction"))
                 }
             })
             .await;
         assert_eq!(result.unwrap_err().status().as_u16(), 409);
-        assert_eq!(*records.lock().unwrap(), [2, 3, -1]);
+        assert_eq!(*records.lock().unwrap(), [2, 3]);
         assert_eq!(
             reporting.query("SELECT COUNT(*) FROM notes").scalar::<i64>().await?,
             Some(0)
@@ -1469,12 +1451,6 @@ async fn mysql_nested_deadlock_discards_the_lease_and_retries_the_root_transacti
             };
             let records = Arc::clone(&records);
             record_after_commit(Arc::clone(&records), attempt).await?;
-            let rollback_records = Arc::clone(&records);
-            db::after_rollback(move || async move {
-                rollback_records.lock().unwrap().push(-attempt);
-                Ok(())
-            })
-            .await?;
             tx.query("UPDATE omega_retry_records SET value = value + 1 WHERE id = 1")
                 .update()
                 .await?;
@@ -1519,7 +1495,7 @@ async fn mysql_nested_deadlock_discards_the_lease_and_retries_the_root_transacti
     .unwrap()?;
     completion.await??;
     assert_eq!(attempts.into_inner(), 2);
-    assert_eq!(*records.lock().unwrap(), [-1, 102, 2]);
+    assert_eq!(*records.lock().unwrap(), [102, 2]);
     for id in [1_i32, 2] {
         assert_eq!(
             connection
@@ -1581,6 +1557,14 @@ async fn after_commit_failure_keeps_committed_data_and_never_retries_the_body() 
         .await
         .unwrap_err();
     assert!(error.is::<db::AfterCommitError>());
+    let messages: Vec<_> = error.chain().map(ToString::to_string).take(2).collect();
+    assert_eq!(
+        messages,
+        [
+            "database transaction committed, but an after-commit callback failed",
+            "Deferred work failed"
+        ]
+    );
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
     assert_eq!(*records.lock().unwrap(), [1]);
     assert_eq!(connection.query("SELECT value FROM records").select().await?.len(), 1);

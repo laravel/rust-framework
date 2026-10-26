@@ -81,7 +81,7 @@ fn read_page(version: Option<&str>, body: &str) -> Result<Page> {
             data: vec![serde_json::from_str(body).map_err(invalid)?],
             links: Links { next: None },
         }),
-        version => Err(Error::msg(500, format!("Unsupported payload version: {version}"))),
+        version => Err(Error::msg(500, format!("unsupported payload version: {version}"))),
     }
 }
 
@@ -119,7 +119,7 @@ async fn fetch(client: &reqwest::Client, url: &str, cipher: &str) -> Result<(Opt
 fn fetch_failed(url: &str, error: &reqwest::Error) -> Error {
     Error::msg(
         500,
-        format!("Laravel Cloud's failed jobs couldn't be fetched from [{url}]: {error}"),
+        format!("Laravel Cloud's failed jobs couldn't be fetched from `{url}`: {error}"),
     )
 }
 
@@ -155,6 +155,6 @@ mod tests {
         assert_eq!(single.links.next, None);
 
         let error = read_page(Some("2"), "{}").err().unwrap();
-        assert_eq!(error.to_string(), "Unsupported payload version: 2");
+        assert_eq!(error.to_string(), "unsupported payload version: 2");
     }
 }

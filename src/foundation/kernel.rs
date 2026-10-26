@@ -53,6 +53,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     trim_trailing_slashes(&mut request, &kernel.app.config).await;
     request.extensions_mut().insert(Arc::clone(&kernel.app.config));
     request.extensions_mut().insert(kernel.app.encrypter.clone());
+    request.extensions_mut().insert(crate::auth::AuthCache::default());
 
     let started = Instant::now();
     let method = request.method().clone();

@@ -5,6 +5,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use super::{App, Env, Section, UnknownValue};
+use crate::cookie::SameSite;
 
 /// Sessions, read from the environment by [`Session::from_env`].
 #[derive(Debug, Clone, PartialEq, Eq, Section)]
@@ -126,41 +127,6 @@ impl FromStr for Driver {
     }
 }
 
-/// The `SameSite` attribute of a cookie.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum SameSite {
-    /// Sent with top-level navigations from other sites.
-    #[default]
-    Lax,
-    /// Sent only with requests from the same site.
-    Strict,
-    /// Sent with every request. Requires `secure`.
-    None,
-}
-
-impl From<SameSite> for cookie::SameSite {
-    fn from(same_site: SameSite) -> Self {
-        match same_site {
-            SameSite::Lax => Self::Lax,
-            SameSite::Strict => Self::Strict,
-            SameSite::None => Self::None,
-        }
-    }
-}
-
-impl FromStr for SameSite {
-    type Err = UnknownValue;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value.to_ascii_lowercase().as_str() {
-            "lax" => Ok(Self::Lax),
-            "strict" => Ok(Self::Strict),
-            "none" => Ok(Self::None),
-            _ => Err(UnknownValue::new(value, "lax, strict, none")),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,11 +150,6 @@ mod tests {
         assert_eq!("Redis".parse::<Driver>(), Ok(Driver::Redis));
         assert_eq!("DynamoDB".parse::<Driver>(), Ok(Driver::Custom("dynamodb".to_owned())));
         assert!("".parse::<Driver>().is_err());
-    }
-
-    #[test]
-    fn same_site_parses() {
-        assert_eq!("strict".parse::<SameSite>(), Ok(SameSite::Strict));
     }
 
     #[test]

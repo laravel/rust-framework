@@ -47,7 +47,7 @@ pub fn __run<F: Future>(future: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .expect("The test runtime could not be created")
+        .expect("the test runtime couldn't be created")
         .block_on(future)
 }
 
@@ -146,7 +146,7 @@ impl Application {
     /// Panics for a time before 1970, or after 2554.
     #[track_caller]
     pub fn travel_to(&self, time: impl Into<jiff::Timestamp>) -> &Self {
-        self.clock().stop_at(Some(std::time::SystemTime::from(time.into())));
+        self.clock().stop_at(Some(time.into()));
 
         self
     }

@@ -1,4 +1,3 @@
-use std::any::Any;
 use std::fmt;
 use std::panic::AssertUnwindSafe;
 use std::sync::Weak;
@@ -32,12 +31,11 @@ impl Boot {
     pub(crate) fn new(app: Weak<context::Shared>, providers: Providers, booted: Vec<Booted>) -> Self {
         let pending = Pending { app, providers, booted };
 
-        let boot = AssertUnwindSafe(pending.boot())
-            .catch_unwind()
-            .map(|booted| match booted {
-                Ok(booted) => booted,
-                Err(panic) => Err(boot_error(format!("Booting panicked: {}", panic_message(&*panic)))),
-            });
+        let boot = AssertUnwindSafe(pending.boot()).catch_unwind().map(|booted| {
+            booted.unwrap_or_else(|panic| {
+                Err(panic::into_error(&*panic).for_boot("booting the application failed".to_owned()))
+            })
+        });
 
         Self {
             boot: boot.boxed().shared(),
@@ -53,20 +51,12 @@ impl Boot {
     }
 }
 
-fn panic_message(panic: &(dyn Any + Send)) -> &str {
-    panic
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| panic.downcast_ref::<&str>().copied())
-        .unwrap_or("the boot panicked")
-}
-
 impl Pending {
     async fn boot(self) -> Result<()> {
         let app = self
             .app
             .upgrade()
-            .ok_or_else(|| boot_error("The application was dropped before it booted"))?;
+            .ok_or_else(|| boot_error("the application was dropped before it booted"))?;
         let container = Container::new(app.services.clone());
 
         Context::new(app, None).scope(self.run_hooks(container)).await
@@ -76,20 +66,20 @@ impl Pending {
         for provider in self.providers.iter() {
             run_hook(|| provider.provider.boot(&container))
                 .await
-                .map_err(|error| error.for_boot(format!("Booting `{}` failed", provider.name)))?;
+                .map_err(|error| error.for_boot(format!("booting `{}` failed", provider.name)))?;
         }
 
         for booted in self.booted {
             run_hook(|| booted(container.clone()))
                 .await
-                .map_err(|error| error.for_boot("Booting the application failed".to_owned()))?;
+                .map_err(|error| error.for_boot("booting the application failed".to_owned()))?;
         }
 
         container
             .resolve::<CacheManager>()
             .await
             .and_then(|cache| cache.check_stores())
-            .map_err(|error| error.for_boot("Booting the application failed".to_owned()))
+            .map_err(|error| error.for_boot("booting the application failed".to_owned()))
     }
 }
 

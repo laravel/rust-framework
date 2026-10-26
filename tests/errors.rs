@@ -73,6 +73,13 @@ fn app(debug: bool, reported: &Arc<Mutex<Vec<String>>>) -> Application {
                 route.get("/limited", || async {
                     Err::<(), _>(laravel::abort(429).with_header(header::RETRY_AFTER, "60"))
                 });
+                route.get("/limited-with-invalid-header", || async {
+                    Err::<(), _>(
+                        laravel::abort(429)
+                            .with_header("x-reason", "line\nbreak")
+                            .with_header(header::RETRY_AFTER, "60"),
+                    )
+                });
                 route.get("/gzipped-failure", || async {
                     ([(header::CONTENT_ENCODING, "gzip")], laravel::abort(404))
                 });
@@ -191,6 +198,16 @@ async fn errors_send_their_headers() {
         .await
         .assert_status(StatusCode::TOO_MANY_REQUESTS)
         .assert_header("retry-after", "60");
+}
+
+#[tokio::test]
+async fn errors_skip_invalid_headers_and_keep_their_status() {
+    let response = quiet_app().get("/limited-with-invalid-header").await;
+
+    response
+        .assert_status(StatusCode::TOO_MANY_REQUESTS)
+        .assert_header("retry-after", "60");
+    assert!(response.headers().get("x-reason").is_none());
 }
 
 #[tokio::test]
@@ -707,7 +724,7 @@ async fn undefined_database_connections_point_to_the_application_call() {
         app.get(path)
             .await
             .assert_server_error()
-            .assert_see(&format!("Database connection `{name}` is not defined"))
+            .assert_see(&format!("database connection `{name}` isn't defined"))
             .assert_see_html(&format!(
                 r#"aria-current="true"><span class="line-number">{line}</span>"#
             ));
@@ -1032,7 +1049,7 @@ async fn tests_assert_the_type_and_fields_of_a_response_error() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "Ledger`.\n\n409 Conflict")]
+#[should_panic(expected = "Ledger`\n\n409 Conflict")]
 async fn error_assertions_fail_for_another_type() {
     bookings().post("/bookings").await.assert_error::<Ledger>();
 }
@@ -1047,7 +1064,7 @@ async fn error_assertions_fail_when_the_check_does() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "BookingConflict`, but it has no error.\n\n200 OK")]
+#[should_panic(expected = "BookingConflict`, but it has no error\n\n200 OK")]
 async fn error_assertions_fail_without_an_error() {
     bookings().post("/paid").await.assert_error::<BookingConflict>();
 }
@@ -1190,7 +1207,7 @@ async fn a_renderer_that_panics_in_debug_mode_answers_json_with_the_panic() {
         .assert_server_error()
         .assert_header("content-type", "application/json");
     let message = response.json()["message"].as_str().unwrap().to_owned();
-    assert!(message.starts_with("Panic at tests/errors.rs:"), "{message}");
+    assert!(message.starts_with("panic at tests/errors.rs:"), "{message}");
     assert!(message.ends_with(": a route"), "{message}");
     assert_eq!(response.json().as_object().unwrap().len(), 1, "{}", response.text());
 }

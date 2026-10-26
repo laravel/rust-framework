@@ -527,9 +527,12 @@ pub fn vite_react_refresh() -> Html {
 /// the `js` filter does the same.
 ///
 /// ```
-/// let data = laravel::view::js(["Taylor", "<b>"]).unwrap();
+/// # fn main() -> laravel::Result<()> {
+/// let data = laravel::view::js(["Taylor", "<b>"])?;
 ///
 /// assert_eq!(data.as_str(), r#"JSON.parse(`[\u0022Taylor\u0022,\u0022\u003Cb\u003E\u0022]`)"#);
+/// # Ok(())
+/// # }
 /// ```
 ///
 /// # Errors

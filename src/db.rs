@@ -44,7 +44,7 @@ use self::pools::{Lifecycle, Pools};
 use self::routing::RoutingState;
 
 pub use self::backend::Backend;
-pub use self::callbacks::{AfterCommitError, AfterRollbackError, after_commit, after_rollback};
+pub use self::callbacks::{AfterCommitError, after_commit};
 pub use self::connection::Connection;
 pub use self::diagnostics::{Binding, QueryInfo, is_lost_connection, is_unique_violation};
 pub use self::literal::Literal;
@@ -57,7 +57,7 @@ pub use self::neutral::{__DecodeSealed, __decode_enum};
 #[cfg(feature = "database")]
 pub use self::neutral::{
     AnyConnection, AnyQuery, AnyQueryResult, AnyResultSet, AnyRow, AnyTransaction, ColumnIndex, Decode, Driver,
-    FromRow, JsonElement, Value,
+    EncodedJson, FromRow, JsonElement, Value,
 };
 pub use self::query::{Query, ResultSet};
 pub use self::transaction::Transaction;
@@ -420,7 +420,7 @@ impl DatabaseManager {
 
         match entry {
             Some(entry) => Ok(entry),
-            None => Err(Error::msg(500, format!("Database connection `{name}` is not defined"))),
+            None => Err(Error::msg(500, format!("database connection `{name}` isn't defined"))),
         }
     }
 
@@ -436,7 +436,7 @@ impl DatabaseManager {
 
         match entry {
             Some(entry) => Ok(entry),
-            None => Err(Error::msg(500, format!("Database connection `{name}` is not defined"))),
+            None => Err(Error::msg(500, format!("database connection `{name}` isn't defined"))),
         }
     }
 

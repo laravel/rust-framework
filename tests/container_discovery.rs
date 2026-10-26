@@ -243,8 +243,8 @@ async fn failures_name_the_function_that_registered_the_service() {
     let error = response.error().unwrap().to_string();
     assert!(
         error.contains(
-            "Building `integration::container_discovery::Stripe`, registered by \
-             `integration::container_discovery::stripe`, failed: The config section \
+            "building `integration::container_discovery::Stripe`, registered by \
+             `integration::container_discovery::stripe`, failed: the config section \
              `integration::container_discovery::StripeConfig` isn't set"
         ),
         "{error}"
@@ -262,7 +262,7 @@ async fn services_are_only_discovered_for_crates_that_opt_in() {
         assert!(
             error
                 .to_string()
-                .contains("There's no `integration::container_discovery::Mailer` service"),
+                .contains("there's no `integration::container_discovery::Mailer` service"),
             "{error}"
         );
     })

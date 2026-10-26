@@ -23,6 +23,7 @@ pub use crate::routing::url::{RouteParam, RouteParams, route, to, vendor_asset};
 
 /// Why a request's signature isn't valid. Both variants respond with `403 Forbidden`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum InvalidSignature {
     /// The signature is missing, or doesn't match the URL because the URL was
     /// changed or never signed.

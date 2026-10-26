@@ -333,7 +333,7 @@ schedule.command("reports:generate")
     });
 ```
 
-`before` hooks take the same arguments as callbacks. The other hooks take an `Event<TaskResult>` and can inject services too. The `TaskResult` holds the `task`, its `exit_code`, `error`, `duration`, and `output` path. The `exit_code` is absent for errors and signals. The scheduler doesn't keep output in memory, so read the output file if you need it.
+`before` hooks take the same arguments as callbacks. The other hooks take an `Event<TaskResult>` and can inject services too. The `TaskResult` holds the `task`, its `exit_code`, `error`, `duration`, and `output` path. The `error` is a `laravel::Error`, so a hook can check its type with `is`. The `exit_code` is absent for errors and signals. The scheduler doesn't keep output in memory, so read the output file if you need it.
 
 A failing `before` hook stops the task from running and counts as a failure. Completion hooks run in order even after failures, and the scheduler reports one hook's error without stopping the next hook. Skipped tasks don't run hooks.
 

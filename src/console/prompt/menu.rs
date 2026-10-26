@@ -128,13 +128,6 @@ impl<'a, T: Clone + Eq + Send + 'static> ChoicePrompt<'a, T> {
         self
     }
 
-    /// Require a nonempty value for string menus. Typed values are always present.
-    #[must_use = "use the returned builder"]
-    pub const fn required(mut self, required: bool) -> Self {
-        self.0.options.required = required;
-        self
-    }
-
     /// Validate the selected value. Rejected terminal selections can be corrected.
     /// Invalid scripted answers fail the test, and invalid defaults return an error.
     #[must_use = "use the returned builder"]
@@ -144,6 +137,31 @@ impl<'a, T: Clone + Eq + Send + 'static> ChoicePrompt<'a, T> {
         E: ToString,
     {
         self.0 = self.0.validate(validator);
+        self
+    }
+}
+
+impl ChoicePrompt<'_, String> {
+    /// Require a nonblank value. Typed menus have no blank values, so they don't offer this.
+    ///
+    /// ```compile_fail
+    /// # fn example(console: &mut laravel::console::Console) {
+    /// use laravel::console::Choice;
+    /// console.choice("Records?", [Choice::new(10u64, "Taylor")]).required(true);
+    /// # }
+    /// ```
+    #[must_use = "use the returned builder"]
+    pub const fn required(mut self, required: bool) -> Self {
+        self.0.options.required = required;
+        self
+    }
+}
+
+impl ChoicePrompt<'_, &'static str> {
+    /// Require a nonblank value.
+    #[must_use = "use the returned builder"]
+    pub const fn required(mut self, required: bool) -> Self {
+        self.0.options.required = required;
         self
     }
 }
@@ -184,10 +202,10 @@ impl<'a, T: Clone + Eq + Send + 'static> MultiselectPrompt<'a, T> {
     #[must_use = "use the returned builder"]
     pub fn validate<F, E>(mut self, validator: F) -> Self
     where
-        F: Fn(&Vec<T>) -> Result<(), E> + Send + Sync + 'static,
+        F: Fn(&[T]) -> Result<(), E> + Send + Sync + 'static,
         E: ToString,
     {
-        self.0 = self.0.validate(validator);
+        self.0 = self.0.validate(move |values: &Vec<T>| validator(values));
         self
     }
 }
@@ -255,28 +273,31 @@ struct Multiple<T>(Menu<T>);
 
 impl<T: Clone + Eq + 'static> Menu<T> {
     fn validate(&self, question: &str, values: &[T]) -> Result<(), PromptError> {
-        let invalid = |message: &str| PromptError::InvalidChoice(question.to_owned(), message.to_owned());
+        let invalid = |reason: &str| PromptError::InvalidChoice {
+            question: question.to_owned(),
+            reason: reason.to_owned(),
+        };
 
         if self.choices.is_empty() {
-            return Err(invalid("provide at least one option."));
+            return Err(invalid("provide at least one option"));
         }
 
         for (index, choice) in self.choices.iter().enumerate() {
             if self.choices[..index].iter().any(|other| other.value == choice.value) {
-                return Err(invalid("provide unique option values."));
+                return Err(invalid("provide unique option values"));
             }
         }
 
         for (index, value) in values.iter().enumerate() {
             let description = string_value(value).map_or_else(
-                || format!("value of type {}", type_name::<T>()),
+                || format!("value of type `{}`", type_name::<T>()),
                 |value| format!("{value:?}"),
             );
             if !self.choices.iter().any(|choice| &choice.value == value) {
-                return Err(invalid(&format!("{description} is not an option.")));
+                return Err(invalid(&format!("{description} isn't an option")));
             }
             if values[..index].contains(value) {
-                return Err(invalid(&format!("{description} was selected more than once.")));
+                return Err(invalid(&format!("{description} was selected more than once")));
             }
         }
 
@@ -289,17 +310,20 @@ impl<T: Clone + Eq + 'static> Menu<T> {
         let string_menu = is_string_type::<T>();
 
         if typed.is_none() && !(string_menu && text.is_some()) {
-            return Err(PromptError::InvalidChoice(
-                question.to_owned(),
-                format!("expected value type {}, received {}.", type_name::<T>(), answer.name),
-            ));
+            return Err(PromptError::InvalidChoice {
+                question: question.to_owned(),
+                reason: format!("expected value type `{}`, received `{}`", type_name::<T>(), answer.name),
+            });
         }
 
         self.choices
             .iter()
             .find(|choice| typed.map_or_else(|| string_value(&choice.value) == text, |value| &choice.value == value))
             .map(|choice| choice.value.clone())
-            .ok_or_else(|| PromptError::InvalidChoice(question.to_owned(), format!("{answer:?} is not an option.")))
+            .ok_or_else(|| PromptError::InvalidChoice {
+                question: question.to_owned(),
+                reason: format!("{answer:?} isn't an option"),
+            })
     }
 
     fn normalize(&self, values: &[T]) -> Vec<T> {
@@ -379,14 +403,14 @@ impl<T: Clone + Eq + Send + 'static> Input<Vec<T>> for Multiple<T> {
                         .map(|value| self.0.decode(question, &ChoiceAnswer::new(value.to_owned())))
                         .collect();
                 }
-                Err(PromptError::InvalidChoice(
-                    question.to_owned(),
-                    format!(
-                        "expected value type {}, received {}.",
+                Err(PromptError::InvalidChoice {
+                    question: question.to_owned(),
+                    reason: format!(
+                        "expected value type `{}`, received `{}`",
                         type_name::<Vec<T>>(),
                         answer.name
                     ),
-                ))
+                })
             }
             _ => unreachable!("the prompt checks answer types"),
         }

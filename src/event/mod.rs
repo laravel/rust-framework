@@ -509,13 +509,13 @@ fn admit(context: &Context) -> Result<(tokio::runtime::Handle, crate::foundation
     let runtime = tokio::runtime::Handle::try_current().map_err(|error| {
         crate::Error::msg(
             500,
-            format!("Background event dispatch requires a Tokio runtime: {error}"),
+            format!("background event dispatch requires a Tokio runtime: {error}"),
         )
     })?;
     let work = context.background().ok_or_else(|| {
         crate::Error::msg(
             503,
-            "Background event dispatch cannot start while the application is shutting down",
+            "background event dispatch can't start while the application is shutting down",
         )
     })?;
 
@@ -548,7 +548,7 @@ impl<T: ?Sized + Send + Sync + 'static> __Dependency for Inject<T> {
         async move {
             container::inject_in(&context)
                 .await
-                .map_err(|error| error.for_boot(format!("Injecting event listener `{listener}` failed")))
+                .map_err(|error| error.for_boot(format!("injecting event listener `{listener}` failed")))
         }
     }
 }
@@ -595,6 +595,7 @@ listener!(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15);
 pub use inventory as __inventory;
 
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct __AfterCommit {
     pub type_id: fn() -> TypeId,
 }
@@ -613,6 +614,7 @@ fn waits_for_commit<E: 'static>() -> bool {
 }
 
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct __Registration {
     pub crate_name: &'static str,
     pub name: fn() -> &'static str,

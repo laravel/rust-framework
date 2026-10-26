@@ -8,6 +8,7 @@
     - [HTML](#html)
 - [Redirects](#redirects)
     - [Redirecting to routes](#redirecting-to-routes)
+    - [Redirecting to the intended page](#redirecting-to-the-intended-page)
     - [Redirecting back](#redirecting-back)
     - [Redirecting with flashed session data](#redirecting-with-flashed-session-data)
     - [Redirect status codes](#redirect-status-codes)
@@ -187,6 +188,15 @@ pub async fn store(request: Request) -> laravel::Result<Redirect> {
 
 `Redirect::route` takes parameters the same way as [`laravel::url::route`](urls.md), and returns a `Redirect` you can chain on, such as `.with(..)`. If the URL can't be built, for example when a parameter is missing, the response is that error instead, as if you had returned it with `?`.
 
+<a name="redirecting-to-the-intended-page"></a>
+### Redirecting to the intended page
+
+After a user logs in, `Redirect::intended` sends them to the page they tried to visit before [`Authenticate`](authentication.md#redirecting-guests) sent them to log in. If there isn't one, it redirects to the route you give it:
+
+```rust
+Ok(Redirect::intended(dashboard::show, ()))
+```
+
 <a name="redirecting-back"></a>
 ### Redirecting back
 
@@ -311,7 +321,7 @@ pub async fn tokens(model: Inject<Model>) -> Streamed {
 }
 ```
 
-When it's easier to produce chunks in a loop, use `channel`. Its producer sends each chunk as it's ready. `send` fails once the client disconnects, so `?` stops the producer:
+When it's easier to produce chunks in a loop, use `channel`. Its producer starts when the handler returns the response, and sends each chunk as it's ready. `send` fails once the client disconnects, so `?` stops the producer:
 
 ```rust
 pub async fn answer(model: Inject<Model>) -> Streamed {

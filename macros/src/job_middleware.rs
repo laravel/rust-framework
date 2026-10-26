@@ -3,23 +3,14 @@ use quote::{format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{FnArg, ItemFn, ReturnType, Type};
 
-use crate::job::{is_dependency, is_reference_to};
+use crate::syntax::{self, is_dependency, is_named, is_reference_to};
 
 pub(crate) fn expand(mut function: ItemFn) -> syn::Result<TokenStream> {
     let signature = &function.sig;
-    if signature.asyncness.is_none()
-        || signature.unsafety.is_some()
-        || signature.constness.is_some()
-        || signature.abi.is_some()
-        || !signature.generics.params.is_empty()
-        || signature.generics.where_clause.is_some()
-        || signature.variadic.is_some()
-    {
-        return Err(syn::Error::new_spanned(
-            signature,
-            "job middleware must be a safe async function without generic parameters",
-        ));
-    }
+    syntax::require_async(
+        signature,
+        "job middleware must be a safe async function without generic parameters",
+    )?;
 
     for input in &signature.inputs {
         if let FnArg::Receiver(receiver) = input {
@@ -140,10 +131,6 @@ pub(crate) fn expand(mut function: ItemFn) -> syn::Result<TokenStream> {
             }
         }
     })
-}
-
-fn is_named(ty: &Type, name: &str) -> bool {
-    matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == name))
 }
 
 #[cfg(test)]

@@ -2,7 +2,9 @@ use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
-use syn::{Data, DeriveInput, Expr, Fields, GenericArgument, LitStr, Path, PathArguments, Token, Type};
+use syn::{Data, DeriveInput, Expr, Fields, LitStr, Path, Token, Type};
+
+use crate::syntax::option_inner;
 
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {
@@ -83,6 +85,9 @@ impl<'a> Field<'a> {
             } else if attribute.path().is_ident("section") {
                 attribute.parse_nested_meta(|meta| {
                     if meta.path.is_ident("default") {
+                        if default.is_some() {
+                            return Err(meta.error("the field's default is given twice"));
+                        }
                         default = Some(meta.value()?.parse()?);
                         Ok(())
                     } else {
@@ -232,6 +237,7 @@ impl Parse for EnvAttribute {
             default: None,
         };
 
+        let twice = |option: &syn::Ident| syn::Error::new(option.span(), format!("`{option}` is given twice"));
         while !input.is_empty() {
             if input.peek(LitStr) {
                 attribute.names.push(input.parse()?);
@@ -242,6 +248,9 @@ impl Parse for EnvAttribute {
                     "seconds" | "minutes" if attribute.unit.is_some() => {
                         return Err(syn::Error::new(option.span(), "a field takes one unit"));
                     }
+                    "separator" if attribute.separator.is_some() => return Err(twice(&option)),
+                    "with" if attribute.with.is_some() => return Err(twice(&option)),
+                    "default" if attribute.default.is_some() => return Err(twice(&option)),
                     "seconds" => attribute.unit = Some(Unit::Seconds),
                     "minutes" => attribute.unit = Some(Unit::Minutes),
                     "separator" => {
@@ -367,24 +376,6 @@ fn compact(tokens: &TokenStream) -> String {
     text
 }
 
-fn option_inner(ty: &Type) -> Option<&Type> {
-    let Type::Path(path) = ty else {
-        return None;
-    };
-    let segment = path.path.segments.last()?;
-    if segment.ident != "Option" {
-        return None;
-    }
-    let PathArguments::AngleBracketed(arguments) = &segment.arguments else {
-        return None;
-    };
-
-    match arguments.args.first()? {
-        GenericArgument::Type(inner) => Some(inner),
-        _ => None,
-    }
-}
-
 fn is_vec(ty: &Type) -> bool {
     matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Vec"))
 }
@@ -431,6 +422,26 @@ mod tests {
             ),
             (
                 "struct Config { #[env(\"A\", default = 1)] #[section(default = 2)] key: u8 }",
+                "given twice",
+            ),
+            (
+                "struct Config { #[env(\"A\", separator = \",\", separator = \";\")] keys: Vec<String> }",
+                "`separator` is given twice",
+            ),
+            (
+                "struct Config { #[env(\"A\", default = 1, default = 2)] key: u8 }",
+                "`default` is given twice",
+            ),
+            (
+                "struct Config { #[env(with = a, with = b)] key: u8 }",
+                "`with` is given twice",
+            ),
+            (
+                "struct Config { #[section(default = 1)] #[section(default = 2)] key: u8 }",
+                "given twice",
+            ),
+            (
+                "struct Config { #[section(default = 1, default = 2)] key: u8 }",
                 "given twice",
             ),
             (

@@ -316,7 +316,7 @@ When your application runs behind a load balancer that terminates TLS, the load 
 })
 ```
 
-A trusted proxy can be an IP address or a network. If you don't know your load balancer's address, as with some cloud providers, trust every proxy with `"*"`. The client's IP address is then the first one in `X-Forwarded-For`, so Laravel Omega finds it even behind a chain of proxies, such as a CDN in front of a load balancer.
+A trusted proxy can be an IP address or a network. `trust_proxies` panics on any other entry. For a list you don't control, such as one read from the environment, use `try_trust_proxies`. It returns an `InvalidProxy` error instead and keeps the proxies you trusted before. If you don't know your load balancer's address, as with some cloud providers, trust every proxy with `"*"`. The client's IP address is then the first one in `X-Forwarded-For`, so Laravel Omega finds it even behind a chain of proxies, such as a CDN in front of a load balancer.
 
 > [!WARNING]
 > Trust `"*"` only when your load balancer replaces any `X-Forwarded-For` header the client sent. Otherwise, the first address is whatever the client claims.
@@ -375,11 +375,10 @@ A limit's position among the middleware doesn't matter. A route's limit applies 
 Handling a request can take up to 30 seconds. A slower request gets a `503 Service Unavailable` response, and Laravel Omega reports it as a `TimedOut` failure, so slow routes appear in your logs. To give a route more time, set a `Timeout`:
 
 ```rust
-use std::time::Duration;
-
 use laravel::http::middleware::Timeout;
+use laravel::time::ToSpan;
 
-route.get("/reports/export", reports::export).middleware(Timeout::after(Duration::from_secs(120)));
+route.get("/reports/export", reports::export).middleware(Timeout::after(2.minutes()));
 ```
 
 `Timeout::none()` removes the limit, such as for a long poll. The timeout covers your handler only until it returns, so a [streamed response](responses.md#streamed-responses) can keep streaming past it.
@@ -390,14 +389,15 @@ route.get("/reports/export", reports::export).middleware(Timeout::after(Duration
 To let browsers and CDNs cache a route's responses, add `CacheHeaders` to the route or a group. It offers the `Cache-Control` directives `public`, `private`, `no_cache`, `no_store`, `must_revalidate`, `immutable`, `max_age`, and `s_maxage`. With `etag`, each response gets an `ETag` of its contents, and a client that already has those contents gets a `304 Not Modified` response without the body:
 
 ```rust
-use std::time::Duration;
-
 use laravel::http::middleware::CacheHeaders;
+use laravel::time::ToSpan;
 
 route
     .get("/pricing", pages::pricing)
-    .middleware(CacheHeaders::new().public().max_age(Duration::from_secs(300)).etag());
+    .middleware(CacheHeaders::new().public().max_age(5.minutes()).etag());
 ```
+
+If you call `public` and `private`, or `max_age` or `s_maxage` more than once, the last call wins.
 
 `CacheHeaders` changes only successful responses to `GET` and `HEAD` requests, so error pages are never cached. A `Cache-Control` header that your handler sets wins. `CacheHeaders` adds an `ETag` only to a complete `200` response of up to 1 MB, such as a view, JSON, or an [Inertia](inertia.md) page. It leaves streams and files alone.
 

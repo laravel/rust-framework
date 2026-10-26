@@ -113,11 +113,11 @@ where
 pub fn background(future: impl Future<Output = Result<()>> + Send + 'static) -> Result<()> {
     let context = Context::expect("laravel::task::background()");
     let runtime = Handle::try_current()
-        .map_err(|error| crate::Error::msg(500, format!("Background tasks require a Tokio runtime: {error}")))?;
+        .map_err(|error| crate::Error::msg(500, format!("background tasks require a Tokio runtime: {error}")))?;
     let work = context.background().ok_or_else(|| {
         crate::Error::msg(
             503,
-            "Background tasks cannot start while the application is shutting down",
+            "background tasks can't start while the application is shutting down",
         )
     })?;
 

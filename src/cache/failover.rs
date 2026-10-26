@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 
-use super::store::{ErasedStore, Hits, Store};
+use super::store::{ErasedStore, Hits, LockStore, Store};
 use crate::error::{Error, Result};
 
 pub(super) struct FailoverStore {
@@ -133,6 +133,12 @@ impl Store for FailoverStore {
         self.attempt(|store| store.prune()).await
     }
 
+    fn locks(&self) -> Option<&impl LockStore> {
+        Some(self)
+    }
+}
+
+impl LockStore for FailoverStore {
     async fn acquire_lock(&self, name: &str, owner: &str, ttl: Duration) -> Result<bool> {
         self.lock_store().acquire_lock(name, owner, ttl).await
     }

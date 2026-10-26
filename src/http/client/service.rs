@@ -15,7 +15,7 @@ use super::body::Outgoing;
 use super::error::redact;
 use super::fake::{Answer, Fakes, Recording};
 use super::stream::{Body, StreamedResponse, within};
-use super::{ConnectionError, Error, PendingRequest, Request, Response};
+use super::{ConnectionError, Error, InvalidRequest, PendingRequest, Request, Response};
 use crate::clock::exact_duration;
 use crate::container::{Inject, Registrar};
 use crate::context::Context;
@@ -65,7 +65,7 @@ const ERROR_BODY_LIMIT: usize = 8 * 1024;
 pub struct Client {
     timeout: Duration,
     connect_timeout: Duration,
-    user_agent: HeaderValue,
+    user_agent: Result<HeaderValue, InvalidRequest>,
     before_sending: Vec<BeforeSending>,
     after_response: Vec<AfterResponse>,
     configure_transport: Vec<ConfigureTransport>,
@@ -78,7 +78,10 @@ impl Client {
         Self {
             timeout: Duration::from_secs(30),
             connect_timeout: Duration::from_secs(10),
-            user_agent: HeaderValue::from_static(concat!("Laravel-Omega/", env!("CARGO_PKG_VERSION"))),
+            user_agent: Ok(HeaderValue::from_static(concat!(
+                "Laravel-Omega/",
+                env!("CARGO_PKG_VERSION")
+            ))),
             before_sending: Vec::new(),
             after_response: Vec::new(),
             configure_transport: Vec::new(),
@@ -179,7 +182,7 @@ impl Client {
     /// side effects. Request timeouts, hooks, retries and fakes still apply.
     ///
     /// ```
-    /// use laravel::http::client::Client;
+    /// use laravel::http::client::{Client, reqwest};
     ///
     /// let client = Client::new()
     ///     .configure_transport(|transport| transport.redirect(reqwest::redirect::Policy::none()));
@@ -194,15 +197,12 @@ impl Client {
         self
     }
 
-    /// Send this `User-Agent` with requests that don't set their own.
-    ///
-    /// # Panics
-    ///
-    /// Panics when it isn't a valid header value.
+    /// Send this `User-Agent` with requests that don't set their own. A value that isn't a valid
+    /// header fails each request the client sends with [`Error::Invalid`].
     #[must_use]
-    #[track_caller]
     pub fn user_agent(mut self, user_agent: &str) -> Self {
-        self.user_agent = HeaderValue::try_from(user_agent).expect("the user agent should be a valid header value");
+        self.user_agent = HeaderValue::try_from(user_agent)
+            .map_err(|_| InvalidRequest::new("the client's user agent isn't a valid header value"));
         self
     }
 
@@ -302,14 +302,18 @@ impl Client {
     }
 
     fn prepare(&self, pending: &PendingRequest, base_path: &Path) -> Result<Prepared, Error> {
-        if let Some(reason) = &pending.invalid {
-            return Err(Error::Invalid(format!("The HTTP request is invalid: {reason}")));
-        }
+        let user_agent = match (&pending.invalid, &self.user_agent) {
+            (Some(invalid), _) | (None, Err(invalid)) => {
+                return Err(Error::Invalid(InvalidRequest {
+                    message: format!("the HTTP request is invalid: {}", invalid.message),
+                    ..invalid.clone()
+                }));
+            }
+            (None, Ok(user_agent)) => user_agent,
+        };
         let url = pending.url()?;
         let mut headers = pending.headers.clone();
-        headers
-            .entry(header::USER_AGENT)
-            .or_insert_with(|| self.user_agent.clone());
+        headers.entry(header::USER_AGENT).or_insert_with(|| user_agent.clone());
         let body = Outgoing::prepare(&pending.payload, &pending.attachments, &mut headers, base_path)?;
 
         Ok(Prepared {

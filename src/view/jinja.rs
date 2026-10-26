@@ -104,8 +104,14 @@ impl MiniJinja {
         if let Some(prepared) = find(&environments) {
             return prepared;
         }
-        environments.retain(|(app, _, _)| app.strong_count() > 0);
+        let gone: Vec<Cached> = environments
+            .extract_if(.., |(app, _, _)| app.strong_count() == 0)
+            .collect();
         environments.push((Arc::downgrade(finder), extension.to_owned(), Arc::clone(&prepared)));
+        drop(environments);
+        // Drop the environments of finished applications after the lock, since they hold application filters...
+        drop(gone);
+
         prepared
     }
 

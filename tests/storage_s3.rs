@@ -199,3 +199,23 @@ async fn buckets_stream_transfer_paginate_and_sign_without_acls() {
         client.delete_bucket().bucket(bucket).send().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn aws_urls_follow_the_bucket_addressing_style() {
+    let mut config = Filesystems::default();
+    config.add_disk("virtual", S3Disk::new("reports", "eu-west-1"));
+    let mut path_style = S3Disk::new("my.reports", "eu-west-1");
+    path_style.path_style = true;
+    config.add_disk("path", path_style);
+    let root = tempfile::tempdir().unwrap();
+    let manager = StorageManager::new(&config, root.path());
+
+    assert_eq!(
+        manager.disk("virtual").unwrap().url("a b.pdf").await.unwrap(),
+        "https://reports.s3.eu-west-1.amazonaws.com/a%20b.pdf"
+    );
+    assert_eq!(
+        manager.disk("path").unwrap().url("a b.pdf").await.unwrap(),
+        "https://s3.eu-west-1.amazonaws.com/my.reports/a%20b.pdf"
+    );
+}

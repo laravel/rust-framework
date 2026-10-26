@@ -27,7 +27,7 @@ pub(super) fn exporter(config: &Config) -> Result<Option<SdkTracerProvider>, Log
         .with_http()
         .with_endpoint(endpoint)
         .build()
-        .map_err(|error| LoggingError::OpenTelemetry(error.to_string()))?;
+        .map_err(|error| LoggingError::OpenTelemetry(Box::new(error)))?;
     let service_name = config
         .opentelemetry
         .service_name

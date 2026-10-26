@@ -161,6 +161,7 @@ fn default(rule: &str) -> &'static str {
         "required" => "The :attribute field is required.",
         "string" => "The :attribute field must be a string.",
         "max_length" => "The :attribute field must not be greater than :max characters.",
+        "max_bytes" => "The :attribute field must not be greater than :max bytes.",
         "min_items" => "The :attribute field must have at least :min items.",
         "max_items" => "The :attribute field must not have more than :max items.",
         "list" => "The :attribute field must be a list.",

@@ -12,7 +12,7 @@ use laravel::http::client::Attachment;
 use laravel::http::middleware::{LimitBody, Middleware, Next, PreventRequestForgery, TrimStrings};
 use laravel::http::{HeaderValue, Json, Redirect, Request, Response, header};
 use laravel::routing::Router;
-use laravel::session::{Identity, MemoryStore, Session, SessionStore};
+use laravel::session::{Identity, MemoryStore, Session, SessionStore, Write};
 use laravel::testing::MakesHttpRequests;
 use laravel::testing::{TestRequest, TestResponse};
 use laravel::validation::{Valid, Validate};
@@ -276,9 +276,16 @@ impl SessionStore for CountingStore {
         self.sessions.read(id, lifetime).await
     }
 
-    async fn write(&self, id: &str, payload: String, lifetime: Duration, identity: &Identity) -> laravel::Result<()> {
+    async fn write(
+        &self,
+        id: &str,
+        payload: String,
+        lifetime: Duration,
+        identity: &Identity,
+        write: Write,
+    ) -> laravel::Result<()> {
         self.writes.fetch_add(1, Ordering::SeqCst);
-        self.sessions.write(id, payload, lifetime, identity).await
+        self.sessions.write(id, payload, lifetime, identity, write).await
     }
 
     async fn destroy(&self, id: &str) -> laravel::Result<()> {
@@ -420,7 +427,7 @@ async fn session_driver_errors_stop_startup() {
     assert!(
         error
             .to_string()
-            .contains("The session driver `missing` is not registered")
+            .contains("the session driver `missing` isn't registered")
     );
 }
 
@@ -1149,7 +1156,7 @@ async fn web_routes_need_an_encryption_key() {
         .header("accept", "application/json")
         .await
         .assert_server_error()
-        .assert_json(json!({ "message": "No application encryption key has been specified. Run `cargo run -- key:generate` to create one." }));
+        .assert_json(json!({ "message": "no application encryption key has been specified; run `cargo run -- key:generate` to create one" }));
 }
 
 #[tokio::test]

@@ -229,7 +229,7 @@ async fn queries_and_forms_encode_pairs_structs_and_maps() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&error, Error::Invalid(message) if message.contains("`filter` holds a list or an object")),
+            matches!(&error, Error::Invalid(invalid) if invalid.to_string().contains("`filter` holds a list or an object")),
             "{error}"
         );
 
@@ -266,7 +266,7 @@ async fn error_statuses_are_responses_unless_the_request_ensures_success() {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             error.to_string(),
-            format!(r#"The HTTP request to {url}/missing returned 404 Not Found: {{"message":"Not found"}}"#)
+            format!(r#"the HTTP request to {url}/missing returned 404 Not Found: {{"message":"Not found"}}"#)
         );
 
         let error = client::get(format!("{url}/missing"))
@@ -303,14 +303,14 @@ async fn decoding_the_wrong_type_names_the_status_and_body() {
             panic!("expected a decode error, got {error:?}");
         };
         assert_eq!(decode.status(), StatusCode::NOT_FOUND);
-        let message = error.to_string();
-        assert!(message.starts_with(&format!(
-            "The response from {url}/missing (404 Not Found) can't be decoded as `alloc::vec::Vec<u64>`: "
-        )));
-        assert!(
-            message.ends_with(r#". The body starts: {"message":"Not found"}"#),
-            "{message}"
+        assert_eq!(
+            error.to_string(),
+            format!(
+                r#"the response from {url}/missing (404 Not Found) can't be decoded as `alloc::vec::Vec<u64>` (its body starts: {{"message":"Not found"}})"#
+            )
         );
+        let source = std::error::Error::source(&error).unwrap();
+        assert!(source.is::<serde_json::Error>(), "{source:?}");
     })
     .await;
 }
@@ -785,18 +785,28 @@ async fn invalid_requests_fail_when_sent_without_panicking() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&error, Error::Invalid(message) if message.contains("`bad header` isn't a valid header name"))
+            matches!(&error, Error::Invalid(invalid) if invalid.to_string().contains("`bad header` isn't a valid header name"))
         );
 
         let error = client::get("/users").await.unwrap_err();
         assert!(
-            matches!(&error, Error::Invalid(message) if message.contains("no base URL")),
+            matches!(&error, Error::Invalid(invalid) if invalid.to_string().contains("no base URL")),
             "{error}"
         );
 
         let error = client::base_url("https://example.com").await.unwrap_err();
         assert!(
-            matches!(&error, Error::Invalid(message) if message.contains("has no URL")),
+            matches!(&error, Error::Invalid(invalid) if invalid.to_string().contains("has no URL")),
+            "{error}"
+        );
+
+        let error = Client::new()
+            .user_agent("Acme\n1.0")
+            .get("https://example.com")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, Error::Invalid(invalid) if invalid.to_string().contains("the client's user agent isn't a valid header value")),
             "{error}"
         );
     })
@@ -1007,7 +1017,7 @@ async fn prevented_stray_requests_are_refused_unless_allowed() {
 
         let error = client::get("https://laravel.com/docs").await.unwrap_err();
         assert!(
-            matches!(&error, Error::Invalid(message) if message.contains("No fake matches the request GET https://laravel.com/docs")),
+            matches!(&error, Error::Invalid(invalid) if invalid.is_stray() && invalid.to_string().contains("no fake matches the request GET https://laravel.com/docs")),
             "{error}"
         );
 
@@ -1041,7 +1051,7 @@ async fn fakes_give_sequences_callbacks_and_failed_connections() {
         assert_eq!(sequence().await.unwrap().status(), 404);
         let error = sequence().await.unwrap_err();
         assert!(
-            matches!(&error, Error::Invalid(message) if message.contains("no responses left")),
+            matches!(&error, Error::Invalid(invalid) if !invalid.is_stray() && invalid.to_string().contains("no responses left")),
             "{error}"
         );
 
@@ -1068,6 +1078,36 @@ async fn fakes_give_sequences_callbacks_and_failed_connections() {
         assert_eq!(http.recorded().len(), 7, "failed connections are sent, not recorded");
     })
     .await;
+}
+
+#[test]
+fn replacing_a_sequences_fallback_drops_it_outside_the_lock() {
+    /// Reads its sequence when dropped, as a value a fake's callback captures might.
+    struct ReadsWhenDropped(client::Sequence);
+
+    impl Drop for ReadsWhenDropped {
+        fn drop(&mut self) {
+            let _ = self.0.is_empty();
+        }
+    }
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let sequence = client::sequence();
+        let reads = ReadsWhenDropped(sequence.clone());
+        let sequence = sequence
+            .when_empty(move |_: &Request| {
+                let _ = &reads;
+                500
+            })
+            .when_empty(204);
+        sender.send(sequence.is_empty()).unwrap();
+    });
+
+    let empty = receiver
+        .recv_timeout(Duration::from_secs(5))
+        .expect("replacing the fallback must drop the old one after releasing the sequence's lock");
+    assert!(empty);
 }
 
 #[tokio::test]
@@ -1179,7 +1219,7 @@ async fn url_parameters_fill_placeholders_with_encoded_segments() {
 
         let error = github.get("/repos/{owner}/{repo}").await.unwrap_err();
         assert!(
-            matches!(&error, Error::Invalid(message) if message.contains("`{repo}` placeholder")),
+            matches!(&error, Error::Invalid(invalid) if invalid.to_string().contains("`{repo}` placeholder")),
             "{error}"
         );
         let error = client::get("https://example.com/users/{login}")
@@ -1187,7 +1227,7 @@ async fn url_parameters_fill_placeholders_with_encoded_segments() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&error, Error::Invalid(message) if message.contains("`login` can't be `..`")),
+            matches!(&error, Error::Invalid(invalid) if invalid.to_string().contains("`login` can't be `..`")),
             "{error}"
         );
     })

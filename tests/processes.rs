@@ -135,7 +135,7 @@ async fn processes_inherit_the_environment_unless_told_not_to() {
 
         let isolated = Process::new(["env"])
             .env("GREETING", "hello")
-            .inherit_env(false)
+            .without_inheriting_env()
             .run()
             .await
             .unwrap();
@@ -278,7 +278,7 @@ async fn fakes_can_time_out_or_fail_to_start() {
 
         let error = process::run(["convert", "a.png"]).await.unwrap_err();
         assert!(error.is::<std::io::Error>());
-        assert!(error.to_string().starts_with("Failed to start `convert a.png`"));
+        assert!(error.to_string().starts_with("failed to start `convert a.png`"));
         assert!(Process::new(["convert", "b.png"]).start().is_err());
 
         let mut started = Process::new(["ffmpeg", "-i", "in.mp4"]).start().unwrap();
@@ -363,6 +363,43 @@ async fn started_processes_can_be_signalled() {
 
         assert_eq!(result.exit_code(), None);
         assert!(result.failed());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn only_valid_signal_numbers_are_sent() {
+    let root = TempDir::new("process-signal-numbers");
+    let app = app(&root);
+
+    app.scope(async {
+        let process = Process::new(["sleep", "5"]).start().unwrap();
+        let error = process.signal(Signal::Unix(9999)).unwrap_err();
+        assert!(error.to_string().contains("can't send signal 9999"), "{error}");
+
+        process.signal(Signal::Unix(9)).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(3), process.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.exit_code(), None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn signalling_a_process_that_has_exited_fails() {
+    let root = TempDir::new("process-signal-exited");
+    let app = app(&root);
+
+    app.scope(async {
+        // The background `sleep` keeps the output open after the shell has exited and been reaped...
+        let mut process = Process::shell("sleep 1 & echo exited").start().unwrap();
+        assert!(process.wait_until(|output| output.text().contains("exited")).await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let error = process.signal(Signal::Terminate).unwrap_err();
+        assert!(error.to_string().contains("has already finished"), "{error}");
     })
     .await;
 }
@@ -484,7 +521,7 @@ async fn missing_programs_fail_to_start() {
         assert!(
             error
                 .to_string()
-                .starts_with("Failed to start `laravel-omega-no-such-program`")
+                .starts_with("failed to start `laravel-omega-no-such-program`")
         );
         assert!(process::run(Vec::<String>::new()).await.is_err());
 
@@ -587,7 +624,7 @@ async fn stray_processes_fail_when_prevented() {
         let error = process::run(["git", "status"]).await.unwrap_err();
         assert_eq!(
             error.to_string(),
-            "Attempted to run `git status` without a matching process fake"
+            "attempted to run `git status` without a matching process fake"
         );
         assert!(Process::new(["git", "status"]).start().is_err());
         processes.assert_nothing_ran();

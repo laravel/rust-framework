@@ -339,7 +339,7 @@ The client's `Error` tells you why a request failed:
 | `Error::Connection` | No response arrived. The host couldn't be found or reached, TLS failed, the request timed out, or a fake failed the connection |
 | `Error::Status` | The response's status was outside `2xx`, with `ensure_successful` or after `retry`. `error.response()` returns the response |
 | `Error::Decode` | `json` couldn't decode the body as the type you asked for |
-| `Error::Invalid` | The request couldn't be sent. Its URL, a header, or its body is invalid, or no fake in a test answers it |
+| `Error::Invalid` | The request couldn't be sent. Its URL, a header, or its body is invalid, or no fake in a test answers it. For a request that no fake answers, `is_stray()` returns `true` |
 
 To handle particular failures, match on the error:
 
@@ -357,7 +357,7 @@ match client::get(url).ensure_successful().await {
 With `?`, the error converts into a `laravel::Error`. Laravel Omega [reports](errors.md) a failure that reaches a handler and renders it as a `500`, with a message that names the URL and the start of the body:
 
 ```
-The HTTP request to https://api.example.com/users returned 404 Not Found: {"message":"Not found"}
+the HTTP request to https://api.example.com/users returned 404 Not Found: {"message":"Not found"}
 ```
 
 > [!NOTE]
@@ -495,12 +495,14 @@ In a test, you can [swap](testing.md#swapping-services) the client to change its
 For options such as a private CA, mutual TLS, an explicit proxy, or a redirect policy, use `configure_transport`. It receives reqwest's `ClientBuilder`, so you can configure the connection without bypassing Laravel Omega:
 
 ```rust
+use laravel::http::client::{Client, reqwest};
+
 Client::new().configure_transport(|transport| {
     transport.redirect(reqwest::redirect::Policy::none())
 })
 ```
 
-To name reqwest types in your configuration, add `reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }` to your application's dependencies. Enable any other reqwest features your options need.
+To name reqwest types in your configuration, use `laravel::http::client::reqwest`. It's the same crate the client is built on, so its types always match. If your options need a reqwest feature that Laravel Omega doesn't enable, add `reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }` to your application's dependencies with that feature.
 
 TLS connections use [rustls](https://github.com/rustls/rustls) with its `ring` crypto provider, which Laravel Omega installs for the whole process when it builds the application, or before the first client outside an application, unless your application installed one first. Avoid reqwest's `rustls` feature: it adds the `aws-lc-rs` provider, whose C library slows down every clean build.
 
@@ -512,7 +514,7 @@ To change transport options for one outgoing request, call the same method on it
 let response = client::get("https://api.example.com/report")
     .token(&token)
     .configure_transport(|transport| {
-        transport.redirect(reqwest::redirect::Policy::none())
+        transport.redirect(client::reqwest::redirect::Policy::none())
     })
     .ensure_successful()
     .await?;
@@ -526,7 +528,7 @@ The request keeps all its existing options and the selected client's hooks. The 
 To give an integration its own settings and connection pool without changing the application-wide client, construct a `Client` and start requests directly from it:
 
 ```rust
-use laravel::http::client::Client;
+use laravel::http::client::{Client, reqwest};
 
 let api = Client::new()
     .user_agent("Acme/1.0")
@@ -740,7 +742,7 @@ assert_eq!(response.status(), 500);
 <a name="stray-requests"></a>
 ### Stray requests
 
-A faked request never reaches the network. A request that no pattern matches gets an empty `200`. To make sure your test fakes every request it expects, call `prevent_stray_requests`. A request that no pattern matches then fails with an `Error::Invalid` that names its method and URL. The client never sends the request, so the fake doesn't record it:
+A faked request never reaches the network. A request that no pattern matches gets an empty `200`. To make sure your test fakes every request it expects, call `prevent_stray_requests`. A request that no pattern matches then fails with an `Error::Invalid` that names its method and URL. That error's `is_stray()` returns `true`. The client never sends the request, so the fake doesn't record it:
 
 ```rust
 let http = client::fake()

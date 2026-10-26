@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::payload::unix_now;
-use super::{Driver, JobId, LEASE, QueueSizes, ReservedJob};
+use super::{Driver, JobId, LEASE, QueueSizes, Reservation, ReservedJob};
 use crate::config::queue::{DatabaseFailedJobs, DatabaseQueue};
 use crate::db::{AnyConnection, AnyQuery, AnyRow, DatabaseManager};
 use crate::error::Result;
@@ -260,7 +260,7 @@ impl ReservedJob for Reserved {
         self.attempts
     }
 
-    async fn renew(&self) -> Result<bool> {
+    async fn renew(&self) -> Result<Reservation> {
         let renewed = self
             .table
             .query(
@@ -273,10 +273,10 @@ impl ReservedJob for Reserved {
             .update()
             .await?;
 
-        Ok(renewed > 0)
+        Ok(Reservation::held_if(renewed > 0))
     }
 
-    async fn delete(&self) -> Result<bool> {
+    async fn delete(&self) -> Result<Reservation> {
         let deleted = self
             .table
             .query("DELETE FROM {table} WHERE {id} = ? AND {attempts} = ?")
@@ -285,10 +285,10 @@ impl ReservedJob for Reserved {
             .delete()
             .await?;
 
-        Ok(deleted > 0)
+        Ok(Reservation::held_if(deleted > 0))
     }
 
-    async fn release(&self, delay: Duration) -> Result<bool> {
+    async fn release(&self, delay: Duration) -> Result<Reservation> {
         let released = self
             .table
             .query(
@@ -301,7 +301,7 @@ impl ReservedJob for Reserved {
             .update()
             .await?;
 
-        Ok(released > 0)
+        Ok(Reservation::held_if(released > 0))
     }
 }
 
@@ -414,7 +414,7 @@ fn failed_job(row: &AnyRow) -> Result<FailedJob> {
     Ok(FailedJob {
         id: id
             .parse()
-            .map_err(|error| crate::Error::msg(500, format!("The failed job ID [{id}] isn't a job ID: {error}")))?,
+            .map_err(|error| crate::Error::msg(500, format!("the failed job ID `{id}` isn't a job ID: {error}")))?,
         connection: row.try_get(1_usize)?,
         queue: row.try_get(2_usize)?,
         payload: row.try_get(3_usize)?,
@@ -487,10 +487,14 @@ mod tests {
 
         jobs.push("default", "{}".into(), Duration::ZERO).await.unwrap();
         let reserved = jobs.reserve(&queues).await.unwrap().unwrap();
-        assert!(reserved.release(Duration::from_secs(600)).await.unwrap());
+        assert_eq!(
+            reserved.release(Duration::from_secs(600)).await.unwrap(),
+            Reservation::Held
+        );
 
-        assert!(
-            !reserved.renew().await.unwrap(),
+        assert_eq!(
+            reserved.renew().await.unwrap(),
+            Reservation::Lost,
             "a released job has no reservation to renew"
         );
         let sizes = jobs.sizes("default").await.unwrap().unwrap();

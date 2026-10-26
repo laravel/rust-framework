@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -47,6 +48,14 @@ pub struct Drivers {
     factories: HashMap<String, Factory>,
 }
 
+impl fmt::Debug for Drivers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut names: Vec<_> = self.factories.keys().collect();
+        names.sort();
+        f.debug_struct("Drivers").field("drivers", &names).finish()
+    }
+}
+
 impl Drivers {
     /// Register a store factory under a case-insensitive driver name.
     ///
@@ -78,7 +87,7 @@ impl Drivers {
                 return Err(Error::msg(
                     500,
                     format!(
-                        "Cache store [{name}] uses driver [{}], which is not registered.",
+                        "cache store `{name}` uses driver `{}`, which isn't registered",
                         store.driver
                     ),
                 ));
@@ -101,10 +110,10 @@ fn check_failovers(stores: &BTreeMap<String, StoreConfig>) -> Result<()> {
             return Ok(());
         };
         if path.contains(&name) {
-            return Err(Error::msg(500, format!("Cache store [{name}] fails over to itself.")));
+            return Err(Error::msg(500, format!("cache store `{name}` fails over to itself")));
         }
         if failover.stores.is_empty() {
-            return Err(Error::msg(500, format!("Failover cache store [{name}] has no stores.")));
+            return Err(Error::msg(500, format!("failover cache store `{name}` has no stores")));
         }
 
         path.push(name);
@@ -112,7 +121,7 @@ fn check_failovers(stores: &BTreeMap<String, StoreConfig>) -> Result<()> {
             if !stores.contains_key(store) {
                 return Err(Error::msg(
                     500,
-                    format!("Failover cache store [{name}] uses store [{store}], which is not defined."),
+                    format!("failover cache store `{name}` uses store `{store}`, which isn't defined"),
                 ));
             }
             visit(store, stores, path)?;
@@ -168,7 +177,7 @@ impl StoreDefinition {
             return Err(Error::msg(
                 500,
                 format!(
-                    "Cache store [{}] has no settings, but its driver expects [{}].",
+                    "cache store `{}` has no settings, but its driver expects `{}`",
                     self.name,
                     std::any::type_name::<T>(),
                 ),
@@ -179,7 +188,7 @@ impl StoreDefinition {
             Error::msg(
                 500,
                 format!(
-                    "Cache store [{}] has settings of type [{}], but its driver expects [{}].",
+                    "cache store `{}` has settings of type `{}`, but its driver expects `{}`",
                     self.name,
                     settings.type_name(),
                     std::any::type_name::<T>(),

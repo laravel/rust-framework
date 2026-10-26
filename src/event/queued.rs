@@ -174,6 +174,7 @@ impl<L: QueuedListener> Job for Queued<L> {
 
 /// Infers [`Listener`] for queued listeners, apart from listener functions.
 #[doc(hidden)]
+#[derive(Debug)]
 pub enum __Queued {}
 
 impl<L: QueuedListener> Listener<L::Event, __Queued> for L {

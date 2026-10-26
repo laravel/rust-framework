@@ -21,6 +21,8 @@ use super::AnyQuery;
 /// }).await?;
 /// # Ok(()) }
 /// ```
+#[derive(Debug)]
+#[non_exhaustive]
 pub enum AnyTransaction<'c> {
     /// A managed PostgreSQL transaction.
     #[cfg(feature = "database-postgres")]
@@ -60,7 +62,7 @@ impl AnyTransaction<'_> {
         dispatch!(self, AnyTransaction, tx => tx.begin().await.map(Into::into))
     }
 
-    /// Run a callback in this transaction's after-commit and after-rollback registration context.
+    /// Run a callback in this transaction's after-commit registration context.
     /// The caller retains responsibility for committing or rolling back.
     ///
     /// # Errors
@@ -84,18 +86,6 @@ impl AnyTransaction<'_> {
         dispatch!(self, AnyTransaction, tx => tx.after_commit(callback).await)
     }
 
-    /// Register work for awaited rollback. Drop and cancellation discard callbacks.
-    ///
-    /// # Errors
-    /// Rejects registration through an aborted parent context.
-    pub fn after_rollback<F, Fut>(&self, callback: F) -> Result<()>
-    where
-        F: FnOnce() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
-    {
-        dispatch!(self, AnyTransaction, tx => tx.after_rollback(callback))
-    }
-
     /// Commit the root transaction or release a savepoint, keeping native callback semantics.
     ///
     /// # Errors
@@ -104,10 +94,10 @@ impl AnyTransaction<'_> {
         dispatch!(self, AnyTransaction, tx => tx.commit().await)
     }
 
-    /// Roll back the transaction or savepoint and run awaited rollback callbacks.
+    /// Roll back the transaction or savepoint and discard its after-commit callbacks.
     ///
     /// # Errors
-    /// Returns rollback or deferred-work errors.
+    /// Fails when the database cannot roll back.
     pub async fn rollback(self) -> Result<()> {
         dispatch!(self, AnyTransaction, tx => tx.rollback().await)
     }

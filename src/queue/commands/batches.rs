@@ -36,13 +36,13 @@ impl RetryBatch {
                 Err(_) => None,
             };
             let Some(batch) = batch else {
-                console.error(format!("No batch has the ID [{id}]."));
+                console.error(format!("no batch has the ID `{id}`"));
                 failing = true;
                 continue;
             };
             if batch.is_cancelled() {
                 console.error(format!(
-                    "Batch [{id}] was cancelled, so its failed jobs can't be retried."
+                    "batch `{id}` was cancelled, so its failed jobs can't be retried"
                 ));
                 failing = true;
                 continue;
@@ -50,14 +50,14 @@ impl RetryBatch {
 
             let jobs = store.failed_jobs(batch.id()).await?;
             if jobs.is_empty() {
-                console.info(format!("Batch [{id}] has no failed jobs."));
+                console.info(format!("Batch `{id}` has no failed jobs."));
                 continue;
             }
             for job_id in jobs {
                 match failed.find(job_id).await? {
                     Some(job) => failing |= !retry_and_report(&manager, &failed, &job, console).await,
                     None => {
-                        console.error(format!("No failed job has the ID [{job_id}]."));
+                        console.error(format!("no failed job has the ID `{job_id}`"));
                         failing = true;
                     }
                 }

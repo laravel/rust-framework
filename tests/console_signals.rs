@@ -379,7 +379,7 @@ async fn unsupported_and_forbidden_signals_are_errors_even_in_captured_tests() {
         app.command_args(["unix-signals", &format!("--invalid={number}")])
             .await
             .assert_exit_code(1)
-            .assert_error_output_contains("Cannot trap signal");
+            .assert_error_output_contains("can't trap signal");
     }
 }
 
@@ -481,7 +481,7 @@ async fn application_scopes_do_not_allow_command_traps() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "did not trap these scripted signals")]
+#[should_panic(expected = "didn't trap these scripted signals")]
 async fn unused_signals_fail_tests_even_when_the_command_succeeds() {
     application("Unused")
         .command("list")

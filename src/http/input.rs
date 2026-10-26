@@ -80,7 +80,7 @@ fn fields(form: &[u8]) -> impl Iterator<Item = (String, String)> {
 pub fn too_many_fields(max_fields: usize) -> Error {
     Error::msg(
         StatusCode::PAYLOAD_TOO_LARGE,
-        format!("The form has more than {max_fields} fields (`SERVER_MAX_INPUT_VARS`)"),
+        format!("The form has more than {max_fields} fields (`SERVER_MAX_INPUT_VARS`)."),
     )
 }
 

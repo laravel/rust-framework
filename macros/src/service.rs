@@ -5,6 +5,8 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, FnArg, ItemFn, ReturnType, Token, Type};
 
+use crate::syntax;
+
 #[derive(Default)]
 pub(crate) struct Contracts(Vec<Type>);
 
@@ -33,19 +35,10 @@ impl Parse for Contract {
 
 pub(crate) fn expand_singleton(contracts: Contracts, function: ItemFn) -> syn::Result<TokenStream> {
     let signature = &function.sig;
-    if signature.asyncness.is_none()
-        || signature.unsafety.is_some()
-        || signature.constness.is_some()
-        || signature.abi.is_some()
-        || !signature.generics.params.is_empty()
-        || signature.generics.where_clause.is_some()
-        || signature.variadic.is_some()
-    {
-        return Err(syn::Error::new_spanned(
-            signature,
-            "`singleton` requires a safe async function without generic parameters",
-        ));
-    }
+    syntax::require_async(
+        signature,
+        "`singleton` requires a safe async function without generic parameters",
+    )?;
     if matches!(signature.output, ReturnType::Default) {
         return Err(syn::Error::new_spanned(
             signature,

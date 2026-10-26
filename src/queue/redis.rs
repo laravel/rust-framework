@@ -15,7 +15,7 @@
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
-use super::{Driver, LEASE, QueueSizes, ReservedJob};
+use super::{Driver, LEASE, QueueSizes, Reservation, ReservedJob};
 use crate::config::queue::RedisQueue;
 use crate::error::{Error, Result};
 use crate::redis::client::Script;
@@ -221,7 +221,7 @@ impl RedisDriver {
                 .map_err(|_| {
                     Error::msg(
                         500,
-                        format!("Redis connection `{}` didn't answer BLPOP in time", self.connection),
+                        format!("Redis connection `{}` didn't answer `BLPOP` in time", self.connection),
                     )
                 })??;
         *self.blocking.lock().unwrap_or_else(PoisonError::into_inner) = Some(blocking);
@@ -320,12 +320,12 @@ pub(crate) struct RedisJob {
 }
 
 impl RedisJob {
-    async fn run_owned(&self, script: &Script, extra: Option<u64>) -> Result<bool> {
+    async fn run_owned(&self, script: &Script, extra: Option<u64>) -> Result<Reservation> {
         let mut invocation = script.key(&keys(&self.queue));
         invocation.arg(&self.id).arg(self.attempts).arg(extra);
         let owned: bool = invocation.invoke_async(&mut self.connection.clone()).await?;
 
-        Ok(owned)
+        Ok(Reservation::held_if(owned))
     }
 }
 
@@ -342,16 +342,16 @@ impl ReservedJob for RedisJob {
         self.attempts
     }
 
-    async fn renew(&self) -> Result<bool> {
+    async fn renew(&self) -> Result<Reservation> {
         self.run_owned(&RENEW, Some(unix_millis().saturating_add(millis(LEASE))))
             .await
     }
 
-    async fn delete(&self) -> Result<bool> {
+    async fn delete(&self) -> Result<Reservation> {
         self.run_owned(&DELETE, None).await
     }
 
-    async fn release(&self, delay: Duration) -> Result<bool> {
+    async fn release(&self, delay: Duration) -> Result<Reservation> {
         let available_at = (!delay.is_zero()).then(|| unix_millis().saturating_add(millis(delay)));
 
         self.run_owned(&RELEASE, available_at).await

@@ -29,8 +29,8 @@ pub use self::hosts::TrustHosts;
 pub use self::input::{ConvertEmptyStringsToNull, TrimStrings};
 use self::limits::Limits;
 pub use self::limits::{LimitBody, LimitUploads, TimedOut, Timeout};
-pub use self::proxies::TrustProxies;
 pub(crate) use self::proxies::TrustedClient;
+pub use self::proxies::{InvalidProxy, TrustProxies};
 pub use self::signature::ValidateSignature;
 pub use self::spoofing::SpoofMethods;
 pub use self::throttle::Throttle;
@@ -450,7 +450,8 @@ impl MiddlewareConfig {
     ///
     /// # Panics
     ///
-    /// Panics when a proxy isn't an IP address or network.
+    /// Panics when a proxy isn't an IP address or network. For a list you don't control, such
+    /// as one read from the environment, use [`try_trust_proxies`](Self::try_trust_proxies).
     #[track_caller]
     pub fn trust_proxies<I, S>(&mut self, proxies: I) -> &mut Self
     where
@@ -459,6 +460,33 @@ impl MiddlewareConfig {
     {
         self.proxies = TrustProxies::at(proxies);
         self
+    }
+
+    /// Trust `X-Forwarded-*` headers from the given proxies, as
+    /// [`trust_proxies`](Self::trust_proxies) does, or return an error rather than panic when one
+    /// of them isn't an IP address or network. After an error, the trusted proxies stay as they
+    /// were.
+    ///
+    /// ```
+    /// use laravel::http::middleware::MiddlewareConfig;
+    ///
+    /// fn configure(middleware: &mut MiddlewareConfig, proxies: &str) {
+    ///     if let Err(error) = middleware.try_trust_proxies(proxies.split(',')) {
+    ///         tracing::warn!("trusting no proxies: {error}");
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails with the first proxy that isn't an IP address or network.
+    pub fn try_trust_proxies<I, S>(&mut self, proxies: I) -> Result<&mut Self, InvalidProxy>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.proxies = TrustProxies::try_at(proxies)?;
+        Ok(self)
     }
 
     /// Trust requests for these hosts only, instead of the host in

@@ -2,11 +2,14 @@ use std::path::Path;
 
 use sqlx::Database;
 
+use super::Driver;
 use crate::config::database::Source;
 use crate::{Error, Result};
 
 /// The supported `SQLx` backends. Database features enable the driver implementations.
 pub trait Backend: Database<Connection: Sync> + Sync + private::Sealed {
+    #[doc(hidden)]
+    const DRIVER: Driver;
     #[doc(hidden)]
     const INSERT_ID_FROM_RESULT: bool = false;
     #[doc(hidden)]
@@ -63,7 +66,7 @@ fn connect_options<DB: Backend>(source: &Source) -> Result<<DB::Connection as sq
         Source::Url(url) => Ok(url.parse()?),
         native => DB::native(native)
             .cloned()
-            .ok_or_else(|| Error::msg(500, format!("Database options do not use {}", DB::NAME))),
+            .ok_or_else(|| Error::msg(500, format!("database options don't use {}", DB::NAME))),
     }
 }
 
@@ -91,6 +94,8 @@ macro_rules! connection_methods {
 impl private::Sealed for sqlx::Postgres {}
 #[cfg(feature = "database-postgres")]
 impl Backend for sqlx::Postgres {
+    const DRIVER: Driver = Driver::Postgres;
+
     connection_methods!();
 
     fn native(source: &Source) -> Option<&sqlx::postgres::PgConnectOptions> {
@@ -128,6 +133,7 @@ impl Backend for sqlx::Postgres {
 impl private::Sealed for sqlx::MySql {}
 #[cfg(feature = "database-mysql")]
 impl Backend for sqlx::MySql {
+    const DRIVER: Driver = Driver::MySql;
     const INSERT_ID_FROM_RESULT: bool = true;
 
     connection_methods!();
@@ -174,6 +180,8 @@ impl Backend for sqlx::MySql {
 impl private::Sealed for sqlx::Sqlite {}
 #[cfg(feature = "database-sqlite")]
 impl Backend for sqlx::Sqlite {
+    const DRIVER: Driver = Driver::Sqlite;
+
     connection_methods!();
 
     fn native(source: &Source) -> Option<&sqlx::sqlite::SqliteConnectOptions> {
@@ -184,7 +192,7 @@ impl Backend for sqlx::Sqlite {
     }
     fn options(source: &Source, base_path: &Path, host: Option<&str>) -> Result<sqlx::sqlite::SqliteConnectOptions> {
         if host.is_some() {
-            return Err(Error::msg(500, "SQLite does not support database host overrides"));
+            return Err(Error::msg(500, "SQLite doesn't support database host overrides"));
         }
         let options = connect_options::<Self>(source)?;
         let path = options.get_filename();

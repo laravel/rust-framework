@@ -1,3 +1,4 @@
+use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +15,7 @@ use crate::Result;
 
 use super::routing::RoutingState;
 use super::transaction::Invalidation;
-use super::{Backend, Binding, Connection, Entry, QueryInfo};
+use super::{Backend, Binding, Connection, Driver, Entry, QueryInfo};
 
 pub(super) enum Source<'c, DB: Backend> {
     Connection(Connection<DB>),
@@ -109,6 +110,19 @@ pub struct Query<'c, DB: Backend> {
     replay: bool,
 }
 
+impl<DB: Backend> fmt::Debug for Query<'_, DB> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Query")
+            .field("connection", &self.source.entry().name)
+            .field("driver", &DB::DRIVER)
+            .field("sql", &self.sql.as_str())
+            .field("bindings", &self.bindings)
+            .field("force_write", &self.force_write)
+            .field("replay", &self.replay)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'c, DB: Backend> Query<'c, DB> {
     pub(super) fn new(source: Source<'c, DB>, sql: impl sqlx::SqlSafeStr) -> Self {
         let sql = sql.into_sql_str();
@@ -136,10 +150,9 @@ impl<'c, DB: Backend> Query<'c, DB> {
     pub fn __bind_template<'t, T: Encode<'t, DB> + Type<DB>>(self, sql: &mut String, value: T) -> Self {
         use std::fmt::Write;
 
-        if DB::NAME == "PostgreSQL" {
-            write!(sql, "${}", self.bindings.len() + 1).expect("writing to a String cannot fail");
-        } else {
-            sql.push('?');
+        match DB::DRIVER {
+            Driver::Postgres => write!(sql, "${}", self.bindings.len() + 1).expect("writing to a String cannot fail"),
+            Driver::MySql | Driver::Sqlite => sql.push('?'),
         }
 
         self.bind(value)
@@ -199,11 +212,10 @@ impl<'c, DB: Backend> Query<'c, DB> {
     }
 
     fn span(&self) -> tracing::Span {
-        let system = match DB::NAME {
-            "PostgreSQL" => "postgresql",
-            "MySQL" => "mysql",
-            "SQLite" => "sqlite",
-            name => name,
+        let system = match DB::DRIVER {
+            Driver::Postgres => "postgresql",
+            Driver::MySql => "mysql",
+            Driver::Sqlite => "sqlite",
         };
         let span = tracing::debug_span!(
             target: crate::foundation::logging::DB_TARGET,
@@ -235,11 +247,25 @@ enum Modification<T> {
 }
 
 /// One native completion group, including empty groups and affected-only completions.
+#[non_exhaustive]
 pub struct ResultSet<DB: Backend> {
     /// Rows preceding this completion.
     pub rows: Vec<DB::Row>,
     /// Native completion metadata, including affected rows and driver-specific insert IDs.
     pub result: DB::QueryResult,
+}
+
+impl<DB: Backend> fmt::Debug for ResultSet<DB>
+where
+    DB::Row: fmt::Debug,
+    DB::QueryResult: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResultSet")
+            .field("rows", &self.rows)
+            .field("result", &self.result)
+            .finish()
+    }
 }
 
 impl<'c, DB: Backend> Query<'c, DB>
@@ -292,7 +318,7 @@ where
                 if row.columns().len() != 1 {
                     return Err(crate::Error::msg(
                         500,
-                        "A scalar database query must return exactly one column",
+                        "a scalar database query must return exactly one column",
                     ));
                 }
                 row.try_get(0).map_err(Into::into)
@@ -322,7 +348,7 @@ where
         if !self.bindings.is_empty() {
             return Err(crate::Error::msg(
                 500,
-                "Unprepared database statements do not accept bindings",
+                "unprepared database statements don't accept bindings",
             ));
         }
         self.run(true, Modification::None, |connection, query| {
@@ -352,7 +378,7 @@ where
         if !self.bindings.is_empty() {
             return Err(crate::Error::msg(
                 500,
-                "Unprepared database statements do not accept bindings",
+                "unprepared database statements don't accept bindings",
             ));
         }
         self.run(false, Modification::After(|_| true), |connection, query| {
@@ -489,7 +515,7 @@ where
                 if row.columns().len() != 1 {
                     return Err(crate::Error::msg(
                         500,
-                        "An insert returning ID must return exactly one column",
+                        "an insert returning ID must return exactly one column",
                     ));
                 }
                 if row.try_get_raw(0)?.is_null() {

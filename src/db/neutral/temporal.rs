@@ -64,7 +64,7 @@ pub(super) fn mysql_time(row: &sqlx::mysql::MySqlRow, index: usize) -> sqlx::Res
     if !value.is_valid_time_of_day() {
         return Err(sqlx::Error::ColumnDecode {
             index: index.to_string(),
-            source: "Database TIME is not a valid time of day".into(),
+            source: "database TIME isn't a valid time of day".into(),
         });
     }
 
@@ -91,7 +91,7 @@ pub(super) fn sqlite_timestamp(
     if !timestamp.is_finite() || !(i64::MIN as f64..-(i64::MIN as f64)).contains(&seconds) {
         return Err(sqlx::Error::ColumnDecode {
             index: index.to_string(),
-            source: "Database Julian day is outside the supported finite range".into(),
+            source: "database Julian day is outside the supported finite range".into(),
         });
     }
 
@@ -101,7 +101,7 @@ pub(super) fn sqlite_timestamp(
         .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, nanos % 1_000_000_000))
         .ok_or_else(|| sqlx::Error::ColumnDecode {
             index: index.to_string(),
-            source: "Database Julian day is outside the supported finite range".into(),
+            source: "database Julian day is outside the supported finite range".into(),
         })
 }
 
@@ -154,7 +154,7 @@ pub(super) fn guard_postgres(row: &sqlx::postgres::PgRow, index: usize) -> sqlx:
     if !valid {
         return Err(super::row::conversion_error(
             index,
-            "Database temporal value is outside the supported finite range",
+            "database temporal value is outside the supported finite range",
         ));
     }
 

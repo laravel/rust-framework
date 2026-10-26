@@ -7,6 +7,7 @@
     - [Customizing request headers](#customizing-request-headers)
     - [Sending input](#sending-input)
     - [Cookies and sessions](#cookies-and-sessions)
+    - [Acting as a user](#acting-as-a-user)
     - [Following redirects](#following-redirects)
 - [Testing JSON APIs](#testing-json-apis)
 - [Testing Inertia pages](#testing-inertia-pages)
@@ -181,7 +182,7 @@ app.get("/cart")
     .assert_see("1 item");
 ```
 
-As in a browser, cookies that the response removed, such as with `without_cookie`, aren't sent back. The other cookies go back as the browser received them, already encrypted.
+As in a browser, cookies that the response removed, such as with `without_cookie`, aren't sent back. Neither are cookies that expire after the response arrives, such as the session cookie once you [travel](#time-travel) past its lifetime. The other cookies go back as the browser received them, already encrypted.
 
 To send a cookie of your own, use `cookie` with its plain value. The route reads the value you gave, whether or not its middleware decrypts cookies. The `web` group's `EncryptCookies` decrypts them, and API routes don't:
 
@@ -223,6 +224,15 @@ app.post("/cart/checkout")
 ```
 
 Keys can use "dot" notation, such as `cart.0`, and the response's `session(key)` method returns a value for your own assertions. These methods work only for routes that start a session, as the `web` group's routes do.
+
+<a name="acting-as-a-user"></a>
+### Acting as a user
+
+To send a request as a logged-in user, use `acting_as`. See [Authentication](authentication.md#testing):
+
+```rust
+app.get("/dashboard").acting_as(&user).await.assert_ok();
+```
 
 <a name="following-redirects"></a>
 ### Following redirects

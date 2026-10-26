@@ -8,7 +8,7 @@ use laravel::config::queue::ConnectionConfig;
 use laravel::console::Signal;
 use laravel::container::Inject;
 use laravel::foundation::StartupError;
-use laravel::queue::{Attempt, Driver, ReservedJob, job};
+use laravel::queue::{Attempt, Driver, Reservation, ReservedJob, job};
 use laravel::testing::{MakesConsoleRequests, TestCommandResult};
 use laravel::time::ToSpan;
 use serde::{Deserialize, Serialize};
@@ -143,21 +143,21 @@ impl ReservedJob for MemoryJob {
         self.attempts
     }
 
-    async fn renew(&self) -> laravel::Result<bool> {
-        Ok(true)
+    async fn renew(&self) -> laravel::Result<Reservation> {
+        Ok(Reservation::Held)
     }
 
-    async fn delete(&self) -> laravel::Result<bool> {
-        Ok(true)
+    async fn delete(&self) -> laravel::Result<Reservation> {
+        Ok(Reservation::Held)
     }
 
-    async fn release(&self, _delay: Duration) -> laravel::Result<bool> {
+    async fn release(&self, _delay: Duration) -> laravel::Result<Reservation> {
         self.memory
             .jobs
             .lock()
             .unwrap()
             .push_back((self.queue.clone(), self.payload.clone(), self.attempts));
-        Ok(true)
+        Ok(Reservation::Held)
     }
 }
 
@@ -210,7 +210,7 @@ async fn registered_drivers_keep_and_hand_out_jobs_for_the_worker() {
     let result = work(&app, "").await;
     result
         .assert_successful()
-        .assert_error_output_contains("on the [memory] connection");
+        .assert_error_output_contains("on the `memory` connection");
     assert_eq!(
         records(&app).await,
         [
@@ -295,7 +295,7 @@ async fn connections_using_an_unregistered_driver_stop_the_application() {
     assert_eq!(
         error,
         StartupError::Queue(
-            "the queue connection [beanstalkd] uses the driver [beanstalkd], which isn't registered".into()
+            "queue connection `beanstalkd` uses the driver `beanstalkd`, which isn't registered".into()
         )
     );
 }
@@ -612,7 +612,7 @@ mod sqs {
             records(&app).await,
             [
                 "flaky 3 ran as attempt 2",
-                "failed hook for flaky 4: [drivers.flaky] has been attempted more than its 2 [tries] allow",
+                "failed hook for flaky 4: `drivers.flaky` has been attempted more than its 2 `tries` allow",
             ],
             "flaky 4 didn't run"
         );
@@ -1065,7 +1065,7 @@ mod sqs {
         work(&app, "")
             .await
             .assert_exit_code(1)
-            .assert_error_output_contains("returned HTTP 500 from POST /result");
+            .assert_error_output_contains("returned HTTP 500 from `POST /result`");
         assert_eq!(
             records(&app).await.len(),
             1,

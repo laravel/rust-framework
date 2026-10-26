@@ -128,7 +128,7 @@ fn invalid_variables_stop_the_application_listing_every_one() {
     assert!(matches!(error, StartupError::Env(_)), "{error:?}");
 
     let message = error.to_string();
-    assert!(message.starts_with("The environment is invalid:"), "{message}");
+    assert!(message.starts_with("the environment is invalid:"), "{message}");
     assert!(message.contains("`APP_DEBUG` is set to `maybe`"), "{message}");
     assert!(message.contains("`SESSION_LIFETIME` is set to `forever`"), "{message}");
 }

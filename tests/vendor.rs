@@ -162,3 +162,12 @@ fn asset_namespaces_are_plain_names() {
         })
         .create();
 }
+
+#[cfg(unix)]
+#[test]
+fn embedding_follows_symlinked_directories() {
+    let embedded = laravel::embed!("tests/fixtures/embed-symlink");
+
+    assert_eq!(embedded.get("linked/file.txt"), Some(&b"linked\n"[..]));
+    assert_eq!(embedded.get("real/file.txt"), Some(&b"linked\n"[..]));
+}

@@ -30,6 +30,7 @@
     - [Responses and errors](#differs-responses)
     - [Sessions, cookies, and CSRF](#differs-sessions)
     - [Encryption](#differs-encryption)
+    - [Authentication](#differs-authentication)
     - [Middleware and proxies](#differs-middleware)
     - [Validation](#differs-validation)
     - [Views and templates](#differs-views)
@@ -388,6 +389,15 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `@error('name') {{ $message }} @enderror` | `{% if error('name') %}{{ error('name') }}{% endif %}` |
 | `$request->merge([...])` | `request.merge(json!({ .. })).await?` |
 | `TransformsRequest` middleware | `request.transform_input(\|input\| ..)` in a middleware |
+| `config/auth.php` guards and providers | `with_auth(\|guards, _\| guards.session::<Users>("web"))`, with `UserProvider` implemented for your `Users` service |
+| `Auth::attempt($credentials, $remember)` | `auth.attempt(&email, &password).remember(remember).await?`, with an `Auth<User>` argument |
+| `Auth::user()`, `Auth::id()`, `Auth::check()` | `auth.user().await?`, `auth.id().await?`, `auth.check().await?` |
+| `Auth::login($user)`, `Auth::logout()` | `auth.login(&user).await?`, `auth.logout().await?` |
+| `Auth::guard('admin')` | `Auth<Admin>`, for the guard that authenticates `Admin` |
+| `auth` and `guest` middleware | `Authenticate` and `RedirectIfAuthenticated` |
+| `Auth::viaRequest('api-key', fn ($request) => ...)` and `auth:api-key` | A service that implements `RequestGuard`, such as `ApiKeys`, and `Authenticate::via::<ApiKeys>()` on the routes |
+| `redirect()->intended(route('dashboard'))` | `Redirect::intended(dashboard::show, ())` |
+| `$this->actingAs($user)` | `.acting_as(&user)` on a test request |
 | `max_file_uploads` and `max_input_vars` in `php.ini` | `SERVER_MAX_FILE_UPLOADS` and `SERVER_MAX_INPUT_VARS`, 20 and 1,000 by default |
 | `DB::select('select * from users where email = ?', [$email])` | `db::query!("SELECT * FROM users WHERE email = {email}").select().await?` |
 | `DB::connection('reporting')->select(..)` | `db::query!(db::connection("reporting")?, "..").select().await?` |
@@ -570,7 +580,7 @@ Read and write routing, sticky reads, zero-row updates, and sticky state after a
 | PDO connection state follows transaction depth | Laravel Omega holds the physical connection and uses SQLx's transaction manager. An InnoDB deadlock invalidates every savepoint, so Laravel Omega discards the connection and returns the deadlock, rather than masking it with savepoint cleanup errors |
 | Connectors apply Laravel Classic's SQL modes, isolation level, timezone, and SQLite pragmas | SQLx's defaults stand unless you configure them, with native SQLx builders and ordered `initialize` SQL that runs on each new physical connection. For example, SQLite foreign keys stay off unless you enable them |
 | Connections keep query logs and a cumulative duration, with threshold handlers | Listeners see each query's metadata and timing. Your own tooling keeps history and totals. Bindings are redacted unless disclosed with `bind_visible` |
-| Rollback callbacks run synchronously during rollback | Async `after_rollback` callbacks run when a rollback is awaited, including for failed retry attempts. Dropping or canceling a transaction, or an unknown commit outcome, discards them. A failure returns an `AfterRollbackError` |
+| `DB::afterRollBack` registers callbacks that run when a transaction rolls back | There are no rollback callbacks. Clean up where the transaction returns its error, and give locks and claims an expiry |
 
 <a name="differs-cache"></a>
 ### Cache
@@ -612,7 +622,7 @@ The [cache](cache.md) keeps Laravel Classic's named stores, `CACHE_STORE`, `CACH
 | --- | --- |
 | `RateLimiter::for` in a service provider's `boot` | `with_rate_limiters` in `src/app.rs`, or `app.rate_limiters()` in a provider's `register`. A limiter's function is synchronous and returns limits, not a response |
 | A `Limit` without `by` is shared by every request | It counts each client's requests by IP address. Give it a fixed key, as in `.by("global")`, to share it |
-| `throttle:60,1` counts by the user, or by the route's domain and the IP address, so two throttles on one route share a count unless one has a prefix | `Throttle::per_minute(60)` counts by IP address and the limit, so throttles with different limits count apart. There's no prefix argument, and no user key until Laravel Omega has authentication |
+| `throttle:60,1` counts by the user, or by the route's domain and the IP address, so two throttles on one route share a count unless one has a prefix | `Throttle::per_minute(60)` counts by IP address and the limit, so throttles with different limits count apart. There's no prefix argument, and no user key, because a limiter is synchronous and loading the user isn't |
 | The middleware checks every limit before counting, and doesn't count a request it turns away | It counts each limit atomically and compares the result, so concurrent requests can't overshoot. A turned-away request is counted too, without moving the end of the window |
 | `RateLimiter::attempt` runs the callback, then counts the attempt | It counts first, so concurrent callers never run the callback more than `max` times |
 | The decay defaults to 60 seconds, and `availableIn` returns seconds | The decay is required, as a span or `Duration`, and `available_in` returns a `Duration` |
@@ -710,6 +720,7 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retri
 | `route()` can be relative | URLs from `route()` are always absolute |
 | Positional parameters without a placeholder are added to the query string | They're an error, since the link would be wrong. Pass query parameters by name |
 | Query strings encode spaces as `%20`, and parameters keep `/` and `@` | Spaces are `+`, and `/` and `@` in a parameter are encoded |
+| A parameter of `.` or `..` stays as it is, so browsers resolve it away | It's encoded as `%2E` or `%2E%2E`, so the link reaches its route |
 | Signed URLs can be relative, and their parameters are sorted | They're absolute, with parameters in the order given. When both applications share an `APP_KEY`, absolute links that Laravel Classic signs validate here, and the other way around |
 | Optional route parameters can have defaults on handler arguments | Trailing whole segments are optional. Handlers use `Option` fields or `Params<Option<T>>` and choose defaults in Rust |
 | Domain placeholders can appear within a host label | Domain parameters capture whole labels, and the host pattern has no scheme or port |
@@ -755,7 +766,7 @@ The [HTTP client](http-client.md) keeps Laravel Classic's request methods, retri
 | `regenerate()` keeps the old ID's stored session until `regenerate(true)` or garbage collection | `regenerate()` always destroys it, as logging in does in Laravel Classic |
 | The `cookie` driver keeps the session ID in the session cookie and the data in a second cookie, named by the ID | The session cookie holds both, so cookie sessions can't be shared with a Laravel Classic application. Other drivers' session cookies can |
 | The `redis` driver keeps sessions through the `redis` cache store, PHP-serialized, under `REDIS_PREFIX` and the cache prefix, and `SESSION_STORE` can pick another store | It keeps the JSON payload directly on `SESSION_CONNECTION`, under the cache prefix alone, so Redis sessions can't be shared with a Laravel Classic application. There's no `SESSION_STORE` |
-| The `sessions` table's `payload` is base64 and its `last_activity` an `INTEGER` | The `payload` is the JSON as it is, and `last_activity` is a `BIGINT`, so it lasts past 2038. Payloads are JSON rather than PHP's `serialize`, so a table can't be shared with a Laravel Classic application. `user_id` stays `NULL` until there's authentication |
+| The `sessions` table's `payload` is base64 and its `last_activity` an `INTEGER` | The `payload` is the JSON as it is, and `last_activity` is a `BIGINT`, so it lasts past 2038. Payloads are JSON rather than PHP's `serialize`, so a table can't be shared with a Laravel Classic application. |
 
 <a name="differs-encryption"></a>
 ### Encryption
@@ -765,6 +776,18 @@ Laravel Omega's encrypted payloads match Laravel Classic's `Crypt`, and Laravel 
 | Laravel Classic | Laravel Omega |
 | --- | --- |
 | `Crypt::encrypt` serializes values other than strings with PHP's `serialize` | [`encrypt`](encryption.md#encrypting-other-types) serializes them as JSON, so only strings are interchangeable |
+
+<a name="differs-authentication"></a>
+### Authentication
+
+| Laravel Classic | Laravel Omega |
+| --- | --- |
+| `session`, `token`, and request guards, with `eloquent` and `database` user providers | Session guards and [request guards](authentication.md#request-guards). A session guard finds users through a [`UserProvider`](authentication.md#your-user-provider) that you implement. There's no `token` guard |
+| `attempt` takes an array of credentials and returns `false` on failure | `attempt` takes the login and the password. On failure, it returns a validation error on `email`. Put other conditions, such as an active account, in `find_for_login`. [`validate`](authentication.md#handling-a-failed-login-yourself) returns `None` instead, for handling failure yourself |
+| A password change logs out other sessions only with the `AuthenticateSession` middleware, or `logoutOtherDevices` | Every session and remember cookie checks a fingerprint of the password hash, so any password change logs out the user's other sessions. `update_password` keeps the current one |
+| `logout` cycles the remember token only when the user has one, and the controller invalidates the session and regenerates its token | `logout` always gives a new remember token, and invalidates the session itself |
+| The remember cookie is `remember_web_<hash>`, and the session stores the user under `login_web_<hash>` | The remember cookie is `remember_web`, and the session stores the user under `_auth.web`. Their contents differ too, so a Laravel Classic application and a Laravel Omega application don't share logins |
+| `Login`, `Logout`, `Failed`, and other authentication events | Not yet |
 
 <a name="differs-middleware"></a>
 ### Middleware and proxies
@@ -847,6 +870,7 @@ Laravel Omega's encrypted payloads match Laravel Classic's `Crypt`, and Laravel 
 | `serve` tries the next port when one is taken | It fails |
 | `confirm` defaults to declining | Every prompt needs an explicit default when interaction is disabled, including confirmations |
 | `expectsQuestion('Name?', '')` answers with an empty string | An empty scripted answer takes the prompt's default, as pressing Enter does |
+| `password()` accepts a placeholder | `password` offers only `default`, `required`, and `validate`. Placeholders, autocomplete, and multiline editing are `ask` options, and calling them on a password prompt doesn't compile |
 | `info`, `warn`, and `error` write to stdout, and `expectsOutput` checks them | Messages, notes, and progress write to stderr, keeping stdout for `line` and tables. Test them with `assert_error_output_contains` |
 | A `trap` callback can change fields on the command directly | `console.trap(signals, callback)?` takes an owned, synchronous callback. Share a service or stop flag with the handler, and await cleanup there |
 | `untrap` restores previous signal handlers | Traps end with the invocation. Laravel Omega keeps its OS hooks, and applies the default signal action when no Laravel Omega listener remains |
@@ -948,7 +972,7 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 | Octane's `Octane::tick('name', fn)->seconds(10)->immediate()` runs on Swoole only, every interval | [Ticks](tasks.md#ticks) run on every server: `ticks.every(10.seconds(), callback).name("name").immediately()`. The name is optional. The interval counts from when the previous tick finishes, so ticks never overlap. Callbacks take `Inject<T>` services, and `run_on_shutdown()` runs a tick once more as the server stops |
 | Events can use string names, wildcards, and propagation controls | [Events](events.md) are typed structs with async listeners. `OrderPlaced::dispatch(..)` becomes `OrderPlaced { .. }.dispatch().await`. Tagged listeners in `app` are discovered automatically, other crates opt in, and an error stops dispatch |
 | Events implementing `ShouldDispatchAfterCommit` wait for the transaction, and listeners implementing `ShouldHandleEventsAfterCommit` wait individually | Event types marked [`#[event(after_commit)]`](events.md#database-transactions) hold their whole dispatch until commit. Listeners marked `#[listener(after_commit)]` or registered with `listen_after_commit` wait individually |
-| `Process::run('ls -la')` runs a string with a shell, from the current directory, and `Process::fake([...])` runs unmatched commands for real | [Processes](processes.md) are argument lists, run without a shell unless you use `Process::shell`. They start in the base path, and a fake gives unmatched commands empty results. There are no pools, so run processes concurrently with `task::try_join!` |
+| `Process::run('ls -la')` runs a string with a shell, from the current directory, and `Process::fake([...])` runs unmatched commands for real | [Processes](processes.md) are argument lists, run without a shell unless you use `Process::shell`. They start in the base path, and a fake gives unmatched commands empty results. There are no pools, so run processes concurrently with `task::try_join!`. To give a process only the variables you set with `env`, call `without_inheriting_env()` |
 | Listeners implementing `ShouldQueue`, with `viaConnection`, `viaQueue`, `withDelay`, `shouldQueue`, `middleware`, and `failed` | [Queued listeners](events.md#queued-listeners) use `#[listener(queued, connection = .., queue = .., delay = ..)]` and the job options. Listener structs add `should_queue`, `middleware`, `debounce_id`, and `failed` as associated functions taking the event. Events must be serializable. The job waits for the transaction to commit, as every queued dispatch does, so there's no `ShouldQueueAfterCommit`. `queueable` closures, unique listeners, and encrypted listeners aren't available |
 | Event facade fakes stay active until replaced or a scoped callback ends | [Event fakes](events.md#testing-events) belong to one application and last while their handle is alive. Assertions inspect typed payloads |
 | `Event::fake([OrderPlaced::class])` and `Event::fakeExcept([OrderShipped::class])` | `event::fake().only::<OrderPlaced>()` and `event::fake().except::<OrderShipped>()`, chained once per type |
@@ -993,7 +1017,7 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 | Reverb, Pusher, Ably, Redis, and other transports | Reverb publishing and subscription authorization for private and presence channels, plus log and discard connections |
 | The `null` broadcaster discards events, and it's the default connection | The connection is named `discard`, so `BROADCAST_CONNECTION=discard` selects it. It's still the default, including when `BROADCAST_CONNECTION` is empty or `null`, which counts as unset |
 | Log and null broadcasters return no authorization response | Log and discard connections return 403 without issuing subscription grants |
-| Channel callbacks receive the authenticated user from a guard | Channel handlers use ordinary extractors. Applications establish identity and check access. Registration alone does not authenticate the request |
+| Channel callbacks receive the authenticated user from a guard | Channel handlers use ordinary extractors, so they take `Auth<User>` and call `user()`. Registration alone does not authenticate the request |
 | Channel callbacks return an access decision or member information | Private handlers return `bool` or `Result<bool>`. Presence handlers return `Option<Member>` or `Result<Option<Member>>`, with a trusted member ID and public information |
 | Authorization accepts GET and POST, without CSRF checks | `routing.channels` installs POST only, with the web group's CSRF protection. Both preserve session flash data |
 | One channel registry. Null callback results may fall through | Private and presence channels have separate registrations. The first matching handler decides access. `false` and `None` deny without trying later registrations |
@@ -1002,4 +1026,4 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 <a name="what-isnt-here-yet"></a>
 ## What isn't here yet
 
-Laravel Omega is young, and some things you'll reach for aren't built yet. They include Eloquent and a query builder, route model binding, route parameter constraints, the rest of the validation rule catalog, unique queued jobs, shared scheduler controls such as `schedule:interrupt`, maintenance mode, and authentication. In the meantime, [database support](database.md) gives you named SQLx connections for raw SQL, opened on first use. For the rest, you can use Rust crates and integrate them through services and middleware. The [documentation index](README.md#whats-next) keeps the full list.
+Laravel Omega is young, and some things you'll reach for aren't built yet. They include Eloquent and a query builder, route model binding, route parameter constraints, the rest of the validation rule catalog, unique queued jobs, shared scheduler controls such as `schedule:interrupt`, maintenance mode, password resets, and email verification. In the meantime, [database support](database.md) gives you named SQLx connections for raw SQL, opened on first use. For the rest, you can use Rust crates and integrate them through services and middleware. The [documentation index](README.md#whats-next) keeps the full list.

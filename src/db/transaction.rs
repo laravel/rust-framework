@@ -1,6 +1,7 @@
+use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use sqlx::pool::PoolConnection;
 use sqlx_core::transaction::TransactionManager;
@@ -13,34 +14,24 @@ use super::routing::ActiveTransaction;
 use super::{Backend, Connection, Query};
 
 #[derive(Default)]
-pub(super) struct Invalidation(AtomicU8);
+pub(super) struct Invalidation(AtomicBool);
 
 impl Invalidation {
-    const VALID: u8 = 0;
-    const UNCERTAIN: u8 = 1;
-    const ROLLED_BACK: u8 = 2;
-
     pub(super) fn is_set(&self) -> bool {
-        self.0.load(Ordering::Acquire) != Self::VALID
+        self.0.load(Ordering::Acquire)
     }
 
-    fn rollback_confirmed(&self) -> bool {
-        self.0.load(Ordering::Acquire) == Self::ROLLED_BACK
-    }
-
-    fn uncertain(&self) {
-        self.0.store(Self::UNCERTAIN, Ordering::Release);
+    fn set(&self) {
+        self.0.store(true, Ordering::Release);
     }
 
     fn clear(&self) {
-        self.0.store(Self::VALID, Ordering::Release);
+        self.0.store(false, Ordering::Release);
     }
 
     pub(super) fn record<DB: Backend>(&self, error: &Error) {
-        if DB::invalidates_transaction(error) {
-            self.0.store(Self::ROLLED_BACK, Ordering::Release);
-        } else if super::is_lost_connection(error) {
-            self.uncertain();
+        if DB::invalidates_transaction(error) || super::is_lost_connection(error) {
+            self.set();
         }
     }
 }
@@ -78,7 +69,7 @@ where
     F: AsyncFnOnce(&mut Tx) -> Result<T> + Clone,
 {
     if attempts == 0 {
-        return Err(Error::msg(500, "Transaction attempts must be positive"));
+        return Err(Error::msg(500, "transaction attempts must be positive"));
     }
     for attempt in 1..=attempts {
         match run_once(begin(), callback.clone()).await {
@@ -113,6 +104,14 @@ pub struct Transaction<'c, DB: Backend> {
     callbacks: Callbacks,
 }
 
+impl<DB: Backend> fmt::Debug for Transaction<'_, DB> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Transaction")
+            .field("connection", &self.connection)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'c, DB: Backend> Transaction<'c, DB> {
     pub(super) async fn new(
         connection: Connection<DB>,
@@ -130,7 +129,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         inner.ensure_valid()?;
 
         // An interrupted begin leaves server state uncertain, including the parent of a savepoint...
-        inner.invalidated.uncertain();
+        inner.invalidated.set();
         DB::TransactionManager::begin(&mut inner, None).await?;
         inner.open = true;
         inner.invalidated.clear();
@@ -233,19 +232,6 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         callbacks::register(Some(Arc::clone(&self.callbacks.frame)), callback).await
     }
 
-    /// Register async work for awaited rollback, including rollback of an ancestor after savepoint release.
-    /// A successful root commit, a drop, or a cancellation discards the callback.
-    ///
-    /// # Errors
-    /// Rejects registration through an aborted transaction context.
-    pub fn after_rollback<F, Fut>(&self, callback: F) -> Result<()>
-    where
-        F: FnOnce() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<()>> + Send + 'static,
-    {
-        callbacks::register_rollback(Some(Arc::clone(&self.callbacks.frame)), callback)
-    }
-
     /// Commit the transaction or release a savepoint. Modification state remains set after completion.
     ///
     /// # Errors
@@ -253,14 +239,12 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     /// means the commit succeeded but deferred work failed. Do not retry the transaction.
     pub async fn commit(mut self) -> Result<()> {
         if let Err(error) = self.inner.ensure_valid() {
-            if !self.inner.invalidated.is_set() {
-                self.rollback().await?;
-            }
+            self.rollback().await?;
             return Err(error);
         }
 
         // Interrupted lifecycle commands leave the entire physical transaction's state uncertain...
-        self.inner.invalidated.uncertain();
+        self.inner.invalidated.set();
         if let Err(error) = DB::TransactionManager::commit(&mut self.inner).await {
             let error = Error::from(error);
             if !super::is_lost_connection(&error)
@@ -282,25 +266,19 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     }
 
     /// Roll back the transaction or savepoint. Rolling back does not clear the scope's modification state.
-    /// If a prior interrupted command or lost connection made the outcome uncertain, the method discards
-    /// the transaction without running rollback callbacks. That discard does not confirm server-side rollback.
+    /// If a prior interrupted command or lost connection made the physical transaction unusable, the method
+    /// discards it without issuing a rollback. That discard does not confirm server-side rollback.
     ///
     /// # Errors
     /// Fails when the database cannot roll back.
     pub async fn rollback(mut self) -> Result<()> {
-        if self.inner.invalidated.is_set() && !self.inner.invalidated.rollback_confirmed() {
-            return Ok(());
-        }
         if !self.inner.invalidated.is_set() {
-            self.inner.invalidated.uncertain();
+            self.inner.invalidated.set();
             DB::TransactionManager::rollback(&mut self.inner).await?;
             self.inner.invalidated.clear();
         }
-
         self.inner.open = false;
-        drop(self.inner);
-        drop(self.active);
-        self.callbacks.rollback().await
+        Ok(())
     }
 
     pub(super) async fn rollback_after_error(self, error: &Error) -> Result<()> {
@@ -345,13 +323,13 @@ pub(super) fn ensure_usable(invalidated: &Invalidation, failed: &AtomicBool) -> 
     if invalidated.is_set() {
         return Err(Error::msg(
             500,
-            "This physical transaction is no longer usable; discard it before continuing",
+            "this physical transaction is no longer usable; discard it before continuing",
         ));
     }
     if failed.load(Ordering::Acquire) {
         return Err(Error::msg(
             500,
-            "This transaction scope failed; roll it back before continuing",
+            "this transaction scope failed; roll it back before continuing",
         ));
     }
     Ok(())

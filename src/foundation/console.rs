@@ -51,22 +51,27 @@ impl Application {
         // Fail before exporting `.env`, which is only safe before any runtime thread starts...
         if tokio::runtime::Handle::try_current().is_ok() {
             eprintln!(
-                "`Application::run` starts its own async runtime, so call it from a synchronous `fn main`. \
-                 Inside a runtime, use `Application::serve`."
+                "`Application::run` starts its own async runtime, so call it from a synchronous `fn main`; \
+                 inside a runtime, use `Application::serve`"
             );
             return ExitCode::FAILURE;
         }
 
         // Export `.env` for external libraries before the runtime and logging threads can read it...
         if let Some(contents) = &self.dotenv {
-            dotenv::export(contents);
+            // SAFETY: the check above returned inside a runtime; the runtime and logging threads start later...
+            unsafe { dotenv::export(contents) };
         }
 
         let _logs = match self.init_logging() {
             Ok(logs) => Some(logs),
             Err(LoggingError::AlreadyInstalled) => None,
             Err(error) => {
-                eprintln!("{error}");
+                let causes = std::iter::successors(std::error::Error::source(&error), |cause| cause.source());
+                let messages: Vec<_> = std::iter::once(error.to_string())
+                    .chain(causes.map(ToString::to_string))
+                    .collect();
+                eprintln!("{}", messages.join(": "));
                 return ExitCode::FAILURE;
             }
         };
@@ -74,7 +79,7 @@ impl Application {
         let runtime = match tokio::runtime::Runtime::new() {
             Ok(runtime) => runtime,
             Err(error) => {
-                eprintln!("Failed to start the async runtime: {error}");
+                eprintln!("failed to start the async runtime: {error}");
                 return ExitCode::FAILURE;
             }
         };
@@ -193,7 +198,7 @@ impl Application {
         let result = async {
             self.boot()
                 .await
-                .map_err(|error| std::io::Error::other(format!("The application failed to boot: {error}")))?;
+                .map_err(|error| std::io::Error::other(error.for_boot("the application failed to boot".to_owned())))?;
 
             let listener = tokio::net::TcpListener::bind(address).await?;
             self.serve_on(listener, console, shutdown_signal()).await
@@ -215,7 +220,7 @@ impl Application {
         let ticks = crate::task::ticks::start(&self.shared);
 
         console.info(format!(
-            "{} is running at http://{address}\n\nPress Ctrl+C to stop the server\n",
+            "{} is running at http://{address}.\n\nPress Ctrl+C to stop the server.\n",
             self.config().app.name
         ));
 

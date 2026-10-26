@@ -241,14 +241,14 @@ impl Limiters {
     /// The limits a job limiter sets for a job.
     pub(crate) fn job_limits<J: 'static>(&self, name: &str, job: &J) -> Result<Vec<Limit>> {
         let Some(limiter) = self.jobs.get(name) else {
-            return Err(Error::msg(500, format!("Job rate limiter [{name}] is not defined.")));
+            return Err(Error::msg(500, format!("job rate limiter `{name}` isn't defined")));
         };
 
         limiter(job).ok_or_else(|| {
             Error::msg(
                 500,
                 format!(
-                    "Job rate limiter [{name}] limits other jobs than [{}].",
+                    "job rate limiter `{name}` limits other jobs than `{}`",
                     std::any::type_name::<J>()
                 ),
             )

@@ -348,7 +348,7 @@ impl Repository {
         let Some(by) = by.checked_neg() else {
             return Err(crate::Error::msg(
                 500,
-                format!("Decrementing `{key}` by {by} overflows"),
+                format!("decrementing `{key}` by {by} overflows"),
             ));
         };
 
@@ -558,6 +558,7 @@ impl Repository {
     /// }
     /// # Ok(()) }
     /// ```
+    #[must_use]
     pub fn lock(&self, name: &str, ttl: impl Into<ZonedArithmetic>) -> Lock {
         Lock::new(Arc::clone(&self.store), name, self.key(name), exact_duration(ttl), None)
     }

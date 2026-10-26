@@ -76,8 +76,8 @@ impl Work {
             self.queue.clone()
         };
         console.info(format!(
-            "Processing jobs from the [{}] {} on the [{connection}] connection.",
-            queues.join("], ["),
+            "Processing jobs from the `{}` {} on the `{connection}` connection.",
+            queues.join("`, `"),
             if queues.len() == 1 { "queue" } else { "queues" },
         ));
 
@@ -109,7 +109,7 @@ impl Work {
 
             let unpaused = match signals.check(console).instrument(untraced()).await {
                 Next::Restart => {
-                    console.info("Restarting, as [queue:restart] asked.");
+                    console.info("Restarting, as `queue:restart` asked.");
                     break;
                 }
                 Next::Reserve(unpaused) => unpaused,
@@ -147,7 +147,7 @@ impl Work {
                         (wait * 2).min(MAX_ERROR_WAIT)
                     });
                     error_wait = Some(wait);
-                    console.error(format!("Couldn't reserve a job, trying again in {wait:?}: {error}"));
+                    console.error(format!("couldn't reserve a job, trying again in {wait:?}: {error}"));
                     Context::expect("queue:work").report(error);
                     Some(wait)
                 }
@@ -201,7 +201,7 @@ fn write(
         }
         Err(error) if stops_worker(&error) => return Some(error),
         Err(error) => {
-            console.error(format!("A job couldn't be settled: {error}"));
+            console.error(format!("a job couldn't be settled: {error}"));
             Context::expect("queue:work").report(error);
         }
     }
@@ -270,7 +270,7 @@ impl Clear {
         let deleted = driver.clear(&queue).await?;
 
         console.info(format!(
-            "Cleared {deleted} {} from the [{queue}] queue on the [{connection}] connection.",
+            "Cleared {deleted} {} from the `{queue}` queue on the `{connection}` connection.",
             if deleted == 1 { "job" } else { "jobs" }
         ));
         Ok(())

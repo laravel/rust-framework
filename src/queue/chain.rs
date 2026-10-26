@@ -33,7 +33,7 @@ impl EncodedJob {
     pub(crate) fn new<J: Job>(job: J) -> Result<Self> {
         let debounce_id = J::options().debounce_for.map(|_| job.debounce_id());
         let data = serde_json::to_value(job)
-            .map_err(|error| Error::msg(500, format!("The job [{}] couldn't be encoded: {error}", J::NAME)))?;
+            .map_err(|error| Error::msg(500, format!("the job `{}` couldn't be encoded: {error}", J::NAME)))?;
 
         Ok(Self {
             id: JobId::generate()?,
@@ -106,6 +106,7 @@ impl<J: Job> IntoJobs for J {
 
 /// Distinguishes iterable inputs from single jobs during type inference.
 #[doc(hidden)]
+#[derive(Debug)]
 pub enum Iterable {}
 
 impl<I: IntoIterator<Item: Job>> sealed::Sealed<Iterable> for I {}
@@ -311,14 +312,11 @@ pub enum ChainDispatched {
 ///     .await?;
 /// # Ok(()) }
 /// ```
+#[derive(Debug)]
 #[must_use = "a chain is dispatched only when it's awaited"]
 pub struct PendingChain {
-    jobs: Vec<Link>,
-    connection: Option<String>,
-    queue: Option<String>,
+    chain: Result<Chain>,
     delay: Option<Delay>,
-    catch: Vec<EncodedCallback>,
-    error: Option<Error>,
     caller: &'static Location<'static>,
 }
 
@@ -326,12 +324,8 @@ impl PendingChain {
     #[track_caller]
     pub(super) fn new<Kind>(jobs: impl IntoJobs<Kind>) -> Self {
         let chain = Self {
-            jobs: Vec::new(),
-            connection: None,
-            queue: None,
+            chain: Ok(Chain::default()),
             delay: None,
-            catch: Vec::new(),
-            error: None,
             caller: Location::caller(),
         };
 
@@ -341,25 +335,27 @@ impl PendingChain {
     /// Run `jobs`, in order, once the steps before them have succeeded: a job, a tuple of jobs,
     /// an iterable of jobs of one type, or a batch.
     pub fn then<Kind>(mut self, jobs: impl IntoJobs<Kind>) -> Self {
-        match jobs.into_links() {
-            Ok(links) => self.jobs.extend(links),
-            Err(error) => {
-                self.error.get_or_insert(error);
-            }
-        }
+        self.chain = self.chain.and_then(|mut chain| {
+            chain.jobs.extend(jobs.into_links()?);
+            Ok(chain)
+        });
         self
     }
 
     /// Push every job in the chain to this connection rather than the default one.
     pub fn on_connection(mut self, connection: impl Into<String>) -> Self {
-        self.connection = Some(connection.into());
+        if let Ok(chain) = &mut self.chain {
+            chain.connection = Some(connection.into());
+        }
         self
     }
 
     /// Push every job in the chain to this queue, rather than the one each job's options or
     /// connection choose.
     pub fn on_queue(mut self, queue: impl Into<String>) -> Self {
-        self.queue = Some(queue.into());
+        if let Ok(chain) = &mut self.chain {
+            chain.queue = Some(queue.into());
+        }
         self
     }
 
@@ -374,50 +370,33 @@ impl PendingChain {
     /// Call `callback`'s `catch` with the error if a job in the chain fails for good, after which
     /// the chain stops. The worker that ran the job calls it. Further calls add more callbacks.
     pub fn catch(mut self, callback: impl ChainCatch) -> Self {
-        match EncodedCallback::new(callback) {
-            Ok(callback) => self.catch.push(callback),
-            Err(error) => {
-                self.error.get_or_insert(error);
-            }
-        }
+        self.chain = self.chain.and_then(|mut chain| {
+            chain.catch.push(EncodedCallback::new(callback)?);
+            Ok(chain)
+        });
         self
     }
 
     pub(super) fn into_chain(self) -> Result<Chain> {
-        if let Some(error) = self.error {
-            return Err(error);
-        }
-        if self.jobs.is_empty() {
-            return Err(Error::msg(500, "The chain has no jobs to dispatch"));
+        let chain = self.chain?;
+        if chain.jobs.is_empty() {
+            return Err(Error::msg(500, "the chain has no jobs to dispatch"));
         }
         if self.delay.is_some() {
-            return Err(Error::msg(500, "A chain in a batch can't have a delay"));
+            return Err(Error::msg(500, "a chain in a batch can't have a delay"));
         }
 
-        Ok(Chain {
-            jobs: self.jobs,
-            connection: self.connection,
-            queue: self.queue,
-            catch: self.catch,
-        })
+        Ok(chain)
     }
 
     async fn send(self) -> Result<ChainDispatched> {
-        if let Some(error) = self.error {
-            return Err(error);
-        }
+        let mut rest = self.chain?;
         let context = Context::expect_for("laravel::queue::chain()", self.caller);
         let delay = self.delay.map(|delay| delay.remaining());
-        let mut jobs = self.jobs.into_iter();
-        let first = jobs
-            .next()
-            .ok_or_else(|| Error::msg(500, "The chain has no jobs to dispatch"))?;
-        let rest = Chain {
-            jobs: jobs.collect(),
-            connection: self.connection,
-            queue: self.queue,
-            catch: self.catch,
-        };
+        if rest.jobs.is_empty() {
+            return Err(Error::msg(500, "the chain has no jobs to dispatch"));
+        }
+        let first = rest.jobs.remove(0);
 
         match first {
             Link::Job(first) => rest
@@ -426,7 +405,7 @@ impl PendingChain {
                 .map(ChainDispatched::Job),
             Link::Batch { batch } => {
                 if delay.is_some() {
-                    return Err(Error::msg(500, "A chain starting with a batch can't have a delay"));
+                    return Err(Error::msg(500, "a chain starting with a batch can't have a delay"));
                 }
 
                 batch

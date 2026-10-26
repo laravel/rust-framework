@@ -8,7 +8,8 @@ use syn::{
     Signature, Token, Type,
 };
 
-use crate::job::{self, is_dependency, is_reference_to, string};
+use crate::job::{self, string};
+use crate::syntax::{self, is_dependency, is_reference_to};
 
 const OPTIONS: &str = "`after_commit`, or `queued` with `connection`, `delay`, `name`, `queue`, `tries`, \
      `max_errors`, `backoff`, `timeout`, `retry_for`, `debounce_for` or `max_wait`";
@@ -392,19 +393,10 @@ fn registration(ty: &Type) -> TokenStream {
 }
 
 fn check_function(signature: &Signature) -> syn::Result<()> {
-    if signature.asyncness.is_none()
-        || signature.unsafety.is_some()
-        || signature.constness.is_some()
-        || signature.abi.is_some()
-        || !signature.generics.params.is_empty()
-        || signature.generics.where_clause.is_some()
-        || signature.variadic.is_some()
-    {
-        return Err(syn::Error::new_spanned(
-            signature,
-            "`listener` requires a safe async function without generic parameters",
-        ));
-    }
+    syntax::require_async(
+        signature,
+        "`listener` requires a safe async function without generic parameters",
+    )?;
 
     Ok(())
 }
@@ -418,13 +410,7 @@ fn function<'a>(implementation: &'a ItemImpl, name: &str, asynchronous: bool) ->
     };
 
     let signature = &function.sig;
-    if signature.asyncness.is_some() != asynchronous
-        || signature.unsafety.is_some()
-        || signature.constness.is_some()
-        || signature.abi.is_some()
-        || !signature.generics.params.is_empty()
-        || signature.generics.where_clause.is_some()
-    {
+    if signature.asyncness.is_some() != asynchronous || !syntax::is_plain(signature) {
         let kind = if asynchronous { "an async" } else { "a non-async" };
         return Err(syn::Error::new_spanned(
             signature,

@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use futures_util::{StreamExt, TryStreamExt};
-use laravel::config::filesystems::{Filesystems, LocalDisk, ReadThroughDisk};
+use laravel::config::filesystems::{Filesystems, LocalDisk, Promotion, ReadThroughDisk};
 use laravel::storage::{Disk, Error, StorageManager};
 
 fn application() -> laravel::Application {
@@ -33,12 +33,15 @@ async fn lookup_is_lazy_and_validates_cycles(_app: laravel::Application) {
     manager.disk("through").unwrap();
     assert!(!root.path().join("primary").exists());
     assert!(!root.path().join("fallback").exists());
-    assert!(manager.disk("unknown").is_err());
+    assert!(matches!(manager.disk("unknown"), Err(Error::UnknownDisk(name)) if name == "unknown"));
 
     let mut config = Filesystems::default();
     config.add_disk("a", ReadThroughDisk::new("b", "local"));
     config.add_disk("b", ReadThroughDisk::new("a", "local"));
-    assert!(StorageManager::new(&config, root.path()).disk("a").is_err());
+    assert!(matches!(
+        StorageManager::new(&config, root.path()).disk("a"),
+        Err(Error::Config { source: None, .. })
+    ));
 }
 
 #[laravel::test(app = crate::storage::application)]
@@ -102,7 +105,7 @@ async fn failed_and_cancelled_writes_leave_old_file_and_clean_temporary_files(_a
     disk.put("file.txt", "original").await.unwrap();
     let chunks = futures_util::stream::iter([
         Ok(Bytes::from_static(b"partial")),
-        Err(Error::Invalid("source failed".into())),
+        Err(std::io::Error::other("source failed").into()),
     ]);
     assert!(disk.write_stream("file.txt", Box::pin(chunks)).await.is_err());
     assert_eq!(disk.get("file.txt").await.unwrap(), "original");
@@ -289,6 +292,14 @@ async fn read_through_can_disable_promotion_and_nest(_app: laravel::Application)
     assert_eq!(manager.disk("outer").unwrap().get("file.txt").await.unwrap(), "nested");
 }
 
+#[test]
+fn promotion_builders_select_a_mode() {
+    let disk = ReadThroughDisk::new("primary", "fallback");
+    assert_eq!(disk.promotion, Promotion::BestEffort);
+    assert_eq!(disk.clone().without_promotion().promotion, Promotion::Disabled);
+    assert_eq!(disk.throw_on_promotion_failure().promotion, Promotion::Required);
+}
+
 #[laravel::test(app = crate::storage::application)]
 async fn promotion_failures_are_optional_but_primary_read_errors_never_fall_back(_app: laravel::Application) {
     let (root, manager) = fixture();
@@ -314,6 +325,43 @@ async fn promotion_failures_are_optional_but_primary_read_errors_never_fall_back
         "fallback"
     );
     assert!(manager.disk("strict").unwrap().get("directory.txt").await.is_err());
+}
+
+#[tokio::test]
+async fn optional_promotion_failures_are_reported() {
+    let reported = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let app = laravel::Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .with_exceptions({
+            let reported = reported.clone();
+            move |exceptions, _| {
+                exceptions.report_all(move |error| reported.lock().unwrap().push(error.to_string()));
+            }
+        })
+        .create();
+    let (_root, manager) = fixture();
+
+    let contents = app
+        .scope(async {
+            manager
+                .disk("primary")
+                .unwrap()
+                .make_directory("directory.txt")
+                .await
+                .unwrap();
+            manager
+                .disk("fallback")
+                .unwrap()
+                .put("directory.txt", "fallback")
+                .await
+                .unwrap();
+            manager.disk("through").unwrap().get("directory.txt").await.unwrap()
+        })
+        .await;
+
+    assert_eq!(contents, "fallback");
+    let reported = reported.lock().unwrap();
+    assert_eq!(reported.len(), 1, "{reported:?}");
 }
 
 #[laravel::test(app = crate::storage::application)]
@@ -466,8 +514,8 @@ async fn local_confinement_rejects_symlink_escapes_and_identity_aliases(_app: la
         "real\\file",
         "bad\0name",
     ] {
-        assert!(disk.put(path, "no").await.is_err());
-        assert!(disk.get(path).await.is_err());
+        assert!(matches!(disk.put(path, "no").await, Err(Error::InvalidPath { path: invalid, .. }) if invalid == path));
+        assert!(matches!(disk.get(path).await, Err(Error::InvalidPath { .. })));
     }
 }
 

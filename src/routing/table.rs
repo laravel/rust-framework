@@ -20,7 +20,7 @@ use super::assets::{Assets, ServeAssets};
 use super::dispatch::DomainParams;
 use super::domain::Domain;
 use super::handler::{HandlerId, RouteHandler};
-use super::router::{ANY, Route, method_filter};
+use super::router::{ANY, Route, Target, method_filter};
 use super::url::{Params, encode_segment};
 use crate::error::{Error, Result, abort};
 use crate::exceptions::ResponseBoundary;
@@ -62,6 +62,7 @@ impl CurrentRoute {
     }
 
     /// Whether the route is handled by the given handler: `route.is(users::show)`.
+    #[must_use]
     pub fn is<H, T>(&self, handler: H) -> bool
     where
         H: RouteHandler<T>,
@@ -115,6 +116,7 @@ impl CurrentRoute {
 
 /// A route, as listed by `route:list`.
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct RouteInfo {
     /// The HTTP methods, or `ANY`.
     pub methods: Vec<String>,
@@ -180,7 +182,7 @@ impl RouteTable {
                 .collect(),
         };
 
-        if let Some(handler) = route.handler_type {
+        if let Some(handler) = route.target.handler_type() {
             self.handlers.entry(handler).or_default().push(self.routes.len());
         }
         self.routes.push(info);
@@ -223,7 +225,7 @@ impl RouteTable {
 
                 Err(Error::msg(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("No route's handler is `{name}`: {hint}"),
+                    format!("no route's handler is `{name}`: {hint}"),
                 ))
             }
             _ => Err(Error::msg(
@@ -284,12 +286,12 @@ impl RouteTable {
             None => root.to_owned(),
         };
         let path = fill(uri, &mut params)
-            .map_err(|param| Error::msg(500, format!("Missing parameter `{param}` for `{handler_name}` ({uri})")))?;
+            .map_err(|param| Error::msg(500, format!("missing parameter `{param}` for `{handler_name}` ({uri})")))?;
 
         if let Some(unused) = params.positional.first() {
             return Err(Error::msg(
                 500,
-                format!("Unused parameter `{unused}` for `{handler_name}` ({uri})"),
+                format!("unused parameter `{unused}` for `{handler_name}` ({uri})"),
             ));
         }
 
@@ -447,7 +449,7 @@ impl RouteFiles {
 
         undefined
             .into_iter()
-            .map(|name| format!("Rate limiter [{name}] is used by `Throttle::using` but isn't defined"))
+            .map(|name| format!("rate limiter `{name}` is used by `Throttle::using` but isn't defined"))
             .collect()
     }
 }
@@ -674,7 +676,7 @@ fn compile_route(
     boundary: &ResponseBoundary,
 ) -> MethodRouter {
     let identity = Arc::new(RouteIdentity {
-        handler_type: route.handler_type,
+        handler_type: route.target.handler_type(),
         handler: route.handler_name,
         uri: route.uri,
         domain: route.domain,
@@ -766,7 +768,7 @@ fn validate(routes: &[(Option<Group>, Route)], domain: Option<&Domain>, problems
                 ));
             }
         }
-        if let Some(destination) = &route.redirect_to {
+        if let Target::Redirect(destination) = &route.target {
             let domain_parameters = domain.into_iter().flat_map(Domain::parameters);
             let parameters: Vec<_> = domain_parameters
                 .map(|name| (name, false))
@@ -872,6 +874,9 @@ mod tests {
     #[case::escaped_braces_before_a_parameter("/{{x}}-{id}", params(&["1"], &[]), "/%7Bx%7D-1")]
     #[case::non_ascii_text("/café/{id}", params(&["1"], &[]), "/caf%C3%A9/1")]
     #[case::sub_delimiters_and_percent_escapes("/@a:b+c/caf%C3%A9", params(&[], &[]), "/@a:b+c/caf%C3%A9")]
+    #[case::dot_segment_values("/tags/{tag}", params(&[".."], &[]), "/tags/%2E%2E")]
+    #[case::dot_segments_in_wildcards("/files/{*path}", params(&["./a/../b"], &[]), "/files/%2E/a/%2E%2E/b")]
+    #[case::dots_within_a_segment("/files/{name}", params(&["...a.b"], &[]), "/files/...a.b")]
     fn fills_route_parameters(#[case] uri: &str, #[case] mut params: Params, #[case] expected: &str) {
         assert_eq!(fill(uri, &mut params).unwrap(), expected);
     }

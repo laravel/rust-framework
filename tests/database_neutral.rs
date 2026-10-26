@@ -225,20 +225,15 @@ async fn primitive_and_transaction_contract(connection: AnyConnection) -> larave
         Some(1)
     );
 
-    let rolled_back = Arc::clone(&callbacks);
     let error = connection
         .transaction(async move |tx| {
             tx.query("DELETE FROM neutral_records").delete().await?;
-            tx.after_rollback(move || async move {
-                rolled_back.fetch_add(10, Ordering::SeqCst);
-                Ok(())
-            })?;
             Err::<(), _>(laravel::Error::msg(422, "cancel operation"))
         })
         .await
         .unwrap_err();
     assert_eq!(error.status().as_u16(), 422);
-    assert_eq!(callbacks.load(Ordering::SeqCst), 11);
+    assert_eq!(callbacks.load(Ordering::SeqCst), 1);
     assert_eq!(
         connection
             .query("SELECT COUNT(*) FROM neutral_records")

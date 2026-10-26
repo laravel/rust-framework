@@ -51,7 +51,7 @@ pub use row::{__DecodeSealed, __decode_enum};
 pub use row::{AnyRow, ColumnIndex, Decode, FromRow};
 pub use transaction::AnyTransaction;
 pub use value::Nullable;
-pub use value::Value;
+pub use value::{EncodedJson, Value};
 
 /// The database dialect selected by a logical connection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -78,6 +78,7 @@ pub enum Driver {
 /// # Ok(()) }
 /// ```
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum AnyConnection {
     /// A managed PostgreSQL connection.
     #[cfg(feature = "database-postgres")]
@@ -115,7 +116,7 @@ impl AnyConnection {
         Err(Error::msg(
             500,
             format!(
-                "Database connection `{}` uses an unsupported or disabled driver",
+                "database connection `{}` uses an unsupported or disabled driver",
                 entry.name
             ),
         ))

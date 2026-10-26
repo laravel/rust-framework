@@ -19,7 +19,7 @@ use super::body::{FilePart, Payload, encode};
 use super::retry::{Backoff, Retry, RetryWhen};
 use super::service::ConfigureTransport;
 use super::template;
-use super::{Attachment, Client, Error, Response, StreamedResponse};
+use super::{Attachment, Client, Error, InvalidRequest, Response, StreamedResponse};
 use crate::clock::exact_duration;
 
 /// An outgoing request, as it's configured. Await it, or call [`send`](Self::send), to send it.
@@ -46,7 +46,7 @@ pub struct PendingRequest {
     pub(super) retry: Option<Retry>,
     pub(super) retry_when: Option<RetryWhen>,
     pub(super) ensure_successful: bool,
-    pub(super) invalid: Option<String>,
+    pub(super) invalid: Option<InvalidRequest>,
 }
 
 impl PendingRequest {
@@ -91,9 +91,9 @@ impl PendingRequest {
     /// ```
     pub fn url(&self) -> Result<Url, Error> {
         let Some(url) = &self.url else {
-            return Err(Error::Invalid(
-                "The HTTP request has no URL: start it with a verb, such as `get(url)`".to_owned(),
-            ));
+            return Err(Error::Invalid(InvalidRequest::new(
+                "the HTTP request has no URL: start it with a verb, such as `get(url)`",
+            )));
         };
         let joined = match &self.base_url {
             Some(base_url) if !url.starts_with("http://") && !url.starts_with("https://") => {
@@ -101,12 +101,15 @@ impl PendingRequest {
             }
             _ => url.to_owned(),
         };
-        let expanded = template::expand(&joined, &self.url_parameters).map_err(Error::Invalid)?;
+        let expanded = template::expand(&joined, &self.url_parameters)
+            .map_err(|message| Error::Invalid(InvalidRequest::new(message)))?;
         let mut url = Url::parse(&expanded).map_err(|error| match error {
-            url::ParseError::RelativeUrlWithoutBase => Error::Invalid(format!(
-                "The HTTP request's URL `{expanded}` isn't absolute, and the request has no base URL"
-            )),
-            error => Error::Invalid(format!("The HTTP request's URL `{expanded}` isn't valid: {error}")),
+            url::ParseError::RelativeUrlWithoutBase => Error::Invalid(InvalidRequest::new(format!(
+                "the HTTP request's URL `{expanded}` isn't absolute, and the request has no base URL"
+            ))),
+            error => Error::Invalid(
+                InvalidRequest::new(format!("the HTTP request's URL `{expanded}` isn't valid")).with_source(error),
+            ),
         })?;
         if !self.query.is_empty() {
             let query: Vec<&str> = url
@@ -224,8 +227,8 @@ impl PendingRequest {
             (Ok(name), Ok(value)) => {
                 self.headers.insert(name, value);
             }
-            (Err(_), _) => self.invalidate(format!("`{name}` isn't a valid header name")),
-            (_, Err(_)) => self.invalidate(format!("the `{name}` header's value isn't valid")),
+            (Err(_), _) => self.invalidate(InvalidRequest::new(format!("`{name}` isn't a valid header name"))),
+            (_, Err(_)) => self.invalidate(InvalidRequest::new(format!("the `{name}` header's value isn't valid"))),
         }
         self
     }
@@ -280,7 +283,7 @@ impl PendingRequest {
                 value.set_sensitive(true);
                 self.headers.insert(header::AUTHORIZATION, value);
             }
-            Err(_) => self.invalidate("the credentials aren't a valid header value".to_owned()),
+            Err(_) => self.invalidate(InvalidRequest::new("the credentials aren't a valid header value")),
         }
         self
     }
@@ -317,7 +320,7 @@ impl PendingRequest {
         match url_encode(query) {
             Ok(query) if query.is_empty() => {}
             Ok(query) => self.query.push(query),
-            Err(error) => self.invalidate(format!("the query can't be encoded: {error}")),
+            Err(error) => self.invalidate(InvalidRequest::new(format!("the query can't be encoded: {error}"))),
         }
         self
     }
@@ -338,7 +341,9 @@ impl PendingRequest {
     pub fn url_parameters(mut self, parameters: impl Serialize) -> Self {
         match text_pairs(parameters) {
             Ok(pairs) => self.url_parameters.extend(pairs),
-            Err(error) => self.invalidate(format!("the URL parameters can't be encoded: {error}")),
+            Err(error) => self.invalidate(InvalidRequest::new(format!(
+                "the URL parameters can't be encoded: {error}"
+            ))),
         }
         self
     }
@@ -348,7 +353,7 @@ impl PendingRequest {
         match serde_json::to_vec(&body) {
             Ok(json) => self.body(json, "application/json"),
             Err(error) => {
-                self.invalidate(format!("the JSON body can't be serialized: {error}"));
+                self.invalidate(InvalidRequest::new("the JSON body can't be serialized").with_source(error));
                 self
             }
         }
@@ -360,7 +365,7 @@ impl PendingRequest {
     pub fn form(mut self, body: impl Serialize) -> Self {
         match text_pairs(body) {
             Ok(fields) => self.payload = Payload::Form(fields),
-            Err(error) => self.invalidate(format!("the form body can't be encoded: {error}")),
+            Err(error) => self.invalidate(InvalidRequest::new(format!("the form body can't be encoded: {error}"))),
         }
         self
     }
@@ -445,7 +450,7 @@ impl PendingRequest {
     /// # async fn example() -> laravel::Result<()> {
     /// let response = client::get("https://example.com")
     ///     .token("secret")
-    ///     .configure_transport(|transport| transport.redirect(reqwest::redirect::Policy::none()))
+    ///     .configure_transport(|transport| transport.redirect(client::reqwest::redirect::Policy::none()))
     ///     .await?;
     /// # Ok(()) }
     /// ```
@@ -560,8 +565,8 @@ impl PendingRequest {
         }
     }
 
-    fn invalidate(&mut self, reason: String) {
-        self.invalid.get_or_insert(reason);
+    fn invalidate(&mut self, error: InvalidRequest) {
+        self.invalid.get_or_insert(error);
     }
 }
 

@@ -128,7 +128,7 @@ route.middleware(Throttle::per_hour(1_000)).group(|route| {
 
 `Throttle` also has `per_second` and `per_day`, and `Throttle::new(max, decay)` takes any window, such as `Throttle::new(100, 5.minutes())`.
 
-An inline limit counts by the client's IP address and the limit itself, so a group's `per_hour(1_000)` and a route's `per_minute(10)` count apart. It doesn't count by the host the client asked for: a client can send any host that the application accepts, such as any subdomain, and would get a fresh limit for each one. Laravel Omega doesn't have authentication yet, so there's no per-user key. Behind a load balancer, [trust its proxies](middleware.md#trusting-proxies) so the client's address comes from `X-Forwarded-For`, or every client will share the load balancer's address and its limit.
+An inline limit counts by the client's IP address and the limit itself, so a group's `per_hour(1_000)` and a route's `per_minute(10)` count apart. It doesn't count by the host the client asked for: a client can send any host that the application accepts, such as any subdomain, and would get a fresh limit for each one. It doesn't count by the [signed-in user](authentication.md) either: a limiter is synchronous, and loading the user isn't. Behind a load balancer, [trust its proxies](middleware.md#trusting-proxies) so the client's address comes from `X-Forwarded-For`, or every client will share the load balancer's address and its limit.
 
 <a name="named-limiters"></a>
 ### Named limiters

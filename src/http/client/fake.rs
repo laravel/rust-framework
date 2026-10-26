@@ -7,7 +7,7 @@ use http::header::{self, HeaderName, HeaderValue};
 use http::{HeaderMap, StatusCode};
 use serde::Serialize;
 
-use super::{ConnectionError, Error, Request, Response};
+use super::{ConnectionError, Error, InvalidRequest, Request, Response};
 use crate::context::Context;
 use crate::http::IntoStatusCode;
 use crate::str::resembles;
@@ -94,7 +94,7 @@ pub fn failed_connection() -> FakeHandler {
 /// An active HTTP fake: its patterns, and the requests it answered.
 ///
 /// The handle isn't cloneable, because its lifetime determines when the fake is active.
-#[must_use = "Keep the HTTP fake alive while exercising the application; dropping it restores real requests."]
+#[must_use = "keep the HTTP fake alive while exercising the application; dropping it restores real requests"]
 pub struct HttpFake {
     fakes: Arc<Fakes>,
     recording: Arc<Recording>,
@@ -174,7 +174,7 @@ impl HttpFake {
         let sent = self.sent();
         assert!(
             sent.iter().any(predicate),
-            "Expected a request matching the predicate to be sent. Sent: {}.",
+            "expected a request matching the predicate to be sent; sent: {}",
             describe(&sent),
         );
         self
@@ -190,7 +190,7 @@ impl HttpFake {
         let sent = self.sent();
         assert!(
             !sent.iter().any(predicate),
-            "Expected no request matching the predicate to be sent. Sent: {}.",
+            "expected no request matching the predicate to be sent; sent: {}",
             describe(&sent),
         );
         self
@@ -207,7 +207,7 @@ impl HttpFake {
         assert_eq!(
             sent.len(),
             expected,
-            "Expected {expected} request(s) to be sent, but {} were: {}.",
+            "expected {expected} request(s) to be sent, but {} were: {}",
             sent.len(),
             describe(&sent),
         );
@@ -224,7 +224,7 @@ impl HttpFake {
         let sent = self.sent();
         assert!(
             sent.is_empty(),
-            "Expected no requests to be sent. Sent: {}.",
+            "expected no requests to be sent; sent: {}",
             describe(&sent)
         );
         self
@@ -349,7 +349,9 @@ impl Sequence {
     /// Give this response once every pushed one is used, rather than failing.
     pub fn when_empty(self, response: impl Into<FakeHandler>) -> Self {
         let response = response.into();
-        self.lock().when_empty = Some(response);
+        let replaced = self.lock().when_empty.replace(response);
+        // Drop a replaced response after the lock, since a callback's captures can run application code...
+        drop(replaced);
         self
     }
 
@@ -402,12 +404,12 @@ impl FakeHandler {
             Kind::Callback(respond) => respond(request).respond(request),
             Kind::Sequence(sequence) => match sequence.next() {
                 Some(handler) => handler.respond(request),
-                None => Err(Error::Invalid(format!(
-                    "The fake response sequence for {} {} has no responses left: add more, or one \
+                None => Err(Error::Invalid(InvalidRequest::new(format!(
+                    "the fake response sequence for {} {} has no responses left: add more, or one \
                      to give `when_empty`",
                     request.method(),
                     request.url()
-                ))),
+                )))),
             },
         }
     }
@@ -536,12 +538,12 @@ impl Recording {
         match handler {
             Some(handler) => Answer::Faked(handler.respond(request)),
             None if allowed => Answer::Allowed,
-            None if prevent_stray_requests => Answer::Stray(Error::Invalid(format!(
-                "No fake matches the request {} {}, and stray requests are prevented: fake it with \
+            None if prevent_stray_requests => Answer::Stray(Error::Invalid(InvalidRequest::stray(format!(
+                "no fake matches the request {} {}, and stray requests are prevented: fake it with \
                  `with`, or allow it to reach the network with `allow_stray_requests`",
                 request.method(),
                 request.url()
-            ))),
+            )))),
             None => Answer::Faked(Ok(response().into_response(request))),
         }
     }

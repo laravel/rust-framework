@@ -593,7 +593,7 @@ Browsers refuse wildcards when `credentials` is on, so "any" then echoes the req
 Laravel Omega checks every route when the application starts. If two routes share a method, domain, and URI, or the router can't tell two URIs apart, the application stops and lists every problem at once, like a compile error:
 
 ```text
-The application's routes are invalid:
+the application's routes are invalid:
   - `GET /` is registered twice: by app::http::handlers::welcome::show and by app::http::handlers::home::index
 ```
 

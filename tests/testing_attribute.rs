@@ -128,7 +128,7 @@ fn failing_boot() -> Application {
 }
 
 #[laravel::test(app = failing_boot)]
-#[should_panic(expected = "Booting the application failed: test boot failure")]
+#[should_panic(expected = "booting the application failed: test boot failure")]
 async fn boot_failures_fail_before_the_test_body(_app: Application) {
     panic!("the test body must not run");
 }

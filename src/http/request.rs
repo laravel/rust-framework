@@ -180,6 +180,10 @@ impl Request {
         self.loaded.is_some()
     }
 
+    pub(crate) const fn parts(&self) -> &Parts {
+        &self.parts
+    }
+
     pub(crate) const fn parts_mut(&mut self) -> &mut Parts {
         &mut self.parts
     }
@@ -523,6 +527,13 @@ impl Request {
         Ok(encrypter.get()?)
     }
 
+    /// The application's encrypter, as a handle that outlives the request's borrow.
+    pub(crate) fn shared_encrypter(&self) -> Result<Arc<Encrypter>> {
+        let encrypter = self.extension::<AppEncrypter>().ok_or(KeyError::Missing)?;
+
+        Ok(encrypter.shared()?)
+    }
+
     /// Whether this is an `XMLHttpRequest`, by its `X-Requested-With` header.
     pub fn ajax(&self) -> bool {
         self.header("x-requested-with") == Some("XMLHttpRequest")
@@ -670,6 +681,31 @@ impl Request {
         self.extension::<Session>().ok_or_else(crate::session::missing)
     }
 
+    /// The logged-in user, or `None` for a guest. It's the user that [`Auth`](crate::auth::Auth)
+    /// returns, loaded once per request, so it's the same whether you ask here, through `Auth`,
+    /// or through [`Authenticated`](crate::auth::Authenticated):
+    ///
+    /// ```no_run
+    /// # use laravel::auth::Authenticatable;
+    /// # #[derive(Clone)] struct User;
+    /// # impl Authenticatable for User {
+    /// #     type Id = u64;
+    /// #     fn auth_id(&self) -> u64 { 1 }
+    /// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+    /// #     fn remember_token(&self) -> Option<&str> { None }
+    /// # }
+    /// # async fn example(request: laravel::http::Request) -> laravel::Result<()> {
+    /// let user: Option<User> = request.user().await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Auth::user`](crate::auth::Auth::user) does, or when no guard authenticates `U`.
+    pub async fn user<U: crate::auth::Authenticatable>(&self) -> Result<Option<U>> {
+        crate::auth::Auth::<U>::of(&self.parts).await?.user().await
+    }
+
     pub(crate) fn shared_config(&self) -> Arc<Config> {
         Arc::clone(config_of(&self.parts.extensions))
     }
@@ -774,12 +810,12 @@ impl Request {
         let bytes = match &self.loaded {
             Some(Loaded::Bytes(bytes)) => bytes,
             Some(Loaded::Multipart { .. }) => {
-                return Err(Error::msg(StatusCode::BAD_REQUEST, "A multipart body isn't JSON"));
+                return Err(Error::msg(StatusCode::BAD_REQUEST, "A multipart body isn't JSON."));
             }
             None => {
                 return Err(Error::msg(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "The body hasn't been read: call `load_input` first in a middleware",
+                    "the body hasn't been read: call `load_input` first in a middleware",
                 ));
             }
         };
@@ -1087,7 +1123,7 @@ fn object(value: impl Serialize) -> Result<Map<String, Value>> {
         Value::Null => Ok(Map::new()),
         other => Err(Error::msg(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Input must be a JSON object, not `{other}`"),
+            format!("input must be a JSON object, not `{other}`"),
         )),
     }
 }

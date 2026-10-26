@@ -85,13 +85,14 @@ impl<T: Send + Sync + 'static> crate::container::__Dependency for Section<T> {
 
 pub(super) fn missing<T>() -> String {
     format!(
-        "The config section `{}` isn't set: add it in your config files with `config.set(..)`",
+        "the config section `{}` isn't set: add it in your config files with `config.set(..)`",
         type_name::<T>()
     )
 }
 
 /// A section [`#[derive(Section)]`](super::Section) registers for discovery.
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct __Registration {
     pub crate_name: &'static str,
     pub name: fn() -> &'static str,
@@ -122,6 +123,7 @@ pub(super) fn discover(config: &mut Config, env: &Env, crate_name: &str) {
 
 /// A number of seconds, the format that a `#[env(.., seconds)]` field reads.
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct __Seconds(pub Duration);
 
 impl FromStr for __Seconds {
@@ -134,6 +136,7 @@ impl FromStr for __Seconds {
 
 /// A number of minutes, the format that a `#[env(.., minutes)]` field reads.
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct __Minutes(pub Duration);
 
 impl FromStr for __Minutes {

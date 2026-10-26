@@ -24,7 +24,6 @@
 - [Transactions](#transactions)
     - [Retrying concurrency failures](#retrying-concurrency-failures)
     - [After-commit work](#after-commit-work-from-business-logic)
-    - [After-rollback work](#after-rollback-work)
 - [Laziness and dynamic connections](#laziness-and-dynamic-connections)
     - [Scoped default connections](#scoped-default-connections)
 - [Native SQLx access](#native-sqlx-access)
@@ -324,7 +323,7 @@ transaction.commit().await?;
 
 Looking up a connection never opens one. Resolve connections when you run a query rather than at startup, so that [scoped defaults](#scoped-default-connections) apply. The connection-free form uses `?` on lookup errors, so it needs a function that returns a `Result`. Handlers and services can also inject `Inject<laravel::db::DatabaseManager>` and call `database.default_connection()`, `database.connection("reporting")`, or `database.connect(config)`. Code that holds the application, such as a `booted` hook, uses `app.resolve::<DatabaseManager>().await`.
 
-Connections are driver-neutral. They return Laravel Omega's `AnyConnection`, `AnyQuery`, `AnyRow`, and `AnyQueryResult` types, which dispatch to the concrete driver. Laravel Omega doesn't translate SQL between databases, so use `connection.driver()` when you need dialect-specific SQL.
+Connections are driver-neutral. They return Laravel Omega's `AnyConnection`, `AnyQuery`, `AnyRow`, and `AnyQueryResult` types, which dispatch to the concrete driver. Laravel Omega doesn't translate SQL between databases, so use `connection.driver()` when you need dialect-specific SQL. These types have one variant for each enabled driver feature. A dependency can enable another driver, so a `match` on them needs a `_` arm.
 
 Driver-neutral queries bind and decode these types:
 
@@ -799,9 +798,9 @@ tx.after_commit(|| async { Ok(()) }).await?;
 tx.commit().await?;
 ```
 
-Savepoints work the same way. Work registered in a savepoint waits for the outermost commit. Laravel Omega discards it if that savepoint, or any transaction around it, rolls back. Callbacks run in the order they were registered, with a savepoint's callbacks before its parent's.
+Savepoints work the same way. While a savepoint is open, `db::after_commit` registers with it, even outside its `scope`. Work registered in a savepoint waits for the outermost commit. Laravel Omega discards it if that savepoint, or any transaction around it, rolls back. Callbacks run in the order they were registered, with a savepoint's callbacks before its parent's.
 
-`db::after_commit`, `db::after_rollback`, and held events don't name a connection. They belong to the innermost transaction whose closure or `scope` is running, whatever its connection. A transaction you begin on another connection inside a transaction's closure commits on its own, so its callbacks run when it commits or rolls back, and the outer transaction's outcome doesn't affect them:
+`db::after_commit` and held events don't name a connection. They belong to the innermost transaction whose closure or `scope` is running, or to its open savepoint, whatever its connection. A transaction you begin on another connection inside a transaction's closure commits on its own, so its callbacks run when it commits, and the outer transaction's outcome doesn't affect them:
 
 ```rust
 connection.transaction(async |tx| {
@@ -824,24 +823,6 @@ To hold an event's listeners until commit, mark the event with [`#[event(after_c
 
 > [!NOTE]
 > After-commit callbacks live in memory. If the process exits before they run, they're lost.
-
-<a name="after-rollback-work"></a>
-### After-rollback work
-
-Likewise, `db::after_rollback` registers work to run if the transaction rolls back:
-
-```rust
-connection.transaction(async |tx| {
-    db::after_rollback(|| async {
-        tracing::info!("Transaction rolled back");
-        Ok(())
-    }).await?;
-    tx.query("INSERT INTO orders (id) VALUES (?)").bind(42_i64).insert().await?;
-    Ok(())
-}).await?;
-```
-
-Outside a transaction, it does nothing. You can also register synchronously with `tx.after_rollback(callback)?`. Callbacks run when a rollback is awaited, including for failed retry attempts, and a successful commit discards them. A failing callback returns an `AfterRollbackError`. Dropped or cancelled transactions, and commits whose outcome is unknown, discard rollback callbacks without running them.
 
 <a name="laziness-and-dynamic-connections"></a>
 ## Laziness and dynamic connections

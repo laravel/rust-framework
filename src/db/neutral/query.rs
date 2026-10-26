@@ -4,7 +4,6 @@ use futures_util::{StreamExt, TryStreamExt};
 use crate::{Error, Result};
 
 use super::super::{Query, sqlx};
-use super::json::JsonArgument;
 use super::row::FromRow;
 use super::{AnyRow, Decode, Value, temporal};
 
@@ -52,10 +51,9 @@ macro_rules! bind_value {
             Value::DateTime(value) => $query.$method($($sql,)? value.map(temporal::datetime)),
             Value::Timestamp(value) => $query.$method($($sql,)? value.map(temporal::timestamp)),
             Value::Decimal(value) => bind_decimal!($query, $method, value, $driver $(, $sql)?),
-            Value::Json(value) => $query.$method($($sql,)? value.map(|value| sqlx::types::Json(JsonArgument(value)))),
+            Value::Json(value) => $query.$method($($sql,)? value.map(sqlx::types::Json)),
             Value::Uuid(value) => bind_uuid!($query, $method, value, $driver $(, $sql)?),
             Value::Ulid(value) => $query.$method($($sql,)? value.map(|value| value.to_string())),
-            Value::EncodingError(error) => $query.$method($($sql,)? super::value::FailedArgument(error)),
         }
     };
 }
@@ -74,7 +72,9 @@ macro_rules! bind_query {
 }
 
 /// A driver-neutral raw query using the selected backend's existing execution path.
+#[derive(Debug)]
 #[must_use = "a query does nothing until it is executed"]
+#[non_exhaustive]
 pub enum AnyQuery<'c> {
     /// A managed PostgreSQL query.
     #[cfg(feature = "database-postgres")]
@@ -181,7 +181,7 @@ impl<'c> AnyQuery<'c> {
                 if row.len() != 1 {
                     return Err(Error::msg(
                         500,
-                        "A scalar database query must return exactly one column",
+                        "a scalar database query must return exactly one column",
                     ));
                 }
                 row.try_get(0_usize)
@@ -432,6 +432,7 @@ impl<'c> AnyQuery<'c> {
 
 /// Native completion metadata behind a driver-neutral interface.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum AnyQueryResult {
     /// PostgreSQL completion metadata.
     #[cfg(feature = "database-postgres")]
@@ -476,6 +477,8 @@ impl AnyQueryResult {
 }
 
 /// A native result completion group, including empty and affected-only groups.
+#[derive(Debug)]
+#[non_exhaustive]
 pub struct AnyResultSet {
     /// Native-backed rows preceding this completion.
     pub rows: Vec<AnyRow>,

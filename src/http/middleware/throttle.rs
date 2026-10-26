@@ -108,7 +108,7 @@ impl Throttle {
                 let limiters = crate::container::built::<Limiters>("laravel::http::middleware::Throttle");
                 let limits = limiters
                     .limits(name, request)
-                    .ok_or_else(|| Error::msg(500, format!("Rate limiter [{name}] is not defined.")))?;
+                    .ok_or_else(|| Error::msg(500, format!("rate limiter `{name}` isn't defined")))?;
 
                 Ok((name, limits))
             }

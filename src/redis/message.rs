@@ -50,8 +50,8 @@ impl Message {
     ///
     /// # Errors
     /// Fails when the message isn't JSON, or doesn't match `T`.
-    pub fn json<T: DeserializeOwned>(&self) -> serde_json::Result<T> {
-        serde_json::from_slice(&self.body)
+    pub fn json<T: DeserializeOwned>(&self) -> crate::Result<T> {
+        Ok(serde_json::from_slice(&self.body)?)
     }
 }
 

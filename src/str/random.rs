@@ -21,7 +21,7 @@ const SYMBOLS: &str = "~!#$%^&*()-_.,<>?/\\{}[]|:;";
 /// Panics when the operating system can't provide random bytes.
 #[must_use]
 pub fn random(length: usize) -> String {
-    try_random(length).expect("The operating system couldn't provide random bytes")
+    try_random(length).expect("the operating system couldn't provide random bytes")
 }
 
 pub(crate) fn try_random(length: usize) -> Result<String, getrandom::Error> {
@@ -76,8 +76,9 @@ pub fn uuid() -> Uuid {
     uuid::Builder::from_random_bytes(bytes()).into_uuid()
 }
 
-/// A version 7 UUID: the system time in milliseconds, then random bits, so
-/// later IDs sort after earlier ones.
+/// A version 7 UUID: the system time in milliseconds, then random bits. IDs
+/// sort by the millisecond they were created in. IDs from the same millisecond
+/// sort in random order.
 ///
 /// ```
 /// let first = laravel::str::uuid7();
@@ -97,7 +98,8 @@ pub fn uuid7() -> Uuid {
 }
 
 /// A ULID: the system time in milliseconds, then random bits, in 26
-/// characters that sort in the order they were created.
+/// characters. IDs sort by the millisecond they were created in. IDs from the
+/// same millisecond sort in random order.
 ///
 /// ```
 /// let id = laravel::str::ulid();
@@ -121,17 +123,17 @@ fn milliseconds() -> u64 {
 
 fn bytes<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];
-    getrandom::fill(&mut bytes).expect("The operating system couldn't provide random bytes");
+    getrandom::fill(&mut bytes).expect("the operating system couldn't provide random bytes");
     bytes
 }
 
 fn pick<T: Copy>(items: &[T]) -> T {
-    items[below(items.len()).expect("The operating system couldn't provide random bytes")]
+    items[below(items.len()).expect("the operating system couldn't provide random bytes")]
 }
 
 fn shuffled<T>(mut items: Vec<T>) -> Vec<T> {
     for last in (1..items.len()).rev() {
-        let other = below(last + 1).expect("The operating system couldn't provide random bytes");
+        let other = below(last + 1).expect("the operating system couldn't provide random bytes");
         items.swap(last, other);
     }
 

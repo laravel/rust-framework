@@ -25,7 +25,7 @@ use aws_smithy_http_client::tls::{Provider, rustls_provider::CryptoMode};
 use serde::{Deserialize, Serialize};
 
 use super::payload::unix_now;
-use super::{Driver, LEASE, QueueSizes, ReservedJob};
+use super::{Driver, LEASE, QueueSizes, Reservation, ReservedJob};
 use crate::cache::Repository;
 use crate::config::queue::{SqsOverflow, SqsQueue};
 use crate::{Error, Result};
@@ -112,7 +112,7 @@ impl Sqs {
             .map_err(|error| failure("find the URL of", &name, &error))?;
         let url = output
             .queue_url
-            .ok_or_else(|| Error::msg(500, format!("SQS has no URL for the queue [{name}]")))?;
+            .ok_or_else(|| Error::msg(500, format!("SQS has no URL for the queue `{name}`")))?;
         self.urls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -166,7 +166,7 @@ impl Sqs {
                         .set_message_group_id(message.group)
                         .set_message_deduplication_id(message.deduplication_id)
                         .build()
-                        .map_err(|error| Error::msg(500, format!("A job couldn't be sent to SQS: {error}")))?,
+                        .map_err(|error| Error::msg(500, format!("a job couldn't be sent to SQS: {error}")))?,
                 );
             }
 
@@ -182,7 +182,7 @@ impl Sqs {
                 return Err(Error::msg(
                     500,
                     format!(
-                        "SQS refused {} of the jobs sent to the queue [{url}]: {} {}",
+                        "SQS refused {} of the jobs sent to the queue `{url}`: {} {}",
                         output.failed.len(),
                         failed.code,
                         failed.message.as_deref().unwrap_or_default()
@@ -207,7 +207,7 @@ impl Sqs {
             return Err(Error::msg(
                 500,
                 format!(
-                    "The SQS FIFO queue [{url}] can't delay jobs, since a delayed job would hold up every job behind it in its group. Dispatch delayed jobs to a standard queue"
+                    "the SQS FIFO queue `{url}` can't delay jobs, since a delayed job would hold up every job behind it in its group; dispatch delayed jobs to a standard queue"
                 ),
             ));
         }
@@ -276,7 +276,7 @@ impl Sqs {
             return Err(Error::msg(
                 500,
                 format!(
-                    "The job is {size} bytes, more than an SQS message holds. Enable the connection's overflow to keep large payloads in the cache"
+                    "the job is {size} bytes, more than an SQS message holds; enable the connection's overflow to keep large payloads in the cache"
                 ),
             ));
         }
@@ -571,23 +571,29 @@ impl ReservedJob for SqsJob {
         self.reserved.attempts
     }
 
-    async fn renew(&self) -> Result<bool> {
-        self.sqs.hide(&self.url, &self.receipt, VISIBILITY).await
+    async fn renew(&self) -> Result<Reservation> {
+        self.sqs
+            .hide(&self.url, &self.receipt, VISIBILITY)
+            .await
+            .map(Reservation::held_if)
     }
 
-    async fn delete(&self) -> Result<bool> {
+    async fn delete(&self) -> Result<Reservation> {
         let deleted = self.sqs.delete(&self.url, &self.receipt).await?;
         if deleted {
             self.sqs.forget(&self.reserved).await;
         }
 
-        Ok(deleted)
+        Ok(Reservation::held_if(deleted))
     }
 
     /// Hide the message for the delay, so the job keeps its place, and a FIFO queue's group
     /// waits for it.
-    async fn release(&self, delay: Duration) -> Result<bool> {
-        self.sqs.hide(&self.url, &self.receipt, released_for(delay)).await
+    async fn release(&self, delay: Duration) -> Result<Reservation> {
+        self.sqs
+            .hide(&self.url, &self.receipt, released_for(delay))
+            .await
+            .map(Reservation::held_if)
     }
 }
 
@@ -611,7 +617,7 @@ pub(crate) fn released_for(delay: Duration) -> i32 {
 
 fn encode(envelope: &Envelope) -> Result<String> {
     serde_json::to_string(envelope)
-        .map_err(|error| Error::msg(500, format!("A job couldn't be encoded for SQS: {error}")))
+        .map_err(|error| Error::msg(500, format!("a job couldn't be encoded for SQS: {error}")))
 }
 
 /// Whether SQS rejected a receipt because the message's reservation lapsed or it was deleted.
@@ -631,13 +637,13 @@ where
         error.code(),
         Some("AWS.SimpleQueueService.NonExistentQueue" | "QueueDoesNotExist")
     ) {
-        return Error::msg(500, format!("The SQS queue [{queue}] doesn't exist"));
+        return Error::msg(500, format!("the SQS queue `{queue}` doesn't exist"));
     }
 
     Error::msg(
         500,
         format!(
-            "Couldn't {action} the SQS queue [{queue}]: {}",
+            "couldn't {action} the SQS queue `{queue}`: {}",
             DisplayErrorContext(error)
         ),
     )

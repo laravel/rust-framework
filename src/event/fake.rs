@@ -135,7 +135,7 @@ impl EventFake {
     pub fn assert_dispatched<E: Send + Sync + 'static>(&self) -> &Self {
         assert!(
             self.count::<E>() > 0,
-            "Expected event `{}` to be dispatched at least once. Recorded events: {:?}.",
+            "expected event `{}` to be dispatched at least once; recorded events: {:?}",
             type_name::<E>(),
             self.recorded_names(),
         );
@@ -155,7 +155,7 @@ impl EventFake {
         let events = self.dispatched::<E>();
         assert!(
             events.iter().any(|event| predicate(event)),
-            "Expected event `{}` matching the predicate. Recorded {} event(s) of this type.",
+            "expected event `{}` matching the predicate; recorded {} event(s) of this type",
             type_name::<E>(),
             events.len(),
         );
@@ -173,7 +173,7 @@ impl EventFake {
         assert_eq!(
             actual,
             expected,
-            "Expected event `{}` to be dispatched {expected} time(s), but recorded {actual}.",
+            "expected event `{}` to be dispatched {expected} time(s), but recorded {actual}",
             type_name::<E>(),
         );
         self
@@ -204,7 +204,7 @@ impl EventFake {
         let matching = events.iter().filter(|event| predicate(event)).count();
         assert!(
             matching == 0,
-            "Unexpected event `{}` matching the predicate: {matching} of {} recorded event(s) of this type match.",
+            "unexpected event `{}` matching the predicate: {matching} of {} recorded event(s) of this type match",
             type_name::<E>(),
             events.len(),
         );
@@ -223,7 +223,7 @@ impl EventFake {
         let names = self.recorded_names();
         assert!(
             names.is_empty(),
-            "Expected no events to be dispatched. Recorded events: {names:?}."
+            "expected no events to be dispatched; recorded events: {names:?}"
         );
         self
     }

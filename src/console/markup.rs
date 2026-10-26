@@ -92,7 +92,9 @@ pub(crate) fn render(text: &str, colors: Colors) -> String {
             }
             remaining = &remaining[end + 1..];
         } else {
-            let character = remaining.chars().next().unwrap();
+            let Some(character) = remaining.chars().next() else {
+                break;
+            };
             literal.push(character);
             remaining = &remaining[character.len_utf8()..];
         }
@@ -163,7 +165,7 @@ impl Style {
         }
         for (bit, code) in [(1, 1), (2, 4), (4, 5), (8, 7), (16, 8)] {
             if self.options & bit != 0 {
-                write!(output, "\x1b[{code}m").unwrap();
+                let _ = write!(output, "\x1b[{code}m");
             }
         }
         output.push_str(text);
@@ -217,7 +219,7 @@ impl Color {
         let index = match self {
             Self::Ansi(index) => index,
             Self::Rgb([red, green, blue]) if matches!(colors, Colors::Rgb) => {
-                write!(output, "\x1b[{prefix};2;{red};{green};{blue}m").unwrap();
+                let _ = write!(output, "\x1b[{prefix};2;{red};{green};{blue}m");
                 return;
             }
             Self::Rgb(rgb) => {
@@ -234,16 +236,16 @@ impl Color {
                             .map(|(left, right)| (i32::from(left) - i32::from(right)).pow(2))
                             .sum::<i32>()
                     })
-                    .unwrap();
+                    .expect("the palette range isn't empty");
                 if matches!(colors, Colors::Indexed) {
-                    write!(output, "\x1b[{prefix};5;{index}m").unwrap();
+                    let _ = write!(output, "\x1b[{prefix};5;{index}m");
                     return;
                 }
                 index
             }
         };
         let code = if index < 8 { 30 + index } else { 90 + index - 8 } + if background { 10 } else { 0 };
-        write!(output, "\x1b[{code}m").unwrap();
+        let _ = write!(output, "\x1b[{code}m");
     }
 }
 

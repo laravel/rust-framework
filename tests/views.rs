@@ -440,12 +440,12 @@ async fn linking_to_routes_explains_what_went_wrong() {
 
     let unknown = error("unknown").await;
     assert!(
-        unknown.contains("No route's handler is `users::show`: did you mean `integration::views::admin::posts::show`, `integration::views::comments::show`, `integration::views::posts::show`?"),
+        unknown.contains("no route's handler is `users::show`: did you mean `integration::views::admin::posts::show`, `integration::views::comments::show`, `integration::views::posts::show`?"),
         "{unknown}"
     );
 
     let missing = error("missing").await;
-    assert!(missing.contains("Missing parameter `comment`"), "{missing}");
+    assert!(missing.contains("missing parameter `comment`"), "{missing}");
 
     let no_id = error("no-id").await;
     assert!(no_id.contains("uses its `id`, which this one doesn't have"), "{no_id}");

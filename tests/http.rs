@@ -457,7 +457,7 @@ async fn redirects_to_routes() {
 )]
 #[case::missing_parameter(
     "/missing-parameter",
-    "Missing parameter `user` for `integration::http::show_user` (/users/{user})"
+    "missing parameter `user` for `integration::http::show_user` (/users/{user})"
 )]
 #[tokio::test]
 async fn urls_need_a_handler_of_one_route_and_its_parameters(#[case] uri: &str, #[case] message: &str) {

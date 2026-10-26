@@ -7,6 +7,7 @@ use super::{Backend, Connection, DatabaseManager, Entry};
 
 /// A binding's Rust type and its optionally disclosed diagnostic value. Values are redacted by default.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Binding {
     /// The Rust type supplied to the native `SQLx` encoder.
     pub type_name: &'static str,
@@ -16,6 +17,7 @@ pub struct Binding {
 
 /// Execution metadata for query listeners and query-error context.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct QueryInfo {
     /// The logical connection name.
     pub connection: String,
@@ -42,7 +44,7 @@ impl std::fmt::Display for QueryInfo {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
-            "Database query on `{}` ({}): {}",
+            "database query on `{}` ({}): {}",
             self.connection, self.driver, self.sql
         )
     }

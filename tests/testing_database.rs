@@ -147,20 +147,20 @@ async fn contract(app: &Application, table: &str) -> laravel::Result<()> {
     assert_eq!(
         failure(app.assert_database_missing(table, json!({ "status": "pending" }))).await,
         format!(
-            "expected the `{table}` table to have no row matching {{\"status\":\"pending\"}}, but it has 2 rows matching."
+            "expected the `{table}` table to have no row matching {{\"status\":\"pending\"}}, but it has 2 rows matching"
         )
     );
     assert_eq!(
         failure(app.assert_database_count(table, 1)).await,
-        format!("expected the `{table}` table to have 1 row, but it has 3 rows.")
+        format!("expected the `{table}` table to have 1 row, but it has 3 rows")
     );
     assert_eq!(
         failure(app.assert_database_empty(table)).await,
-        format!("expected the `{table}` table to be empty, but it has 3 rows.")
+        format!("expected the `{table}` table to be empty, but it has 3 rows")
     );
     assert_eq!(
         failure(app.assert_database_has(&empty, json!({ "id": 1 }))).await,
-        format!("expected the `{empty}` table to have a row matching {{\"id\":1}}, but the table is empty.")
+        format!("expected the `{empty}` table to have a row matching {{\"id\":1}}, but the table is empty")
     );
     assert!(
         failure(app.assert_database_count("omega_missing_table", 0))
@@ -208,7 +208,7 @@ async fn assertions_read_the_named_connection(app: Application) -> laravel::Resu
     app.assert_database_count("audits", 1).connection("reporting").await;
     assert_eq!(
         failure(app.assert_database_empty("audits").connection("reporting")).await,
-        "expected the `audits` table on the `reporting` connection to be empty, but it has 1 row."
+        "expected the `audits` table on the `reporting` connection to be empty, but it has 1 row"
     );
     assert!(
         failure(app.assert_database_count("audits", 1))
@@ -229,11 +229,11 @@ fn table_and_column_names_must_be_identifiers() {
 
     assert_eq!(
         invalid(|app| drop(app.assert_database_empty("users; DROP TABLE users"))),
-        "`users; DROP TABLE users` isn't a table name. Use letters, digits and underscores, optionally after a schema, as in `reporting.users`."
+        "`users; DROP TABLE users` isn't a table name; use letters, digits and underscores, optionally after a schema, as in `reporting.users`"
     );
     assert_eq!(
         invalid(|app| drop(app.assert_database_has("users", json!({ "lower(email)": "a" })))),
-        "`lower(email)` isn't a column name. Use letters, digits and underscores."
+        "`lower(email)` isn't a column name; use letters, digits and underscores"
     );
     assert_eq!(
         invalid(|app| drop(app.assert_database_missing("users", [("email", "a")]))),

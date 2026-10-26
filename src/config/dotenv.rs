@@ -37,11 +37,13 @@ pub fn read(path: &Path) -> Result<Option<DotEnv>, String> {
 /// into the process's environment, without replacing variables that are
 /// already set.
 ///
+/// # Safety
+///
 /// dotenvy loads the variables with `set_var`, which Rust 2024 marks `unsafe`
-/// because C code may read the environment unlocked from another thread. So
-/// only `Application::run` calls `export`, while the process has one thread,
-/// before the runtime starts.
-pub fn export(contents: &str) {
+/// because C code may read the environment unlocked from another thread. Call
+/// this only while no other thread can read or write the environment, such as
+/// before the async runtime and logging threads start.
+pub(crate) unsafe fn export(contents: &str) {
     let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
     let _ = dotenvy::from_read(contents.as_bytes());
 }

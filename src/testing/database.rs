@@ -113,7 +113,7 @@ impl DatabaseAssertion {
     fn new(application: &Application, table: &str, expectation: Expectation) -> Self {
         assert!(
             is_identifier_path(table),
-            "`{table}` isn't a table name. Use letters, digits and underscores, optionally after a schema, as in `reporting.users`."
+            "`{table}` isn't a table name; use letters, digits and underscores, optionally after a schema, as in `reporting.users`"
         );
 
         Self {
@@ -148,7 +148,7 @@ impl DatabaseAssertion {
                         _ => format!("to have {}", row_count(*expected)),
                     };
                     self.fail(format_args!(
-                        "expected {} {wanted}, but it has {}.",
+                        "expected {} {wanted}, but it has {}",
                         self.describe(),
                         row_count(actual)
                     ));
@@ -174,7 +174,7 @@ impl DatabaseAssertion {
                     .count();
                 if matches > 0 {
                     self.fail(format_args!(
-                        "expected {} to have no row matching {}, but it has {} matching.",
+                        "expected {} to have no row matching {}, but it has {} matching",
                         self.describe(),
                         Value::Object(columns.clone()),
                         row_count(matches as u64)
@@ -265,7 +265,7 @@ fn column_values(columns: impl Serialize) -> Map<String, Value> {
     for column in columns.keys() {
         assert!(
             is_identifier_path(column) && !column.contains('.'),
-            "`{column}` isn't a column name. Use letters, digits and underscores."
+            "`{column}` isn't a column name; use letters, digits and underscores"
         );
     }
 
@@ -310,7 +310,7 @@ fn boolean(text: &str) -> Option<bool> {
 
 fn closest(found: &[Row], columns: &Map<String, Value>) -> String {
     if found.is_empty() {
-        return "the table is empty.".to_owned();
+        return "the table is empty".to_owned();
     }
 
     let mut description = match found.len() {
@@ -328,7 +328,7 @@ fn closest(found: &[Row], columns: &Map<String, Value>) -> String {
     if found.len() > SHOWN_ROWS {
         let _ = write!(
             description,
-            "\nand {} more.",
+            "\nand {} more",
             row_count((found.len() - SHOWN_ROWS) as u64)
         );
     }

@@ -412,7 +412,7 @@ async fn an_empty_leading_batch_continues_but_a_delayed_leading_batch_is_rejecte
             .delay(0.seconds())
             .await
             .unwrap_err();
-        assert_eq!(error.to_string(), "A chain starting with a batch can't have a delay");
+        assert_eq!(error.to_string(), "a chain starting with a batch can't have a delay");
         fake.assert_nothing_pushed().assert_nothing_batched();
     })
     .await;
@@ -489,7 +489,7 @@ async fn a_batch_that_cant_dispatch_a_job_is_cancelled_and_stops_its_chain_once(
         )
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("[missing]"), "{error}");
+    assert!(error.to_string().contains("`missing`"), "{error}");
     work(&app, "").await.assert_successful();
     assert_eq!(
         records(&app).await,
@@ -923,10 +923,10 @@ async fn retry_batch_pushes_back_the_failed_jobs_of_batches_that_were_not_cancel
     result
         .assert_exit_code(1)
         .assert_error_output_contains(&format!(
-            "Batch [{cancelled}] was cancelled, so its failed jobs can't be retried."
+            "batch `{cancelled}` was cancelled, so its failed jobs can't be retried"
         ))
-        .assert_error_output_contains("No batch has the ID [missing].");
-    assert_eq!(result.error_output().matches("Pushed failed job [").count(), 2);
+        .assert_error_output_contains("no batch has the ID `missing`");
+    assert_eq!(result.error_output().matches("Pushed failed job `").count(), 2);
     work(&app, "").await.assert_successful();
     let mut retried = records(&app).await;
     retried[..2].sort();
@@ -936,7 +936,7 @@ async fn retry_batch_pushes_back_the_failed_jobs_of_batches_that_were_not_cancel
     app.command(&format!("queue:retry-batch {id}"))
         .await
         .assert_successful()
-        .assert_error_output_contains(&format!("Batch [{id}] has no failed jobs."));
+        .assert_error_output_contains(&format!("Batch `{id}` has no failed jobs."));
     let failed: Option<i64> = app
         .scope(async {
             db::default_connection()?

@@ -265,7 +265,7 @@ async fn tests_run_a_named_tick_with_its_services_and_get_its_errors_and_panics(
 }
 
 #[tokio::test]
-#[should_panic(expected = "No tick is named `missing`")]
+#[should_panic(expected = "no tick is named `missing`")]
 async fn running_an_unknown_tick_names_it() {
     let _ = app().create().tick("missing").await;
 }
@@ -303,7 +303,7 @@ fn invalid_ticks_stop_the_application_from_starting() {
         ticks.every(10.seconds(), || async {}).name("flush");
         ticks.every(20.seconds(), || async {}).name("flush");
     });
-    assert!(error.contains("Two ticks are named `flush`"), "{error}");
+    assert!(error.contains("two ticks are named `flush`"), "{error}");
 
     struct Mailer;
     let error = startup_error(|ticks| {

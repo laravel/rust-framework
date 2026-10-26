@@ -39,10 +39,15 @@ pub fn route<H, T>(handler: H, parameters: impl RouteParams) -> Result<String>
 where
     H: RouteHandler<T>,
 {
+    route_to(HandlerId::of(handler), parameters)
+}
+
+#[track_caller]
+pub(crate) fn route_to(handler: HandlerId, parameters: impl RouteParams) -> Result<String> {
     let context = Context::expect("laravel::url::route()");
     let destination = context
         .routes()
-        .destination(HandlerId::of(handler), parameters.into_params(), context.root())?;
+        .destination(handler, parameters.into_params(), context.root())?;
 
     Ok(destination.url())
 }
@@ -236,6 +241,13 @@ fn named<K: AsRef<str>, V: RouteParam>(pairs: impl IntoIterator<Item = (K, V)>) 
 }
 
 pub fn encode_segment(segment: &str) -> String {
+    // Clients resolve `.` and `..` segments away, so they'd leave the route...
+    match segment {
+        "." => return "%2E".to_owned(),
+        ".." => return "%2E%2E".to_owned(),
+        _ => {}
+    }
+
     let mut encoded = String::with_capacity(segment.len());
 
     for byte in segment.bytes() {

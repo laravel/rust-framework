@@ -273,7 +273,7 @@ async fn redirects_to_another_host_dont_match_paths() {
 
     assert!(
         message.starts_with(
-            "expected a redirect to http://localhost/, but it redirects to https://payments.example.com/."
+            "expected a redirect to http://localhost/, but it redirects to https://payments.example.com/\n"
         ),
         "{message}"
     );
@@ -437,13 +437,13 @@ async fn uris_without_a_leading_slash_are_paths() {
 }
 
 #[test]
-#[should_panic(expected = "The test request URI `/search?q=two words` is invalid")]
+#[should_panic(expected = "the test request URI `/search?q=two words` is invalid")]
 fn invalid_uris_fail_when_the_request_is_made() {
     let _ = app().get("/search?q=two words");
 }
 
 #[tokio::test]
-#[should_panic(expected = "Followed 10 redirects without arriving at a page")]
+#[should_panic(expected = "followed 10 redirects without arriving at a page")]
 async fn redirect_loops_fail() {
     app().get("/redirect/loop").follow_redirects().await;
 }
@@ -572,7 +572,7 @@ async fn cookies_are_asserted_as_the_application_set_them(#[case] uri: &str, #[c
     });
 
     assert!(
-        message.starts_with("expected the `theme` cookie to be `light`, but it's `dark`."),
+        message.starts_with("expected the `theme` cookie to be `light`, but it's `dark`\n"),
         "{message}"
     );
 }
@@ -607,10 +607,17 @@ async fn cookies_expire_at_the_applications_time() {
         .with_cookies_from(&set)
         .await
         .assert_see("dark");
+
+    app.travel(2.days());
+    set.assert_cookie("theme", "dark");
+    app.get("/api/cookies/theme")
+        .with_cookies_from(&set)
+        .await
+        .assert_see("none");
 }
 
 #[tokio::test]
-#[should_panic(expected = "Files can't be attached to a JSON or raw body")]
+#[should_panic(expected = "files can't be attached to a JSON or raw body")]
 async fn files_cant_be_attached_to_json_bodies() {
     app()
         .post("/echo")
@@ -628,7 +635,7 @@ async fn bodies_that_fail_part_way_can_be_asserted() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "The response's body failed: the disk is gone. Use `assert_body_failed()`")]
+#[should_panic(expected = "the response's body failed: the disk is gone; use `assert_body_failed()`")]
 async fn bodies_that_fail_part_way_fail_the_test_unless_asserted() {
     app().get("/api/broken").await.assert_ok().assert_see("first chunk");
 }
@@ -664,7 +671,7 @@ async fn validation_messages_are_matched_by_part() {
     });
 
     assert!(
-        other_text.starts_with("expected a validation error for `title` containing \"at least 3 characters\""),
+        other_text.starts_with("expected a validation error for `title` containing `at least 3 characters`"),
         "{other_text}"
     );
     assert!(other_text.contains("The title field is required."), "{other_text}");
@@ -705,7 +712,7 @@ async fn failures_show_the_page_rather_than_its_head() {
     });
 
     assert!(
-        message.starts_with("expected status 200 OK, got 404 Not Found."),
+        message.starts_with("expected status 200 OK, got 404 Not Found\n"),
         "{message}"
     );
     assert!(message.contains("\n<body"), "{message}");
@@ -725,7 +732,7 @@ async fn header_failures_show_the_response() {
     });
 
     assert!(
-        message.starts_with("expected the `x-missing` header to be `1`, but it's missing.\n\n200 OK"),
+        message.starts_with("expected the `x-missing` header to be `1`, but it's missing\n\n200 OK"),
         "{message}"
     );
 }
@@ -740,7 +747,7 @@ async fn inertia_assertions_on_other_responses_show_the_response() {
     });
 
     assert!(
-        message.starts_with("expected an Inertia page.\n\n302 Found, redirecting to http://localhost/dashboard"),
+        message.starts_with("expected an Inertia page\n\n302 Found, redirecting to http://localhost/dashboard"),
         "{message}"
     );
 }

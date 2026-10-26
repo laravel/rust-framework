@@ -168,32 +168,42 @@ pub struct ReadThroughDisk {
     pub primary: String,
     /// Disk consulted only when the primary has no file.
     pub fallback: String,
-    /// Copy fallback reads into the primary.
-    pub promote: bool,
-    /// Return promotion failures instead of serving the fallback data.
-    pub throw_on_promotion_failure: bool,
+    /// What a read does with a file it finds on the fallback.
+    pub promotion: Promotion,
 }
 
 impl ReadThroughDisk {
-    /// Configure read-through storage with best-effort promotion enabled.
+    /// Configure read-through storage with best-effort promotion.
     pub fn new(primary: impl Into<String>, fallback: impl Into<String>) -> Self {
         Self {
             primary: primary.into(),
             fallback: fallback.into(),
-            promote: true,
-            throw_on_promotion_failure: false,
+            promotion: Promotion::BestEffort,
         }
     }
     /// Disable promotion of fallback reads.
     pub fn without_promotion(mut self) -> Self {
-        self.promote = false;
+        self.promotion = Promotion::Disabled;
         self
     }
     /// Fail reads if promotion fails.
     pub fn throw_on_promotion_failure(mut self) -> Self {
-        self.throw_on_promotion_failure = true;
+        self.promotion = Promotion::Required;
         self
     }
+}
+
+/// Whether a read-through disk copies a file it reads from its fallback to its primary.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Promotion {
+    /// Serve the fallback's file without copying it.
+    Disabled,
+    /// Copy the file. If the copy fails, report the error and serve the file anyway.
+    #[default]
+    BestEffort,
+    /// Copy the file, and fail the read if the copy fails.
+    Required,
 }
 
 impl From<LocalDisk> for DiskConfig {

@@ -1,5 +1,6 @@
 use crate::support;
 
+use axum::response::IntoResponse;
 use laravel::Application;
 use laravel::config::Env;
 use laravel::crypt::{Cipher, Encrypter};
@@ -199,9 +200,16 @@ async fn headers_survive_an_ordinary_redirect() {
 }
 
 #[test]
-#[should_panic(expected = "a valid header value")]
-fn invalid_headers_panic_where_they_are_added() {
-    let _ = "plain".with_header("x-bad", "line\nbreak");
+fn invalid_headers_fail_the_response_instead_of_panicking() {
+    let response = "plain".with_header("x-bad", "line\nbreak");
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(response.headers().get("x-bad").is_none());
+
+    let response = Redirect::to("/view")
+        .with_headers([("x-good", "1"), ("bad header", "1")])
+        .into_response();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(response.headers().get("x-good").is_none());
 }
 
 #[tokio::test]

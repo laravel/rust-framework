@@ -206,7 +206,7 @@ impl Process {
     /// Set an environment variable for the process.
     ///
     /// The process also inherits the application's environment unless
-    /// you call [`inherit_env(false)`](Self::inherit_env).
+    /// you call [`without_inheriting_env`](Self::without_inheriting_env).
     pub fn env(mut self, name: impl Into<OsString>, value: impl Into<OsString>) -> Self {
         self.env.insert(name.into(), Some(value.into()));
         self
@@ -233,20 +233,20 @@ impl Process {
         self
     }
 
-    /// Whether the process inherits the application's environment. Defaults to `true`.
+    /// Start the process without the application's environment.
     ///
-    /// With `false`, the process sees only the variables given with
-    /// [`env`](Self::env) and [`envs`](Self::envs), wherever `inherit_env(false)`
-    /// appears in the chain. Pass `PATH` yourself if the program relies on it.
+    /// The process sees only the variables given with [`env`](Self::env) and
+    /// [`envs`](Self::envs), wherever this call appears in the chain. Pass `PATH`
+    /// yourself if the program relies on it.
     ///
     /// ```
     /// use laravel::process::Process;
     /// let process = Process::new(["node", "render.js"])
-    ///     .inherit_env(false)
+    ///     .without_inheriting_env()
     ///     .env("NODE_ENV", "production");
     /// ```
-    pub fn inherit_env(mut self, inherit: bool) -> Self {
-        self.inherit_env = inherit;
+    pub fn without_inheriting_env(mut self) -> Self {
+        self.inherit_env = false;
         self
     }
 
@@ -369,7 +369,7 @@ impl Process {
         }
 
         tokio::runtime::Handle::try_current()
-            .map_err(|error| crate::Error::msg(500, format!("Starting a process requires a Tokio runtime: {error}")))?;
+            .map_err(|error| crate::Error::msg(500, format!("starting a process requires a Tokio runtime: {error}")))?;
         let child = spawn(&invocation)?;
         let id = child.id().unwrap_or_default();
 
@@ -383,11 +383,15 @@ impl Process {
     fn prepare(self, context: &Context, chunks: Option<mpsc::UnboundedSender<Output>>) -> (Invocation, Sink) {
         let base_path = &context.config().app.base_path;
         let path = self.path.map_or_else(|| base_path.clone(), |path| base_path.join(path));
+        #[cfg(windows)]
+        let shell = self.shell.is_some();
         let command = self.shell.unwrap_or_else(|| display(&self.arguments));
         let mut arguments = self.arguments.into_iter();
 
         let invocation = Invocation {
             command,
+            #[cfg(windows)]
+            shell,
             program: arguments.next().unwrap_or_default(),
             arguments: arguments.collect(),
             path,
@@ -426,9 +430,11 @@ impl fmt::Debug for Process {
 ///     process.command() == "bash import.sh" && process.timeout() == Some(Duration::from_secs(60))
 /// }
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Invocation {
     command: String,
+    #[cfg(windows)]
+    shell: bool,
     program: OsString,
     arguments: Vec<OsString>,
     path: PathBuf,
@@ -437,6 +443,19 @@ pub struct Invocation {
     env: BTreeMap<OsString, Option<OsString>>,
     inherit_env: bool,
     input: Option<Vec<u8>>,
+}
+
+impl fmt::Debug for Invocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Invocation")
+            .field("command", &self.command)
+            .field("path", &self.path)
+            .field("timeout", &self.timeout)
+            .field("idle_timeout", &self.idle_timeout)
+            .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("inherit_env", &self.inherit_env)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Invocation {
@@ -543,12 +562,20 @@ pub enum OutputKind {
 
 fn spawn(invocation: &Invocation) -> Result<tokio::process::Child> {
     if invocation.program.is_empty() {
-        return Err(crate::Error::msg(500, "A process needs a program to run"));
+        return Err(crate::Error::msg(500, "a process needs a program to run"));
     }
 
     let mut command = tokio::process::Command::new(&invocation.program);
+    // `cmd` splits its own command line, so the script goes verbatim, and `/S` strips just the quotes around it...
+    #[cfg(windows)]
+    if invocation.shell {
+        command.raw_arg("/S /C").raw_arg(format!("\"{}\"", invocation.command));
+    } else {
+        command.args(&invocation.arguments);
+    }
+    #[cfg(not(windows))]
+    command.args(&invocation.arguments);
     command
-        .args(&invocation.arguments)
         .current_dir(&invocation.path)
         .stdin(if invocation.input.is_some() {
             Stdio::piped()
@@ -581,7 +608,7 @@ fn failed_to_start(invocation: &Invocation, error: std::io::Error) -> crate::Err
         ""
     };
     let message = format!(
-        "Failed to start `{}` in `{}`{hint}",
+        "failed to start `{}` in `{}`{hint}",
         invocation.command,
         invocation.path.display()
     );

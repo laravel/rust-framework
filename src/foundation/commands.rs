@@ -42,7 +42,7 @@ struct Serve {
 impl Serve {
     async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<u8> {
         if console.is_captured() {
-            console.error("The serve command requires the application's binary. Use HTTP requests to test the application in-process.");
+            console.error("the `serve` command requires the application's binary; use HTTP requests to test the application in-process");
             return Ok(1);
         }
 
@@ -52,7 +52,7 @@ impl Serve {
         app.clone()
             .serve_with_output((host.as_str(), port), console)
             .await
-            .map_err(|error| anyhow::Error::new(error).context(format!("Failed to serve on {host}:{port}.")))?;
+            .map_err(|error| anyhow::Error::new(error).context(format!("failed to serve on `{host}:{port}`")))?;
 
         Ok(0)
     }
@@ -103,7 +103,7 @@ impl KeyGenerate {
 
         let path = Path::new(".env");
         let contents = read_env_file(path, Path::new(".env.example"))
-            .map_err(|error| anyhow::Error::new(error).context("Failed to read .env."))?;
+            .map_err(|error| anyhow::Error::new(error).context("failed to read `.env`"))?;
         let contents = match with_key(&contents, &key, self.force) {
             Ok(contents) => contents,
             Err(error) => {
@@ -112,7 +112,7 @@ impl KeyGenerate {
             }
         };
 
-        std::fs::write(path, contents).map_err(|error| anyhow::Error::new(error).context("Failed to write .env."))?;
+        std::fs::write(path, contents).map_err(|error| anyhow::Error::new(error).context("failed to write `.env`"))?;
         console.success("Application key set.");
 
         Ok(0)
@@ -156,7 +156,7 @@ impl Help {
         } else {
             let error = clap::Error::raw(
                 clap::error::ErrorKind::InvalidSubcommand,
-                format!("Unknown command [{name}]."),
+                format!("unknown command `{name}`"),
             )
             .format(&mut definition);
             console.argument_error(&error);
@@ -181,11 +181,11 @@ fn read_env_file(path: &Path, example: &Path) -> std::io::Result<String> {
 }
 
 fn with_key(contents: &str, key: &str, force: bool) -> Result<String, String> {
-    let vars = dotenv::parse(contents).map_err(|error| format!("Failed to read .env: {error}"))?;
+    let vars = dotenv::parse(contents).map_err(|error| format!("failed to read `.env`: {error}"))?;
 
     if dotenv::value(&vars, "APP_KEY").is_some_and(|current| !current.is_empty()) && !force {
         return Err(
-            "An application key is already set. Use --force to replace it, which makes existing encrypted data unreadable."
+            "an application key is already set; use `--force` to replace it, which makes existing encrypted data unreadable"
                 .to_owned(),
         );
     }
@@ -211,7 +211,7 @@ fn with_key(contents: &str, key: &str, force: bool) -> Result<String, String> {
 
     match dotenv::parse(&contents) {
         Ok(vars) if dotenv::value(&vars, "APP_KEY") == Some(key) => Ok(contents),
-        _ => Err("Failed to set the key: write [APP_KEY=] on a line of its own in .env, and try again.".to_owned()),
+        _ => Err("failed to set the key: write `APP_KEY=` on a line of its own in `.env`, and try again".to_owned()),
     }
 }
 
@@ -282,7 +282,7 @@ fn route_list(application: &Application, options: &RouteList, console: &mut Cons
         })
         .collect::<Vec<_>>();
     console.listing(headers, rows);
-    console.line(format!("Showing [{}] routes.", routes.len()));
+    console.line(format!("Showing {} routes.", routes.len()));
 
     Ok(())
 }

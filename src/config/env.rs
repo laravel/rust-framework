@@ -241,7 +241,7 @@ pub struct InvalidEnv {
 
 impl fmt::Display for InvalidEnv {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("The environment is invalid:")?;
+        f.write_str("the environment is invalid:")?;
 
         for problem in &self.problems {
             write!(f, "\n  - {problem}")?;
@@ -375,7 +375,7 @@ mod tests {
 
         assert_eq!(
             env.validate().unwrap_err().to_string(),
-            "The environment is invalid:\n  \
+            "the environment is invalid:\n  \
              - `APP_DEBUG` is set to `maybe`, which is invalid: provided string was not `true` or `false`\n  \
              - `SESSION_LIFETIME` is set to `forever`, which is invalid: invalid digit found in string"
         );
@@ -397,7 +397,7 @@ mod tests {
         assert_eq!(env.get::<bool>("APP_DEBUG"), None);
         assert_eq!(
             env.validate().unwrap_err().to_string(),
-            "The environment is invalid:\n  \
+            "the environment is invalid:\n  \
              - `STRIPE_KEY` is required, but isn't set\n  \
              - `APP_DEBUG` is set to `maybe`, which is invalid: provided string was not `true` or `false`"
         );
@@ -410,7 +410,7 @@ mod tests {
         assert_eq!(env.require::<u64>("SESSION_LIFETIME"), 0);
         assert_eq!(
             env.validate().unwrap_err().to_string(),
-            "The environment is invalid:\n  \
+            "the environment is invalid:\n  \
              - `SESSION_LIFETIME` is set to `forever`, which is invalid: invalid digit found in string"
         );
     }

@@ -34,18 +34,22 @@ impl S3 {
             return Ok(url.clone());
         }
         let Some(endpoint) = &self.config.endpoint else {
-            return Ok(format!(
-                "https://{}.s3.{}.amazonaws.com",
-                self.config.bucket, self.config.region
-            ));
+            let (bucket, region) = (&self.config.bucket, &self.config.region);
+            return Ok(if self.config.path_style {
+                format!("https://s3.{region}.amazonaws.com/{bucket}")
+            } else {
+                format!("https://{bucket}.s3.{region}.amazonaws.com")
+            });
         };
         if self.config.path_style {
             return Ok(format!("{}/{}", endpoint.trim_end_matches('/'), self.config.bucket));
         }
         let mut url = url::Url::parse(endpoint).expect("validated S3 endpoint");
         let host = format!("{}.{}", self.config.bucket, url.host_str().expect("validated S3 host"));
-        url.set_host(Some(&host))
-            .map_err(|error| Error::Invalid(error.to_string()))?;
+        url.set_host(Some(&host)).map_err(|error| Error::Config {
+            reason: format!("the S3 bucket `{}` can't be a host name", self.config.bucket),
+            source: Some(Box::new(error)),
+        })?;
         Ok(url.to_string().trim_end_matches('/').to_owned())
     }
 
@@ -198,7 +202,7 @@ impl S3 {
                             .map_err(backend)?;
                         let id = output
                             .upload_id()
-                            .ok_or_else(|| Error::Invalid("S3 did not return a multipart upload ID".into()))?;
+                            .ok_or_else(|| Error::Backend("S3 didn't return a multipart upload ID".into()))?;
                         upload = Some(Upload {
                             client: client.clone(),
                             bucket: self.config.bucket.clone(),
@@ -206,7 +210,7 @@ impl S3 {
                             id: Some(id.into()),
                         });
                     }
-                    let active = upload.as_ref().expect("Upload initialized");
+                    let active = upload.as_ref().expect("upload initialized");
                     parts.push(active.part(buffer.split().freeze(), parts.len() + 1).await?);
                 }
             }
@@ -219,7 +223,7 @@ impl S3 {
                 .complete_multipart_upload()
                 .bucket(&upload.bucket)
                 .key(&upload.key)
-                .upload_id(upload.id.as_deref().expect("Active upload"))
+                .upload_id(upload.id.as_deref().expect("active upload"))
                 .multipart_upload(CompletedMultipartUpload::builder().set_parts(Some(parts)).build())
                 .send()
                 .await
@@ -379,7 +383,7 @@ impl S3 {
     pub async fn presign(&self, path: &str, expires: SystemTime, upload: bool) -> Result<super::web::SignedRequest> {
         let duration = expires
             .duration_since(SystemTime::now())
-            .map_err(|_| Error::Invalid("Expiration is in the past".into()))?;
+            .map_err(|_| Error::Unsupported("S3 can't sign a URL whose expiration has passed".into()))?;
         let config = aws_sdk_s3::presigning::PresigningConfig::expires_in(duration).map_err(backend)?;
         let client = self.client().await;
         let request = if upload {
@@ -432,7 +436,7 @@ impl Upload {
             .upload_part()
             .bucket(&self.bucket)
             .key(&self.key)
-            .upload_id(self.id.as_deref().expect("Active upload"))
+            .upload_id(self.id.as_deref().expect("active upload"))
             .part_number(number as i32)
             .body(AwsStream::from(bytes))
             .send()
@@ -440,7 +444,7 @@ impl Upload {
             .map_err(backend)?;
         let etag = output
             .e_tag()
-            .ok_or_else(|| Error::Invalid("S3 did not return a part ETag".into()))?;
+            .ok_or_else(|| Error::Backend("S3 didn't return a part ETag".into()))?;
         Ok(CompletedPart::builder().part_number(number as i32).e_tag(etag).build())
     }
 }

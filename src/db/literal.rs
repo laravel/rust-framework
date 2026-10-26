@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use crate::{Error, Result};
 
-use super::{Backend, Connection};
+use super::{Backend, Connection, Driver};
 
 /// A primitive SQL literal. Prefer query bindings. Escape a value only where SQL cannot accept a parameter.
 #[derive(Clone, Debug)]
@@ -85,30 +85,32 @@ impl<DB: Backend> Connection<DB> {
     pub fn escape<'a>(&self, value: impl Into<Literal<'a>>) -> Result<sqlx::SqlStr> {
         let sql = match value.into() {
             Literal::Null => "NULL".into(),
-            Literal::Boolean(value) if DB::NAME == "PostgreSQL" => if value { "TRUE" } else { "FALSE" }.into(),
-            Literal::Boolean(value) => if value { "1" } else { "0" }.into(),
+            Literal::Boolean(value) => match DB::DRIVER {
+                Driver::Postgres => if value { "TRUE" } else { "FALSE" }.into(),
+                Driver::MySql | Driver::Sqlite => if value { "1" } else { "0" }.into(),
+            },
             Literal::Integer(value) => value.to_string(),
             Literal::Unsigned(value) => value.to_string(),
             Literal::Float(value) if value.is_finite() => value.to_string(),
-            Literal::Float(_) => return Err(Error::msg(500, "Cannot escape a non-finite database literal")),
+            Literal::Float(_) => return Err(Error::msg(500, "can't escape a non-finite database literal")),
             Literal::Text(value) => {
                 if value.contains('\0') {
                     return Err(Error::msg(
                         500,
-                        "Cannot escape NUL-containing text; bind or escape binary bytes",
+                        "can't escape NUL-containing text; bind or escape binary bytes",
                     ));
                 }
-                match DB::NAME {
-                    "MySQL" => format!("CONVERT(X'{}' USING utf8mb4)", hex::encode(value.as_bytes())),
-                    "PostgreSQL" => format!("E'{}'", value.replace('\\', "\\\\").replace('\'', "''")),
-                    _ => format!("'{}'", value.replace('\'', "''")),
+                match DB::DRIVER {
+                    Driver::MySql => format!("CONVERT(X'{}' USING utf8mb4)", hex::encode(value.as_bytes())),
+                    Driver::Postgres => format!("E'{}'", value.replace('\\', "\\\\").replace('\'', "''")),
+                    Driver::Sqlite => format!("'{}'", value.replace('\'', "''")),
                 }
             }
             Literal::Binary(value) => {
                 let hex = hex::encode(value);
-                match DB::NAME {
-                    "PostgreSQL" => format!("E'\\\\x{hex}'::pg_catalog.bytea"),
-                    _ => format!("X'{hex}'"),
+                match DB::DRIVER {
+                    Driver::Postgres => format!("E'\\\\x{hex}'::pg_catalog.bytea"),
+                    Driver::MySql | Driver::Sqlite => format!("X'{hex}'"),
                 }
             }
         };

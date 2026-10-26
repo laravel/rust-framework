@@ -57,6 +57,7 @@ fn utc(time: SystemTime) -> Zoned {
 
 #[derive(Debug, Default)]
 pub struct Clock {
+    // Nanoseconds since the epoch plus one, so `0` means running and the clock can stop at the epoch...
     stopped_at: AtomicU64,
 }
 
@@ -64,24 +65,24 @@ impl Clock {
     pub(crate) fn now(&self) -> SystemTime {
         match self.stopped_at.load(Ordering::Relaxed) {
             0 => SystemTime::now(),
-            nanos => UNIX_EPOCH + Duration::from_nanos(nanos),
+            stored => UNIX_EPOCH + Duration::from_nanos(stored - 1),
         }
     }
 
     #[track_caller]
-    pub(crate) fn stop_at(&self, time: Option<SystemTime>) {
-        // Match outside the closure so panics report the caller's location...
-        let since_epoch = time.map(|time| {
-            time.duration_since(UNIX_EPOCH)
-                .map(|since| u64::try_from(since.as_nanos()))
-        });
-        let nanos = match since_epoch {
+    pub(crate) fn stop_at(&self, time: Option<Timestamp>) {
+        let stored = match time {
             None => 0,
-            Some(Ok(Ok(nanos))) if nanos > 0 => nanos,
-            Some(_) => panic!("tests can only travel to times between 1970 and 2554"),
+            Some(time) => match u64::try_from(time.as_nanosecond())
+                .ok()
+                .and_then(|nanos| nanos.checked_add(1))
+            {
+                Some(stored) => stored,
+                None => panic!("tests can only travel to times between 1970 and 2554, not {time}"),
+            },
         };
 
-        self.stopped_at.store(nanos, Ordering::Relaxed);
+        self.stopped_at.store(stored, Ordering::Relaxed);
     }
 }
 
@@ -95,9 +96,9 @@ mod tests {
         let before = SystemTime::now();
         assert!(clock.now() >= before);
 
-        let stopped = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let stopped = Timestamp::from_second(1_000_000).unwrap();
         clock.stop_at(Some(stopped));
-        assert_eq!(clock.now(), stopped);
+        assert_eq!(clock.now(), SystemTime::from(stopped));
 
         clock.stop_at(None);
         assert!(clock.now() >= before);

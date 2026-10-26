@@ -27,7 +27,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// async fn license() -> laravel::Result<String> {
 ///     let license = tokio::fs::read_to_string("license.txt")
 ///         .await
-///         .context("The license can't be read")?;
+///         .context("the license can't be read")?;
 ///
 ///     Ok(license)
 /// }
@@ -123,9 +123,8 @@ impl Error {
     /// The response includes the header however the error is rendered,
     /// unless the response already has a header of that name.
     ///
-    /// # Panics
-    ///
-    /// Panics when the name or value isn't a valid header.
+    /// A name or value that isn't a valid header is left out and logged
+    /// as a warning, so the error keeps its status.
     #[track_caller]
     pub fn with_header<K, V>(mut self, name: K, value: V) -> Self
     where
@@ -134,8 +133,21 @@ impl Error {
         V: TryInto<HeaderValue>,
         V::Error: fmt::Debug,
     {
-        let name = name.try_into().expect("a valid header name");
-        let value = value.try_into().expect("a valid header value");
+        let location = Location::caller();
+        let name = match name.try_into() {
+            Ok(name) => name,
+            Err(error) => {
+                tracing::warn!(%location, ?error, "Skipped an error's header with an invalid name");
+                return self;
+            }
+        };
+        let value = match value.try_into() {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::warn!(header = %name, %location, ?error, "Skipped an error's header with an invalid value");
+                return self;
+            }
+        };
 
         self.headers.get_or_insert_default().append(name, value);
 
@@ -303,6 +315,7 @@ impl fmt::Debug for Error {
             .field("type", &self.type_name)
             .field("boot_context", &self.boot_context)
             .field("error", &self.inner)
+            .field("location", &self.location)
             .finish()
     }
 }

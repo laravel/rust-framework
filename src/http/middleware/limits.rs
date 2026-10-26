@@ -14,6 +14,7 @@ use axum::middleware::Next as HttpNext;
 use axum::response::{IntoResponse, Response as HttpResponse};
 use http::{HeaderMap, header};
 use http_body_util::Limited;
+use jiff::ZonedArithmetic;
 
 use super::{Middleware, Next};
 use crate::error::{Error, Result};
@@ -214,24 +215,29 @@ pub struct RouteLimits(pub(crate) Limits);
 /// response keeps streaming after that.
 ///
 /// ```
-/// # use std::time::Duration;
 /// # use laravel::routing::Router;
 /// use laravel::http::middleware::Timeout;
+/// use laravel::time::ToSpan;
 ///
 /// # async fn export() {}
 /// # fn routes(route: &mut Router) {
-/// route.get("/reports/export", export).middleware(Timeout::after(Duration::from_secs(120)));
+/// route.get("/reports/export", export).middleware(Timeout::after(2.minutes()));
 /// # }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeout(Option<Duration>);
 
 impl Timeout {
-    pub(crate) const DEFAULT: Self = Self::after(Duration::from_secs(30));
+    pub(crate) const DEFAULT: Self = Self::exactly(Duration::from_secs(30));
 
-    /// Time out after the given duration.
+    /// Time out after the given duration: a span, such as `2.minutes()`, or a
+    /// `std::time::Duration`.
     #[must_use]
-    pub const fn after(duration: Duration) -> Self {
+    pub fn after(duration: impl Into<ZonedArithmetic>) -> Self {
+        Self::exactly(crate::clock::exact_duration(duration))
+    }
+
+    const fn exactly(duration: Duration) -> Self {
         Self(Some(duration))
     }
 
@@ -271,7 +277,7 @@ impl TimedOut {
 
 impl fmt::Display for TimedOut {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "The request took longer than {:?} to handle", self.after)
+        write!(f, "the request took longer than {:?} to handle", self.after)
     }
 }
 

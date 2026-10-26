@@ -103,7 +103,7 @@ impl<T: ?Sized + Send + Sync + 'static> Dependency for Inject<T> {
         async move {
             super::inject(context.services())
                 .await
-                .map_err(|error| error.for_boot(format!("Injecting callback `{callback}` failed")))
+                .map_err(|error| error.for_boot(format!("injecting callback `{callback}` failed")))
         }
     }
 

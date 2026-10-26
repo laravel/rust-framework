@@ -4,7 +4,7 @@ use http::{Method, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::store::{ErasedStore, Identity};
+use super::store::{ErasedStore, Identity, Write};
 use super::{Flash, ID_LENGTH, RecordSession, Saved, SavedSession, Session, SessionSeed, session_cookie};
 use crate::config::session::Session as SessionConfig;
 use crate::context::Context;
@@ -47,14 +47,14 @@ impl Middleware for StartSession {
         let shared = request.shared_config();
         let config = &shared.session;
         let backend = crate::resolve::<Backend>().await?;
-        let encrypter = config.encrypt.then(|| request.encrypter().cloned()).transpose()?;
+        let encrypter = config.encrypt.then(|| request.shared_encrypter()).transpose()?;
 
         if matches!(*backend, Backend::Cookie) {
             ensure_cookie_is_encrypted(&request, &config.cookie)?;
         }
 
         let incoming = request.cookie(&config.cookie);
-        let session = backend.start(incoming, config, encrypter.as_ref()).await?;
+        let (session, stored) = backend.start(incoming, config, encrypter.as_deref()).await?;
         if let Some(SessionSeed(values)) = request.extension::<SessionSeed>().cloned() {
             for (key, value) in values {
                 session.put(&key, value);
@@ -72,7 +72,8 @@ impl Middleware for StartSession {
             && !request.ajax()
             && !request.prefetch();
         let current_url = remember.then(|| request.full_url());
-        let identity = Identity::from_request(&request);
+        let mut identity = Identity::from_request(&request);
+        let user_key = crate::resolve::<crate::auth::Registry>().await?.default_user_key();
 
         let mut response = next.run(request).await;
 
@@ -92,11 +93,17 @@ impl Middleware for StartSession {
         }
 
         let saved = session.save();
+        let destroy_others = saved.destroy_others.is_some() && saved.destroy_others == user_key;
+        identity.user_id = user_key
+            .and_then(|key| super::lookup(&saved.attributes, &key).cloned())
+            .filter(|id| !id.is_null());
         if record {
             response.extensions_mut().insert(SavedSession(saved.attributes.clone()));
         }
 
-        let value = backend.save(saved, config, encrypter.as_ref(), &identity).await?;
+        let value = backend
+            .save(saved, stored, config, encrypter.as_deref(), &identity, destroy_others)
+            .await?;
         let cookie = session_cookie(&shared, &config.cookie, value).build();
         if let Some(value) = crate::cookie::to_header(&cookie) {
             response.headers_mut().append(header::SET_COOKIE, value);
@@ -114,14 +121,13 @@ impl Backend {
         incoming: Option<String>,
         config: &SessionConfig,
         encrypter: Option<&Encrypter>,
-    ) -> Result<Session> {
+    ) -> Result<(Session, bool)> {
         match self {
             Self::Store(store) => {
                 let id = id_or_new(incoming)?;
-                let attributes = match store.read(&id, config.lifetime).await? {
-                    Some(payload) => decode(&payload, encrypter),
-                    None => Map::new(),
-                };
+                let payload = store.read(&id, config.lifetime).await?;
+                let stored = payload.is_some();
+                let attributes = payload.map_or_else(Map::new, |payload| decode(&payload, encrypter));
 
                 if config.lottery.draw()
                     && let Err(error) = store.collect_garbage(config.lifetime).await
@@ -129,7 +135,7 @@ impl Backend {
                     tracing::warn!(%error, "cleaning up expired sessions failed");
                 }
 
-                Session::start(id, attributes)
+                Ok((Session::start(id, attributes)?, stored))
             }
             Self::Cookie => {
                 let (id, attributes) = match incoming.and_then(|cookie| unexpired(&cookie, now())) {
@@ -137,7 +143,7 @@ impl Backend {
                     None => (None, Map::new()),
                 };
 
-                Session::start(id_or_new(id)?, attributes)
+                Ok((Session::start(id_or_new(id)?, attributes)?, false))
             }
         }
     }
@@ -145,18 +151,37 @@ impl Backend {
     async fn save(
         &self,
         saved: Saved,
+        stored: bool,
         config: &SessionConfig,
         encrypter: Option<&Encrypter>,
         identity: &Identity,
+        destroy_others: bool,
     ) -> Result<String> {
         match self {
             Self::Store(store) => {
-                if let Some(old) = saved.destroy {
-                    store.destroy(&old).await?;
-                }
+                // A regenerated ID has never been stored...
+                let write = match saved.destroy {
+                    Some(old) => {
+                        store.destroy(&old).await?;
+                        Write::New
+                    }
+                    None if stored => Write::Existing,
+                    None => Write::New,
+                };
 
                 let payload = encode(&saved.attributes, encrypter)?;
-                store.write(&saved.id, payload, config.lifetime, identity).await?;
+                store
+                    .write(&saved.id, payload, config.lifetime, identity, write)
+                    .await?;
+
+                // The password fingerprint already logs the other sessions out, so a failure here leaves them
+                // stored but unusable...
+                if destroy_others
+                    && let Some(user_id) = identity.user_id()
+                    && let Err(error) = store.destroy_others(user_id, &saved.id).await
+                {
+                    tracing::warn!(%error, "destroying the user's other sessions failed");
+                }
 
                 Ok(saved.id)
             }
@@ -183,10 +208,13 @@ impl Backend {
 
 fn ensure_cookie_is_encrypted(request: &Request, cookie: &str) -> Result<()> {
     match request.extension::<CookiesDecrypted>() {
-        None => crate::abort!(500, "The cookie session driver requires the EncryptCookies middleware"),
+        None => crate::abort!(
+            500,
+            "the `cookie` session driver requires the EncryptCookies middleware"
+        ),
         Some(cookies) if !cookies.decrypted(cookie) => crate::abort!(
             500,
-            "The cookie session driver requires the `{cookie}` cookie to be encrypted: remove it from `EncryptCookies::except`"
+            "the `cookie` session driver requires the `{cookie}` cookie to be encrypted: remove it from `EncryptCookies::except`"
         ),
         Some(_) => Ok(()),
     }

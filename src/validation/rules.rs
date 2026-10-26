@@ -19,6 +19,7 @@ use super::{Field, Number, RuleError, ValidationRule};
 ///     .field("delivery", [Rule::one_of(["ship", "pickup"])]);
 /// ```
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum Rule {
     /// Stop this field and its children after its first validation failure.
     /// Its position in the rule list does not affect when it takes effect.
@@ -357,7 +358,7 @@ impl Rule {
     /// ```
     /// use laravel::validation::{Rule, Rules};
     /// let rules = Rules::new().field("code", [Rule::regex(r"\A[A-Z]{3}-[0-9]{4}\z")?]);
-    /// # Ok::<(), regex::Error>(())
+    /// # Ok::<(), laravel::validation::regex::Error>(())
     /// ```
     ///
     /// Invalid derive patterns fail compilation:
@@ -382,7 +383,7 @@ impl Rule {
     /// ```
     /// use laravel::validation::Rule;
     /// let rule = Rule::not_regex(r"(?i)admin|root")?;
-    /// # Ok::<(), regex::Error>(())
+    /// # Ok::<(), laravel::validation::regex::Error>(())
     /// ```
     ///
     /// # Errors
@@ -397,12 +398,14 @@ impl Rule {
     /// accept input that the request decoder can read as that scalar type.
     ///
     /// ```
-    /// # async fn example() {
+    /// # async fn example() -> laravel::Result<()> {
     /// use laravel::validation::{Rule, Rules};
     /// use serde_json::json;
     /// let rules = Rules::new().nullable("address")
     ///     .field("address", [Rule::required_if("delivery", "ship")]);
-    /// assert!(rules.validate(json!({"delivery":"ship"}).as_object().unwrap()).await.is_err());
+    /// let input = serde_json::from_value(json!({"delivery":"ship"}))?;
+    /// assert!(rules.validate(&input).await.is_err());
+    /// # Ok(())
     /// # }
     /// ```
     pub fn required_if(field: impl Into<String>, value: impl Into<Value>) -> Self {
@@ -1163,6 +1166,29 @@ impl ValidationRule for __StringType {
         match field.value {
             Some(value) if !value.is_null() && !value.is_string() => Err(RuleError::invalid(
                 field.message(&super::messages::Message::new("string")),
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The check the derive gives a [`Password`](crate::hash::Password) field: a string of at most
+/// [`MAX_PASSWORD_BYTES`](crate::hash::MAX_PASSWORD_BYTES), so the password can be hashed. Like
+/// [`__StringType`], it leaves null to decoding.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct __PasswordType;
+
+impl ValidationRule for __PasswordType {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        ValidationRule::validate(&__StringType, field).await?;
+
+        match field.value.and_then(serde_json::Value::as_str) {
+            Some(password) if password.len() > crate::hash::MAX_PASSWORD_BYTES => Err(RuleError::invalid(
+                field.message(
+                    &super::messages::Message::new("max_bytes")
+                        .with("max", crate::hash::MAX_PASSWORD_BYTES.to_string()),
+                ),
             )),
             _ => Ok(()),
         }

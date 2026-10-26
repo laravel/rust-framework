@@ -1,18 +1,71 @@
 use std::time::Duration;
 
 use laravel::Application;
+use laravel::auth::{Auth, Authenticatable, UserProvider};
 use laravel::config::Env;
 use laravel::config::database::ConnectionConfig;
 use laravel::config::session::{Driver, Lottery};
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::db::{self, AnyConnection, DatabaseManager};
+use laravel::hash::PasswordHash;
 use laravel::http::Request;
 use laravel::testing::MakesHttpRequests;
 use serde_json::json;
+use tokio::sync::Notify;
 
 use crate::support::TempDir;
 
 const TABLE: &str = "omega_sessions";
+
+/// Taylor, whose ID is 7, is the only user.
+#[derive(Default)]
+struct Users;
+
+#[derive(Clone)]
+struct User;
+
+impl Authenticatable for User {
+    type Id = u64;
+
+    fn auth_id(&self) -> u64 {
+        7
+    }
+
+    fn auth_password(&self) -> Option<&PasswordHash> {
+        None
+    }
+
+    fn remember_token(&self) -> Option<&str> {
+        None
+    }
+}
+
+impl UserProvider for Users {
+    type User = User;
+
+    async fn find(&self, id: &u64) -> laravel::Result<Option<User>> {
+        Ok((*id == 7).then_some(User))
+    }
+
+    async fn find_for_login(&self, _: &str) -> laravel::Result<Option<User>> {
+        Ok(None)
+    }
+
+    async fn update_password(&self, _: &User, _: &PasswordHash) -> laravel::Result<()> {
+        Ok(())
+    }
+
+    async fn update_remember_token(&self, _: &User, _: &str) -> laravel::Result<()> {
+        Ok(())
+    }
+}
+
+/// Holds `/slow` requests after they've read the session, until the test releases them.
+#[derive(Default)]
+struct Gate {
+    started: Notify,
+    release: Notify,
+}
 
 fn create_table(connection: &AnyConnection) -> String {
     let payload = match connection.driver() {
@@ -42,6 +95,13 @@ async fn application(connection: ConnectionConfig, lottery: Lottery) -> laravel:
             config.session.table = TABLE.into();
             config.session.lottery = lottery;
         })
+        .with_services(|app| {
+            app.instance(Users);
+            app.instance(Gate::default());
+        })
+        .with_auth(|guards, _| {
+            guards.session::<Users>("web");
+        })
         .with_middleware(|middleware, _| {
             middleware.trust_proxies(["10.0.0.0/8"]);
         })
@@ -58,6 +118,12 @@ async fn application(connection: ConnectionConfig, lottery: Lottery) -> laravel:
                         "name": request.session()?.get::<String>("name"),
                     })))
                 });
+                route.get("/slow", |request: Request| async move {
+                    let gate = laravel::resolve::<Gate>().await?;
+                    gate.started.notify_one();
+                    gate.release.notified().await;
+                    Ok::<_, laravel::Error>(request.session()?.id())
+                });
                 route.post("/login", |request: Request| async move {
                     let session = request.session()?;
                     session.regenerate()?;
@@ -67,6 +133,18 @@ async fn application(connection: ConnectionConfig, lottery: Lottery) -> laravel:
                     let session = request.session()?;
                     session.invalidate()?;
                     Ok::<_, laravel::Error>(session.id())
+                });
+                route.post("/auth/login", |auth: Auth<User>, request: Request| async move {
+                    auth.login(&User).await?;
+                    Ok::<_, laravel::Error>(request.session()?.id())
+                });
+                route.post("/auth/password", |auth: Auth<User>, request: Request| async move {
+                    auth.update_password(&"new-password".into()).await?;
+                    Ok::<_, laravel::Error>(request.session()?.id())
+                });
+                route.post("/auth/logout", |auth: Auth<User>, request: Request| async move {
+                    auth.logout().await?;
+                    Ok::<_, laravel::Error>(request.session()?.id())
                 });
             });
         })
@@ -156,6 +234,40 @@ async fn identity_contract(app: &Application) -> laravel::Result<()> {
 
     app.get("/show").with_cookies_from(&first).await;
     assert_eq!(identity(app, &id).await?, (None, Some("127.0.0.1".into()), None));
+
+    let login = app.post("/auth/login").with_cookies_from(&first).await;
+    let login_id = login.text();
+    assert_eq!(
+        identity(app, &login_id).await?.0,
+        Some(7),
+        "the row records the logged-in user"
+    );
+
+    app.get("/show").with_cookies_from(&login).await;
+    assert_eq!(
+        identity(app, &login_id).await?.0,
+        Some(7),
+        "later requests keep the user"
+    );
+
+    let other_device = app.post("/auth/login").await.text();
+    let guest = app.post("/remember").json(json!({ "name": "Abigail" })).await.text();
+    let changed = app.post("/auth/password").with_cookies_from(&login).await;
+    let changed_id = changed.text();
+    let ids: Vec<String> = rows(app).await?.into_iter().map(|(id, _)| id).collect();
+    assert!(
+        !ids.contains(&other_device),
+        "changing the password destroys the user's other sessions"
+    );
+    assert!(ids.contains(&guest), "other users' sessions are kept");
+    assert_eq!(
+        identity(app, &changed_id).await?.0,
+        Some(7),
+        "the current session is kept"
+    );
+
+    let guest_id = app.post("/auth/logout").with_cookies_from(&changed).await.text();
+    assert_eq!(identity(app, &guest_id).await?.0, None, "logging out clears the user");
     Ok(())
 }
 
@@ -184,15 +296,18 @@ async fn session_contract(app: &Application) -> laravel::Result<()> {
         .await
         .assert_json(json!({ "id": id, "name": "Abigail" }));
 
+    // The cookie expires with the session, so send it by hand to check that the table expires the session too...
+    let cookie = &app.config().session.cookie;
+    let stale = second.cookie(cookie).expect("a session cookie");
     app.travel(Duration::from_secs(120 * 60 + 1));
     app.get("/show")
-        .with_cookies_from(&second)
+        .cookie(cookie, &stale)
         .await
         .assert_json(json!({ "id": id, "name": null }));
 
     let third = app
         .post("/remember")
-        .with_cookies_from(&second)
+        .cookie(cookie, &stale)
         .json(json!({ "name": "Jess" }))
         .await;
     let login = app.post("/login").with_cookies_from(&third).await;
@@ -208,12 +323,23 @@ async fn session_contract(app: &Application) -> laravel::Result<()> {
         .await
         .assert_json(json!({ "id": login_id, "name": "Jess" }));
 
-    let new_id = app.post("/logout").with_cookies_from(&login).await.text();
+    let gate = app.resolve::<Gate>().await;
+    let (_, new_id) = tokio::join!(app.get("/slow").with_cookies_from(&login), async {
+        gate.started.notified().await;
+        let new_id = app.post("/logout").with_cookies_from(&login).await.text();
+        gate.release.notify_one();
+        new_id
+    });
     assert_ne!(new_id, login_id);
     assert_eq!(
         rows(app).await?.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
-        [new_id]
+        [new_id],
+        "a request in flight during logout doesn't store the invalidated session again"
     );
+    app.get("/show")
+        .with_cookies_from(&login)
+        .await
+        .assert_json(json!({ "id": login_id, "name": null }));
     app.get("/show")
         .with_cookies_from(&third)
         .await
@@ -314,6 +440,40 @@ async fn postgres_keeps_sessions_in_the_table() -> laravel::Result<()> {
     let app = application(ConnectionConfig::new(url), NEVER).await?;
 
     session_contract(&app).await
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_stores_guests_in_a_uuid_user_id_column() -> laravel::Result<()> {
+    let url = std::env::var("OMEGA_TEST_POSTGRES_URL")?;
+    let app = application(ConnectionConfig::new(url), NEVER).await?;
+    sessions(&app)
+        .await?
+        .query(db::sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {TABLE} ALTER COLUMN user_id TYPE UUID USING NULL"
+        )))
+        .statement()
+        .await?;
+
+    let first = app.post("/remember").json(json!({ "name": "Taylor" })).await;
+    let id = first.assert_ok().text();
+    app.get("/show")
+        .with_cookies_from(&first)
+        .await
+        .assert_json(json!({ "id": id, "name": "Taylor" }));
+    let row = sessions(&app)
+        .await?
+        .query(db::sqlx::AssertSqlSafe(format!(
+            "SELECT user_id IS NULL FROM {TABLE} WHERE id = $1"
+        )))
+        .bind(id)
+        .select_one()
+        .await?
+        .expect("the session is stored");
+    assert!(row.try_get::<bool>(0_usize)?, "a guest's user_id is NULL");
+
+    Ok(())
 }
 
 #[cfg(feature = "database-mysql")]

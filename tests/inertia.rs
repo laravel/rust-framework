@@ -552,7 +552,7 @@ async fn flash_data_that_cant_be_serialized_fails_the_request() {
     response.assert_server_error();
     let error = response.error().expect("the request failed").to_string();
     assert!(
-        error.contains("The Inertia flash data `positions` can't be serialized"),
+        error.contains("the Inertia flash data `positions` can't be serialized"),
         "{error}"
     );
 }

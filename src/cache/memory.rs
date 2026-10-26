@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use super::store::{Hits, Store, add_to_integer, parse_integer};
+use super::store::{Hits, LockStore, Store, add_to_integer, parse_integer};
 use crate::error::Result;
 
 /// Keeps values in memory for as long as the application runs. `MemoryStore` is the `memory` driver.
@@ -219,6 +219,12 @@ impl Store for MemoryStore {
         Ok(())
     }
 
+    fn locks(&self) -> Option<&impl LockStore> {
+        Some(self)
+    }
+}
+
+impl LockStore for MemoryStore {
     async fn acquire_lock(&self, name: &str, owner: &str, ttl: Duration) -> Result<bool> {
         let now = crate::clock::system_now();
         let mut entries = self.entries();

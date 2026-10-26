@@ -617,8 +617,8 @@ Everything that resolves the service from then on receives the fake: handlers, m
 
 Resolving a service fails with a message that names the problem in these cases:
 
-- **A service is missing.** "There's no `Database` service, which `Mailer` needs: register it with a `#[singleton]` function, `app.singleton(..)` or `app.instance(..)`."
-- **Services depend on each other in a cycle.** "`A` depends on itself: A → B → A."
+- **A service is missing.** "there's no `Database` service, which `Mailer` needs: register it with a `#[singleton]` function, `app.singleton(..)` or `app.instance(..)`".
+- **Services depend on each other in a cycle.** "`A` depends on itself: A → B → A".
 - **A factory fails or panics.** The message names the service and the provider that registered it, or your application. A panic's message also says where the panic happened.
 
 The failure reaches whatever resolved the service. For an `Inject<T>` argument, the request responds with a server error, and Laravel Omega [reports](errors.md#reporting-errors) the error. `laravel::resolve` returns the error, and a boot hook that resolves the service with `?` stops the application from booting. The error keeps the original error's type, causes, and source location, so typed exception reporters still receive it. The container doesn't keep a failed build. Everything waiting on that build receives its error, and the next resolution tries again.

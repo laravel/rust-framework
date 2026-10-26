@@ -282,7 +282,7 @@ async fn chains_take_tuples_of_mixed_jobs_and_lists_of_one_type() {
         )
         .await
         .unwrap_err();
-    assert_eq!(error.to_string(), "The chain has no jobs to dispatch");
+    assert_eq!(error.to_string(), "the chain has no jobs to dispatch");
 
     app.scope(async {
         let fake = queue::fake();
@@ -439,14 +439,14 @@ async fn the_fake_records_the_first_job_with_the_rest_of_its_chain() {
                 catch_unwind(AssertUnwindSafe(|| {
                     fake.assert_chained::<(Step, Publish)>();
                 })),
-                "Expected job `integration::queue_chains::Step` to be pushed with the chain \
+                "expected job `integration::queue_chains::Step` to be pushed with the chain \
                  [\"integration::queue_chains::Publish\"]",
             ),
             (
                 catch_unwind(AssertUnwindSafe(|| {
                     fake.assert_pushed_without_chain::<Publish>();
                 })),
-                "Expected job `integration::queue_chains::Publish` to be pushed without a chain",
+                "expected job `integration::queue_chains::Publish` to be pushed without a chain",
             ),
         ] {
             let panic = wrong.unwrap_err();
@@ -471,7 +471,7 @@ async fn the_fake_records_the_first_job_with_the_rest_of_its_chain() {
     assert!(
         error
             .to_string()
-            .starts_with("The job [integration::queue_chains::Unencodable] couldn't be encoded"),
+            .starts_with("the job `integration::queue_chains::Unencodable` couldn't be encoded"),
         "{error}"
     );
 }

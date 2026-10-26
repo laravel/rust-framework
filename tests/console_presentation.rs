@@ -252,7 +252,7 @@ async fn multiline_and_menu_values_work_with_defaults_and_scripted_answers() {
 #[tokio::test]
 async fn menu_defaults_use_values_and_duplicate_values_are_rejected() {
     for (option, message) in [
-        ("--label-default", "is not an option"),
+        ("--label-default", "isn't an option"),
         ("--duplicate", "unique option values"),
     ] {
         app()
@@ -274,39 +274,6 @@ async fn multiline_scripted_answers_are_validated() {
             .await
             .is_err()
     );
-}
-
-#[tokio::test]
-async fn unsupported_multiline_combinations_return_configuration_errors() {
-    #[derive(clap::Parser)]
-    #[command(name = "invalid")]
-    struct Invalid {
-        kind: String,
-    }
-    #[laravel::console::command]
-    impl Invalid {
-        async fn handle(self, console: &mut Console) -> laravel::Result<()> {
-            let prompt = match self.kind.as_str() {
-                "password" => console.password("Value?"),
-                _ => console.ask("Value?").autocomplete(["a"]),
-            };
-            prompt.multiline().default("a").await?;
-            Ok(())
-        }
-    }
-    let application = Application::configure()
-        .replace_env(Env::default())
-        .with_commands(|commands, _| {
-            commands.add::<Invalid>();
-        })
-        .create();
-    for kind in ["password", "autocomplete"] {
-        application
-            .command(&format!("invalid {kind} -n"))
-            .await
-            .assert_failed()
-            .assert_error_output_contains("Invalid prompt");
-    }
 }
 
 #[tokio::test]

@@ -65,6 +65,38 @@ impl Redirect {
         }
     }
 
+    /// Redirect to the page a guest tried to visit before [`Authenticate`](crate::auth::Authenticate)
+    /// sent them to log in, or else to the route a handler handles, with parameters as [`route`]
+    /// takes them. Each intended page is used once.
+    ///
+    /// ```no_run
+    /// use laravel::http::Redirect;
+    ///
+    /// # mod dashboard { pub async fn show() {} }
+    /// async fn login() -> Redirect {
+    ///     // Log the user in...
+    ///     Redirect::intended(dashboard::show, ())
+    /// }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics outside of the application: see [`Context`].
+    #[track_caller]
+    pub fn intended<H, T>(fallback: H, parameters: impl RouteParams) -> Self
+    where
+        H: RouteHandler<T>,
+    {
+        let intended = Context::expect("Redirect::intended()")
+            .session()
+            .and_then(|session| session.pull::<String>(crate::auth::INTENDED));
+
+        match intended {
+            Some(url) => Self::to(url),
+            None => Self::route(fallback, parameters),
+        }
+    }
+
     /// Redirect back to the previous page: the request's `Referer`, or else
     /// the last page the session saw, or else the home page.
     ///
@@ -173,7 +205,7 @@ impl IntoResponse for Redirect {
             }
             Err(_) => Error::msg(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Can't redirect to `{target}`: it isn't a valid header value"),
+                format!("can't redirect to `{target}`: it isn't a valid header value"),
             )
             .into_response(),
         }

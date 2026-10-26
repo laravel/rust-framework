@@ -1,10 +1,8 @@
-use std::sync::Arc;
-
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use sqlx::types::Json;
 
 use super::Value;
-use super::value::Nullable;
+use super::value::{EncodedJson, Nullable};
 
 /// A serializable element whose collections bind as JSON instead of binary bytes.
 /// `#[derive(db::Json)]` implements it for custom types. `u8` is deliberately excluded.
@@ -84,19 +82,19 @@ impl Nullable for serde_json::Value {
 
 impl From<serde_json::Value> for Value<'_> {
     fn from(value: serde_json::Value) -> Self {
-        Self::Json(Some(Ok(value)))
+        Self::Json(Some(EncodedJson(Ok(value))))
     }
 }
 
 impl From<&serde_json::Value> for Value<'_> {
     fn from(value: &serde_json::Value) -> Self {
-        Self::Json(Some(Ok(value.clone())))
+        Self::Json(Some(EncodedJson(Ok(value.clone()))))
     }
 }
 
 impl From<&&serde_json::Value> for Value<'_> {
     fn from(value: &&serde_json::Value) -> Self {
-        Self::Json(Some(Ok((*value).clone())))
+        Self::Json(Some(EncodedJson(Ok((*value).clone()))))
     }
 }
 
@@ -121,17 +119,5 @@ impl<T: Serialize> From<&Json<T>> for Value<'_> {
 impl<T: Serialize> From<&&Json<T>> for Value<'_> {
     fn from(value: &&Json<T>) -> Self {
         Self::json(&value.0)
-    }
-}
-
-#[derive(Debug)]
-pub(super) struct JsonArgument(pub Result<serde_json::Value, Arc<serde_json::Error>>);
-
-impl Serialize for JsonArgument {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match &self.0 {
-            Ok(value) => value.serialize(serializer),
-            Err(error) => Err(serde::ser::Error::custom(error)),
-        }
     }
 }

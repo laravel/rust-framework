@@ -23,14 +23,13 @@
 mod builder;
 
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use hmac::{Hmac, KeyInit, Mac};
 use http::{HeaderMap, HeaderValue, header};
 use sha1::Sha1;
 
-pub use self::builder::Cookie;
-pub use crate::config::session::SameSite;
+pub use self::builder::{Cookie, Removal, SameSite};
 use crate::crypt::Encrypter;
 use crate::error::{Error, Result};
 use crate::http::middleware::{Middleware, Next};
@@ -56,6 +55,36 @@ pub(crate) struct CookiesDecrypted {
 impl CookiesDecrypted {
     pub(crate) fn decrypted(&self, name: &str) -> bool {
         !excepts(&self.except, name)
+    }
+}
+
+/// Cookies to attach to the response, from code that doesn't return it, such as
+/// [`Auth`](crate::auth::Auth)'s remember cookie. `EncryptCookies` attaches them
+/// before it encrypts the response's cookies.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct QueuedCookies(Arc<Mutex<Vec<(Cookie, bool)>>>);
+
+impl QueuedCookies {
+    pub(crate) fn queue(&self, cookie: Cookie) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((cookie, false));
+    }
+
+    pub(crate) fn forget(&self, name: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((Cookie::new(name.to_owned(), String::new()), true));
+    }
+
+    fn attach_to(&self, response: &mut Response) {
+        let cookies = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
+
+        for (cookie, removal) in cookies {
+            attach(response, cookie, removal);
+        }
     }
 }
 
@@ -162,7 +191,7 @@ impl EncryptCookies {
             let encrypted = to_header(&cookie).ok_or_else(|| {
                 Error::msg(
                     http::StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("The encrypted `{}` cookie isn't a valid header", cookie.name()),
+                    format!("the encrypted `{}` cookie isn't a valid header", cookie.name()),
                 )
             })?;
 
@@ -175,14 +204,18 @@ impl EncryptCookies {
 
 impl Middleware for EncryptCookies {
     async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
-        let encrypter = request.encrypter()?.clone();
+        let encrypter = request.shared_encrypter()?;
 
         self.decrypt(&mut request, &encrypter);
         request.extensions_mut().insert(CookiesDecrypted {
             except: Arc::clone(&self.except),
         });
 
+        let queued = QueuedCookies::default();
+        request.extensions_mut().insert(queued.clone());
+
         let mut response = next.run(request).await;
+        queued.attach_to(&mut response);
         self.encrypt(response.headers_mut(), &encrypter)?;
 
         Ok(response)
@@ -204,7 +237,7 @@ pub(crate) fn attach(target: &mut impl crate::http::response_headers::HeaderTarg
     }
 
     let Some(value) = to_header(&cookie) else {
-        target.fail(format!("The `{}` cookie isn't a valid header", cookie.name()));
+        target.fail(format!("the `{}` cookie isn't a valid header", cookie.name()));
         return;
     };
 
@@ -307,6 +340,11 @@ mod tests {
 
     fn encrypter() -> Encrypter {
         Encrypter::new(&[1; 32], Cipher::Aes256Cbc).unwrap()
+    }
+
+    #[test]
+    fn same_site_parses() {
+        assert_eq!("strict".parse::<SameSite>(), Ok(SameSite::Strict));
     }
 
     #[test]

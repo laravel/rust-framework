@@ -39,7 +39,7 @@ use serde_json::{Map, Value};
 
 pub use self::drivers::Drivers;
 pub use self::middleware::StartSession;
-pub use self::store::{FileStore, Identity, MemoryStore, SessionStore};
+pub use self::store::{FileStore, Identity, MemoryStore, SessionStore, Write};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::str::try_random;
@@ -82,7 +82,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Session {
 pub(crate) fn missing() -> Error {
     crate::abort_with(
         http::StatusCode::INTERNAL_SERVER_ERROR,
-        "There's no session: only routes in the `web` group have one, started by StartSession",
+        "there's no session: only routes in the `web` group have one, started by StartSession",
     )
 }
 
@@ -95,6 +95,8 @@ struct Store {
     /// session has had since, because the new IDs were never stored.
     started_as: String,
     migrated: bool,
+    /// The session key of the user ID whose other sessions to destroy once this one is saved.
+    destroy_others: Option<String>,
 }
 
 impl Session {
@@ -104,6 +106,7 @@ impl Session {
             id,
             attributes,
             migrated: false,
+            destroy_others: None,
         };
 
         if store.get("_token").is_none_or(Value::is_null) {
@@ -292,6 +295,12 @@ impl Session {
         self.store().put("_previous.url", Value::String(url.to_owned()));
     }
 
+    /// Destroy the user's other stored sessions once this one is saved, for the user whose ID
+    /// is under `user_id_key`. Only the default guard's user is recorded with their sessions.
+    pub(crate) fn destroy_other_sessions(&self, user_id_key: &str) {
+        self.store().destroy_others = Some(user_id_key.to_owned());
+    }
+
     pub(crate) fn save(&self) -> Saved {
         let mut store = self.store();
 
@@ -306,6 +315,7 @@ impl Session {
             id: store.id.clone(),
             attributes: store.attributes.clone(),
             destroy: std::mem::take(&mut store.migrated).then(|| store.started_as.clone()),
+            destroy_others: store.destroy_others.take(),
         }
     }
 }
@@ -314,6 +324,7 @@ pub(crate) struct Saved {
     pub(crate) id: String,
     pub(crate) attributes: Map<String, Value>,
     pub(crate) destroy: Option<String>,
+    pub(crate) destroy_others: Option<String>,
 }
 
 impl Store {

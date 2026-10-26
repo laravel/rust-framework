@@ -10,7 +10,7 @@ use laravel::config::Env;
 use laravel::config::queue::{ConnectionConfig, FailedJobs};
 use laravel::console::Console;
 use laravel::http::client;
-use laravel::queue::{Driver, Job, ReservedJob};
+use laravel::queue::{Driver, Job, Reservation, ReservedJob};
 use laravel::routing::Router;
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 use opentelemetry::trace::{SpanId, SpanKind, TraceId};
@@ -76,16 +76,16 @@ impl ReservedJob for MemoryJob {
         1
     }
 
-    async fn renew(&self) -> laravel::Result<bool> {
-        Ok(true)
+    async fn renew(&self) -> laravel::Result<Reservation> {
+        Ok(Reservation::Held)
     }
 
-    async fn delete(&self) -> laravel::Result<bool> {
-        Ok(true)
+    async fn delete(&self) -> laravel::Result<Reservation> {
+        Ok(Reservation::Held)
     }
 
-    async fn release(&self, _delay: Duration) -> laravel::Result<bool> {
-        Ok(true)
+    async fn release(&self, _delay: Duration) -> laravel::Result<Reservation> {
+        Ok(Reservation::Held)
     }
 }
 

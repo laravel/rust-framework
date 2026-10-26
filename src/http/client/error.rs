@@ -43,8 +43,8 @@ pub enum Error {
     Decode(DecodeError),
     /// The request couldn't be sent: its URL, a header or its body is invalid, or, while
     /// requests are [faked](super::fake), no fake answers it.
-    #[error("{0}")]
-    Invalid(String),
+    #[error(transparent)]
+    Invalid(InvalidRequest),
 }
 
 impl Error {
@@ -64,7 +64,7 @@ impl Error {
 
 fn status_message(response: &Response) -> String {
     let message = format!(
-        "The HTTP request to {} returned {}",
+        "the HTTP request to {} returned {}",
         response.redacted_url(),
         response.status()
     );
@@ -140,7 +140,7 @@ impl ConnectionError {
 
 impl fmt::Display for ConnectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "The HTTP request to {} failed: {}", self.url, self.reason)
+        write!(f, "the HTTP request to {} failed: {}", self.url, self.reason)
     }
 }
 
@@ -150,13 +150,86 @@ impl StdError for ConnectionError {
     }
 }
 
+/// A request that couldn't be sent.
+///
+/// Its message says what's wrong, and its [`source`](StdError::source) holds the underlying
+/// error, if there is one.
+///
+/// ```
+/// use laravel::http::client::{self, Error};
+///
+/// # async fn example() -> laravel::Result<()> {
+/// let _http = client::fake().prevent_stray_requests();
+/// match client::get("https://example.com").await {
+///     Err(Error::Invalid(error)) if error.is_stray() => {}
+///     result => {
+///         result?;
+///     }
+/// }
+/// # Ok(()) }
+/// ```
+#[derive(Debug, Clone)]
+pub struct InvalidRequest {
+    pub(super) message: String,
+    pub(super) kind: InvalidKind,
+    pub(super) source: Option<Arc<dyn StdError + Send + Sync>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InvalidKind {
+    Request,
+    Stray,
+}
+
+impl InvalidRequest {
+    pub(super) fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind: InvalidKind::Request,
+            source: None,
+        }
+    }
+
+    pub(super) fn stray(message: String) -> Self {
+        Self {
+            kind: InvalidKind::Stray,
+            ..Self::new(message)
+        }
+    }
+
+    pub(super) fn with_source(mut self, source: impl StdError + Send + Sync + 'static) -> Self {
+        self.source = Some(Arc::new(source));
+        self
+    }
+
+    /// Whether no [fake](super::fake) answers the request, and stray requests are
+    /// [prevented](super::HttpFake::prevent_stray_requests).
+    pub fn is_stray(&self) -> bool {
+        self.kind == InvalidKind::Stray
+    }
+}
+
+impl fmt::Display for InvalidRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl StdError for InvalidRequest {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        self.source.as_deref().map(|source| source as &(dyn StdError + 'static))
+    }
+}
+
 /// A response whose body isn't JSON of the expected type.
+///
+/// Its [`source`](StdError::source) is the JSON error.
 #[derive(Debug, Clone)]
 pub struct DecodeError {
     pub(super) url: String,
     pub(super) status: StatusCode,
     pub(super) type_name: &'static str,
-    pub(super) message: String,
+    pub(super) source: Arc<serde_json::Error>,
     pub(super) summary: Option<String>,
 }
 
@@ -171,17 +244,21 @@ impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "The response from {} ({}) can't be decoded as `{}`: {}",
-            self.url, self.status, self.type_name, self.message
+            "the response from {} ({}) can't be decoded as `{}`",
+            self.url, self.status, self.type_name
         )?;
         match &self.summary {
-            Some(summary) => write!(f, ". The body starts: {summary}"),
-            None => f.write_str(". The body is empty"),
+            Some(summary) => write!(f, " (its body starts: {summary})"),
+            None => f.write_str(" (its body is empty)"),
         }
     }
 }
 
-impl StdError for DecodeError {}
+impl StdError for DecodeError {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        Some(&*self.source)
+    }
+}
 
 /// The URL for messages and logs, without credentials, a query string or a fragment, which may
 /// hold secrets.

@@ -29,32 +29,41 @@ use jiff::{Span, Timestamp, Unit, Zoned};
 /// first: `timestamp.in_tz("America/Chicago")?.is_today()`.
 pub trait Dates: Sized {
     /// Whether it's before now. A [`civil::Date`](Date) is past once its day ends.
+    #[must_use]
     fn is_past(&self) -> bool;
 
     /// Whether it's after now. A [`civil::Date`](Date) is future until its day starts.
+    #[must_use]
     fn is_future(&self) -> bool;
 
     /// Whether it's on today's date.
+    #[must_use]
     fn is_today(&self) -> bool;
 
     /// Whether it's on tomorrow's date.
+    #[must_use]
     fn is_tomorrow(&self) -> bool;
 
     /// Whether it's on yesterday's date.
+    #[must_use]
     fn is_yesterday(&self) -> bool;
 
     /// Whether it's on a Saturday or a Sunday.
+    #[must_use]
     fn is_weekend(&self) -> bool;
 
     /// Whether it's on a day from Monday to Friday.
+    #[must_use]
     fn is_weekday(&self) -> bool {
         !self.is_weekend()
     }
 
     /// Whether it's on the same date as another, in this one's timezone.
+    #[must_use]
     fn is_same_day(&self, other: &Self) -> bool;
 
     /// Whether it's from `start` to `end`, including both.
+    #[must_use]
     fn is_between(&self, start: &Self, end: &Self) -> bool;
 
     /// The date a span later, in any units: `plus(7.days())`,
@@ -81,20 +90,25 @@ pub trait Dates: Sized {
     /// The whole days from this to another, negative when the other is
     /// earlier. Days follow the calendar, so a 23-hour day still counts as
     /// one.
+    #[must_use]
     fn diff_in_days(&self, other: &Self) -> i64;
 
     /// The whole hours from this to another, negative when the other is earlier.
+    #[must_use]
     fn diff_in_hours(&self, other: &Self) -> i64;
 
     /// The whole minutes from this to another, negative when the other is earlier.
+    #[must_use]
     fn diff_in_minutes(&self, other: &Self) -> i64;
 
     /// The whole seconds from this to another, negative when the other is earlier.
+    #[must_use]
     fn diff_in_seconds(&self, other: &Self) -> i64;
 
     /// How long ago, or until, in words, from now: "3 minutes ago",
     /// "in 2 hours" or "just now". A [`civil::Date`](Date) says "today",
     /// "2 days ago" or "in 1 week". The `for_humans` template filter returns the same text.
+    #[must_use]
     fn for_humans(&self) -> String;
 
     /// The date in strftime's format: `format("%B %-d, %Y")` is
@@ -105,6 +119,7 @@ pub trait Dates: Sized {
     ///
     /// Panics when the format is invalid, or asks for something the value
     /// doesn't have, such as a time of day from a date.
+    #[must_use]
     fn format(&self, format: &str) -> String;
 }
 
@@ -423,12 +438,12 @@ fn between(from: &Zoned, to: &Zoned, largest: Unit) -> Span {
 
 #[track_caller]
 fn out_of_range(date: &impl std::fmt::Display, error: &jiff::Error) -> ! {
-    panic!("The date {date} can't be moved that far: {error}. Use `checked_add` for dates near the limits.")
+    panic!("the date {date} can't be moved that far: {error}; use `checked_add` for dates near the limits")
 }
 
 #[track_caller]
 fn invalid_format(format: &str, error: &jiff::Error) -> ! {
-    panic!("The date can't be formatted with `{format}`: {error}")
+    panic!("the date can't be formatted with `{format}`: {error}")
 }
 
 #[cfg(test)]

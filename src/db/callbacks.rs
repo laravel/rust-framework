@@ -12,8 +12,14 @@ tokio::task_local! {
     static CURRENT: Option<Arc<Frame>>;
 }
 
+/// The innermost scoped frame, or its open savepoint when one exists. An open savepoint borrows its
+/// parent mutably, so each frame has at most one pending child, and it is the last one begun.
 pub fn current() -> Option<Arc<Frame>> {
-    CURRENT.try_with(Clone::clone).ok().flatten()
+    let mut frame = CURRENT.try_with(Clone::clone).ok().flatten()?;
+    while let Some(child) = frame.open_child() {
+        frame = child;
+    }
+    Some(frame)
 }
 
 pub fn scope<F: Future>(frame: Option<Arc<Frame>>, future: F) -> impl Future<Output = F::Output> {
@@ -32,17 +38,9 @@ enum Status {
     Aborted,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Outcome {
-    Committed,
-    RolledBack,
-    Discarded,
-}
-
 struct State {
     status: Status,
     callbacks: Vec<Callback>,
-    rollback_callbacks: Vec<Callback>,
     children: Vec<Arc<Frame>>,
 }
 
@@ -66,14 +64,13 @@ impl Frame {
             state: Mutex::new(State {
                 status: Status::Pending,
                 callbacks: Vec::new(),
-                rollback_callbacks: Vec::new(),
                 children: Vec::new(),
             }),
         });
         if let Some(parent) = parent {
             let mut state = parent.state.lock().unwrap_or_else(PoisonError::into_inner);
             if !matches!(state.status, Status::Pending) {
-                return Err(Error::msg(500, "Cannot begin work in a completed transaction context"));
+                return Err(Error::msg(500, "can't begin work in a completed transaction context"));
             }
             state.children.push(Arc::clone(&frame));
         }
@@ -87,15 +84,22 @@ impl Frame {
         )
     }
 
-    fn register(&self, callback: Callback, rollback: bool) -> Result<Option<Callback>> {
+    fn open_child(&self) -> Option<Arc<Self>> {
+        let child = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .children
+            .last()
+            .cloned()?;
+        child.is_pending().then_some(child)
+    }
+
+    fn register(&self, callback: Callback) -> Result<Option<Callback>> {
         let status = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if matches!(state.status, Status::Pending) {
-                if rollback {
-                    state.rollback_callbacks.push(callback);
-                } else {
-                    state.callbacks.push(callback);
-                }
+                state.callbacks.push(callback);
                 return Ok(None);
             }
             state.status
@@ -105,42 +109,37 @@ impl Frame {
                 .parent
                 .as_ref()
                 .and_then(Weak::upgrade)
-                .ok_or_else(|| Error::msg(500, "Transaction parent is no longer available"))?
-                .register(callback, rollback),
-            Status::Committed if rollback => Ok(None),
+                .ok_or_else(|| Error::msg(500, "transaction parent is no longer available"))?
+                .register(callback),
             Status::Committed => Ok(Some(callback)),
             Status::Aborted => Err(Error::msg(
                 500,
-                "Cannot register after-commit work in a rolled-back transaction context",
+                "can't register after-commit work in a rolled-back transaction context",
             )),
             Status::Pending => unreachable!(),
         }
     }
 
-    fn finish(&self, outcome: Outcome, level: usize) -> Vec<(usize, Callback)> {
-        let (commit, callbacks, rollback_callbacks, children) = {
+    fn finish(&self, committed: bool) -> Vec<Callback> {
+        let (commit, callbacks, children) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if matches!(state.status, Status::Aborted | Status::Committed) {
                 return Vec::new();
             }
-            let commit =
-                outcome == Outcome::Committed && (self.parent.is_none() || matches!(state.status, Status::Released));
+            let commit = committed && (self.parent.is_none() || matches!(state.status, Status::Released));
             state.status = if commit { Status::Committed } else { Status::Aborted };
             (
                 commit,
                 std::mem::take(&mut state.callbacks),
-                std::mem::take(&mut state.rollback_callbacks),
                 std::mem::take(&mut state.children),
             )
         };
         let mut ready = Vec::new();
         for child in children {
-            ready.extend(child.finish(outcome, level + 1));
+            ready.extend(child.finish(committed));
         }
         if commit {
-            ready.extend(callbacks.into_iter().map(|callback| (level, callback)));
-        } else if outcome == Outcome::RolledBack {
-            ready.extend(rollback_callbacks.into_iter().map(|callback| (level, callback)));
+            ready.extend(callbacks);
         }
         ready
     }
@@ -165,34 +164,19 @@ impl Callbacks {
             let mut state = self.frame.state.lock().unwrap_or_else(PoisonError::into_inner);
             if !matches!(state.status, Status::Pending) {
                 return Err(AfterCommitError {
-                    source: Error::msg(500, "Parent transaction completed before its child committed").into(),
+                    source: Error::msg(500, "parent transaction completed before its child committed").into(),
                 }
                 .into());
             }
             state.status = Status::Released;
             return Ok(());
         }
-        let callbacks = self.frame.finish(Outcome::Committed, 0);
+        let callbacks = self.frame.finish(true);
         scope(None, async move {
-            for (_, callback) in callbacks {
+            for callback in callbacks {
                 callback()
                     .await
                     .map_err(|source| AfterCommitError { source: source.into() })?;
-            }
-            Ok(())
-        })
-        .await
-    }
-
-    pub(super) async fn rollback(mut self) -> Result<()> {
-        self.finished = true;
-        let mut callbacks = self.frame.finish(Outcome::RolledBack, 0);
-        callbacks.sort_by_key(|(level, _)| std::cmp::Reverse(*level));
-        scope(None, async move {
-            for (_, callback) in callbacks {
-                callback()
-                    .await
-                    .map_err(|source| AfterRollbackError { source: source.into() })?;
             }
             Ok(())
         })
@@ -203,7 +187,7 @@ impl Callbacks {
 impl Drop for Callbacks {
     fn drop(&mut self) {
         if !self.finished {
-            self.frame.finish(Outcome::Discarded, 0);
+            self.frame.finish(false);
         }
     }
 }
@@ -233,59 +217,16 @@ pub(super) fn is_inside(connection: u64) -> bool {
 /// # }
 /// ```
 #[derive(Debug, thiserror::Error)]
-#[error("Database transaction committed, but an after-commit callback failed: {source}")]
+#[error("database transaction committed, but an after-commit callback failed")]
 pub struct AfterCommitError {
     #[source]
     source: Box<dyn std::error::Error + Send + Sync>,
 }
 
-/// A completed rollback whose deferred callback failed. Database work must not be retried.
-#[derive(Debug, thiserror::Error)]
-#[error("Database transaction rolled back, but an after-rollback callback failed: {source}")]
-pub struct AfterRollbackError {
-    #[source]
-    source: Box<dyn std::error::Error + Send + Sync>,
-}
-
-/// Register work for an awaited rollback of the active callback context or one of its savepoint ancestors.
-///
-/// The function chooses the active context the same way as [`after_commit`]. With no pending transaction,
-/// it does nothing. Successful savepoints keep their registrations until the root completes. Callbacks run
-/// deepest frame first, in registration order within each frame, and outside transaction context.
-/// A drop, a cancellation, or an uncertain commit outcome discards the callbacks, because rollback is unconfirmed.
-///
-/// ```no_run
-/// # async fn example() -> laravel::Result<()> {
-/// laravel::db::after_rollback(|| async {
-///     tracing::info!("The transaction rolled back");
-///     Ok(())
-/// }).await?;
-/// # Ok(()) }
-/// ```
-///
-/// # Errors
-/// Rejects registration through an aborted inherited transaction context.
-pub async fn after_rollback<F, Fut>(callback: F) -> Result<()>
-where
-    F: FnOnce() -> Fut + Send + 'static,
-    Fut: Future<Output = Result<()>> + Send + 'static,
-{
-    register_rollback(current(), callback)
-}
-
-pub(super) fn register_rollback<F, Fut>(frame: Option<Arc<Frame>>, callback: F) -> Result<()>
-where
-    F: FnOnce() -> Fut + Send + 'static,
-    Fut: Future<Output = Result<()>> + Send + 'static,
-{
-    defer(frame, callback, true)?;
-    Ok(())
-}
-
 /// Register async work with the active transaction context, or execute immediately when none exists.
 ///
-/// The active context is the innermost transaction whose closure or `scope` this task is running, whatever
-/// its connection. A savepoint's callbacks wait for the outermost commit of its physical transaction. A
+/// The active context is the innermost transaction whose closure or `scope` this task is running, or its
+/// open savepoint, whatever its connection. A savepoint's callbacks wait for the outermost commit of its physical transaction. A
 /// transaction begun on another connection inside that closure runs its callbacks at its own commit.
 /// Rollback and failed attempts discard their callbacks.
 /// After a confirmed commit, a callback error stops the remaining callbacks. Cancellation may also skip them.
@@ -314,7 +255,7 @@ where
     F: FnOnce() -> Fut + Send + 'static,
     Fut: Future<Output = Result<()>> + Send + 'static,
 {
-    if let Some(callback) = defer(frame, callback, false)? {
+    if let Some(callback) = defer(frame, callback)? {
         callback().await?;
     }
     Ok(())
@@ -322,7 +263,7 @@ where
 
 /// Run synchronous work when `frame` commits, or now if it already has.
 pub fn defer_sync(frame: Arc<Frame>, work: impl FnOnce() -> Result<()> + Send + 'static) -> Result<()> {
-    match defer(Some(frame), move || std::future::ready(work()), false)? {
+    match defer(Some(frame), move || std::future::ready(work()))? {
         Some(callback) => callback()
             .now_or_never()
             .unwrap_or_else(|| unreachable!("synchronous work completes on its first poll")),
@@ -330,7 +271,7 @@ pub fn defer_sync(frame: Arc<Frame>, work: impl FnOnce() -> Result<()> + Send + 
     }
 }
 
-fn defer<F, Fut>(frame: Option<Arc<Frame>>, callback: F, rollback: bool) -> Result<Option<Callback>>
+fn defer<F, Fut>(frame: Option<Arc<Frame>>, callback: F) -> Result<Option<Callback>>
 where
     F: FnOnce() -> Fut + Send + 'static,
     Fut: Future<Output = Result<()>> + Send + 'static,
@@ -345,8 +286,7 @@ where
         })
     });
     match frame {
-        Some(frame) => frame.register(callback, rollback),
-        None if rollback => Ok(None),
+        Some(frame) => frame.register(callback),
         None => Ok(Some(callback)),
     }
 }

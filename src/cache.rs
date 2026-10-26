@@ -60,7 +60,7 @@ pub use self::lock::{Block, Lock, LockTimeout};
 pub(crate) use self::memo::Memos;
 pub use self::memory::MemoryStore;
 pub use self::repository::Repository;
-pub use self::store::{DiscardStore, Hits, Store};
+pub use self::store::{DiscardStore, Hits, LockStore, Store};
 
 /// The application's cache stores, by name. Looking a store up never opens its backend.
 ///
@@ -129,7 +129,7 @@ impl CacheManager {
 
     fn resolve(&self, name: &str) -> Result<(u64, Arc<dyn ErasedStore>)> {
         let config = match self.stores.lock().unwrap_or_else(PoisonError::into_inner).get(name) {
-            None => return Err(Error::msg(500, format!("Cache store [{name}] is not defined."))),
+            None => return Err(Error::msg(500, format!("cache store `{name}` isn't defined"))),
             Some(Slot::Created { id, store }) => return Ok((*id, Arc::clone(store))),
             Some(Slot::Defined(config)) => config.clone(),
         };
@@ -189,17 +189,15 @@ impl CacheManager {
 
         if !default_defined {
             let message = match self.default.as_str() {
-                "array" => {
-                    "Default cache store [array] is not defined. Use [memory] for the in-memory store.".to_owned()
-                }
-                name => format!("Default cache store [{name}] is not defined."),
+                "array" => "default cache store `array` isn't defined; use `memory` for the in-memory store".to_owned(),
+                name => format!("default cache store `{name}` isn't defined"),
             };
             return Err(Error::msg(500, message));
         }
         if let Some(name) = limiter_undefined {
             return Err(Error::msg(
                 500,
-                format!("Rate limiter cache store [{name}] is not defined."),
+                format!("rate limiter cache store `{name}` isn't defined"),
             ));
         }
 
@@ -249,14 +247,14 @@ impl CacheManager {
             StoreConfig::Database(_) => Ok(self.unavailable(
                 name,
                 config,
-                "The database cache store needs a database driver feature: [database-sqlite], \
-                 [database-postgres] or [database-mysql].",
+                "the database cache store needs a database driver feature: `database-sqlite`, \
+                 `database-postgres` or `database-mysql`",
             )),
             #[cfg(feature = "redis")]
             StoreConfig::Redis(store) => self.create_redis_store(store),
             #[cfg(not(feature = "redis"))]
             StoreConfig::Redis(_) => {
-                Ok(self.unavailable(name, config, "The redis cache store needs the [redis] feature."))
+                Ok(self.unavailable(name, config, "the redis cache store needs the `redis` feature"))
             }
             StoreConfig::Failover(failover) => {
                 let stores = failover
@@ -270,7 +268,7 @@ impl CacheManager {
             StoreConfig::Custom(store) => Err(Error::msg(
                 500,
                 format!(
-                    "Cache store [{name}] uses driver [{}], which is not registered.",
+                    "cache store `{name}` uses driver `{}`, which isn't registered",
                     store.driver
                 ),
             )),
@@ -280,7 +278,7 @@ impl CacheManager {
     #[cfg(feature = "database")]
     fn create_database_store(&self, config: &crate::config::cache::DatabaseStore) -> Result<Arc<dyn ErasedStore>> {
         let Some(database) = self.services.built::<crate::db::DatabaseManager>() else {
-            return Err(Error::msg(500, "The database cache store needs the database manager."));
+            return Err(Error::msg(500, "the database cache store needs the database manager"));
         };
 
         Ok(database::DatabaseStore::new(database, config)?)
@@ -289,7 +287,7 @@ impl CacheManager {
     #[cfg(feature = "redis")]
     fn create_redis_store(&self, config: &crate::config::cache::RedisStore) -> Result<Arc<dyn ErasedStore>> {
         let Some(redis) = self.services.built::<crate::redis::RedisManager>() else {
-            return Err(Error::msg(500, "The redis cache store needs the Redis manager."));
+            return Err(Error::msg(500, "the redis cache store needs the Redis manager"));
         };
 
         Ok(Arc::new(redis::RedisStore::new(redis, config)))
@@ -626,7 +624,7 @@ impl Clear {
         let store = cache.store(self.store.as_deref().unwrap_or(cache.default_store_name()))?;
         store.flush().await?;
 
-        console.success(format!("Cache cleared [{}].", store.name()));
+        console.success(format!("Cache cleared `{}`.", store.name()));
         Ok(())
     }
 }
@@ -645,7 +643,7 @@ impl Prune {
         let store = cache.store(self.store.as_deref().unwrap_or(cache.default_store_name()))?;
         store.prune().await?;
 
-        console.success(format!("Expired cache entries pruned [{}].", store.name()));
+        console.success(format!("Expired cache entries pruned `{}`.", store.name()));
         Ok(())
     }
 }

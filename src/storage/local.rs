@@ -62,7 +62,7 @@ impl Local {
             let mut file = dir.open(&path)?;
             let metadata = file.metadata()?;
             if !metadata.is_file() {
-                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "Not a regular file").into());
+                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not a regular file").into());
             }
             let metadata = Metadata {
                 size: metadata.len(),
@@ -97,7 +97,7 @@ impl Local {
             let dir = Arc::new(dir.open_dir(parent)?);
             let destination = path
                 .file_name()
-                .ok_or_else(|| super::Error::Invalid("Empty filename".into()))?
+                .ok_or_else(|| super::Error::invalid_path(&path.to_string_lossy(), "the path has no file name"))?
                 .to_owned();
             let temporary = format!(".omega-storage-{}", ulid::Ulid::new());
             let mut options = OpenOptions::new();
@@ -123,7 +123,11 @@ impl Local {
         while let Some(chunk) = stream.next().await {
             let chunk = chunk?;
             temporary = crate::task::spawn_blocking(move || -> Result<_> {
-                temporary.file.as_mut().unwrap().write_all(&chunk)?;
+                temporary
+                    .file
+                    .as_mut()
+                    .expect("the file stays open until the write commits")
+                    .write_all(&chunk)?;
                 Ok(temporary)
             })
             .await
@@ -139,9 +143,17 @@ impl Local {
             if public {
                 use std::os::unix::fs::PermissionsExt;
                 let permissions = cap_std::fs::Permissions::from_std(std::fs::Permissions::from_mode(0o644));
-                temporary.file.as_ref().unwrap().set_permissions(permissions)?;
+                temporary
+                    .file
+                    .as_ref()
+                    .expect("the file stays open until the write commits")
+                    .set_permissions(permissions)?;
             }
-            temporary.file.as_ref().unwrap().sync_all()?;
+            temporary
+                .file
+                .as_ref()
+                .expect("the file stays open until the write commits")
+                .sync_all()?;
             drop(temporary.file.take());
             temporary
                 .dir
@@ -180,7 +192,7 @@ impl Local {
         crate::task::spawn_blocking(move || {
             let metadata = dir.metadata(&path)?;
             if !metadata.is_file() {
-                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "Not a file").into());
+                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not a file").into());
             }
             Ok(Metadata {
                 size: metadata.len(),
@@ -255,7 +267,7 @@ impl Local {
                         let kind = entry.file_type()?;
                         if kind.is_symlink() { continue; }
                         let name = entry.file_name().into_string()
-                            .map_err(|_| super::Error::Invalid("Non-UTF-8 storage filename".into()))?;
+                            .map_err(|name| super::Error::invalid_path(&name.to_string_lossy(), "the file name isn't UTF-8"))?;
                         if name.starts_with(".omega-storage-") { continue; }
                         let path = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
                         if kind.is_dir() {

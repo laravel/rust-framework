@@ -729,14 +729,14 @@ async fn invalid_arguments_and_unknown_commands_have_status_two() {
     }
     let result = app.command("route:lis").await;
     result.assert_exit_code(2);
-    assert!(result.error_output().starts_with("Unknown command [route:lis].\n"));
+    assert!(result.error_output().starts_with("unknown command `route:lis`\n"));
     assert!(!result.error_output().contains("tip:"));
     assert!(!result.error_output().contains("route:list"));
     assert!(result.error_output().contains("Usage:"));
     let result = app.command("serve --por 8000").await;
     result.assert_exit_code(2);
     assert!(!result.error_output().contains("tip:"));
-    assert!(result.error_output().starts_with("Unexpected argument [--por].\n"));
+    assert!(result.error_output().starts_with("unexpected argument `--por`\n"));
 }
 
 #[derive(clap::Parser)]
@@ -786,50 +786,50 @@ async fn parser_errors_have_consistent_headlines_and_preserve_validation_details
         })
         .create();
     for (command, expected) in [
-        ("route:lis", "Unknown command [route:lis]."),
-        ("help route:lis", "Unknown command [route:lis]."),
-        ("serve --por 8000", "Unexpected argument [--por]."),
-        ("mail:send", "Missing required arguments:\n  <USER>"),
-        ("list -q -v", "Argument [--quiet] cannot be used with [--verbose...]."),
+        ("route:lis", "unknown command `route:lis`"),
+        ("help route:lis", "unknown command `route:lis`"),
+        ("serve --por 8000", "unexpected argument `--por`"),
+        ("mail:send", "missing required arguments:\n  <USER>"),
+        ("list -q -v", "argument `--quiet` can't be used with `--verbose...`"),
         (
             "serve --port 80 --port 81",
-            "Argument [--port <PORT>] cannot be used multiple times.",
+            "argument `--port <PORT>` can't be used multiple times",
         ),
         (
             "parser:probe --format xml",
-            "Invalid value [xml] for [--format <FORMAT>].\nValid values: json, text.",
+            "invalid value `xml` for `--format <FORMAT>`\nValid values: json, text",
         ),
         (
             "parser:probe --format",
-            "Argument [--format <FORMAT>] requires a value.\nValid values: json, text.",
+            "argument `--format <FORMAT>` requires a value\nValid values: json, text",
         ),
         (
             "parser:probe --color blue",
-            "Argument [--color=<COLOR>] requires a value using [=].",
+            "argument `--color=<COLOR>` requires a value using `=`",
         ),
         (
             "parser:probe --pair one",
-            "Argument [--pair <PAIR> <PAIR>] requires 2 values; received 1.",
+            "argument `--pair <PAIR> <PAIR>` requires 2 values; received 1",
         ),
         (
             "parser:probe --many one",
-            "Argument [--many <MANY> <MANY>...] requires at least 2 values; received 1.",
+            "argument `--many <MANY> <MANY>...` requires at least 2 values; received 1",
         ),
         (
             "serve --port oops",
-            "Invalid value [oops] for [--port <PORT>].\ninvalid digit found in string",
+            "invalid value `oops` for `--port <PORT>`\ninvalid digit found in string",
         ),
         (
             "parser:probe --custom bad",
-            "Invalid value [bad] for [--custom <CUSTOM>].\nvendor detail?\n\nsecond paragraph without punctuation",
+            "invalid value `bad` for `--custom <CUSTOM>`\nvendor detail?\n\nsecond paragraph without punctuation",
         ),
         (
             "parser:probe --raw bad",
-            "Invalid value [bad] for [--raw <RAW>].\nerror: application message without punctuation",
+            "invalid value `bad` for `--raw <RAW>`\nerror: application message without punctuation",
         ),
         (
             "parser:probe --left --right",
-            "Argument [--left] cannot be used with [--right].",
+            "argument `--left` can't be used with `--right`",
         ),
     ] {
         let result = app.command(command).await;
@@ -1219,8 +1219,8 @@ async fn noninteractive_prompts_use_explicit_defaults_or_fail_without_waiting() 
     app.command("setup")
         .await
         .assert_exit_code(1)
-        .assert_error_output_contains("Cannot ask \"Name?\"")
-        .assert_error_output_contains("Supply a default");
+        .assert_error_output_contains("can't ask \"Name?\"")
+        .assert_error_output_contains("supply a default");
     for command in [
         "-n setup --defaults",
         "--no-interaction setup --defaults",
@@ -1253,11 +1253,11 @@ async fn failed_stderr_assertions_show_the_exit_code_and_stdout() {
     prompting_app()
         .command("list")
         .await
-        .assert_error_output_contains("Cannot ask");
+        .assert_error_output_contains("can't ask");
 }
 
 #[tokio::test]
-#[should_panic(expected = "Unexpected prompt")]
+#[should_panic(expected = "unexpected prompt")]
 async fn incorrect_prompt_expectations_fail_even_when_command_errors_are_expected() {
     prompting_app()
         .command("setup")
@@ -1267,7 +1267,7 @@ async fn incorrect_prompt_expectations_fail_even_when_command_errors_are_expecte
 }
 
 #[tokio::test]
-#[should_panic(expected = "Unexpected prompt")]
+#[should_panic(expected = "unexpected prompt")]
 async fn extra_questions_fail_after_expected_answers_are_used() {
     prompting_app()
         .command("setup")
@@ -1277,7 +1277,7 @@ async fn extra_questions_fail_after_expected_answers_are_used() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "did not ask these expected prompts")]
+#[should_panic(expected = "didn't ask these expected prompts")]
 async fn unused_prompt_expectations_fail_even_when_a_command_succeeds() {
     prompting_app()
         .command("list")
@@ -1287,7 +1287,7 @@ async fn unused_prompt_expectations_fail_even_when_a_command_succeeds() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "is not an option")]
+#[should_panic(expected = "isn't an option")]
 async fn a_scripted_choice_must_be_one_of_the_presented_options() {
     prompting_app()
         .command("setup")
@@ -1326,7 +1326,7 @@ async fn empty_choices_and_invalid_defaults_are_errors_in_every_mode() {
     app.command("invalid-choice")
         .await
         .assert_exit_code(1)
-        .assert_error_output_contains("is not an option");
+        .assert_error_output_contains("isn't an option");
     app.command("invalid-choice --empty -n")
         .await
         .assert_exit_code(1)

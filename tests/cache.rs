@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use laravel::Application;
-use laravel::cache::{self, CacheManager, LockTimeout, MemoryStore, Store};
+use laravel::cache::{self, CacheManager, LockStore, LockTimeout, MemoryStore, Store};
 use laravel::config::Env;
 use laravel::config::cache::StoreConfig;
 use laravel::container::Inject;
@@ -215,7 +215,7 @@ async fn named_stores_are_created_once_and_kept_apart() -> laravel::Result<()> {
             assert_eq!(manager.store("other")?.name(), "other");
 
             let missing = manager.store("dynamodb").unwrap_err();
-            assert!(missing.to_string().contains("Cache store [dynamodb] is not defined"));
+            assert!(missing.to_string().contains("cache store `dynamodb` isn't defined"));
 
             Ok(())
         })
@@ -233,11 +233,11 @@ async fn an_undefined_default_store_stops_the_application_booting() {
     }
 
     let file = boot_error("file").await;
-    assert!(file.contains("Default cache store [file] is not defined"), "{file}");
+    assert!(file.contains("default cache store `file` isn't defined"), "{file}");
 
     let array = boot_error("array").await;
     assert!(
-        array.contains("Default cache store [array] is not defined. Use [memory] for the in-memory store."),
+        array.contains("default cache store `array` isn't defined; use `memory` for the in-memory store"),
         "{array}"
     );
 }
@@ -353,14 +353,14 @@ async fn cache_clear_flushes_the_default_or_a_named_store() -> laravel::Result<(
     app.command("cache:clear")
         .await
         .assert_successful()
-        .assert_error_output_contains("Cache cleared [memory].");
+        .assert_error_output_contains("Cache cleared `memory`.");
     assert!(!app.scope(cache::has("key")).await?);
     assert!(app.scope(async { cache::store("other")?.has("key").await }).await?);
 
     let cleared = app.command("cache:clear other").await;
     cleared.assert_successful();
     assert_eq!(cleared.output(), "");
-    assert_eq!(cleared.error_output(), "Cache cleared [other].\n");
+    assert_eq!(cleared.error_output(), "Cache cleared `other`.\n");
     assert!(!app.scope(async { cache::store("other")?.has("key").await }).await?);
 
     app.command("cache:clear redis").await.assert_failed();
@@ -640,7 +640,9 @@ async fn lock_names_carry_the_prefix_and_stores_without_locks_fail() -> laravel:
         let lock = cache::store("shared")?.lock("reports", MINUTE);
         assert!(lock.acquire().await?);
         assert_eq!(
-            Store::lock_owner(&shared, "laravel_cache_reports").await?.as_deref(),
+            LockStore::lock_owner(&shared, "laravel_cache_reports")
+                .await?
+                .as_deref(),
             Some(lock.owner())
         );
 
@@ -888,11 +890,11 @@ async fn cache_prune_runs_on_any_store() -> laravel::Result<()> {
     app.command("cache:prune")
         .await
         .assert_successful()
-        .assert_error_output_contains("Expired cache entries pruned [memory].");
+        .assert_error_output_contains("Expired cache entries pruned `memory`.");
     let pruned = app.command("cache:prune discard").await;
     pruned.assert_successful();
     assert_eq!(pruned.output(), "");
-    assert_eq!(pruned.error_output(), "Expired cache entries pruned [discard].\n");
+    assert_eq!(pruned.error_output(), "Expired cache entries pruned `discard`.\n");
     assert_eq!(app.scope(cache::get::<i64>("kept")).await?, Some(1));
     Ok(())
 }

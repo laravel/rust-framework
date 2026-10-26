@@ -159,7 +159,7 @@ async fn panics_are_reported_with_where_they_happened() {
 
     let report = lines.find("error reported");
     let error = report["fields"]["error"].as_str().unwrap();
-    assert!(error.starts_with("Panic at tests/logging.rs:"), "{error}");
+    assert!(error.starts_with("panic at tests/logging.rs:"), "{error}");
     assert!(error.ends_with(": the disk is full"), "{error}");
     assert!(report["fields"].get("location").is_none(), "not the kernel's: {report}");
 }
@@ -587,7 +587,7 @@ fn command_errors_are_reported_without_duplicate_console_logs() {
             for flags in ["", " -q", " -vvv"] {
                 let result = app.command(&format!("cache:clear missing-store{flags}")).await;
                 result.assert_exit_code(1);
-                assert_eq!(result.error_output(), "Cache store [missing-store] is not defined.\n");
+                assert_eq!(result.error_output(), "cache store `missing-store` isn't defined\n");
                 assert!(result.output().is_empty());
             }
             app.scope(async { laravel::report(std::io::Error::other("separate reported failure")) })
@@ -648,7 +648,7 @@ fn a_destination_listed_twice_stops_the_application() {
 
     assert_eq!(
         error.to_string(),
-        "The `stderr` log channel is listed twice: each destination may have one channel"
+        "the `stderr` log channel is listed twice: each destination may have one channel"
     );
 
     let in_code = Application::configure()

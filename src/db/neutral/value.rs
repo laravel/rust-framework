@@ -31,6 +31,7 @@ use crate::numeric::Decimal;
 /// # Ok(()) }
 /// ```
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum Value<'a> {
     /// Boolean or SQL NULL.
     Boolean(Option<bool>),
@@ -60,50 +61,45 @@ pub enum Value<'a> {
     Timestamp(Option<Timestamp>),
     /// An exact decimal. SQLite encodes this as text and requires TEXT-affinity storage.
     Decimal(Option<Cow<'a, Decimal>>),
-    /// JSON or SQL NULL. The query returns serialization failures when it executes.
-    Json(Option<Result<serde_json::Value, Arc<serde_json::Error>>>),
+    /// JSON or SQL NULL. Build it with [`Value::json`]. If serialization failed, the query
+    /// returns that error when it executes.
+    Json(Option<EncodedJson>),
     /// A UUID, native on PostgreSQL and text on MySQL and SQLite.
     Uuid(Option<Uuid>),
     /// A ULID stored as text.
     Ulid(Option<Ulid>),
-    /// A serialization failure returned before query execution.
-    EncodingError(Arc<serde_json::Error>),
 }
 
 impl Value<'_> {
     /// Convert any serializable value to JSON, keeping errors until query execution.
     /// Use this explicitly for JSON scalars, bytes as JSON, or structs without the `db::Json` derive.
     pub fn json(value: impl serde::Serialize) -> Self {
-        Self::Json(Some(serde_json::to_value(value).map_err(Arc::new)))
+        Self::Json(Some(EncodedJson(serde_json::to_value(value).map_err(Arc::new))))
     }
 
     #[doc(hidden)]
     pub fn __enum(value: impl serde::Serialize) -> Self {
         match serde_json::to_value(value) {
             Ok(serde_json::Value::String(value)) => Self::Text(Some(Cow::Owned(value))),
-            Ok(_) => Self::EncodingError(Arc::new(serde::ser::Error::custom(
+            Ok(_) => Self::Json(Some(EncodedJson(Err(Arc::new(serde::ser::Error::custom(
                 "db::Enum requires a Serde string representation; use db::Json for other representations",
-            ))),
-            Err(error) => Self::EncodingError(Arc::new(error)),
+            )))))),
+            Err(error) => Self::Json(Some(EncodedJson(Err(Arc::new(error))))),
         }
     }
 }
 
-#[derive(Debug)]
-pub(super) struct FailedArgument(pub Arc<serde_json::Error>);
+/// The JSON that a [`Value::Json`] binds, or the error from serializing it. The query returns
+/// that error when it executes.
+#[derive(Clone, Debug)]
+pub struct EncodedJson(pub(super) Result<serde_json::Value, Arc<serde_json::Error>>);
 
-impl<DB: sqlx::Database> sqlx::Type<DB> for FailedArgument
-where
-    String: sqlx::Type<DB>,
-{
-    fn type_info() -> DB::TypeInfo {
-        <String as sqlx::Type<DB>>::type_info()
-    }
-}
-
-impl<DB: sqlx::Database> sqlx::Encode<'_, DB> for FailedArgument {
-    fn encode_by_ref(&self, _: &mut DB::ArgumentBuffer) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
-        Err(Arc::clone(&self.0).into())
+impl serde::Serialize for EncodedJson {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.0 {
+            Ok(value) => value.serialize(serializer),
+            Err(error) => Err(serde::ser::Error::custom(error)),
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 use std::any::type_name;
 use std::borrow::Cow;
 use std::fmt;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use http::{HeaderMap, StatusCode};
@@ -110,7 +111,7 @@ impl Response {
                 url: redact(&self.url),
                 status: self.status,
                 type_name: type_name::<T>(),
-                message: error.to_string(),
+                source: Arc::new(error),
                 summary: summarize(&self.body),
             })
         })

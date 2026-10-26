@@ -145,7 +145,7 @@ impl ProcessFake {
         let ran = self.ran();
         assert!(
             ran.iter().any(|process| process.command == command),
-            "Expected `{command}` to run. Ran: {:?}.",
+            "expected `{command}` to run; ran: {:?}",
             commands(&ran),
         );
 
@@ -174,7 +174,7 @@ impl ProcessFake {
         let ran = self.ran();
         assert!(
             ran.iter().any(predicate),
-            "Expected a process matching the predicate to run. Ran: {:?}.",
+            "expected a process matching the predicate to run; ran: {:?}",
             commands(&ran),
         );
 
@@ -191,7 +191,7 @@ impl ProcessFake {
         let actual = self.ran().iter().filter(|process| process.command == command).count();
         assert_eq!(
             actual, times,
-            "Expected `{command}` to run {times} time(s), but it ran {actual} time(s)."
+            "expected `{command}` to run {times} time(s), but it ran {actual} time(s)"
         );
 
         self
@@ -213,7 +213,7 @@ impl ProcessFake {
             .map(|command| command.as_ref().to_owned())
             .collect();
         let ran = self.ran();
-        assert_eq!(commands(&ran), expected, "Expected the processes to run in this order.");
+        assert_eq!(commands(&ran), expected, "expected the processes to run in this order");
 
         self
     }
@@ -238,7 +238,7 @@ impl ProcessFake {
         let ran = self.ran();
         assert!(
             ran.is_empty(),
-            "Expected no processes to run. Ran: {:?}.",
+            "expected no processes to run; ran: {:?}",
             commands(&ran)
         );
 
@@ -436,7 +436,7 @@ impl Fakes {
             Some((pattern, fake)) => fake.resolve(&pattern, process),
             None if prevent_stray_processes => Err(crate::Error::msg(
                 500,
-                format!("Attempted to run `{}` without a matching process fake", process.command),
+                format!("attempted to run `{}` without a matching process fake", process.command),
             )),
             None => Ok(FakeResult::default()),
         };
@@ -472,7 +472,7 @@ impl FakeHandler {
                     crate::Error::msg(
                         500,
                         format!(
-                            "The process fake sequence for `{pattern}` has no results left for `{}`",
+                            "the process fake sequence for `{pattern}` has no results left for `{}`",
                             process.command
                         ),
                     )

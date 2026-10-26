@@ -121,8 +121,8 @@ impl ProcessFailed {
 impl fmt::Display for ProcessFailed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.result.exit_code {
-            Some(code) => write!(f, "The command `{}` failed with exit code {code}.", self.result.command)?,
-            None => write!(f, "The command `{}` was killed by a signal.", self.result.command)?,
+            Some(code) => write!(f, "the command `{}` failed with exit code {code}", self.result.command)?,
+            None => write!(f, "the command `{}` was killed by a signal", self.result.command)?,
         }
 
         write_output(f, &self.result)
@@ -170,13 +170,13 @@ impl fmt::Display for ProcessTimedOut {
         if self.idle {
             write!(
                 f,
-                "The command `{}` produced no output for {:?} and was killed.",
+                "the command `{}` produced no output for {:?} and was killed",
                 self.result.command, self.timeout
             )?;
         } else {
             write!(
                 f,
-                "The command `{}` exceeded its timeout of {:?} and was killed.",
+                "the command `{}` exceeded its timeout of {:?} and was killed",
                 self.result.command, self.timeout
             )?;
         }
@@ -242,7 +242,7 @@ mod tests {
 
         assert_eq!(
             failed.to_string(),
-            "The command `bash import.sh` failed with exit code 2.\n\nOutput:\nImporting...\n\nError output:\nNo such file"
+            "the command `bash import.sh` failed with exit code 2\n\nOutput:\nImporting...\n\nError output:\nNo such file"
         );
         assert_eq!(failed.result().exit_code(), Some(2));
     }
@@ -265,7 +265,7 @@ mod tests {
         assert!(killed.failed());
         assert_eq!(
             killed.ensure_successful().unwrap_err().to_string(),
-            "The command `bash import.sh` was killed by a signal."
+            "the command `bash import.sh` was killed by a signal"
         );
     }
 }

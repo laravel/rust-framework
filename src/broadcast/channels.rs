@@ -1,3 +1,4 @@
+use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -32,7 +33,7 @@ impl Member {
     pub fn new(id: impl Into<String>, info: impl Serialize) -> Result<Self> {
         let id = id.into();
         if id.is_empty() {
-            return Err(Error::msg(500, "A presence member requires a nonempty ID"));
+            return Err(Error::msg(500, "a presence member requires a nonempty ID"));
         }
         Ok(Self {
             id,
@@ -45,7 +46,7 @@ type Authorize = Arc<
     dyn Fn(axum::extract::Request) -> BoxFuture<'static, std::result::Result<Option<Member>, Response>> + Send + Sync,
 >;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Private,
     Presence,
@@ -84,6 +85,16 @@ struct Route {
 pub struct Channels {
     routes: Vec<Route>,
     connection: Option<String>,
+}
+
+impl fmt::Debug for Channels {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let routes: Vec<_> = self.routes.iter().map(|route| (route.kind, &route.pattern)).collect();
+        f.debug_struct("Channels")
+            .field("routes", &routes)
+            .field("connection", &self.connection)
+            .finish()
+    }
 }
 
 impl Channels {
@@ -161,7 +172,7 @@ impl Channels {
                 .routes
                 .iter()
                 .any(|route| route.kind == kind && route.pattern == pattern),
-            "Duplicate broadcast channel pattern [{pattern}]"
+            "duplicate broadcast channel pattern `{pattern}`"
         );
         let mut names = Vec::new();
         let segments = pattern
@@ -170,15 +181,15 @@ impl Channels {
                 if let Some(name) = segment.strip_prefix('{').and_then(|name| name.strip_suffix('}')) {
                     assert!(
                         !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
-                        "Invalid broadcast channel parameter [{name}]"
+                        "invalid broadcast channel parameter `{name}`"
                     );
-                    assert!(!names.contains(&name), "Duplicate broadcast channel parameter [{name}]");
+                    assert!(!names.contains(&name), "duplicate broadcast channel parameter `{name}`");
                     names.push(name);
                     Segment::Parameter(name.to_owned())
                 } else {
                     assert!(
                         super::Channel::public(segment).is_ok(),
-                        "Invalid broadcast channel pattern [{pattern}]"
+                        "invalid broadcast channel pattern `{pattern}`"
                     );
                     Segment::Literal(segment.to_owned())
                 }
@@ -201,19 +212,19 @@ impl Channels {
         let socket = request
             .input("socket_id")
             .and_then(Value::as_str)
-            .ok_or_else(|| Error::msg(400, "Broadcast authorization requires a socket_id string"))?;
+            .ok_or_else(|| Error::msg(400, "Broadcast authorization requires a `socket_id` string."))?;
         super::validate_socket(socket)?;
         let wire = request
             .input("channel_name")
             .and_then(Value::as_str)
-            .ok_or_else(|| Error::msg(400, "Broadcast authorization requires a channel_name string"))?;
+            .ok_or_else(|| Error::msg(400, "Broadcast authorization requires a `channel_name` string."))?;
         let (kind, logical) = if wire.starts_with("private-encrypted-") {
             return Err(crate::abort(403));
         } else if let Some(name) = wire.strip_prefix("private-") {
-            super::Channel::private(name).map_err(|_| Error::msg(400, "Invalid broadcast channel name"))?;
+            super::Channel::private(name).map_err(|_| Error::msg(400, "Invalid broadcast channel name."))?;
             (Kind::Private, name)
         } else if let Some(name) = wire.strip_prefix("presence-") {
-            super::Channel::presence(name).map_err(|_| Error::msg(400, "Invalid broadcast channel name"))?;
+            super::Channel::presence(name).map_err(|_| Error::msg(400, "Invalid broadcast channel name."))?;
             (Kind::Presence, name)
         } else {
             return Err(crate::abort(403));
@@ -232,7 +243,7 @@ impl Channels {
             None => {
                 return Err(Error::msg(
                     500,
-                    format!("Broadcast connection [{connection}] is not configured"),
+                    format!("broadcast connection `{connection}` isn't configured"),
                 ));
             }
         };

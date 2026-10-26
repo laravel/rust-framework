@@ -1425,14 +1425,18 @@ The worker dispatches [events](events.md) as it runs jobs:
 | `JobProcessed` | After each attempt, with the job, its [`outcome`](#running-the-worker), and its `duration` |
 | `JobFailed` | When a job fails for good, after its `failed` hook, with the job and its `error` |
 
-Both are in `laravel::queue::events`, and their `job` field holds the job's ID, name, connection, queue, and attempt number. Listeners run in the job's context, so they see the context values it was dispatched with:
+Both are in `laravel::queue::events`, and their `job` field holds the job's ID, name, connection, queue, and attempt number. The `error` of `JobFailed` is a `laravel::Error`, so a listener can check its type with `is`. Listeners run in the job's context, so they see the context values it was dispatched with:
 
 ```rust
 use laravel::event::{Event, listener};
+use laravel::queue::JobTimedOut;
 use laravel::queue::events::JobFailed;
 
 #[listener]
 async fn alert_on_failure(event: Event<JobFailed>, slack: Inject<Slack>) -> laravel::Result<()> {
+    if event.error.is::<JobTimedOut>() {
+        return slack.post(format!("{} timed out", event.job.name)).await;
+    }
     slack.post(format!("{} failed: {}", event.job.name, event.error)).await
 }
 ```
@@ -1450,7 +1454,7 @@ A package can keep jobs somewhere else, such as Beanstalkd, by adding a driver. 
 ```rust
 use std::time::Duration;
 
-use laravel::queue::{Driver, ReservedJob};
+use laravel::queue::{Driver, Reservation, ReservedJob};
 
 pub struct BeanstalkdDriver { /* a client */ }
 pub struct BeanstalkdJob { /* the reserved job's ID, tube, and body */ }
@@ -1476,9 +1480,9 @@ impl ReservedJob for BeanstalkdJob {
     fn payload(&self) -> &str { /* ... */ }
     fn attempts(&self) -> u32 { /* ... */ }
 
-    async fn renew(&self) -> laravel::Result<bool> { /* touch the job... */ }
-    async fn delete(&self) -> laravel::Result<bool> { /* delete the job... */ }
-    async fn release(&self, delay: Duration) -> laravel::Result<bool> { /* release the job with the delay... */ }
+    async fn renew(&self) -> laravel::Result<Reservation> { /* touch the job... */ }
+    async fn delete(&self) -> laravel::Result<Reservation> { /* delete the job... */ }
+    async fn release(&self, delay: Duration) -> laravel::Result<Reservation> { /* release the job with the delay... */ }
 }
 ```
 
@@ -1493,7 +1497,7 @@ The worker applies the retry rules and tells the reserved job what to do. A driv
 - **Stopping.** `reserve` may wait for a job to arrive, as a long poll does. When the worker receives `SIGTERM` or `SIGINT`, it drops a pending `reserve`. A job reserved at that moment isn't run, and becomes available again once its reservation lapses.
 - **Pausing.** The worker leaves [paused queues](#pausing-queues) out of the queues it passes to `reserve`, and doesn't call `reserve` while all of them are paused. A driver doesn't need to handle pauses itself.
 - **Attempts.** `attempts` counts every reservation of the job, this one included. A release keeps the count, so the next reservation adds one to it.
-- **Ownership.** `renew`, `delete`, and `release` return `false` when the reservation lapsed and another worker took the job, so this worker leaves the job alone.
+- **Ownership.** `renew`, `delete`, and `release` return `Reservation::Held` when the job was still this worker's, and `Reservation::Lost` when the reservation lapsed and another worker took the job, so this worker leaves the job alone.
 - **Failed jobs.** By default, `fail` deletes the job and returns `Failed::Removed`, and the worker keeps the job in the failed jobs table. A backend that keeps failed jobs itself overrides `fail` to record the failure there and return `Failed::Kept`. Return `Failed::Lost` when another worker took the job.
 
 Register the driver by name in your service provider's `register` method, or in your application's `with_queue`:

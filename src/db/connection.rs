@@ -9,7 +9,7 @@ use crate::{Error, Result};
 
 use super::query::Source;
 use super::routing::RoutingState;
-use super::{Backend, Entry, Query, Transaction};
+use super::{Backend, Driver, Entry, Query, Transaction};
 
 /// A cheap, cloneable handle to a logical connection's lazy reader and writer pools.
 pub struct Connection<DB: Backend> {
@@ -22,7 +22,7 @@ impl<DB: Backend> Connection<DB> {
         if !DB::accepts(&entry.config.source) {
             return Err(Error::msg(
                 500,
-                format!("Database connection `{}` does not use {}", entry.name, DB::NAME),
+                format!("database connection `{}` doesn't use {}", entry.name, DB::NAME),
             ));
         }
 
@@ -117,7 +117,7 @@ impl<DB: Backend> Connection<DB> {
 
     /// Begin a transaction pinned to one writer connection. Use `transaction.query` for participating queries.
     /// Inside another connection's transaction closure, the new transaction is a separate physical transaction.
-    /// Its after-commit and after-rollback callbacks follow its own outcome. Use `Transaction::begin` to nest.
+    /// Its after-commit callbacks follow its own outcome. Use `Transaction::begin` to nest.
     /// Canceling the creation discards the physical connection instead of returning uncertain state to the pool.
     ///
     /// # Errors
@@ -128,7 +128,7 @@ impl<DB: Backend> Connection<DB> {
             return Err(Error::msg(
                 500,
                 format!(
-                    "Database connection `{}` already has a transaction open around this one; \
+                    "database connection `{}` already has a transaction open around this one; \
                      nest with `Transaction::begin` instead",
                     self.entry.name
                 ),
@@ -263,15 +263,15 @@ impl<DB: Backend> Connection<DB> {
         String: for<'r> sqlx::Decode<'r, DB> + sqlx::Type<DB>,
         usize: sqlx::ColumnIndex<DB::Row>,
     {
-        let sql = match DB::NAME {
-            "SQLite" => "SELECT sqlite_version()",
-            _ => "SELECT version()",
+        let sql = match DB::DRIVER {
+            Driver::Sqlite => "SELECT sqlite_version()",
+            Driver::Postgres | Driver::MySql => "SELECT version()",
         };
         self.query(sql)
             .use_write_connection()
             .scalar()
             .await?
-            .ok_or_else(|| Error::msg(500, "Database server returned no version"))
+            .ok_or_else(|| Error::msg(500, "database server returned no version"))
     }
 }
 

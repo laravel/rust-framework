@@ -571,7 +571,7 @@ async fn cache_prune_deletes_expired_values_and_locks() -> laravel::Result<()> {
     app.command("cache:prune database")
         .await
         .assert_successful()
-        .assert_error_output_contains("Expired cache entries pruned [database].");
+        .assert_error_output_contains("Expired cache entries pruned `database`.");
 
     assert_eq!(count_rows(&app, "omega_cache").await?, 1);
     assert_eq!(count_rows(&app, "omega_cache_locks").await?, 1);

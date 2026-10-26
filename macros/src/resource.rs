@@ -87,7 +87,7 @@ fn listed_actions(module: &[&Ident], handlers: Vec<&Ident>) -> syn::Result<Token
             return Err(syn::Error::new_spanned(
                 handler,
                 format!(
-                    "`{name}` isn't a resource action: they're `index`, `create`, `store`, `show`, `edit`, `update` and `destroy`. Register other handlers with `route.get(..)` and the like"
+                    "`{name}` isn't a resource action: they're `index`, `create`, `store`, `show`, `edit`, `update` and `destroy`; register other handlers with `route.get(..)` and the like"
                 ),
             ));
         }

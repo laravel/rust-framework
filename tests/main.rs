@@ -3,6 +3,7 @@
 
 mod support;
 
+mod authentication;
 mod base_path;
 mod boot;
 mod broadcast;

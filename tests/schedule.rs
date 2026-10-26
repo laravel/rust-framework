@@ -213,7 +213,7 @@ async fn clear_cache_is_targeted_and_old_owners_cannot_release_replacement_locks
     let cleared = apps[1].command("schedule:clear-cache").await;
     cleared.assert_successful();
     assert_eq!(cleared.output(), "");
-    assert_eq!(cleared.error_output(), "Overlap lock cleared [sync].\n");
+    assert_eq!(cleared.error_output(), "Overlap lock cleared `sync`.\n");
     let second = tokio::spawn({
         let app = apps[1].clone();
         async move { app.command("schedule:run").await }
@@ -1641,9 +1641,9 @@ async fn concurrent_failures_preserve_all_console_diagnostics_and_quiet_suppress
         .await
         .expect("console messages must drain while concurrent tasks run");
     result.assert_exit_code(1);
-    assert!(!result.error_output().contains("Running ["));
+    assert!(!result.error_output().contains("Running `"));
     for index in 0..80 {
-        result.assert_error_output_contains(&format!("Task failed [task-{index}]: failure-{index}"));
+        result.assert_error_output_contains(&format!("task `task-{index}` failed: failure-{index}"));
     }
 }
 
@@ -1714,5 +1714,5 @@ fn invalid_times_and_process_options_fail_at_startup() {
         })
         .try_create()
         .unwrap_err();
-    assert!(error.to_string().contains("pass its arguments separately with [args]"));
+    assert!(error.to_string().contains("pass its arguments separately with `args`"));
 }

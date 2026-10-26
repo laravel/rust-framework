@@ -83,7 +83,7 @@ impl Setup {
                 "empty-multiple" => vec![],
                 _ => vec![Feature::Queues, Feature::Mail],
             })
-            .validate(move |values: &Vec<Feature>| {
+            .validate(move |values: &[Feature]| {
                 assert_eq!(values.first(), Some(&Feature::Mail));
                 if reject { Err("Features rejected.") } else { Ok(()) }
             })
@@ -202,12 +202,12 @@ async fn typed_defaults_and_scripted_answers_have_the_same_behavior() {
 async fn typed_defaults_are_validated_and_missing_defaults_fail_without_waiting() {
     for (case, message) in [
         ("duplicate-menu", "unique option values"),
-        ("missing-default", "is not an option"),
+        ("missing-default", "isn't an option"),
         ("rejected-default", "Use staging"),
-        ("no-default", "Supply a default"),
-        ("missing-multiple", "is not an option"),
+        ("no-default", "supply a default"),
+        ("missing-multiple", "isn't an option"),
         ("duplicate-multiple", "selected more than once"),
-        ("empty-multiple", "Input required"),
+        ("empty-multiple", "input required"),
         ("rejected-multiple", "Features rejected"),
     ] {
         app()
@@ -241,10 +241,10 @@ async fn incorrect_typed_answers_fail_automatically_with_useful_diagnostics() {
     .await;
     assert!(wrong_enum.contains("Environment?"));
     assert!(wrong_enum.contains(
-        "expected value type integration::console_choices::Environment, received integration::console_choices::Feature"
+        "expected value type `integration::console_choices::Environment`, received `integration::console_choices::Feature`"
     ));
     for (answer, message) in [
-        (Environment::Missing, "is not an option"),
+        (Environment::Missing, "isn't an option"),
         (Environment::Production, "Use staging"),
     ] {
         assert!(
@@ -259,9 +259,9 @@ async fn incorrect_typed_answers_fail_automatically_with_useful_diagnostics() {
         );
     }
     for (answers, message) in [
-        (vec![Feature::Missing], "is not an option"),
+        (vec![Feature::Missing], "isn't an option"),
         (vec![Feature::Mail, Feature::Mail], "selected more than once"),
-        (vec![], "Input required"),
+        (vec![], "input required"),
     ] {
         assert!(
             failure(
@@ -283,7 +283,7 @@ async fn incorrect_typed_answers_fail_automatically_with_useful_diagnostics() {
             .expects_multiselect("Features?", Vec::<Environment>::new()),
     )
     .await;
-    assert!(empty_wrong_type.contains("expected value type alloc::vec::Vec<integration::console_choices::Feature>, received alloc::vec::Vec<integration::console_choices::Environment>"));
+    assert!(empty_wrong_type.contains("expected value type `alloc::vec::Vec<integration::console_choices::Feature>`, received `alloc::vec::Vec<integration::console_choices::Environment>`"));
     let wrong_number = failure(
         app()
             .command("typed-setup")
@@ -293,7 +293,7 @@ async fn incorrect_typed_answers_fail_automatically_with_useful_diagnostics() {
             .expects_choice("Record?", 20u32),
     )
     .await;
-    assert!(wrong_number.contains("expected value type u64, received u32"));
+    assert!(wrong_number.contains("expected value type `u64`, received `u32`"));
 }
 
 #[tokio::test]
@@ -306,7 +306,7 @@ async fn unmet_expectations_explain_why_the_command_missed_them() {
     )
     .await;
     assert!(
-        invalid_default.contains("Invalid choice for \"Environment?\": value of type"),
+        invalid_default.contains("invalid choice for \"Environment?\": value of type"),
         "{invalid_default}"
     );
     let invalid_argument = failure(
@@ -315,9 +315,9 @@ async fn unmet_expectations_explain_why_the_command_missed_them() {
             .expects_question("Name?", "Taylor"),
     )
     .await;
-    assert!(invalid_argument.contains("did not ask"), "{invalid_argument}");
+    assert!(invalid_argument.contains("didn't ask"), "{invalid_argument}");
     assert!(
-        invalid_argument.contains("exit code: 2") && invalid_argument.contains("Unexpected argument [--unknown]."),
+        invalid_argument.contains("exit code: 2") && invalid_argument.contains("unexpected argument `--unknown`"),
         "{invalid_argument}"
     );
 }
@@ -373,7 +373,7 @@ async fn concurrent_invocations_and_unused_typed_expectations_remain_isolated() 
                 .expects_choice("Environment?", Environment::Staging)
         )
         .await
-        .contains("did not ask")
+        .contains("didn't ask")
     );
 }
 
@@ -439,7 +439,7 @@ async fn caught_typed_errors_fail_expectations_and_optional_empty_answers_keep_t
             application
                 .command("caught-selection")
                 .expects_choice("Environment?", Environment::Missing),
-            "is not an option",
+            "isn't an option",
         ),
         (
             application
@@ -469,6 +469,6 @@ async fn caught_typed_errors_fail_expectations_and_optional_empty_answers_keep_t
                 .expects_multiselect("Features?", Vec::<Feature>::new())
         )
         .await
-        .contains("did not ask")
+        .contains("didn't ask")
     );
 }

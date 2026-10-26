@@ -440,80 +440,26 @@ fn notice(
 }
 
 #[tokio::test]
-async fn rollback_callbacks_survive_savepoint_release_and_preserve_depth_and_fifo_order() -> laravel::Result<()> {
-    let connection = connection()?;
-    let log = Arc::new(Mutex::new(Vec::new()));
-    let mut root = connection.begin().await?;
-    root.after_rollback(notice(&log, "root"))?;
-    let mut first = root.begin().await?;
-    first.after_rollback(notice(&log, "first"))?;
-    let grandchild = first.begin().await?;
-    grandchild.after_rollback(notice(&log, "grandchild"))?;
-    grandchild.commit().await?;
-    first.commit().await?;
-    let second = root.begin().await?;
-    second.after_rollback(notice(&log, "second-1"))?;
-    second.after_rollback(notice(&log, "second-2"))?;
-    second.commit().await?;
-    root.rollback().await?;
-    assert_eq!(
-        *log.lock().unwrap(),
-        ["grandchild", "first", "second-1", "second-2", "root"]
-    );
-
-    let mut root = connection.begin().await?;
-    root.after_rollback(notice(&log, "discard-on-commit"))?;
-    let child = root.begin().await?;
-    child.after_rollback(notice(&log, "partial"))?;
-    child.rollback().await?;
-    root.commit().await?;
-    assert_eq!(log.lock().unwrap().last(), Some(&"partial"));
-    let abandoned = connection.begin().await?;
-    abandoned.after_rollback(notice(&log, "discard-on-drop"))?;
-    drop(abandoned);
-    db::after_rollback(notice(&log, "no-transaction")).await?;
-    assert_eq!(log.lock().unwrap().len(), 6);
-    Ok(())
-}
-
-#[tokio::test]
-async fn global_rollback_callbacks_release_the_writer_and_keep_failed_commit_errors_distinct() -> laravel::Result<()> {
+async fn failed_commits_return_the_database_error_discard_callbacks_and_release_the_writer() -> laravel::Result<()> {
     let connection = connection()?;
     connection.query("CREATE TABLE parents (id INTEGER PRIMARY KEY); CREATE TABLE children (parent INTEGER REFERENCES parents(id) DEFERRABLE INITIALLY DEFERRED)").unprepared().await?;
-    let callbacks = Arc::new(AtomicUsize::new(0));
+    let log = Arc::new(Mutex::new(Vec::new()));
     let result = connection
         .transaction(async |tx| {
-            let callbacks = Arc::clone(&callbacks);
-            let connection = connection.clone();
-            db::after_rollback(move || async move {
-                assert_eq!(
-                    connection
-                        .query("SELECT COUNT(*) FROM children")
-                        .scalar::<i64>()
-                        .await?,
-                    Some(0)
-                );
-                callbacks.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            })
-            .await?;
+            db::after_commit(notice(&log, "commit")).await?;
             tx.query("INSERT INTO children VALUES (999)").insert().await?;
             Ok(())
         })
         .await;
     assert!(result.unwrap_err().is::<sqlx::Error>());
-    assert_eq!(callbacks.load(Ordering::SeqCst), 1);
-    let attempts = Arc::new(AtomicUsize::new(0));
-    let error = connection
-        .transaction_with_attempts(3, async |tx| {
-            attempts.fetch_add(1, Ordering::SeqCst);
-            tx.after_rollback(|| async { Err(sqlx::Error::Io(std::io::ErrorKind::BrokenPipe.into()).into()) })?;
-            Err::<(), _>(laravel::Error::msg(500, "body fails"))
-        })
-        .await
-        .unwrap_err();
-    assert!(error.is::<db::AfterRollbackError>());
-    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert!(log.lock().unwrap().is_empty());
+    assert_eq!(
+        connection
+            .query("SELECT COUNT(*) FROM children")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
     Ok(())
 }
 
@@ -543,7 +489,7 @@ async fn before_transaction_guards_observe_physical_depth_and_can_prevent_begin(
 }
 
 #[tokio::test]
-async fn locked_table_errors_retry_the_root_and_drain_only_failed_attempt_rollback_callbacks() -> laravel::Result<()> {
+async fn locked_table_errors_retry_the_root_and_run_only_the_final_attempt_callbacks() -> laravel::Result<()> {
     let directory = tempfile::tempdir()?;
     let config = ConnectionConfig::sqlite(
         sqlx::sqlite::SqliteConnectOptions::new()
@@ -564,8 +510,12 @@ async fn locked_table_errors_retry_the_root_and_drain_only_failed_attempt_rollba
         .transaction_with_attempts(3, async |tx| {
             attempts.fetch_add(1, Ordering::SeqCst);
             let mut reader = reader.lock().unwrap().take();
-            let callback = notice(&log, "rolled-back-attempt");
-            tx.after_rollback(callback)?;
+            let label = if reader.is_some() {
+                "failed-attempt"
+            } else {
+                "final-attempt"
+            };
+            db::after_commit(notice(&log, label)).await?;
             if let Some(reader) = &mut reader {
                 reader
                     .query("CREATE INDEX locked_index ON records (value)")
@@ -591,7 +541,7 @@ async fn locked_table_errors_retry_the_root_and_drain_only_failed_attempt_rollba
         })
         .await?;
     assert_eq!(attempts.into_inner(), 2);
-    assert_eq!(*log.lock().unwrap(), ["rolled-back-attempt"]);
+    assert_eq!(*log.lock().unwrap(), ["final-attempt"]);
     assert_eq!(
         connection.query("SELECT value FROM records").scalar::<i64>().await?,
         Some(11)
@@ -623,7 +573,6 @@ async fn canceled_savepoint_finish_invalidates_the_parent_and_never_drains_callb
     for (commit, rollback_parent) in [(true, false), (false, false), (true, true), (false, true)] {
         let mut parent = connection.begin().await?;
         parent.after_commit(notice(&log, "commit")).await?;
-        parent.after_rollback(notice(&log, "rollback"))?;
         parent
             .query("INSERT INTO omega_canceled_finish VALUES (7)")
             .insert()
@@ -794,8 +743,6 @@ async fn postgres_replays_only_opted_in_queries_and_literals_ignore_string_escap
         .statement()
         .await?;
     let mut tx = connection.begin().await?;
-    let rollback_log = Arc::new(Mutex::new(Vec::new()));
-    tx.after_rollback(notice(&rollback_log, "rollback"))?;
     assert!(
         tx.query("SELECT omega_disconnect_once()")
             .retry_on_lost_connection()
@@ -804,7 +751,6 @@ async fn postgres_replays_only_opted_in_queries_and_literals_ignore_string_escap
             .is_err()
     );
     tx.rollback().await?;
-    assert!(rollback_log.lock().unwrap().is_empty());
     assert_eq!(
         connection
             .query("SELECT last_value FROM omega_disconnect_sequence")

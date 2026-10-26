@@ -5,10 +5,12 @@ use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Attribute, Data, DeriveInput, Expr, Fields, LitInt, LitStr, Token, Type};
 
+use crate::syntax::option_inner;
+
 #[derive(Default)]
 struct Names {
     rename: Option<String>,
-    rename_all: Option<String>,
+    rename_all: Option<LitStr>,
     aliases: Vec<String>,
     skip: bool,
 }
@@ -19,19 +21,19 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new_spanned(
             &input,
-            "Validate requires a struct with named fields",
+            "`Validate` requires a struct with named fields",
         ));
     };
     let Fields::Named(fields) = &data.fields else {
         return Err(syn::Error::new_spanned(
             &input,
-            "Validate requires a struct with named fields",
+            "`Validate` requires a struct with named fields",
         ));
     };
     let mut declarations = Vec::new();
     for field in &fields.named {
         let names_field = names(&field.attrs)?;
-        let (nullable, ty) = inner(&field.ty);
+        let (nullable, ty) = option_inner(&field.ty).map_or((false, &field.ty), |ty| (true, ty));
         let mut parsed = ParsedRules::default();
         for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("validate")) {
             if matches!(&attr.meta, syn::Meta::Path(_)) {
@@ -64,19 +66,19 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
         let original = ident.to_string().trim_start_matches("r#").to_owned();
         let field_name = match names_field.rename {
             Some(name) => name,
-            None => rename(&original, container.rename_all.as_deref())?,
+            None => rename(&original, container.rename_all.as_ref())?,
         };
         if field_name.contains('.') || names_field.aliases.iter().any(|alias| alias.contains('.')) {
             return Err(syn::Error::new_spanned(
                 field,
-                "literal dotted input names are not supported by Validate",
+                "`Validate` doesn't support literal dotted input names",
             ));
         }
         parsed.infer_string(ty);
         if parsed.nested && parsed.each.is_some() {
             return Err(syn::Error::new_spanned(
                 field,
-                "use nested for an object or each for a list, not both",
+                "use `nested` for an object or `each` for a list, not both",
             ));
         }
         let nested = if parsed.nested {
@@ -86,8 +88,8 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             quote!()
         };
         let each = if let Some(entries) = parsed.each.take() {
-            let item = list_item(ty).ok_or_else(|| syn::Error::new_spanned(field, "each requires a Vec field"))?;
-            let (nullable_item, item) = inner(item);
+            let item = list_item(ty).ok_or_else(|| syn::Error::new_spanned(field, "`each` requires a `Vec` field"))?;
+            let (nullable_item, item) = option_inner(item).map_or((false, item), |item| (true, item));
             let each = match entries {
                 None => {
                     add_bound(item, &input.ident, &mut input.generics);
@@ -98,7 +100,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
                     if entries.each.is_some() || entries.nested {
                         return Err(syn::Error::new_spanned(
                             field,
-                            "use a validated item struct for nested each rules",
+                            "use a validated item struct for nested `each` rules",
                         ));
                     }
                     entries.infer_string(item);
@@ -207,9 +209,10 @@ impl Parse for Entry {
         if let Expr::Assign(assign) = &expression {
             return Err(match unknown_rule_name(&assign.left) {
                 Some(name) => unknown_rule(name),
-                None => {
-                    syn::Error::new_spanned(expression, "custom rules must be Rust expressions, such as Slug::new()")
-                }
+                None => syn::Error::new_spanned(
+                    expression,
+                    "custom rules must be Rust expressions, such as `Slug::new()`",
+                ),
             });
         }
         Ok(Self::Custom(expression))
@@ -539,7 +542,7 @@ fn check_scheme(scheme: &LitStr) -> syn::Result<()> {
     {
         return Err(syn::Error::new_spanned(
             scheme,
-            "expected a scheme such as https, without ://",
+            "expected a scheme such as `https`, without `://`",
         ));
     }
     Ok(())
@@ -772,9 +775,19 @@ impl ParsedRules {
     }
 
     fn infer_string(&mut self, ty: &Type) {
-        if matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "String"))
-            && !self.builtins.contains("string")
-        {
+        let Type::Path(path) = ty else { return };
+        let Some(segment) = path.path.segments.last() else {
+            return;
+        };
+
+        if segment.ident == "Password" {
+            self.rules.insert(
+                self.required_position,
+                quote!(::laravel::validation::Rule::custom(
+                    ::laravel::validation::__PasswordType
+                )),
+            );
+        } else if segment.ident == "String" && !self.builtins.contains("string") {
             self.rules.insert(
                 self.required_position,
                 quote!(::laravel::validation::Rule::custom(::laravel::validation::__StringType)),
@@ -874,18 +887,6 @@ fn list_item(ty: &Type) -> Option<&Type> {
     None
 }
 
-fn inner(ty: &Type) -> (bool, &Type) {
-    if let Type::Path(path) = ty
-        && let Some(segment) = path.path.segments.last()
-        && segment.ident == "Option"
-        && let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments
-        && let Some(syn::GenericArgument::Type(ty)) = arguments.args.first()
-    {
-        return (true, ty);
-    }
-    (false, ty)
-}
-
 fn names(attrs: &[Attribute]) -> syn::Result<Names> {
     let mut names = Names::default();
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
@@ -893,20 +894,22 @@ fn names(attrs: &[Attribute]) -> syn::Result<Names> {
             if meta.path.is_ident("rename") || meta.path.is_ident("rename_all") {
                 let mut value = None;
                 if meta.input.peek(Token![=]) {
-                    value = Some(meta.value()?.parse::<LitStr>()?.value());
+                    value = Some(meta.value()?.parse::<LitStr>()?);
                 } else {
                     meta.parse_nested_meta(|meta| {
-                        let text = meta.value()?.parse::<LitStr>()?.value();
+                        let text = meta.value()?.parse::<LitStr>()?;
                         if meta.path.is_ident("deserialize") {
                             value = Some(text);
                         }
                         Ok(())
                     })?;
                 }
-                if meta.path.is_ident("rename") {
-                    names.rename = value;
-                } else {
-                    names.rename_all = value;
+                if let Some(value) = value {
+                    if meta.path.is_ident("rename") {
+                        names.rename = Some(value.value());
+                    } else {
+                        names.rename_all = Some(value);
+                    }
                 }
             } else if meta.path.is_ident("alias") {
                 names.aliases.push(meta.value()?.parse::<LitStr>()?.value());
@@ -917,7 +920,7 @@ fn names(attrs: &[Attribute]) -> syn::Result<Names> {
                 .any(|name| meta.path.is_ident(name))
             {
                 return Err(meta.error(
-                    "Validate cannot infer input rules for this serde transformation; implement Validate manually",
+                    "`Validate` can't infer input rules for this serde transformation; implement `Validate` manually",
                 ));
             } else if meta.input.peek(Token![=]) {
                 let _: Expr = meta.value()?.parse()?;
@@ -933,7 +936,10 @@ fn names(attrs: &[Attribute]) -> syn::Result<Names> {
     Ok(names)
 }
 
-fn rename(name: &str, case: Option<&str>) -> syn::Result<String> {
+fn rename(name: &str, case: Option<&LitStr>) -> syn::Result<String> {
+    let Some(case) = case else {
+        return Ok(name.to_owned());
+    };
     let pascal = || {
         name.split('_')
             .map(|part| {
@@ -945,11 +951,11 @@ fn rename(name: &str, case: Option<&str>) -> syn::Result<String> {
             })
             .collect::<String>()
     };
-    Ok(match case {
-        None | Some("snake_case") | Some("lowercase") => name.to_owned(),
-        Some("UPPERCASE") => name.to_ascii_uppercase(),
-        Some("PascalCase") => pascal(),
-        Some("camelCase") => {
+    Ok(match case.value().as_str() {
+        "snake_case" | "lowercase" => name.to_owned(),
+        "UPPERCASE" => name.to_ascii_uppercase(),
+        "PascalCase" => pascal(),
+        "camelCase" => {
             let value = pascal();
             let mut chars = value.chars();
             chars
@@ -957,14 +963,11 @@ fn rename(name: &str, case: Option<&str>) -> syn::Result<String> {
                 .map(|first| first.to_ascii_lowercase().to_string() + chars.as_str())
                 .unwrap_or_default()
         }
-        Some("SCREAMING_SNAKE_CASE") => name.to_ascii_uppercase(),
-        Some("kebab-case") => name.replace('_', "-"),
-        Some("SCREAMING-KEBAB-CASE") => name.to_ascii_uppercase().replace('_', "-"),
-        Some(_) => {
-            return Err(syn::Error::new(
-                proc_macro2::Span::call_site(),
-                "unsupported serde rename_all convention",
-            ));
+        "SCREAMING_SNAKE_CASE" => name.to_ascii_uppercase(),
+        "kebab-case" => name.replace('_', "-"),
+        "SCREAMING-KEBAB-CASE" => name.to_ascii_uppercase().replace('_', "-"),
+        _ => {
+            return Err(syn::Error::new(case.span(), "unsupported serde rename_all convention"));
         }
     })
 }
@@ -993,6 +996,27 @@ mod tests {
         ] {
             assert!(result.contains(expected), "{expected}");
         }
+    }
+
+    #[test]
+    fn serialize_only_renames_keep_the_deserialize_name() {
+        let result = expand(syn::parse_quote!(
+            #[serde(rename_all(deserialize = "camelCase"))]
+            #[serde(rename_all(serialize = "SCREAMING_SNAKE_CASE"))]
+            struct Input {
+                #[serde(rename(deserialize = "mail"))]
+                #[serde(rename(serialize = "email_address"))]
+                #[validate(required)]
+                email: String,
+                #[validate(required)]
+                first_name: String,
+            }
+        ))
+        .unwrap()
+        .to_string();
+
+        assert!(result.contains(". field (\"mail\""), "{result}");
+        assert!(result.contains(". field (\"firstName\""), "{result}");
     }
 
     #[test]
@@ -1032,7 +1056,7 @@ mod tests {
             ),
             (
                 quote!(#[validate(Slug = 3)]),
-                "custom rules must be Rust expressions, such as Slug::new()",
+                "custom rules must be Rust expressions, such as `Slug::new()`",
             ),
             (quote!(#[validate(max_length)]), "expected `max_length = 10`"),
             (quote!(#[validate(max_length = "10")]), "expected `max_length = 10`"),

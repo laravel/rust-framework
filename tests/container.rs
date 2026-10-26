@@ -364,7 +364,7 @@ async fn failed_builds_are_reported_and_tried_again() {
         .header("accept", "application/json")
         .await
         .assert_server_error()
-        .assert_see("Building `integration::container::Database`, registered by the application, failed")
+        .assert_see("building `integration::container::Database`, registered by the application, failed")
         .assert_see("database refused");
     assert_eq!(reports.load(Ordering::SeqCst), 1);
 
@@ -490,7 +490,7 @@ async fn the_application_gives_out_the_services_its_handlers_get() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "There's no `integration::container::Database` service")]
+#[should_panic(expected = "there's no `integration::container::Database` service")]
 async fn the_application_names_a_missing_service() {
     app(|_| {}).resolve::<Database>().await;
 }
@@ -888,7 +888,7 @@ async fn the_applications_failing_boot_fails_the_boot() {
 
     let error = app.boot().await.expect_err("booting should fail").to_string();
     assert!(
-        error.contains("Booting the application failed: invalid digit found in string"),
+        error.contains("booting the application failed: invalid digit found in string"),
         "{error}"
     );
 }
@@ -924,7 +924,7 @@ async fn missing_dependencies_fail_their_resolution() {
 
     assert!(
         error.contains(
-            "There's no `integration::container::Database` service, which `integration::container::Mailer` needs"
+            "there's no `integration::container::Database` service, which `integration::container::Mailer` needs"
         ),
         "{error}"
     );
@@ -1333,15 +1333,15 @@ async fn panicking_factories_fail_every_resolution() {
         let error = resolve_error::<Pool>(&app).await.to_string();
         assert!(
             error.starts_with(
-                "Building `integration::container::Pool`, registered by `integration::container::Panics`, failed: \
-                 Panic at tests/container.rs:"
+                "building `integration::container::Pool`, registered by `integration::container::Panics`, failed: \
+                 panic at tests/container.rs:"
             ),
             "{error}"
         );
         assert!(error.ends_with(": no connection"), "{error}");
 
         let error = resolve_error::<Exports>(&app).await.to_string();
-        assert!(error.contains("Panic at tests/container.rs:"), "{error}");
+        assert!(error.contains("panic at tests/container.rs:"), "{error}");
         assert!(error.ends_with(": no exports"), "{error}");
     }
 }
@@ -1365,7 +1365,7 @@ async fn failing_factories_fail_their_resolution_but_not_the_boot() {
 
     assert!(
         error.contains(
-            "Building `integration::container::Database`, registered by `integration::container::Unreachable`, failed: connection refused"
+            "building `integration::container::Database`, registered by `integration::container::Unreachable`, failed: connection refused"
         ),
         "{error}"
     );
@@ -1388,7 +1388,7 @@ async fn failing_boots_fail_every_time() {
     for _ in 0..2 {
         let error = app.boot().await.expect_err("booting should fail").to_string();
         assert!(
-            error.contains("Booting `integration::container::FailsToBoot` failed: the license expired"),
+            error.contains("booting `integration::container::FailsToBoot` failed: the license expired"),
             "{error}"
         );
     }
@@ -1420,7 +1420,7 @@ async fn boot_failures_keep_their_causes_and_reach_typed_reporters() {
                 builder = builder.with_providers(|providers| {
                     providers.add(FailingProvider);
                 });
-                (io::ErrorKind::PermissionDenied, "provider denied", "Booting `")
+                (io::ErrorKind::PermissionDenied, "provider denied", "booting `")
             }
             _ => {
                 builder = builder.booted(|_| async move {
@@ -1432,7 +1432,7 @@ async fn boot_failures_keep_their_causes_and_reach_typed_reporters() {
                 (
                     io::ErrorKind::InvalidData,
                     "application invalid",
-                    "Booting the application failed",
+                    "booting the application failed",
                 )
             }
         };
@@ -1484,8 +1484,8 @@ async fn dependent_factory_failures_keep_startup_and_anyhow_context() {
     assert_eq!(
         chain,
         [
-            "Building `integration::container::Pool`, registered by the application, failed",
-            "Building `integration::container::Database`, registered by the application, failed",
+            "building `integration::container::Pool`, registered by the application, failed",
+            "building `integration::container::Database`, registered by the application, failed",
             "Connecting to the primary database",
             "connection refused",
         ]
@@ -1493,8 +1493,8 @@ async fn dependent_factory_failures_keep_startup_and_anyhow_context() {
     assert_eq!(
         first.to_string(),
         concat!(
-            "Building `integration::container::Pool`, registered by the application, failed: ",
-            "Building `integration::container::Database`, registered by the application, failed: ",
+            "building `integration::container::Pool`, registered by the application, failed: ",
+            "building `integration::container::Database`, registered by the application, failed: ",
             "Connecting to the primary database",
         )
     );
@@ -1709,7 +1709,7 @@ async fn boot_hooks_may_resolve_from_the_context() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "The application failed to boot")]
+#[should_panic(expected = "the application failed to boot")]
 async fn test_requests_panic_when_booting_fails() {
     app(|providers| {
         providers.add(FailsToBoot);
@@ -1733,7 +1733,7 @@ async fn missing_services_are_server_errors() {
         .header("accept", "application/json")
         .await
         .assert_server_error()
-        .assert_see("There's no `integration::container::Database` service");
+        .assert_see("there's no `integration::container::Database` service");
 }
 
 struct Signed;

@@ -83,7 +83,7 @@ async fn failing_boot_hooks_are_named() {
 
     assert!(
         error.starts_with(
-            "Booting `integration::boot::NeedsMailer` failed: There's no `integration::boot::Mailer` service"
+            "booting `integration::boot::NeedsMailer` failed: there's no `integration::boot::Mailer` service"
         ),
         "{error}"
     );
@@ -103,7 +103,7 @@ async fn boot_hooks_that_panic_are_named_with_where_they_panicked() {
     let error = app.boot().await.unwrap_err().to_string();
 
     assert!(
-        error.starts_with("Booting the application failed: Panic at tests/boot.rs:"),
+        error.starts_with("booting the application failed: panic at tests/boot.rs:"),
         "{error}"
     );
     assert!(error.contains("the mailer is missing"), "{error}");

@@ -118,7 +118,7 @@ impl QueueFake {
             .map(|record| Pushed {
                 job: serde_json::from_value(record.payload.data).unwrap_or_else(|error| {
                     panic!(
-                        "The job `{}` couldn't be decoded from its payload: {error}",
+                        "the job `{}` couldn't be decoded from its payload: {error}",
                         type_name::<J>()
                     )
                 }),
@@ -141,7 +141,7 @@ impl QueueFake {
     pub fn assert_pushed<J: Job>(&self) -> &Self {
         assert!(
             self.count::<J>() > 0,
-            "Expected job `{}` to be pushed at least once. Recorded jobs: {:?}.",
+            "expected job `{}` to be pushed at least once; recorded jobs: {:?}",
             type_name::<J>(),
             self.recorded_names(),
         );
@@ -159,7 +159,7 @@ impl QueueFake {
         let jobs = self.pushed::<J>();
         assert!(
             jobs.iter().any(&predicate),
-            "Expected job `{}` matching the predicate. Recorded {} job(s) of this type.",
+            "expected job `{}` matching the predicate; recorded {} job(s) of this type",
             type_name::<J>(),
             jobs.len(),
         );
@@ -177,7 +177,7 @@ impl QueueFake {
         assert_eq!(
             actual,
             expected,
-            "Expected job `{}` to be pushed {expected} time(s), but recorded {actual}.",
+            "expected job `{}` to be pushed {expected} time(s), but recorded {actual}",
             type_name::<J>(),
         );
         self
@@ -205,7 +205,7 @@ impl QueueFake {
         let matching = jobs.iter().filter(|job| predicate(job)).count();
         assert!(
             matching == 0,
-            "Unexpected job `{}` matching the predicate: {matching} of {} recorded job(s) of this type match.",
+            "unexpected job `{}` matching the predicate: {matching} of {} recorded job(s) of this type match",
             type_name::<J>(),
             jobs.len(),
         );
@@ -227,7 +227,7 @@ impl QueueFake {
         let chains = self.chains(first);
         assert!(
             chains.iter().any(|chain| chain == rest),
-            "Expected job `{first}` to be pushed with the chain {rest:?}. Recorded chains of `{first}`: {chains:?}.",
+            "expected job `{first}` to be pushed with the chain {rest:?}; recorded chains of `{first}`: {chains:?}",
         );
         self
     }
@@ -242,7 +242,7 @@ impl QueueFake {
         let chains = self.chains(J::NAME);
         assert!(
             chains.iter().any(Vec::is_empty),
-            "Expected job `{}` to be pushed without a chain. Recorded chains of `{}`: {chains:?}.",
+            "expected job `{}` to be pushed without a chain; recorded chains of `{}`: {chains:?}",
             type_name::<J>(),
             J::NAME,
         );
@@ -291,7 +291,7 @@ impl QueueFake {
         let batches = self.batches();
         assert!(
             batches.iter().any(predicate),
-            "Expected a batch matching the predicate. Recorded {} batch(es).",
+            "expected a batch matching the predicate; recorded {} batch(es)",
             batches.len(),
         );
         self
@@ -307,7 +307,7 @@ impl QueueFake {
         let actual = self.recording.state().batches.len();
         assert_eq!(
             actual, expected,
-            "Expected {expected} batch(es) to be dispatched, but recorded {actual}."
+            "expected {expected} batch(es) to be dispatched, but recorded {actual}"
         );
         self
     }
@@ -326,7 +326,7 @@ impl QueueFake {
             .collect();
         assert!(
             batches.is_empty(),
-            "Expected no batches to be dispatched. Recorded batches of: {batches:?}."
+            "expected no batches to be dispatched; recorded batches of: {batches:?}"
         );
         self
     }
@@ -342,7 +342,7 @@ impl QueueFake {
         let names = self.recorded_names();
         assert!(
             names.is_empty(),
-            "Expected no jobs to be pushed. Recorded jobs: {names:?}."
+            "expected no jobs to be pushed; recorded jobs: {names:?}"
         );
         self
     }
@@ -384,7 +384,9 @@ impl fmt::Debug for QueueFake {
     }
 }
 
-/// A job a [`QueueFake`] recorded, decoded from its payload. Dereferences to the job.
+/// A job a [`QueueFake`] recorded, decoded from its payload. Dereferences to the job, but its own
+/// methods, such as `connection`, `queue`, `delay` and `chain`, take precedence over job methods
+/// with the same name, so call those through [`job`](Self::job). Job fields are unaffected.
 #[derive(Debug, Clone)]
 pub struct Pushed<J> {
     job: J,
@@ -478,7 +480,7 @@ impl JobList {
 
         Some(serde_json::from_value(job.data.clone()).unwrap_or_else(|error| {
             panic!(
-                "The chained job `{}` couldn't be decoded from its payload: {error}",
+                "the chained job `{}` couldn't be decoded from its payload: {error}",
                 type_name::<J>()
             )
         }))
@@ -530,7 +532,7 @@ impl CallbackList {
 
         Some(
             serde_json::from_value(callback.data.clone())
-                .unwrap_or_else(|error| panic!("The callback `{}` couldn't be decoded: {error}", type_name::<C>())),
+                .unwrap_or_else(|error| panic!("the callback `{}` couldn't be decoded: {error}", type_name::<C>())),
         )
     }
 }

@@ -135,11 +135,11 @@ Process::new(["bash", "import.sh"])
     .await?;
 ```
 
-Your application's environment includes the values from its `.env` file, such as `APP_KEY`. To give a process only the variables you choose, call `inherit_env(false)`. The call can go anywhere in the chain:
+Your application's environment includes the values from its `.env` file, such as `APP_KEY`. To give a process only the variables you choose, call `without_inheriting_env()`. The call can go anywhere in the chain:
 
 ```rust
 Process::new(["node", "render.js"])
-    .inherit_env(false)
+    .without_inheriting_env()
     .env("NODE_ENV", "production")
     .env("PATH", "/usr/local/bin:/usr/bin:/bin")
     .run()
@@ -280,6 +280,8 @@ use laravel::console::Signal;
 
 import.signal(Signal::Terminate)?;
 ```
+
+`signal` returns an error when the signal number isn't a valid signal, or when the process has already exited.
 
 To stop a process gracefully, call `stop` with a grace period. On Unix, `stop` sends the process `Signal::Terminate` so it can clean up, and kills it if it's still running when the grace period ends. On Windows, `stop` kills the process immediately. Like `wait`, `stop` returns the process's result:
 

@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use laravel::Application;
-use laravel::cache::{self, MemoryStore, Store};
+use laravel::cache::{self, LockStore, MemoryStore, Store};
 use laravel::config::Env;
 use laravel::config::cache::StoreConfig;
 use laravel::foundation::{ApplicationBuilder, StartupError};
@@ -56,6 +56,12 @@ impl Store for FlakyStore {
         self.check()?;
         self.values.flush().await
     }
+    fn locks(&self) -> Option<&impl LockStore> {
+        Some(self)
+    }
+}
+
+impl LockStore for FlakyStore {
     async fn acquire_lock(&self, name: &str, owner: &str, ttl: Duration) -> laravel::Result<bool> {
         self.check()?;
         self.values.acquire_lock(name, owner, ttl).await
@@ -269,7 +275,7 @@ fn invalid_failover_stores_stop_the_application_from_starting() {
     assert!(
         unknown
             .to_string()
-            .contains("Failover cache store [failover] uses store [missing], which is not defined.")
+            .contains("failover cache store `failover` uses store `missing`, which isn't defined")
     );
 
     let cycle = startup_error(&[
@@ -283,6 +289,6 @@ fn invalid_failover_stores_stop_the_application_from_starting() {
     assert!(
         empty
             .to_string()
-            .contains("Failover cache store [failover] has no stores.")
+            .contains("failover cache store `failover` has no stores")
     );
 }

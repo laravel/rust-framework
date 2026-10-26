@@ -1,3 +1,4 @@
+use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::marker::PhantomData;
 use std::pin::Pin;
@@ -14,6 +15,14 @@ pub struct PendingCommand<T> {
     connection: Connection,
     cmd: Cmd,
     reply: PhantomData<fn() -> T>,
+}
+
+impl<T> fmt::Debug for PendingCommand<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingCommand")
+            .field("connection", &self.connection)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<T> PendingCommand<T> {
@@ -50,6 +59,15 @@ pub struct PendingScript<T> {
     keys: Vec<Vec<u8>>,
     args: Vec<Vec<u8>>,
     reply: PhantomData<fn() -> T>,
+}
+
+impl<T> fmt::Debug for PendingScript<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingScript")
+            .field("connection", &self.connection)
+            .field("hash", &self.script.get_hash())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<T> PendingScript<T> {

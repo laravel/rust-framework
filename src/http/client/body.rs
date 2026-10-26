@@ -7,7 +7,7 @@ use reqwest::multipart::{self, Form};
 
 use super::attachment::{Attachment, Source};
 use super::request::SentFile;
-use super::{Error, Request};
+use super::{Error, InvalidRequest, Request};
 
 #[derive(Clone, Default)]
 pub(super) enum Payload {
@@ -60,9 +60,9 @@ impl Outgoing {
             Payload::Empty => Vec::new(),
             Payload::Form(fields) => fields.clone(),
             Payload::Bytes(_) | Payload::File(_) => {
-                return Err(Error::Invalid(
-                    "Files can't be attached to a JSON or raw body: give the other fields to `form` instead".to_owned(),
-                ));
+                return Err(Error::Invalid(InvalidRequest::new(
+                    "files can't be attached to a JSON or raw body: give the other fields to `form` instead",
+                )));
             }
         };
         let parts = attachments
@@ -111,10 +111,13 @@ impl Outgoing {
                         .file_name(attachment.file_name.clone())
                         .mime_str(&attachment.content_type())
                         .map_err(|error| {
-                            Error::Invalid(format!(
-                                "The content type of `{}` isn't valid: {error}",
-                                attachment.file_name
-                            ))
+                            Error::Invalid(
+                                InvalidRequest::new(format!(
+                                    "the content type of `{}` isn't valid",
+                                    attachment.file_name
+                                ))
+                                .with_source(error),
+                            )
                         })?;
                     form = form.part(part.name.clone(), body);
                 }
@@ -162,10 +165,10 @@ pub(super) fn encode(fields: &[(String, String)]) -> String {
 }
 
 async fn open(path: &Path) -> Result<(tokio::fs::File, u64), Error> {
-    let unreadable =
-        |error: std::io::Error| Error::Invalid(format!("The file `{}` can't be read: {error}", path.display()));
-    let file = tokio::fs::File::open(path).await.map_err(unreadable)?;
-    let length = file.metadata().await.map_err(unreadable)?.len();
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|error| unreadable(path, error))?;
+    let length = file.metadata().await.map_err(|error| unreadable(path, error))?.len();
 
     Ok((file, length))
 }
@@ -174,7 +177,11 @@ async fn read(path: &Path) -> Result<Bytes, Error> {
     tokio::fs::read(path)
         .await
         .map(Bytes::from)
-        .map_err(|error| Error::Invalid(format!("The file `{}` can't be read: {error}", path.display())))
+        .map_err(|error| unreadable(path, error))
+}
+
+fn unreadable(path: &Path, error: std::io::Error) -> Error {
+    Error::Invalid(InvalidRequest::new(format!("the file `{}` can't be read", path.display())).with_source(error))
 }
 
 impl std::fmt::Debug for Payload {

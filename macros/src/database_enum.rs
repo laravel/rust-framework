@@ -6,14 +6,14 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let Data::Enum(data) = &input.data else {
         return Err(syn::Error::new_spanned(
             &input.ident,
-            "db::Enum requires a fieldless enum",
+            "`db::Enum` requires a fieldless enum",
         ));
     };
     for variant in &data.variants {
         if !matches!(variant.fields, Fields::Unit) {
             return Err(syn::Error::new_spanned(
                 variant,
-                "db::Enum requires fieldless variants; use db::Json for associated data",
+                "`db::Enum` requires fieldless variants; use `db::Json` for associated data",
             ));
         }
     }
