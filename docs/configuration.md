@@ -257,8 +257,8 @@ pub fn configure(config: &mut Config, env: &Env) {
 
 | Field | Variable | Default |
 | --- | --- | --- |
-| `host` | `SERVER_HOST` | `127.0.0.1` |
-| `port` | `SERVER_PORT` | `8000` |
+| `host` | `SERVER_HOST` | `127.0.0.1`, or `::` on Laravel Cloud |
+| `port` | `SERVER_PORT` | `8000`, or Laravel Cloud's `PORT` |
 | `shutdown_timeout` | `SERVER_SHUTDOWN_TIMEOUT`, in seconds | 20 seconds |
 | `max_file_uploads` | `SERVER_MAX_FILE_UPLOADS`, files per request | `20` |
 | `max_input_vars` | `SERVER_MAX_INPUT_VARS`, fields other than files per form body | `1000` |
