@@ -424,6 +424,7 @@ To learn more about HTTP tests, see [Testing](testing.md).
 | `Crypt::encryptString(...)` | `laravel::crypt::encrypt_string(..)` |
 | `once(fn () => ...)` | A [`#[laravel::once]`](context.md#memoizing-with-once) function, or `laravel::once(async \|\| { .. }).await` |
 | `Inertia::render('Page', [...])`, `inertia('Page', [...])` | `inertia::render("Page", props! { .. })` |
+| `Inertia::render(...)->flash('key', $value)`, `Inertia::flash(...)->render(...)`, `Inertia::flash(...)->back()` | [`inertia::render(..)?.flash("key", value)`](inertia.md#flash-data), `inertia.flash(..).render(..)`, `inertia.flash(..).back()` |
 | `HandleInertiaRequests::share()` | `inertia::Middleware::share` |
 | `view('users.index', [...])` and Blade | `view("users.index", data! { .. })`, with Jinja templates. See [Blade templates](#translation-blade) |
 | `view(...)->with('key', $value)` | `data! { key => value }`, or `with_html` for markup |

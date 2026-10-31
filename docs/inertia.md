@@ -249,6 +249,26 @@ Ok(Redirect::back())
 
 The value can be anything that serializes to JSON. If serialization fails, as it does for a map with keys that aren't strings, `flash` returns an error.
 
+To flash data to the page you're rendering, chain `flash` onto `render`:
+
+```rust
+Ok(inertia::render("projects/Index", props! { projects })?.flash("highlight", project.id))
+```
+
+To chain the other way, take the request's `Inertia` as a handler argument. Its `flash` returns the `Inertia`, so `render` or `back` can follow:
+
+```rust
+pub async fn index(inertia: Inertia) -> Response {
+    inertia.flash("highlight", project.id).render("projects/Index", props! { projects })
+}
+
+pub async fn update(inertia: Inertia) -> HttpResponse {
+    inertia.flash("toast", "Project updated!").back()
+}
+```
+
+`back` returns to the `Referer`, or to `/` without one. Flash data waits in the session until a page renders, so it survives more than one redirect.
+
 <a name="redirects"></a>
 ### Redirects
 
