@@ -863,7 +863,7 @@ fn register(
         .register(&registrar)
         .map_err(StartupError::Queue)?;
     crate::queue::validate(&config.queue).map_err(StartupError::Queue)?;
-    crate::broadcast::validate(config).map_err(StartupError::Broadcast)?;
+    crate::broadcasting::validate(config).map_err(StartupError::Broadcast)?;
     let mail_drivers = std::mem::take(&mut registrar.mail)
         .register(config)
         .map_err(StartupError::Mail)?;
@@ -975,7 +975,7 @@ fn assemble(
     let mail = crate::mail::MailManager::new(&shared.config.mail, &mail, &shared.services.container());
     shared.services.insert(Arc::new(mail));
     shared.services.insert(Arc::new(crate::sms::Fakes::default()));
-    shared.services.insert(Arc::new(crate::notification::Fakes::default()));
+    shared.services.insert(Arc::new(crate::notifications::Fakes::default()));
     if !queue_bound {
         let manager = crate::queue::QueueManager::new(&shared.config.queue, queue, shared.services.container());
         shared.services.insert(Arc::new(manager));

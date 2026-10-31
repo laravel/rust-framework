@@ -9,7 +9,7 @@
 //! - `laravel::db::{query!, migrations!, FromRow, Json, Enum}`
 //! - `#[laravel::event::listener]` and `laravel::event::Event`
 //! - `laravel::mail::Mailable`
-//! - `#[laravel::notification]` and `#[laravel::notification::channel]`
+//! - `#[laravel::notification]` and `#[laravel::notifications::channel]`
 //! - `laravel::exceptions::Status`
 //! - `#[laravel::http::middleware]`
 //! - `#[laravel::queue::job]`, `#[laravel::queue::middleware]` and `#[laravel::queue::callback]`

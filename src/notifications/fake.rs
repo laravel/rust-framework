@@ -12,9 +12,9 @@ use crate::testing::{FakeGuard, FakeStack};
 /// Record notifications instead of sending them, for tests.
 ///
 /// ```no_run
-/// use laravel::notification;
+/// use laravel::notifications;
 /// # use laravel::mail::{Address, Message};
-/// # use laravel::notification::{Mail, Notification, ReceivesMail, ToMail};
+/// # use laravel::notifications::{Mail, Notification, ReceivesMail, ToMail};
 /// # pub struct User { pub email: String }
 /// # impl ReceivesMail for User {
 /// #     fn mail_address(&self) -> Option<Address> { Some(Address::new(&self.email)) }
@@ -26,9 +26,9 @@ use crate::testing::{FakeGuard, FakeStack};
 /// # }
 ///
 /// # async fn example(user: User) -> laravel::Result<()> {
-/// let notifications = notification::fake();
+/// let notifications = notifications::fake();
 ///
-/// notification::to(&user).send(Deployed).await?;
+/// notifications::to(&user).send(Deployed).await?;
 ///
 /// notifications.assert_sent_where::<Deployed>(|sent| {
 ///     sent.mail().is_some_and(|email| email.subject() == "Deployed") && sent.sms().is_none()
@@ -48,7 +48,7 @@ use crate::testing::{FakeGuard, FakeStack};
 /// Panics outside an application context.
 #[track_caller]
 pub fn fake() -> NotificationFake {
-    let fakes = Fakes::of(&Context::expect("laravel::notification::fake()"));
+    let fakes = Fakes::of(&Context::expect("laravel::notifications::fake()"));
 
     NotificationFake {
         recording: fakes.push(),
@@ -56,7 +56,7 @@ pub fn fake() -> NotificationFake {
 }
 
 /// Recorded notifications, with assertions by notification type. [`fake`] returns one.
-#[must_use = "bind the notification fake to a name, as in `let notifications = notification::fake();`, because dropping it restores sending, and `let _ = ..` drops it straight away"]
+#[must_use = "bind the notification fake to a name, as in `let notifications = notifications::fake();`, because dropping it restores sending, and `let _ = ..` drops it straight away"]
 pub struct NotificationFake {
     recording: FakeGuard<Recording>,
 }
@@ -103,7 +103,7 @@ impl NotificationFake {
     ///
     /// ```no_run
     /// # use laravel::mail::{Address, Message};
-    /// # use laravel::notification::{self, Mail, Notification, ReceivesMail, ToMail};
+    /// # use laravel::notifications::{self, Mail, Notification, ReceivesMail, ToMail};
     /// # pub struct User { pub email: String }
     /// # impl ReceivesMail for User {
     /// #     fn mail_address(&self) -> Option<Address> { Some(Address::new(&self.email)) }
@@ -114,9 +114,9 @@ impl NotificationFake {
     /// #     fn mail(&self, _: &User) -> laravel::Result<impl laravel::mail::Mailable> { Ok(Message::new()) }
     /// # }
     /// # async fn example(taylor: User) -> laravel::Result<()> {
-    /// let notifications = notification::fake();
+    /// let notifications = notifications::fake();
     ///
-    /// notification::to(&taylor).send(Deployed).await?;
+    /// notifications::to(&taylor).send(Deployed).await?;
     ///
     /// notifications.assert_sent_to::<Deployed>(&taylor);
     /// # Ok(()) }

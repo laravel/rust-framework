@@ -2,13 +2,13 @@
 //!
 //! A notification is a struct with [`#[notification]`](macro@crate::notification) on the impl
 //! holding its `mail`, `sms`, and `#[via(Channel)]` methods. The attribute implements
-//! [`Notification`], [`ToMail`], [`ToSms`], and [`ToChannel`] from them. `notification::to`
+//! [`Notification`], [`ToMail`], [`ToSms`], and [`ToChannel`] from them. `notifications::to`
 //! names the notifiables, and `send` or `queue` delivers the notification to each of them:
 //!
 //! ```no_run
 //! use laravel::mail::{Address, Mailable};
 //! use laravel::notification;
-//! use laravel::notification::{ReceivesMail, ReceivesSms};
+//! use laravel::notifications::{self, ReceivesMail, ReceivesSms};
 //! use laravel::sms::PhoneNumber;
 //!
 //! pub struct User { pub name: String, pub email: String, pub phone: Option<String> }
@@ -43,8 +43,8 @@
 //! }
 //!
 //! # async fn example(user: User, team: Vec<User>) -> laravel::Result<()> {
-//! notification::to(&user).send(InvoicePaid { invoice_id: 42 }).await?;
-//! notification::to(&team).queue(InvoicePaid { invoice_id: 42 }).await?;
+//! notifications::to(&user).send(InvoicePaid { invoice_id: 42 }).await?;
+//! notifications::to(&team).queue(InvoicePaid { invoice_id: 42 }).await?;
 //! # Ok(()) }
 //! ```
 
@@ -81,7 +81,7 @@ pub use self::fake::{NotificationFake, SentNotification, fake};
 ///
 /// ```
 /// use laravel::mail::{Address, Message};
-/// use laravel::notification::{Mail, Notification, ReceivesMail, ToMail};
+/// use laravel::notifications::{Mail, Notification, ReceivesMail, ToMail};
 ///
 /// # pub struct User { pub email: String }
 /// # impl ReceivesMail for User {
@@ -113,7 +113,7 @@ pub trait Notification<N>: Send + Sized {
     ///
     /// ```
     /// use laravel::mail::{Address, Message};
-    /// use laravel::notification::{Mail, Notification, ReceivesMail, ReceivesSms, Selected, Sms, ToMail, ToSms};
+    /// use laravel::notifications::{Mail, Notification, ReceivesMail, ReceivesSms, Selected, Sms, ToMail, ToSms};
     /// use laravel::sms::{self, PhoneNumber};
     ///
     /// pub struct User { pub email: String, pub phone: String, pub sms_alerts: bool }
@@ -193,7 +193,7 @@ pub trait ToSms<N> {
 ///
 /// ```
 /// use laravel::mail::Address;
-/// use laravel::notification::ReceivesMail;
+/// use laravel::notifications::ReceivesMail;
 ///
 /// pub struct User {
 ///     pub name: String,
@@ -216,7 +216,7 @@ pub trait ReceivesMail {
 /// A notifiable that receives notification text messages, such as a user.
 ///
 /// ```
-/// use laravel::notification::ReceivesSms;
+/// use laravel::notifications::ReceivesSms;
 /// use laravel::sms::PhoneNumber;
 ///
 /// pub struct User {
@@ -236,7 +236,7 @@ pub trait ReceivesSms {
 }
 
 /// A notification channel that a package adds, such as Slack. Implement it with
-/// [`#[notification::channel]`](macro@channel) on the channel's `impl`, which also registers its
+/// [`#[notifications::channel]`](macro@channel) on the channel's `impl`, which also registers its
 /// queued delivery job.
 ///
 /// The channel sends a [`Message`](Self::Message) to a [`Route`](Self::Route): where one
@@ -244,7 +244,7 @@ pub trait ReceivesSms {
 /// [`ToChannel`], and notifiables give the route with [`Receives`].
 pub trait Channel: Copy + Send + Sync + 'static {
     /// The name the queue stores the channel's delivery jobs under, which is the name
-    /// `#[notification::channel(name = "..")]` gives or the type's path. Renaming it orphans
+    /// `#[notifications::channel(name = "..")]` gives or the type's path. Renaming it orphans
     /// deliveries already queued.
     const NAME: &'static str;
 
@@ -266,14 +266,14 @@ pub trait Channel: Copy + Send + Sync + 'static {
 /// A notifiable that receives a package [`Channel`], such as a user with a Slack webhook.
 ///
 /// ```
-/// # use laravel::notification::{self, Channel};
+/// # use laravel::notifications::{self, Channel};
 /// # #[derive(Clone, Copy)]
 /// # pub struct Slack;
-/// # #[notification::channel]
+/// # #[notifications::channel]
 /// # impl Slack {
 /// #     async fn send(_webhook: String, _text: String) -> laravel::Result<()> { Ok(()) }
 /// # }
-/// use laravel::notification::Receives;
+/// use laravel::notifications::Receives;
 ///
 /// pub struct User {
 ///     pub slack_webhook: Option<String>,
@@ -305,7 +305,7 @@ pub trait ToChannel<C: Channel, N> {
 }
 
 /// Make a package notification [`Channel`] from the impl holding its async `send` function:
-/// `#[notification::channel]` or `#[notification::channel(name = "slack")]`.
+/// `#[notifications::channel]` or `#[notifications::channel(name = "slack")]`.
 ///
 /// `send` takes the route and the message, and its argument types become the channel's
 /// [`Route`](Channel::Route) and [`Message`](Channel::Message). The attribute registers the
@@ -313,7 +313,7 @@ pub trait ToChannel<C: Channel, N> {
 ///
 /// ```
 /// use laravel::http::client;
-/// use laravel::notification;
+/// use laravel::notifications;
 /// use serde::{Deserialize, Serialize};
 ///
 /// #[derive(Clone, Copy)]
@@ -330,7 +330,7 @@ pub trait ToChannel<C: Channel, N> {
 ///     }
 /// }
 ///
-/// #[notification::channel(name = "slack")]
+/// #[notifications::channel(name = "slack")]
 /// impl Slack {
 ///     async fn send(webhook: String, message: SlackMessage) -> laravel::Result<()> {
 ///         client::post(webhook).json(&message).ensure_successful().await?;
@@ -451,7 +451,7 @@ impl<T: Notification<N>, N> NotifiedBy<T> for N {
 /// ```no_run
 /// use laravel::auth::Authenticated;
 /// use laravel::mail::{Address, Message};
-/// use laravel::notification::{self, Mail, Notification, ReceivesMail, ToMail};
+/// use laravel::notifications::{self, Mail, Notification, ReceivesMail, ToMail};
 ///
 /// # pub struct User { pub email: String, pub admin: bool }
 /// # impl ReceivesMail for User {
@@ -463,10 +463,10 @@ impl<T: Notification<N>, N> NotifiedBy<T> for N {
 /// #     fn mail(&self, _: &User) -> laravel::Result<impl laravel::mail::Mailable> { Ok(Message::new()) }
 /// # }
 /// # async fn example(user: Authenticated<User>, team: Vec<User>) -> laravel::Result<()> {
-/// notification::to(&user).send(Deployed).await?;
-/// notification::to(&team).send(Deployed).await?;
-/// notification::to(&team[1..]).send(Deployed).await?;
-/// notification::to(team.iter().filter(|user| user.admin).collect::<Vec<_>>()).send(Deployed).await?;
+/// notifications::to(&user).send(Deployed).await?;
+/// notifications::to(&team).send(Deployed).await?;
+/// notifications::to(&team[1..]).send(Deployed).await?;
+/// notifications::to(team.iter().filter(|user| user.admin).collect::<Vec<_>>()).send(Deployed).await?;
 /// # Ok(()) }
 /// ```
 pub trait Notifiables<'a, N> {
@@ -508,7 +508,7 @@ impl<'a, N> Notifiables<'a, N> for &'a Authenticated<N> {
 ///
 /// ```no_run
 /// use laravel::mail::{Address, Message};
-/// use laravel::notification::{self, Mail, Notification, ReceivesMail, ToMail};
+/// use laravel::notifications::{self, Mail, Notification, ReceivesMail, ToMail};
 ///
 /// # pub struct User { pub email: String }
 /// # impl ReceivesMail for User {
@@ -520,7 +520,7 @@ impl<'a, N> Notifiables<'a, N> for &'a Authenticated<N> {
 /// #     fn mail(&self, _: &User) -> laravel::Result<impl laravel::mail::Mailable> { Ok(Message::new()) }
 /// # }
 /// # async fn example(team: Vec<User>) -> laravel::Result<()> {
-/// notification::to(&team).send(Deployed).await?;
+/// notifications::to(&team).send(Deployed).await?;
 /// # Ok(()) }
 /// ```
 pub fn to<'a, N: Sync>(notifiables: impl Notifiables<'a, N>) -> PendingNotification<'a, N> {
@@ -557,7 +557,7 @@ impl<'a, N: Sync> PendingNotification<'a, N> {
     ///
     /// ```no_run
     /// use laravel::mail::{Address, Message};
-    /// use laravel::notification::{self, Mail, Notification, ReceivesMail, ToMail};
+    /// use laravel::notifications::{self, Mail, Notification, ReceivesMail, ToMail};
     /// use laravel::time::ToSpan;
     ///
     /// # pub struct User { pub email: String }
@@ -570,7 +570,7 @@ impl<'a, N: Sync> PendingNotification<'a, N> {
     /// #     fn mail(&self, _: &User) -> laravel::Result<impl laravel::mail::Mailable> { Ok(Message::new()) }
     /// # }
     /// # async fn example(team: Vec<User>) -> laravel::Result<()> {
-    /// notification::to(&team)
+    /// notifications::to(&team)
     ///     .queue(Deployed)
     ///     .delay(5.minutes())
     ///     .on_queue("notifications")
@@ -616,7 +616,7 @@ impl<'a, N: Sync, T: Notification<N> + 'a> IntoFuture for PendingSend<'a, N, T> 
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let context = Context::expect_for("laravel::notification::send()", self.caller);
+            let context = Context::expect_for("laravel::notifications::send()", self.caller);
             let deliveries = prepare(&context, &self.notification, &self.notifiables)?;
 
             if let Some(recording) = Fakes::of(&context).active() {
@@ -679,7 +679,7 @@ impl<'a, N: Sync, T: Notification<N> + 'a> IntoFuture for PendingQueue<'a, N, T>
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let context = Context::expect_for("laravel::notification::queue()", self.caller);
+            let context = Context::expect_for("laravel::notifications::queue()", self.caller);
             let deliveries = prepare(&context, &self.notification, &self.notifiables)?;
 
             if let Some(recording) = Fakes::of(&context).active() {

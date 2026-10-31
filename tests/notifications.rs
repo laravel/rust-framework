@@ -6,8 +6,8 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::client;
 use laravel::mail::{self, Address, Mailable};
 use laravel::notification;
-use laravel::notification::{
-    Mail, Notification, Receives, ReceivesMail, ReceivesSms, Selected, Sms, ToChannel, ToMail, ToSms,
+use laravel::notifications::{
+    self, Mail, Notification, Receives, ReceivesMail, ReceivesSms, Selected, Sms, ToChannel, ToMail, ToSms,
 };
 use laravel::sms::{self, PhoneNumber};
 use laravel::time::ToSpan;
@@ -75,7 +75,7 @@ impl From<String> for WebhookMessage {
     }
 }
 
-#[notification::channel(name = "mail")]
+#[notifications::channel(name = "mail")]
 impl Webhook {
     async fn send(url: String, message: WebhookMessage) -> laravel::Result<()> {
         client::post(url).json(&message).ensure_successful().await?;
@@ -233,7 +233,7 @@ async fn each_notifiable_receives_the_channels_its_notification_picks() {
     let root = views();
     app(&root)
         .scope(async || {
-            let notifications = notification::fake();
+            let notifications = notifications::fake();
             let mut opted_out = User::new("James", Some("james@laravel.com"), Some("+15555550124"));
             opted_out.sms_alerts = false;
             let team = vec![
@@ -243,14 +243,14 @@ async fn each_notifiable_receives_the_channels_its_notification_picks() {
                 User::new("Nobody", None, None),
             ];
 
-            notification::to(&team)
+            notifications::to(&team)
                 .send(InvoicePaid {
                     invoice_id: 42,
                     amount: 25_000,
                 })
                 .await
                 .unwrap();
-            notification::to(&team[0])
+            notifications::to(&team[0])
                 .send(InvoicePaid {
                     invoice_id: 43,
                     amount: 10,
@@ -315,7 +315,7 @@ async fn sent_notifications_reach_each_provider_once_per_channel() {
                 );
             let user = Authenticated(User::new("Taylor", Some("taylor@laravel.com"), Some("+15555550123")));
 
-            notification::to(&user).send(Deployed).await.unwrap();
+            notifications::to(&user).send(Deployed).await.unwrap();
 
             let urls: Vec<String> = http.sent().iter().map(|request| request.url().to_string()).collect();
             assert_eq!(
@@ -336,8 +336,8 @@ async fn queued_notifications_queue_one_job_for_each_notifiable_and_channel() {
             let taylor = User::new("Taylor", Some("taylor@laravel.com"), Some("+15555550123"));
             let james = User::new("James", Some("james@laravel.com"), None);
 
-            notification::to(vec![&taylor, &james]).queue(Deployed).await.unwrap();
-            notification::to(&taylor)
+            notifications::to(vec![&taylor, &james]).queue(Deployed).await.unwrap();
+            notifications::to(&taylor)
                 .queue(Deployed)
                 .on_connection("sync")
                 .on_queue("notifications")
@@ -378,9 +378,9 @@ async fn a_message_that_fails_to_build_sends_and_queues_none() {
                 User::new("Bad Number", None, Some("555-0125")),
             ];
 
-            let sent = notification::to(&team[..2]).send(BrokenFor("James")).await;
-            let queued = notification::to(&team[..2]).queue(BrokenFor("James")).await;
-            let invalid = notification::to(&team[..]).send(BrokenFor("nobody")).await;
+            let sent = notifications::to(&team[..2]).send(BrokenFor("James")).await;
+            let queued = notifications::to(&team[..2]).queue(BrokenFor("James")).await;
+            let invalid = notifications::to(&team[..]).send(BrokenFor("nobody")).await;
 
             assert!(sent.unwrap_err().to_string().contains("mail.missing"));
             assert!(queued.unwrap_err().to_string().contains("mail.missing"));
@@ -397,10 +397,10 @@ async fn the_notification_fake_records_queued_notifications_instead_of_the_mail_
     app(&root)
         .scope(async || {
             let mail = mail::fake();
-            let notifications = notification::fake();
+            let notifications = notifications::fake();
             let user = User::new("Taylor", Some("taylor@laravel.com"), None);
 
-            notification::to(&user).queue(Deployed).await.unwrap();
+            notifications::to(&user).queue(Deployed).await.unwrap();
 
             notifications
                 .assert_sent_times::<Deployed>(1)
@@ -408,7 +408,7 @@ async fn the_notification_fake_records_queued_notifications_instead_of_the_mail_
             mail.assert_nothing_sent();
             drop(notifications);
 
-            notification::to(&user).queue(Deployed).await.unwrap();
+            notifications::to(&user).queue(Deployed).await.unwrap();
             mail.assert_queued_times::<mail::Message>(1);
         })
         .await;
@@ -420,10 +420,10 @@ async fn the_notification_fake_rejects_a_queue_connection_that_queueing_rejects(
     app(&root)
         .scope(async || {
             let user = User::new("Taylor", Some("taylor@laravel.com"), None);
-            let unfaked = notification::to(&user).queue(Deployed).on_connection("missing").await;
-            let notifications = notification::fake();
+            let unfaked = notifications::to(&user).queue(Deployed).on_connection("missing").await;
+            let notifications = notifications::fake();
 
-            let faked = notification::to(&user).queue(Deployed).on_connection("missing").await;
+            let faked = notifications::to(&user).queue(Deployed).on_connection("missing").await;
 
             assert!(unfaked.is_err(), "queueing accepted an unknown connection");
             assert_eq!(
@@ -450,11 +450,11 @@ async fn package_channels_send_to_each_notifiable_route() {
                 User::new("No Hook", Some("nohook@laravel.com"), None),
             ];
 
-            notification::to(&team[..])
+            notifications::to(&team[..])
                 .send(ServerDown { host: "forge" })
                 .await
                 .unwrap();
-            notification::to(&team[1])
+            notifications::to(&team[1])
                 .queue(Pinged)
                 .on_connection("sync")
                 .await
@@ -483,7 +483,7 @@ async fn package_channel_failures_fail_the_send() {
             let _http = client::fake().with("hooks.example.com/*", client::response().status(500));
             let user = User::new("James", None, None).with_webhook("https://hooks.example.com/james");
 
-            let error = notification::to(&user).send(Pinged).await.unwrap_err();
+            let error = notifications::to(&user).send(Pinged).await.unwrap_err();
 
             assert!(error.to_string().contains("500"), "{error}");
         })
@@ -495,14 +495,14 @@ async fn the_notification_fake_records_package_channel_messages_by_route() {
     let root = views();
     app(&root)
         .scope(async || {
-            let notifications = notification::fake();
+            let notifications = notifications::fake();
             let taylor =
                 User::new("Taylor", Some("taylor@laravel.com"), None).with_webhook("https://hooks.example.com/taylor");
             let other_hook =
                 User::new("Taylor", Some("taylor@laravel.com"), None).with_webhook("https://hooks.example.com/other");
             let james = User::new("James", None, None).with_webhook("https://hooks.example.com/james");
 
-            notification::to(vec![&taylor, &james])
+            notifications::to(vec![&taylor, &james])
                 .queue(ServerDown { host: "forge" })
                 .await
                 .unwrap();

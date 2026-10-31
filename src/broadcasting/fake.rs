@@ -38,12 +38,14 @@ pub struct Broadcasted {
 #[track_caller]
 pub fn fake() -> BroadcastFake {
     BroadcastFake {
-        recording: Context::expect("laravel::broadcast::fake()").broadcast_fakes().push(),
+        recording: Context::expect("laravel::broadcasting::fake()")
+            .broadcast_fakes()
+            .push(),
     }
 }
 
 /// An active broadcast recording with assertions by event type or exact wire name.
-#[must_use = "bind the broadcast fake to a name, as in `let broadcasts = broadcast::fake();`, because dropping it restores broadcasting, and `let _ = ..` drops it straight away"]
+#[must_use = "bind the broadcast fake to a name, as in `let broadcasts = broadcasting::fake();`, because dropping it restores broadcasting, and `let _ = ..` drops it straight away"]
 pub struct BroadcastFake {
     recording: FakeGuard<Recording>,
 }

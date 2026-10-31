@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::Result;
-use crate::config::broadcast::ConnectionConfig;
+use crate::config::broadcasting::ConnectionConfig;
 use crate::http::Request;
 use crate::routing::CurrentRoute;
 
@@ -71,7 +71,7 @@ struct Route {
 /// and make access decisions in their handlers or middleware.
 ///
 /// ```
-/// use laravel::{broadcast::Channels, routing::Params};
+/// use laravel::{broadcasting::Channels, routing::Params};
 ///
 /// fn channels(channel: &mut Channels) {
 ///     channel.private("orders.{order}", |Params(order): Params<u64>| async move {
@@ -234,9 +234,9 @@ impl Channels {
             .find_map(|route| route.captures(logical).map(|captures| (route, captures)))
             .ok_or_else(|| crate::abort(403))?;
         let config = crate::config();
-        let connection = self.connection.as_ref().unwrap_or(&config.broadcast.default);
+        let connection = self.connection.as_ref().unwrap_or(&config.broadcasting.default);
         let settings = match config
-            .broadcast
+            .broadcasting
             .connection(connection)
             .map_err(|error| crate::abort_with(500, error))?
         {

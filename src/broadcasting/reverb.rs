@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::Sha256;
 
-use crate::config::broadcast::Reverb;
+use crate::config::broadcasting::Reverb;
 use crate::http::client::{self, Client};
 
 static CLIENT: LazyLock<Client> = LazyLock::new(|| {

@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use laravel::Application;
-use laravel::broadcast::{self, Broadcast, Channel};
+use laravel::broadcasting::{self, Broadcast, Channel};
 use laravel::config::Env;
-use laravel::config::broadcast::Reverb;
+use laravel::config::broadcasting::Reverb;
 use laravel::event::{self, Event};
 use laravel::http::client;
 use laravel::testing::MakesHttpRequests;
@@ -106,13 +106,13 @@ fn configure() -> laravel::foundation::ApplicationBuilder {
 
 fn publishing() -> laravel::foundation::ApplicationBuilder {
     configure().with_config(|config, _| {
-        config.broadcast.default = "reverb".into();
-        config.broadcast.queue_connection = Some("sync".into());
-        config.broadcast.add_connection(
+        config.broadcasting.default = "reverb".into();
+        config.broadcasting.queue_connection = Some("sync".into());
+        config.broadcasting.add_connection(
             "reverb",
             Reverb::new("app", "key", "secret").endpoint("http://localhost:8080"),
         );
-        config.broadcast.add_connection(
+        config.broadcasting.add_connection(
             "secondary",
             Reverb::new("other-app", "other-key", "other-secret").endpoint("http://localhost:8081"),
         );
@@ -136,16 +136,16 @@ async fn one_off_channels_preserve_payloads_and_wire_names_without_a_local_event
         })
         .create();
     app.scope(async || {
-        let broadcasts = broadcast::fake();
+        let broadcasts = broadcasting::fake();
         let payload = json!({"id": 73, "nested": {"ready": true}, "items": [1, null, "two"]});
         {
             let events = event::fake();
-            broadcast::public("updates").send("Updated", &payload).await.unwrap();
-            broadcast::private("orders.42")
+            broadcasting::public("updates").send("Updated", &payload).await.unwrap();
+            broadcasting::private("orders.42")
                 .send("order.shipped", json!({"status": "sent"}))
                 .await
                 .unwrap();
-            broadcast::presence("rooms.9")
+            broadcasting::presence("rooms.9")
                 .send_now(".room.changed", json!({"members": 2}))
                 .await
                 .unwrap();
@@ -207,7 +207,7 @@ impl serde::Serialize for OneOffPayload<'_> {
 async fn one_off_builders_are_lazy_and_invalid_messages_never_reach_delivery() {
     let app = publishing().create();
     app.scope(async || {
-        let broadcasts = broadcast::fake();
+        let broadcasts = broadcasting::fake();
         let http = client::fake().prevent_stray_requests();
         let serializations = AtomicUsize::new(0);
         let label = String::from("borrowed");
@@ -216,16 +216,16 @@ async fn one_off_builders_are_lazy_and_invalid_messages_never_reach_delivery() {
             serializations: &serializations,
             fail: false,
         };
-        drop(broadcast::public("updates").send("changed", payload()));
-        drop(broadcast::public("updates").send_now("changed", payload()));
+        drop(broadcasting::public("updates").send("changed", payload()));
+        drop(broadcasting::public("updates").send_now("changed", payload()));
         drop(
-            broadcast::public("updates")
+            broadcasting::public("updates")
                 .send("changed", payload())
                 .to_others()
                 .into_future(),
         );
         drop(
-            broadcast::public("updates")
+            broadcasting::public("updates")
                 .send_now("changed", payload())
                 .into_future(),
         );
@@ -233,27 +233,27 @@ async fn one_off_builders_are_lazy_and_invalid_messages_never_reach_delivery() {
         broadcasts.assert_nothing_broadcasted();
 
         assert!(
-            broadcast::public("bad channel")
+            broadcasting::public("bad channel")
                 .send("changed", payload())
                 .await
                 .is_err()
         );
         for name in ["", "pusher:reserved", "line\nbreak", &"x".repeat(201)] {
-            assert!(broadcast::public("updates").send(name, payload()).await.is_err());
+            assert!(broadcasting::public("updates").send(name, payload()).await.is_err());
         }
         assert_eq!(serializations.load(Ordering::SeqCst), 0);
         assert!(
-            broadcast::public("updates")
+            broadcasting::public("updates")
                 .send("changed", payload())
                 .except_socket("1.2.3")
                 .await
                 .is_err()
         );
         for value in [json!(null), json!(true), json!(42), json!("text"), json!([1])] {
-            assert!(broadcast::public("updates").send("changed", value).await.is_err());
+            assert!(broadcasting::public("updates").send("changed", value).await.is_err());
         }
         assert!(
-            broadcast::public("updates")
+            broadcasting::public("updates")
                 .send_now(
                     "changed",
                     OneOffPayload {
@@ -268,7 +268,7 @@ async fn one_off_builders_are_lazy_and_invalid_messages_never_reach_delivery() {
         broadcasts.assert_nothing_broadcasted();
         http.assert_nothing_sent();
 
-        broadcast::public("updates")
+        broadcasting::public("updates")
             .send("changed", payload())
             .via("before")
             .except_socket("1.2")
@@ -289,7 +289,7 @@ async fn one_off_builders_are_lazy_and_invalid_messages_never_reach_delivery() {
 }
 
 async fn publish_one_off_from_request() -> laravel::Result<&'static str> {
-    broadcast::private("orders.42")
+    broadcasting::private("orders.42")
         .send("order.progress", json!({"percent": 75}))
         .to_others()
         .via("secondary")
@@ -315,7 +315,7 @@ async fn one_off_http_delivery_uses_connection_and_socket_metadata_and_rejects_m
             .await
             .assert_status(400);
         http.assert_sent_count(2);
-        broadcast::presence("rooms.9")
+        broadcasting::presence("rooms.9")
             .send_now(".room.changed", json!({"members": 2}))
             .to_others()
             .except_socket("8.9")
@@ -365,7 +365,7 @@ async fn log_and_discard_deliver_without_reverb_and_preserve_local_listeners() {
         let app = Application::configure()
             .replace_env(Env::from_iter([("BROADCAST_CONNECTION", driver)]))
             .with_config(|config, _| {
-                config.broadcast.queue_connection = Some("sync".into());
+                config.broadcasting.queue_connection = Some("sync".into());
             })
             .with_events(move |events, _| {
                 events.listen(move |_: Event<Shipped>| {
@@ -377,10 +377,10 @@ async fn log_and_discard_deliver_without_reverb_and_preserve_local_listeners() {
             })
             .create();
         app.scope(async || {
-            assert_eq!(laravel::config().broadcast.default, driver);
+            assert_eq!(laravel::config().broadcasting.default, driver);
             let http = client::fake();
-            broadcast::event(shipped()).except_socket("17.93").await.unwrap();
-            broadcast::event(Updated { id: 81 }).via(driver).await.unwrap();
+            broadcasting::event(shipped()).except_socket("17.93").await.unwrap();
+            broadcasting::event(Updated { id: 81 }).via(driver).await.unwrap();
             http.assert_nothing_sent();
         })
         .await;
@@ -388,7 +388,7 @@ async fn log_and_discard_deliver_without_reverb_and_preserve_local_listeners() {
         let records: Vec<_> = lines
             .json()
             .into_iter()
-            .filter(|line| line["target"] == "laravel::broadcast")
+            .filter(|line| line["target"] == "laravel::broadcasting")
             .collect();
         if driver == "discard" {
             assert!(records.is_empty());
@@ -419,7 +419,7 @@ async fn log_and_discard_deliver_without_reverb_and_preserve_local_listeners() {
 async fn shorthand_only_exposes_unrestricted_public_fields_and_interpolates_all_channels() {
     let app = configure().create();
     app.scope(async || {
-        let broadcasts = broadcast::fake();
+        let broadcasts = broadcasting::fake();
         shipped().dispatch().await.unwrap();
         Updated { id: 8 }.dispatch().await.unwrap();
 
@@ -466,7 +466,7 @@ async fn manual_broadcast_defaults_and_custom_conditions_preserve_local_listener
         })
         .create();
     app.scope(async || {
-        let broadcasts = broadcast::fake();
+        let broadcasts = broadcasting::fake();
         Manual {
             id: 6,
             _private: NotSerializable,
@@ -517,10 +517,10 @@ async fn nested_fakes_restore_the_enclosing_recording_and_do_not_cross_applicati
     let app = configure().create();
     let other = configure().create();
     app.scope(async || {
-        let outer = broadcast::fake();
+        let outer = broadcasting::fake();
         Updated { id: 1 }.dispatch().await.unwrap();
         {
-            let inner = broadcast::fake();
+            let inner = broadcasting::fake();
             Updated { id: 2 }.dispatch().await.unwrap();
             inner.assert_broadcasted_times::<Updated>(1);
             assert_eq!(inner.broadcasted::<Updated>()[0].payload, json!({"id": 2}));
@@ -529,7 +529,7 @@ async fn nested_fakes_restore_the_enclosing_recording_and_do_not_cross_applicati
             inner.assert_broadcasted_times::<Updated>(1);
             other
                 .scope(async || {
-                    let isolated = broadcast::fake();
+                    let isolated = broadcasting::fake();
                     Updated { id: 3 }.dispatch().await.unwrap();
                     isolated.assert_broadcasted_times::<Updated>(1);
                 })
@@ -546,7 +546,7 @@ async fn nested_fakes_restore_the_enclosing_recording_and_do_not_cross_applicati
             [json!({"id": 1}), json!({"id": 4})]
         );
         drop(outer);
-        let fresh = broadcast::fake();
+        let fresh = broadcasting::fake();
         fresh.assert_nothing_broadcasted();
         Updated { id: 5 }.dispatch().await.unwrap();
         fresh.assert_broadcasted_times::<Updated>(1);
@@ -571,7 +571,7 @@ async fn event_fake_suppresses_broadcasts_and_listeners_but_broadcast_fake_only_
         })
         .create();
     app.scope(async || {
-        let broadcasts = broadcast::fake();
+        let broadcasts = broadcasting::fake();
         {
             let events = event::fake();
             Updated { id: 1 }.dispatch().await.unwrap();
@@ -592,7 +592,7 @@ async fn dropping_the_last_broadcast_fake_restores_delivery() {
     app.scope(async || {
         let http = client::fake().with("*", 200).prevent_stray_requests();
         {
-            let broadcasts = broadcast::fake();
+            let broadcasts = broadcasting::fake();
             Updated { id: 1 }.dispatch().await.unwrap();
             broadcasts.assert_broadcasted_times::<Updated>(1);
             http.assert_nothing_sent();
@@ -610,7 +610,7 @@ async fn dropping_the_last_broadcast_fake_restores_delivery() {
 }
 
 async fn publish_from_request() -> laravel::Result<&'static str> {
-    broadcast::event(Updated { id: 73 })
+    broadcasting::event(Updated { id: 73 })
         .to_others()
         .via("secondary")
         .await?;
@@ -627,8 +627,8 @@ async fn request_socket_and_connection_override_are_metadata_not_payload_and_bui
         })
         .create();
     app.scope(async || {
-        let broadcasts = broadcast::fake();
-        drop(broadcast::event(Updated { id: 99 }).to_others().via("secondary"));
+        let broadcasts = broadcasting::fake();
+        drop(broadcasting::event(Updated { id: 99 }).to_others().via("secondary"));
         broadcasts.assert_nothing_broadcasted();
         app.post("/broadcast")
             .header("X-Socket-ID", "123.456")
@@ -646,11 +646,14 @@ async fn request_socket_and_connection_override_are_metadata_not_payload_and_bui
             .await
             .assert_status(400);
         broadcasts.assert_broadcasted_times::<Updated>(2);
-        broadcast::event(Updated { id: 74 }).except_socket("1.2").await.unwrap();
+        broadcasting::event(Updated { id: 74 })
+            .except_socket("1.2")
+            .await
+            .unwrap();
         assert_eq!(broadcasts.broadcasted::<Updated>()[2].socket.as_deref(), Some("1.2"));
         for invalid in ["", "1", ".2", "1.", "1.2.3", "one.2", "1.2\n"] {
             assert!(
-                broadcast::event(Updated { id: 0 })
+                broadcasting::event(Updated { id: 0 })
                     .except_socket(invalid)
                     .await
                     .is_err()
@@ -669,7 +672,7 @@ async fn publishes_signed_reverb_http_with_string_data_and_socket_outside_the_pa
     let app = publishing().create();
     app.scope(async || {
         let http = client::fake().with("*", 200).prevent_stray_requests();
-        broadcast::event(shipped())
+        broadcasting::event(shipped())
             .except_socket("1.2")
             .via("secondary")
             .await
@@ -772,7 +775,7 @@ async fn background_dispatch_keeps_the_application_fake_and_finishes_without_blo
         })
         .create();
     app.scope(async || {
-        let broadcasts = broadcast::fake();
+        let broadcasts = broadcasting::fake();
         Updated { id: 12 }.dispatch_background().unwrap();
         tokio::time::timeout(Duration::from_secs(5), entered.notified())
             .await
@@ -832,13 +835,13 @@ mod transactions {
     -> laravel::Result<()> {
         let app = database(configure()).create();
         app.scope(async || {
-            let broadcasts = broadcast::fake();
+            let broadcasts = broadcasting::fake();
             let connection = db::default_connection_for::<Sqlite>()?;
             let serializations = AtomicUsize::new(0);
             let mut label = String::from("at send");
             connection
                 .transaction(async |tx| {
-                    broadcast::private("orders.42")
+                    broadcasting::private("orders.42")
                         .send(
                             "progress",
                             OneOffPayload {
@@ -855,13 +858,13 @@ mod transactions {
 
                     let mut committed = tx.begin().await?;
                     committed
-                        .scope(async |_| broadcast::public("updates").send("progress", json!({"id": 2})).await)
+                        .scope(async |_| broadcasting::public("updates").send("progress", json!({"id": 2})).await)
                         .await?;
                     committed.commit().await?;
                     broadcasts.assert_nothing_broadcasted();
                     let mut rolled_back = tx.begin().await?;
                     rolled_back
-                        .scope(async |_| broadcast::public("updates").send("progress", json!({"id": 3})).await)
+                        .scope(async |_| broadcasting::public("updates").send("progress", json!({"id": 3})).await)
                         .await?;
                     rolled_back.rollback().await?;
                     broadcasts.assert_nothing_broadcasted();
@@ -882,8 +885,10 @@ mod transactions {
 
             let rollback: laravel::Result<()> = connection
                 .transaction(async |_| {
-                    broadcast::public("updates").send("progress", json!({"id": 4})).await?;
-                    broadcast::public("updates")
+                    broadcasting::public("updates")
+                        .send("progress", json!({"id": 4}))
+                        .await?;
+                    broadcasting::public("updates")
                         .send_now("progress", json!({"id": 5}))
                         .await?;
                     let records = broadcasts.broadcasted_named("progress");
@@ -927,7 +932,7 @@ mod transactions {
             })
             .create();
         app.scope(async || {
-            let broadcasts = broadcast::fake();
+            let broadcasts = broadcasting::fake();
             let connection = db::default_connection_for::<Sqlite>()?;
             let rollback: laravel::Result<()> = connection
                 .transaction(async |_| {
@@ -978,7 +983,7 @@ mod transactions {
             })
             .create();
         app.scope(async || {
-            let broadcasts = broadcast::fake();
+            let broadcasts = broadcasting::fake();
             let connection = db::default_connection_for::<Sqlite>()?;
             connection
                 .transaction(async |tx| {
@@ -1054,7 +1059,7 @@ mod transactions {
         let early_calls = Arc::new(AtomicUsize::new(0));
         let held_calls = Arc::new(AtomicUsize::new(0));
         app.scope(async || {
-            let broadcasts = broadcast::fake();
+            let broadcasts = broadcasting::fake();
             db::default_connection_for::<Sqlite>()?
                 .transaction(async |_| {
                     Snapshot {
@@ -1122,7 +1127,7 @@ mod transactions {
                 config
                     .queue
                     .add_connection("deliveries", DatabaseQueue::new().queue("wrong-default"));
-                config.broadcast.queue = Some("wrong-broadcast-default".into());
+                config.broadcasting.queue = Some("wrong-broadcast-default".into());
             })
             .create();
         app.travel_to(Timestamp::from_second(1_800_000_000).unwrap());
@@ -1137,7 +1142,7 @@ mod transactions {
             let http = client::fake()
                 .with("*", client::sequence().push(503).push(200).push(200))
                 .prevent_stray_requests();
-            broadcast::event(Snapshot {
+            broadcasting::event(Snapshot {
                 observed: Observed {
                     value: Arc::clone(&value),
                     serializations: Arc::clone(&calls),
@@ -1192,7 +1197,7 @@ mod transactions {
             let remaining: Option<i64> = connection.query("SELECT COUNT(*) FROM jobs").scalar().await?;
             assert_eq!(remaining, Some(0));
 
-            broadcast::private("exports.42")
+            broadcasting::private("exports.42")
                 .send("export.progress", json!({"percent": 75}))
                 .via("secondary")
                 .except_socket("9.10")

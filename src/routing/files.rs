@@ -20,11 +20,11 @@ pub struct Routing {
 impl Routing {
     /// Register channel authorization routes and `POST /broadcasting/auth` in the `web` group.
     /// The channel handlers own identity and access checks. An empty registry denies all channels.
-    /// For a custom path, middleware, or connection, register [`crate::broadcast::Channels`]
+    /// For a custom path, middleware, or connection, register [`crate::broadcasting::Channels`]
     /// directly as an ordinary POST handler instead.
-    pub fn channels(&mut self, register: impl FnOnce(&mut crate::broadcast::Channels) + 'static) -> &mut Self {
+    pub fn channels(&mut self, register: impl FnOnce(&mut crate::broadcasting::Channels) + 'static) -> &mut Self {
         self.web(move |routes| {
-            let mut channels = crate::broadcast::Channels::default();
+            let mut channels = crate::broadcasting::Channels::default();
             register(&mut channels);
             routes.post("/broadcasting/auth", channels);
         })

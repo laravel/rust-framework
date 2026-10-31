@@ -194,7 +194,7 @@ impl Broadcast {
                 return Err(syn::Error::new_spanned(key, "duplicate broadcast payload key"));
             }
             payload.push(quote! {
-                payload.insert(::std::string::String::from(#key), ::laravel::broadcast::__serde_json::to_value(&self.#ident)?);
+                payload.insert(::std::string::String::from(#key), ::laravel::broadcasting::__serde_json::to_value(&self.#ident)?);
             });
         }
         let mutable = (!payload.is_empty()).then(|| quote! { mut });
@@ -206,7 +206,7 @@ impl Broadcast {
             .iter()
             .map(|(kind, template)| {
                 let formatted = channel_template(template, fields)?;
-                Ok(quote! { ::laravel::broadcast::Channel::#kind(#formatted)? })
+                Ok(quote! { ::laravel::broadcasting::Channel::#kind(#formatted)? })
             })
             .collect::<syn::Result<Vec<_>>>()?;
         let broadcast_name = self.name.as_ref().map(|name| {
@@ -217,8 +217,8 @@ impl Broadcast {
         let implementation = (!channels.is_empty()).then(|| {
             quote! {
                 #[automatically_derived]
-                impl ::laravel::broadcast::Broadcast for #name {
-                    fn broadcast_on(&self) -> ::laravel::Result<::std::vec::Vec<::laravel::broadcast::Channel>> {
+                impl ::laravel::broadcasting::Broadcast for #name {
+                    fn broadcast_on(&self) -> ::laravel::Result<::std::vec::Vec<::laravel::broadcasting::Channel>> {
                         ::laravel::Result::Ok(::std::vec![#(#channels),*])
                     }
                     #broadcast_name
@@ -228,18 +228,18 @@ impl Broadcast {
 
         Ok(quote! {
             #[automatically_derived]
-            impl ::laravel::broadcast::__Event for #name {
+            impl ::laravel::broadcasting::__Event for #name {
                 const __NAME: &'static str = #default_name;
 
-                fn __payload(&self) -> ::laravel::Result<::laravel::broadcast::__serde_json::Value> {
-                    let #mutable payload = ::laravel::broadcast::__serde_json::Map::new();
+                fn __payload(&self) -> ::laravel::Result<::laravel::broadcasting::__serde_json::Value> {
+                    let #mutable payload = ::laravel::broadcasting::__serde_json::Map::new();
                     #(#payload)*
-                    ::laravel::Result::Ok(::laravel::broadcast::__serde_json::Value::Object(payload))
+                    ::laravel::Result::Ok(::laravel::broadcasting::__serde_json::Value::Object(payload))
                 }
             }
             #implementation
             ::laravel::__inventory::submit! {
-                ::laravel::broadcast::__Registration::new::<#name>(#now)
+                ::laravel::broadcasting::__Registration::new::<#name>(#now)
             }
         })
     }
@@ -337,7 +337,7 @@ mod tests {
             }
         "#,
         );
-        assert!(output.contains("impl :: laravel :: broadcast :: Broadcast for Shipped"));
+        assert!(output.contains("impl :: laravel :: broadcasting :: Broadcast for Shipped"));
         assert_eq!(output.matches("Channel :: private").count(), 2);
         assert_eq!(output.matches("Channel :: public").count(), 1);
         assert_eq!(output.matches("Channel :: presence").count(), 1);
@@ -363,8 +363,8 @@ mod tests {
             let output = generated(&format!(
                 "#[event({attribute}, after_commit)] struct Example {{ pub id: u64 }}"
             ));
-            assert!(output.contains("impl :: laravel :: broadcast :: __Event for Example"));
-            assert!(!output.contains("impl :: laravel :: broadcast :: Broadcast"));
+            assert!(output.contains("impl :: laravel :: broadcasting :: __Event for Example"));
+            assert!(!output.contains("impl :: laravel :: broadcasting :: Broadcast"));
             assert!(output.contains("to_value (& self . id) ?"));
             assert!(output.contains(&format!("__Registration :: new :: < Example > ({now})")));
             assert!(output.contains("__AfterCommit"));
@@ -468,6 +468,6 @@ mod tests {
         }
         let output = generated("struct Example<T> where T: Send { value: T }");
         assert!(output.contains("impl < T > Example < T >"));
-        assert!(!output.contains(":: broadcast"));
+        assert!(!output.contains(":: broadcasting"));
     }
 }

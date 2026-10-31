@@ -336,11 +336,11 @@ impl Dispatcher {
             .is_some_and(|listeners| listeners.iter().any(|listener| listener.after_commit))
     }
 
-    async fn run<E: Send + Sync + 'static>(&self, event: E, options: crate::broadcast::Options) -> Result<()> {
+    async fn run<E: Send + Sync + 'static>(&self, event: E, options: crate::broadcasting::Options) -> Result<()> {
         match self.fakes.intercept(event) {
             Ok(()) => Ok(()),
             Err(event) => {
-                crate::broadcast::dispatch::<E>(&event, options).await?;
+                crate::broadcasting::dispatch::<E>(&event, options).await?;
                 self.run_listeners::<E>(Arc::new(event), |_| true).await
             }
         }
@@ -401,13 +401,13 @@ impl fmt::Debug for Dispatcher {
 /// ```
 #[track_caller]
 pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Result<()>> + Send {
-    dispatch_with(event, crate::broadcast::Options::default())
+    dispatch_with(event, crate::broadcasting::Options::default())
 }
 
 #[track_caller]
 pub(crate) fn dispatch_with<E: Send + Sync + 'static>(
     event: E,
-    options: crate::broadcast::Options,
+    options: crate::broadcasting::Options,
 ) -> impl Future<Output = Result<()>> + Send {
     // Resolve on first poll so `event::dispatch(...)` created outside a scope works when awaited in one...
     let caller = std::panic::Location::caller();
@@ -483,7 +483,7 @@ fn spawn<E: Send + Sync + 'static>(
 
     #[cfg(feature = "database")]
     if let Some(frame) = crate::db::callbacks::current()
-        && (dispatcher.holds_listeners::<E>() || crate::broadcast::queued::<E>())
+        && (dispatcher.holds_listeners::<E>() || crate::broadcasting::queued::<E>())
     {
         let held = {
             let context = context.clone().without_database_transaction();
@@ -493,8 +493,9 @@ fn spawn<E: Send + Sync + 'static>(
                 let (runtime, work) =
                     crate::task::admit(&context, Context::committed_work, "background event dispatch")?;
                 crate::task::run_background(context, &runtime, work, async move {
-                    if crate::broadcast::queued::<E>() {
-                        crate::broadcast::dispatch::<E>(event.as_ref(), crate::broadcast::Options::default()).await?;
+                    if crate::broadcasting::queued::<E>() {
+                        crate::broadcasting::dispatch::<E>(event.as_ref(), crate::broadcasting::Options::default())
+                            .await?;
                     }
                     dispatcher
                         .run_listeners::<E>(event, |listener| listener.after_commit)
@@ -505,8 +506,8 @@ fn spawn<E: Send + Sync + 'static>(
         };
         crate::db::callbacks::defer_sync(frame, held)?;
         crate::task::run_background(context, &runtime, work, async move {
-            if !crate::broadcast::queued::<E>() {
-                crate::broadcast::dispatch::<E>(event.as_ref(), crate::broadcast::Options::default()).await?;
+            if !crate::broadcasting::queued::<E>() {
+                crate::broadcasting::dispatch::<E>(event.as_ref(), crate::broadcasting::Options::default()).await?;
             }
             dispatcher
                 .run_listeners::<E>(event, |listener| !listener.after_commit)
@@ -516,7 +517,7 @@ fn spawn<E: Send + Sync + 'static>(
     }
 
     crate::task::run_background(context, &runtime, work, async move {
-        crate::broadcast::dispatch::<E>(event.as_ref(), crate::broadcast::Options::default()).await?;
+        crate::broadcasting::dispatch::<E>(event.as_ref(), crate::broadcasting::Options::default()).await?;
         dispatcher.run_listeners::<E>(event, |_| true).await
     });
 

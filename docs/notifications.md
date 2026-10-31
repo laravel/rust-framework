@@ -21,9 +21,9 @@
 A notification tells your users that something happened, such as an invoice that was paid. It can reach each user by email, by text message, or through a [channel that a package adds](#package-channels), such as Slack:
 
 ```rust
-use laravel::notification;
+use laravel::notifications;
 
-notification::to(&team.members).send(InvoicePaid { invoice }).await?;
+notifications::to(&team.members).send(InvoicePaid { invoice }).await?;
 ```
 
 Each member gets messages of their own, built for them and addressed to them. Email goes through [mail](mail.md) and text messages through [SMS](sms.md), with the same configuration and queues.
@@ -94,7 +94,7 @@ The message goes to the notifiable's number, from `SMS_FROM` unless the message 
 `#[notification]` writes three trait impls for you: `Notification<User>`, whose `Channels` lists `Mail`, `Sms`, or both, and `ToMail<User>` and `ToSms<User>` for the methods. You can write them yourself instead, such as in generic code:
 
 ```rust
-use laravel::notification::{Mail, Notification, ToMail};
+use laravel::notifications::{Mail, Notification, ToMail};
 
 impl Notification<User> for InvoicePaid {
     type Channels = Mail;
@@ -114,7 +114,7 @@ A notifiable is a type that receives notifications, such as `User`. Implement `R
 
 ```rust
 use laravel::mail::Address;
-use laravel::notification::{ReceivesMail, ReceivesSms};
+use laravel::notifications::{ReceivesMail, ReceivesSms};
 use laravel::sms::PhoneNumber;
 
 impl ReceivesMail for User {
@@ -140,7 +140,7 @@ When `mail_address` or `sms_number` returns `None`, the notifiable doesn't recei
 By default, every notifiable receives every channel the notification has. To decide for each notifiable, add a `channels` method and add the channels it receives:
 
 ```rust
-use laravel::notification::{Mail, Selected, Sms};
+use laravel::notifications::{Mail, Selected, Sms};
 
 #[notification]
 impl InvoicePaid {
@@ -163,7 +163,7 @@ impl InvoicePaid {
 ```rust
 let members = users.with_notification_preferences(team.id).await?;
 
-notification::to(&members).send(InvoicePaid { invoice }).await?;
+notifications::to(&members).send(InvoicePaid { invoice }).await?;
 ```
 
 One query loads every member's preferences, however many members the team has.
@@ -197,7 +197,7 @@ impl InvoicePaid {
 The notifiable implements `Receives<Slack>`. Its `route` method returns where the notifiable receives the channel, such as a webhook URL. The package decides the route's type:
 
 ```rust
-use laravel::notification::Receives;
+use laravel::notifications::Receives;
 
 impl Receives<Slack> for User {
     fn route(&self) -> Option<String> {
@@ -213,7 +213,7 @@ A `channels` method adds package channels like any other, as in `channels.add(Sl
 Outside `#[notification]`, implement `ToChannel<Slack, User>` and list `Slack` in `Notification::Channels`. Its `message` method returns anything that converts into the channel's message:
 
 ```rust
-use laravel::notification::ToChannel;
+use laravel::notifications::ToChannel;
 
 impl ToChannel<Slack, User> for InvoicePaid {
     fn message(&self, _user: &User) -> laravel::Result<impl Into<SlackMessage>> {
@@ -227,11 +227,11 @@ A `#[via]` method becomes this trait's `message` method, so call it through the 
 <a name="writing-a-channel"></a>
 ### Writing a channel
 
-A channel is a unit struct with `#[notification::channel]` on its `impl`. The `impl` holds an async `send` function that takes a route and a message, and returns once the message is sent:
+A channel is a unit struct with `#[notifications::channel]` on its `impl`. The `impl` holds an async `send` function that takes a route and a message, and returns once the message is sent:
 
 ```rust
 use laravel::http::client;
-use laravel::notification;
+use laravel::notifications;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy)]
@@ -248,7 +248,7 @@ impl SlackMessage {
     }
 }
 
-#[notification::channel(name = "slack")]
+#[notifications::channel(name = "slack")]
 impl Slack {
     async fn send(webhook_url: String, message: SlackMessage) -> laravel::Result<()> {
         client::post(webhook_url).json(&message).ensure_successful().await?;
@@ -269,21 +269,21 @@ A delivery job allows three attempts, ten seconds and then a minute apart. When 
 <a name="sending-notifications"></a>
 ## Sending notifications
 
-`notification::to` takes the notifiables, and `send` sends the notification to each of them:
+`notifications::to` takes the notifiables, and `send` sends the notification to each of them:
 
 ```rust
-use laravel::notification;
+use laravel::notifications;
 
-notification::to(&user).send(InvoicePaid { invoice }).await?;
+notifications::to(&user).send(InvoicePaid { invoice }).await?;
 ```
 
 `to` accepts a reference to one notifiable, a slice or `Vec` of them, a `Vec` of references, or an [`Authenticated`](authentication.md#retrieving-the-logged-in-user) user:
 
 ```rust
-notification::to(&team.members).send(InvoicePaid { invoice: invoice.clone() }).await?;
+notifications::to(&team.members).send(InvoicePaid { invoice: invoice.clone() }).await?;
 
 let admins: Vec<&User> = team.members.iter().filter(|member| member.admin).collect();
-notification::to(admins).send(InvoicePaid { invoice }).await?;
+notifications::to(admins).send(InvoicePaid { invoice }).await?;
 ```
 
 A notification can also borrow its data, as in `InvoicePaid<'a> { invoice: &'a Invoice }`. Sending builds every message before it returns, so the borrow ends when the `await` does.
@@ -298,7 +298,7 @@ Awaiting `send` picks each notifiable's channels and builds every message before
 ```rust
 use laravel::time::ToSpan;
 
-notification::to(&team.members)
+notifications::to(&team.members)
     .queue(InvoicePaid { invoice })
     .delay(5.minutes())
     .on_queue("notifications")
@@ -310,12 +310,12 @@ notification::to(&team.members)
 <a name="testing"></a>
 ## Testing
 
-`notification::fake()` records notifications instead of sending them:
+`notifications::fake()` records notifications instead of sending them:
 
 ```rust
-use laravel::notification;
+use laravel::notifications;
 
-let notifications = notification::fake();
+let notifications = notifications::fake();
 
 app.post("/invoices/42/pay").await.assert_ok();
 

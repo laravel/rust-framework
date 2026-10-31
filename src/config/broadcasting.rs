@@ -54,7 +54,7 @@ impl Broadcasting {
     /// Add a named connection, replacing an existing connection with that name.
     ///
     /// ```
-    /// use laravel::config::broadcast::{Broadcasting, Reverb};
+    /// use laravel::config::broadcasting::{Broadcasting, Reverb};
     ///
     /// let mut broadcasting = Broadcasting::default();
     /// broadcasting.add_connection("reverb", Reverb::new("app", "key", "secret"));

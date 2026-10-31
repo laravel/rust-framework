@@ -21,11 +21,11 @@ pub fn public(name: impl Into<String>) -> PendingChannel {
 /// Invalid channel names fail when [`PendingChannel::send`] or [`PendingChannel::send_now`] is awaited.
 ///
 /// ```no_run
-/// use laravel::broadcast;
+/// use laravel::broadcasting;
 /// use serde_json::json;
 ///
 /// # async fn example() -> laravel::Result<()> {
-/// broadcast::private("exports.42")
+/// broadcasting::private("exports.42")
 ///     .send("export.progress", json!({"percent": 75}))
 ///     .to_others()
 ///     .await?;
@@ -170,7 +170,7 @@ impl<'a, P: Serialize + Send + 'a> IntoFuture for PendingSend<'a, P> {
 
     fn into_future(mut self) -> Self::IntoFuture {
         Box::pin(async move {
-            let context = Context::expect_for("laravel::broadcast::send()", self.caller);
+            let context = Context::expect_for("laravel::broadcasting::send()", self.caller);
             let channel = self.channel?;
             self.options.socket = self.exclude.resolve(&context)?;
             let message = Message::new(self.name, vec![channel.0], self.payload)?;

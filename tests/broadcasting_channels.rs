@@ -1,7 +1,7 @@
 use hmac::{Hmac, KeyInit, Mac};
 use laravel::Application;
-use laravel::broadcast::{Channels, Member};
-use laravel::config::broadcast::Reverb;
+use laravel::broadcasting::{Channels, Member};
+use laravel::config::broadcasting::Reverb;
 use laravel::config::{Env, Section};
 use laravel::container::Inject;
 use laravel::crypt::{Cipher, Encrypter};
@@ -19,12 +19,12 @@ fn configure() -> ApplicationBuilder {
         .with_config(|config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
             config.session.driver = laravel::config::session::Driver::Memory;
-            config.broadcast.default = "reverb".into();
+            config.broadcasting.default = "reverb".into();
             config
-                .broadcast
+                .broadcasting
                 .add_connection("reverb", Reverb::new("app", "key", "secret"));
             config
-                .broadcast
+                .broadcasting
                 .add_connection("secondary", Reverb::new("other-app", "other-key", "other-secret"));
         })
 }

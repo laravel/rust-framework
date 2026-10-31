@@ -1050,8 +1050,8 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 | The worker evaluates channels and payload, and may restore models | The dispatcher stores channels and payload when the event executes. Retries reuse those values without deserializing the application event or reloading models |
 | The default event name is the class's qualified name | The default is the struct name without its Rust module path. Echo uses a leading dot to listen to an exact name |
 | Queue configuration and event options choose after-commit behavior | Queued delivery always waits for the transaction. `#[event(after_commit)]` holds the whole event. `broadcast_now` bypasses queue deferral |
-| `broadcast($event)->toOthers()` dispatches on destruction | `broadcast::event(event).to_others().await?` dispatches only when awaited. Both exclude the `X-Socket-ID` connection, not the user's other sockets |
-| Anonymous broadcasts use `Broadcast::on(...)->as(...)->with(...)->send()` | Use `broadcast::public`, `broadcast::private`, or `broadcast::presence`, then `send(name, payload).await?`. One-offs do not dispatch local events. `send_now` bypasses the queue |
+| `broadcast($event)->toOthers()` dispatches on destruction | `broadcasting::event(event).to_others().await?` dispatches only when awaited. Both exclude the `X-Socket-ID` connection, not the user's other sockets |
+| Anonymous broadcasts use `Broadcast::on(...)->as(...)->with(...)->send()` | Use `broadcasting::public`, `broadcasting::private`, or `broadcasting::presence`, then `send(name, payload).await?`. One-offs do not dispatch local events. `send_now` bypasses the queue |
 | Reverb, Pusher, Ably, Redis, and other transports | Reverb publishing and subscription authorization for private and presence channels, plus log and discard connections |
 | The `null` broadcaster discards events, and it's the default connection | The connection is named `discard`, so `BROADCAST_CONNECTION=discard` selects it. It's still the default, including when `BROADCAST_CONNECTION` is empty or `null`, which counts as unset |
 | Log and null broadcasters return no authorization response | Log and discard connections return 403 without issuing subscription grants |
@@ -1094,13 +1094,13 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 | `toMail` returns a `MailMessage` built with `line`, `action`, and other methods, or a `Mailable` that sets its own `to` | `mail` returns any mailable, such as a derived `Mailable` with its own view. The send adds the notifiable's address to the mailable's recipients |
 | `toVonage` returns a `VonageMessage` | `sms` returns the text, or an `sms::Message` to set `from` |
 | The `Notifiable` trait, with `routeNotificationForMail` and `routeNotificationForVonage` | `impl ReceivesMail for User` and `impl ReceivesSms for User`, whose methods return the address and number, or `None` to skip that channel |
-| `$user->notify(new InvoicePaid($invoice))` and `Notification::send($users, ...)` | `notification::to(&user).send(InvoicePaid { invoice }).await?`, and `notification::to(&users)` for several |
+| `$user->notify(new InvoicePaid($invoice))` and `Notification::send($users, ...)` | `notifications::to(&user).send(InvoicePaid { invoice }).await?`, and `notifications::to(&users)` for several |
 | `ShouldQueue` on a notification, or `sendNow` | `queue` or `send`. Whether to queue is the caller's choice, not the notification's |
 | A queued notification serializes itself, and the worker builds each channel's message | `queue` builds every message in the caller and queues one delivery job for each notifiable and channel |
 | `shouldSend($notifiable, $channel)` runs in the worker | There's no check in the worker. To decide at delivery time, dispatch a job of your own that checks, then sends the notification |
 | `Notification::route('mail', $address)` for on-demand notifications | Send a mailable with `mail::to(address)` or a text with `sms::to(number)` |
-| `Notification::fake()` with `assertSentTo($user, InvoicePaid::class)` | `notification::fake()` with `assert_sent_to::<InvoicePaid>(&user)`. `assert_sent_to_where` predicates read the rendered `mail()` and `sms()` |
-| A custom channel class with `send($notifiable, $notification)`, which calls a `toSlack` method on the notification | A unit struct with `#[notification::channel]` on an `impl` that holds `async fn send(route, message)`. The notification marks the method that builds the message with `#[via(Slack)]`, and the compiler checks that the method exists |
+| `Notification::fake()` with `assertSentTo($user, InvoicePaid::class)` | `notifications::fake()` with `assert_sent_to::<InvoicePaid>(&user)`. `assert_sent_to_where` predicates read the rendered `mail()` and `sms()` |
+| A custom channel class with `send($notifiable, $notification)`, which calls a `toSlack` method on the notification | A unit struct with `#[notifications::channel]` on an `impl` that holds `async fn send(route, message)`. The notification marks the method that builds the message with `#[via(Slack)]`, and the compiler checks that the method exists |
 | `routeNotificationForSlack` on the notifiable | `impl Receives<Slack> for User`, whose `route` method returns the route, or `None` to skip the channel |
 | The `database` and `broadcast` channels | Not built yet |
 

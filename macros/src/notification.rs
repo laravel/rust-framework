@@ -71,8 +71,8 @@ pub(crate) fn expand(mut implementation: ItemImpl) -> syn::Result<TokenStream> {
     let listed: Vec<TokenStream> = messages
         .iter()
         .map(|(message, _)| match message {
-            Message::Mail => quote!(::laravel::notification::Mail),
-            Message::Sms => quote!(::laravel::notification::Sms),
+            Message::Mail => quote!(::laravel::notifications::Mail),
+            Message::Sms => quote!(::laravel::notifications::Sms),
             Message::Via(channel) => channel.clone(),
         })
         .collect();
@@ -93,7 +93,7 @@ pub(crate) fn expand(mut implementation: ItemImpl) -> syn::Result<TokenStream> {
             };
             quote! {
                 #[allow(refining_impl_trait)]
-                impl #impl_generics ::laravel::notification::#to for #ty #where_clause {
+                impl #impl_generics ::laravel::notifications::#to for #ty #where_clause {
                     #method
                 }
             }
@@ -107,7 +107,7 @@ pub(crate) fn expand(mut implementation: ItemImpl) -> syn::Result<TokenStream> {
     Ok(quote! {
         #remaining
 
-        impl #impl_generics ::laravel::notification::Notification<#notifiable> for #ty #where_clause {
+        impl #impl_generics ::laravel::notifications::Notification<#notifiable> for #ty #where_clause {
             type Channels = #listed;
 
             #channels
@@ -213,7 +213,7 @@ pub(crate) fn expand_channel(options: ChannelOptions, implementation: ItemImpl) 
     Ok(quote! {
         #implementation
 
-        impl ::laravel::notification::Channel for #ty {
+        impl ::laravel::notifications::Channel for #ty {
             const NAME: &'static str = #name;
             type Route = #route;
             type Message = #message;
@@ -227,7 +227,7 @@ pub(crate) fn expand_channel(options: ChannelOptions, implementation: ItemImpl) 
         }
 
         ::laravel::__inventory::submit! {
-            ::laravel::queue::__Registration::new::<::laravel::notification::__Deliver<#ty>>()
+            ::laravel::queue::__Registration::new::<::laravel::notifications::__Deliver<#ty>>()
         }
     })
 }

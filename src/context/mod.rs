@@ -111,7 +111,7 @@ pub(crate) struct App {
     pub(crate) clock: Clock,
     pub(crate) process_fakes: Arc<crate::process::Fakes>,
     pub(crate) http_client_fakes: Arc<crate::http::client::Fakes>,
-    pub(crate) broadcast_fakes: Arc<crate::broadcast::Fakes>,
+    pub(crate) broadcast_fakes: Arc<crate::broadcasting::Fakes>,
     /// The problems with the `#[auth::page(..)]` handlers, which stop the application from
     /// serving requests but not from running console commands.
     pub(crate) auth_problems: Vec<String>,
@@ -355,7 +355,7 @@ impl Context {
         &self.state.app.http_client_fakes
     }
 
-    pub(crate) fn broadcast_fakes(&self) -> &Arc<crate::broadcast::Fakes> {
+    pub(crate) fn broadcast_fakes(&self) -> &Arc<crate::broadcasting::Fakes> {
         &self.state.app.broadcast_fakes
     }
 

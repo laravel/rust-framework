@@ -50,7 +50,7 @@ extern crate self as laravel;
 compile_error!("enable a database driver feature: `database-sqlite`, `database-postgres` or `database-mysql`");
 
 pub mod auth;
-pub mod broadcast;
+pub mod broadcasting;
 pub mod cache;
 mod clock;
 pub mod config;
@@ -72,7 +72,7 @@ pub mod http;
 #[cfg(feature = "inertia")]
 pub mod inertia;
 pub mod mail;
-pub mod notification;
+pub mod notifications;
 pub mod numeric;
 pub mod prelude;
 pub mod process;
@@ -147,9 +147,8 @@ pub use laravel_omega_macros::embed;
 /// ```
 pub use laravel_omega_macros::test;
 
-/// Make a notification from the impl holding its `mail` and `sms` methods. Importing
-/// `laravel::notification` brings in both this attribute and the module. See
-/// [`notification`](mod@notification).
+/// Make a notification from the impl holding its `mail` and `sms` methods. See
+/// [`notifications`](mod@notifications).
 pub use laravel_omega_macros::notification;
 
 pub use crate::clock::now;

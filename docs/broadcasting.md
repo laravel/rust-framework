@@ -44,20 +44,20 @@ REVERB_SCHEME=http
 
 Keep `REVERB_APP_SECRET` on the server. The browser needs only the application key. Use `https` when publishing over an untrusted network.
 
-Use `config.broadcast` to define named connections, select the default connection, and choose a delivery queue:
+Use `config.broadcasting` to define named connections, select the default connection, and choose a delivery queue:
 
 ```rust
-use laravel::config::broadcast::Reverb;
+use laravel::config::broadcasting::Reverb;
 use laravel::config::{Config, Env};
 
 pub fn configure(config: &mut Config, env: &Env) {
-	config.broadcast.add_connection(
+	config.broadcasting.add_connection(
 		"reverb",
 		Reverb::from_env(env).endpoint("https://reverb.example.com"),
 	);
-	config.broadcast.default = "reverb".into();
-	config.broadcast.queue_connection = Some("redis".into());
-	config.broadcast.queue = Some("broadcasts".into());
+	config.broadcasting.default = "reverb".into();
+	config.broadcasting.queue_connection = Some("redis".into());
+	config.broadcasting.queue = Some("broadcasts".into());
 }
 ```
 
@@ -142,7 +142,7 @@ Broadcast events must be structs with named fields or unit structs, without gene
 For channels or payloads that need application logic, use `#[event(broadcast)]` and implement `Broadcast`. Implement `broadcast_on` to choose the channels. Override the other methods as needed:
 
 ```rust
-use laravel::broadcast::{Broadcast, Channel};
+use laravel::broadcasting::{Broadcast, Channel};
 use laravel::event::Event;
 use serde_json::{Value, json};
 
@@ -179,32 +179,32 @@ The derive supplies the defaults for `broadcast_as` and `broadcast_with`, the st
 For a message that does not need an application event, choose a channel and send a name and payload:
 
 ```rust
-use laravel::broadcast;
+use laravel::broadcasting;
 use serde_json::json;
 
-broadcast::private(format!("exports.{export_id}"))
+broadcasting::private(format!("exports.{export_id}"))
 	.send("export.progress", json!({"percent": 75}))
 	.to_others()
 	.await?;
 ```
 
-Use `broadcast::public`, `broadcast::private`, or `broadcast::presence` with the channel name, without a `private-` or `presence-` prefix. The event name is exact. Echo listens to this example with `.listen('.export.progress', ...)`.
+Use `broadcasting::public`, `broadcasting::private`, or `broadcasting::presence` with the channel name, without a `private-` or `presence-` prefix. The event name is exact. Echo listens to this example with `.listen('.export.progress', ...)`.
 
 `send` queues a delivery job with the same connection, retry, and transaction rules as event broadcasts. `send_now` publishes immediately, without a queue or commit deferral. Both take any serializable payload that produces a JSON object, including a borrowed struct, and serialize it when awaited. Invalid channel names, event names, sockets, or payloads return errors without sending a message.
 
 Set `to_others`, `except_socket`, `via`, `on_connection`, and `on_queue` after `send` or `send_now`. A repeated option uses the last value, and `except_socket` and `to_others` override each other. Queue options have no effect on `send_now`. Nothing is sent until you await the builder.
 
-One-offs don't dispatch an application event, so local listeners and `event::fake()` don't see them. `broadcast::fake()` records them alongside typed event broadcasts.
+One-offs don't dispatch an application event, so local listeners and `event::fake()` don't see them. `broadcasting::fake()` records them alongside typed event broadcasts.
 
 <a name="dispatch-options"></a>
 ## Dispatch options
 
-`broadcast::event` uses the same dispatcher as an event's `dispatch` method. Its builder provides broadcast-specific options:
+`broadcasting::event` uses the same dispatcher as an event's `dispatch` method. Its builder provides broadcast-specific options:
 
 ```rust
-use laravel::broadcast;
+use laravel::broadcasting;
 
-broadcast::event(order_shipped)
+broadcasting::event(order_shipped)
 	.to_others()
 	.via("reverb")
 	.on_connection("redis")
@@ -212,7 +212,7 @@ broadcast::event(order_shipped)
 	.await?;
 ```
 
-`via` selects a broadcast connection, `on_connection` a queue connection, and `on_queue` a queue. Both `broadcast::event` and `dispatch` run local listeners once. Nothing is dispatched until you await the builder.
+`via` selects a broadcast connection, `on_connection` a queue connection, and `on_queue` a queue. Both `broadcasting::event` and `dispatch` run local listeners once. Nothing is dispatched until you await the builder.
 
 `to_others` reads the request's `X-Socket-ID` header when you await dispatch. Reverb excludes that socket, not the user's other connections. Without the header, Reverb excludes no sockets. The ID must have the form `digits.digits`. Outside HTTP, set the socket with `.except_socket("123.456")`. A malformed ID fails when awaited.
 
@@ -259,7 +259,7 @@ Public channels need no authorization endpoint. Private and presence channels re
 ```rust
 use laravel::OrAbort;
 use laravel::auth::Auth;
-use laravel::broadcast::{Channels, Member};
+use laravel::broadcasting::{Channels, Member};
 use laravel::container::Inject;
 use laravel::routing::Params;
 use serde_json::json;
@@ -346,15 +346,15 @@ route.post("/realtime/auth", channels).middleware(Authenticate);
 
 For cookie-based endpoints, keep the web group's CSRF protection. For bearer-token endpoints, verify credentials in application middleware or callbacks.
 
-The endpoint signs with `config.broadcast.default` unless `via` selects another connection. That connection must use the credentials of the browser's Reverb application.
+The endpoint signs with `config.broadcasting.default` unless `via` selects another connection. That connection must use the credentials of the browser's Reverb application.
 
 <a name="testing"></a>
 ## Testing
 
-Use `broadcast::fake()` to record public payloads without enqueueing or publishing delivery jobs. Local listeners still run:
+Use `broadcasting::fake()` to record public payloads without enqueueing or publishing delivery jobs. Local listeners still run:
 
 ```rust
-let broadcasts = laravel::broadcast::fake();
+let broadcasts = laravel::broadcasting::fake();
 
 OrderShipped { /* ... */ }.dispatch().await?;
 
@@ -370,7 +370,7 @@ The fake also provides `assert_broadcasted`, `assert_broadcasted_times`, `assert
 Use `broadcasted_named` to inspect an exact wire event name, including one-offs:
 
 ```rust
-broadcast::private("exports.42")
+broadcasting::private("exports.42")
 	.send("export.progress", json!({"percent": 75}))
 	.await?;
 

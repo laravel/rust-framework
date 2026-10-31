@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Result;
-use crate::config::broadcast::ConnectionConfig;
+use crate::config::broadcasting::ConnectionConfig;
 use crate::context::Context;
 use crate::queue::{Attempt, Job, JobOptions};
 
@@ -97,7 +97,7 @@ impl Channel {
 /// Methods run once when the event executes, not on each delivery attempt.
 ///
 /// ```
-/// use laravel::broadcast::{Broadcast, Channel};
+/// use laravel::broadcasting::{Broadcast, Channel};
 /// use laravel::event::Event;
 ///
 /// #[derive(Event)]
@@ -155,14 +155,14 @@ pub trait __Event: Send + Sync + 'static {
 /// local listeners. Dropping the builder does nothing.
 ///
 /// ```no_run
-/// use laravel::{broadcast, event::Event};
+/// use laravel::{broadcasting, event::Event};
 ///
 /// #[derive(Event)]
 /// #[event(broadcast(private = "orders.{order_id}"))]
 /// struct OrderShipped { pub order_id: u64 }
 ///
 /// # async fn example() -> laravel::Result<()> {
-/// broadcast::event(OrderShipped { order_id: 42 }).to_others().await?;
+/// broadcasting::event(OrderShipped { order_id: 42 }).to_others().await?;
 /// # Ok(()) }
 /// ```
 ///
@@ -238,7 +238,7 @@ impl<E: Broadcast> IntoFuture for PendingBroadcast<E> {
 
     fn into_future(mut self) -> Self::IntoFuture {
         Box::pin(async move {
-            let context = Context::expect_for("laravel::broadcast::event()", self.caller);
+            let context = Context::expect_for("laravel::broadcasting::event()", self.caller);
             self.options.socket = self.exclude.resolve(&context)?;
             crate::event::dispatch_with(self.event, self.options).await
         })
@@ -350,7 +350,7 @@ impl Job for Delivery {
     async fn handle(self, _: &Attempt) -> Result<()> {
         let config = crate::config();
         let connection = config
-            .broadcast
+            .broadcasting
             .connection(&self.connection)
             .map_err(|error| crate::abort_with(500, error))?;
 
@@ -378,8 +378,8 @@ async fn publish(connection: &ConnectionConfig, message: &Message) -> Result<()>
 }
 
 pub(crate) fn validate(config: &crate::config::Config) -> std::result::Result<(), String> {
-    config.broadcast.connection(&config.broadcast.default)?;
-    if let Some(connection) = &config.broadcast.queue_connection
+    config.broadcasting.connection(&config.broadcasting.default)?;
+    if let Some(connection) = &config.broadcasting.queue_connection
         && !config.queue.connections.contains_key(connection)
     {
         return Err(format!("broadcast queue connection `{connection}` isn't configured"));
@@ -459,7 +459,7 @@ fn deliver(
     Box::pin(async move {
         message.socket = options.socket;
         let context = Context::expect("broadcast dispatch");
-        let config = &context.config().broadcast;
+        let config = &context.config().broadcasting;
         let name = options.connection.unwrap_or_else(|| config.default.clone());
         if let Some(recording) = context.broadcast_fakes().active() {
             let record = Broadcasted {

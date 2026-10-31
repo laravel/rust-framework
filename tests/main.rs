@@ -7,8 +7,8 @@ mod authentication;
 mod authorization;
 mod base_path;
 mod boot;
-mod broadcast;
-mod broadcast_channels;
+mod broadcasting;
+mod broadcasting_channels;
 mod cache;
 #[cfg(feature = "database-sqlite")]
 mod cache_database;
