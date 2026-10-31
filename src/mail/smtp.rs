@@ -88,6 +88,7 @@ impl Transport for SmtpTransport {
     }
 }
 
+fn envelope_address(address: &Address) -> Result<lettre::Address> {
     address.email().parse().map_err(|error| {
         crate::abort_with(
             500,
