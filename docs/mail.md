@@ -3,6 +3,7 @@
 - [Introduction](#introduction)
 - [Configuration](#configuration)
     - [Mailers](#mailers)
+    - [SMTP](#smtp)
     - [Resend](#resend)
     - [Amazon SES](#amazon-ses)
     - [Failing over](#failing-over)
@@ -31,7 +32,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Sending an order confirmation or a password reset link should take a few lines, and with `laravel::mail` it does. It sends email through Resend, Amazon SES, or a transport of your own. You describe each email as a mailable, a struct that builds a message, and send it to recipients:
+Sending an order confirmation or a password reset link should take a few lines, and with `laravel::mail` it does. It sends email through an SMTP server, Resend, Amazon SES, or a transport of your own. You describe each email as a mailable, a struct that builds a message, and send it to recipients:
 
 ```rust
 use laravel::mail;
@@ -53,6 +54,7 @@ An email's body is a [view](views.md).
 | `queue_connection` | `MAIL_QUEUE_CONNECTION` | The default queue connection |
 | `queue` | `MAIL_QUEUE` | The connection's default queue |
 | `logo` | `MAIL_LOGO_URL` | None, so the [mail header](#mail-views) shows `APP_NAME` |
+| `mailers["smtp"]` | `MAIL_HOST`, `MAIL_PORT`, `MAIL_SCHEME`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_EHLO_DOMAIN` | `127.0.0.1` on port `2525`, without authentication |
 | `mailers["resend"]` | `RESEND_KEY` | No key |
 | `mailers["ses"]` | `AWS_DEFAULT_REGION`, `AWS_ENDPOINT_URL_SESV2`, `SES_CONFIGURATION_SET`, and the AWS credentials | The AWS SDK's region and credentials |
 
@@ -60,11 +62,12 @@ The skeleton defines its mailers in `src/config/mail.rs`, where you can add your
 
 ```rust
 use laravel::config::Env;
-use laravel::config::mail::{Mail, MailerConfig, Resend, Ses};
+use laravel::config::mail::{Mail, MailerConfig, Resend, Ses, Smtp};
 
 pub fn config(env: &Env) -> Mail {
     let mut mail = Mail::from_env(env);
 
+    mail.add_mailer("smtp", Smtp::from_env(env));
     mail.add_mailer("resend", Resend::from_env(env));
     mail.add_mailer("ses", Ses::from_env(env));
     mail.add_mailer("log", MailerConfig::Log);
@@ -84,12 +87,29 @@ pub fn config(env: &Env) -> Mail {
 
 | Transport | Sends email |
 | --- | --- |
+| `smtp` | Through an [SMTP server](#smtp). |
 | `resend` | Through [Resend's API](#resend). |
 | `ses` | Through [Amazon SES](#amazon-ses). Needs the `ses` feature. |
 | `log` | Nowhere. It writes each email to the log. |
 | `failover` | Through the first of several other mailers that works. See [Failing over](#failing-over). |
 
 The `log` mailer is the default. It logs the sender, recipients, subject, and email ID at `info`, and the bodies at `debug`.
+
+<a name="smtp"></a>
+### SMTP
+
+Set your server's host, port, and credentials, and select the mailer:
+
+```dotenv
+MAIL_MAILER=smtp
+MAIL_SCHEME=null
+MAIL_HOST=127.0.0.1
+MAIL_PORT=2525
+MAIL_USERNAME="${APP_NAME}"
+MAIL_PASSWORD=null
+```
+
+`Smtp::new(host, port)` builds the mailer in code, and its `credentials` method sets the user name and password. Port `465` uses TLS. Other ports switch to TLS when the server offers `STARTTLS`.
 
 <a name="resend"></a>
 ### Resend
@@ -483,7 +503,7 @@ mail::to(&user)
 
 `queue` renders the email in the code that sends it, so URLs, configuration, and context values come from that code, not from the worker. It then dispatches a delivery job that holds the rendered email, encrypted with the application key, so secrets such as password reset links can go through the queue. A worker decrypts the email with the current key or a previous key.
 
-Like other jobs, the delivery job waits for the current database transaction to commit, and a rollback discards it. The job allows three attempts: ten seconds and then a minute apart. If Resend or SES rejects the email with a `4xx` status other than `408`, `409`, or `429`, the job fails without another attempt. So does an email whose attachments have grown past the size limit since it was queued. `MAIL_QUEUE_CONNECTION` and `MAIL_QUEUE` choose where delivery jobs go, and default to the default queue connection and its default queue.
+Like other jobs, the delivery job waits for the current database transaction to commit, and a rollback discards it. The job allows three attempts: ten seconds and then a minute apart. If Resend or SES rejects the email with a `4xx` status other than `408`, `409`, or `429`, or an SMTP server rejects it with a `5xx` reply, the job fails without another attempt. So does an email whose attachments have grown past the size limit since it was queued. `MAIL_QUEUE_CONNECTION` and `MAIL_QUEUE` choose where delivery jobs go, and default to the default queue connection and its default queue.
 
 The email's content is fixed when you queue it, so a delayed email shows the order as it was then. When an email must show data as of sending, dispatch a [job](queues.md) of your own that loads the data and calls `mail::to(..).send(..)` in its `handle`:
 
@@ -815,4 +835,4 @@ app.mail().extend("postmark", async |app, definition| {
 <a name="current-scope"></a>
 ## Current scope
 
-Laravel Omega sends mail through Resend, Amazon SES, the log, and transports that packages register. It doesn't include an SMTP transport. A package can add one with a crate such as `lettre`, using `email.to_mime()`. Laravel Omega has no Markdown mail, CSS inlining, mail events, batch sending, or webhooks for bounces and complaints. To notify users by email and text message, see [Notifications](notifications.md).
+Laravel Omega sends mail through SMTP, Resend, Amazon SES, the log, and transports that packages register. Laravel Omega has no Markdown mail, CSS inlining, mail events, batch sending, or webhooks for bounces and complaints. To notify users by email and text message, see [Notifications](notifications.md).

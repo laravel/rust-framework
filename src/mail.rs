@@ -1,4 +1,4 @@
-//! Send email through Resend, Amazon SES, or a transport of your own.
+//! Send email through an SMTP server, Resend, Amazon SES, or a transport of your own.
 //!
 //! A [`Mailable`] builds a [`Message`]. `mail::to` names the recipients, and `send`, `queue`, or
 //! `send_background` sends it:
@@ -38,6 +38,7 @@ mod pending;
 pub mod resend;
 #[cfg(feature = "ses")]
 mod ses;
+mod smtp;
 mod text;
 mod transport;
 
@@ -301,6 +302,7 @@ fn build(
         Arc::new(LazyTransport::new(definition, Arc::clone(factory), services.clone()))
     } else {
         match settings {
+            MailerConfig::Smtp(settings) => Arc::new(smtp::SmtpTransport::new(settings.clone())),
             MailerConfig::Resend(settings) => Arc::new(resend::ResendTransport::new(settings.clone())),
             #[cfg(feature = "ses")]
             MailerConfig::Ses(settings) => Arc::new(ses::SesTransport::new(settings.clone())),

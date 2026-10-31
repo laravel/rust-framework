@@ -13,7 +13,7 @@ use crate::foundation::logging::MAIL_TARGET;
 
 /// Sends rendered email through a provider: the contract behind every mailer.
 ///
-/// Laravel Omega has Resend, SES, log, and failover transports. A package adds another by
+/// Laravel Omega has SMTP, Resend, SES, log, and failover transports. A package adds another by
 /// implementing this trait and registering a named factory with
 /// [`Drivers::extend`](super::Drivers::extend):
 ///

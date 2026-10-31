@@ -105,6 +105,7 @@ inertia-omega = { path = "../inertia-omega", default-features = false, features 
 inventory = "0.3"
 ipnet = "2"
 jiff = { version = "0.2.37", features = ["serde", "tzdb-bundle-always"] }
+lettre = { version = "0.11.23", default-features = false, features = ["smtp-transport", "hostname", "tokio1-rustls", "ring", "rustls-platform-verifier"] }
 log = "0.4"
 mail-builder = { version = "2", default-features = false }
 # The version Axum's router uses, so route conflicts are detected exactly as Axum would.

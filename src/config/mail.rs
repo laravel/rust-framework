@@ -2,11 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::str::FromStr;
 use std::time::Duration;
 
 use super::app::App;
 use super::queue::AwsCredentials;
-use super::{DriverSettings, Env};
+use super::{DriverSettings, Env, UnknownValue};
 use crate::mail::Address;
 use crate::time::ExactDuration;
 
@@ -19,10 +20,10 @@ use crate::time::ExactDuration;
 /// | `queue_connection` | `MAIL_QUEUE_CONNECTION` | The default queue connection |
 /// | `queue` | `MAIL_QUEUE` | The connection's default queue |
 /// | `logo` | `MAIL_LOGO_URL` | None, so the header shows the app's name |
-/// | `mailers` | | `resend`, `ses`, `log`, and `failover` over `resend` then `ses` |
+/// | `mailers` | | `smtp`, `resend`, `ses`, `log`, and `failover` over `resend` then `ses` |
 ///
-/// The `resend` mailer reads `RESEND_KEY`. The `ses` mailer reads the AWS variables that
-/// [`Ses::from_env`] lists. Reading configuration contacts no provider.
+/// The `smtp` mailer reads the variables that [`Smtp::from_env`] lists. The `resend` mailer reads
+/// `RESEND_KEY`. The `ses` mailer reads the AWS variables that [`Ses::from_env`] lists. Reading configuration contacts no provider.
 ///
 /// ```
 /// use laravel::config::Env;
@@ -63,7 +64,8 @@ impl Default for Mail {
             logo: None,
             mailers: BTreeMap::new(),
         };
-        mail.add_mailer("resend", Resend::new(""))
+        mail.add_mailer("smtp", Smtp::new("127.0.0.1", 2525))
+            .add_mailer("resend", Resend::new(""))
             .add_mailer("ses", Ses::new())
             .add_mailer("log", MailerConfig::Log)
             .add_mailer("failover", MailerConfig::failover(["resend", "ses"]));
@@ -96,7 +98,8 @@ impl Mail {
             logo: env.get("MAIL_LOGO_URL"),
             ..mail
         };
-        mail.add_mailer("resend", Resend::from_env(env))
+        mail.add_mailer("smtp", Smtp::from_env(env))
+            .add_mailer("resend", Resend::from_env(env))
             .add_mailer("ses", Ses::from_env(env));
 
         mail
@@ -122,6 +125,8 @@ impl Mail {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum MailerConfig {
+    /// Through an SMTP server.
+    Smtp(Smtp),
     /// Through Resend's HTTP API.
     Resend(Resend),
     /// Through Amazon SES. Needs the `ses` feature.
@@ -169,11 +174,144 @@ impl MailerConfig {
     #[must_use]
     pub fn driver(&self) -> &str {
         match self {
+            Self::Smtp(_) => "smtp",
             Self::Resend(_) => "resend",
             Self::Ses(_) => "ses",
             Self::Log => "log",
             Self::Failover(_) => "failover",
             Self::Custom(mailer) => &mailer.driver,
+        }
+    }
+}
+
+/// A mailer sending through an SMTP server, with the `smtp` transport.
+///
+/// ```
+/// use laravel::config::mail::Smtp;
+///
+/// let smtp = Smtp::new("smtp.example.com", 587).credentials("apikey", "secret");
+/// ```
+///
+/// The mailer opens a connection for each email and closes it after sending.
+#[derive(Clone)]
+pub struct Smtp {
+    /// The server's host name or IP address.
+    pub host: String,
+    /// The server's port.
+    pub port: u16,
+    /// How the connection is encrypted.
+    pub scheme: SmtpScheme,
+    /// The user name to authenticate as, or `None` to send without authenticating.
+    pub username: Option<String>,
+    /// The password. Debug output never includes it.
+    pub password: Option<String>,
+    /// The domain the mailer greets the server with in `EHLO`, or `None` for this machine's
+    /// host name.
+    pub local_domain: Option<String>,
+    /// How long connecting, and each command after it, may take. Ten seconds by default.
+    pub timeout: ExactDuration,
+}
+
+impl Smtp {
+    /// A mailer using the server at this host and port, without authenticating. Port 465 uses
+    /// [`SmtpScheme::Smtps`], and any other port uses [`SmtpScheme::Smtp`].
+    pub fn new(host: impl Into<String>, port: u16) -> Self {
+        Self {
+            host: host.into(),
+            port,
+            scheme: SmtpScheme::for_port(port),
+            username: None,
+            password: None,
+            local_domain: None,
+            timeout: ExactDuration::new(Duration::from_secs(10)),
+        }
+    }
+
+    /// A mailer using these variables:
+    ///
+    /// | Variable | Setting | Default |
+    /// | --- | --- | --- |
+    /// | `MAIL_HOST` | `host` | `127.0.0.1` |
+    /// | `MAIL_PORT` | `port` | `2525` |
+    /// | `MAIL_SCHEME` | `scheme`: `smtp` or `smtps` | `smtps` on port 465, `smtp` otherwise |
+    /// | `MAIL_USERNAME`, `MAIL_PASSWORD` | `username`, `password` | None |
+    /// | `MAIL_EHLO_DOMAIN` | `local_domain` | This machine's host name |
+    pub fn from_env(env: &Env) -> Self {
+        let port = env.get("MAIL_PORT").unwrap_or(2525);
+
+        Self {
+            scheme: env.get("MAIL_SCHEME").unwrap_or(SmtpScheme::for_port(port)),
+            username: env.get("MAIL_USERNAME"),
+            password: env.get("MAIL_PASSWORD"),
+            local_domain: env.get("MAIL_EHLO_DOMAIN"),
+            ..Self::new(
+                env.get::<String>("MAIL_HOST").unwrap_or_else(|| "127.0.0.1".into()),
+                port,
+            )
+        }
+    }
+
+    /// Encrypt the connection this way, rather than as the port suggests.
+    #[must_use]
+    pub const fn scheme(mut self, scheme: SmtpScheme) -> Self {
+        self.scheme = scheme;
+        self
+    }
+
+    /// Authenticate with this user name and password.
+    #[must_use]
+    pub fn credentials(mut self, username: impl Into<String>, password: impl Into<String>) -> Self {
+        self.username = Some(username.into());
+        self.password = Some(password.into());
+        self
+    }
+}
+
+impl fmt::Debug for Smtp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Smtp")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("scheme", &self.scheme)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "[redacted]"))
+            .field("local_domain", &self.local_domain)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
+}
+
+impl From<Smtp> for MailerConfig {
+    fn from(mailer: Smtp) -> Self {
+        Self::Smtp(mailer)
+    }
+}
+
+/// How an [`Smtp`] mailer encrypts its connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmtpScheme {
+    /// Connect in plain text and upgrade with `STARTTLS` when the server offers it, usually on
+    /// port 587. A server that doesn't offer it, such as a local mail catcher, receives the
+    /// email unencrypted.
+    Smtp,
+    /// Encrypt with TLS from the start, usually on port 465.
+    Smtps,
+}
+
+impl SmtpScheme {
+    const fn for_port(port: u16) -> Self {
+        if port == 465 { Self::Smtps } else { Self::Smtp }
+    }
+}
+
+impl FromStr for SmtpScheme {
+    type Err = UnknownValue;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_ascii_lowercase().as_str() {
+            "smtp" => Ok(Self::Smtp),
+            "smtps" => Ok(Self::Smtps),
+            _ => Err(UnknownValue::new(value, "smtp, smtps")),
         }
     }
 }

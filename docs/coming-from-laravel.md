@@ -1062,11 +1062,10 @@ The [scheduler](scheduling.md) keeps the one-minute `schedule:run` cron entry, r
 <a name="differs-mail"></a>
 ### Mail
 
-[Mail](mail.md) sends through Resend, Amazon SES, the log, or a transport that a package registers.
+[Mail](mail.md) sends through SMTP, Resend, Amazon SES, the log, or a transport that a package registers.
 
 | Laravel Classic | Laravel Omega |
 | --- | --- |
-| SMTP, Sendmail, Mailgun, Postmark, Resend, SES, and other transports | Resend, SES with the `ses` feature, `log`, and `failover`. A package can add SMTP or another provider with `app.mail().extend(...)` |
 | A mailable defines `envelope`, `content`, `attachments`, and `headers` | A mailable derives `Mailable`, and its fields become the view's data, as a mailable's public properties do. `#[mail(..)]` sets the view, the subject, recipients, and attachments. For tags, headers, or other fields, implement `Mailable`, whose one `build` method returns a `Message` |
 | `content` names the view, and the subject defaults to the class name as words | A derived mailable's view defaults to `mail.` and the struct's name in kebab case, such as `mail.order-shipped`. The subject defaults to the struct's name as words, such as `Order Shipped` |
 | `Mail::to($user)->send(new OrderShipped($order))` | `mail::to(&user).send(OrderShipped { order }).await?`, with `From<&User> for Address` |

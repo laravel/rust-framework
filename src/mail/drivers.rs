@@ -21,7 +21,7 @@ pub(crate) struct Factories(pub(super) HashMap<String, Factory>);
 ///
 /// A mailer configured with [`MailerConfig::custom`] names its driver, and the driver's factory
 /// creates the mailer's transport on its first send. Later registrations replace earlier ones,
-/// including the built-in `resend`, `ses`, `log`, and `failover` drivers.
+/// including the built-in `smtp`, `resend`, `ses`, `log`, and `failover` drivers.
 ///
 /// ```
 /// use laravel::Application;
