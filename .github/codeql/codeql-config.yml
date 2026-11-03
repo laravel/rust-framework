@@ -1,0 +1,7 @@
+name: CodeQL config
+
+# Test fixtures, documentation and demo apps hold sample credentials and code that never ships.
+paths-ignore:
+  - tests
+  - docs
+  - demos
