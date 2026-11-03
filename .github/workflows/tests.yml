@@ -1,0 +1,143 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # Path dependencies on these repositories resolve against sibling checkouts, as in the workspace.
+  SIBLINGS: inertiajs/inertia-omega laravel/omega-vite
+
+defaults:
+  run:
+    working-directory: omega-framework
+
+jobs:
+  lint:
+    name: Clippy and feature checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: omega-framework
+
+      - &siblings
+        name: Check out sibling repositories
+        working-directory: .
+        env:
+          TOKEN: ${{ secrets.OMEGA_REPOSITORIES_TOKEN }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        # Each sibling uses the branch with this run's name when it has one, so pull requests
+        # across repositories build together, and its default branch otherwise.
+        run: |
+          for repository in $SIBLINGS; do
+            url="https://github.com/$repository.git"
+            if [[ $repository == laravel/* ]]; then
+              if [[ -z $TOKEN ]]; then
+                echo "::error::The OMEGA_REPOSITORIES_TOKEN secret must be able to read $repository."
+                exit 1
+              fi
+              url="https://x-access-token:$TOKEN@github.com/$repository.git"
+            fi
+            branch=()
+            if git ls-remote --exit-code --heads "$url" "$BRANCH" > /dev/null; then
+              branch=(--branch "$BRANCH")
+            fi
+            git clone --quiet --depth 1 "${branch[@]}" "$url" "${repository#*/}"
+            echo "$repository: $(git -C "${repository#*/}" rev-parse --abbrev-ref HEAD) at $(git -C "${repository#*/}" rev-parse --short HEAD)"
+          done
+
+      - &toolchain-version
+        name: Read the declared Rust version
+        id: rust
+        run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            omega-framework
+            omega-framework/macros
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo check --no-default-features --all-targets
+
+      - name: Check the macros crate
+        working-directory: omega-framework/macros
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: omega
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: password
+          MYSQL_DATABASE: omega
+        ports: ["3306:3306"]
+        options: --health-cmd "mysqladmin ping -h 127.0.0.1 -ppassword" --health-interval 2s --health-timeout 5s --health-retries 60
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: password
+          MARIADB_DATABASE: omega
+        ports: ["3307:3306"]
+        options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 2s --health-timeout 5s --health-retries 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: omega-framework
+
+      - *siblings
+      - *toolchain-version
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: omega-framework
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - run: cargo test --all-features
+
+      # Suites marked #[ignore] run only against a server named in an OMEGA_TEST_* variable. Redis,
+      # Redis Cluster, SQS and S3 have no service here, so their suites are skipped by module.
+      - name: Run the database suites on PostgreSQL, MySQL and MariaDB
+        env:
+          OMEGA_TEST_POSTGRES_URL: postgres://postgres:password@127.0.0.1:5432/omega
+          OMEGA_TEST_MYSQL_URL: mysql://root:password@127.0.0.1:3306/omega
+          OMEGA_TEST_MARIADB_URL: mariadb://root:password@127.0.0.1:3307/omega
+        run: cargo test --all-features --test integration -- --ignored --skip redis --skip queue_drivers::sqs --skip storage_s3
+
+      - name: Run the MySQL suites on MariaDB
+        env:
+          OMEGA_TEST_MYSQL_URL: mysql://root:password@127.0.0.1:3307/omega
+        run: cargo test --all-features --test integration -- --ignored mysql
