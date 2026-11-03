@@ -126,11 +126,17 @@ jobs:
           workspaces: omega-framework
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - run: cargo test --all-features
+      # Timezone validation reads the system database. Ubuntu keeps aliases such as US/Central,
+      # which the validation tests accept, in a separate package.
+      - name: Install timezone aliases
+        run: sudo apt-get install --yes --no-install-recommends tzdata-legacy
+
+      - run: cargo test --all-features --no-fail-fast
 
       # Suites marked #[ignore] run only against a server named in an OMEGA_TEST_* variable. Redis,
       # Redis Cluster, SQS and S3 have no service here, so their suites are skipped by module.
       - name: Run the database suites on PostgreSQL, MySQL and MariaDB
+        if: ${{ !cancelled() }}
         env:
           OMEGA_TEST_POSTGRES_URL: postgres://postgres:password@127.0.0.1:5432/omega
           OMEGA_TEST_MYSQL_URL: mysql://root:password@127.0.0.1:3306/omega
@@ -138,6 +144,7 @@ jobs:
         run: cargo test --all-features --test integration -- --ignored --skip redis --skip queue_drivers::sqs --skip storage_s3
 
       - name: Run the MySQL suites on MariaDB
+        if: ${{ !cancelled() }}
         env:
           OMEGA_TEST_MYSQL_URL: mysql://root:password@127.0.0.1:3307/omega
         run: cargo test --all-features --test integration -- --ignored mysql
