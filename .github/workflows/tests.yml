@@ -143,8 +143,9 @@ jobs:
           OMEGA_TEST_MARIADB_URL: mariadb://root:password@127.0.0.1:3307/omega
         run: cargo test --all-features --test integration -- --ignored --skip redis --skip queue_drivers::sqs --skip storage_s3
 
+      # The scheme selects MariaDB's SQL dialect, as it does in applications.
       - name: Run the MySQL suites on MariaDB
         if: ${{ !cancelled() }}
         env:
-          OMEGA_TEST_MYSQL_URL: mysql://root:password@127.0.0.1:3307/omega
+          OMEGA_TEST_MYSQL_URL: mariadb://root:password@127.0.0.1:3307/omega
         run: cargo test --all-features --test integration -- --ignored mysql
