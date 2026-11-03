@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::fmt;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -5,12 +6,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use axum::extract::FromRequestParts;
 use futures_util::future::BoxFuture;
 use http::request::Parts;
+use http::{HeaderValue, header};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
 use super::{Ability, Authenticatable, ErasedGuard, Provider, Registry, ResolveProvider, SESSION_KEY};
+use crate::container::Services;
+use crate::context::Context;
 use crate::cookie::{Cookie, EncryptCookies, QueuedCookies, Removal};
-use crate::crypt::Encrypter;
+use crate::crypt::{Encrypter, KeyError};
 use crate::error::{Error, Result};
 use crate::hash::{self, MAX_PASSWORD_BYTES, Password, PasswordHash};
 use crate::http::Request;
@@ -77,29 +81,73 @@ impl<U: Authenticatable> ErasedGuard for Definition<U> {
 
 /// A user that something other than the session already authenticated for this request: a
 /// [`RequestGuard`](super::RequestGuard) that [`Authenticate::via`](super::Authenticate::via) ran, or
-/// [`TestRequest::acting_as`](crate::testing::TestRequest::acting_as).
+/// [`TestRequest::acting_as`](crate::testing::TestRequest::acting_as). Its ID and password serve
+/// code that doesn't know the user type, such as [`Throttle`](crate::http::middleware::Throttle)
+/// and the `current_password` validation rule.
 #[derive(Clone)]
-pub(crate) struct RequestUser<U>(pub(crate) U);
-
-/// The [`RequestUser`] without its type, for code that doesn't know the user type, such as
-/// [`Throttle`](crate::http::middleware::Throttle) and the `current_password` validation rule.
-#[derive(Clone)]
-pub(crate) struct ErasedRequestUser {
+pub(crate) struct RequestUser {
     pub(crate) user_type: &'static str,
-    pub(crate) id: serde_json::Value,
+    pub(crate) id: Option<serde_json::Value>,
     pub(crate) password: Option<PasswordHash>,
+    user: Arc<dyn Any + Send + Sync>,
 }
 
-impl<U: Authenticatable> RequestUser<U> {
-    pub(crate) fn insert(extensions: &mut http::Extensions, user: U) {
-        if let Ok(id) = serde_json::to_value(user.auth_id()) {
-            extensions.insert(ErasedRequestUser {
-                user_type: std::any::type_name::<U>(),
-                id,
-                password: user.auth_password().cloned(),
-            });
+impl RequestUser {
+    pub(crate) fn insert<U: Authenticatable>(extensions: &mut http::Extensions, user: U) {
+        extensions.insert(Self {
+            user_type: std::any::type_name::<U>(),
+            id: serde_json::to_value(user.auth_id()).ok(),
+            password: user.auth_password().cloned(),
+            user: Arc::new(user),
+        });
+    }
+
+    pub(crate) fn is<U: Authenticatable>(&self) -> bool {
+        self.user.is::<U>()
+    }
+}
+
+/// What a request's [`Auth`] is created from, as the current middleware or handler sees the
+/// request. The middleware and handler adapters publish it to the request's context, so
+/// [`user`](super::user()) finds the user that [`Request::user`] would at that point.
+#[derive(Clone)]
+pub(crate) struct AuthSource {
+    services: Option<Services>,
+    encrypter: std::result::Result<Encrypter, KeyError>,
+    preset: Option<Arc<dyn Any + Send + Sync>>,
+    session: Option<Session>,
+    queued_cookies: Option<QueuedCookies>,
+    /// The `Cookie` headers, when `EncryptCookies` decrypted the remember cookie in them.
+    cookies: Vec<HeaderValue>,
+    cache: Option<AuthCache>,
+}
+
+impl AuthSource {
+    pub(crate) fn of(parts: &Parts) -> Self {
+        let Parts {
+            extensions, headers, ..
+        } = parts;
+        let cookies = match extensions.get::<EncryptCookies>() {
+            Some(encrypt) if encrypt.encrypts(COOKIE) => headers.get_all(header::COOKIE).iter().cloned().collect(),
+            _ => Vec::new(),
+        };
+
+        Self {
+            services: extensions.get::<Services>().cloned(),
+            encrypter: crate::crypt::of_request(extensions).cloned(),
+            preset: extensions.get::<RequestUser>().map(|preset| Arc::clone(&preset.user)),
+            session: extensions.get::<Session>().cloned(),
+            queued_cookies: extensions.get::<QueuedCookies>().cloned(),
+            cookies,
+            cache: extensions.get::<AuthCache>().cloned(),
         }
-        extensions.insert(Self(user));
+    }
+
+    /// Publish the request's source to its context, before a middleware or handler runs.
+    pub(crate) fn publish(parts: &Parts) {
+        if let Some(context) = Context::current().filter(Context::is_request) {
+            context.set_auth_source(Self::of(parts));
+        }
     }
 }
 
@@ -285,12 +333,17 @@ impl<U: Authenticatable> Auth<U> {
     /// The request's `Auth`, which the first extractor, middleware or [`Request::user`] call to
     /// need it creates.
     pub(crate) async fn of(parts: &Parts) -> Result<Self> {
-        let cache = parts.extensions.get::<AuthCache>();
+        Self::of_source(&AuthSource::of(parts)).await
+    }
+
+    /// The `Auth` for a request as the source describes it, shared through the request's cache.
+    pub(crate) async fn of_source(source: &AuthSource) -> Result<Self> {
+        let cache = source.cache.as_ref();
         if let Some(auth) = cache.and_then(|cache| cache.lock().get::<Self>().cloned()) {
             return Ok(auth);
         }
 
-        let auth = Self::create(parts).await?;
+        let auth = Self::create(source).await?;
         let Some(cache) = cache else {
             return Ok(auth);
         };
@@ -304,39 +357,37 @@ impl<U: Authenticatable> Auth<U> {
         Ok(auth)
     }
 
-    async fn create(parts: &Parts) -> Result<Self> {
-        let Parts {
-            extensions, headers, ..
-        } = parts;
-
-        let services = super::services(extensions)?.clone();
+    async fn create(source: &AuthSource) -> Result<Self> {
+        let services = source.services.clone().ok_or_else(super::missing_services)?;
         let registry = services.resolve::<Registry>().await?;
-        let preset = extensions.get::<RequestUser<U>>().map(|user| user.0.clone());
+        let preset = source
+            .preset
+            .as_ref()
+            .and_then(|user| user.downcast_ref::<U>())
+            .cloned();
 
-        let session = match (&preset, registry.find::<U>(), extensions.get::<Session>()) {
+        let session = match (&preset, registry.find::<U>(), &source.session) {
             (Some(_), None, _) | (Some(_), _, None) => None,
             (_, definition, session) => {
                 let definition = definition.map_or_else(|| registry.definition::<U>(), Ok)?;
-                let session = session.cloned().ok_or_else(|| {
+                let session = session.clone().ok_or_else(|| {
                     crate::abort_with(
                         500,
                         "can't authenticate the user: this route has no request guard and no session; add \
                          `Authenticate::via::<G>()` to the route, or move it to the `web` group",
                     )
                 })?;
-                let encrypter = crate::crypt::of_request(extensions)?.clone();
+                let encrypter = source.encrypter.clone()?;
                 let provider = (definition.provider)(services).await?;
-                let remembered = extensions
-                    .get::<EncryptCookies>()
-                    .filter(|cookies| cookies.encrypts(COOKIE))
-                    .and_then(|_| crate::cookie::parse(headers).find(|cookie| cookie.name() == COOKIE))
+                let remembered = crate::cookie::parse_values(&source.cookies)
+                    .find(|cookie| cookie.name() == COOKIE)
                     .and_then(|cookie| serde_json::from_str(cookie.value()).ok());
 
                 Some(Stateful {
                     provider,
                     session,
                     encrypter,
-                    cookies: extensions.get::<QueuedCookies>().cloned(),
+                    cookies: source.queued_cookies.clone(),
                     remembered,
                 })
             }

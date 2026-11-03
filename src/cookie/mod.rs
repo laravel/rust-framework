@@ -260,9 +260,15 @@ pub(crate) fn parse_set_cookie(value: &HeaderValue) -> Option<::cookie::Cookie<'
 }
 
 pub(crate) fn parse(headers: &HeaderMap) -> impl Iterator<Item = ::cookie::Cookie<'static>> {
-    headers
-        .get_all(header::COOKIE)
-        .iter()
+    parse_values(headers.get_all(header::COOKIE))
+}
+
+/// The cookies in these `Cookie` header values.
+pub(crate) fn parse_values<'a>(
+    values: impl IntoIterator<Item = &'a HeaderValue>,
+) -> impl Iterator<Item = ::cookie::Cookie<'static>> {
+    values
+        .into_iter()
         .filter_map(|value| std::str::from_utf8(value.as_bytes()).ok())
         .flat_map(::cookie::Cookie::split_parse_encoded)
         .filter_map(Result::ok)

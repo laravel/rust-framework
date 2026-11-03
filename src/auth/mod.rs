@@ -60,9 +60,8 @@ use serde::de::DeserializeOwned;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
-use self::guard::ErasedRequestUser;
 pub use self::guard::{Auth, Authenticated, PendingAttempt, PendingLogin};
-pub(crate) use self::guard::{AuthCache, RequestUser};
+pub(crate) use self::guard::{AuthCache, AuthSource, RequestUser};
 pub use self::middleware::{Authenticate, AuthenticateVia, EnsureEmailIsVerified, RedirectIfAuthenticated};
 pub(crate) use self::middleware::{redirect_guest, unauthenticated};
 pub(crate) use self::pages::Pages;
@@ -182,6 +181,57 @@ pub use laravel_omega_macros::policy;
 /// guard's user type doesn't derive [`MustVerifyEmail`](trait@MustVerifyEmail), or when the type
 /// derives it without a `verify_email` page. Console commands still run.
 pub use laravel_omega_macros::auth_page as page;
+
+/// The logged-in user of the current request, or `None` for a guest or outside a request, for
+/// code that has no [`Request`], such as a service or an event listener.
+///
+/// ```no_run
+/// # mod app {
+/// # use laravel::auth::Authenticatable;
+/// # use laravel::hash::PasswordHash;
+/// # #[derive(Clone)] pub struct User { pub name: String }
+/// # impl Authenticatable for User {
+/// #     type Id = u64;
+/// #     fn auth_id(&self) -> u64 { 1 }
+/// #     fn auth_password(&self) -> Option<&PasswordHash> { None }
+/// #     fn remember_token(&self) -> Option<&str> { None }
+/// # }
+/// # }
+/// # use app::User;
+/// async fn greeting() -> laravel::Result<String> {
+///     Ok(match laravel::auth::user::<User>().await? {
+///         Some(user) => format!("Hello, {}!", user.name),
+///         None => "Hello, guest!".to_owned(),
+///     })
+/// }
+/// ```
+///
+/// The user is the one [`Request::user`] returns in the middleware or handler running now, and
+/// they share one lookup. It sees the user that a [`RequestGuard`] or
+/// [`TestRequest::acting_as`](crate::testing::TestRequest::acting_as) authenticated.
+///
+/// # Errors
+///
+/// Fails as [`Request::user`] does, such as in middleware that runs before
+/// [`StartSession`](crate::session::StartSession), or on a route with neither a session nor a
+/// request guard for `U`.
+///
+/// # Panics
+///
+/// Panics outside the application. See [`Context`](crate::context::Context).
+#[track_caller]
+pub fn user<U: Authenticatable>() -> impl Future<Output = Result<Option<U>>> + Send {
+    let caller = std::panic::Location::caller();
+
+    async move {
+        let context = crate::context::Context::expect_for("laravel::auth::user()", caller);
+        let Some(source) = context.auth_source() else {
+            return Ok(None);
+        };
+
+        Auth::<U>::of_source(&source).await?.user().await
+    }
+}
 
 /// The session key of the page a guest tried to visit before logging in.
 pub(crate) const INTENDED: &str = "url.intended";
@@ -667,8 +717,8 @@ pub(crate) trait ErasedGuard: Any + Send + Sync {
 /// guard's.
 #[cfg(feature = "database")]
 pub(crate) async fn user_id(request: &Request) -> Result<Option<serde_json::Value>> {
-    if let Some(user) = request.extension::<ErasedRequestUser>() {
-        return Ok(Some(user.id.clone()));
+    if let Some(id) = request.extension::<RequestUser>().and_then(|user| user.id.clone()) {
+        return Ok(Some(id));
     }
 
     middleware::session_guard(request).await?.user_id(request).await
@@ -679,8 +729,10 @@ pub(crate) async fn user_id(request: &Request) -> Result<Option<serde_json::Valu
 /// The user is the one a request guard authenticated, or else the session guard's. A request
 /// without either, such as one to an API route without a guard, is a guest's.
 pub(crate) async fn request_user_id(request: &Request) -> Result<Option<String>> {
-    if let Some(user) = request.extension::<ErasedRequestUser>() {
-        return Ok(Some(format!("{}:{}", user.user_type, user.id)));
+    if let Some(user) = request.extension::<RequestUser>()
+        && let Some(id) = &user.id
+    {
+        return Ok(Some(format!("{}:{id}", user.user_type)));
     }
     if request.extension::<crate::session::Session>().is_none() {
         return Ok(None);
@@ -703,7 +755,7 @@ pub(crate) async fn request_user_id(request: &Request) -> Result<Option<String>>
 /// such as the `current_password` validation rule. The user is the one a request guard
 /// authenticated, or else the session guard's.
 pub(crate) async fn check_password(request: &Request, password: &crate::hash::Password) -> Result<bool> {
-    if let Some(user) = request.extension::<ErasedRequestUser>() {
+    if let Some(user) = request.extension::<RequestUser>() {
         return Ok(match &user.password {
             Some(hash) => crate::hash::check(password, hash).await,
             None => false,
@@ -718,9 +770,11 @@ pub(crate) async fn check_password(request: &Request, password: &crate::hash::Pa
 
 /// The application's services, which authentication resolves its guard and provider from.
 fn services(extensions: &http::Extensions) -> Result<&Services> {
-    extensions
-        .get::<Services>()
-        .ok_or_else(|| crate::abort_with(500, "authentication needs the application's services"))
+    extensions.get::<Services>().ok_or_else(missing_services)
+}
+
+fn missing_services() -> crate::Error {
+    crate::abort_with(500, "authentication needs the application's services")
 }
 
 /// A user's ID as a string, as cache keys and links hold it.

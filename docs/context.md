@@ -39,6 +39,7 @@ Most helpers need only the application. A few need an actual request:
 | `laravel::context::add`, `get`, and related functions | A context | Any context, until it ends |
 | `laravel::report` | The application | Any context. Outside the application, it only logs. |
 | `laravel::cookie`'s functions | A request | Requests only |
+| `laravel::auth::user` | A context | Any context. Without a request, it returns `None`. |
 | `Redirect::back` | A context | Any context. Without a request, it goes to the home page. |
 | `laravel::session::csrf_token`, `laravel::session::csrf_field` | A request with a session | The `web` group's routes |
 

@@ -21,6 +21,7 @@ use super::handler::{HandlerId, RouteHandler};
 use super::pattern::{Placeholder, Segment, encode_text};
 use super::router::{ANY, Route, Target, method_filter};
 use super::url::{Params, encode_segment};
+use crate::auth::AuthSource;
 use crate::context::Context;
 use crate::error::{Error, Result, abort};
 use crate::exceptions::ResponseBoundary;
@@ -654,7 +655,11 @@ fn compile_route(route: &Route, middleware: &MiddlewareConfig, boundary: &Respon
     let group_middleware = middleware_for_group(middleware, route.group).without(&route.excluded);
     let limits = route.middleware.limits().or(group_middleware.limits());
 
-    let handler = route.handler.clone().layer(axum::middleware::from_fn(limits::enforce));
+    let handler = route
+        .handler
+        .clone()
+        .layer(axum::middleware::from_fn(limits::enforce))
+        .layer(axum::middleware::from_fn(with_auth_source));
     let handler = route
         .middleware
         .apply_to_route(handler.route_layer(boundary.clone()), boundary);
@@ -666,6 +671,14 @@ fn compile_route(route: &Route, middleware: &MiddlewareConfig, boundary: &Respon
                 with_current_route(request, next, Arc::clone(&identity), limits)
             },
         ))
+}
+
+/// Publish the request's authentication as the handler sees it, before its extractors run.
+async fn with_auth_source(request: axum::extract::Request, next: Next) -> axum::response::Response {
+    let (parts, body) = request.into_parts();
+    AuthSource::publish(&parts);
+
+    next.run(axum::extract::Request::from_parts(parts, body)).await
 }
 
 async fn with_current_route(

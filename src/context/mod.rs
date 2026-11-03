@@ -31,6 +31,7 @@ use self::once::Memos;
 pub use self::once::{once, once_for};
 pub(crate) use self::values::Values;
 pub use self::values::{add, add_hidden, all, forget, forget_hidden, get, get_hidden, has};
+use crate::auth::AuthSource;
 use crate::clock::Clock;
 use crate::config::Config;
 use crate::console::{Commands, clap};
@@ -126,6 +127,7 @@ pub(crate) struct RequestState {
     referer: Option<String>,
     broadcast_socket: Option<String>,
     session: Mutex<Option<Session>>,
+    auth: Mutex<Option<AuthSource>>,
     #[cfg(feature = "inertia")]
     inertia: Mutex<Option<crate::inertia::Inertia>>,
     input: Mutex<Option<Arc<serde_json::Map<String, serde_json::Value>>>>,
@@ -144,6 +146,7 @@ impl RequestState {
             referer,
             broadcast_socket: None,
             session: Mutex::default(),
+            auth: Mutex::default(),
             #[cfg(feature = "inertia")]
             inertia: Mutex::default(),
             input: Mutex::default(),
@@ -410,6 +413,28 @@ impl Context {
     pub(crate) fn set_session(&self, session: Session) {
         if let Some(request) = &self.state.request {
             *request.session.lock().unwrap_or_else(PoisonError::into_inner) = Some(session);
+        }
+    }
+
+    pub(crate) fn auth_source(&self) -> Option<AuthSource> {
+        self.state
+            .request
+            .as_ref()?
+            .auth
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn set_auth_source(&self, source: AuthSource) {
+        if let Some(request) = &self.state.request {
+            let replaced = request
+                .auth
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .replace(source);
+            // Drop the replaced source after the lock, since it can hold the last copy of a preset user...
+            drop(replaced);
         }
     }
 

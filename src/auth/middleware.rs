@@ -127,7 +127,10 @@ impl<G> fmt::Debug for AuthenticateVia<G> {
 
 impl<G: RequestGuard> Middleware for AuthenticateVia<G> {
     async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
-        if request.extension::<RequestUser<G::User>>().is_none() {
+        if !request
+            .extension::<RequestUser>()
+            .is_some_and(RequestUser::is::<G::User>)
+        {
             let guard = super::services(&request.parts().extensions)?.resolve::<G>().await?;
             let Some(user) = guard.user(&request).await? else {
                 return Err(unauthenticated());

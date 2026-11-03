@@ -15,6 +15,7 @@ use super::{
     ConvertEmptyStringsToNull, HandleCors, InvalidProxy, PreventRequestForgery, SpoofMethods, TrimStrings, TrustHosts,
     TrustProxies,
 };
+use crate::auth::AuthSource;
 use crate::cookie::EncryptCookies;
 use crate::error::Result;
 use crate::http::{Request, Response};
@@ -298,7 +299,10 @@ impl MiddlewareGroup {
             let middleware = Arc::clone(&middleware);
 
             async move {
-                match middleware.handle(Request::from_http(request), Next(next)).await {
+                let request = Request::from_http(request);
+                AuthSource::publish(request.parts());
+
+                match middleware.handle(request, Next(next)).await {
                     Ok(response) => response.into_http(),
                     Err(error) => error.into_response(),
                 }

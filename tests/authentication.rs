@@ -267,6 +267,35 @@ async fn whoami(
     Ok(format!("{} {} {}", from_request.email, from_auth.email, user.email))
 }
 
+/// Greets the logged-in user from code that has no request, as a service would.
+async fn greeting() -> laravel::Result<String> {
+    Ok(match laravel::auth::user::<User>().await? {
+        Some(user) => format!("Hello, {}", user.email),
+        None => "Hello, guest".to_owned(),
+    })
+}
+
+/// Asks the request for the user, then greets them from code that has no request.
+async fn greeting_after_the_request(request: Request) -> laravel::Result<String> {
+    request.user::<User>().await?.or_abort(401)?;
+
+    greeting().await
+}
+
+/// Puts the email of the user logged in before the handler runs in an `x-user` header.
+#[laravel::http::middleware]
+async fn tag_user(request: Request, next: laravel::http::Next) -> laravel::Result<laravel::http::Response> {
+    let email = laravel::auth::user::<User>()
+        .await?
+        .map_or_else(|| "guest".to_owned(), |user| user.email);
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert("x-user", email.parse().expect("an email is a header value"));
+
+    Ok(response)
+}
+
 /// Logs out, then asks for the user again.
 async fn logout_and_ask(auth: Auth<User>, request: Request) -> laravel::Result<String> {
     let before = request.user::<User>().await?.map(|user| user.email);
@@ -441,6 +470,8 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                 });
                 route.get("/verify-email/{id}/{hash}", verify_email);
                 route.get("/whoami", whoami);
+                route.get("/greeting", greeting).middleware(tag_user);
+                route.get("/greeting/after-the-request", greeting_after_the_request);
                 route.post("/logout-and-ask", logout_and_ask);
                 route
                     .middleware(AskForTheUser)
@@ -467,6 +498,7 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
             routing.api(|route| {
                 route.middleware(Authenticate::via::<EmailTokens>()).group(|route| {
                     route.get("/me", me);
+                    route.get("/greeting", greeting);
                     route.post("/logout", api_logout);
                 });
             });
@@ -589,6 +621,70 @@ async fn the_request_auth_and_authenticated_share_one_user_lookup() {
         .assert_ok()
         .assert_see("taylor@example.com taylor@example.com taylor@example.com");
     assert_eq!(users.finds.load(Ordering::SeqCst), finds + 1);
+}
+
+#[tokio::test]
+async fn code_without_a_request_gets_the_logged_in_user() {
+    let (app, _) = with_taylor().await;
+    let response = log_in(&app, "secret-password", false).await;
+
+    app.get("/greeting")
+        .with_cookies_from(&response)
+        .await
+        .assert_ok()
+        .assert_header("x-user", "taylor@example.com")
+        .assert_see("Hello, taylor@example.com");
+    app.get("/greeting")
+        .await
+        .assert_ok()
+        .assert_header("x-user", "guest")
+        .assert_see("Hello, guest");
+}
+
+#[tokio::test]
+async fn code_without_a_request_shares_the_requests_user_lookup() {
+    let (app, users) = with_taylor().await;
+    let response = log_in(&app, "secret-password", false).await;
+    let finds = users.finds.load(Ordering::SeqCst);
+
+    app.get("/greeting/after-the-request")
+        .with_cookies_from(&response)
+        .await
+        .assert_ok()
+        .assert_see("Hello, taylor@example.com");
+    assert_eq!(users.finds.load(Ordering::SeqCst), finds + 1);
+}
+
+#[tokio::test]
+async fn code_without_a_request_gets_the_user_tests_act_as() {
+    let (app, users) = with_taylor().await;
+
+    app.get("/greeting")
+        .acting_as(&users.get("taylor@example.com"))
+        .await
+        .assert_ok()
+        .assert_header("x-user", "taylor@example.com")
+        .assert_see("Hello, taylor@example.com");
+}
+
+#[tokio::test]
+async fn code_without_a_request_gets_the_user_a_request_guard_authenticated() {
+    let (app, _) = with_taylor().await;
+
+    app.get("/api/greeting")
+        .header("authorization", "Bearer taylor@example.com")
+        .await
+        .assert_ok()
+        .assert_see("Hello, taylor@example.com");
+}
+
+#[tokio::test]
+async fn code_outside_a_request_has_no_logged_in_user() {
+    let (app, _) = with_taylor().await;
+
+    let user = app.scope(async || laravel::auth::user::<User>().await).await;
+
+    assert!(user.unwrap().is_none());
 }
 
 #[cfg(feature = "inertia")]

@@ -331,7 +331,20 @@ Where you have a `Request` but no extractors, such as in Inertia's [`share`](ine
 let user: Option<User> = request.user().await?;
 ```
 
-`Auth`, `Authenticated`, and `request.user()` read the same user, which Laravel Omega loads once per request from the session or else a remember cookie. Each call returns a clone. On `Auth`, `id` returns the user's ID, and `check` returns whether a user is logged in.
+Where you have no `Request`, such as in a service or an event listener, call `laravel::auth::user` with the user type:
+
+```rust
+pub async fn greeting() -> laravel::Result<String> {
+    Ok(match laravel::auth::user::<User>().await? {
+        Some(user) => format!("Hello, {}!", user.name),
+        None => "Hello, guest!".to_owned(),
+    })
+}
+```
+
+It returns the user that `request.user()` returns in the middleware or handler that's running. In a console command, in `app.scope(..)`, or in a test without a request, it returns `None`.
+
+`Auth`, `Authenticated`, `request.user()`, and `laravel::auth::user` read the same user, which Laravel Omega loads once per request from the session or else a remember cookie. Each call returns a clone. On `Auth`, `id` returns the user's ID, and `check` returns whether a user is logged in.
 
 `Auth` works wherever extractors do, such as middleware and [broadcast channel](broadcasting.md#authorizing-subscriptions) callbacks.
 
