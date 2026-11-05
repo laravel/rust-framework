@@ -858,6 +858,9 @@ impl PendingBatch {
 
     /// Call `callback`'s `finally` once every job of the batch has run, whether it succeeded,
     /// failed or was skipped because the batch was cancelled. Further calls add more callbacks.
+    ///
+    /// A retried job that adds jobs to a finished batch, or continues its chain, makes the batch
+    /// unfinished again. Once those jobs have run, the worker calls `finally` again.
     pub fn finally(self, callback: impl Finally) -> Self {
         self.add_callback(callback, |options| &mut options.finally)
     }

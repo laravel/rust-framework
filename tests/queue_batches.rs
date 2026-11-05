@@ -54,10 +54,15 @@ impl Item {
         attempt: &Attempt,
     ) -> laravel::Result<()> {
         records.push(self.name.clone());
-        match self.then.as_deref().unwrap_or_default() {
-            "fail" if !repaired.0.load(Ordering::SeqCst) => {
+        let then = self.then.as_deref().unwrap_or_default();
+        let then = match then.strip_prefix("fail") {
+            Some(_) if !repaired.0.load(Ordering::SeqCst) => {
                 return Err(laravel::abort_with(500, format!("{} broke", self.name)));
             }
+            Some(rest) => rest.trim_start_matches(','),
+            None => then,
+        };
+        match then {
             "cancel" => attempt.cancel_batch(),
             "tenant" => records.push(format!("tenant {:?}", laravel::context::get::<String>("tenant"))),
             then => {
@@ -622,13 +627,56 @@ async fn jobs_a_batch_job_adds_to_its_chain_and_a_retried_chain_count_as_the_bat
     app.command(&format!("queue:retry-batch {id}"))
         .await
         .assert_successful();
+    work(&app, "--max-jobs=1").await.assert_successful();
+    assert_eq!(records(&app).await, ["x"]);
+    assert_eq!(counts(&app, id).await, (2, 1, 0));
+    assert!(
+        !find(&app, id).await.is_finished(),
+        "the retry revived y, so the batch has work left"
+    );
+
     work(&app, "").await.assert_successful();
+    assert!(find(&app, id).await.is_finished());
     assert_eq!(
         records(&app).await,
-        ["x", "y", "then"],
-        "the retried job's chain runs before `then`, and `finally` ran already"
+        ["x", "y", "then", "finally"],
+        "the retried job's chain runs before `then`, and `finally` runs again as the batch finishes again"
     );
     assert_eq!(counts(&app, id).await, (2, 0, 0));
+}
+
+#[tokio::test]
+async fn a_retried_job_that_adds_jobs_reopens_its_finished_batch() {
+    let directory = crate::support::TempDir::new("queue-batches-retry-adds");
+    let app = sqlite(&directory, "database").await;
+    let id = dispatch(
+        &app,
+        queue::batch([item_then("a", "fail,add:b")])
+            .allow_failures()
+            .then(Note("then".into()))
+            .finally(Note("finally".into())),
+    )
+    .await;
+    work(&app, "").await.assert_successful();
+    assert_eq!(records(&app).await, ["a", "finally", "failed a"]);
+    assert!(find(&app, id).await.is_finished());
+
+    clear(&app).await;
+    app.resolve::<Repaired>().await.0.store(true, Ordering::SeqCst);
+    app.command(&format!("queue:retry-batch {id}"))
+        .await
+        .assert_successful();
+    work(&app, "--max-jobs=1").await.assert_successful();
+    assert_eq!(records(&app).await, ["a"]);
+    assert_eq!(counts(&app, id).await, (2, 1, 0));
+    assert!(
+        !find(&app, id).await.is_finished(),
+        "a added b, so the batch has work left"
+    );
+
+    work(&app, "").await.assert_successful();
+    assert_eq!(records(&app).await, ["a", "b", "then", "finally"]);
+    assert!(find(&app, id).await.is_finished());
 }
 
 #[tokio::test]

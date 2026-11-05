@@ -962,6 +962,8 @@ A batch that allows failures calls its `catch` callbacks after its first failure
 cargo run -- queue:retry-batch 0199f3c2-5b8d-7f3e-9a16-2d4b8e0c7f53
 ```
 
+A retried job may add jobs to the finished batch, or continue its chain. The batch isn't finished again until those jobs have run, and then it calls its `finally` callbacks a second time. Write `finally` callbacks so that running them twice is safe.
+
 <a name="pruning-batches"></a>
 ### Pruning batches
 

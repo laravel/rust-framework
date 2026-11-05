@@ -101,6 +101,7 @@ impl Store {
                     .update(values! {
                         total_jobs: col("total_jobs") + added,
                         pending_jobs: col("pending_jobs") + added,
+                        finished_at: None::<i64>,
                     })
                     .await?;
                 if updated == 0 {
@@ -194,15 +195,16 @@ impl Store {
                     self.batch(&batch).update(values! { cancelled_at: now }).await?;
                     cancelled = true;
                 }
-                let finally = was_pending - was_failed > 0 && pending - failed == 0;
-                if finally && !finished {
-                    self.batch(&batch).update(values! { finished_at: now }).await?;
+                let finished_now = pending - failed == 0;
+                if finished_now != finished {
+                    let finished_at = finished_now.then_some(now);
+                    self.batch(&batch).update(values! { finished_at: finished_at }).await?;
                 }
 
                 Ok(Some(Reached {
                     then: !cancelled && was_pending > 0 && pending == 0,
                     catch: failed_now && was_failed == 0,
-                    finally: finally && !finished,
+                    finally: finished_now && !finished,
                     cancelled,
                     options,
                 }))
