@@ -316,11 +316,12 @@ A field takes a value of its column's type, or one of these:
 | Column | Also takes |
 | --- | --- |
 | Every column | A reference, which it clones |
-| `String` | A `&str` |
-| `Option<T>` | A `T` |
+| `Option<T>` | A `T`, or a reference to one, such as a `&String` for an `Option<String>` column |
+| `String` and `Option<String>` | A `&str` |
+| `Vec<u8>` and `Option<Vec<u8>>` | A `&[u8]` |
 | `Timestamp` and `Option<Timestamp>` | A `Zoned`, such as `laravel::now()` |
-| `PasswordHash` | A `String` or `&str` password, which it hashes with [`hash::make`](hashing.md) |
-| `RememberToken` and `Option<RememberToken>` | A `String` or `&str` |
+| `PasswordHash` | A `String`, `&str`, or `&String` password, which it hashes with [`hash::make`](hashing.md) |
+| `RememberToken` and `Option<RememberToken>` | A `String`, `&str`, or `&String` |
 
 <a name="fill-structs"></a>
 ### Fill structs
