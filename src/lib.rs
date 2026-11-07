@@ -56,6 +56,7 @@
 //! | `sqs` | The `sqs` and `cloud` queue drivers |
 //! | `ses` | The `ses` mail transport |
 //! | `opentelemetry` | Trace export over OTLP, configured by the `OTEL_*` variables |
+//! | `openapi` | An OpenAPI document of the API routes, in `laravel::openapi` |
 //!
 //! Enabling `database` without a driver feature is a compile error, so enable a driver feature
 //! instead.
@@ -104,6 +105,8 @@ pub mod mail;
 pub mod model;
 pub mod notification;
 pub mod numeric;
+#[cfg(feature = "openapi")]
+pub mod openapi;
 pub mod pagination;
 pub mod prelude;
 pub mod process;

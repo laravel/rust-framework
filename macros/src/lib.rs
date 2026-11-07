@@ -14,6 +14,7 @@
 //! - `#[laravel::notification]` and `#[laravel::notification::channel]`
 //! - `laravel::exceptions::Status`
 //! - `#[laravel::http::middleware]`
+//! - `#[laravel::openapi::operation]`
 //! - `#[laravel::queue::job]`, `#[laravel::queue::middleware]`, `#[laravel::queue::callback]` and
 //!   `laravel::queue::Queueable`
 //! - `laravel::routing::{resource!, debug_handler}`
@@ -42,6 +43,7 @@ mod migrations;
 mod model;
 mod notification;
 mod once;
+mod openapi;
 mod policy;
 mod query;
 mod queue;
@@ -214,6 +216,11 @@ pub fn status(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn resource(input: TokenStream) -> TokenStream {
     expand(input, resource::expand)
+}
+
+#[proc_macro_attribute]
+pub fn operation(args: TokenStream, input: TokenStream) -> TokenStream {
+    attribute(args, input, openapi::expand)
 }
 
 #[proc_macro_attribute]

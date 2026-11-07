@@ -443,6 +443,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "migrate",
         "migrate:fresh",
         "migrate:status",
+        "openapi",
+        "openapi:generate",
         "queue",
         "queue:clear",
         "queue:continue",
@@ -466,6 +468,7 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "schedule:run",
         "schedule:work",
     ];
+    expected.retain(|name| cfg!(feature = "openapi") || !name.starts_with("openapi"));
     expected.retain(|name| {
         cfg!(feature = "database")
             || ![

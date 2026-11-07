@@ -33,7 +33,7 @@ use super::{Field, Number, RuleError, ValidationRule};
 ///     .field("delivery", [Rule::one_of(["ship", "pickup"])]);
 /// ```
 #[derive(Clone, Debug)]
-pub struct Rule(Kind);
+pub struct Rule(pub(super) Kind);
 
 /// An infallible JSON operand for conditional and membership rules.
 #[derive(Clone, Debug)]
@@ -105,7 +105,7 @@ impl<T: Into<RuleValue>> From<Option<T>> for RuleValue {
 }
 
 #[derive(Clone, Debug)]
-enum Kind {
+pub(super) enum Kind {
     Bail,
     Custom(CustomRule),
 
@@ -1747,7 +1747,7 @@ impl Kind {
 }
 
 #[derive(Clone)]
-struct CustomRule {
+pub(super) struct CustomRule {
     rule: Arc<dyn ErasedRule>,
     name: Option<&'static str>,
 }

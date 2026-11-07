@@ -56,6 +56,11 @@ impl HandlerId {
             name: type_name::<H>(),
         }
     }
+
+    #[cfg(feature = "openapi")]
+    pub(crate) const fn type_id(self) -> TypeId {
+        self.type_id
+    }
 }
 
 /// A function or closure that can handle requests: an async function whose arguments are

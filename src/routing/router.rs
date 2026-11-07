@@ -305,6 +305,26 @@ impl Router {
         self.push(route)
     }
 
+    /// Serve the [OpenAPI document](crate::openapi) of the application's API routes as JSON, for
+    /// `GET` and `HEAD` requests.
+    ///
+    /// ```
+    /// use laravel::routing::Router;
+    ///
+    /// fn api(route: &mut Router) {
+    ///     // GET /api/openapi.json...
+    ///     route.openapi("/openapi.json");
+    /// }
+    /// ```
+    #[cfg(feature = "openapi")]
+    #[track_caller]
+    pub fn openapi(&mut self, uri: &str) -> &mut Route {
+        let handler = || async { crate::http::Json(crate::openapi::document()) };
+
+        let route = self.route(&[Method::GET], uri, handler, Target::OpenApi);
+        self.push(route)
+    }
+
     /// Handle requests that match no route and no file in `public/`, instead of responding with a
     /// `404`.
     ///
@@ -579,6 +599,9 @@ pub(crate) enum Target {
     /// An Inertia page, which nothing links to.
     #[cfg(feature = "inertia")]
     Inertia(String),
+    /// The OpenAPI document, which isn't part of the document.
+    #[cfg(feature = "openapi")]
+    OpenApi,
     /// A fallback handler, which has no URL of its own.
     Fallback(HandlerId),
 }
@@ -601,6 +624,8 @@ impl fmt::Display for Target {
             Self::View(name) => write!(f, "view {name}"),
             #[cfg(feature = "inertia")]
             Self::Inertia(component) => write!(f, "inertia {component}"),
+            #[cfg(feature = "openapi")]
+            Self::OpenApi => f.write_str("openapi document"),
         }
     }
 }

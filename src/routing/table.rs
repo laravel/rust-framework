@@ -149,6 +149,18 @@ pub struct RouteInfo {
 pub struct RouteTable {
     routes: Vec<RouteInfo>,
     handlers: HashMap<HandlerId, Vec<usize>>,
+    #[cfg(feature = "openapi")]
+    api: Vec<ApiRoute>,
+}
+
+/// A route in the `api` group with a handler and no domain, which the OpenAPI document describes.
+#[cfg(feature = "openapi")]
+#[derive(Debug)]
+pub(crate) struct ApiRoute {
+    pub(crate) handler: HandlerId,
+    pub(crate) methods: Vec<Method>,
+    /// The paths the route matches, longest first: one more for each optional parameter.
+    pub(crate) paths: Vec<String>,
 }
 
 impl RouteTable {
@@ -182,6 +194,11 @@ impl RouteTable {
         self.indexes(handler).map(|index| self.routes[index].uri.as_str())
     }
 
+    #[cfg(feature = "openapi")]
+    pub(crate) fn api(&self) -> &[ApiRoute] {
+        &self.api
+    }
+
     fn indexes(&self, handler: HandlerId) -> impl Iterator<Item = usize> {
         self.handlers.get(&handler).into_iter().flatten().copied()
     }
@@ -202,6 +219,14 @@ impl RouteTable {
 
         if let Some(handler) = route.target.handler() {
             self.handlers.entry(handler).or_default().push(self.routes.len());
+            #[cfg(feature = "openapi")]
+            if route.group == Some(Group::Api) && route.domain.is_none() {
+                self.api.push(ApiRoute {
+                    handler,
+                    methods: route.methods.clone(),
+                    paths: super::pattern::paths(&route.uri).unwrap_or_default(),
+                });
+            }
         }
         self.routes.push(info);
     }

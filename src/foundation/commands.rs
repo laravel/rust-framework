@@ -27,6 +27,8 @@ impl ServiceProvider for ConsoleServiceProvider {
         crate::queue::commands::register(commands);
         #[cfg(feature = "database")]
         crate::db::migrations::register_commands(commands);
+        #[cfg(feature = "openapi")]
+        crate::openapi::register_commands(commands);
     }
 }
 

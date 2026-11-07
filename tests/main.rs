@@ -86,6 +86,8 @@ mod model_relations;
 mod models;
 mod notifications;
 mod once_attribute;
+#[cfg(feature = "openapi")]
+mod openapi;
 #[cfg(feature = "database-sqlite")]
 mod pagination;
 #[cfg(all(feature = "database-sqlite", feature = "database-postgres"))]

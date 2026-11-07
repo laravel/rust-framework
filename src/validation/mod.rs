@@ -112,6 +112,8 @@ mod files;
 pub(crate) mod messages;
 mod numeric;
 pub use numeric::Number;
+#[cfg(feature = "openapi")]
+mod openapi;
 mod presence;
 mod rules;
 mod text;

@@ -73,6 +73,8 @@ sqs = ["dep:aws-config", "dep:aws-sdk-sqs", "dep:aws-smithy-http-client"]
 ses = ["dep:aws-config", "dep:aws-sdk-sesv2", "dep:aws-smithy-http-client"]
 ## Export traces to OpenTelemetry over OTLP, configured by the standard `OTEL_*` variables.
 opentelemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]
+## Describe the API routes as an OpenAPI document: `laravel::openapi`.
+openapi = ["dep:schemars"]
 
 [dependencies]
 aes = "0.9"
@@ -136,6 +138,7 @@ redis = { version = "1.7", optional = true, default-features = false, features =
 regex = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "multipart", "stream"] }
+schemars = { version = "1", optional = true, features = ["jiff02"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 serde_urlencoded = "0.7"
