@@ -46,6 +46,7 @@ mod env;
 pub mod features;
 pub mod filesystems;
 pub mod hashing;
+pub mod health;
 #[cfg(feature = "inertia")]
 pub mod inertia;
 pub mod logging;
@@ -207,6 +208,8 @@ pub struct Config {
     pub features: features::Features,
     /// Password hashing.
     pub hashing: hashing::Hashing,
+    /// Health checks.
+    pub health: health::Health,
     /// Inertia.
     #[cfg(feature = "inertia")]
     pub inertia: inertia::Inertia,
@@ -252,6 +255,7 @@ impl Config {
             cors: cors::Cors::default(),
             features: features::Features::from_env(env),
             hashing: hashing::Hashing::from_env(env),
+            health: health::Health::from_env(env),
             #[cfg(feature = "inertia")]
             inertia: inertia::Inertia::from_env(env),
             logging: logging::Logging::from_env(env),

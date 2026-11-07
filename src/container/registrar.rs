@@ -102,6 +102,7 @@ pub struct Registrar {
     pub(crate) commands: Commands,
     pub(crate) schedule: Schedule,
     pub(crate) ticks: Ticks,
+    pub(crate) health: crate::health::Checks,
     #[cfg(feature = "database")]
     pub(crate) migrations: crate::db::Migrations,
     #[cfg(feature = "database")]
@@ -136,6 +137,7 @@ impl Registrar {
             commands: Commands::default(),
             schedule: Schedule::default(),
             ticks: Ticks::default(),
+            health: crate::health::Checks::default(),
             #[cfg(feature = "database")]
             migrations: crate::db::Migrations::default(),
             #[cfg(feature = "database")]
@@ -323,6 +325,22 @@ impl Registrar {
     /// ```
     pub const fn ticks(&mut self) -> &mut Ticks {
         &mut self.ticks
+    }
+
+    /// Returns the [health checks](crate::health::Checks), to check a service the package
+    /// provides. These come before the application's checks.
+    ///
+    /// ```
+    /// use laravel::{container::Registrar, foundation::ServiceProvider};
+    /// struct Package;
+    /// impl ServiceProvider for Package {
+    ///     fn register(&self, app: &mut Registrar) {
+    ///         app.health().check("package:api", || async {});
+    ///     }
+    /// }
+    /// ```
+    pub const fn health(&mut self) -> &mut crate::health::Checks {
+        &mut self.health
     }
 
     /// Returns the migrations, to register a package's migrations. They run with the application's,

@@ -21,6 +21,7 @@ pub(super) struct Kernel {
     pub(super) app: Arc<App>,
     pub(super) proxies: TrustProxies,
     pub(super) health: Option<String>,
+    pub(super) ready: Option<String>,
 }
 
 pub(super) fn wrap(router: axum::Router, kernel: Kernel, boundary: ResponseBoundary) -> axum::Router {
@@ -104,13 +105,17 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
         .inertia_visit(request.headers().contains_key("x-inertia"));
     let context = Context::new(Arc::clone(&kernel.app), Some(state));
 
-    let is_health_check =
-        (method == Method::GET || method == Method::HEAD) && kernel.health.as_deref() == Some(path.as_str());
+    let is_probe = method == Method::GET || method == Method::HEAD;
+    let is_health_check = is_probe && kernel.health.as_deref() == Some(path.as_str());
+    let is_readiness_check = is_probe && kernel.ready.as_deref() == Some(path.as_str());
 
     let is_reload_stream = kernel.app.config.app.debug && method == Method::GET && path == super::reload::PATH;
 
     let mut response = if is_health_check {
         health(&kernel.app).instrument(span.clone()).await
+    } else if is_readiness_check {
+        let ready = crate::health::ready(&kernel.app);
+        context.clone().scope(ready).instrument(span.clone()).await
     } else if is_reload_stream {
         super::reload::stream(&context)
     } else {
@@ -152,7 +157,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     let duration_ms = crate::foundation::logging::duration_ms(elapsed);
     let elapsed = crate::console::theme::elapsed(elapsed);
 
-    if is_health_check || is_reload_stream {
+    if is_health_check || is_readiness_check || is_reload_stream {
         tracing::debug!(target: REQUEST_TARGET, status, duration_ms, "{method} {path} {status} {elapsed}");
     } else {
         tracing::info!(target: REQUEST_TARGET, status, duration_ms, "{method} {path} {status} {elapsed}");

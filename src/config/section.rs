@@ -137,6 +137,7 @@ builtin! {
     cors: super::cors::Cors,
     features: super::features::Features,
     hashing: super::hashing::Hashing,
+    health: super::health::Health,
     #[cfg(feature = "inertia")]
     inertia: super::inertia::Inertia,
     logging: super::logging::Logging,
@@ -233,6 +234,7 @@ mod tests {
             cors,
             features,
             hashing,
+            health,
             #[cfg(feature = "inertia")]
             inertia,
             logging,
@@ -260,6 +262,7 @@ mod tests {
         cors.__assign(&mut config);
         features.__assign(&mut config);
         hashing.__assign(&mut config);
+        health.__assign(&mut config);
         #[cfg(feature = "inertia")]
         inertia.__assign(&mut config);
         logging.__assign(&mut config);

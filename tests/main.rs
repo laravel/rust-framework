@@ -64,6 +64,7 @@ mod hashing;
 mod head;
 mod head_inertia;
 mod headers;
+mod health;
 mod http;
 mod http_client;
 mod http_client_uploads;

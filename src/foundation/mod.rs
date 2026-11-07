@@ -653,6 +653,23 @@ impl ApplicationBuilder {
         self.registration(|app, config| configure(&mut app.ticks, config))
     }
 
+    /// Add [health checks](crate::health::Checks), which the
+    /// [readiness check](crate::routing::Routing::ready) and the `health` command run. The callback
+    /// runs after every provider has added its checks, and it receives the final configuration.
+    ///
+    /// ```
+    /// use laravel::container::Inject;
+    /// # pub struct Search;
+    /// # impl Search { async fn ping(&self) -> laravel::Result<()> { Ok(()) } }
+    ///
+    /// laravel::Application::configure().with_health(|health, _| {
+    ///     health.check("search", |search: Inject<Search>| async move { search.ping().await });
+    /// });
+    /// ```
+    pub fn with_health(self, configure: impl FnOnce(&mut crate::health::Checks, &Config) + 'static) -> Self {
+        self.registration(|app, config| configure(&mut app.health, config))
+    }
+
     /// Register the application's migrations. The `migrate` commands run them, and every
     /// package's, in name order.
     ///
@@ -970,6 +987,9 @@ fn register(
     registrar.ticks.validate().map_err(StartupError::Ticks)?;
     let ticks = std::mem::take(&mut registrar.ticks);
     registrar.instance(ticks);
+    registrar.health.validate().map_err(StartupError::Health)?;
+    let health = std::mem::take(&mut registrar.health);
+    registrar.instance(health);
     #[cfg(feature = "database")]
     {
         let migrations = std::mem::take(&mut registrar.migrations);
@@ -1033,12 +1053,13 @@ fn assemble(
     let boundary = ResponseBoundary::new(Arc::clone(&handler));
 
     let health_path = routing.health.clone();
+    let ready_path = routing.ready.clone();
     let assets = Arc::new(Assets::new(std::mem::take(&mut routing.assets), config.app.debug));
     crate::storage::web::validate(&config.filesystems).map_err(StartupError::Routes)?;
     let files = routing.collect();
     let (router, table) = table::compile(
         files,
-        health_path.as_deref(),
+        &[health_path.as_deref(), ready_path.as_deref()],
         &middleware,
         &boundary,
         &config.app.public_path(""),
@@ -1088,6 +1109,7 @@ fn assemble(
         shared.services.insert(Arc::new(manager));
     }
     crate::task::ticks::check_dependencies(&shared).map_err(StartupError::Ticks)?;
+    crate::health::check_dependencies(&shared).map_err(StartupError::Health)?;
     shared
         .services
         .built::<Schedule>()
@@ -1099,6 +1121,7 @@ fn assemble(
         app: Arc::clone(&shared),
         proxies: middleware.proxies.on_laravel_cloud(shared.config.app.laravel_cloud),
         health: health_path,
+        ready: ready_path,
     };
     let router = kernel::wrap(router, kernel, boundary);
 
@@ -1136,6 +1159,9 @@ pub enum StartupError {
     /// or a tick injects a service that isn't registered.
     #[error("the application's ticks are invalid: {0}")]
     Ticks(String),
+    /// Two health checks have the same name, or a check injects a service that isn't registered.
+    #[error("the application's health checks are invalid: {0}")]
+    Health(String),
     /// The selected session driver is not registered.
     #[error("the application's session driver is invalid: {0}")]
     Session(String),

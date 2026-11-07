@@ -236,7 +236,7 @@ Each of the framework's sections reads its own environment variables. `config.ap
 | `max_file_uploads` | `SERVER_MAX_FILE_UPLOADS` | `20` |
 | `max_input_vars` | `SERVER_MAX_INPUT_VARS` | `1000` |
 
-The Rustdoc of each section's `from_env`, such as `App::from_env`, lists every variable the section reads. The guide for each of the other sections covers its settings: [cache](cache.md#configuration), [database](database.md#configuration), [encryption](encryption.md#configuration), [filesystems](filesystem.md#configuration), [hashing](hashing.md#configuration), [logging](logging.md#configuration), [mail](mail.md#configuration), [queues](queues.md#configuration), [Redis](redis.md#configuration), [sessions](session.md#configuration), [tracing](tracing.md#exporting-traces), and [CORS](routing.md#cors).
+The Rustdoc of each section's `from_env`, such as `App::from_env`, lists every variable the section reads. The guide for each of the other sections covers its settings: [cache](cache.md#configuration), [database](database.md#configuration), [encryption](encryption.md#configuration), [filesystems](filesystem.md#configuration), [hashing](hashing.md#configuration), [health checks](routing.md#readiness-checks), [logging](logging.md#configuration), [mail](mail.md#configuration), [queues](queues.md#configuration), [Redis](redis.md#configuration), [sessions](session.md#configuration), [tracing](tracing.md#exporting-traces), and [CORS](routing.md#cors).
 
 <a name="debug-mode"></a>
 ## Debug mode

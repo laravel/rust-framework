@@ -231,6 +231,7 @@ LOG_LEVEL=info,laravel::cache=debug,sqlx::query=debug
 | `laravel::cache` | `debug` | Each key the [cache](cache.md#logging) reads, writes, or removes |
 | `laravel::redis` | `debug` | Each [Redis](redis.md) command, without its arguments |
 | `laravel::mail` | `debug` | Each email that a [mailer](mail.md#tracing-and-logging) sends |
+| `laravel::health` | `warn` | Each [health check](routing.md#readiness-checks) that starts failing, with its `check` name and error, and at `info` when it passes again |
 | `laravel::view` | `debug` | Each [view](views.md) rendered, with its `duration_ms` |
 | `sqlx::query` | `debug` | Each [database](database.md) statement. Statements slower than a second log at `warn` |
 

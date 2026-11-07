@@ -16,6 +16,7 @@ pub struct Routing {
     files: Vec<(Option<Group>, RouteFile)>,
     api_prefix: Option<String>,
     pub(crate) health: Option<String>,
+    pub(crate) ready: Option<String>,
     pub(crate) assets: Vec<(String, Embedded)>,
 }
 
@@ -81,6 +82,25 @@ impl Routing {
     /// registered route.
     pub fn health(&mut self, path: &str) -> &mut Self {
         self.health = Some(join("", path));
+        self
+    }
+
+    /// Answer readiness checks, such as a load balancer's or Kubernetes', at `path`. The response
+    /// is `200 OK` when every [health check](crate::health::Checks) passes, and `503 Service
+    /// Unavailable` when one fails, the application can't boot, or the server is stopping, so load
+    /// balancers stop sending it requests. The body is JSON, such as `{"status":"healthy"}`. In
+    /// debug mode, it also holds each failing check's error.
+    ///
+    /// Like the health check, the readiness check runs before any middleware and logs at the
+    /// `debug` level, and the application fails to start if the path hides a registered route.
+    ///
+    /// ```
+    /// laravel::Application::configure().with_routing(|routing, _| {
+    ///     routing.health("/up").ready("/ready");
+    /// });
+    /// ```
+    pub fn ready(&mut self, path: &str) -> &mut Self {
+        self.ready = Some(join("", path));
         self
     }
 

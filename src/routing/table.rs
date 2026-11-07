@@ -407,10 +407,10 @@ struct DomainRoutes {
     fallbacks: Vec<(usize, Route)>,
 }
 
-/// Validate the routes, and that the health check at `health` hides none, then compile them into an Axum router.
+/// Validate the routes, and that the health checks at `health` hide none, then compile them into an Axum router.
 pub fn compile(
     files: RouteFiles,
-    health: Option<&str>,
+    health: &[Option<&str>],
     middleware: &MiddlewareConfig,
     boundary: &ResponseBoundary,
     public_path: &Path,
@@ -426,7 +426,7 @@ pub fn compile(
             Err(mut host_problems) => problems.append(&mut host_problems),
         }
     }
-    if let Some(health) = health {
+    for health in health.iter().flatten() {
         problems.extend(shadowed_by_health_check(&table, health));
     }
     if !problems.is_empty() {

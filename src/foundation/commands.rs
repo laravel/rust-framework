@@ -23,6 +23,7 @@ impl ServiceProvider for ConsoleServiceProvider {
         commands.add::<KeyGenerate>();
         commands.add::<List>();
         commands.add::<Help>();
+        commands.add::<crate::health::Command>();
         crate::schedule::commands::register(commands);
         crate::queue::commands::register(commands);
         #[cfg(feature = "database")]

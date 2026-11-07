@@ -26,6 +26,7 @@
 - [Accessing the current route](#accessing-the-current-route)
 - [CORS](#cors)
 - [The health route](#the-health-route)
+    - [Readiness checks](#readiness-checks)
 
 <a name="basic-routing"></a>
 ## Basic routing
@@ -574,15 +575,39 @@ The application skeleton answers health checks from load balancers and uptime mo
 
 It responds with a `200` once your application has booted, and a `503` if it couldn't, such as when a provider's `boot` failed. It runs before any middleware, so probes by IP address work.
 
-The health route doesn't check your database. Laravel builds services on first use, so a database that's down fails the requests that need it, not the health check. If your application shouldn't serve requests without its database, query it while booting. A failed query stops the application from starting:
+The health route doesn't check your database or other services, so it suits liveness probes, which restart a process that stops answering. A process can be alive and still unable to serve requests, such as when its database is down. Readiness checks cover that case.
+
+<a name="readiness-checks"></a>
+### Readiness checks
+
+A load balancer or Kubernetes can send requests only to processes that are ready for them. To tell it which are, add a readiness route next to the health route, and register a health check for each service your application can't work without. Both go in `src/app.rs`:
 
 ```rust
 use laravel::db;
 
 Application::configure()
-    .booted(async |_| {
-        db::query!("SELECT 1").statement().await?;
+    .with_health(|health, _| {
+        health.check("database", || async {
+            db::query!("SELECT 1").statement().await?;
 
-        Ok(())
+            Ok(())
+        });
+    })
+    .with_routing(|routing, _| {
+        routing
+            .web(routes::web::routes)
+            .api(routes::api::routes)
+            .health("/up")
+            .ready("/ready");
     })
 ```
+
+A check is an async function or closure that returns `laravel::Result<()>`, and it may take `Inject<T>` services like a handler. `/ready` runs every check at once. It responds with a `200` and `{"status":"healthy"}` when they all pass, and with a `503` and `{"status":"unhealthy"}` when one returns an error, panics, or runs longer than `HEALTH_TIMEOUT` seconds, 2 by default. Once the server begins to [shut down](console.md#stopping-gracefully), it responds with a `503` without running the checks, so the load balancer stops sending requests. In debug mode, the response also lists each failing check's error. Like the health route, it runs before any middleware.
+
+Laravel logs a warning when a check starts failing, and a line at `info` when it passes again. To run the checks yourself, such as after a deploy, run the `health` command. It prints each check and exits with `1` when one fails:
+
+```shell
+cargo run -- health
+```
+
+In tests, request `/ready` like any other route, or run the checks with `app.command("health")`.
