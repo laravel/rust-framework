@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::Path;
 
 use comfy_table::Cell;
@@ -116,7 +117,7 @@ impl KeyGenerate {
             }
         };
 
-        std::fs::write(path, contents).map_err(|error| anyhow::Error::new(error).context("failed to write `.env`"))?;
+        write_env_file(path, &contents).map_err(|error| anyhow::Error::new(error).context("failed to write `.env`"))?;
         console.success("Application key set.");
 
         Ok(0)
@@ -181,6 +182,34 @@ fn read_env_file(path: &Path, example: &Path) -> std::io::Result<String> {
             result => result,
         },
         result => result,
+    }
+}
+
+/// Write the file beside `.env` and move it into place, so a full disk or a crash never leaves
+/// half a file. The new file keeps the old one's permissions.
+fn write_env_file(path: &Path, contents: &str) -> std::io::Result<()> {
+    // Writing through a symlink keeps a shared `.env` shared...
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let temporary = path.with_file_name(format!(".env.{}.tmp", std::process::id()));
+
+    let written = (|| {
+        let mut file = std::fs::File::create(&temporary)?;
+        if let Ok(original) = std::fs::metadata(&path) {
+            file.set_permissions(original.permissions())?;
+        }
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, &path)
+    })();
+
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+
+    match written {
+        // A bind-mounted `.env`, as in a container, can't be replaced, only written in place...
+        Err(error) if error.kind() == std::io::ErrorKind::ResourceBusy => std::fs::write(&path, contents),
+        written => written,
     }
 }
 
@@ -374,6 +403,46 @@ mod tests {
         let vars = dotenv::parse(&replaced).unwrap();
         assert_eq!(dotenv::value(&vars, "APP_KEY"), Some("base64:new"));
         assert!(!replaced.contains("old"), "{replaced}");
+    }
+
+    #[test]
+    fn env_files_are_replaced_whole() {
+        let directory = directory("replaced");
+        let path = directory.join(".env");
+        std::fs::write(&path, "APP_KEY=\n").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+
+        write_env_file(&path, "APP_KEY=base64:new\n").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "APP_KEY=base64:new\n");
+        let files: Vec<_> = std::fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(files, [".env"]);
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o777,
+            0o600
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_env_files_are_written_through() {
+        let directory = directory("symlinked");
+        let shared = directory.join("shared.env");
+        let path = directory.join(".env");
+        std::fs::write(&shared, "APP_KEY=\n").unwrap();
+        std::os::unix::fs::symlink(&shared, &path).unwrap();
+
+        write_env_file(&path, "APP_KEY=base64:new\n").unwrap();
+
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&shared).unwrap(), "APP_KEY=base64:new\n");
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
