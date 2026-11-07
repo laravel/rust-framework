@@ -34,7 +34,7 @@ To change how your application reports and renders errors, call `with_exceptions
 <a name="debug-mode"></a>
 ## Debug mode
 
-The `APP_DEBUG` environment variable decides how much detail a failure shows. With `APP_DEBUG=true`, a failure renders a detailed page with the error, where it happened, the errors that caused it, and the request, and JSON responses gain the error's type, file, and line. Without debug mode, a failure's message shows as "Server Error", so a message written for your logs never reaches your users.
+The `APP_DEBUG` environment variable decides how much detail a failure shows. With `APP_DEBUG=true`, a failure renders a detailed page with the error, where it happened, the errors that caused it, and the request, and JSON responses gain the error's type, file, and line. The page hides the values of credential headers, such as `Authorization`, `Cookie` and `X-Api-Key`. Without debug mode, a failure's message shows as "Server Error", so a message written for your logs never reaches your users.
 
 New applications set `APP_DEBUG` to `true` in their `.env` file for local development:
 

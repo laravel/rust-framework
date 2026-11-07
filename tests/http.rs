@@ -520,6 +520,25 @@ async fn errors_show_their_details_in_debug_mode() {
 }
 
 #[tokio::test]
+async fn the_debug_page_redacts_credential_headers() {
+    let app = app(true, &Trace::default());
+
+    app.get("/broken")
+        .header("authorization", "Bearer secret-1")
+        .header("cookie", "session=secret-2")
+        .header("x-xsrf-token", "secret-3")
+        .header("x-api-key", "secret-4")
+        .header("x-hub-signature-256", "secret-5")
+        .header("accept-language", "en-GB")
+        .await
+        .assert_server_error()
+        .assert_see("x-api-key")
+        .assert_see("[redacted]")
+        .assert_see("en-GB")
+        .assert_dont_see("secret-");
+}
+
+#[tokio::test]
 async fn json_errors_show_their_details_in_debug_mode() {
     let app = app(true, &Trace::default());
 

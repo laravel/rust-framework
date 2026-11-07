@@ -96,8 +96,14 @@ fn request_context(request: &Request) -> String {
     let headers: Vec<(&str, String)> = request
         .headers()
         .iter()
-        .filter(|(name, _)| !matches!(name.as_str(), "cookie" | "authorization"))
-        .map(|(name, value)| (name.as_str(), String::from_utf8_lossy(value.as_bytes()).into_owned()))
+        .map(|(name, value)| {
+            let value = if is_credential(name.as_str()) {
+                "[redacted]".to_owned()
+            } else {
+                String::from_utf8_lossy(value.as_bytes()).into_owned()
+            };
+            (name.as_str(), value)
+        })
         .collect();
     let mut context = rows("Headers", &headers);
 
@@ -117,6 +123,14 @@ fn request_context(request: &Request) -> String {
     }
 
     context
+}
+
+/// Whether a request header carries a credential, judged by the words such headers are named with.
+fn is_credential(name: &str) -> bool {
+    name == "cookie"
+        || ["auth", "token", "secret", "password", "signature", "key"]
+            .iter()
+            .any(|word| name.contains(word))
 }
 
 /// The first frame of the backtrace in the application's own code, with the file's source.

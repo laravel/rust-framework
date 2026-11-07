@@ -35,5 +35,5 @@ Adaptations:
 - Native `<details>` replaces Alpine's source disclosure.
 - Values wrap rather than truncate, avoiding a JavaScript tooltip dependency.
 - No full stack trace, database queries, PHP runtime metadata, or clipboard controls.
-- Cookie and authorization headers remain omitted, as before the port.
+- Cookie, authorization and other credential headers are listed with their values redacted.
 - Production status pages and JSON error responses retain their existing behavior.
