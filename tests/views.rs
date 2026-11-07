@@ -735,6 +735,7 @@ async fn view_data_may_share_a_helpers_name() {
             ("resources/views/link.html", r#"<a href="{{ url }}">Docs</a>"#),
             ("resources/views/both.html", r#"{{ url }} {{ url("/") }}"#),
             ("resources/views/checkout.html", r#"{{ error("email") }}"#),
+            ("resources/views/title.html", "{{ title() }}"),
         ],
     );
 
@@ -762,6 +763,14 @@ async fn view_data_may_share_a_helpers_name() {
             .starts_with("`error` is view data here, which hides the `error()` helper"),
         "{error}"
     );
+
+    let error = render(
+        &root,
+        view("title", data! { url => "https://example.com", title => "Docs" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().starts_with("invalid operation: "), "{error}");
 }
 
 #[tokio::test]

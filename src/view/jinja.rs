@@ -398,7 +398,19 @@ fn escape_filter(value: &Value) -> Result<Value, minijinja::Error> {
 }
 
 fn template_error(error: minijinja::Error, template: &Template<'_>, environment: &Environment<'_>) -> crate::Error {
-    let message = match hidden_helpers(&error, template, environment).as_slice() {
+    let (path, contents) = match error
+        .name()
+        .filter(|name| *name != template.name())
+        .and_then(|name| template.finder().find_with(name, &[template.extension()]).ok())
+    {
+        Some(file) => {
+            let contents = file.contents().ok();
+            (file.path, contents)
+        }
+        None => (template.path().to_owned(), template.source().ok()),
+    };
+
+    let message = match hidden_helpers(&error, template, environment, contents.as_deref()).as_slice() {
         [] => match error.detail() {
             Some(detail) => format!("{}: {detail}", error.kind()),
             None => error.kind().to_string(),
@@ -411,18 +423,6 @@ fn template_error(error: minijinja::Error, template: &Template<'_>, environment:
                 names.join(", ")
             )
         }
-    };
-
-    let (path, contents) = match error
-        .name()
-        .filter(|name| *name != template.name())
-        .and_then(|name| template.finder().find_with(name, &[template.extension()]).ok())
-    {
-        Some(file) => {
-            let contents = file.contents().ok();
-            (file.path, contents)
-        }
-        None => (template.path().to_owned(), template.source().ok()),
     };
 
     let mut located = TemplateError::new(message, path);
@@ -443,6 +443,7 @@ fn hidden_helpers<'e>(
     error: &minijinja::Error,
     template: &Template<'_>,
     environment: &'e Environment<'_>,
+    source: Option<&str>,
 ) -> Vec<&'e str> {
     let not_callable = error.kind() == ErrorKind::InvalidOperation
         && error.detail().is_some_and(|detail| detail.ends_with("is not callable"));
@@ -450,11 +451,21 @@ fn hidden_helpers<'e>(
         return Vec::new();
     }
 
+    // Without the failed call's position, any hidden helper may be the one called...
+    let called = source
+        .zip(error.range())
+        .and_then(|(source, range)| source.get(range))
+        .and_then(|call| {
+            call.split(|character: char| !(character.is_alphanumeric() || character == '_'))
+                .next()
+        });
+
     let layers = template.data_layers();
     let mut hidden: Vec<&str> = environment
         .globals()
         .filter(|(_, value)| value.kind() == ValueKind::Plain)
         .map(|(name, _)| name)
+        .filter(|name| called.is_none_or(|called| called == *name))
         .filter(|name| {
             [layers.shared, layers.request, layers.view]
                 .iter()
