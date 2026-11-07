@@ -604,7 +604,7 @@ pub fn report(error: impl Into<Error>) {
     let error = error.into();
 
     match crate::context::Context::current() {
-        Some(context) => context.report(error),
+        Some(context) => context.report_handled(error),
         None => crate::exceptions::log(&error, false),
     }
 }

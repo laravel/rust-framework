@@ -41,7 +41,7 @@ use crate::console::{Commands, clap};
 use crate::container::{BuildScope, Services};
 use crate::crypt::{Encrypter, KeyError};
 use crate::error::Result;
-use crate::exceptions::{ExceptionHandler, RecordReports};
+use crate::exceptions::{ExceptionHandler, RecordReports, Reporting};
 use crate::foundation::{Background, Boot, Shutdown};
 use crate::head::{HeadConfig, RequestHead};
 use crate::routing::RouteTable;
@@ -83,6 +83,8 @@ struct State {
     view_data: Mutex<Arc<ViewData>>,
     values: Mutex<Arc<Values>>,
     request: Option<RequestState>,
+    #[cfg(feature = "nightwatch")]
+    execution: OnceLock<Arc<crate::nightwatch::Execution>>,
 }
 
 /// The application-wide half of the context, which every request and command of one application shares.
@@ -108,6 +110,8 @@ pub(crate) struct App {
     /// The problems with the `#[laravel::auth::page(..)]` handlers, which stop the application from
     /// serving requests but not from running console commands.
     pub(crate) auth_problems: Vec<String>,
+    #[cfg(feature = "nightwatch")]
+    pub(crate) nightwatch: Option<Arc<crate::nightwatch::Nightwatch>>,
 }
 
 pub(crate) struct RequestState {
@@ -179,6 +183,8 @@ impl Context {
                 view_data: Mutex::default(),
                 values: Mutex::default(),
                 request,
+                #[cfg(feature = "nightwatch")]
+                execution: OnceLock::new(),
             }),
             building: None,
             #[cfg(feature = "database")]
@@ -305,7 +311,16 @@ impl Context {
     }
 
     pub(crate) fn report(&self, error: crate::Error) {
-        let reported = self.state.app.exceptions.report(&error);
+        self.report_as(error, Reporting::Unhandled);
+    }
+
+    /// Report a failure the application carried on from, with [`laravel::report`](crate::report).
+    pub(crate) fn report_handled(&self, error: crate::Error) {
+        self.report_as(error, Reporting::Handled);
+    }
+
+    fn report_as(&self, error: crate::Error, reporting: Reporting) {
+        let reported = self.state.app.exceptions.report(&error, reporting);
 
         if reported
             && let Some(RecordReports(reports)) =
@@ -320,7 +335,23 @@ impl Context {
 
     /// Report an error the console has already shown, so console log channels skip it.
     pub(crate) fn report_rendered(&self, error: &crate::Error) {
-        self.state.app.exceptions.report_for_console(error);
+        self.state.app.exceptions.report(error, Reporting::Rendered);
+    }
+
+    #[cfg(feature = "nightwatch")]
+    pub(crate) fn nightwatch(&self) -> Option<&Arc<crate::nightwatch::Nightwatch>> {
+        self.state.app.nightwatch.as_ref()
+    }
+
+    /// The request or command that Nightwatch reports this context as.
+    #[cfg(feature = "nightwatch")]
+    pub(crate) fn execution(&self) -> Option<&Arc<crate::nightwatch::Execution>> {
+        self.state.execution.get()
+    }
+
+    #[cfg(feature = "nightwatch")]
+    pub(crate) fn set_execution(&self, execution: Arc<crate::nightwatch::Execution>) {
+        let _ = self.state.execution.set(execution);
     }
 
     pub(crate) fn exceptions(&self) -> &ExceptionHandler {
@@ -592,6 +623,8 @@ impl App {
             feature_fakes: Arc::default(),
             lottery_draws: crate::lottery::Draws::default(),
             auth_problems: Vec::new(),
+            #[cfg(feature = "nightwatch")]
+            nightwatch: None,
             config,
         })
     }

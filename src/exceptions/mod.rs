@@ -375,6 +375,17 @@ impl fmt::Debug for Exceptions {
     }
 }
 
+/// How a failure reached the handler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reporting {
+    /// A failure that ended a request, command, or other work.
+    Unhandled,
+    /// A failure that a command's console output shows already.
+    Rendered,
+    /// A failure the application [reported](crate::report) itself, and carried on from.
+    Handled,
+}
+
 #[derive(Debug)]
 pub(crate) struct ExceptionHandler {
     exceptions: Exceptions,
@@ -393,7 +404,7 @@ impl ExceptionHandler {
     pub(crate) fn respond(&self, error: Error, request: &Request) -> Response {
         let (status, cause) = self.status_of(&error);
         record_status(status);
-        let reported = self.report_with(&error, status, false);
+        let reported = self.report_with(&error, status, Reporting::Unhandled);
 
         let rendered = self
             .exceptions
@@ -432,14 +443,14 @@ impl ExceptionHandler {
     pub(super) fn render_failed_renderer(&self, failed: &Error, request: &Request) -> Response {
         let (status, cause) = self.status_of(failed);
         record_status(status);
-        self.report_with(failed, status, false);
+        self.report_with(failed, status, Reporting::Unhandled);
 
         self.render(failed, status, cause, request)
     }
 
     pub(crate) fn render_panic(&self, panic: Error, request: &Request) -> Response {
         let status = StatusCode::INTERNAL_SERVER_ERROR;
-        let reported = self.report_with(&panic, status, false);
+        let reported = self.report_with(&panic, status, Reporting::Unhandled);
 
         let mut response = if self.debug {
             (status, axum::Json(json!({ "message": panic.to_string() }))).into_response()
@@ -472,7 +483,7 @@ impl ExceptionHandler {
             })
     }
 
-    fn report_with(&self, error: &Error, status: StatusCode, console_rendered: bool) -> bool {
+    fn report_with(&self, error: &Error, status: StatusCode, reporting: Reporting) -> bool {
         if !status.is_server_error() || self.exceptions.ignored.iter().any(|ignored| ignored(error)) {
             return false;
         }
@@ -483,17 +494,15 @@ impl ExceptionHandler {
                 log(&panic::into_error(&*panicked), false);
             }
         }
-        log(error, console_rendered);
+        #[cfg(feature = "nightwatch")]
+        crate::nightwatch::report(error, reporting == Reporting::Handled);
+        log(error, reporting == Reporting::Rendered);
 
         true
     }
 
-    pub(crate) fn report(&self, error: &Error) -> bool {
-        self.report_with(error, self.status_of(error).0, false)
-    }
-
-    pub(crate) fn report_for_console(&self, error: &Error) {
-        self.report_with(error, self.status_of(error).0, true);
+    pub(crate) fn report(&self, error: &Error, reporting: Reporting) -> bool {
+        self.report_with(error, self.status_of(error).0, reporting)
     }
 
     fn render(
@@ -553,7 +562,7 @@ fn record_status(status: StatusCode) {
     }
 }
 
-fn origin(error: &Error) -> Option<(&str, u32)> {
+pub(crate) fn origin(error: &Error) -> Option<(&str, u32)> {
     if let Some(location) = error.location() {
         return Some((location.file(), location.line()));
     }

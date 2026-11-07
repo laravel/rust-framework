@@ -20,7 +20,7 @@ use super::Application;
 use crate::config::logging::{Destination, LogChannel, LogFormat, Logging};
 use crate::context::Context;
 
-pub(super) type BoxedLayer = Box<dyn Layer<Registry> + Send + Sync>;
+pub(crate) type BoxedLayer = Box<dyn Layer<Registry> + Send + Sync>;
 
 /// Extra places for log events to go alongside the configured channels.
 /// Each one is a `tracing` [`Layer`], such as Sentry's.
@@ -196,6 +196,10 @@ impl Application {
         #[cfg(feature = "opentelemetry")]
         if let Some(provider) = &tracer_provider {
             layers.push(super::opentelemetry::layer(provider, self.config()));
+        }
+        #[cfg(feature = "nightwatch")]
+        if self.shared.nightwatch.is_some() {
+            layers.push(crate::nightwatch::log_layer(config));
         }
 
         tracing::subscriber::set_global_default(tracing_subscriber::registry().with(layers))

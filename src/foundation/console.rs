@@ -112,7 +112,10 @@ impl Application {
     ) -> u8 {
         let started = std::time::Instant::now();
         let context = Context::new(Arc::clone(&self.shared), None);
-        context
+        #[cfg(feature = "nightwatch")]
+        crate::nightwatch::invocation_started(&context);
+
+        let code = context
             .clone()
             .scope(async {
                 let result = panic::catch(async {
@@ -142,7 +145,12 @@ impl Application {
 
                 code
             })
-            .await
+            .await;
+
+        #[cfg(feature = "nightwatch")]
+        crate::nightwatch::invocation_finished(&context, code).await;
+
+        code
     }
 
     fn command_failed(&self, error: &crate::Error, console: &mut Console) -> u8 {
@@ -158,7 +166,9 @@ impl Application {
             return 141;
         }
 
-        self.shared.exceptions.report_for_console(error);
+        self.shared
+            .exceptions
+            .report(error, crate::exceptions::Reporting::Rendered);
         console.error(chain(error.chain()));
         1
     }
@@ -233,7 +243,7 @@ impl Application {
         };
 
         let mut server = std::pin::pin!(server.into_future().fuse());
-        tokio::select! {
+        let result = tokio::select! {
             result = async {
                 let result = server.as_mut().await;
                 if result.is_err() { self.shared.shutdown.cut_off(); }
@@ -257,7 +267,15 @@ impl Application {
                 }).await;
                 Ok(())
             }
+        };
+
+        // The last requests' records may still be on their way to the agent...
+        #[cfg(feature = "nightwatch")]
+        if let Some(nightwatch) = &self.shared.nightwatch {
+            nightwatch.flush().await;
         }
+
+        result
     }
 }
 

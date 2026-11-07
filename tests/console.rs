@@ -443,6 +443,9 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "migrate",
         "migrate:fresh",
         "migrate:status",
+        "nightwatch",
+        "nightwatch:agent",
+        "nightwatch:status",
         "queue",
         "queue:clear",
         "queue:continue",
@@ -483,6 +486,7 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
             ]
             .contains(name)
     });
+    expected.retain(|name| cfg!(feature = "nightwatch") || !name.starts_with("nightwatch"));
 
     for invocation in ["list", "help", "--help", "-h"] {
         let result = app.command(invocation).await;

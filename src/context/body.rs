@@ -13,6 +13,8 @@ pub struct InContext {
     context: Context,
     span: Span,
     cut_off: Pin<Box<dyn Future<Output = ()> + Send>>,
+    #[cfg(feature = "nightwatch")]
+    sent: u64,
 }
 
 impl InContext {
@@ -24,7 +26,17 @@ impl InContext {
             context,
             span,
             cut_off,
+            #[cfg(feature = "nightwatch")]
+            sent: 0,
         })
+    }
+}
+
+/// The body has been sent, or dropped unsent, so the request is over...
+#[cfg(feature = "nightwatch")]
+impl Drop for InContext {
+    fn drop(&mut self) {
+        crate::nightwatch::sent(&self.context, self.sent);
     }
 }
 
@@ -48,6 +60,13 @@ impl HttpBody for InContext {
                 })
             })
         };
+
+        #[cfg(feature = "nightwatch")]
+        if let Poll::Ready(Some(Ok(frame))) = &frame
+            && let Some(data) = frame.data_ref()
+        {
+            this.sent += data.len() as u64;
+        }
 
         if frame.is_pending() && this.cut_off.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Some(Err(axum::Error::new(

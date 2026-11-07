@@ -46,6 +46,8 @@ pub struct CurrentRoute {
 #[derive(Debug)]
 struct RouteIdentity {
     handler: Option<HandlerId>,
+    #[cfg(feature = "nightwatch")]
+    methods: Vec<String>,
     handler_name: String,
     uri: String,
     domain: Option<String>,
@@ -657,6 +659,8 @@ async fn not_found() -> Error {
 fn compile_route(route: &Route, middleware: &MiddlewareConfig, boundary: &ResponseBoundary) -> MethodRouter {
     let identity = Arc::new(RouteIdentity {
         handler: route.target.handler(),
+        #[cfg(feature = "nightwatch")]
+        methods: method_names(&route.methods),
         handler_name: route.target.to_string(),
         uri: route.uri.clone(),
         domain: route.domain.clone(),
@@ -670,9 +674,10 @@ fn compile_route(route: &Route, middleware: &MiddlewareConfig, boundary: &Respon
     let limits = route.middleware.limits().or(group_middleware.limits());
 
     let handler = route.handler.clone().layer(axum::middleware::from_fn(limits::enforce));
-    let handler = route
-        .middleware
-        .apply_to_route(handler.route_layer(boundary.clone()), boundary);
+    let handler = handler.route_layer(boundary.clone());
+    #[cfg(feature = "nightwatch")]
+    let handler = handler.route_layer(axum::middleware::from_fn(crate::nightwatch::time_action));
+    let handler = route.middleware.apply_to_route(handler, boundary);
 
     group_middleware
         .apply_to_route(handler, boundary)
@@ -708,6 +713,8 @@ async fn with_current_route(
     span.record("http.route", route.uri.as_str());
     #[cfg(feature = "opentelemetry")]
     crate::foundation::opentelemetry::rename(&span, format!("{} {}", parts.method, route.uri));
+    #[cfg(feature = "nightwatch")]
+    crate::nightwatch::route_matched(&route.methods, &route.uri, route.domain.as_deref(), &route.handler_name);
     // Before the route's middleware run, so pages and errors they render see the route's metadata...
     if let (Some(head), Some(context)) = (&route.head, Context::current()) {
         context.change_head(|request| request.route = Some(Arc::clone(head)));

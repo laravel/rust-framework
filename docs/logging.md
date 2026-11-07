@@ -81,7 +81,7 @@ Channels decide where Laravel writes your logs:
 
 To write to more than one channel, list them with commas, as a new application's `LOG_CHANNEL=stderr,daily` does.
 
-Laravel also reads the channel names that Laravel Cloud sets, so a Cloud environment's variables work as they are. `LOG_CHANNEL=stack` writes to the channels that `LOG_STACK` lists, or to `stderr` when it's unset. `single` is `daily`, `laravel-cloud-socket` is `stderr`, which Cloud collects, and `nightwatch` adds no channel.
+Laravel also reads the channel names that Laravel Cloud sets, so a Cloud environment's variables work as they are. `LOG_CHANNEL=stack` writes to the channels that `LOG_STACK` lists, or to `stderr` when it's unset. `single` is `daily`, `laravel-cloud-socket` is `stderr`, which Cloud collects, and `nightwatch` adds no channel, since [Nightwatch](nightwatch.md) receives your logs on its own.
 
 <a name="channel-levels-and-formats"></a>
 ### Channel levels and formats

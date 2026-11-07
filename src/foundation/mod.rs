@@ -947,6 +947,8 @@ fn assemble(
     .map_err(StartupError::Routes)?;
     auth_problems.extend(auth_pages.check_routes(&table));
 
+    #[cfg(feature = "nightwatch")]
+    let nightwatch = crate::nightwatch::Nightwatch::start(&config);
     let shared = Arc::new_cyclic(|shared| App {
         commands,
         routes: Arc::new(table),
@@ -966,6 +968,8 @@ fn assemble(
         feature_fakes: Arc::default(),
         lottery_draws: crate::lottery::Draws::default(),
         auth_problems,
+        #[cfg(feature = "nightwatch")]
+        nightwatch,
     });
     if let Some(factories) = cache {
         let manager = CacheManager::new(&shared.config.cache, factories, shared.services.container());

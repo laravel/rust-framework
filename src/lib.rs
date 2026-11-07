@@ -102,6 +102,8 @@ pub mod lottery;
 pub mod mail;
 #[cfg(feature = "database")]
 pub mod model;
+#[cfg(feature = "nightwatch")]
+mod nightwatch;
 pub mod notification;
 pub mod numeric;
 pub mod pagination;

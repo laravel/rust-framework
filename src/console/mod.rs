@@ -270,6 +270,8 @@ type Run = for<'a> fn(clap::ArgMatches, &'a Application, &'a mut Console) -> Box
 
 struct Registered {
     definition: clap::Command,
+    #[cfg(feature = "nightwatch")]
+    class: &'static str,
     run: Run,
 }
 
@@ -309,6 +311,8 @@ impl Commands {
             definition.get_name().to_owned(),
             Registered {
                 definition,
+                #[cfg(feature = "nightwatch")]
+                class: std::any::type_name::<C>(),
                 run: |matches, app, console| {
                     Box::pin(async move {
                         let command = C::from_arg_matches(&matches)?;
@@ -509,14 +513,20 @@ impl Commands {
             ));
         }
 
-        signals::SignalScope::new(console)
+        #[cfg(feature = "nightwatch")]
+        crate::nightwatch::command_started(&name, registered.class, &arguments);
+        let result = signals::SignalScope::new(console)
             .run((registered.run)(matches, app, console))
             .instrument(context.command_span())
-            .await?
+            .await;
+        #[cfg(feature = "nightwatch")]
+        crate::nightwatch::command_returned();
+
+        result?
     }
 }
 
-const LONG_RUNNING: [&str; 3] = ["serve", "schedule:work", "queue:work"];
+const LONG_RUNNING: [&str; 4] = ["serve", "schedule:work", "queue:work", "nightwatch:agent"];
 
 #[cfg(test)]
 mod tests {

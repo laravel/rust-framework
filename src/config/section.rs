@@ -141,6 +141,8 @@ builtin! {
     inertia: super::inertia::Inertia,
     logging: super::logging::Logging,
     mail: super::mail::Mail,
+    #[cfg(feature = "nightwatch")]
+    nightwatch: super::nightwatch::Nightwatch,
     #[cfg(feature = "opentelemetry")]
     opentelemetry: super::opentelemetry::OpenTelemetry,
     queue: super::queue::Queue,
@@ -237,6 +239,8 @@ mod tests {
             inertia,
             logging,
             mail,
+            #[cfg(feature = "nightwatch")]
+            nightwatch,
             #[cfg(feature = "opentelemetry")]
             opentelemetry,
             queue,
@@ -264,6 +268,8 @@ mod tests {
         inertia.__assign(&mut config);
         logging.__assign(&mut config);
         mail.__assign(&mut config);
+        #[cfg(feature = "nightwatch")]
+        nightwatch.__assign(&mut config);
         #[cfg(feature = "opentelemetry")]
         opentelemetry.__assign(&mut config);
         queue.__assign(&mut config);

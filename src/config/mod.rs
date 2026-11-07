@@ -50,6 +50,8 @@ pub mod hashing;
 pub mod inertia;
 pub mod logging;
 pub mod mail;
+#[cfg(feature = "nightwatch")]
+pub mod nightwatch;
 #[cfg(feature = "opentelemetry")]
 pub mod opentelemetry;
 pub mod queue;
@@ -214,6 +216,9 @@ pub struct Config {
     pub logging: logging::Logging,
     /// Named mailers and the default sender.
     pub mail: mail::Mail,
+    /// Reporting to Laravel Nightwatch.
+    #[cfg(feature = "nightwatch")]
+    pub nightwatch: nightwatch::Nightwatch,
     /// Exporting traces to OpenTelemetry.
     #[cfg(feature = "opentelemetry")]
     pub opentelemetry: opentelemetry::OpenTelemetry,
@@ -256,6 +261,8 @@ impl Config {
             inertia: inertia::Inertia::from_env(env),
             logging: logging::Logging::from_env(env),
             mail: mail::Mail::from_env(env),
+            #[cfg(feature = "nightwatch")]
+            nightwatch: nightwatch::Nightwatch::from_env(env),
             #[cfg(feature = "opentelemetry")]
             opentelemetry: opentelemetry::OpenTelemetry::from_env(env),
             queue: queue::Queue::from_env(env),

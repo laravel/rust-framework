@@ -53,6 +53,7 @@ Examples also assume your own application's models, such as `User` and `Post`, a
 - [Error handling](errors.md)
 - [Logging](logging.md)
 - [Tracing](tracing.md)
+- [Nightwatch](nightwatch.md)
 
 ## Frontend
 

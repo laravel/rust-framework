@@ -109,6 +109,11 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
 
     let is_reload_stream = kernel.app.config.app.debug && method == Method::GET && path == super::reload::PATH;
 
+    #[cfg(feature = "nightwatch")]
+    if !is_health_check && !is_reload_stream {
+        crate::nightwatch::request_started(&context, &request);
+    }
+
     let mut response = if is_health_check {
         health(&kernel.app).instrument(span.clone()).await
     } else if is_reload_stream {
@@ -157,6 +162,9 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     } else {
         tracing::info!(target: REQUEST_TARGET, status, duration_ms, "{method} {path} {status} {elapsed}");
     }
+
+    #[cfg(feature = "nightwatch")]
+    crate::nightwatch::responded(&context, response.status());
 
     response.map(|body| InContext::wrap(body, context, span.clone()))
 }

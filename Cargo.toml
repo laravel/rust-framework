@@ -73,6 +73,8 @@ sqs = ["dep:aws-config", "dep:aws-sdk-sqs", "dep:aws-smithy-http-client"]
 ses = ["dep:aws-config", "dep:aws-sdk-sesv2", "dep:aws-smithy-http-client"]
 ## Export traces to OpenTelemetry over OTLP, configured by the standard `OTEL_*` variables.
 opentelemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]
+## Report requests, failures, logs and console commands to Laravel Nightwatch, and run its agent with `nightwatch:agent`.
+nightwatch = ["dep:flate2", "dep:gethostname", "dep:xxhash-rust"]
 
 [dependencies]
 aes = "0.9"
@@ -101,7 +103,9 @@ cronexpr = "1.7"
 deunicode = "1"
 dotenvy = "0.15"
 email_address = { version = "0.2.9", default-features = false }
+flate2 = { version = "1", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+gethostname = { version = "1", optional = true }
 getrandom = "0.4"
 hex = "0.4"
 hmac = "0.13"
@@ -158,6 +162,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 url = "2"
 ulid = { version = "1", default-features = false, features = ["std", "serde"] }
 uuid = { version = "1", default-features = false, features = ["std", "serde"] }
+xxhash-rust = { version = "0.8", features = ["xxh3"], optional = true }
 laravel-vite-rust = { path = "../vite-rust", version = "0.1.0", registry = "pilot" }
 bcrypt = "0.19"
 
