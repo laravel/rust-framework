@@ -157,7 +157,8 @@ impl View {
     }
 
     /// Render only the `{% block %}` named `block`, rather than the whole page, such as to
-    /// replace part of a page from a JavaScript request.
+    /// replace part of a page from a JavaScript request. The view and its layouts still run with
+    /// their output discarded, so what they print outside blocks needs its data.
     ///
     /// ```no_run
     /// # use laravel::view::{View, data, view};

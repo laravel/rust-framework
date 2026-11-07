@@ -235,10 +235,12 @@ pub async fn index(request: Request) -> laravel::Result<View> {
 
 Now `/users?q=Alice` returns the whole page, and `/users?q=Alice&fragment=results` returns only the list, for your JavaScript to swap into `#results`. When a handler always returns the block, use `.fragment("results")`. To return a form with its [validation errors](validation.md), pair a fragment with `with_errors`.
 
+To find the block, Laravel still runs the view and its layouts and discards their output, so whatever they print outside blocks needs its data. If a layout prints `{{ title }}` outside a block, a fragment fails without `title`. Keep what layouts print inside blocks.
+
 <a name="reloading-views"></a>
 ## Reloading and deploying views
 
-In [debug mode](configuration.md#debug-mode), Laravel reads each view every time it renders, so your edits show up when you refresh the page. Outside debug mode, it compiles each view the first time it renders and keeps it until the application restarts.
+In [debug mode](configuration.md#debug-mode), Laravel reads each view every time it renders, so your edits show up when you refresh the page. Outside debug mode, it compiles each view the first time it renders and keeps it until the application restarts. It keeps views by the name you render them with, so `users.index` and `users/index.html` are kept separately. Write view names in your code rather than building them from request input.
 
 Your application reads its views from `resources/views` while it runs, not from its binary. When you deploy, copy `resources/views` to the server with the binary, under the application's [base path](configuration.md#the-base-path).
 

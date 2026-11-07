@@ -292,8 +292,9 @@ impl ViewFinder {
 ///
 /// Every part must be a plain file or directory name. No part may be empty,
 /// start with a dot, or hold another separator. A name therefore can't leave
-/// its directory, and each file has exactly one name. Caches keyed by name
-/// then can't grow with spellings such as `users..index`.
+/// its directory, and caches keyed by name can't grow with spellings such as
+/// `users..index`. A file can still have more than one name, such as its
+/// dotted name and its path.
 fn relative_path(name: &str, separator: char) -> Option<String> {
     let parts: Vec<&str> = name.split(separator).collect();
     let valid = parts
