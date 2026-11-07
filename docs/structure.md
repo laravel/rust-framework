@@ -104,7 +104,7 @@ A few more paths appear as you work, and Git ignores them: Cargo's build output 
 | `database/migrations/` | Your [migrations](migrations.md), one Rust file per change. |
 | `src/` | Your application's [Rust code](#the-src-directory). |
 | `resources/` | Your [frontend's source](#the-resources-directory), such as page components and styles. |
-| `public/` | Files your application serves as they are, such as `favicon.ico` and the assets in `public/build/`. A route with the same path takes precedence. |
+| `public/` | Files your application serves as they are, such as `favicon.ico` and the assets in `public/build/`. A route with the same path takes precedence. Hidden files, such as `.env`, aren't served, except in `.well-known/`. |
 | `storage/` | [Files your application writes](#the-storage-directory) as it runs, such as uploads and logs. |
 | `bootstrap/ssr/` | The [server-side rendering](inertia.md#server-side-rendering) bundle that `npm run build:ssr` builds. |
 | `tests/` | Your [tests](#the-tests-directory). |
