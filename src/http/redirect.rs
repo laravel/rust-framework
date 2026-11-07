@@ -2,6 +2,7 @@ use crate::http::{IntoResponse, Response};
 use http::{HeaderValue, StatusCode, header};
 use serde::Serialize;
 use serde_json::Value;
+use url::Url;
 
 use super::IntoStatusCode;
 use super::response_headers::PendingHeaders;
@@ -98,8 +99,8 @@ impl Redirect {
         }
     }
 
-    /// Redirect back to the previous page: the request's `Referer`, or else the last page the
-    /// session saw, or else the application's root URL.
+    /// Redirect back to the previous page: the request's `Referer` when it has the application's
+    /// scheme, host and port, or else the last page the session saw, or else the application's root URL.
     ///
     /// # Panics
     ///
@@ -107,13 +108,15 @@ impl Redirect {
     #[track_caller]
     pub fn back() -> Self {
         let context = Context::expect("Redirect::back()");
+        let root = context.root();
 
         let previous = context
             .referer()
+            .filter(|referer| is_same_origin(referer, root))
             .map(str::to_owned)
             .or_else(|| context.session()?.previous_url());
 
-        Self::to(previous.unwrap_or_else(|| format!("{}/", context.root())))
+        Self::to(previous.unwrap_or_else(|| format!("{root}/")))
     }
 
     /// Respond with the given status, as a number or a [`StatusCode`],
@@ -185,6 +188,14 @@ impl Redirect {
     /// Respond with `301 Moved Permanently`.
     pub fn permanent(self) -> Self {
         self.status(StatusCode::MOVED_PERMANENTLY)
+    }
+}
+
+/// Whether a URL has the same scheme, host and port as the application's root URL.
+fn is_same_origin(url: &str, root: &str) -> bool {
+    match (Url::parse(url), Url::parse(root)) {
+        (Ok(url), Ok(root)) => url.origin() == root.origin(),
+        _ => false,
     }
 }
 

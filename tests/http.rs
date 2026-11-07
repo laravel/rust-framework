@@ -480,6 +480,22 @@ async fn redirects_back_to_the_referer() {
         .assert_redirect_to("/users/1");
 }
 
+#[rstest]
+#[case::another_site("https://evil.example/phish")]
+#[case::a_longer_host("http://localhost.evil.example/phish")]
+#[case::user_info("http://localhost@evil.example/phish")]
+#[case::another_scheme("https://localhost/users/1")]
+#[case::protocol_relative("//evil.example/phish")]
+#[tokio::test]
+async fn redirects_back_home_from_other_sites(#[case] referer: &str) {
+    let app = app(false, &Trace::default());
+
+    app.post("/back")
+        .header("referer", referer)
+        .await
+        .assert_header("location", "http://localhost/");
+}
+
 #[tokio::test]
 async fn redirects_back_home_without_a_referer() {
     let app = app(false, &Trace::default());

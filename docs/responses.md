@@ -223,6 +223,8 @@ pub async fn dismiss_banner() -> Redirect {
 }
 ```
 
+`Redirect::back()` goes to the page in the request's `Referer` header when it's one of your application's pages, or else to the last page in the user's [session](session.md), or else to your home page.
+
 You don't need to redirect back when a form's input is invalid. [Validation](validation.md#validation-responses) does it for you, with the errors and the old input.
 
 <a name="redirecting-to-routes"></a>
