@@ -198,19 +198,19 @@ fn with_key(contents: &str, key: &str, force: bool) -> Result<String, String> {
     let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
     let contents = if contents.lines().any(|existing| dotenv::assigns(existing, "APP_KEY")) {
         contents
-            .lines()
+            .split_inclusive('\n')
             .map(|existing| {
-                if dotenv::assigns(existing, "APP_KEY") {
-                    line.as_str()
+                let text = existing.trim_end_matches(['\r', '\n']);
+                if dotenv::assigns(text, "APP_KEY") {
+                    format!("{line}{}", &existing[text.len()..])
                 } else {
-                    existing
+                    existing.to_owned()
                 }
             })
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n"
+            .collect()
     } else {
-        format!("{line}\n{contents}")
+        let newline = if contents.contains("\r\n") { "\r\n" } else { "\n" };
+        format!("{line}{newline}{contents}")
     };
 
     match dotenv::parse(&contents) {
@@ -345,6 +345,18 @@ mod tests {
         assert_eq!(
             with_key("APP_NAME=Laravel\n", "base64:new", false).unwrap(),
             "APP_KEY=base64:new\nAPP_NAME=Laravel\n"
+        );
+    }
+
+    #[test]
+    fn line_endings_are_kept() {
+        assert_eq!(
+            with_key("APP_NAME=Laravel\r\nAPP_KEY=\r\nAPP_ENV=local", "base64:new", false).unwrap(),
+            "APP_NAME=Laravel\r\nAPP_KEY=base64:new\r\nAPP_ENV=local"
+        );
+        assert_eq!(
+            with_key("APP_NAME=Laravel\r\n", "base64:new", false).unwrap(),
+            "APP_KEY=base64:new\r\nAPP_NAME=Laravel\r\n"
         );
     }
 

@@ -126,7 +126,11 @@ fn microsoft(credentials: &Credentials, response: &TokenResponse) -> Result<User
 }
 
 async fn github(response: &TokenResponse, app_name: &str) -> Result<User, Error> {
-    let user_agent = if app_name.is_empty() { "Laravel for Rust" } else { app_name };
+    let user_agent = if app_name.is_empty() {
+        "Laravel for Rust"
+    } else {
+        app_name
+    };
     let get = |url: &str| -> PendingRequest {
         CLIENT
             .get(url)
