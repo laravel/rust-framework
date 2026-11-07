@@ -43,7 +43,7 @@ use super::{Env, Section, UnknownValue};
 /// | --- | --- | --- |
 /// | `level` | `RUST_LOG`, or else `LOG_LEVEL` | `info` |
 /// | `format` | `LOG_FORMAT` | `text` |
-/// | `channels` | `LOG_CHANNEL`, such as `daily,stderr` | `stderr` |
+/// | `channels` | `LOG_CHANNEL`, such as `daily,stderr`, with `stack` read from `LOG_STACK` | `stderr` |
 /// | a channel's `level` | `LOG_DAILY_LEVEL`, `LOG_STDERR_LEVEL`, `LOG_STDOUT_LEVEL` | `level` |
 /// | `path` | | `storage/logs` |
 /// | `days` | `LOG_DAILY_DAYS` | `14` |
@@ -82,15 +82,26 @@ pub struct Logging {
     pub days: usize,
 }
 
-/// The channels `LOG_CHANNEL` lists, each with the level its own variable gives it.
+/// The channels `LOG_CHANNEL` lists, each with the level its own variable gives it. `stack` stands for
+/// the channels `LOG_STACK` lists.
 #[expect(
     clippy::unnecessary_wraps,
     reason = "`#[env(with = ..)]` takes a function that returns an `Option`"
 )]
 fn channels_from_env(env: &Env) -> Option<Vec<LogChannel>> {
-    let channels = env
-        .get::<Channels>("LOG_CHANNEL")
-        .map_or_else(default_channels, |channels| channels.0);
+    let channels = match env.get::<Names>("LOG_CHANNEL") {
+        Some(Names(names)) => names
+            .into_iter()
+            .flat_map(|name| match name {
+                Name::Channel(channel) => vec![channel],
+                Name::Stack => env
+                    .get::<Stack>("LOG_STACK")
+                    .map_or_else(default_channels, |stack| stack.0),
+                Name::Nightwatch => Vec::new(),
+            })
+            .collect(),
+        None => default_channels(),
+    };
 
     Some(
         channels
@@ -326,16 +337,69 @@ impl FromStr for LogChannel {
     }
 }
 
-struct Channels(Vec<LogChannel>);
+/// A name `LOG_CHANNEL` may list: a channel, or one of the names that Laravel Cloud sets.
+enum Name {
+    Channel(LogChannel),
+    /// The channels `LOG_STACK` lists.
+    Stack,
+    /// No channel: Nightwatch receives logs through its own reporting.
+    Nightwatch,
+}
 
-impl FromStr for Channels {
+const NAMES: &str = "stderr, stdout, daily, stack, single, laravel-cloud-socket, nightwatch";
+
+impl FromStr for Name {
+    type Err = UnknownValue;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "stack" => Ok(Self::Stack),
+            "nightwatch" => Ok(Self::Nightwatch),
+            "single" => Ok(Self::Channel(LogChannel::daily())),
+            // Laravel Cloud collects standard error...
+            "laravel-cloud-socket" => Ok(Self::Channel(LogChannel::stderr())),
+            _ => value
+                .parse()
+                .map(Self::Channel)
+                .map_err(|_| UnknownValue::new(value, NAMES)),
+        }
+    }
+}
+
+struct Names(Vec<Name>);
+
+impl FromStr for Names {
     type Err = UnknownValue;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         value
             .split(',')
-            .filter(|channel| !channel.trim().is_empty())
+            .filter(|name| !name.trim().is_empty())
             .map(str::parse)
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
+}
+
+/// The channels `LOG_STACK` lists, which may not list `stack` itself.
+struct Stack(Vec<LogChannel>);
+
+impl FromStr for Stack {
+    type Err = UnknownValue;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let Names(names) = value.parse()?;
+
+        names
+            .into_iter()
+            .filter_map(|name| match name {
+                Name::Channel(channel) => Some(Ok(channel)),
+                Name::Nightwatch => None,
+                Name::Stack => Some(Err(UnknownValue::new(
+                    value,
+                    "stderr, stdout, daily, single, laravel-cloud-socket, nightwatch",
+                ))),
+            })
             .collect::<Result<_, _>>()
             .map(Self)
     }
@@ -413,6 +477,36 @@ mod tests {
         Logging::from_env(&env);
 
         assert!(env.validate().is_err());
+    }
+
+    #[test]
+    fn laravel_clouds_names_are_channels() {
+        let env = Env::from_iter([
+            ("LOG_CHANNEL", "stack"),
+            ("LOG_STACK", "laravel-cloud-socket,nightwatch"),
+        ]);
+        assert_eq!(Logging::from_env(&env).channels, [LogChannel::stderr()]);
+        env.validate().unwrap();
+
+        let env = Env::from_iter([("LOG_CHANNEL", "single,nightwatch")]);
+        assert_eq!(Logging::from_env(&env).channels, [LogChannel::daily()]);
+
+        let env = Env::from_iter([("LOG_CHANNEL", "stack")]);
+        assert_eq!(
+            Logging::from_env(&env).channels,
+            [LogChannel::stderr()],
+            "an unset stack is the default"
+        );
+    }
+
+    #[test]
+    fn a_stack_listing_unknown_channels_or_itself_is_invalid() {
+        for stack in ["daily,slack", "stderr,stack"] {
+            let env = Env::from_iter([("LOG_CHANNEL", "stack"), ("LOG_STACK", stack)]);
+            Logging::from_env(&env);
+
+            assert!(env.validate().is_err(), "{stack}");
+        }
     }
 
     #[test]
