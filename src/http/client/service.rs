@@ -14,10 +14,10 @@ use super::body::Outgoing;
 use super::error::redact;
 use super::fake::{Answer, Fakes, Recording};
 use super::request::SentBody;
-use super::retry::{Retry, RetryWhen};
+use super::retry::{Retry, RetryWhen, retry_after};
 use super::stream::{Body, StreamedResponse, within};
 use super::{Error, InvalidRequest, PendingRequest, Request, Response};
-use crate::clock::exact_duration;
+use crate::clock::{exact_duration, system_now};
 use crate::container::Registrar;
 use crate::context::Context;
 use crate::foundation::ServiceProvider;
@@ -276,6 +276,7 @@ impl Client {
             otel.status_code = tracing::field::Empty,
             http.request.method = %method,
             http.response.status_code = tracing::field::Empty,
+            http.request.resend_count = tracing::field::Empty,
             url.full = %redact(url),
             server.address = url.host_str(),
             server.port = url.port_or_known_default().map(i64::from),
@@ -318,6 +319,7 @@ impl Client {
             },
             body,
             timeout: pending.timeout.unwrap_or(self.timeout),
+            total_timeout: pending.total_timeout,
             streaming,
             ensure_successful: pending.ensure_successful,
             retry: pending.retry,
@@ -328,16 +330,26 @@ impl Client {
     }
 
     async fn attempts(&self, request: &Prepared, fakes: &Fakes) -> Result<StreamedResponse, Error> {
+        let deadline = request
+            .total_timeout
+            .and_then(|total| Instant::now().checked_add(total));
         let mut attempt = 1;
         loop {
-            let (outcome, faked) = self.attempt(request, fakes.active().as_deref()).await;
+            // A zero limit means none, so time that has run out still leaves the shortest limit...
+            let limit = match deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())) {
+                Some(left) if request.timeout.is_zero() || left < request.timeout => left.max(Duration::from_nanos(1)),
+                _ => request.timeout,
+            };
+            let (outcome, faked) = self.attempt(request, limit, fakes.active().as_deref()).await;
 
             if let (Some(retry), Err(error @ (Error::Connection(_) | Error::Status(_)))) = (request.retry, &outcome)
                 && attempt < retry.times
                 && request.retry_when.as_ref().is_none_or(|when| when(error, attempt))
+                && let Some(delay) = retry_delay(retry, error, attempt, deadline, request.timeout)
             {
+                log_retry(&request.head, error, attempt, delay);
                 if !faked {
-                    tokio::time::sleep(retry.backoff.delay(attempt)).await;
+                    tokio::time::sleep(delay).await;
                 }
                 attempt += 1;
                 continue;
@@ -348,10 +360,15 @@ impl Client {
     }
 
     /// Send one attempt, and say whether a fake answered it rather than the network.
-    async fn attempt(&self, request: &Prepared, fake: Option<&Recording>) -> (Result<StreamedResponse, Error>, bool) {
+    async fn attempt(
+        &self,
+        request: &Prepared,
+        limit: Duration,
+        fake: Option<&Recording>,
+    ) -> (Result<StreamedResponse, Error>, bool) {
         let started = Instant::now();
         let (outcome, faked, sent) = match fake {
-            None => (self.dispatch(request).await, false, None),
+            None => (self.dispatch(request, limit).await, false, None),
             Some(recording) => {
                 let sent = match request.body.snapshot(request.head.clone()).await {
                     Ok(sent) => sent,
@@ -359,7 +376,7 @@ impl Client {
                 };
                 let (outcome, faked) = match recording.answer(&sent) {
                     Answer::Faked(outcome) => (outcome.map(StreamedResponse::from), true),
-                    Answer::Allowed => (self.dispatch(request).await, false),
+                    Answer::Allowed => (self.dispatch(request, limit).await, false),
                     Answer::Stray(error) => return (Err(error), true),
                 };
                 (outcome, faked, Some((recording, sent)))
@@ -391,7 +408,8 @@ impl Client {
         (outcome, faked)
     }
 
-    async fn dispatch(&self, request: &Prepared) -> Result<StreamedResponse, Error> {
+    /// Send the request over the network, waiting up to `limit` for the response, or for a streamed one to begin.
+    async fn dispatch(&self, request: &Prepared, limit: Duration) -> Result<StreamedResponse, Error> {
         let (url, timeout) = (&request.head.url, request.timeout);
         let transport = self
             .transport(request)
@@ -403,7 +421,7 @@ impl Client {
         let builder = request.body.apply(&request.head, builder).await?;
 
         // A stream's body is handed over unread, and its timeout limits each wait for more...
-        within(timeout, url, async {
+        within(limit, url, async {
             let response = builder.send().await?;
             let (status, headers, url) = (response.status(), response.headers().clone(), response.url().clone());
             let body = if request.streaming {
@@ -485,6 +503,7 @@ struct Prepared {
     head: Request,
     body: Outgoing,
     timeout: Duration,
+    total_timeout: Option<Duration>,
     streaming: bool,
     ensure_successful: bool,
     retry: Option<Retry>,
@@ -525,6 +544,39 @@ async fn diagnostic(mut response: StreamedResponse) -> StreamedResponse {
     };
 
     response
+}
+
+/// How long to wait before the next attempt: what a `429` or `503` response asks for, or else
+/// the backoff. `None` when the wait would outlast the request's deadline or, without one, when
+/// the response asks for longer than an attempt's timeout.
+fn retry_delay(
+    retry: Retry,
+    error: &Error,
+    attempt: u32,
+    deadline: Option<Instant>,
+    timeout: Duration,
+) -> Option<Duration> {
+    let asked = error
+        .response()
+        .and_then(|response| retry_after(response.status(), response.headers(), system_now()));
+    let delay = asked.unwrap_or_else(|| retry.backoff.delay(attempt));
+    let fits = match deadline {
+        Some(deadline) => Instant::now()
+            .checked_add(delay)
+            .is_some_and(|resume| resume < deadline),
+        // Without a deadline, a server asking for an hour mustn't hold the request for one...
+        None => asked.is_none_or(|asked| timeout.is_zero() || asked <= timeout),
+    };
+
+    fits.then_some(delay)
+}
+
+fn log_retry(request: &Request, error: &Error, attempt: u32, delay: Duration) {
+    let delay_ms = crate::foundation::logging::duration_ms(delay);
+    let (method, url) = (&request.method, redact(&request.url));
+    tracing::Span::current().record("http.request.resend_count", i64::from(attempt));
+
+    tracing::info!(target: "laravel::http::client", attempt, %error, delay_ms, "Retrying {method} {url} in {delay:.1?}");
 }
 
 fn log(request: &Request, outcome: Result<StatusCode, &Error>, started: Instant) {

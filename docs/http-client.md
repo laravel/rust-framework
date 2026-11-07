@@ -319,6 +319,23 @@ client::get("https://example.com")
     .await?;
 ```
 
+A `429` or `503` response may say how long to wait in its `Retry-After` header. The client then waits that long instead of the backoff.
+
+Each attempt has its own [timeout](#timeouts), so five attempts that each wait 10 seconds can keep a page waiting for over a minute. To limit the attempts and the waits between them together, use `total_timeout`. The request stops retrying when the next wait wouldn't end in time:
+
+```rust
+use laravel::http::client::{self, Backoff};
+use laravel::prelude::*;
+
+client::get("https://api.github.com/users/taylorotwell")
+    .timeout(2.seconds())
+    .retry(5, Backoff::exponential(200.milliseconds()).jitter())
+    .total_timeout(5.seconds())
+    .await?;
+```
+
+When many requests fail at once, such as during an outage, their retries arrive at the service together. `jitter` spreads each wait by up to a quarter either way, so they don't.
+
 <a name="error-handling"></a>
 ### Error handling
 

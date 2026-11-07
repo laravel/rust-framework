@@ -66,6 +66,7 @@ mod head_inertia;
 mod headers;
 mod http;
 mod http_client;
+mod http_client_retries;
 mod http_client_uploads;
 mod inertia;
 mod logging;

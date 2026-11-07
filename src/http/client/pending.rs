@@ -45,6 +45,7 @@ pub struct PendingRequest {
     pub(super) payload: Payload,
     pub(super) attachments: Vec<FilePart>,
     pub(super) timeout: Option<Duration>,
+    pub(super) total_timeout: Option<Duration>,
     pub(super) retry: Option<Retry>,
     pub(super) retry_when: Option<RetryWhen>,
     pub(super) ensure_successful: bool,
@@ -66,6 +67,7 @@ impl PendingRequest {
             payload: Payload::Empty,
             attachments: Vec::new(),
             timeout: None,
+            total_timeout: None,
             retry: None,
             retry_when: None,
             ensure_successful: false,
@@ -436,6 +438,28 @@ impl PendingRequest {
         self
     }
 
+    /// Wait at most this long for the request and all its [retries](Self::retry), including the
+    /// waits between them. Each attempt gets the rest of this time when that's less than its
+    /// [`timeout`](Self::timeout), and the request stops retrying when the next wait wouldn't end
+    /// in time. A [streamed](Self::stream) request's limit covers the wait for its response to begin.
+    ///
+    /// ```no_run
+    /// use laravel::http::client::{self, Backoff};
+    /// use laravel::time::ToSpan;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// client::get("https://example.com")
+    ///     .timeout(2.seconds())
+    ///     .retry(5, Backoff::exponential(200.milliseconds()).jitter())
+    ///     .total_timeout(5.seconds())
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn total_timeout(mut self, timeout: impl Into<ZonedArithmetic>) -> Self {
+        self.total_timeout = Some(exact_duration(timeout));
+        self
+    }
+
     /// Configure a transport only for this request, after the selected client's transport
     /// configuration. This method doesn't change the client or rebuild the request's options.
     /// Retries reuse the same transport. Separate requests build separate transports.
@@ -466,6 +490,10 @@ impl PendingRequest {
     /// request was set to [`ensure_successful`](Self::ensure_successful). Zero attempts make one
     /// attempt. An invalid request, or a stray request that a fake
     /// [prevents](super::HttpFake::prevent_stray_requests), is never retried.
+    ///
+    /// A `429` or `503` response's `Retry-After` header, in seconds or as an HTTP date, replaces
+    /// the backoff's wait. Bound the attempts and waits together with
+    /// [`total_timeout`](Self::total_timeout).
     ///
     /// ```no_run
     /// use laravel::http::client::{self, Backoff};
@@ -635,6 +663,7 @@ impl fmt::Debug for PendingRequest {
             .field("payload", &self.payload)
             .field("attachments", &self.attachments.len())
             .field("timeout", &self.timeout)
+            .field("total_timeout", &self.total_timeout)
             .field("retry", &self.retry)
             .field("ensure_successful", &self.ensure_successful)
             .finish_non_exhaustive()
