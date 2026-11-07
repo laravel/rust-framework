@@ -330,7 +330,7 @@ impl Visits {
 <a name="locks-and-await"></a>
 ### Locks and `.await`
 
-Release a `Mutex` lock before you `.await`. A handler that holds the standard library's lock across an `.await` doesn't compile, and the error points at the route that registers it: "this function can't handle requests". If you see that error, add [`#[laravel::routing::debug_handler]`](handlers.md#when-a-function-cant-handle-requests) to the handler, and the compiler names the lock and the `.await` it's held across. To fix it, move the lock into a block of its own:
+Release a `Mutex` lock before you `.await`. A handler that holds the standard library's lock across an `.await` doesn't compile, and the error points at the route that registers it: "this function can't handle requests". If you see that error, add [`#[laravel::routing::debug_handler]`](handlers.md#common-compile-errors) to the handler, and the compiler names the lock and the `.await` it's held across. To fix it, move the lock into a block of its own:
 
 ```rust
 use laravel::http::client;

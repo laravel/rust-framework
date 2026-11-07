@@ -70,13 +70,7 @@ pub(crate) fn expand(error: DeriveInput) -> syn::Result<TokenStream> {
 
             ::laravel::__inventory::submit! {
                 ::laravel::exceptions::__Status {
-                    of: |__laravel_error| {
-                        let __laravel_error = __laravel_error.downcast_ref::<#name>()?;
-                        ::std::option::Option::Some((
-                            status(__laravel_error)?,
-                            __laravel_error as &(dyn ::std::error::Error + 'static),
-                        ))
-                    },
+                    of: |__laravel_error| ::laravel::exceptions::__status_of::<#name>(__laravel_error, status),
                 }
             }
         };

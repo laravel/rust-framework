@@ -309,6 +309,8 @@ impl Route {
     }
 }
 
+// Hidden from diagnostics, so a broken handler isn't told to become `Channels`...
+#[diagnostic::do_not_recommend]
 impl crate::routing::Handler<(Channels,)> for Channels {
     fn into_method_router(self, filter: axum::routing::MethodFilter) -> axum::routing::MethodRouter {
         axum::routing::on(filter, self)

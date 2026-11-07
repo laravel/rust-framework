@@ -117,6 +117,29 @@ pub struct __Status {
 }
 inventory::collect!(__Status);
 
+/// A type that `#[derive(Status)]` can give a status: an error that `?` converts.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't an error type, so it can't have a status",
+    label = "`Status` goes on an error type",
+    note = "derive the error alongside it, as in `#[derive(Debug, thiserror::Error, Status)]` with an `#[error(\"..\")]` \
+            message"
+)]
+pub trait __StatusError: StdError + Send + Sync + 'static {}
+
+impl<E: StdError + Send + Sync + 'static> __StatusError for E {}
+
+/// The status that `status` gives an error of type `E`, and the error, if `error` holds one.
+#[doc(hidden)]
+pub fn __status_of<E: __StatusError>(
+    error: &Error,
+    status: fn(&E) -> Option<StatusCode>,
+) -> Option<(StatusCode, &(dyn StdError + 'static))> {
+    let error = error.downcast_ref::<E>()?;
+
+    Some((status(error)?, error))
+}
+
 /// The status an error's type derives with `#[status(..)]`, and the error of that type.
 pub(crate) fn derived_status(error: &Error) -> Option<(StatusCode, &(dyn StdError + 'static))> {
     inventory::iter::<__Status>

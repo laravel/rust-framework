@@ -5,7 +5,7 @@
     - [Basic handlers](#basic-handlers)
     - [Handlers and routes](#handlers-and-routes)
 - [Handler arguments](#handler-arguments)
-    - [When a function can't handle requests](#when-a-function-cant-handle-requests)
+- [Common compile errors](#common-compile-errors)
 
 <a name="introduction"></a>
 ## Introduction
@@ -143,10 +143,20 @@ pub async fn update(
 
 Any Axum extractor works too, but prefer the arguments above to Axum's `Query` and `Form`. Those reject bad input with a plain-text response that skips your [error handler](errors.md). To read query or form input, take `Valid<T>`, or take `Request` and call `request.parse()` or `request.get(..)`. A form then gets its errors back after a redirect, and a JSON client gets them as JSON.
 
-<a name="when-a-function-cant-handle-requests"></a>
-### When a function can't handle requests
+<a name="common-compile-errors"></a>
+## Common compile errors
 
-When a function can't handle requests, its route fails to compile with "this function can't handle requests". The usual cause is an argument that reads the body, such as `Request`, before another argument. To find the argument that's wrong, add `#[debug_handler]` to the handler:
+When a function can't handle requests, the route that registers it fails to compile, and the error names the function:
+
+```text
+error[E0277]: `fn(Request, Session) -> impl Future<Output = Redirect> {update}` isn't a route handler
+ --> src/routes/web.rs:9:28
+  |
+9 |     route.post("/profile", update);
+  |                            ^^^^^^ this function can't handle requests
+```
+
+The usual cause is an argument that reads the body, such as `Request`, before another argument. To find the argument that's wrong, add `#[debug_handler]` to the handler:
 
 ```rust
 use laravel::prelude::*;
@@ -160,3 +170,10 @@ pub async fn update(request: Request, session: Session) -> Redirect {
 ```
 
 The compiler then points at `Request` and says it can't come before the last argument. Move `request` after `session` to fix it. You may leave `#[debug_handler]` on, because its checks run only at compile time.
+
+Two related mistakes have errors of their own:
+
+| Error | Fix |
+| --- | --- |
+| `` `Post` can't fill a route's parameters `` | Pass `url::route` or `Redirect::route` a number, a string, a model such as `&post`, a tuple of them, or `[("name", value)]` pairs. |
+| `` `BookingConflict` isn't an error type, so it can't have a status `` | Derive `Status` on an error type, as in `#[derive(Debug, thiserror::Error, Status)]`. See [errors](errors.md). |

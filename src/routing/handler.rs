@@ -65,11 +65,13 @@ impl HandlerId {
 /// or `Request`, must come last. When a function isn't a handler, add
 /// [`#[debug_handler]`](macro@crate::routing::debug_handler) to it to see which part is wrong.
 #[diagnostic::on_unimplemented(
-    message = "this function can't handle requests",
-    label = "not a handler",
-    note = "an argument that reads the request body, such as `Valid<T>`, `ValidRequest<T>`, `Json<T>` or `Request`, must be the last argument",
-    note = "every argument must be an extractor, such as `Inject<T>`, `Params<T>`, `Session` or `Auth<T>`, and the handler must be async and return a response",
-    note = "add `#[laravel::routing::debug_handler]` to the handler to see which part is wrong"
+    message = "`{Self}` isn't a route handler",
+    label = "this function can't handle requests",
+    note = "a handler is an `async fn` whose arguments are extractors, such as `Inject<T>`, `Params<T>` or `Session`",
+    note = "an argument that reads the request body, such as `Valid<T>`, `ValidRequest<T>`, `Json<T>` or `Request`, \
+            must be the last argument",
+    note = "the handler must return a response, and its future must be `Send`",
+    note = "add `#[laravel::routing::debug_handler]` to the function to see which argument or return type is wrong"
 )]
 pub trait Handler<T>: Clone + Send + Sync + 'static {
     #[doc(hidden)]

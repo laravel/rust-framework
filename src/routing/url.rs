@@ -190,6 +190,12 @@ impl Params {
 
 /// Values for a route's parameters: `()`, a single [`RouteParam`], a tuple of two to four of
 /// them in order, or an array or vector of `(name, value)` pairs.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't fill a route's parameters",
+    label = "expected route parameter values",
+    note = "pass `()`, a single `RouteParam` such as a number, a string or `&user`, a tuple of two to four of them \
+            in order, or `[(\"name\", value)]` pairs"
+)]
 pub trait RouteParams {
     #[doc(hidden)]
     fn into_params(self) -> Params;
