@@ -70,6 +70,7 @@ Examples also assume your own application's models, such as `User` and `Post`, a
 - [Feature flags](feature-flags.md)
 - [File storage](filesystem.md)
 - [HTTP client](http-client.md)
+- [OpenAPI](openapi.md)
 - [Processes](processes.md)
 - [Queues](queues.md)
 - [Console](console.md)
