@@ -36,22 +36,6 @@ use super::{Field, Number, RuleError, ValidationRule};
 pub struct Rule(Kind);
 
 /// An infallible JSON operand for conditional and membership rules.
-///
-/// Constructors accept owned or borrowed strings, numbers, booleans, JSON values, arrays, and
-/// options. Owned inputs move into the rule; borrowed inputs are copied. Numbers keep their JSON
-/// types, and nonfinite floats become JSON null, as with [`serde_json::Value::from`].
-///
-/// Convert custom types that implement `Into<serde_json::Value>` to JSON before passing them to a
-/// rule, or implement `From<YourType>` for `RuleValue`.
-///
-/// ```
-/// use laravel::validation::Rule;
-///
-/// let country = "US".to_owned();
-/// let rule = Rule::required_if("country", &country);
-/// let product_ids = vec![7_i64, 19];
-/// let rule = Rule::contains(&product_ids);
-/// ```
 #[derive(Clone, Debug)]
 pub struct RuleValue(Value);
 
@@ -562,8 +546,6 @@ impl Rule {
     /// accept input that the request decoder can read as that scalar type, such as `"1"` for `1`.
     /// The rule passes when the other field is missing. The other `_if` and `_unless` rules treat a
     /// missing field as null.
-    ///
-    /// Accepts owned or borrowed [`RuleValue`] operands. Borrowed values are copied into the rule.
     ///
     /// ```
     /// # async fn example() -> laravel::Result<()> {
@@ -1155,9 +1137,6 @@ impl Rule {
     /// Comparisons are case-sensitive and preserve JSON types: `1`, `1.0` and `"1"`
     /// differ. Object key order is ignored. Duplicate requirements need only one match.
     /// An empty requirement list accepts any array or object.
-    ///
-    /// Accepts owned or borrowed collections of [`RuleValue`] operands. Borrowed values are copied
-    /// into the rule.
     ///
     /// ```
     /// use laravel::validation::{Rule, Rules};

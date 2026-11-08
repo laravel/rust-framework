@@ -96,8 +96,6 @@ pub async fn dismiss() -> Response {
 }
 ```
 
-The name may also be a `String`. Pass `without_cookie(&name)` to keep using it after building the response.
-
 If you set the cookie with a custom path or domain, the browser deletes it only when the expired cookie has the same ones. Pass a `Cookie` with them:
 
 ```rust

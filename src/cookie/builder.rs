@@ -106,14 +106,8 @@ impl From<Cookie> for cookie::Cookie<'static> {
 }
 
 /// The cookie [`without_cookie`](crate::http::Response::without_cookie)
-/// removes: a name as a string literal, an owned string, or a borrowed string, which uses the
-/// default path and domain, or a [`Cookie`] with the path and domain it was set with.
-///
-/// ```
-/// let name = String::from("theme");
-///
-/// let response = laravel::http::Response::new("Saved").without_cookie(&name);
-/// ```
+/// removes: a name, which uses the default path and domain, or a [`Cookie`]
+/// with the path and domain it was set with.
 ///
 /// [`with_cookie`](crate::http::Response::with_cookie) needs a value, so a bare
 /// name doesn't compile there:

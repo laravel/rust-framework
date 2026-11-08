@@ -55,14 +55,6 @@ url::route(users::index, [("page", 2)])?;                    // "http://example.
 url::route(users::show, [("user", "1"), ("tab", "posts")])?; // "http://example.com/users/1?tab=posts"
 ```
 
-Borrow an array, vector, or slice to keep using its named parameters:
-
-```rust
-let parameters = [("user", "1"), ("tab", "posts")];
-
-let url = url::route(users::show, &parameters)?;
-```
-
 To leave out trailing [optional parameters](routing.md#optional-parameters), don't pass them. A `None` leaves out its parameter too, so you may pass along the `Option` values your handler received. For a route at `/archive/{year?}/{month?}`:
 
 ```rust

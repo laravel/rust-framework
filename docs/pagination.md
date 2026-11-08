@@ -202,7 +202,7 @@ let posts = Post::query()
 <a name="fetching-a-specific-page"></a>
 ### Fetching a specific page
 
-A paginator reads its page from the query string. When the page comes from somewhere else, such as a JSON body, pass it to `page`, or pass a cursor to `cursor`. Both take an `Option`, and `None` reads the request as usual. A cursor may be owned or borrowed, such as `.cursor(search.cursor.as_deref())` for an `Option<String>` field. You may also pass the text directly, such as `.cursor(&cursor)`. For a literal `None`, write `.cursor(None::<String>)`:
+A paginator reads its page from the query string. When the page comes from somewhere else, such as a JSON body, pass it to `page`, or pass a cursor to `cursor`. Both take an `Option`, and `None` reads the request as usual:
 
 ```rust
 use laravel::pagination::Paginator;

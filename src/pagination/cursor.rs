@@ -334,9 +334,8 @@ where
 
 impl<T> Paginate<CursorPaginator<T>> {
     /// Fetch the page after or before `cursor`, such as one from a JSON body, instead of the
-    /// request's cursor. The text may be owned or borrowed, optionally wrapped in an `Option`.
-    /// `None::<String>` reads the request's cursor. Text that isn't a cursor of the query's
-    /// ordering fetches the first page.
+    /// request's cursor. `None` reads the request's cursor. Text that isn't a cursor of the
+    /// query's ordering fetches the first page.
     pub fn cursor(mut self, cursor: impl IntoCursor) -> Self {
         self.requested = cursor.into_cursor();
         self
@@ -350,22 +349,7 @@ impl<T> Paginate<CursorPaginator<T>> {
     }
 }
 
-/// Cursor text for [`Paginate::cursor`]: a `String`, `&str`, `&String`, or an `Option` of one.
-/// A reference to an optional string also works. Borrowed text is copied before the page is
-/// fetched. A bare `None` needs a type, such as `None::<String>`.
-///
-/// ```no_run
-/// # async fn example(cursor: Option<String>) -> laravel::Result<()> {
-/// use laravel::db;
-///
-/// let users = db::table("users")
-///     .select(["id"])
-///     .order_by("id")
-///     .cursor_paginate::<i64>(25)
-///     .cursor(cursor.as_deref())
-///     .await?;
-/// # Ok(()) }
-/// ```
+/// Owned or borrowed cursor text for [`Paginate::cursor`].
 pub trait IntoCursor {
     /// Convert the text into an owned cursor, or `None` to use the request's cursor.
     fn into_cursor(self) -> Option<String>;

@@ -28,9 +28,8 @@ use crate::error::Result;
 /// ```
 ///
 /// With an `AnyFlag`, `value` returns the flag's JSON, which is `false` when inactive, and
-/// `activate_with` takes owned or borrowed JSON, which must fit the flag's value type. Borrowed
-/// JSON is cloned before storage. The checks a `#[flag]` gets when it compiles happen when the
-/// method runs, and fail it:
+/// `activate_with` takes JSON, which must fit the flag's value type. The checks a `#[flag]` gets
+/// when it compiles happen when the method runs, and fail it:
 ///
 /// - JSON that doesn't fit the value type is a `422` naming the flag, and nothing is stored.
 /// - A flag of another scope type, such as a team flag on `user.features()`, is a `500`.

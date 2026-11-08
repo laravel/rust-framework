@@ -1589,8 +1589,8 @@ impl<T: AsRef<str>> IntoColumns for &Vec<T> {
     }
 }
 
-/// An index to drop or find: a string is its name, and an owned or borrowed array, slice, or
-/// `Vec` lists its columns, which name it by convention, as `{table}_{columns}_{kind}`.
+/// An index to drop or find: a string is its name, and an array or `Vec` lists its columns, which
+/// name it by convention, as `{table}_{columns}_{kind}`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't name an index",
     label = "expected an index name or a list of its columns",

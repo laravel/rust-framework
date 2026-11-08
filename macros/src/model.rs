@@ -374,7 +374,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 Self::query().get()
             }
 
-            /// The row whose key is `key`, or `None`. The key may be owned or borrowed.
+            /// The row whose key is `key`, or `None`.
             #[track_caller]
             #vis fn find(
                 key: impl ::core::borrow::Borrow<#key_ty> + ::laravel::db::IntoExpr,
@@ -382,8 +382,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 Self::query().find(key)
             }
 
-            /// The row whose key is `key`, or a `ModelNotFound` error, a 404. The key may be owned
-            /// or borrowed.
+            /// The row whose key is `key`, or a `ModelNotFound` error, a 404.
             #[track_caller]
             #vis fn find_or_fail(
                 key: impl ::core::borrow::Borrow<#key_ty> + ::laravel::db::IntoExpr,
@@ -391,7 +390,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 Self::query().find_or_fail(key)
             }
 
-            /// The rows whose keys are in `keys`. The keys may be owned or borrowed.
+            /// The rows whose keys are in `keys`.
             #[track_caller]
             #vis fn find_many(
                 keys: impl ::core::iter::IntoIterator<Item: ::core::borrow::Borrow<#key_ty> + ::laravel::db::IntoExpr>,
@@ -415,8 +414,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             }
 
             /// Find the models whose keys are in `keys`, then delete each one as `delete` does, with
-            /// its `deleting` hook and `Deleted` event. Returns how many rows were deleted. The
-            /// keys may be owned or borrowed.
+            /// its `deleting` hook and `Deleted` event. Returns how many rows were deleted.
             #[track_caller]
             #vis fn destroy(
                 keys: impl ::core::iter::IntoIterator<Item: ::core::borrow::Borrow<#key_ty> + ::laravel::db::IntoExpr>,

@@ -236,7 +236,7 @@ The page's head then has these tags:
 
 Once a head has an Open Graph tag, `og:title` and `og:description` fall back to the page's title and description. Once it has a Twitter tag, such as the card from the defaults, the Twitter tags fall back to the Open Graph ones. You rarely set a value twice, and a value you set always wins over a fallback. To give social sites different text or a different image, use `og_title`, `og_description`, `twitter_title`, `twitter_description`, or `twitter_image`.
 
-A path, such as `/images/social.jpg`, becomes an absolute URL, because crawlers need one. When you need only the URL, pass a string directly, such as `.og_image(&post.hero_url)` or `.twitter_image(&post.hero_url)`.
+A path, such as `/images/social.jpg`, becomes an absolute URL, because crawlers need one.
 
 <a name="icons-hints-and-other-tags"></a>
 ## Icons, hints, and other tags
@@ -275,18 +275,16 @@ Search engines read JSON-LD structured data to show rich results, such as a prod
 use laravel::head::schema::{Availability, Breadcrumbs, Offer, Product};
 use laravel::head::{self, Head};
 
-let product = Product::new()
-    .name("Running shoes")
-    .offers(Offer::new().price(49.99).currency("USD").availability(Availability::InStock));
-
 head::merge(
     Head::new()
-        .schema(&product)
+        .schema(
+            Product::new()
+                .name("Running shoes")
+                .offers(Offer::new().price(49.99).currency("USD").availability(Availability::InStock)),
+        )
         .schema(Breadcrumbs::new().item("Home", "https://example.com").item("Shop", "https://example.com/shop")),
 );
 ```
-
-`schema` serializes its value immediately, so borrowing it leaves the original available for the rest of your handler.
 
 For any other schema.org type, `Thing` builds the value property by property, as in `Thing::new("Recipe").set("name", "Pancakes")`. For a type you use often, implement `Schema` for a `Serialize` struct:
 

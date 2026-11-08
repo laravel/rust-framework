@@ -668,15 +668,11 @@ where
 
 /// Store `Some(value)` for the application-wide feature.
 ///
-/// Takes an owned value or a reference to it. Owned values move into storage; borrowed values are
-/// cloned. An [`AnyFlag`] takes owned or borrowed JSON instead.
-///
 /// ```no_run,standalone_crate
 /// # use laravel::feature::{self, flag};
 /// # #[flag(name = "purchase-button")] fn purchase_button() -> Option<String> { None }
 /// # async fn example() -> laravel::Result<()> {
-/// let color = "tart-orange".to_owned();
-/// feature::activate_with(purchase_button, &color).await?;
+/// feature::activate_with(purchase_button, "tart-orange".to_owned()).await?;
 /// # Ok(()) }
 /// ```
 ///
@@ -919,9 +915,6 @@ impl<S: HasFeatures> Features<'_, S> {
 
     /// Store `Some(value)` for this scope.
     ///
-    /// Takes an owned value or a reference to it. Owned values move into storage; borrowed values
-    /// are cloned. An [`AnyFlag`] takes owned or borrowed JSON instead.
-    ///
     /// # Errors
     ///
     /// Fails as [`activate`](Self::activate) does, or when the value doesn't serialize.
@@ -1047,9 +1040,6 @@ impl Everyone {
     }
 
     /// Store `Some(value)` over every stored value.
-    ///
-    /// Takes an owned value or a reference to it. Owned values move into storage; borrowed values
-    /// are cloned. An [`AnyFlag`] takes owned or borrowed JSON instead.
     ///
     /// # Errors
     ///

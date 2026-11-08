@@ -121,8 +121,8 @@ impl Unique {
         }
     }
 
-    /// Skip the row with this ID, such as the team a handler is updating. Borrowed IDs are copied
-    /// into the rule. A null ID, such as `None::<i64>`, skips no row.
+    /// Skip the row with this ID, such as the team a handler is updating. A null ID, such as
+    /// `None::<i64>`, skips no row.
     ///
     /// ```
     /// use laravel::validation::Rule;

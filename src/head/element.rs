@@ -427,7 +427,6 @@ fn attribute_name(name: &str) -> String {
 }
 
 /// A media query, for tags such as [`Head::theme_color_for`](super::Head::theme_color_for).
-/// String literals, owned strings, and borrowed strings convert into a query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Media {
     /// `(prefers-color-scheme: light)`.
@@ -690,7 +689,7 @@ impl ImagePreview {
 }
 
 /// An icon, for [`Head::icon`](super::Head::icon) and [`Head::apple_touch_icon`](super::Head::apple_touch_icon).
-/// A URL as a string literal, an owned string, or a borrowed string converts into one.
+/// A URL converts into one.
 ///
 /// ```
 /// use laravel::head::{Head, Icon, ImageType};
@@ -891,17 +890,14 @@ impl OgMedia {
     }
 }
 
-/// An Open Graph image: `og:image` and its properties.
-/// A URL as a string literal, an owned string, or a borrowed string converts into one.
+/// An Open Graph image: `og:image` and its properties. A URL converts into one.
 ///
 /// ```
 /// use laravel::head::{Head, ImageType, OgImage};
 ///
-/// let gallery = String::from("https://example.com/gallery.jpg");
-///
 /// let head = Head::new()
 ///     .og_image(OgImage::new("https://example.com/hero.jpg").alt("The hero").size(1200, 630).mime(ImageType::Jpeg))
-///     .og_image(&gallery);
+///     .og_image("https://example.com/gallery.jpg");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
@@ -956,8 +952,7 @@ impl From<&String> for OgImage {
     }
 }
 
-/// An Open Graph video: `og:video` and its properties.
-/// A URL as a string literal, an owned string, or a borrowed string converts into one.
+/// An Open Graph video: `og:video` and its properties. A URL converts into one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct OgVideo(pub(crate) OgMedia);
@@ -1005,8 +1000,7 @@ impl From<&String> for OgVideo {
     }
 }
 
-/// An Open Graph audio file: `og:audio` and its properties.
-/// A URL as a string literal, an owned string, or a borrowed string converts into one.
+/// An Open Graph audio file: `og:audio` and its properties. A URL converts into one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct OgAudio(pub(crate) OgMedia);
@@ -1048,8 +1042,7 @@ impl From<&String> for OgAudio {
     }
 }
 
-/// A Twitter card image: `twitter:image` and `twitter:image:alt`.
-/// A URL as a string literal, an owned string, or a borrowed string converts into one.
+/// A Twitter card image: `twitter:image` and `twitter:image:alt`. A URL converts into one.
 ///
 /// Without one, a card uses the first Open Graph image.
 #[derive(Debug, Clone, PartialEq, Eq)]

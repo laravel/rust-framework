@@ -163,7 +163,7 @@ impl<M: Model> Builder<M> {
         }
     }
 
-    /// The model whose key is `key`, or `None`. The key may be owned or borrowed.
+    /// The model whose key is `key`, or `None`.
     ///
     /// ```no_run
     /// # use laravel::model::model;
@@ -183,7 +183,7 @@ impl<M: Model> Builder<M> {
         self.clone().filter(key_is::<M>(key)).first()
     }
 
-    /// The model whose key is `key`. The key may be owned or borrowed.
+    /// The model whose key is `key`.
     ///
     /// # Errors
     /// Fails with [`ModelNotFound`], a 404, when no row has the key. Also fails when the
@@ -199,8 +199,7 @@ impl<M: Model> Builder<M> {
         async move { found.await?.ok_or_else(|| crate::Error::from(missing).at(location)) }
     }
 
-    /// The models whose keys are in `keys`, in the order the database returns them. The keys may
-    /// be owned or borrowed, such as an array of keys or a reference to a vector of keys.
+    /// The models whose keys are in `keys`, in the order the database returns them.
     ///
     /// # Errors
     /// Fails when the connection can't be resolved, or on query or mapping errors.

@@ -65,7 +65,7 @@ pub fn vector(embedding: &[f32]) -> Expr {
 /// let embedding: Option<Vector> = db::table("documents").filter(col("id").eq(1)).value("embedding").await?;
 /// if let Some(embedding) = embedding {
 ///     let similar = db::table("documents").similar_to("embedding", &embedding, 0.8).limit(5);
-///     db::table("drafts").insert(values! { title: "Copy", embedding: &embedding }).await?;
+///     db::table("drafts").insert(values! { title: "Copy", embedding: embedding }).await?;
 /// }
 /// # Ok(()) }
 /// ```
@@ -117,7 +117,6 @@ impl IntoExpr for Option<Vector> {
     }
 }
 
-/// `None` is SQL `null`; a present vector's components are copied into the expression.
 impl IntoExpr for &Option<Vector> {
     fn into_expr(self) -> Expr {
         self.as_ref().map(IntoExpr::into_expr).into_expr()
@@ -1491,8 +1490,7 @@ fn split_alias(text: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// A select list: an owned or borrowed array, slice, or `Vec` of one item type, or a tuple to mix
-/// item types. Borrowed items are copied into the query.
+/// A select list: an array or `Vec` of one item type, or a tuple to mix item types.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be a select list",
     label = "expected an array of names or a tuple of items",
