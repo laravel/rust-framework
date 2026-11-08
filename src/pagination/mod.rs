@@ -37,9 +37,9 @@ use crate::context::Context;
 mod cursor;
 
 #[cfg(feature = "database")]
-pub use self::cursor::CursorPaginator;
-#[cfg(feature = "database")]
 pub(crate) use self::cursor::cursor_paginate;
+#[cfg(feature = "database")]
+pub use self::cursor::{CursorPaginator, IntoCursor};
 
 /// The characters a query component keeps unencoded: letters, digits, and `-_.~`.
 const QUERY_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');

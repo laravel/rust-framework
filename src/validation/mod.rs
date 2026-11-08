@@ -120,7 +120,7 @@ use messages::Presentation;
 /// The [regex](https://docs.rs/regex) crate behind [`Rule::regex`], for compiling a pattern
 /// yourself to pass to `Rule::from`, and naming its errors.
 pub use regex;
-pub use rules::Rule;
+pub use rules::{Rule, RuleValue};
 
 mod rule_error;
 pub use rule_error::RuleError;
@@ -194,8 +194,8 @@ pub mod __private {
     pub use super::database::{RouteCondition, route_key};
 
     /// A `contains(..)` argument, as JSON...
-    pub fn value(value: impl Into<serde_json::Value>) -> serde_json::Value {
-        value.into()
+    pub fn value(value: impl Into<super::RuleValue>) -> serde_json::Value {
+        value.into().into_json()
     }
 
     #[derive(Debug)]

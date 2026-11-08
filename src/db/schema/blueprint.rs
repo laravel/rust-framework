@@ -1577,8 +1577,20 @@ impl<T: AsRef<str>> IntoColumns for &[T] {
     }
 }
 
-/// An index to drop or find: a string is its name, and an array or `Vec` lists its columns, which
-/// name it by convention, as `{table}_{columns}_{kind}`.
+impl<T: AsRef<str>, const N: usize> IntoColumns for &[T; N] {
+    fn into_columns(self) -> Vec<String> {
+        self.as_slice().into_columns()
+    }
+}
+
+impl<T: AsRef<str>> IntoColumns for &Vec<T> {
+    fn into_columns(self) -> Vec<String> {
+        self.as_slice().into_columns()
+    }
+}
+
+/// An index to drop or find: a string is its name, and an owned or borrowed array, slice, or
+/// `Vec` lists its columns, which name it by convention, as `{table}_{columns}_{kind}`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't name an index",
     label = "expected an index name or a list of its columns",
@@ -1626,6 +1638,24 @@ impl<T: Into<String>, const N: usize> IntoIndexName for [T; N] {
 }
 
 impl<T: Into<String>> IntoIndexName for Vec<T> {
+    fn into_index(self) -> IndexRef {
+        IndexRef::Columns(self.into_columns())
+    }
+}
+
+impl<T: AsRef<str>> IntoIndexName for &[T] {
+    fn into_index(self) -> IndexRef {
+        IndexRef::Columns(self.into_columns())
+    }
+}
+
+impl<T: AsRef<str>, const N: usize> IntoIndexName for &[T; N] {
+    fn into_index(self) -> IndexRef {
+        IndexRef::Columns(self.into_columns())
+    }
+}
+
+impl<T: AsRef<str>> IntoIndexName for &Vec<T> {
     fn into_index(self) -> IndexRef {
         IndexRef::Columns(self.into_columns())
     }

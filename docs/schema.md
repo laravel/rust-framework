@@ -351,16 +351,18 @@ A full-text index on PostgreSQL uses the `english` text search configuration. To
 Drop an index by its name, or pass its columns as a list to drop the index with the conventional name:
 
 ```rust
+let columns = vec![String::from("email")];
+
 tx.schema()
     .alter("users", |table| {
-        table.drop_unique(["email"]);
+        table.drop_unique(&columns);
         table.drop_index("users_team_id_created_at_index");
         table.rename_index("users_name_index", "users_display_name_index");
     })
     .await?;
 ```
 
-The drop methods are `drop_unique`, `drop_index`, `drop_full_text`, `drop_spatial_index`, and `drop_vector_index`. `drop_primary()` takes no arguments, because a table has only one primary key.
+Column lists may be owned or borrowed arrays, slices, or vectors. The drop methods are `drop_unique`, `drop_index`, `drop_full_text`, `drop_spatial_index`, and `drop_vector_index`. `drop_primary()` takes no arguments, because a table has only one primary key.
 
 <a name="foreign-keys"></a>
 ## Foreign keys

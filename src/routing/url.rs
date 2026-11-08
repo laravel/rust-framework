@@ -7,10 +7,10 @@ use crate::error::Result;
 /// The absolute URL of the route a handler handles.
 ///
 /// Parameters fill domain placeholders first, then the path. Pass a single value, a tuple of
-/// values in order, or `[("name", value)]` pairs. Named parameters that aren't in the domain or
-/// URI become the query string. You may leave out trailing optional parameters, and a `None`
-/// leaves out its parameter, but you can't skip an optional segment in the middle. Each value is
-/// percent-encoded.
+/// values in order, or `[("name", value)]` pairs, owned or borrowed. Named parameters that aren't
+/// in the domain or URI become the query string. You may leave out trailing optional parameters,
+/// and a `None` leaves out its parameter, but you can't skip an optional segment in the middle.
+/// Each value is percent-encoded.
 ///
 /// A route with a domain takes the URL's host from its domain. Its domain parameters are never
 /// taken from the current request, so always pass them, and each must be a single host label.
@@ -22,7 +22,9 @@ use crate::error::Result;
 /// # fn handler() -> laravel::Result<()> {
 /// let url = laravel::url::route(users::show, 1)?; // http://localhost/users/1...
 /// let url = laravel::url::route(comments::show, (1, 2))?; // http://localhost/posts/1/comments/2...
-/// let url = laravel::url::route(users::index, [("page", 2)])?; // http://localhost/users?page=2...
+/// let parameters = [("page", 2)];
+///
+/// let url = laravel::url::route(users::index, &parameters)?; // http://localhost/users?page=2...
 /// # Ok(())
 /// # }
 /// ```
@@ -189,7 +191,8 @@ impl Params {
 }
 
 /// Values for a route's parameters: `()`, a single [`RouteParam`], a tuple of two to four of
-/// them in order, or an array or vector of `(name, value)` pairs.
+/// them in order, or an array or vector of `(name, value)` pairs. Named parameters may also
+/// borrow an array, vector, or slice; conversion copies their keys and formats their values.
 pub trait RouteParams {
     #[doc(hidden)]
     fn into_params(self) -> Params;
@@ -235,6 +238,24 @@ impl<K: AsRef<str>, V: RouteParam, const N: usize> RouteParams for [(K, V); N] {
 impl<K: AsRef<str>, V: RouteParam> RouteParams for Vec<(K, V)> {
     fn into_params(self) -> Params {
         named(self)
+    }
+}
+
+impl<K: AsRef<str>, V: RouteParam, const N: usize> RouteParams for &[(K, V); N] {
+    fn into_params(self) -> Params {
+        self.as_slice().into_params()
+    }
+}
+
+impl<K: AsRef<str>, V: RouteParam> RouteParams for &Vec<(K, V)> {
+    fn into_params(self) -> Params {
+        self.as_slice().into_params()
+    }
+}
+
+impl<K: AsRef<str>, V: RouteParam> RouteParams for &[(K, V)] {
+    fn into_params(self) -> Params {
+        named(self.iter().map(|(key, value)| (key, value)))
     }
 }
 

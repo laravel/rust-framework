@@ -66,6 +66,11 @@ async fn maintenance_banner() -> laravel::Result<bool> {
     Ok(true)
 }
 
+#[flag]
+fn announcement() -> Option<String> {
+    None
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum ButtonColor {
@@ -438,6 +443,69 @@ async fn before_hooks_override_the_stored_value_or_fall_through() -> laravel::Re
 }
 
 #[tokio::test]
+async fn activation_snapshots_borrowed_typed_and_dynamic_values() -> laravel::Result<()> {
+    let app = app();
+    app.scope(async || {
+        let member = Member { id: 1 };
+        let color = ButtonColor::TartOrange;
+        member.features().activate_with(purchase_button, &color).await?;
+        assert_eq!(
+            member.features().value(purchase_button).await?,
+            Some(ButtonColor::TartOrange)
+        );
+        assert_eq!(color, ButtonColor::TartOrange);
+
+        let mut value = json!("blue-sapphire");
+        member.features().activate_with(flag("purchase-button"), &value).await?;
+        value = json!("invalid");
+        assert_eq!(
+            member.features().value(purchase_button).await?,
+            Some(ButtonColor::BlueSapphire)
+        );
+
+        let error = member
+            .features()
+            .activate_with(flag("purchase-button"), &value)
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), 422);
+        assert_eq!(
+            member.features().value(purchase_button).await?,
+            Some(ButtonColor::BlueSapphire)
+        );
+
+        feature::everyone().activate_with(purchase_button, &color).await?;
+        assert_eq!(
+            member.features().value(purchase_button).await?,
+            Some(ButtonColor::TartOrange)
+        );
+
+        let mut text = "Scheduled maintenance".to_owned();
+        feature::activate_with(announcement, &text).await?;
+        text.clear();
+        assert_eq!(
+            feature::value(announcement).await?,
+            Some("Scheduled maintenance".to_owned())
+        );
+        feature::activate_with(flag("announcement"), &json!("All clear")).await?;
+        assert_eq!(feature::value(announcement).await?, Some("All clear".to_owned()));
+        feature::everyone()
+            .activate_with(flag("announcement"), &json!("Updated"))
+            .await?;
+        assert_eq!(feature::value(announcement).await?, Some("Updated".to_owned()));
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    assert_eq!(
+        app.scope(async || Member { id: 1 }.features().value(purchase_button).await)
+            .await?,
+        Some(ButtonColor::TartOrange)
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn activate_deactivate_and_forget_change_the_stored_value() -> laravel::Result<()> {
     let app = app();
 
@@ -562,7 +630,7 @@ async fn all_lists_the_features_of_one_scope_type_by_stored_name() -> laravel::R
     let application = app.scope(async || feature::all().await).await?;
     assert_eq!(
         serde_json::Value::Object(application),
-        json!({ "maintenance_banner": true, "read_only": true })
+        json!({ "announcement": false, "maintenance_banner": true, "read_only": true })
     );
     let guest = app.scope(async || feature::guest::<Customer>().all().await).await?;
     assert_eq!(

@@ -401,10 +401,6 @@ impl Head {
 
     /// Add JSON-LD structured data, keyed by its content. The schema serializes now, and a problem
     /// with it shows when the head renders. See [`head::schema`](crate::head::schema).
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "builders take values, so `.schema(Product::new()..)` reads like every other method"
-    )]
     pub fn schema(self, schema: impl Schema) -> Self {
         self.put(Element::Schema(SchemaEntry::new(&schema)))
     }

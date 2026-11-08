@@ -159,7 +159,7 @@ pub async fn show(Params(id): Params<i64>) -> laravel::Result<String> {
 }
 ```
 
-The macro runs the query on your default connection. It doesn't check the SQL against your schema when you compile, so a misspelled column is an error when the query runs, not a compile error.
+The macro borrows captured values, including values that are already references, such as an `&Option<String>` from a form. It runs the query on your default connection. It doesn't check the SQL against your schema when you compile, so a misspelled column is an error when the query runs, not a compile error.
 
 <a name="running-a-select-query"></a>
 ### Running a select query

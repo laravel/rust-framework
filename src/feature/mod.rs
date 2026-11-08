@@ -439,9 +439,23 @@ impl<F: Feature<Value = bool>> __Activate for F {
     }
 }
 
-impl<T: Send + Sync, F: Feature<Value = Option<T>>> __ActivateWith<T> for F {
-    fn __with(self, value: T) -> Result<Option<T>> {
-        Ok(Some(value))
+pub(crate) struct Input<T>(T);
+
+impl<T> From<T> for Input<T> {
+    fn from(value: T) -> Self {
+        Self(value)
+    }
+}
+
+impl<T: Clone> From<&T> for Input<T> {
+    fn from(value: &T) -> Self {
+        Self(value.clone())
+    }
+}
+
+impl<T: Send + Sync, I: Into<Input<T>>, F: Feature<Value = Option<T>>> __ActivateWith<I> for F {
+    fn __with(self, value: I) -> Result<Option<T>> {
+        Ok(Some(value.into().0))
     }
 }
 
@@ -654,11 +668,15 @@ where
 
 /// Store `Some(value)` for the application-wide feature.
 ///
+/// Takes an owned value or a reference to it. Owned values move into storage; borrowed values are
+/// cloned. An [`AnyFlag`] takes owned or borrowed JSON instead.
+///
 /// ```no_run,standalone_crate
 /// # use laravel::feature::{self, flag};
 /// # #[flag(name = "purchase-button")] fn purchase_button() -> Option<String> { None }
 /// # async fn example() -> laravel::Result<()> {
-/// feature::activate_with(purchase_button, "tart-orange".to_owned()).await?;
+/// let color = "tart-orange".to_owned();
+/// feature::activate_with(purchase_button, &color).await?;
 /// # Ok(()) }
 /// ```
 ///
@@ -901,6 +919,9 @@ impl<S: HasFeatures> Features<'_, S> {
 
     /// Store `Some(value)` for this scope.
     ///
+    /// Takes an owned value or a reference to it. Owned values move into storage; borrowed values
+    /// are cloned. An [`AnyFlag`] takes owned or borrowed JSON instead.
+    ///
     /// # Errors
     ///
     /// Fails as [`activate`](Self::activate) does, or when the value doesn't serialize.
@@ -1026,6 +1047,9 @@ impl Everyone {
     }
 
     /// Store `Some(value)` over every stored value.
+    ///
+    /// Takes an owned value or a reference to it. Owned values move into storage; borrowed values
+    /// are cloned. An [`AnyFlag`] takes owned or borrowed JSON instead.
     ///
     /// # Errors
     ///

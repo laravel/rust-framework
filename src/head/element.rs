@@ -427,6 +427,7 @@ fn attribute_name(name: &str) -> String {
 }
 
 /// A media query, for tags such as [`Head::theme_color_for`](super::Head::theme_color_for).
+/// String literals, owned strings, and borrowed strings convert into a query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Media {
     /// `(prefers-color-scheme: light)`.
@@ -462,6 +463,12 @@ impl From<&str> for Media {
 impl From<String> for Media {
     fn from(query: String) -> Self {
         Self::Query(query)
+    }
+}
+
+impl From<&String> for Media {
+    fn from(query: &String) -> Self {
+        Self::from(query.as_str())
     }
 }
 
@@ -683,7 +690,7 @@ impl ImagePreview {
 }
 
 /// An icon, for [`Head::icon`](super::Head::icon) and [`Head::apple_touch_icon`](super::Head::apple_touch_icon).
-/// A URL converts into one.
+/// A URL as a string literal, an owned string, or a borrowed string converts into one.
 ///
 /// ```
 /// use laravel::head::{Head, Icon, ImageType};
@@ -755,6 +762,12 @@ impl From<&str> for Icon {
 impl From<String> for Icon {
     fn from(href: String) -> Self {
         Self::new(href)
+    }
+}
+
+impl From<&String> for Icon {
+    fn from(href: &String) -> Self {
+        Self::from(href.as_str())
     }
 }
 
@@ -878,14 +891,17 @@ impl OgMedia {
     }
 }
 
-/// An Open Graph image: `og:image` and its properties. A URL converts into one.
+/// An Open Graph image: `og:image` and its properties.
+/// A URL as a string literal, an owned string, or a borrowed string converts into one.
 ///
 /// ```
 /// use laravel::head::{Head, ImageType, OgImage};
 ///
+/// let gallery = String::from("https://example.com/gallery.jpg");
+///
 /// let head = Head::new()
 ///     .og_image(OgImage::new("https://example.com/hero.jpg").alt("The hero").size(1200, 630).mime(ImageType::Jpeg))
-///     .og_image("https://example.com/gallery.jpg");
+///     .og_image(&gallery);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
@@ -934,7 +950,14 @@ impl From<String> for OgImage {
     }
 }
 
-/// An Open Graph video: `og:video` and its properties. A URL converts into one.
+impl From<&String> for OgImage {
+    fn from(url: &String) -> Self {
+        Self::from(url.as_str())
+    }
+}
+
+/// An Open Graph video: `og:video` and its properties.
+/// A URL as a string literal, an owned string, or a borrowed string converts into one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct OgVideo(pub(crate) OgMedia);
@@ -976,7 +999,14 @@ impl From<String> for OgVideo {
     }
 }
 
-/// An Open Graph audio file: `og:audio` and its properties. A URL converts into one.
+impl From<&String> for OgVideo {
+    fn from(url: &String) -> Self {
+        Self::from(url.as_str())
+    }
+}
+
+/// An Open Graph audio file: `og:audio` and its properties.
+/// A URL as a string literal, an owned string, or a borrowed string converts into one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct OgAudio(pub(crate) OgMedia);
@@ -1012,7 +1042,14 @@ impl From<String> for OgAudio {
     }
 }
 
-/// A Twitter card image: `twitter:image` and `twitter:image:alt`. A URL converts into one.
+impl From<&String> for OgAudio {
+    fn from(url: &String) -> Self {
+        Self::from(url.as_str())
+    }
+}
+
+/// A Twitter card image: `twitter:image` and `twitter:image:alt`.
+/// A URL as a string literal, an owned string, or a borrowed string converts into one.
 ///
 /// Without one, a card uses the first Open Graph image.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1047,5 +1084,11 @@ impl From<&str> for TwitterImage {
 impl From<String> for TwitterImage {
     fn from(url: String) -> Self {
         Self::new(url)
+    }
+}
+
+impl From<&String> for TwitterImage {
+    fn from(url: &String) -> Self {
+        Self::from(url.as_str())
     }
 }

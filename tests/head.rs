@@ -128,6 +128,66 @@ async fn merge_takes_anything_that_converts_into_a_head() {
 }
 
 #[tokio::test]
+async fn head_builders_copy_borrowed_values() {
+    #[derive(serde::Serialize)]
+    struct Product {
+        name: String,
+    }
+
+    impl laravel::head::schema::Schema for Product {
+        fn schema_type(&self) -> &str {
+            "Product"
+        }
+    }
+
+    let (_root, builder) = configure("borrowed", false);
+    let app = builder
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/", || async {
+                    let product = Product {
+                        name: "Running shoes".into(),
+                    };
+                    let image = String::from("/shoe.jpg");
+                    let video = String::from("/shoe.mp4");
+                    let audio = String::from("/review.mp3");
+                    let card = String::from("/card.png");
+                    let icon = String::from("/favicon.svg");
+                    let media = String::from("(min-width: 800px)");
+
+                    head::merge(
+                        Head::new()
+                            .schema(&product)
+                            .og_image(&image)
+                            .og_video(&video)
+                            .og_audio(&audio)
+                            .twitter_image(&card)
+                            .icon(&icon)
+                            .theme_color_for(&media, "#112233"),
+                    );
+
+                    page()
+                });
+            });
+        })
+        .create();
+
+    let response = app.get("/").await;
+
+    response
+        .assert_ok()
+        .assert_head()
+        .schema("Product")
+        .meta("og:image", "http://localhost/shoe.jpg")
+        .meta("og:video", "http://localhost/shoe.mp4")
+        .meta("og:audio", "http://localhost/review.mp3")
+        .meta("twitter:image", "http://localhost/card.png")
+        .link("icon", "/favicon.svg");
+    response.assert_see_html(r#""name":"Running shoes""#);
+    response.assert_see_html(r##"<meta name="theme-color" content="#112233" media="(min-width: 800px)">"##);
+}
+
+#[tokio::test]
 async fn canonical_links_keep_only_the_listed_query_parameters_in_the_listed_order() {
     let (_root, builder) = configure("canonical-query", false);
     let app = builder

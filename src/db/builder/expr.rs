@@ -65,7 +65,7 @@ pub fn vector(embedding: &[f32]) -> Expr {
 /// let embedding: Option<Vector> = db::table("documents").filter(col("id").eq(1)).value("embedding").await?;
 /// if let Some(embedding) = embedding {
 ///     let similar = db::table("documents").similar_to("embedding", &embedding, 0.8).limit(5);
-///     db::table("drafts").insert(values! { title: "Copy", embedding: embedding }).await?;
+///     db::table("drafts").insert(values! { title: "Copy", embedding: &embedding }).await?;
 /// }
 /// # Ok(()) }
 /// ```
@@ -104,10 +104,23 @@ impl IntoExpr for Vector {
     }
 }
 
+impl IntoExpr for &Vector {
+    fn into_expr(self) -> Expr {
+        vector(self)
+    }
+}
+
 /// `None` is SQL `null`, so a nullable vector writes the value or NULL.
 impl IntoExpr for Option<Vector> {
     fn into_expr(self) -> Expr {
         self.map(Expr::from).into_expr()
+    }
+}
+
+/// `None` is SQL `null`; a present vector's components are copied into the expression.
+impl IntoExpr for &Option<Vector> {
+    fn into_expr(self) -> Expr {
+        self.as_ref().map(IntoExpr::into_expr).into_expr()
     }
 }
 
@@ -1452,6 +1465,12 @@ impl From<String> for Selection {
     }
 }
 
+impl<T: Clone + Into<Selection>> From<&T> for Selection {
+    fn from(item: &T) -> Self {
+        item.clone().into()
+    }
+}
+
 impl From<Expr> for Selection {
     fn from(expr: Expr) -> Self {
         Self { expr, alias: None }
@@ -1472,7 +1491,8 @@ fn split_alias(text: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// A select list: an array or `Vec` of one item type, or a tuple to mix item types.
+/// A select list: an owned or borrowed array, slice, or `Vec` of one item type, or a tuple to mix
+/// item types. Borrowed items are copied into the query.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be a select list",
     label = "expected an array of names or a tuple of items",
@@ -1492,6 +1512,33 @@ impl<T: Into<Selection>, const N: usize> IntoSelections for [T; N] {
 impl<T: Into<Selection>> IntoSelections for Vec<T> {
     fn into_selections(self) -> Vec<Selection> {
         self.into_iter().map(Into::into).collect()
+    }
+}
+
+impl<'a, T> IntoSelections for &'a [T]
+where
+    &'a T: Into<Selection>,
+{
+    fn into_selections(self) -> Vec<Selection> {
+        self.iter().map(Into::into).collect()
+    }
+}
+
+impl<'a, T, const N: usize> IntoSelections for &'a [T; N]
+where
+    &'a T: Into<Selection>,
+{
+    fn into_selections(self) -> Vec<Selection> {
+        self.as_slice().into_selections()
+    }
+}
+
+impl<'a, T> IntoSelections for &'a Vec<T>
+where
+    &'a T: Into<Selection>,
+{
+    fn into_selections(self) -> Vec<Selection> {
+        self.as_slice().into_selections()
     }
 }
 

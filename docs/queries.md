@@ -181,13 +181,15 @@ while let Some(user) = newest_first.try_next().await? {
 Without `select`, a query selects every column. `select` takes column names, each with an optional alias, and `add_select` adds to the list. `distinct` removes duplicate rows:
 
 ```rust
+let columns = vec!["id", "users.name as author"];
+
 let users = db::table("users")
-    .select(["id", "users.name as author"])
+    .select(&columns)
     .add_select(["email"])
     .distinct();
 ```
 
-An array holds items of one type. To mix names and expressions, pass a tuple:
+Arrays, slices, and vectors may be owned or borrowed. Each list holds items of one type. To mix names and expressions, pass a tuple:
 
 ```rust
 let totals = db::table("orders")
@@ -459,7 +461,7 @@ let documents: Vec<Document> = db::table("documents")
     .await?;
 ```
 
-The embedding you search with must have as many dimensions as the column. For more control, `col("embedding").cosine_distance(&embedding)` is an expression you may select, filter, and order by. To read a stored vector back, decode it into `db::Vector`, which you may pass to `similar_to` as it is.
+The embedding you search with must have as many dimensions as the column. For more control, `col("embedding").cosine_distance(&embedding)` is an expression you may select, filter, and order by. To read a stored vector back, decode it into `db::Vector`, which you may pass to `similar_to` as it is. Writes accept `&Vector` and `&Option<Vector>` too, so you may reuse a decoded embedding without moving it into the query.
 
 <a name="ordering-grouping-limit-and-offset"></a>
 ## Ordering, grouping, limit, and offset

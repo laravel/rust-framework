@@ -330,6 +330,47 @@ async fn writes_set_timestamps_to_whole_seconds() -> laravel::Result<()> {
 }
 
 #[tokio::test]
+async fn borrowed_keys_find_and_destroy_string_models() -> laravel::Result<()> {
+    #[model(table = "orders")]
+    #[derive(Clone, Debug, PartialEq)]
+    struct Order {
+        id: String,
+        total: i64,
+    }
+
+    app()
+        .scope(async || {
+            db::query!("CREATE TABLE orders (id TEXT PRIMARY KEY, total INTEGER NOT NULL)")
+                .statement()
+                .await?;
+            db::table("orders")
+                .insert([
+                    db::values! { id: "first", total: 17 },
+                    db::values! { id: "second", total: 29 },
+                ])
+                .await?;
+            let id = String::from("second");
+
+            assert_eq!(Order::find(&id).await?.unwrap().total, 29);
+            assert_eq!(Order::query().find_or_fail(&id).await?.total, 29);
+            assert_eq!(Order::find_or_fail(&id).await?.id, id);
+            assert_eq!(Order::query().find(&id).await?.unwrap().total, 29);
+            let ids = vec![String::from("first"), id];
+            let found = Order::find_many(&ids).await?;
+
+            assert_eq!(found.len(), 2);
+            assert_eq!(found.iter().map(|order| order.total).sum::<i64>(), 46);
+            assert_eq!(Order::query().find_many(ids.as_slice()).await?.len(), 2);
+            assert_eq!(Order::destroy(&ids).await?, 2);
+            assert_eq!(ids, ["first", "second"]);
+            assert!(Order::all().await?.is_empty());
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn find_uses_the_key_and_find_or_fail_is_a_404() -> laravel::Result<()> {
     let app = app();
 

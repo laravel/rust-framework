@@ -136,6 +136,7 @@ fn app() -> Application {
                         .order_by(Article::published_at.desc())
                         .order_by(Article::id.desc())
                         .cursor_paginate(2)
+                        .cursor(None::<String>)
                         .await?
                         .with_query_string();
                     Ok::<_, laravel::Error>(Json(articles))
@@ -617,6 +618,35 @@ async fn cursor_contract(app: Application) -> laravel::Result<()> {
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn borrowed_cursor_inputs_fetch_the_same_page() -> laravel::Result<()> {
+    let mut connection = ConnectionConfig::new("sqlite::memory:");
+    connection.max_connections = 1;
+    cursor_app(connection)
+        .scope(async || {
+            seed_articles().await?;
+            let first = headlines().cursor_paginate::<Headline>(2).await?;
+            let cursor = first.next_cursor().unwrap();
+
+            let borrowed = headlines().cursor_paginate::<Headline>(2).cursor(&cursor).await?;
+            let optional = headlines()
+                .cursor_paginate::<Headline>(2)
+                .cursor(Some(cursor.as_str()))
+                .await?;
+            let reset = headlines()
+                .cursor_paginate::<Headline>(2)
+                .cursor(None::<String>)
+                .await?;
+
+            assert_eq!(titles_of(&borrowed, title), ["C", "B"]);
+            assert_eq!(titles_of(&optional, title), ["C", "B"]);
+            assert_eq!(titles_of(&reset, title), ["E", "D"]);
+            assert!(!cursor.is_empty());
+            Ok(())
+        })
+        .await
 }
 
 #[tokio::test]

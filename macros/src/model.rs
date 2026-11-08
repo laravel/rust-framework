@@ -374,22 +374,27 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 Self::query().get()
             }
 
-            /// The row whose key is `key`, or `None`.
+            /// The row whose key is `key`, or `None`. The key may be owned or borrowed.
             #[track_caller]
-            #vis fn find(key: #key_ty) -> #future<Output = #result<::core::option::Option<Self>>> + #send {
+            #vis fn find(
+                key: impl ::core::borrow::Borrow<#key_ty> + ::laravel::db::IntoExpr,
+            ) -> #future<Output = #result<::core::option::Option<Self>>> + #send {
                 Self::query().find(key)
             }
 
-            /// The row whose key is `key`, or a `ModelNotFound` error, a 404.
+            /// The row whose key is `key`, or a `ModelNotFound` error, a 404. The key may be owned
+            /// or borrowed.
             #[track_caller]
-            #vis fn find_or_fail(key: #key_ty) -> #future<Output = #result<Self>> + #send {
+            #vis fn find_or_fail(
+                key: impl ::core::borrow::Borrow<#key_ty> + ::laravel::db::IntoExpr,
+            ) -> #future<Output = #result<Self>> + #send {
                 Self::query().find_or_fail(key)
             }
 
-            /// The rows whose keys are in `keys`.
+            /// The rows whose keys are in `keys`. The keys may be owned or borrowed.
             #[track_caller]
             #vis fn find_many(
-                keys: impl ::core::iter::IntoIterator<Item = #key_ty>,
+                keys: impl ::core::iter::IntoIterator<Item: ::core::borrow::Borrow<#key_ty> + ::laravel::db::IntoExpr>,
             ) -> #future<Output = #result<::std::vec::Vec<Self>>> + #send {
                 Self::query().find_many(keys)
             }
@@ -410,10 +415,11 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             }
 
             /// Find the models whose keys are in `keys`, then delete each one as `delete` does, with
-            /// its `deleting` hook and `Deleted` event. Returns how many rows were deleted.
+            /// its `deleting` hook and `Deleted` event. Returns how many rows were deleted. The
+            /// keys may be owned or borrowed.
             #[track_caller]
             #vis fn destroy(
-                keys: impl ::core::iter::IntoIterator<Item = #key_ty>,
+                keys: impl ::core::iter::IntoIterator<Item: ::core::borrow::Borrow<#key_ty> + ::laravel::db::IntoExpr>,
             ) -> #future<Output = #result<u64>> + #send {
                 ::laravel::model::__destroy::<Self>(keys)
             }

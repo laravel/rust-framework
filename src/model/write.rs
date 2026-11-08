@@ -1,7 +1,7 @@
 //! Writing models: the values that creates and updates set, `delete`, and the functions that find
 //! or create a row.
 
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::marker::PhantomData;
 use std::panic::Location;
 
@@ -503,7 +503,9 @@ async fn delete<M: Model>(model: M, location: &'static Location<'static>) -> Res
 
 #[doc(hidden)]
 #[track_caller]
-pub fn __destroy<M: Model>(keys: impl IntoIterator<Item = M::Key>) -> impl Future<Output = Result<u64>> + Send {
+pub fn __destroy<M: Model>(
+    keys: impl IntoIterator<Item: Borrow<M::Key> + IntoExpr>,
+) -> impl Future<Output = Result<u64>> + Send {
     let location = Location::caller();
     let models = __query::<M>().find_many(keys);
     async move {

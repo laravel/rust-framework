@@ -154,11 +154,13 @@ use crate::models::Post;
 let posts = Post::all().await?;
 let post: Option<Post> = Post::find(1).await?;
 let post: Post = Post::find_or_fail(1).await?;
-let posts: Vec<Post> = Post::find_many([1, 2, 3]).await?;
+let ids = vec![1, 2, 3];
+
+let posts: Vec<Post> = Post::find_many(&ids).await?;
 let post: Option<Post> = Post::first_where(Post::title.eq("Hello")).await?;
 ```
 
-`find` and its relatives look up rows by the model's key, whatever the key column is named. When no row has the key, `find_or_fail` fails with a `ModelNotFound` error. A handler that returns the error with `?` responds with a 404, so you don't need to check for `None` yourself.
+`find` and its relatives look up rows by the model's key, whatever the key column is named. They accept owned keys or references, such as `Order::find(&order_id)` for a string key. `find_many` and `destroy` also accept borrowed arrays, slices, and vectors. When no row has the key, `find_or_fail` fails with a `ModelNotFound` error. A handler that returns the error with `?` responds with a 404, so you don't need to check for `None` yourself.
 
 For anything else, start with `Post::query()`. It's the [query builder](queries.md) on the model's table, so every clause from that guide works, and these methods return models:
 

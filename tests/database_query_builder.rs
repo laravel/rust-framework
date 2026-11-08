@@ -72,6 +72,25 @@ fn text(text: &str) -> Value<'static> {
 }
 
 #[test]
+fn borrowed_select_lists_keep_names_aliases_and_expressions() {
+    let names = vec![String::from("id"), String::from("users.name as author")];
+    let expressions = [col("votes").sum().alias("total")];
+    let extra = [String::from("email")];
+
+    for query in [
+        sqlite().table("users").select(&names),
+        sqlite().table("users").select(names.as_slice()),
+    ] {
+        assert_sql(
+            &query.add_select(&extra).add_select(&expressions),
+            "select `id`, `users`.`name` as `author`, `email`, sum(`votes`) as `total` from `users`",
+            &[],
+        );
+    }
+    assert_eq!(names, ["id", "users.name as author"]);
+}
+
+#[test]
 fn filters_order_and_limit_compile_for_sqlite() {
     let query = sqlite()
         .table("users")
@@ -2172,10 +2191,20 @@ async fn vectors_run_on_postgres_with_pgvector() -> laravel::Result<()> {
         let unembedded: Option<db::Vector> =
             documents().filter(col("title").eq("unembedded")).value("embedding").await?;
         assert_eq!(unembedded, None);
-        documents().insert(values! { title: "copy", embedding: close.clone() }).await?;
-        let copied: Vec<db::Vector> = documents().filter(col("title").eq("copy")).pluck("embedding").await?;
-        assert_eq!(copied, [close]);
-        documents().filter(col("title").eq("copy")).delete().await?;
+        let optional = Some(close.clone());
+        documents().insert([
+            values! { title: "copy", embedding: &close },
+            values! { title: "copy-optional", embedding: &optional },
+            values! { title: "copy-null", embedding: &unembedded },
+        ]).await?;
+        let copies = ["copy", "copy-optional", "copy-null"];
+        let copied: Vec<Option<db::Vector>> = documents()
+            .filter(col("title").is_in(copies))
+            .order_by("title")
+            .pluck("embedding")
+            .await?;
+        assert_eq!(copied, [Some(close), None, optional]);
+        documents().filter(col("title").is_in(copies)).delete().await?;
 
         let distance = col("embedding").cosine_distance(&query);
         let ranked: Vec<(String, f64)> = documents()

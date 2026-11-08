@@ -5,7 +5,7 @@ use std::sync::{Mutex, PoisonError};
 
 use serde_json::Value as Json;
 
-use super::{__Activate, __ActivateWith, __Flag, __For, __Global, __Registration, HasFeatures, check, erase};
+use super::{__Activate, __ActivateWith, __Flag, __For, __Global, __Registration, HasFeatures, Input, check, erase};
 use crate::error::Result;
 
 /// A flag found by its stored name when the application runs, for admin pages and APIs that
@@ -28,8 +28,9 @@ use crate::error::Result;
 /// ```
 ///
 /// With an `AnyFlag`, `value` returns the flag's JSON, which is `false` when inactive, and
-/// `activate_with` takes JSON, which must fit the flag's value type. The checks a `#[flag]` gets
-/// when it compiles happen when the method runs, and fail it:
+/// `activate_with` takes owned or borrowed JSON, which must fit the flag's value type. Borrowed
+/// JSON is cloned before storage. The checks a `#[flag]` gets when it compiles happen when the
+/// method runs, and fail it:
 ///
 /// - JSON that doesn't fit the value type is a `422` naming the flag, and nothing is stored.
 /// - A flag of another scope type, such as a team flag on `user.features()`, is a `500`.
@@ -237,8 +238,10 @@ impl __Activate for AnyFlag {
     }
 }
 
-impl __ActivateWith<Json> for AnyFlag {
-    fn __with(self, value: Json) -> Result<Json> {
+impl<I: Into<Input<Json>>> __ActivateWith<I> for AnyFlag {
+    fn __with(self, value: I) -> Result<Json> {
+        let value = value.into().0;
+
         if !self.is_rich() && !self.is_external() {
             return Err(crate::abort_with(
                 500,

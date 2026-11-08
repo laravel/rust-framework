@@ -59,6 +59,26 @@ fn posts(table: &mut Blueprint) {
 }
 
 #[test]
+fn borrowed_index_columns_keep_the_conventional_name() {
+    let columns = vec![String::from("tenant_id"), String::from("email")];
+    let array = [String::from("status"), String::from("created_at")];
+
+    assert_eq!(
+        sql(&sqlite().schema().alter("users", |table| {
+            table.drop_unique(&columns);
+            table.drop_unique(columns.as_slice());
+            table.drop_index(&array);
+        })),
+        [
+            "drop index `users_tenant_id_email_unique`",
+            "drop index `users_tenant_id_email_unique`",
+            "drop index `users_status_created_at_index`",
+        ]
+    );
+    assert_eq!(columns, ["tenant_id", "email"]);
+}
+
+#[test]
 fn creating_a_table_compiles_for_sqlite() {
     assert_eq!(
         sql(&sqlite().schema().create("posts", posts)),

@@ -10,6 +10,8 @@ use laravel::validation::{Rule, Rules, Valid, Validate, ValidationError};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::support::Invalid;
+
 #[derive(Clone, db::FromRow)]
 struct User {
     id: i64,
@@ -448,6 +450,29 @@ async fn database_rules_look_up_submitted_values_as_the_fields_type() -> laravel
         ),
         "a null ID skips no row"
     );
+
+    let rules = {
+        let slug = "omega".to_owned();
+        Rules::new().field(
+            "name",
+            [Rule::unique_in::<String>("teams", "name")
+                .ignore(&slug)
+                .ignore_column("slug")],
+        )
+    };
+    app.scope(async || rules.validate(&input).await).await?;
+
+    let rules = {
+        let slug = "classic".to_owned();
+        Rules::new().field(
+            "name",
+            [Rule::unique_in::<String>("teams", "name")
+                .ignore(slug.as_str())
+                .ignore_column("slug")],
+        )
+    };
+    let error = app.scope(async || rules.validate(&input).await).await.unwrap_err();
+    assert_eq!(error.invalid().errors()["name"], ["The name has already been taken."]);
 
     Ok(())
 }

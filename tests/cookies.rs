@@ -46,9 +46,11 @@ fn app() -> Application {
                         .with_cookie(("theme", "dark"))
                 });
                 route.get("/delete", || async {
+                    let name = String::from("theme");
+
                     Response::new("deleted")
                         .with_cookie(("theme", "dark"))
-                        .without_cookie("theme")
+                        .without_cookie(&name)
                         .without_cookie(Cookie::new("tour", "ignored").path("/admin").domain("other.com"))
                 });
                 route.get("/read", |request: Request| async move {

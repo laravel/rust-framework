@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -33,6 +34,91 @@ use super::{Field, Number, RuleError, ValidationRule};
 /// ```
 #[derive(Clone, Debug)]
 pub struct Rule(Kind);
+
+/// An infallible JSON operand for conditional and membership rules.
+///
+/// Constructors accept owned or borrowed strings, numbers, booleans, JSON values, arrays, and
+/// options. Owned inputs move into the rule; borrowed inputs are copied. Numbers keep their JSON
+/// types, and nonfinite floats become JSON null, as with [`serde_json::Value::from`].
+///
+/// Convert custom types that implement `Into<serde_json::Value>` to JSON before passing them to a
+/// rule, or implement `From<YourType>` for `RuleValue`.
+///
+/// ```
+/// use laravel::validation::Rule;
+///
+/// let country = "US".to_owned();
+/// let rule = Rule::required_if("country", &country);
+/// let product_ids = vec![7_i64, 19];
+/// let rule = Rule::contains(&product_ids);
+/// ```
+#[derive(Clone, Debug)]
+pub struct RuleValue(Value);
+
+impl RuleValue {
+    pub(super) fn into_json(self) -> Value {
+        self.0
+    }
+}
+
+macro_rules! rule_values {
+    ($($type:ty),+ $(,)?) => { $(
+        impl From<$type> for RuleValue {
+            fn from(value: $type) -> Self {
+                Self(value.into())
+            }
+        }
+    )+ };
+}
+
+rule_values!(
+    (), bool, i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64,
+    String, Value, serde_json::Number, serde_json::Map<String, Value>,
+);
+
+impl<T: Clone + Into<RuleValue>> From<&T> for RuleValue {
+    fn from(value: &T) -> Self {
+        value.clone().into()
+    }
+}
+
+impl From<&str> for RuleValue {
+    fn from(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
+impl From<Cow<'_, str>> for RuleValue {
+    fn from(value: Cow<'_, str>) -> Self {
+        Self(value.into())
+    }
+}
+
+impl<T: Into<RuleValue>> From<Vec<T>> for RuleValue {
+    fn from(values: Vec<T>) -> Self {
+        Self(Value::Array(values.into_iter().map(|value| value.into().0).collect()))
+    }
+}
+
+impl<T: Into<RuleValue>, const N: usize> From<[T; N]> for RuleValue {
+    fn from(values: [T; N]) -> Self {
+        Self(Value::Array(values.into_iter().map(|value| value.into().0).collect()))
+    }
+}
+
+impl<T: Clone + Into<RuleValue>> From<&[T]> for RuleValue {
+    fn from(values: &[T]) -> Self {
+        Self(Value::Array(
+            values.iter().map(|value| RuleValue::from(value).0).collect(),
+        ))
+    }
+}
+
+impl<T: Into<RuleValue>> From<Option<T>> for RuleValue {
+    fn from(value: Option<T>) -> Self {
+        Self(value.map_or(Value::Null, |value| value.into().0))
+    }
+}
 
 #[derive(Clone, Debug)]
 enum Kind {
@@ -477,6 +563,8 @@ impl Rule {
     /// The rule passes when the other field is missing. The other `_if` and `_unless` rules treat a
     /// missing field as null.
     ///
+    /// Accepts owned or borrowed [`RuleValue`] operands. Borrowed values are copied into the rule.
+    ///
     /// ```
     /// # async fn example() -> laravel::Result<()> {
     /// use laravel::validation::{Rule, Rules};
@@ -488,10 +576,10 @@ impl Rule {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn required_if(field: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn required_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
         Self(Kind::RequiredIf {
             field: field.into(),
-            value: value.into(),
+            value: value.into().0,
         })
     }
 
@@ -502,74 +590,74 @@ impl Rule {
 
     /// Reject a nonempty value when another field matches a value.
     /// Comparison follows [`Rule::required_if`].
-    pub fn prohibited_if(field: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn prohibited_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
         Self(Kind::ProhibitedIf {
             field: field.into(),
-            value: value.into(),
+            value: value.into().0,
         })
     }
 
     /// Require acceptance when another field matches. Comparison follows [`Rule::required_if`].
-    pub fn accepted_if(field: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn accepted_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
         Self(Kind::AcceptedIf {
             field: field.into(),
-            value: value.into(),
+            value: value.into().0,
         })
     }
 
     /// Require decline when another field matches. Comparison follows [`Rule::required_if`].
-    pub fn declined_if(field: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn declined_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
         Self(Kind::DeclinedIf {
             field: field.into(),
-            value: value.into(),
+            value: value.into().0,
         })
     }
 
     /// Require presence when another field matches. Comparison follows [`Rule::required_if`].
-    pub fn present_if(field: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn present_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
         Self(Kind::PresentIf {
             field: field.into(),
-            value: value.into(),
+            value: value.into().0,
         })
     }
 
     /// Require presence unless another field matches. Comparison follows [`Rule::required_if`].
-    pub fn present_unless(field: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn present_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
         Self(Kind::PresentUnless {
             field: field.into(),
-            value: value.into(),
+            value: value.into().0,
         })
     }
 
     /// Require absence when another field matches. Comparison follows [`Rule::required_if`].
-    pub fn missing_if(field: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn missing_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
         Self(Kind::MissingIf {
             field: field.into(),
-            value: value.into(),
+            value: value.into().0,
         })
     }
 
     /// Require absence unless another field matches. Comparison follows [`Rule::required_if`].
-    pub fn missing_unless(field: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn missing_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
         Self(Kind::MissingUnless {
             field: field.into(),
-            value: value.into(),
+            value: value.into().0,
         })
     }
 
     /// Require a nonempty value unless another field matches. Comparison follows [`Rule::required_if`].
-    pub fn required_unless(field: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn required_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
         Self(Kind::RequiredUnless {
             field: field.into(),
-            value: value.into(),
+            value: value.into().0,
         })
     }
 
     /// Require an empty value unless another field matches. Comparison follows [`Rule::required_if`].
-    pub fn prohibited_unless(field: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn prohibited_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
         Self(Kind::ProhibitedUnless {
             field: field.into(),
-            value: value.into(),
+            value: value.into().0,
         })
     }
 
@@ -1068,13 +1156,16 @@ impl Rule {
     /// differ. Object key order is ignored. Duplicate requirements need only one match.
     /// An empty requirement list accepts any array or object.
     ///
+    /// Accepts owned or borrowed collections of [`RuleValue`] operands. Borrowed values are copied
+    /// into the rule.
+    ///
     /// ```
     /// use laravel::validation::{Rule, Rules};
     /// let rules = Rules::new().field("roles", [Rule::contains(["editor", "reviewer"])]);
     /// let numbers = Rules::new().field("values", [Rule::contains([1, 2])]);
     /// ```
-    pub fn contains(values: impl IntoIterator<Item = impl Into<Value>>) -> Self {
-        Self(Kind::Contains(values.into_iter().map(Into::into).collect()))
+    pub fn contains(values: impl IntoIterator<Item = impl Into<RuleValue>>) -> Self {
+        Self(Kind::Contains(values.into_iter().map(|value| value.into().0).collect()))
     }
 
     /// Reject any configured value appearing in a submitted collection.
@@ -1086,8 +1177,10 @@ impl Rule {
     /// use laravel::validation::{Rule, Rules};
     /// let rules = Rules::new().field("roles", [Rule::doesnt_contain(["admin", "root"])]);
     /// ```
-    pub fn doesnt_contain(values: impl IntoIterator<Item = impl Into<Value>>) -> Self {
-        Self(Kind::DoesntContain(values.into_iter().map(Into::into).collect()))
+    pub fn doesnt_contain(values: impl IntoIterator<Item = impl Into<RuleValue>>) -> Self {
+        Self(Kind::DoesntContain(
+            values.into_iter().map(|value| value.into().0).collect(),
+        ))
     }
 
     /// Require a scalar whose text representation is one of these choices.

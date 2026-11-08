@@ -453,13 +453,17 @@ Sometimes you'll change a stored value yourself, such as to give a customer the 
 ```rust
 use crate::features::{self, ButtonColor};
 
+let color = ButtonColor::TartOrange;
+
 user.features().activate(features::new_api).await?;
-user.features().activate_with(features::purchase_button, ButtonColor::TartOrange).await?;
+user.features().activate_with(features::purchase_button, &color).await?;
 user.features().deactivate(features::new_api).await?;
 user.features().forget(features::purchase_button).await?;
 ```
 
 `activate` works for features that return `bool`, and `activate_with` for features that return `Option<T>`. `forget` deletes the stored value, so the next check runs the function again. For application-wide features, call the functions of the same names, such as `feature::deactivate(features::maintenance_banner).await?`.
+
+`activate_with` accepts an owned value or a reference. Borrow a value you still need; Laravel clones it for storage. For a feature found by name, pass owned or borrowed JSON instead.
 
 <a name="every-scope-at-once"></a>
 ### Every scope at once

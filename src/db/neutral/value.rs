@@ -358,6 +358,15 @@ where
     }
 }
 
+impl<'a, T: Nullable> From<&&'a Option<T>> for Value<'a>
+where
+    &'a T: Into<Self>,
+{
+    fn from(value: &&'a Option<T>) -> Self {
+        (*value).into()
+    }
+}
+
 /// A type whose `Option` binds as a typed SQL NULL.
 ///
 /// Implement it alongside `From<T> for Value` so `Option<T>` binds too. Return the NULL of the

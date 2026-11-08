@@ -121,8 +121,8 @@ impl Unique {
         }
     }
 
-    /// Skip the row with this ID, such as the team a handler is updating. A null ID, such as
-    /// `None::<i64>`, skips no row.
+    /// Skip the row with this ID, such as the team a handler is updating. Borrowed IDs are copied
+    /// into the rule. A null ID, such as `None::<i64>`, skips no row.
     ///
     /// ```
     /// use laravel::validation::Rule;
@@ -131,8 +131,8 @@ impl Unique {
     /// let rule = Rule::unique_in::<String>("teams", "name").ignore(team_id);
     /// ```
     #[must_use]
-    pub fn ignore(mut self, id: impl Into<db::Value<'static>>) -> Self {
-        self.ignore = Some(Ignore::Id(id.into()));
+    pub fn ignore<'a>(mut self, id: impl Into<db::Value<'a>>) -> Self {
+        self.ignore = Some(Ignore::Id(id.into().into_owned()));
         self
     }
 

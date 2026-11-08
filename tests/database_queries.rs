@@ -69,6 +69,25 @@ async fn captured_queries_borrow_values_and_connections_and_expand_lists_safely(
 }
 
 #[tokio::test]
+async fn borrowed_optional_query_captures_preserve_values_and_nulls() -> laravel::Result<()> {
+    let connection =
+        DatabaseManager::new(&Database::default(), "/tmp").connect(ConnectionConfig::new("sqlite::memory:"))?;
+    let present = Some(String::from("abigail@example.com"));
+    let absent: Option<String> = None;
+
+    for value in [&present, &absent] {
+        assert_eq!(
+            db::query!(connection, "SELECT {value}")
+                .scalar::<Option<String>>()
+                .await?,
+            Some(value.clone())
+        );
+    }
+    assert_eq!(present.as_deref(), Some("abigail@example.com"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn captured_transaction_queries_preserve_the_transaction_and_evaluate_the_source_once() -> laravel::Result<()> {
     let connection = connection()?;
     connection

@@ -886,7 +886,7 @@ pub async fn update(mut team: Team, Valid(input): Valid<UpdateTeam>) -> laravel:
 
 The rule finds the team the same way a `team: Team` handler argument does, so it works for a team route that uses a slug. With a table name, the rule can't tell which model `{team}` names, so name it: `unique("teams", "name", ignore = route::<Team>("team"))`.
 
-`ignore = user` reads the user from the session, so it needs a route with a session or a [request guard](authentication.md). When the ID comes from somewhere else, add the rule with `Rule::unique(..).ignore(id)` in a [`rules` function](#adding-rules-from-the-request), or with [`validate_with`](#adding-rules-in-the-handler) for a record that the handler loaded.
+`ignore = user` reads the user from the session, so it needs a route with a session or a [request guard](authentication.md). When the ID comes from somewhere else, add the rule with `Rule::unique(..).ignore(id)` in a [`rules` function](#adding-rules-from-the-request), or with [`validate_with`](#adding-rules-in-the-handler) for a record that the handler loaded. You may borrow a text ID with `.ignore(&id)`; the rule copies it so you can keep using the ID.
 
 <a name="filtering-rows"></a>
 #### Filtering rows
@@ -1068,6 +1068,8 @@ A field name refers to a field of the same struct, so in a list of addresses, `"
 
 Text values must match exactly. A boolean or number value also matches its form spelling, so `required_if("enabled", true)` matches a checkbox's `"on"`, and `required_if("count", 2)` matches `"2"`.
 
+When you build rules at runtime, you may borrow the comparison value, as in `Rule::required_if("country", &country)`. The rule keeps a copy of the value.
+
 A conditional rule doesn't remove a field. A field that isn't an `Option` must still decode when its condition doesn't apply.
 
 <a name="nested-objects"></a>
@@ -1149,6 +1151,18 @@ pub struct UpdateRoles {
     roles: Vec<String>,
 }
 ```
+
+For values loaded at runtime, pass a borrowed collection to the constructor:
+
+```rust
+use laravel::validation::{Rule, Rules};
+
+let roles = vec!["editor".to_owned(), "reviewer".to_owned()];
+
+let rules = Rules::new().field("roles", [Rule::contains(&roles)]);
+```
+
+The rule copies the values without changing their JSON types, so borrowed numeric IDs stay numbers rather than text.
 
 <a name="collection-keys"></a>
 ### Collection keys

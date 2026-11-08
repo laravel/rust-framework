@@ -14,6 +14,99 @@ use serde_json::{Value, json};
 use crate::validation::errors;
 
 #[tokio::test]
+async fn borrowed_rule_operands_keep_their_json_types_and_snapshot_the_input() {
+    let mut roles = vec!["editor".to_owned(), "reviewer".to_owned()];
+    let ids = vec![7_i64, 19];
+    let mut values = vec![json!({"team": 7}), json!(null), json!(1.0)];
+    let rules = Rules::new()
+        .field("roles", [Rule::contains(&roles)])
+        .field("ids", [Rule::contains(&ids)])
+        .field("values", [Rule::contains(&values)])
+        .field("forbidden", [Rule::doesnt_contain(&values)]);
+
+    roles[0] = "owner".to_owned();
+    values[0] = json!({"team": 99});
+
+    let valid = json!({
+        "roles": ["reviewer", "editor"], "ids": [19, 7],
+        "values": [1.0, null, {"team": 7}], "forbidden": [1, {"team": 99}]
+    });
+    assert_eq!(errors(&rules, &valid).await, json!({}));
+
+    let invalid = json!({
+        "roles": ["owner", "reviewer"], "ids": ["7", 19],
+        "values": [1, null, {"team": 99}], "forbidden": [{"team": 7}]
+    });
+    assert_eq!(
+        errors(&rules, &invalid).await,
+        json!({
+            "roles": ["The roles field is missing a required value."],
+            "ids": ["The ids field is missing a required value."],
+            "values": ["The values field is missing a required value."],
+            "forbidden": ["The forbidden field must not contain any of the following: array, empty, 1."]
+        })
+    );
+}
+
+#[tokio::test]
+async fn every_conditional_constructor_accepts_borrowed_operands() {
+    let delivery = "ship".to_owned();
+    let cases = [
+        (Rule::required_if("delivery", &delivery), json!({}), false),
+        (
+            Rule::prohibited_if("delivery", &delivery),
+            json!({"value": "yes"}),
+            false,
+        ),
+        (Rule::accepted_if("delivery", &delivery), json!({"value": "no"}), false),
+        (Rule::declined_if("delivery", &delivery), json!({"value": "yes"}), false),
+        (Rule::present_if("delivery", &delivery), json!({}), false),
+        (Rule::missing_if("delivery", &delivery), json!({"value": null}), false),
+        (Rule::required_unless("delivery", &delivery), json!({}), true),
+        (
+            Rule::prohibited_unless("delivery", &delivery),
+            json!({"value": "yes"}),
+            true,
+        ),
+        (Rule::present_unless("delivery", &delivery), json!({}), true),
+        (
+            Rule::missing_unless("delivery", &delivery),
+            json!({"value": null}),
+            true,
+        ),
+    ];
+
+    for (rule, mut input, matches) in cases {
+        let rules = Rules::new().field("value", [rule]);
+        input["delivery"] = json!("ship");
+        assert_eq!(errors(&rules, &input).await == json!({}), matches, "{rules:?}: {input}");
+        input["delivery"] = json!("pickup");
+        assert_eq!(
+            errors(&rules, &input).await == json!({}),
+            !matches,
+            "{rules:?}: {input}"
+        );
+    }
+
+    let count = 2_i64;
+    let enabled = true;
+    #[expect(
+        clippy::needless_borrows_for_generic_args,
+        reason = "verify borrowed numeric and boolean operands retain their JSON types"
+    )]
+    let rules = Rules::new()
+        .field("address", [Rule::required_if("count", &count)])
+        .field("consent", [Rule::accepted_if("enabled", &enabled)]);
+    assert_eq!(
+        errors(&rules, &json!({"count": "2", "enabled": "on"})).await,
+        json!({
+            "address": ["The address field is required when count is 2."],
+            "consent": ["The consent field must be accepted when enabled is on."]
+        })
+    );
+}
+
+#[tokio::test]
 async fn membership_matches_classic_with_explicit_strict_contains_differences() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/validation-membership.json")).unwrap();
     for fixture in fixtures {

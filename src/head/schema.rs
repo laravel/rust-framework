@@ -19,10 +19,12 @@
 //!     }
 //! }
 //!
+//! let job = JobPosting { title: "Rust developer".into() };
+//!
 //! let head = Head::new()
 //!     .schema(Product::new().name("Shoes").offers(Offer::new().price(49.99).currency("USD").availability(Availability::InStock)))
 //!     .schema(Thing::new("Recipe").set("name", "Pancakes"))
-//!     .schema(JobPosting { title: "Rust developer".into() });
+//!     .schema(&job);
 //! ```
 //!
 //! A schema with an empty `@type`, or with a null or empty value at any depth, is invalid. In debug
@@ -40,11 +42,20 @@ use crate::time::Timestamp;
 /// A JSON-LD value with a schema.org type. Implement it for a `Serialize` struct to add a type of
 /// your own. The head adds `@context` and `@type` to the struct's properties.
 ///
+/// References implement this trait too, so [`Head::schema`](super::Head::schema) can serialize
+/// a borrowed value without consuming it.
+///
 /// Nested structs don't get an `@type` of their own. Use [`Thing`] or a built-in type for a nested
 /// value that needs one.
 pub trait Schema: Serialize {
     /// The schema.org type, such as `JobPosting`.
     fn schema_type(&self) -> &str;
+}
+
+impl<T: Schema + ?Sized> Schema for &T {
+    fn schema_type(&self) -> &str {
+        (**self).schema_type()
+    }
 }
 
 /// Any schema.org type, built property by property:

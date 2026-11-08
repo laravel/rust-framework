@@ -308,6 +308,35 @@ async fn root_route_urls_match_url_to() {
 }
 
 #[tokio::test]
+async fn borrowed_named_parameters_generate_urls_without_consuming_the_collection() {
+    let app = configure(|route| {
+        route.get("/users/{user}", home);
+    })
+    .create();
+
+    app.scope(async || {
+        let parameters = [
+            (String::from("user"), String::from("a/b")),
+            (String::from("tab"), String::from("open orders")),
+        ];
+        let expected = "http://example.com:8000/users/a%2Fb?tab=open+orders";
+
+        assert_eq!(laravel::url::route(home, &parameters).unwrap(), expected);
+        assert_eq!(laravel::url::route(home, parameters.as_slice()).unwrap(), expected);
+
+        let parameters = Vec::from(parameters);
+
+        assert_eq!(laravel::url::route(home, &parameters).unwrap(), expected);
+        assert_eq!(laravel::url::route(home, parameters).unwrap(), expected);
+        assert_eq!(
+            laravel::url::route(home, [("user", "a/b"), ("tab", "open orders")]).unwrap(),
+            expected,
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn redirects_to_the_root_route_match_their_assertions() {
     let app = configure(|route| {
         route.get("/", home);
