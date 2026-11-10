@@ -37,6 +37,15 @@ fn app(root: &TempDir) -> Application {
                 route.view("/about", "about");
                 route.view("/changelog", "changelog");
                 route.view("/sizes", "sizes.md");
+                route.get("/headed", || async {
+                    view("docs.pricing", data! { plan => "<script>" })
+                        .with_header("content-type", "text/html; charset=utf-8")
+                        .with_header("vary", "cookie")
+                });
+                route.get("/embedded", || async {
+                    let changelog = view("changelog", ()).render()?;
+                    Ok::<_, laravel::Error>(laravel::view::Html::raw(format!("<main>{}</main>", changelog.as_str())))
+                });
                 route.get("/search", || async {
                     view("search", data! { query => "anvils" }).fragment("results")
                 });
@@ -113,6 +122,30 @@ async fn fragments_render_their_html_block_even_for_markdown_requests() {
 
     let response = app.get("/search").header("accept", "text/markdown").await;
     assert_page(&response, HTML, "<li>anvils</li>");
+}
+
+#[tokio::test]
+async fn markdown_keeps_its_content_type_and_vary_over_the_views_headers() {
+    let root = TempDir::with_files("markdown-headers", VIEWS);
+    let app = app(&root);
+
+    let response = app.get("/headed").header("accept", "text/markdown").await;
+    assert_page(&response, MARKDOWN, "# <script> <b>");
+    let vary: Vec<&str> = response
+        .headers()
+        .get_all("vary")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(vary, ["cookie", "accept"]);
+}
+
+#[tokio::test]
+async fn rendering_a_view_to_html_never_uses_its_unescaped_markdown() {
+    let root = TempDir::with_files("markdown-render", VIEWS);
+    let app = app(&root);
+
+    app.get("/embedded").await.assert_server_error();
 }
 
 #[tokio::test]

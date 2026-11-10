@@ -190,18 +190,14 @@ pub struct Views {
 }
 
 impl Views {
-    /// A view's file, and the engine for its extension. A view with only a Markdown template
-    /// finds that.
+    /// A view's file, and the engine for its extension. Its Markdown template isn't one of them,
+    /// so rendering to HTML never returns unescaped Markdown.
     pub(super) fn find(&self, name: &str) -> Result<(Arc<ViewFile>, &dyn Engine), ViewError> {
         if self.engines.is_empty() {
             return Err(ViewError::NoEngines { name: name.to_owned() });
         }
 
-        let file = match self.finder.find(name) {
-            Ok(file) => file,
-            Err(error @ ViewError::NotFound { .. }) => return self.find_markdown(name).ok_or(error),
-            Err(error) => return Err(error),
-        };
+        let file = self.finder.find(name)?;
         let (_, engine) = self
             .engines
             .iter()

@@ -252,20 +252,24 @@ impl View {
     fn render_negotiated(&self) -> Result<Page> {
         let context = Context::expect("laravel::view()");
         let views = context.views();
+        let markdown = || views.find_markdown(&self.name);
 
-        let found = views
-            .find(&self.name)
-            .map_err(|error| crate::Error::from(error).at(self.location))?;
-        if found.0.extension == MARKDOWN {
-            return Ok(Page::Markdown(self.render_page(&context, found)?, Vary::No));
-        }
+        // A view with only a Markdown template is a Markdown page...
+        let found = match views.find(&self.name) {
+            Ok(found) => found,
+            Err(error @ ViewError::NotFound { .. }) => match markdown() {
+                Some(markdown) => return Ok(Page::Markdown(self.render_page(&context, markdown)?, Vary::No)),
+                None => return Err(crate::Error::from(error).at(self.location)),
+            },
+            Err(error) => return Err(crate::Error::from(error).at(self.location)),
+        };
 
         // A fragment is a block of the HTML, which the Markdown doesn't have...
         if self.block.is_some() {
             return Ok(Page::Html(self.render_page(&context, found)?, Vary::No));
         }
 
-        match views.find_markdown(&self.name) {
+        match markdown() {
             Some(markdown) if context.wants_markdown() => {
                 Ok(Page::Markdown(self.render_page(&context, markdown)?, Vary::Accept))
             }
@@ -381,7 +385,7 @@ fn request_data<'a>(shared: &'a ViewData, session: Option<&Session>) -> Result<C
 impl IntoResponse for View {
     fn into_response(self) -> Response {
         let mut response = match self.render_negotiated() {
-            Ok(page) => self.headers.finish(page.into_response()),
+            Ok(page) => page.finish(&self.headers),
             Err(error) => error.into_response(),
         };
         response.extensions_mut().insert(RenderedView {
@@ -410,23 +414,29 @@ enum Vary {
     No,
 }
 
-impl IntoResponse for Page {
-    fn into_response(self) -> Response {
-        let (mut response, vary) = match self {
-            Self::Html(html, vary) => (html.into_response(), vary),
-            Self::Markdown(markdown, vary) => (
-                (
-                    [(http::header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
-                    markdown.into_string(),
-                )
-                    .into_response(),
-                vary,
-            ),
+impl Page {
+    /// The response, with the view's own headers. A Markdown page's `Content-Type` and the
+    /// `Vary: Accept` of a negotiated page come last, so a view's headers can't serve its
+    /// unescaped Markdown as HTML or let a cache give it to browsers.
+    fn finish(self, headers: &PendingHeaders) -> Response {
+        let (body, markdown, vary) = match self {
+            Self::Html(html, vary) => (html.into_response(), false, vary),
+            Self::Markdown(markdown, vary) => (markdown.into_string().into_response(), true, vary),
         };
+        let mut response = headers.finish(body);
+        if response.status().is_server_error() {
+            return response;
+        }
+
+        let response_headers = response.headers_mut();
+        if markdown {
+            response_headers.insert(
+                http::header::CONTENT_TYPE,
+                http::HeaderValue::from_static("text/markdown; charset=utf-8"),
+            );
+        }
         if vary == Vary::Accept {
-            response
-                .headers_mut()
-                .append(http::header::VARY, http::HeaderValue::from_static("accept"));
+            response_headers.append(http::header::VARY, http::HeaderValue::from_static("accept"));
         }
         response
     }
