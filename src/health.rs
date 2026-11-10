@@ -147,7 +147,7 @@ pub(crate) fn check_dependencies(app: &App) -> Result<(), String> {
 /// application can't boot, or when a check fails, and `200` otherwise. In debug mode, the body also
 /// holds each failing check's error.
 pub(crate) async fn ready(app: &App) -> Response {
-    if app.shutdown.is_stopping() {
+    if app.shutdown.is_draining() {
         return respond(false, Map::new());
     }
     if let Err(error) = app.boot.run().await {

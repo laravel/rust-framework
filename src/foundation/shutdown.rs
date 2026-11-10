@@ -27,6 +27,7 @@ impl Drop for Background {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Stage {
     Running,
+    Draining,
     Stopping,
     CutOff,
 }
@@ -72,6 +73,15 @@ impl Shutdown {
             }
             notified.await;
         }
+    }
+
+    /// Tell readiness checks the server is about to stop, while it still serves every request.
+    pub(crate) fn drain(&self) {
+        self.stage.send_if_modified(|stage| advance(stage, Stage::Draining));
+    }
+
+    pub(crate) fn is_draining(&self) -> bool {
+        *self.stage.borrow() >= Stage::Draining
     }
 
     pub(crate) fn begin(&self) {
@@ -133,6 +143,18 @@ mod tests {
         assert!(waiting.as_mut().now_or_never().is_none());
         drop(second);
         assert!(waiting.as_mut().now_or_never().is_some());
+    }
+
+    #[test]
+    fn draining_admits_background_work_until_shutdown_begins() {
+        let shutdown = Shutdown::new();
+        shutdown.drain();
+        assert!(shutdown.is_draining());
+        assert!(!shutdown.is_stopping());
+        assert!(shutdown.background().is_some());
+
+        shutdown.begin();
+        assert!(shutdown.background().is_none());
     }
 
     #[cfg(feature = "database")]

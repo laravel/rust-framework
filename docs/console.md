@@ -69,6 +69,8 @@ When you deploy, your process manager stops the old server with `SIGTERM`. The s
 
 `SERVER_SHUTDOWN_TIMEOUT` sets how long the server waits, 20 seconds by default. Requests still running at the deadline get a `503` response. Keep the timeout below your process manager's grace period, so the server finishes stopping before the process manager kills it.
 
+Behind a load balancer, set `SERVER_SHUTDOWN_DELAY` too. For that many seconds after `SIGTERM`, the server keeps accepting and serving requests while its [readiness check](routing.md#readiness-checks) responds with a `503`, so the load balancer stops sending it requests before it closes its listener. Set it a little longer than the load balancer takes to mark a process unhealthy, and keep the delay plus the timeout below the grace period.
+
 [Event streams](responses.md#event-streams) end right away, and browsers reconnect to the new server. [Ticks](tasks.md#ticks) stop repeating, and the ones marked `run_on_shutdown` run once more after requests and [background work](tasks.md#managed-background-work) finish.
 
 <a name="logging"></a>

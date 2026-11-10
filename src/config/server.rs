@@ -24,6 +24,12 @@ pub struct Server {
     /// Kubernetes' 30 second grace period.
     #[env("SERVER_SHUTDOWN_TIMEOUT", seconds, default = 20)]
     pub shutdown_timeout: ExactDuration,
+    /// How long the server keeps accepting requests after it is told to stop, while its
+    /// [readiness check](crate::routing::Routing::ready) answers `503`, so load balancers stop
+    /// sending it requests before it closes its listener. Keep it plus the shutdown timeout under
+    /// your platform's grace period.
+    #[env("SERVER_SHUTDOWN_DELAY", seconds, default = 0)]
+    pub shutdown_delay: ExactDuration,
     /// How many files one request may upload. The body limit caps the files'
     /// size but not their number, and each upload is written to a temporary
     /// file. A request with more fails with a `413`.

@@ -602,7 +602,7 @@ Application::configure()
     })
 ```
 
-A check is an async function or closure that returns `laravel::Result<()>`, and it may take `Inject<T>` services like a handler. `/ready` runs every check at once. It responds with a `200` and `{"status":"healthy"}` when they all pass, and with a `503` and `{"status":"unhealthy"}` when one returns an error, panics, or runs longer than `HEALTH_TIMEOUT` seconds, 2 by default. Once the server begins to [shut down](console.md#stopping-gracefully), it responds with a `503` without running the checks, so the load balancer stops sending requests. In debug mode, the response also lists each failing check's error. Like the health route, it runs before any middleware.
+A check is an async function or closure that returns `laravel::Result<()>`, and it may take `Inject<T>` services like a handler. `/ready` runs every check at once. It responds with a `200` and `{"status":"healthy"}` when they all pass, and with a `503` and `{"status":"unhealthy"}` when one returns an error, panics, or runs longer than `HEALTH_TIMEOUT` seconds, 2 by default. Once the server is told to [stop](console.md#stopping-gracefully), it responds with a `503` without running the checks. Set `SERVER_SHUTDOWN_DELAY` so the server keeps accepting requests long enough for the load balancer to see it and stop sending them. In debug mode, the response also lists each failing check's error. Like the health route, it runs before any middleware.
 
 Laravel logs a warning when a check starts failing, and a line at `info` when it passes again. To run the checks yourself, such as after a deploy, run the `health` command. It prints each check and exits with `1` when one fails:
 

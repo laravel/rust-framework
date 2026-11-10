@@ -226,13 +226,14 @@ Each of the framework's sections reads its own environment variables. `config.ap
 | `signed_url_ignore` | `APP_SIGNED_URL_IGNORE`, comma-separated | none |
 | `base_path` | `APP_BASE_PATH` | `.`, the directory your application starts from |
 
-`config.server` reads these variables. [Serving your application](console.md#serving-your-application) explains the address and the shutdown timeout, and [body size](middleware.md#body-size) explains the form limits:
+`config.server` reads these variables. [Serving your application](console.md#serving-your-application) explains the address, the shutdown timeout and the shutdown delay, and [body size](middleware.md#body-size) explains the form limits:
 
 | Field | Variable | Default |
 | --- | --- | --- |
 | `host` | `SERVER_HOST` | `127.0.0.1` |
 | `port` | `SERVER_PORT` | `8000` |
 | `shutdown_timeout` | `SERVER_SHUTDOWN_TIMEOUT`, in seconds | 20 seconds |
+| `shutdown_delay` | `SERVER_SHUTDOWN_DELAY`, in seconds | 0 seconds |
 | `max_file_uploads` | `SERVER_MAX_FILE_UPLOADS` | `20` |
 | `max_input_vars` | `SERVER_MAX_INPUT_VARS` | `1000` |
 

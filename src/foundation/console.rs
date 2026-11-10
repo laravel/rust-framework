@@ -202,6 +202,7 @@ impl Application {
     ) -> std::io::Result<()> {
         let address = listener.local_addr()?;
         let grace = self.config().server.shutdown_timeout;
+        let delay = self.config().server.shutdown_delay;
         let shared = Arc::clone(&self.shared);
         let ticks = crate::task::ticks::start(&self.shared);
 
@@ -214,6 +215,8 @@ impl Application {
         )
         .with_graceful_shutdown(async move {
             shutdown.await;
+            shared.shutdown.drain();
+            tokio::time::sleep(*delay).await;
             shared.shutdown.begin();
             let _ = stopping.send(());
         });
@@ -1127,5 +1130,55 @@ mod tests {
             let expected: &[&str] = if complete { &["held", "final"] } else { &[] };
             assert_eq!(*events.lock().unwrap(), expected);
         }
+    }
+
+    async fn probe(address: SocketAddr) -> std::io::Result<String> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut stream = tokio::net::TcpStream::connect(address).await?;
+        stream
+            .write_all(b"GET /ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await?;
+        Ok(response.lines().next().unwrap_or_default().to_owned())
+    }
+
+    #[tokio::test]
+    async fn ready_answers_unavailable_while_the_server_keeps_accepting_requests_before_stopping() {
+        let app = Application::configure()
+            .replace_env(crate::config::Env::default())
+            .with_config(|config, _| config.server.shutdown_delay = Duration::from_millis(200).into())
+            .with_routing(|routing, _| {
+                routing.ready("/ready");
+            })
+            .create();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let observer = app.clone();
+        let (stop, stopped_signal) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            app.serve_on(listener, &mut Console::captured(), async {
+                let _ = stopped_signal.await;
+            })
+            .await
+        });
+        assert_eq!(probe(address).await.unwrap(), "HTTP/1.1 200 OK");
+
+        stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !observer.shared.shutdown.is_draining() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(probe(address).await.unwrap(), "HTTP/1.1 503 Service Unavailable");
+        stopped(server).await.unwrap();
+        assert!(
+            probe(address).await.is_err(),
+            "the server stops accepting connections after the delay"
+        );
     }
 }
