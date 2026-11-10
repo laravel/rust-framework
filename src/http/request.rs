@@ -608,26 +608,7 @@ impl Request {
     /// The content types the `Accept` header lists, lowercased, most preferred first by their
     /// quality values. Types it rules out, with `q=0`, aren't included.
     pub fn acceptable_types(&self) -> Vec<String> {
-        let mut types: Vec<(String, f32)> = self
-            .parts
-            .headers
-            .get_all(header::ACCEPT)
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(|value| value.split(','))
-            .filter_map(|item| {
-                let mut parts = item.split(';');
-                let kind = parts.next()?.trim().to_ascii_lowercase();
-                let quality = parts
-                    .filter_map(|parameter| parameter.trim().strip_prefix("q="))
-                    .find_map(|quality| quality.trim().parse::<f32>().ok())
-                    .unwrap_or(1.0);
-                (!kind.is_empty() && quality > 0.0).then_some((kind, quality))
-            })
-            .collect();
-
-        types.sort_by(|a, b| b.1.total_cmp(&a.1));
-        types.into_iter().map(|(kind, _)| kind).collect()
+        acceptable_types(&self.parts.headers)
     }
 
     /// Whether the client accepts any of the content types, such as
@@ -663,18 +644,7 @@ impl Request {
     /// `*/*` first prefers the first type you list. It's `None` when the client accepts none of
     /// them, or sent no `Accept` header.
     pub fn prefers<'a>(&self, types: &[&'a str]) -> Option<&'a str> {
-        self.acceptable_types().iter().find_map(|accept| {
-            if accept == "*/*" || accept == "*" {
-                return types.first().copied();
-            }
-            types
-                .iter()
-                .find(|kind| {
-                    let kind = full_type(kind);
-                    matches_type(accept, &kind) || matches_type(&kind, accept)
-                })
-                .copied()
-        })
+        prefers(&self.parts.headers, types)
     }
 
     /// Whether a JSON response is expected: the request is for a route in
@@ -1328,6 +1298,44 @@ pub(crate) fn is_over_limit(error: &(dyn StdError + 'static)) -> bool {
 
 fn is_param(key: &str, name: &str) -> bool {
     key == name || key.strip_prefix(name).is_some_and(|rest| rest.starts_with('['))
+}
+
+/// The content types an `Accept` header lists, lowercased, most preferred first.
+fn acceptable_types(headers: &HeaderMap) -> Vec<String> {
+    let mut types: Vec<(String, f32)> = headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .filter_map(|item| {
+            let mut parts = item.split(';');
+            let kind = parts.next()?.trim().to_ascii_lowercase();
+            let quality = parts
+                .filter_map(|parameter| parameter.trim().strip_prefix("q="))
+                .find_map(|quality| quality.trim().parse::<f32>().ok())
+                .unwrap_or(1.0);
+            (!kind.is_empty() && quality > 0.0).then_some((kind, quality))
+        })
+        .collect();
+
+    types.sort_by(|a, b| b.1.total_cmp(&a.1));
+    types.into_iter().map(|(kind, _)| kind).collect()
+}
+
+/// Which of the content types the `Accept` header prefers, as [`Request::prefers`] describes.
+pub(crate) fn prefers<'a>(headers: &HeaderMap, types: &[&'a str]) -> Option<&'a str> {
+    acceptable_types(headers).iter().find_map(|accept| {
+        if accept == "*/*" || accept == "*" {
+            return types.first().copied();
+        }
+        types
+            .iter()
+            .find(|kind| {
+                let kind = full_type(kind);
+                matches_type(accept, &kind) || matches_type(&kind, accept)
+            })
+            .copied()
+    })
 }
 
 fn full_type(kind: &str) -> String {

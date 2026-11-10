@@ -422,6 +422,20 @@ impl Head {
     pub(crate) fn is_empty(&self) -> bool {
         self.title.is_none() && self.title_template.is_none() && self.elements.is_empty()
     }
+
+    /// The title as written, without the title template.
+    pub(crate) fn page_title(&self) -> Option<&str> {
+        self.title
+            .as_ref()
+            .map(|(Title::Page(title) | Title::Exact(title))| title.as_str())
+    }
+
+    /// The `<meta name="description">`.
+    pub(crate) fn page_description(&self) -> Option<&str> {
+        self.elements
+            .values()
+            .find_map(|element| element.meta_content("description"))
+    }
 }
 
 /// Merge metadata into the current request's head. Later calls win, so a handler can override

@@ -645,3 +645,27 @@ async fn head_assertions_read_only_the_head_of_an_html_document() {
         );
     }
 }
+
+#[test]
+fn the_route_table_has_each_routes_title_and_description() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.with_head(Head::new().description("Acme's docs.")).group(|route| {
+                    route
+                        .view("/pricing", "pricing")
+                        .with_head(Head::new().title("Pricing"));
+                });
+                route.view("/about", "about");
+            });
+        })
+        .create();
+
+    let route = |uri: &str| app.routes().iter().find(|route| route.uri == uri).unwrap().clone();
+    let pricing = route("/pricing");
+    assert_eq!(pricing.title.as_deref(), Some("Pricing"));
+    assert_eq!(pricing.description.as_deref(), Some("Acme's docs."));
+    let about = route("/about");
+    assert_eq!((about.title, about.description), (None, None));
+}

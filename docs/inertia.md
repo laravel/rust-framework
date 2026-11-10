@@ -20,6 +20,7 @@
     - [Listen on one channel](#listen-on-one-channel)
     - [Throttle refreshes](#throttle-refreshes)
     - [Broadcast new values](#broadcast-new-values)
+- [Markdown for agents](#markdown-for-agents)
 - [Asset versioning](#asset-versioning)
 - [Server-side rendering](#server-side-rendering)
 - [Testing pages](#testing-pages)
@@ -509,6 +510,21 @@ The client writes these values into the page without a request.
 > Every subscriber to a channel receives the same values. Broadcast only values that every subscriber may see, and leave values that depend on the user to a reload.
 
 Inertia's client sends the page's socket ID with each request. So when your handler dispatches the event with `broadcast::event(event).to_others()`, the page that made the change doesn't refresh. See [Dispatch options](broadcasting.md#dispatch-options).
+
+<a name="markdown-for-agents"></a>
+## Markdown for agents
+
+Agents and AI assistants that fetch your pages get the root view, an empty shell that JavaScript fills in, so they can't read the page at all. You may give a page component a Markdown version by writing a template for it under `resources/views/pages`, at the component's path: `resources/views/pages/Docs/Pricing.md` for `Docs/Pricing`. It receives the page's props as its data, in [Jinja](templates.md)'s syntax, without escaping for HTML:
+
+```markdown
+<!-- resources/views/pages/Docs/Pricing.md -->
+
+# {{ plan.name }}
+
+{{ plan.summary }}
+```
+
+When a first visit's `Accept` header prefers `text/markdown`, Laravel responds with this template instead of the root view. Browsers and Inertia's own visits still get the page as usual. To serve these pages at `.md` URLs and list them in `/llms.txt`, install the `laravel-llms-txt` package.
 
 <a name="asset-versioning"></a>
 ## Asset versioning

@@ -71,6 +71,7 @@ mod inertia;
 mod logging;
 mod lottery;
 mod mail;
+mod markdown_views;
 mod middleware_functions;
 #[cfg(feature = "database-sqlite")]
 mod migrations;

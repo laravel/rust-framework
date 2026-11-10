@@ -476,6 +476,8 @@ async fn boot(&self, app: &Container) -> laravel::Result<()> {
 
 The startup error names your provider, so the developer knows which package to look at.
 
+To check paths your package is configured with, such as pages it serves, read the application's routes with `laravel::routing::routes()`.
+
 <a name="testing-packages"></a>
 ## Testing packages
 

@@ -26,6 +26,7 @@ mod values;
 
 use std::fmt;
 use std::panic::Location;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde::Serialize;
@@ -119,6 +120,8 @@ pub(crate) struct RequestState {
     referer: Option<String>,
     broadcast_socket: Option<String>,
     inertia_visit: bool,
+    /// Whether the request's `Accept` header prefers Markdown, as it reached its route.
+    markdown: AtomicBool,
     session: Mutex<Option<Session>>,
     #[cfg(feature = "inertia")]
     inertia: Mutex<Option<crate::inertia::Inertia>>,
@@ -138,6 +141,7 @@ impl RequestState {
             referer,
             broadcast_socket: None,
             inertia_visit: false,
+            markdown: AtomicBool::new(false),
             session: Mutex::default(),
             #[cfg(feature = "inertia")]
             inertia: Mutex::default(),
@@ -353,7 +357,7 @@ impl Context {
         self.state.request.is_some()
     }
 
-    pub(crate) fn routes(&self) -> &RouteTable {
+    pub(crate) fn routes(&self) -> &Arc<RouteTable> {
         &self.state.app.routes
     }
 
@@ -421,6 +425,22 @@ impl Context {
     /// Whether the current request is an Inertia visit, which fetches responses in the background.
     pub(crate) fn is_inertia_visit(&self) -> bool {
         self.state.request.as_ref().is_some_and(|request| request.inertia_visit)
+    }
+
+    /// Whether the current request asked for Markdown rather than HTML.
+    pub(crate) fn wants_markdown(&self) -> bool {
+        self.state
+            .request
+            .as_ref()
+            .is_some_and(|request| request.markdown.load(Ordering::Relaxed))
+    }
+
+    /// Record whether the request prefers Markdown, once it reaches its route, after global
+    /// middleware may have changed its `Accept` header.
+    pub(crate) fn set_wants_markdown(&self, markdown: bool) {
+        if let Some(request) = &self.state.request {
+            request.markdown.store(markdown, Ordering::Relaxed);
+        }
     }
 
     pub(crate) fn config(&self) -> &Arc<Config> {

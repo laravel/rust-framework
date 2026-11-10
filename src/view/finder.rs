@@ -22,6 +22,8 @@ pub struct ViewFinder {
     extensions: Vec<String>,
     debug: bool,
     found: Option<RwLock<HashMap<String, Arc<ViewFile>>>>,
+    /// Each name's Markdown template, or `None` for a view without one, outside debug mode.
+    markdown: Option<RwLock<HashMap<String, Option<Arc<ViewFile>>>>>,
 }
 
 /// Where a namespace's views are: a directory, or files embedded in the binary with
@@ -170,7 +172,34 @@ impl ViewFinder {
             extensions,
             debug,
             found: (!debug).then(RwLock::default),
+            markdown: (!debug).then(RwLock::default),
         }
+    }
+
+    /// A view's Markdown template, its `.md` file, if it has one. Outside debug mode, the finder
+    /// looks each name up once, including names without one, since every HTML response asks.
+    pub(super) fn find_markdown(&self, name: &str) -> Option<Arc<ViewFile>> {
+        // Always the name's own file, so `sizes.md` is `sizes/md.md` rather than `sizes.md`...
+        let search = || {
+            let (locations, view) = self.locations(name).ok()?;
+            let relative = relative_path(view, '.')?;
+            let candidates = [(format!("{relative}.{}", super::MARKDOWN), super::MARKDOWN)];
+
+            self.probe(name, &locations, &candidates).ok().map(Arc::new)
+        };
+        let Some(cache) = &self.markdown else {
+            return search();
+        };
+
+        if let Some(found) = cache.read().unwrap_or_else(PoisonError::into_inner).get(name) {
+            return found.clone();
+        }
+        let found = search();
+        cache
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.to_owned(), found.clone());
+        found
     }
 
     /// Find a view's file, with any registered extension. Outside debug mode, the finder looks
@@ -235,9 +264,20 @@ impl ViewFinder {
                 .collect()
         };
 
+        self.probe(name, &locations, &candidates)
+    }
+
+    /// The first of a view's candidate files, as relative paths with their extensions, that
+    /// exists in one of its locations.
+    fn probe(
+        &self,
+        name: &str,
+        locations: &[Location<'_>],
+        candidates: &[(String, &str)],
+    ) -> Result<ViewFile, ViewError> {
         let mut tried = Vec::new();
-        for location in &locations {
-            for (relative, extension) in &candidates {
+        for location in locations {
+            for (relative, extension) in candidates {
                 let (path, embedded) = match location {
                     Location::Directory(directory) => (directory.join(relative), None),
                     Location::Embedded(files) if files.on_disk(self.debug) => (files.path(relative), None),

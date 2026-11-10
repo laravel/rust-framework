@@ -50,6 +50,26 @@ pub use self::router::{Route, RouteGroup, Router};
 pub(crate) use self::table::Group;
 pub use self::table::{CurrentRoute, RouteInfo, RouteTable};
 
+/// The application's routes, as `route:list` lists them. A package may check the paths it's
+/// configured with in its provider's `boot`:
+///
+/// ```no_run
+/// let routed = laravel::routing::routes()
+///     .iter()
+///     .any(|route| route.uri == "/pricing" && route.methods.iter().any(|method| method == "GET"));
+/// ```
+///
+/// The table is shared, so getting it clones an `Arc`.
+///
+/// # Panics
+///
+/// Panics outside the application.
+#[track_caller]
+#[must_use]
+pub fn routes() -> std::sync::Arc<RouteTable> {
+    std::sync::Arc::clone(crate::context::Context::expect("laravel::routing::routes()").routes())
+}
+
 /// Register a module of handlers as a resource: `resource!(photos)`.
 ///
 /// The macro registers the routes on the variable named `route`, such as the routes function's

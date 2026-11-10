@@ -237,12 +237,70 @@ impl View {
     #[track_caller]
     pub fn render(&self) -> Result<Html> {
         let context = Context::expect("laravel::view()");
+        let found = context
+            .views()
+            .find(&self.name)
+            .map_err(|error| crate::Error::from(error).at(self.location))?;
+
+        self.render_page(&context, found)
+    }
+
+    /// Render the view as the current request asked for it: the view's Markdown template, its
+    /// `.md` file, when the request asked for Markdown and the view has one, and otherwise the
+    /// view as [`render`](Self::render) does.
+    #[track_caller]
+    fn render_negotiated(&self) -> Result<Page> {
+        let context = Context::expect("laravel::view()");
+        let views = context.views();
+
+        let found = views
+            .find(&self.name)
+            .map_err(|error| crate::Error::from(error).at(self.location))?;
+        if found.0.extension == MARKDOWN {
+            return Ok(Page::Markdown(self.render_page(&context, found)?, Vary::No));
+        }
+
+        // A fragment is a block of the HTML, which the Markdown doesn't have...
+        if self.block.is_some() {
+            return Ok(Page::Html(self.render_page(&context, found)?, Vary::No));
+        }
+
+        match views.find_markdown(&self.name) {
+            Some(markdown) if context.wants_markdown() => {
+                Ok(Page::Markdown(self.render_page(&context, markdown)?, Vary::Accept))
+            }
+            markdown => Ok(Page::Html(
+                self.render_page(&context, found)?,
+                if markdown.is_some() { Vary::Accept } else { Vary::No },
+            )),
+        }
+    }
+
+    /// Render the view's Markdown template, its `.md` file, or `None` when it has none.
+    #[track_caller]
+    #[cfg(feature = "inertia")]
+    pub(crate) fn render_markdown(&self) -> Option<Result<Html>> {
+        let context = Context::expect("laravel::view()");
+        let found = context.views().find_markdown(&self.name)?;
+
+        Some(self.render_page(&context, found))
+    }
+
+    /// Render a found file with the request's shared data and the session's form errors. A
+    /// Markdown file renders as plain text, without escaping.
+    #[track_caller]
+    fn render_page(&self, context: &Context, found: (Arc<ViewFile>, &dyn Engine)) -> Result<Html> {
         let session = context.session();
         let shared = context.view_data();
+        let format = if found.0.extension == MARKDOWN {
+            Format::PlainText
+        } else {
+            Format::Html
+        };
 
         // Point every failure at the `view()` call that made the view, not at the framework...
         request_data(&shared, session.as_ref())
-            .and_then(|request| self.render_with(&context, Format::Html, &request, session.as_ref()))
+            .and_then(|request| self.render_found(context, found, format, &request, session.as_ref()))
             .map_err(|error| error.at(self.location))
     }
 
@@ -251,20 +309,24 @@ impl View {
     pub(crate) fn render_for_mail(&self, format: Format) -> Result<Html> {
         let context = Context::expect("laravel::view()");
 
-        self.render_with(&context, format, &Map::new(), None)
+        context
+            .views()
+            .find(&self.name)
+            .map_err(crate::Error::from)
+            .and_then(|found| self.render_found(&context, found, format, &Map::new(), None))
             .map_err(|error| error.at(self.location))
     }
 
-    fn render_with(
+    fn render_found(
         &self,
         context: &Context,
+        (file, engine): (Arc<ViewFile>, &dyn Engine),
         format: Format,
         request: &Map<String, Value>,
         session: Option<&Session>,
     ) -> Result<Html> {
         let views = context.views();
         let data = self.data.values()?;
-        let (file, engine) = views.find(&self.name)?;
 
         let started = std::time::Instant::now();
         let html = engine.render(&Template {
@@ -318,8 +380,8 @@ fn request_data<'a>(shared: &'a ViewData, session: Option<&Session>) -> Result<C
 /// [`assert_view_is`](crate::testing::TestResponse::assert_view_is).
 impl IntoResponse for View {
     fn into_response(self) -> Response {
-        let mut response = match self.render() {
-            Ok(html) => self.headers.finish(html.into_response()),
+        let mut response = match self.render_negotiated() {
+            Ok(page) => self.headers.finish(page.into_response()),
             Err(error) => error.into_response(),
         };
         response.extensions_mut().insert(RenderedView {
@@ -327,6 +389,45 @@ impl IntoResponse for View {
             data: Arc::new(self.data),
             fragment: self.block,
         });
+        response
+    }
+}
+
+/// The extension of a view's Markdown template, which answers requests for Markdown.
+pub(crate) const MARKDOWN: &str = "md";
+
+/// A rendered view, as HTML or as Markdown.
+enum Page {
+    Html(Html, Vary),
+    Markdown(Html, Vary),
+}
+
+/// Whether a view's response depends on the `Accept` header: it does when the view has both HTML
+/// and Markdown, so caches must keep one response per format.
+#[derive(PartialEq)]
+enum Vary {
+    Accept,
+    No,
+}
+
+impl IntoResponse for Page {
+    fn into_response(self) -> Response {
+        let (mut response, vary) = match self {
+            Self::Html(html, vary) => (html.into_response(), vary),
+            Self::Markdown(markdown, vary) => (
+                (
+                    [(http::header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
+                    markdown.into_string(),
+                )
+                    .into_response(),
+                vary,
+            ),
+        };
+        if vary == Vary::Accept {
+            response
+                .headers_mut()
+                .append(http::header::VARY, http::HeaderValue::from_static("accept"));
+        }
         response
     }
 }

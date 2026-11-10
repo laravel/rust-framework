@@ -392,8 +392,9 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
     async fn handle(&self, request: Request, next: Next) -> Result<crate::http::Response> {
         let middleware = &self.0;
         let failure = Arc::default();
+        let markdown = Arc::default();
 
-        let layer = InertiaLayer::new(middleware.configure(config(middleware, &failure, &request)))
+        let layer = InertiaLayer::new(middleware.configure(config(middleware, &failure, &markdown, &request)))
             .session(|parts| parts.extensions.get::<crate::session::Session>().cloned());
         let shared = middleware.share(&request).await?;
         let error_page = middleware.error_page().map(str::to_owned);
@@ -454,7 +455,12 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
             return Err(error);
         }
 
-        let mut response = crate::http::Response::from_http(response.unwrap_or_else(|never| match never {}));
+        let mut response = response.unwrap_or_else(|never| match never {});
+        if let Some(markdown) = markdown.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            markdown.apply(&mut response);
+        }
+
+        let mut response = crate::http::Response::from_http(response);
         if let Some(flash) = flashed.get().cloned() {
             response.extensions_mut().insert(flash);
         }
@@ -535,11 +541,22 @@ async fn render_prop_failure<M: Middleware>(
 struct AppRootView<M> {
     middleware: Arc<M>,
     failure: Arc<Mutex<Option<Error>>>,
+    markdown: Arc<Mutex<Option<MarkdownPage>>>,
 }
 
 impl<M: Middleware> ::inertia::RootView for AppRootView<M> {
     fn render(&self, view: &::inertia::View<'_>) -> String {
-        let rendered = root_head(view).and_then(|head| self.middleware.root_view(&RootPage { view, head: &head }));
+        let root = || root_head(view).and_then(|head| self.middleware.root_view(&RootPage { view, head: &head }));
+        let rendered = match markdown_page(view.page) {
+            Some(Ok(markdown)) => {
+                let rendered = matches!(markdown, MarkdownPage::Rendered(_));
+                *self.markdown.lock().unwrap_or_else(PoisonError::into_inner) = Some(markdown);
+                // The Markdown replaces the HTML, so skip the root view...
+                if rendered { Ok(Html::raw("")) } else { root() }
+            }
+            Some(Err(error)) => Err(error),
+            None => root(),
+        };
 
         match rendered {
             Ok(html) => html.into_string(),
@@ -555,6 +572,75 @@ impl<M: Middleware> ::inertia::RootView for AppRootView<M> {
             }
         }
     }
+}
+
+/// A first visit's page as Markdown, for a component with a Markdown template:
+/// `resources/views/pages/Users/Show.md` for `Users/Show`.
+enum MarkdownPage {
+    /// The request asked for Markdown, and this is the page's.
+    Rendered(String),
+    /// The page has Markdown, but the request asked for HTML.
+    Available,
+}
+
+impl MarkdownPage {
+    /// Send the Markdown in place of the root view's HTML, or mark the HTML as varying by `Accept`.
+    fn apply(self, response: &mut http::Response<axum::body::Body>) {
+        if let Self::Rendered(markdown) = self {
+            *response.body_mut() = axum::body::Body::from(markdown);
+            let headers = response.headers_mut();
+            headers.remove(http::header::CONTENT_LENGTH);
+            headers.insert(
+                http::header::CONTENT_TYPE,
+                http::HeaderValue::from_static("text/markdown; charset=utf-8"),
+            );
+        }
+        response
+            .headers_mut()
+            .append(http::header::VARY, http::HeaderValue::from_static("accept"));
+    }
+}
+
+/// Server-side renders pages, except those answered with their Markdown, which replaces the HTML.
+struct UnlessMarkdown<G>(G);
+
+impl<G: ::inertia::ssr::Gateway> ::inertia::ssr::Gateway for UnlessMarkdown<G> {
+    async fn dispatch(&self, page: &Page, request: &::inertia::Request) -> Option<::inertia::ssr::Rendered> {
+        let markdown = Context::current().is_some_and(|context| {
+            context.wants_markdown() && context.views().has_markdown(&markdown_view(&page.component))
+        });
+        if markdown {
+            return None;
+        }
+
+        self.0.dispatch(page, request).await
+    }
+}
+
+/// The view name of a component's Markdown template: `pages.Users.Show` for `Users/Show`.
+fn markdown_view(component: &str) -> String {
+    format!("pages.{}", component.replace('/', "."))
+}
+
+/// The page's Markdown, when its component has a Markdown template. It renders with the page's
+/// props as its data.
+fn markdown_page(page: &Page) -> Option<Result<MarkdownPage>> {
+    let context = Context::current()?;
+    let name = markdown_view(&page.component);
+    if !context.wants_markdown() {
+        return context
+            .views()
+            .has_markdown(&name)
+            .then_some(Ok(MarkdownPage::Available));
+    }
+
+    let mut data = ViewData::new();
+    for (key, value) in &page.props {
+        data.insert(key.as_str(), value);
+    }
+    let rendered = crate::view::view(name, data).render_markdown()?;
+
+    Some(rendered.map(|markdown| MarkdownPage::Rendered(markdown.into_string())))
 }
 
 /// The root view's head: the head's keyed tags, then the SSR elements they don't own. The head is
@@ -653,13 +739,19 @@ fn error_pages(inertia: Inertia, component: String) -> ErrorPages {
     }))
 }
 
-fn config<T: Middleware>(middleware: &Arc<T>, failure: &Arc<Mutex<Option<Error>>>, request: &Request) -> Config {
+fn config<T: Middleware>(
+    middleware: &Arc<T>,
+    failure: &Arc<Mutex<Option<Error>>>,
+    markdown: &Arc<Mutex<Option<MarkdownPage>>>,
+    request: &Request,
+) -> Config {
     let settings = request.shared_config();
     let vite = crate::view::assets(&settings);
 
     let config = Config::new().root_view(AppRootView {
         middleware: Arc::clone(middleware),
         failure: Arc::clone(failure),
+        markdown: Arc::clone(markdown),
     });
 
     let config = match middleware.version() {
@@ -668,12 +760,12 @@ fn config<T: Middleware>(middleware: &Arc<T>, failure: &Arc<Mutex<Option<Error>>
     };
 
     if settings.inertia.ssr {
-        config.ssr(
+        config.ssr(UnlessMarkdown(
             HttpGateway::new()
                 .hot_file(settings.app.public_path("hot"))
                 .bundle(settings.app.base_path.join("bootstrap/ssr/app.js"))
                 .watch(settings.app.debug),
-        )
+        ))
     } else {
         config
     }

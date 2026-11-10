@@ -152,6 +152,10 @@ impl ViewConfig {
 
         Views {
             engines: self.engines,
+            #[cfg(feature = "minijinja")]
+            markdown: Some(Arc::new(super::MiniJinja::new())),
+            #[cfg(not(feature = "minijinja"))]
+            markdown: None,
             finder: Arc::new(finder),
             shared: self.shared,
             #[cfg(feature = "minijinja")]
@@ -176,6 +180,9 @@ impl fmt::Debug for ViewConfig {
 /// An application's views, as configured.
 pub struct Views {
     engines: Vec<(String, Arc<dyn Engine>)>,
+    /// Renders views' Markdown templates, their `.md` files, which aren't found as other
+    /// templates are, so a view named `sizes.md` is still `sizes/md.html`.
+    markdown: Option<Arc<dyn Engine>>,
     pub(super) finder: Arc<ViewFinder>,
     pub(super) shared: Map<String, Value>,
     #[cfg(feature = "minijinja")]
@@ -183,13 +190,18 @@ pub struct Views {
 }
 
 impl Views {
-    /// A view's file, and the engine for its extension.
+    /// A view's file, and the engine for its extension. A view with only a Markdown template
+    /// finds that.
     pub(super) fn find(&self, name: &str) -> Result<(Arc<ViewFile>, &dyn Engine), ViewError> {
         if self.engines.is_empty() {
             return Err(ViewError::NoEngines { name: name.to_owned() });
         }
 
-        let file = self.finder.find(name)?;
+        let file = match self.finder.find(name) {
+            Ok(file) => file,
+            Err(error @ ViewError::NotFound { .. }) => return self.find_markdown(name).ok_or(error),
+            Err(error) => return Err(error),
+        };
         let (_, engine) = self
             .engines
             .iter()
@@ -197,6 +209,20 @@ impl Views {
             .expect("the finder only finds files with an engine's extension");
 
         Ok((file, &**engine))
+    }
+
+    /// Whether a view has a Markdown template.
+    #[cfg(feature = "inertia")]
+    pub(crate) fn has_markdown(&self, name: &str) -> bool {
+        self.find_markdown(name).is_some()
+    }
+
+    /// A view's Markdown template, its `.md` file, when it has one.
+    pub(super) fn find_markdown(&self, name: &str) -> Option<(Arc<ViewFile>, &dyn Engine)> {
+        let engine = self.markdown.as_deref()?;
+        let file = self.finder.find_markdown(name)?;
+
+        Some((file, engine))
     }
 }
 

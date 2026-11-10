@@ -141,6 +141,13 @@ pub struct RouteInfo {
     pub handler: String,
     /// The type names of the route's middleware, outermost first.
     pub middleware: Vec<String>,
+    /// The title from the route's [head metadata](super::Route::with_head) and its groups', as
+    /// written, without the title template. Handlers' metadata isn't known until they run.
+    #[serde(skip)]
+    pub title: Option<String>,
+    /// The description from the route's head metadata and its groups'.
+    #[serde(skip)]
+    pub description: Option<String>,
 }
 
 /// The application's routes, including fallbacks, from
@@ -198,6 +205,8 @@ impl RouteTable {
                 .chain(route.middleware.names())
                 .map(str::to_owned)
                 .collect(),
+            title: route.head.page_title().map(str::to_owned),
+            description: route.head.page_description().map(str::to_owned),
         };
 
         if let Some(handler) = route.target.handler() {
@@ -711,6 +720,11 @@ async fn with_current_route(
     // Before the route's middleware run, so pages and errors they render see the route's metadata...
     if let (Some(head), Some(context)) = (&route.head, Context::current()) {
         context.change_head(|request| request.route = Some(Arc::clone(head)));
+    }
+    if let Some(context) = Context::current() {
+        context.set_wants_markdown(
+            crate::http::request::prefers(&parts.headers, &["text/html", "text/markdown"]) == Some("text/markdown"),
+        );
     }
     parts.extensions.insert(CurrentRoute { route, params });
     if !limits.is_empty() {

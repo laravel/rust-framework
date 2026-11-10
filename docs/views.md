@@ -9,6 +9,7 @@
     - [Sharing data with all views](#sharing-data-with-all-views)
     - [Passing markup](#passing-markup)
 - [Rendering fragments](#rendering-fragments)
+- [Markdown for agents](#markdown-for-agents)
 - [Reloading and deploying views](#reloading-views)
 - [Views from packages](#views-from-packages)
 - [Other template engines](#other-template-engines)
@@ -234,6 +235,30 @@ pub async fn index(request: Request) -> laravel::Result<View> {
 ```
 
 Now `/users?q=Alice` returns the whole page, and `/users?q=Alice&fragment=results` returns only the list, for your JavaScript to swap into `#results`. When a handler always returns the block, use `.fragment("results")`. To return a form with its [validation errors](validation.md), pair a fragment with `with_errors`.
+
+<a name="markdown-for-agents"></a>
+## Markdown for agents
+
+Coding agents and AI assistants read your pages too, and HTML full of navigation, scripts, and markup costs them tokens and accuracy. You may give a view a Markdown version by writing a `.md` template beside its `.html` one. It takes the same data and the same Jinja syntax, but its values aren't escaped for HTML:
+
+```html
+<!-- resources/views/pricing.html -->
+
+<h1>{{ plan.name }}</h1>
+<p>{{ plan.summary }}</p>
+```
+
+```markdown
+<!-- resources/views/pricing.md -->
+
+# {{ plan.name }}
+
+{{ plan.summary }}
+```
+
+Your handler doesn't change. When a request's `Accept` header prefers `text/markdown` over `text/html`, `view("pricing", ..)` renders `pricing.md` and responds with `text/markdown`. Browsers still get the HTML. Both responses send `Vary: Accept`, so a cache keeps one of each. A view with only a `.md` template, such as `changelog.md`, always renders as Markdown. [Inertia pages](inertia.md#markdown-for-agents) can have Markdown versions too.
+
+Most agents don't send that header. To serve [`/llms.txt`](https://llmstxt.org), an index of your pages for agents, and a `.md` URL for each page, such as `/pricing.md`, install the `laravel-llms-txt` package.
 
 <a name="reloading-views"></a>
 ## Reloading and deploying views
