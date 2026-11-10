@@ -141,7 +141,6 @@ impl TestCommand {
     ///     .assert_successful();
     /// # }
     /// ```
-    #[must_use = "use the returned builder"]
     pub fn expects_question(mut self, question: impl Into<String>, answer: impl Into<String>) -> Self {
         self.prompts.push(ExpectedPrompt {
             question: question.into(),
@@ -151,7 +150,6 @@ impl TestCommand {
     }
 
     /// Expect the command's next prompt to be a confirmation, and answer it.
-    #[must_use = "use the returned builder"]
     pub fn expects_confirmation(mut self, question: impl Into<String>, answer: bool) -> Self {
         self.prompts.push(ExpectedPrompt {
             question: question.into(),
@@ -181,7 +179,6 @@ impl TestCommand {
     ///     .assert_successful();
     /// # }
     /// ```
-    #[must_use = "use the returned builder"]
     pub fn expects_choice<T: Send + 'static>(mut self, question: impl Into<String>, answer: T) -> Self {
         self.prompts.push(ExpectedPrompt {
             question: question.into(),
@@ -205,7 +202,6 @@ impl TestCommand {
     ///     .assert_successful();
     /// # }
     /// ```
-    #[must_use = "use the returned builder"]
     pub fn expects_multiselect<I, S>(mut self, question: impl Into<String>, answers: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -220,7 +216,6 @@ impl TestCommand {
 
     /// Expect the command's next prompt to be a password, and answer it. Failure messages and
     /// `Debug` output hide the answer.
-    #[must_use = "use the returned builder"]
     pub fn expects_password(mut self, question: impl Into<String>, answer: impl Into<String>) -> Self {
         self.prompts.push(ExpectedPrompt {
             question: question.into(),
@@ -244,7 +239,6 @@ impl TestCommand {
     ///     .assert_successful();
     /// # }
     /// ```
-    #[must_use = "use the returned builder"]
     pub fn sends_signal(mut self, signal: Signal) -> Self {
         self.signals.push(signal);
         self

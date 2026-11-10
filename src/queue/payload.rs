@@ -188,7 +188,7 @@ impl Payload {
     ) -> Result<()> {
         let ended = match outcome {
             Outcome::Succeeded | Outcome::Deleted => Some(Ended::Succeeded),
-            Outcome::Skipped | Outcome::Debounced => Some(Ended::Skipped),
+            Outcome::Skipped | Outcome::Debounced | Outcome::MissingModels => Some(Ended::Skipped),
             Outcome::Released(_) | Outcome::Failed { .. } => None,
         };
         if let Some(id) = self.batch {
@@ -333,7 +333,7 @@ impl Payload {
 /// retried when a query failed.
 fn unrestorable(registered: &__Registration, error: Error) -> Outcome {
     if error.is::<MissingModels>() && registered.options().delete_when_missing_models {
-        return Outcome::Deleted;
+        return Outcome::MissingModels;
     }
     let retry = !is_unrestorable(&error);
 
@@ -348,10 +348,16 @@ fn is_unrestorable(error: &Error) -> bool {
 pub(crate) enum Outcome {
     Succeeded,
     Released(Duration),
+    /// The job deleted itself, and its chain continues.
     Deleted,
     Debounced,
     Skipped,
-    Failed { error: Error, retry: bool },
+    /// The job was deleted without running because a model is gone, which ends its chain.
+    MissingModels,
+    Failed {
+        error: Error,
+        retry: bool,
+    },
 }
 
 pub(crate) fn unix_now() -> i64 {

@@ -432,6 +432,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "cache",
         "cache:clear",
         "cache:prune",
+        "db",
+        "db:seed",
         "feature",
         "feature:purge",
         "key",
@@ -472,6 +474,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
     expected.retain(|name| {
         cfg!(feature = "database")
             || ![
+                "db",
+                "db:seed",
                 "make",
                 "make:migration",
                 "migrate",
@@ -988,6 +992,21 @@ fn an_invalid_command_definition_is_a_startup_error_naming_the_command() {
     );
 }
 
+#[test]
+fn an_invalid_command_definition_prints_no_panic_report() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "console::an_invalid_command_definition_is_a_startup_error_naming_the_command",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
+}
+
 #[derive(clap::Parser)]
 #[command(name = "outcome")]
 struct Outcome {
@@ -1067,6 +1086,44 @@ impl Panicking {
     async fn handle(self) {
         panic!("command panicked");
     }
+}
+
+#[laravel::console::command("feeds:watch", long_running)]
+async fn watch_feeds() {}
+
+#[derive(clap::Parser)]
+#[command(name = "webhooks:work")]
+struct WorkWebhooks;
+
+#[laravel::console::command(long_running)]
+impl WorkWebhooks {
+    async fn handle(self) {}
+}
+
+#[tokio::test]
+async fn long_running_commands_have_no_span_of_their_own() {
+    let (lines, _guard) = crate::logging::Lines::capture();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_commands(|commands, _| {
+            commands.add::<watch_feeds>().add::<WorkWebhooks>();
+        })
+        .create();
+
+    app.command("route:list").await.assert_successful();
+    app.command("serve").await.assert_exit_code(1);
+    app.command("schedule:work").await.assert_exit_code(1);
+    app.command("queue:work sync").await.assert_exit_code(1);
+    app.command("feeds:watch").await.assert_successful();
+    app.command("webhooks:work").await.assert_successful();
+
+    let spans: serde_json::Value = lines
+        .json()
+        .into_iter()
+        .filter(|line| line["fields"]["message"] == "Command finished")
+        .map(|line| line["spans"][0]["command"].clone())
+        .collect();
+    assert_eq!(spans, serde_json::json!(["route:list", null, null, null, null, null]));
 }
 
 #[tokio::test]

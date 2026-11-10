@@ -1,5 +1,5 @@
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::{ToTokens, format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::{FnArg, Item, ItemFn, ItemImpl, Meta, Type};
 
@@ -90,16 +90,14 @@ fn expand_function(options: Options, mut function: ItemFn) -> syn::Result<TokenS
     }
 
     let (visibility, documentation) = syntax::take_visibility_and_docs(&mut function);
-    let name = &function.sig.ident;
-    let output = &function.sig.output;
+    let name = function.sig.ident.clone();
+    let output = function.sig.output.to_token_stream();
     let definition = quote! {
         #(#documentation)*
         #[expect(non_camel_case_types, reason = "callback constructors use their function's name")]
         #[derive(::laravel::queue::Queueable)]
         #visibility struct #name(#(#visibility #captures),*);
     };
-    let name = function.sig.ident.clone();
-    let output = quote!(#output);
     function.sig.ident = format_ident!("__laravel_call", span = name.span());
 
     let methods: Vec<_> = if error { vec!["catch"] } else { vec!["then", "finally"] }
@@ -250,10 +248,7 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
         registrations.push(quote!(.finally::<#ty>()));
     }
 
-    let name = options.name.map_or_else(
-        || quote!(::std::concat!(::std::module_path!(), "::", ::std::stringify!(#ident))),
-        |name| quote!(#name),
-    );
+    let name = syntax::registered_name(options.name.as_ref(), ident);
 
     Ok(quote! {
         #implementation

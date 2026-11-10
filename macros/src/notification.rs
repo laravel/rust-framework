@@ -1,5 +1,4 @@
-use proc_macro2::TokenStream;
-use proc_macro2::TokenTree;
+use proc_macro2::{TokenStream, TokenTree};
 use quote::{ToTokens, quote};
 use syn::{FnArg, ImplItem, ImplItemFn, ItemImpl, ReturnType, Type, Visibility, parse_quote};
 
@@ -156,7 +155,7 @@ fn take_via(method: &mut ImplItemFn) -> syn::Result<Option<TokenStream>> {
     error.map_or(Ok(channel), Err)
 }
 
-/// The channel's name and the impl holding its `send` function.
+/// The name a channel is registered under, when the attribute gives one.
 #[derive(Default)]
 pub(crate) struct ChannelOptions {
     name: Option<syn::LitStr>,
@@ -184,13 +183,7 @@ impl syn::parse::Parse for ChannelOptions {
 pub(crate) fn expand_channel(options: ChannelOptions, implementation: ItemImpl) -> syn::Result<TokenStream> {
     let ident = crate::syntax::inherent_impl(&implementation, "channel")?;
     let ty = &implementation.self_ty;
-    let send = implementation
-        .items
-        .iter()
-        .find_map(|item| match item {
-            ImplItem::Fn(method) if method.sig.ident == "send" => Some(method),
-            _ => None,
-        })
+    let send = crate::syntax::method(&implementation, "send")
         .ok_or_else(|| syn::Error::new_spanned(ty, "a channel requires an async `send(route, message)` function"))?;
     let usage = "`send` is an async function that takes the route and the message, as in `async fn send(webhook: String, message: SlackMessage) -> laravel::Result<()>`";
     crate::syntax::require_async(&send.sig, usage)?;
@@ -209,11 +202,7 @@ pub(crate) fn expand_channel(options: ChannelOptions, implementation: ItemImpl) 
     if send.sig.inputs.len() != 2 {
         return Err(syn::Error::new_spanned(&send.sig, usage));
     }
-    let check = implementation
-        .items
-        .iter()
-        .any(|item| matches!(item, ImplItem::Fn(method) if method.sig.ident == "check"));
-    let check = check.then(|| {
+    let check = crate::syntax::method(&implementation, "check").map(|_| {
         quote! {
             fn check(__laravel_message: &Self::Message) -> ::laravel::Result<()> {
                 <#ty>::check(__laravel_message)
@@ -221,10 +210,7 @@ pub(crate) fn expand_channel(options: ChannelOptions, implementation: ItemImpl) 
         }
     });
 
-    let name = options.name.map_or_else(
-        || quote!(::std::concat!(::std::module_path!(), "::", ::std::stringify!(#ident))),
-        |name| quote!(#name),
-    );
+    let name = crate::syntax::registered_name(options.name.as_ref(), ident);
 
     Ok(quote! {
         #implementation

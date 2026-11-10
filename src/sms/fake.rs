@@ -40,7 +40,7 @@ pub fn fake() -> SmsFake {
     }
 }
 
-/// Recorded text messages, with assertions. [`fake`] returns one.
+/// Recorded text messages, with assertions. [`fake()`] returns one.
 #[must_use = "bind the SMS fake to a name, as in `let sms = sms::fake();`, because dropping it restores sending, and `let _ = ..` drops it straight away"]
 pub struct SmsFake {
     recording: FakeGuard<Recording>,

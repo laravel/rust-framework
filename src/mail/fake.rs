@@ -42,7 +42,7 @@ pub fn fake() -> MailFake {
     }
 }
 
-/// Recorded email, with assertions by mailable type. [`fake`] returns one.
+/// Recorded email, with assertions by mailable type. [`fake()`] returns one.
 #[must_use = "bind the mail fake to a name, as in `let mail = mail::fake();`, because dropping it restores sending, and `let _ = ..` drops it straight away"]
 pub struct MailFake {
     recording: FakeGuard<Recording>,

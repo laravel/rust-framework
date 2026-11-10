@@ -24,7 +24,7 @@ struct Literal {
 /// The `..` that ends a literal's fields.
 enum Rest {
     /// `..input`, which fills the columns before the fields set theirs.
-    Fill(Expr),
+    Fill(Box<Expr>),
     /// A bare `..`: other columns come from elsewhere, such as a find-or-create's condition.
     Elsewhere,
 }
@@ -353,7 +353,7 @@ fn struct_literal(literal: syn::ExprStruct) -> syn::Result<Literal> {
         target: Target::Model(literal.path),
         fields,
         rest: match (literal.dot2_token, literal.rest) {
-            (_, Some(rest)) => Some(Rest::Fill(*rest)),
+            (_, Some(rest)) => Some(Rest::Fill(rest)),
             (Some(_), None) => Some(Rest::Elsewhere),
             (None, None) => None,
         },

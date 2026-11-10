@@ -333,7 +333,7 @@ fn connection(database: &DatabaseManager, name: Option<&str>) -> Result<AnyConne
 }
 
 pub(super) fn is_valid_table(table: &str) -> bool {
-    crate::db::template::is_identifier_path(table)
+    crate::db::identifier::is_identifier_path(table)
 }
 
 fn count(value: i64) -> u32 {

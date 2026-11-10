@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use crate::mail::text::{decode, start_tag};
+use crate::html::{decode, start_tag};
 
 /// The `<title>`, `<meta>`, `<link>` and JSON-LD tags of a response's head, from
 /// [`TestResponse::assert_head`](crate::testing::TestResponse::assert_head).
@@ -57,7 +57,7 @@ impl AssertableHead {
 
         let mut rest = markup;
         while let Some(start) = rest.find('<') {
-            let (element, _, after) = start_tag(&rest[start + 1..]);
+            let (element, after) = start_tag(&rest[start + 1..]);
             rest = after;
 
             let text = if matches!(element.name.as_str(), "title" | "script") {

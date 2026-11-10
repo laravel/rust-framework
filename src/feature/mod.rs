@@ -33,7 +33,7 @@
 //! as teams, implement it. The free functions, such as [`active`], check application-wide
 //! features, and [`guest`] checks features for a visitor who isn't logged in.
 //! [`EnsureFeatureIsActive`] guards a route, and [`ShareFeatures`] shares a user's features
-//! with templates. In tests, [`fake`] and [`fake_using`] pin a feature's value.
+//! with templates. In tests, [`fake()`] and [`fake_using`] pin a feature's value.
 //!
 //! The store files a user's values under the type's name and the user's ID, as `User|42`, so
 //! renaming the user type loses its stored values. Within one request, command, or
@@ -48,7 +48,7 @@
 //!
 //! [`ShareFeatures`] checks every feature of the user's type on each request. In an HTTP test,
 //! those checks may take the results of [`Lottery::fix`](crate::lottery::Lottery::fix) before
-//! the feature you're testing, so prefer [`fake`] when one feature's value matters.
+//! the feature you're testing, so prefer [`fake()`] when one feature's value matters.
 //!
 //! The [feature flags guide](https://github.com/laravel/rust-framework/blob/main/docs/feature-flags.md)
 //! covers setup, the features table, and rollouts.
@@ -242,6 +242,10 @@ pub trait Feature: Copy + Send + Sync + 'static {
 /// `false` and `None` are inactive, and the store keeps both as JSON `false`. `Some(value)` is
 /// stored as the value's JSON. A stored value that no longer decodes, such as an enum variant
 /// you removed, is resolved again and replaced.
+#[diagnostic::on_unimplemented(
+    message = "a feature can't return `{Self}`",
+    note = "return `bool`, `Option<T>` for a rich value, or a `laravel::Result` of either"
+)]
 pub trait Value: Clone + Send + Sync + 'static + sealed::Sealed {}
 
 impl Value for bool {}

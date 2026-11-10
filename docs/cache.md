@@ -137,7 +137,7 @@ CACHE_STORE=redis
 `REDIS_CACHE_CONNECTION` and `REDIS_CACHE_LOCK_CONNECTION` name other connections. Redis deletes expired values itself, so there's nothing to prune.
 
 > [!WARNING]
-> Flushing the `redis` store deletes every key in its connection's Redis database, whoever wrote it. Give the `cache` connection a database of its own, as the default configuration does.
+> Flushing the `redis` store deletes every key in its connection's Redis database, whoever wrote it. Give the `cache` connection a database of its own, as the default configuration does. When values and locks share a database, as on a [cluster](redis.md#clusters), a value and a lock with the same name are the same Redis key. Give them different names.
 
 <a name="failing-over"></a>
 ### Failing over

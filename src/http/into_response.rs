@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::convert::Infallible;
-use std::fmt;
 
 use axum::body::Body;
 use bytes::{Bytes, BytesMut};
@@ -91,9 +90,7 @@ pub trait IntoResponse: Sized {
     fn with_header<K, V>(self, name: K, value: V) -> Response
     where
         K: TryInto<HeaderName>,
-        K::Error: fmt::Debug,
         V: TryInto<HeaderValue>,
-        V::Error: fmt::Debug,
     {
         self.into_response().with_header(name, value)
     }
@@ -104,9 +101,7 @@ pub trait IntoResponse: Sized {
     fn with_headers<K, V>(self, headers: impl IntoIterator<Item = (K, V)>) -> Response
     where
         K: TryInto<HeaderName>,
-        K::Error: fmt::Debug,
         V: TryInto<HeaderValue>,
-        V::Error: fmt::Debug,
     {
         self.into_response().with_headers(headers)
     }

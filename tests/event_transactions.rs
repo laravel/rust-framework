@@ -251,11 +251,13 @@ async fn background_dispatch_is_scheduled_at_commit_and_discarded_on_rollback() 
             .await
     })
     .await?;
-    for _ in 0..2 {
-        tokio::time::timeout(Duration::from_secs(5), records.notify.notified())
-            .await
-            .expect("background listeners run after commit");
-    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while records.all().len() < 2 {
+            records.notify.notified().await;
+        }
+    })
+    .await
+    .expect("background listeners run after commit");
     let mut all = records.all();
     all.sort();
     assert_eq!(all, ["audited 8", "placed 8 (1 stored)"]);

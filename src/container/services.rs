@@ -316,9 +316,8 @@ impl Services {
     ) -> impl Future<Output = Result<Erased>> + Send + 'static {
         let factory = Arc::clone(factory);
         let container = Container {
-            config: Arc::clone(&self.0.config),
-            services: Arc::downgrade(&self.0),
             dependent: Some(scope.clone()),
+            ..self.container()
         };
         let (name, registered_by) = (slot.product.name().to_owned(), slot.registered_by());
         let app = self.0.app.clone();
@@ -340,6 +339,10 @@ fn missing(name: &str, dependent: Option<&Product>) -> Error {
     unregistered(name, &needed_by)
 }
 
+fn dropped() -> Error {
+    boot_error("the application was dropped before its services were built")
+}
+
 /// The service a slot holds, as the type it's registered under.
 fn downcast<T: ?Sized + 'static>(service: &Erased) -> Arc<T> {
     service
@@ -353,9 +356,7 @@ async fn run_factory<T>(
     scope: BuildScope,
     factory: impl Future<Output = Result<T>>,
 ) -> Result<T> {
-    let app = app
-        .upgrade()
-        .ok_or_else(|| boot_error("the application was dropped before its services were built"))?;
+    let app = app.upgrade().ok_or_else(dropped)?;
 
     let _finish = FinishBuild { scope: scope.clone() };
     let context = Context::building(app, scope);
@@ -473,10 +474,7 @@ impl Container {
     /// Fails when no service is registered as `T`, when its factory fails or panics, when the
     /// service depends on itself, or when the application has been dropped.
     pub async fn resolve<T: ?Sized + Send + Sync + 'static>(&self) -> Result<Arc<T>> {
-        let services = self
-            .services
-            .upgrade()
-            .ok_or_else(|| boot_error("the application was dropped before its services were built"))?;
+        let services = self.services.upgrade().ok_or_else(dropped)?;
 
         Services(services).resolve_for(self.dependent.as_ref()).await
     }
@@ -498,10 +496,7 @@ impl Container {
         };
 
         async move {
-            let services = container
-                .services
-                .upgrade()
-                .ok_or_else(|| boot_error("the application was dropped before its services were built"))?;
+            let services = container.services.upgrade().ok_or_else(dropped)?;
             let app = services.app.clone();
             drop(services);
 

@@ -4,7 +4,8 @@ use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
 #[cfg(feature = "minijinja")]
 use laravel::http::StatusCode;
-use laravel::http::{Json, Redirect, Request};
+use laravel::http::client::Attachment;
+use laravel::http::{Json, Redirect, Request, UploadedFile};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::validation::{Rule, Rules, Sometimes, Valid, Validate, ValidatesRequest, ValidationError, invalid};
@@ -881,6 +882,21 @@ struct TaggedFilters {
     q: Option<String>,
 }
 
+#[derive(Deserialize, Serialize, Validate)]
+#[validate(anyone, lenient)]
+struct SortedFilters {
+    #[serde(alias = "order")]
+    #[validate(one_of("name", "created_at"))]
+    sort: Option<String>,
+}
+
+#[derive(Deserialize, Validate)]
+#[validate(anyone, lenient)]
+struct OptionalAvatar {
+    #[validate(image)]
+    avatar: Option<UploadedFile>,
+}
+
 #[derive(Deserialize, Validate)]
 #[validate(lenient)]
 struct ForbiddenFilters {
@@ -912,6 +928,12 @@ fn filters_app() -> Application {
                 route.get("/tagged", |Valid(filters): Valid<TaggedFilters>| async move {
                     Json(filters)
                 });
+                route.get("/sorted", |Valid(filters): Valid<SortedFilters>| async move {
+                    Json(filters)
+                });
+                route.post("/avatar", |Valid(input): Valid<OptionalAvatar>| async move {
+                    Json(json!({ "avatar": input.avatar.is_some() }))
+                });
                 route.get("/forbidden", |Valid(_): Valid<ForbiddenFilters>| async { "shown" });
             });
         })
@@ -941,6 +963,38 @@ async fn a_lenient_input_leaves_out_the_fields_that_fail() {
         .await
         .assert_ok()
         .assert_json_path("filters.assignee", 7);
+}
+
+#[tokio::test]
+async fn a_lenient_input_leaves_out_a_failed_field_under_every_name() {
+    let app = filters_app();
+
+    app.get("/sorted?order=name")
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({ "sort": "name" }));
+    app.get("/sorted?sort=bogus&order=password")
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({ "sort": null }));
+}
+
+#[tokio::test]
+async fn a_lenient_input_leaves_out_an_uploaded_file_that_fails() {
+    let app = filters_app();
+    let upload = |contents: &'static [u8]| {
+        app.post("/avatar")
+            .attach("avatar", Attachment::from_data(contents, "avatar.png"))
+    };
+
+    upload(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({ "avatar": true }));
+    upload(b"<?php")
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({ "avatar": false }));
 }
 
 #[tokio::test]

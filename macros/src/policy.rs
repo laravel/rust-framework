@@ -20,11 +20,7 @@ pub(crate) fn expand(mut input: ItemImpl) -> syn::Result<TokenStream> {
         return Err(syn::Error::new_spanned(&input.generics, "a policy can't be generic"));
     }
 
-    let before = input.items.iter().find_map(|item| match item {
-        ImplItem::Fn(method) if method.sig.ident == "before" => Some(method),
-        _ => None,
-    });
-    let before = before.map(Before::parse).transpose()?;
+    let before = syntax::method(&input, "before").map(Before::parse).transpose()?;
     let mut actor = before.as_ref().map(|before| before.actor.to_string());
 
     let mut send_checks = Vec::new();

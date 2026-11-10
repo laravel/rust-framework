@@ -13,10 +13,11 @@ use std::{collections::BTreeMap, path::PathBuf};
 /// Reading configuration and looking up a disk don't contact S3.
 ///
 /// ```
-/// use laravel::config::Env;
 /// use laravel::config::filesystems::{Filesystems, LocalDisk};
+/// use laravel::config::{self, Env};
 ///
-/// pub fn config(env: &Env) -> Filesystems {
+/// #[config::section]
+/// fn filesystems(env: &Env) -> Filesystems {
 ///     let mut filesystems = Filesystems::from_env(env);
 ///
 ///     filesystems.add_disk("invoices", LocalDisk::new("storage/app/invoices"));

@@ -13,8 +13,8 @@ use super::blueprint::{IndexKind, IntegerSize, Lock, Position, TextSize, Type, i
 use super::sqlite::{Rebuild, Task};
 use crate::Result;
 use crate::db::builder::{Fragment, Parameters, render, search_language, sql_name};
+use crate::db::identifier::{TableName, push_quoted};
 use crate::db::literal::escape;
-use crate::db::template::{TableName, push_quoted};
 use crate::db::{Condition, Driver, Expr, Literal, Value};
 
 /// One step of a schema change. SQLite can't alter some things in place, so it changes them from

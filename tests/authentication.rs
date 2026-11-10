@@ -488,6 +488,12 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                     route.post("/logout", api_logout);
                 });
             });
+            routing.routes(|route| {
+                route
+                    .get("/status", me)
+                    .middleware(Authenticate::via::<EmailTokens>())
+                    .middleware(EnsureEmailIsVerified);
+            });
         })
 }
 
@@ -832,6 +838,23 @@ async fn guests_that_a_request_guard_or_a_password_change_rejects_are_sent_to_lo
         .await
         .assert_unauthorized()
         .assert_json_path("message", "Unauthenticated.");
+}
+
+#[tokio::test]
+async fn guests_on_a_route_without_a_session_are_sent_to_log_in() {
+    let (app, _) = with_taylor().await;
+
+    app.get("/status").await.assert_redirect_to("http://localhost/login");
+}
+
+#[tokio::test]
+async fn unverified_users_on_a_route_without_a_session_are_sent_to_verify_their_email() {
+    let (app, _) = with_taylor().await;
+
+    app.get("/status")
+        .header("authorization", "Bearer taylor@example.com")
+        .await
+        .assert_redirect_to("http://localhost/verify-email");
 }
 
 #[tokio::test]

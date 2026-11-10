@@ -1011,7 +1011,7 @@ pub async fn update(Valid(form): Valid<UpdateProfile>) -> laravel::Result<Redire
 }
 ```
 
-Use `Option<UploadedFile>` for an optional file. For an `<input type="file" multiple>` named `photos[]`, use `Vec<UploadedFile>`, and the rules check every file.
+Use `Option<UploadedFile>` for an optional file. For an `<input type="file" multiple>` named `photos[]`, use `Vec<UploadedFile>`, and the rules check every file. `min_items` and `max_items` limit how many files the list holds.
 
 | Attribute | Passes when the field is |
 | --- | --- |

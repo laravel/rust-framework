@@ -10,10 +10,12 @@ use crate::syntax::{self, is_dependency, is_mut_reference_to, is_named, is_refer
 pub(crate) fn expand(options: Options, item: Item) -> syn::Result<TokenStream> {
     match item {
         Item::Fn(function) => expand_function(options, function),
-        Item::Impl(implementation) if options.is_empty() => expand_impl(implementation),
+        Item::Impl(implementation) if options.name.is_none() && options.rest.is_empty() => {
+            expand_impl(implementation, options.long_running)
+        }
         Item::Impl(implementation) => Err(syn::Error::new_spanned(
             implementation.impl_token,
-            "`command` on an impl takes no arguments: name the command with clap's `#[command(name = ..)]` on its struct",
+            "`command` on an impl takes only `long_running`: name the command with clap's `#[command(name = ..)]` on its struct",
         )),
         item => Err(syn::Error::new_spanned(
             item,
@@ -22,7 +24,7 @@ pub(crate) fn expand(options: Options, item: Item) -> syn::Result<TokenStream> {
     }
 }
 
-fn expand_impl(implementation: ItemImpl) -> syn::Result<TokenStream> {
+fn expand_impl(implementation: ItemImpl, long_running: bool) -> syn::Result<TokenStream> {
     syntax::inherent_impl(&implementation, "command")?;
 
     let handler = syntax::consuming_method(&implementation, "handle")?
@@ -41,7 +43,7 @@ fn expand_impl(implementation: ItemImpl) -> syn::Result<TokenStream> {
             arguments.push(binding);
         } else {
             let name = format_ident!("__laravel_dependency_{index}");
-            resolve.push(quote! {
+            resolve.push(quote_spanned! {ty.span()=>
                 let #name: #ty = <#ty as ::laravel::container::__Injectable>::resolve(::core::any::type_name::<Self>()).await?;
             });
             arguments.push(quote! { #name });
@@ -62,6 +64,8 @@ fn expand_impl(implementation: ItemImpl) -> syn::Result<TokenStream> {
 
         #(#conditions)*
         impl ::laravel::console::Command for #ty {
+            const LONG_RUNNING: bool = #long_running;
+
             async fn handle(
                 self,
                 __laravel_application: &::laravel::Application,
@@ -77,7 +81,9 @@ fn expand_impl(implementation: ItemImpl) -> syn::Result<TokenStream> {
 
 pub(crate) struct Options {
     name: Option<LitStr>,
-    rest: Punctuated<Meta, Token![,]>,
+    long_running: bool,
+    /// Clap's `#[command(..)]` options.
+    rest: Vec<Meta>,
 }
 
 impl Parse for Options {
@@ -92,18 +98,19 @@ impl Parse for Options {
             None
         };
 
+        let (long_running, rest): (Vec<_>, Vec<_>) = Punctuated::<Meta, Token![,]>::parse_terminated(input)?
+            .into_iter()
+            .partition(|option| matches!(option, Meta::Path(path) if path.is_ident("long_running")));
+
         Ok(Self {
             name,
-            rest: Punctuated::parse_terminated(input)?,
+            long_running: !long_running.is_empty(),
+            rest,
         })
     }
 }
 
 impl Options {
-    fn is_empty(&self) -> bool {
-        self.name.is_none() && self.rest.is_empty()
-    }
-
     fn names_command(&self) -> bool {
         self.name.is_some()
             || self
@@ -218,6 +225,7 @@ fn expand_function(options: Options, mut function: ItemFn) -> syn::Result<TokenS
 
     let command_name = options.name.iter().map(|name| quote!(name = #name));
     let rest = options.rest.iter();
+    let long_running = options.long_running;
     let path = quote!(#module::#name);
 
     function
@@ -248,6 +256,8 @@ fn expand_function(options: Options, mut function: ItemFn) -> syn::Result<TokenS
             }
 
             impl ::laravel::console::Command for #name {
+                const LONG_RUNNING: bool = #long_running;
+
                 async fn handle(
                     self,
                     __laravel_application: &::laravel::Application,
@@ -365,9 +375,32 @@ mod tests {
                 "`&Application`",
             ),
         ] {
-            let error = expand_impl(syn::parse_str(input).unwrap()).unwrap_err();
+            let error = expand_impl(syn::parse_str(input).unwrap(), false).unwrap_err();
             assert!(error.to_string().contains(expected), "{error}");
         }
+    }
+
+    #[test]
+    fn an_impl_takes_only_long_running() {
+        let handler = || syn::parse_str("impl Work { async fn handle(self) {} }").unwrap();
+
+        for options in ["\"work\"", "name = \"work\"", "long_running, hide = true"] {
+            let error = expand(syn::parse_str(options).unwrap(), handler()).unwrap_err();
+            assert!(
+                error.to_string().contains("takes only `long_running`"),
+                "{options}: {error}"
+            );
+        }
+
+        expand(syn::parse_str("long_running").unwrap(), handler()).unwrap();
+    }
+
+    #[test]
+    fn a_dependency_that_cant_be_injected_is_reported_at_its_type() {
+        let input = "impl Prune { async fn handle(self, id: i64) {} }";
+        let output = expand_impl(syn::parse_str(input).unwrap(), false).unwrap();
+
+        assert_eq!(syntax::columns(output, "__Injectable"), [input.find("i64").unwrap()]);
     }
 
     #[test]

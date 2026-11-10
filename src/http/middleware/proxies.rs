@@ -40,7 +40,6 @@ const FORWARDED_HEADERS: [&str; 6] = [
 /// The error when a proxy given to
 /// [`MiddlewareConfig::try_trust_proxies`](super::pipeline::MiddlewareConfig::try_trust_proxies)
 /// isn't an IP address, a network such as `10.0.0.0/8`, or `*`.
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("`{0}` isn't an IP address or network, such as `10.0.0.0/8`")]
 pub struct InvalidProxy(String);

@@ -1,19 +1,16 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hmac::{Hmac, Mac};
 use http::StatusCode;
-use sha2::Sha256;
 
 use super::handler::{HandlerId, RouteHandler};
 use super::table::Destination;
 use super::url::RouteParams;
 use crate::config::app::App;
 use crate::context::Context;
+use crate::crypt::hmac;
 use crate::error::Result;
 use crate::time::Moment;
 use crate::url::InvalidSignature;
-
-type HmacSha256 = Hmac<Sha256>;
 
 const SIGNATURE: &str = "signature";
 const EXPIRES: &str = "expires";
@@ -144,7 +141,7 @@ pub(crate) fn sign_path(app: &App, root: &str, path: &str) -> Result<String> {
             "URLs can't be signed without an `APP_KEY`: run `cargo run -- key:generate`",
         )
     })?;
-    let signature = hex::encode(mac(key, &payload(root, path, query)).finalize().into_bytes());
+    let signature = hmac::sign(key, [payload(root, path, query)]);
 
     let query = query.map_or_else(String::new, |query| format!("{query}&"));
     let path = format!("{path}?{query}{SIGNATURE}={signature}");
@@ -198,14 +195,11 @@ pub fn verify(
     let ([signature], [] | [_]) = (signatures.as_slice(), expires.as_slice()) else {
         return Err(InvalidSignature::Incorrect);
     };
-    let Ok(signature) = hex::decode(signature) else {
-        return Err(InvalidSignature::Incorrect);
-    };
 
     let signed = signed.join("&");
     let payload = payload(root, path, Some(&signed));
 
-    if !keys(app).any(|key| mac(key, &payload).verify_slice(&signature).is_ok()) {
+    if !keys(app).any(|key| hmac::verify(key, [&payload], signature)) {
         return Err(InvalidSignature::Incorrect);
     }
 
@@ -253,12 +247,6 @@ fn keys(app: &App) -> impl Iterator<Item = &[u8]> {
         .chain(&app.previous_keys)
         .map(String::as_bytes)
         .filter(|key| !key.is_empty())
-}
-
-fn mac(key: &[u8], payload: &str) -> HmacSha256 {
-    let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(key).expect("HMAC takes keys of any length");
-    mac.update(payload.as_bytes());
-    mac
 }
 
 fn decode(part: &str) -> (String, String) {
@@ -309,6 +297,13 @@ mod tests {
     #[test]
     fn laravel_signatures_validate() {
         assert_eq!(check(LARAVEL, &[], 1_900_000_000), Ok(()));
+    }
+
+    #[test]
+    fn signs_as_laravel_does() {
+        let url = sign_path(&app(), "http://localhost", "/invoices/1?expires=2000000000").unwrap();
+
+        assert_eq!(url, LARAVEL);
     }
 
     #[test]

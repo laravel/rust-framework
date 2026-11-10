@@ -248,8 +248,7 @@ impl Schedule {
     }
 
     fn push(&mut self, description: String, action: Action) -> &mut Task {
-        self.tasks.push(Task::new(description, action));
-        self.tasks.last_mut().expect("the task was just registered")
+        self.tasks.push_mut(Task::new(description, action))
     }
 
     pub(crate) fn check(&self, app: &App) -> Result<(), String> {

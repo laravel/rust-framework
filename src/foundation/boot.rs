@@ -22,9 +22,8 @@ pub struct Boot {
 
 impl Boot {
     pub(crate) fn new(app: Weak<context::App>, providers: Providers, booted: Vec<Booted>) -> Self {
-        let boot = panic::catch(boot(app, providers, booted).map(Ok)).map(|caught| {
-            caught.unwrap_or_else(|error| Err(error.for_boot("booting the application failed".to_owned())))
-        });
+        let boot = panic::catch(boot(app, providers, booted).map(Ok))
+            .map(|caught| caught.unwrap_or_else(|error| Err(error.for_boot("booting the application failed"))));
 
         Self {
             boot: boot.boxed().shared(),
@@ -53,14 +52,14 @@ async fn boot(app: Weak<context::App>, providers: Providers, booted: Vec<Booted>
             for booted in booted {
                 run_hook(|| booted(container.clone()))
                     .await
-                    .map_err(|error| error.for_boot("booting the application failed".to_owned()))?;
+                    .map_err(|error| error.for_boot("booting the application failed"))?;
             }
 
             container
                 .resolve::<CacheManager>()
                 .await
                 .and_then(|cache| cache.check_default_store())
-                .map_err(|error| error.for_boot("booting the application failed".to_owned()))
+                .map_err(|error| error.for_boot("booting the application failed"))
         })
         .await
 }

@@ -40,8 +40,7 @@ pub(crate) fn expand(literal: LitStr) -> syn::Result<TokenStream> {
                 #wrapper
             }
         });
-        let checksum = checksum(text.as_deref().unwrap_or_default());
-        migrations.push(quote! { ::laravel::db::__Migration::__new(#name, #checksum, #step) });
+        migrations.push(quote! { ::laravel::db::__Migration::__new(#name, #step) });
     }
 
     if unparsed {
@@ -51,17 +50,20 @@ pub(crate) fn expand(literal: LitStr) -> syn::Result<TokenStream> {
         }});
     }
 
+    let build = build();
     Ok(quote! {{
         #(#modules)*
-        ::laravel::db::Migrations::__new(::std::vec![#(#migrations),*])
+        ::laravel::db::Migrations::__new(#build, ::core::cfg!(test), ::std::vec![#(#migrations),*])
     }})
 }
 
-/// A 64-bit FNV-1a hash of the file, so tests can tell when a migration changed.
-fn checksum(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    })
+/// A number that's new each time the crate compiles, because rustc expands the macro on every
+/// compile. Test databases record it, and rebuild when the code that built them has changed.
+fn build() -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    now.as_secs().rotate_left(32) ^ u64::from(now.subsec_nanos()) ^ u64::from(std::process::id())
 }
 
 /// The directory's `.rs` files, by name, in name order. Subdirectories and dotfiles are left out.

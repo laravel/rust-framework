@@ -1,12 +1,11 @@
 use std::sync::LazyLock;
 
-use hmac::{Hmac, KeyInit, Mac};
 use md5::{Digest, Md5};
 use serde::Serialize;
 use serde_json::{Value, json};
-use sha2::Sha256;
 
 use crate::config::broadcasting::Reverb;
+use crate::crypt::hmac;
 use crate::http::client::{self, Client};
 
 static CLIENT: LazyLock<Client> = LazyLock::new(Client::for_provider);
@@ -63,7 +62,7 @@ fn signed_query(settings: &Reverb, path: &str, body: &[u8], timestamp: i64) -> V
         .join("&");
     query.push((
         "auth_signature",
-        sign(&settings.secret, &format!("POST\n{path}\n{canonical}")),
+        hmac::sign(settings.secret.as_bytes(), [format!("POST\n{path}\n{canonical}")]),
     ));
 
     query
@@ -76,19 +75,13 @@ pub(super) fn grant(settings: &Reverb, socket: &str, channel: &str, channel_data
         Some(data) => format!("{socket}:{channel}:{data}"),
         None => format!("{socket}:{channel}"),
     };
-    let mut response = json!({"auth": format!("{}:{}", settings.key, sign(&settings.secret, &signed))});
+    let signature = hmac::sign(settings.secret.as_bytes(), [&signed]);
+    let mut response = json!({"auth": format!("{}:{signature}", settings.key)});
     if let Some(data) = channel_data {
         response["channel_data"] = Value::String(data);
     }
 
     response
-}
-
-fn sign(secret: &str, message: &str) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC accepts keys of any length");
-    mac.update(message.as_bytes());
-
-    hex::encode(mac.finalize().into_bytes())
 }
 
 fn transport_error(error: &client::Error) -> crate::Error {

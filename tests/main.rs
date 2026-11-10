@@ -119,6 +119,8 @@ mod resources;
 mod root_views;
 mod routing;
 mod schedule;
+#[cfg(feature = "database-sqlite")]
+mod seeders;
 mod server;
 #[cfg(feature = "database-sqlite")]
 mod session_database;

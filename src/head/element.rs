@@ -123,7 +123,7 @@ impl Element {
         match self {
             Self::Meta(meta) => meta.key(),
             Self::Link(link) => link.key(),
-            // The URL as written, so an image keys the same in every layer and under every root.
+            // The URL as written, so an image keys the same in every layer and under every root...
             Self::OgMedia(media) => Key::hashed(media.kind.property(), &media.url),
             Self::TwitterImage(_) => Key("twitter:image".to_owned()),
             Self::Schema(entry) => Key::hashed("schema", entry.identity()),

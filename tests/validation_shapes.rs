@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use laravel::Application;
 use laravel::config::Env;
-use laravel::http::Json;
+use laravel::http::client::Attachment;
+use laravel::http::{Json, UploadedFile};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationRule};
@@ -120,6 +121,13 @@ struct UserInput {
     user: User,
 }
 
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
+struct Gallery {
+    #[validate(required, min_items = 2, max_items = 3, image)]
+    photos: Vec<UploadedFile>,
+}
+
 fn app() -> Application {
     Application::configure()
         .replace_env(Env::default())
@@ -131,6 +139,9 @@ fn app() -> Application {
                 route.post("/groups", |Valid(input): Valid<Groups>| async { Json(input) });
                 route.post("/buckets", |Valid(input): Valid<Buckets>| async { Json(input) });
                 route.post("/users", |Valid(input): Valid<UserInput>| async { Json(input) });
+                route.post("/gallery", |Valid(input): Valid<Gallery>| async move {
+                    input.photos.len().to_string()
+                });
             });
         })
         .create()
@@ -381,4 +392,27 @@ async fn shape_rules_are_ordinary_and_bail_stops_children_without_stopping_other
             json!({"value": ["The value field is required."]})
         );
     }
+}
+
+#[tokio::test]
+async fn item_counts_apply_to_a_list_of_uploaded_files() {
+    let app = app();
+    let upload = |count: usize| {
+        (0..count).fold(app.post("/api/gallery"), |request, index| {
+            request.attach(
+                "photos[]",
+                Attachment::from_data(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".as_slice(), format!("{index}.png")),
+            )
+        })
+    };
+
+    upload(1)
+        .await
+        .assert_status(422)
+        .assert_json(json!({"errors": {"photos": ["The photos field must have at least 2 items."]}}));
+    upload(2).await.assert_ok().assert_see("2");
+    upload(4)
+        .await
+        .assert_status(422)
+        .assert_json(json!({"errors": {"photos": ["The photos field must not have more than 3 items."]}}));
 }

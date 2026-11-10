@@ -917,6 +917,39 @@ async fn execution_contract(db: AnyConnection) -> laravel::Result<()> {
             .is_err(),
         "foreign key checks are on again"
     );
+    // Inside a transaction, such as a seeder's, the callback runs in a savepoint, and PostgreSQL
+    // checks the references it deferred when it ends.
+    {
+        db.transaction(async |_| {
+            db.schema()
+                .without_foreign_key_constraints(async |_| {
+                    db.table("sb_posts")
+                        .insert(values! { user_id: 903, title: "Seeded", price: 1 })
+                        .await?;
+                    db.table("sb_users")
+                        .insert(values! { id: 903, name: "Seeder", email: "seeder@example.com" })
+                        .await?;
+                    Ok(())
+                })
+                .await?;
+            let orphan = db
+                .transaction(async |_| {
+                    posts()
+                        .insert(values! { user_id: 904, title: "Orphan", price: 1 })
+                        .await
+                })
+                .await;
+            assert!(
+                orphan.is_err(),
+                "foreign key checks are on again inside the transaction"
+            );
+            Ok(())
+        })
+        .await?;
+        assert_eq!(posts().filter(col("user_id").eq(903)).count().await?, 1);
+        posts().filter(col("user_id").eq(903)).delete().await?;
+        db.table("sb_users").filter(col("id").eq(903)).delete().await?;
+    }
     if driver == Driver::Sqlite {
         let broken = db
             .schema()
@@ -1147,6 +1180,29 @@ async fn schema_builder_runs_on_sqlite() -> laravel::Result<()> {
     let url = format!("sqlite://{}?mode=rwc", directory.path().join("schema.sqlite").display());
     execution_contract(connect(&url)).await?;
     transaction_contract(connect(&url)).await
+}
+
+/// A virtual table is one table to an application. SQLite keeps its data in shadow tables.
+#[tokio::test]
+async fn sqlite_lists_a_virtual_table_without_its_shadow_tables() -> laravel::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let db = connect(&format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("schema.sqlite").display()
+    ));
+    db.query("create table users (id integer primary key); create virtual table users_search using fts5(email)")
+        .unprepared()
+        .await?;
+
+    let tables: Vec<String> = db
+        .schema()
+        .tables()
+        .await?
+        .into_iter()
+        .map(|table| table.name)
+        .collect();
+    assert_eq!(tables, ["users", "users_search"]);
+    Ok(())
 }
 
 /// A rebuild keeps what the table had besides its definition: the views that select from it, the

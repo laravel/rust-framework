@@ -173,7 +173,8 @@ impl JobOptions {
         self
     }
 
-    /// Delete the job, rather than fail it, when the row of one of its models is gone.
+    /// Delete the job, rather than fail it, when the row of one of its models is gone. The jobs
+    /// after it in a chain don't run, and a batch counts them as skipped.
     #[must_use]
     pub const fn delete_when_missing_models(mut self) -> Self {
         self.delete_when_missing_models = true;

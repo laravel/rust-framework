@@ -8,15 +8,14 @@ use std::time::{Duration, UNIX_EPOCH};
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use futures_util::future::BoxFuture;
-use hmac::{Hmac, KeyInit, Mac};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::Sha256;
 
 use super::Message;
 use super::channel::CLIENT;
 use crate::Result;
+use crate::crypt::hmac;
 use crate::queue::{Attempt, Job, JobOptions};
 
 /// What a [button](super::Button) or menu does when someone uses it: a serializable struct with
@@ -260,14 +259,12 @@ fn verify(secret: &str, headers: &HeaderMap, body: &[u8]) -> Result<()> {
     }
     let signature = header("x-slack-signature")
         .and_then(|signature| signature.strip_prefix("v0="))
-        .and_then(|signature| hex::decode(signature).ok())
         .ok_or_else(unsigned)?;
+    let prefix = format!("v0:{timestamp}:");
 
-    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(secret.as_bytes()).expect("HMAC takes keys of any length");
-    mac.update(format!("v0:{timestamp}:").as_bytes());
-    mac.update(body);
-
-    mac.verify_slice(&signature).map_err(|_| unsigned())
+    hmac::verify(secret.as_bytes(), [prefix.as_bytes(), body], signature)
+        .then_some(())
+        .ok_or_else(unsigned)
 }
 
 /// The parts of a `block_actions` payload that actions use...

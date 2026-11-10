@@ -1259,19 +1259,19 @@ impl Request {
                 .validate_input(input, Some(self))
                 .await
                 .map_err(ValidationError::Failed)?;
-            let decode = |input: &Map<String, Value>| {
-                self.files.decode(input, |input| {
+            let decoded = self.files.decode(input, |input| {
+                let decode = |input: &Map<String, Value>| {
                     super::typed::deserialize_input_with::<T>(input, &|path, message| {
                         validation.decoding_message(path, message)
                     })
-                })
-            };
-            let decoded = if T::lenient() {
-                validation.without_failed_fields(input, decode)
-            } else {
-                let decoded = decode(input);
-                validation.finish(decoded)
-            };
+                };
+                if T::lenient() {
+                    validation.without_failed_fields(&rules, input, decode)
+                } else {
+                    let decoded = decode(input);
+                    validation.finish(decoded)
+                }
+            });
 
             decoded.map_err(|errors| ValidationError::Invalid(errors.for_form(T::form())))
         }

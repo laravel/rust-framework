@@ -1,9 +1,9 @@
 //! A table's definition or alteration, built by the closure that [`Schema::create`] and
 //! [`Schema::alter`] pass a [`Blueprint`] to.
 
+use crate::db::identifier::TableName;
 #[cfg(doc)]
 use crate::db::schema::Schema;
-use crate::db::template::TableName;
 use crate::db::{Condition, Expr, IntoExpr};
 use crate::str::Str as _;
 
@@ -86,8 +86,7 @@ impl Blueprint {
     }
 
     fn column(&mut self, name: impl Into<String>, kind: Type) -> &mut ColumnDefinition {
-        self.columns.push(ColumnDefinition::new(name.into(), kind));
-        self.columns.last_mut().expect("a column was just added")
+        self.columns.push_mut(ColumnDefinition::new(name.into(), kind))
     }
 
     fn integer_column(&mut self, name: impl Into<String>, size: IntegerSize) -> &mut ColumnDefinition {

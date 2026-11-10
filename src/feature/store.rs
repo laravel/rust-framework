@@ -446,9 +446,11 @@ impl FeatureStore for DatabaseStore {
                 return Ok(None);
             }
 
+            // A locking read sees the row that won even when it's newer than this transaction's snapshot...
             let earlier: Option<String> = self
                 .rows()
                 .filter(col("name").eq(feature) & col("scope").eq(scope.as_str()))
+                .shared_lock()
                 .value("value")
                 .await?;
             if earlier.is_some() {

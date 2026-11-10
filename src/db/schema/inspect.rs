@@ -7,7 +7,7 @@ use futures_util::future::BoxFuture;
 use super::blueprint::{IndexRef, IntoColumns, IntoIndexName, ReferentialAction};
 use super::{On, Schema};
 use crate::Result;
-use crate::db::template::{TableName, quote};
+use crate::db::identifier::{TableName, quote};
 use crate::db::{AnyRow, Driver};
 
 /// A table, from [`Schema::tables`].
@@ -430,8 +430,9 @@ impl<'a> Schema<'a> {
                      order by table_name"
                 }
                 Driver::Sqlite => {
-                    "select name, 'main' as schema from main.sqlite_master \
-                     where type = 'table' and name not like 'sqlite\\_%' escape '\\' order by name"
+                    "select name, schema from pragma_table_list \
+                     where schema = 'main' and type in ('table', 'virtual') \
+                     and name not like 'sqlite\\_%' escape '\\' order by name"
                 }
             };
             let rows = on.query(sql.into()).at(location).select().await?;

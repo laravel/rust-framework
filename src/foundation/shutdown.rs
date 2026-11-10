@@ -39,16 +39,9 @@ impl Shutdown {
         }
     }
 
-    /// Admit work before shutdown begins. Increment first so shutdown cannot
-    /// observe an empty registry while a new task is being admitted.
+    /// Admit work before shutdown begins.
     pub(crate) fn background(&self) -> Option<Background> {
-        self.background.active.fetch_add(1, Ordering::AcqRel);
-        let work = Background(Arc::clone(&self.background));
-        if *self.stage.borrow() == Stage::Running {
-            Some(work)
-        } else {
-            None
-        }
+        self.admit_before(Stage::Stopping)
     }
 
     /// Admit work that must finish because what it follows already happened, such as callbacks
@@ -57,13 +50,16 @@ impl Shutdown {
     /// refuses it.
     #[cfg(feature = "database")]
     pub(crate) fn committed(&self) -> Option<Background> {
+        self.admit_before(Stage::CutOff)
+    }
+
+    /// Increment first so shutdown cannot observe an empty registry while a new task is being admitted.
+    fn admit_before(&self, stage: Stage) -> Option<Background> {
         self.background.active.fetch_add(1, Ordering::AcqRel);
         let work = Background(Arc::clone(&self.background));
-        if *self.stage.borrow() < Stage::CutOff {
-            Some(work)
-        } else {
-            None
-        }
+        let admitted = *self.stage.borrow() < stage;
+
+        admitted.then_some(work)
     }
 
     pub(crate) async fn background_finished(&self) {

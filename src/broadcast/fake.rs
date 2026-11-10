@@ -65,7 +65,7 @@ pub fn fake() -> BroadcastFake {
     }
 }
 
-/// The broadcasts recorded since [`fake`] returned it, with assertions by event type or name.
+/// The broadcasts recorded since [`fake()`] returned it, with assertions by event type or name.
 #[must_use = "bind the broadcast fake to a name, as in `let broadcasts = broadcast::fake();`, because dropping it restores broadcasting, and `let _ = ..` drops it straight away"]
 pub struct BroadcastFake {
     recording: FakeGuard<Recording>,

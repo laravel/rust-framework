@@ -195,8 +195,7 @@ impl Router {
     }
 
     pub(super) fn push(&mut self, route: Route) -> &mut Route {
-        self.routes.push(route);
-        self.routes.last_mut().expect("a route was just pushed")
+        self.routes.push_mut(route)
     }
 
     pub(super) fn prefix_of_group(&self) -> &str {

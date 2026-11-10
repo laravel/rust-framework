@@ -374,7 +374,6 @@ impl Relation {
         })
     }
 
-    /// The column that a `#[belongs_to]` relation's setter sets.
     /// For a `#[belongs_to]` relation, the lookup that `Model::__inverse` runs to find it from its
     /// related model and foreign key.
     pub(crate) fn inverse_lookup(&self, model: &Ident, columns: &[Column]) -> syn::Result<Option<TokenStream>> {
@@ -427,6 +426,7 @@ impl Relation {
         format_ident!("__LARAVEL_{model}_{}", self.ident.unraw().to_string())
     }
 
+    /// The column that a `#[belongs_to]` relation's setter sets.
     pub(crate) fn sets_column<'a>(&self, columns: &'a [Column]) -> Option<&'a Column> {
         match self.kind {
             Kind::BelongsTo => self.foreign_key(columns).ok(),

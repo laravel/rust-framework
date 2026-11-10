@@ -250,7 +250,6 @@ impl IntoMiddleware for Timeout {
 }
 
 /// The error reported when a request takes longer than its [`Timeout`].
-
 #[derive(Debug, Clone, Copy, thiserror::Error)]
 pub struct TimedOut {
     after: Duration,

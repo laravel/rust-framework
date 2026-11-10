@@ -141,18 +141,7 @@ impl MiniJinja {
         });
 
         environment.add_function("vite", |entries: Rest<Value>| -> Result<Value, minijinja::Error> {
-            let mut paths = Vec::new();
-            for entry in entries.iter() {
-                match entry.as_str() {
-                    Some(path) => paths.push(path.to_owned()),
-                    None => {
-                        for path in entry.try_iter()? {
-                            paths.push(path.to_string());
-                        }
-                    }
-                }
-            }
-            Ok(Value::from_safe_string(super::vite(paths).into_string()))
+            Ok(Value::from_safe_string(super::vite(strings(&entries)?).into_string()))
         });
         environment.add_function("vite_react_refresh", || {
             Value::from_safe_string(super::vite_react_refresh().into_string())
@@ -286,6 +275,22 @@ fn needed_session(state: &State<'_, '_>, helper: &str) -> Result<Session, miniji
             format!("`{helper}()` needs a session: use it in routes of the `web` group, which start one"),
         )
     })
+}
+
+/// A helper's arguments as one list of strings. Each argument is a string or a list of them.
+fn strings(args: &[Value]) -> Result<Vec<String>, minijinja::Error> {
+    let mut strings = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            Some(string) => strings.push(string.to_owned()),
+            None => {
+                for string in arg.try_iter()? {
+                    strings.push(string.to_string());
+                }
+            }
+        }
+    }
+    Ok(strings)
 }
 
 fn json_map(map: &serde_json::Map<String, serde_json::Value>) -> Value {

@@ -8,6 +8,8 @@
 //! `role="presentation"`, as plain blocks. Entities decode once, at the end of parsing, so values
 //! the view escaped come out as written.
 
+use crate::html::{decode, start_tag};
+
 /// The plain text version of an email's HTML.
 pub(super) fn from_html(html: &str) -> String {
     let mut writer = Writer::default();
@@ -20,14 +22,14 @@ enum Node {
     Text(String),
 }
 
-pub(crate) struct Element {
-    pub(crate) name: String,
-    pub(crate) attributes: Vec<(String, String)>,
+struct Element {
+    name: String,
+    attributes: Vec<(String, String)>,
     children: Vec<Node>,
 }
 
 impl Element {
-    pub(crate) fn attribute(&self, name: &str) -> Option<&str> {
+    fn attribute(&self, name: &str) -> Option<&str> {
         self.attributes
             .iter()
             .find(|(attribute, _)| attribute == name)
@@ -84,20 +86,25 @@ fn parse(html: &str) -> Vec<Node> {
                 }
             }
         } else if rest[1..].starts_with(|c: char| c.is_ascii_alphabetic()) {
-            let (element, self_closed, after) = start_tag(&rest[1..]);
+            let (tag, after) = start_tag(&rest[1..]);
             rest = after;
-            if SKIPPED.contains(&element.name.as_str()) {
-                if !self_closed {
-                    rest = skip_contents(rest, &element.name);
+            if SKIPPED.contains(&tag.name.as_str()) {
+                if !tag.self_closed {
+                    rest = skip_contents(rest, &tag.name);
                 }
                 continue;
             }
+            let element = Element {
+                name: tag.name,
+                attributes: tag.attributes,
+                children: Vec::new(),
+            };
             if SELF_CLOSING_SIBLINGS.contains(&element.name.as_str())
                 && stack.last().is_some_and(|open| open.name == element.name)
             {
                 close(&mut stack);
             }
-            if self_closed || VOID.contains(&element.name.as_str()) {
+            if tag.self_closed || VOID.contains(&element.name.as_str()) {
                 stack
                     .last_mut()
                     .expect("the root is never closed")
@@ -125,70 +132,6 @@ fn push_text(stack: &mut [Element], text: &str) {
     }
 }
 
-/// Read a start tag after its `<`: the element, whether it ends with `/>`, and what follows it.
-pub(crate) fn start_tag(tag: &str) -> (Element, bool, &str) {
-    let name_end = tag
-        .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
-        .unwrap_or(tag.len());
-    let name = tag[..name_end].to_ascii_lowercase();
-    let mut rest = &tag[name_end..];
-    let mut attributes = Vec::new();
-    let mut self_closed = false;
-
-    loop {
-        rest = rest.trim_start();
-        if let Some(after) = rest.strip_prefix("/>") {
-            self_closed = true;
-            rest = after;
-            break;
-        }
-        if let Some(after) = rest.strip_prefix('>') {
-            rest = after;
-            break;
-        }
-        if let Some(after) = rest.strip_prefix('/') {
-            rest = after;
-            continue;
-        }
-        if rest.is_empty() {
-            break;
-        }
-
-        let key_end = rest
-            .find(|c: char| c.is_whitespace() || matches!(c, '=' | '>' | '/'))
-            .unwrap_or(rest.len());
-        let key = rest[..key_end].to_ascii_lowercase();
-        rest = rest[key_end..].trim_start();
-        let mut value = String::new();
-        if let Some(after) = rest.strip_prefix('=') {
-            rest = after.trim_start();
-            let (raw, after) = match rest.chars().next() {
-                Some(quote @ ('"' | '\'')) => {
-                    let inner = &rest[1..];
-                    let end = inner.find(quote).unwrap_or(inner.len());
-                    (&inner[..end], inner.get(end + 1..).unwrap_or(""))
-                }
-                _ => {
-                    let end = rest.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(rest.len());
-                    (&rest[..end], &rest[end..])
-                }
-            };
-            value = decode(raw);
-            rest = after;
-        }
-        if !key.is_empty() {
-            attributes.push((key, value));
-        }
-    }
-
-    let element = Element {
-        name,
-        attributes,
-        children: Vec::new(),
-    };
-    (element, self_closed, rest)
-}
-
 /// Skip an element whose contents never show, such as `<style>`, through its end tag.
 fn skip_contents<'a>(html: &'a str, name: &str) -> &'a str {
     let closing = format!("</{name}");
@@ -197,72 +140,6 @@ fn skip_contents<'a>(html: &'a str, name: &str) -> &'a str {
         .find(&closing)
         .and_then(|start| html[start..].find('>').map(|end| &html[start + end + 1..]))
         .unwrap_or("")
-}
-
-/// Decode character references: numeric ones, and the named ones email markup uses.
-pub(crate) fn decode(text: &str) -> String {
-    if !text.contains('&') {
-        return text.to_owned();
-    }
-
-    let mut decoded = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find('&') {
-        decoded.push_str(&rest[..start]);
-        rest = &rest[start..];
-        let reference = rest[1..]
-            .find(';')
-            .filter(|end| *end <= 10)
-            .and_then(|end| character(&rest[1..=end]).map(|c| (c, end + 2)));
-        match reference {
-            Some((c, length)) => {
-                decoded.push(c);
-                rest = &rest[length..];
-            }
-            None => {
-                decoded.push('&');
-                rest = &rest[1..];
-            }
-        }
-    }
-    decoded.push_str(rest);
-    decoded
-}
-
-fn character(name: &str) -> Option<char> {
-    if let Some(number) = name.strip_prefix('#') {
-        let code = match number.strip_prefix(['x', 'X']) {
-            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-            None => number.parse().ok()?,
-        };
-        return char::from_u32(code);
-    }
-
-    Some(match name {
-        "amp" => '&',
-        "lt" => '<',
-        "gt" => '>',
-        "quot" => '"',
-        "apos" => '\'',
-        "nbsp" => ' ',
-        "copy" => '©',
-        "reg" => '®',
-        "trade" => '™',
-        "mdash" => '—',
-        "ndash" => '–',
-        "hellip" => '…',
-        "lsquo" => '‘',
-        "rsquo" => '’',
-        "ldquo" => '“',
-        "rdquo" => '”',
-        "laquo" => '«',
-        "raquo" => '»',
-        "bull" => '•',
-        "middot" => '·',
-        "euro" => '€',
-        "pound" => '£',
-        _ => return None,
-    })
 }
 
 const BLOCKS: [&str; 22] = [

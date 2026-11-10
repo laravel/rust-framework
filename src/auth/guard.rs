@@ -10,7 +10,7 @@ use subtle::ConstantTimeEq;
 
 use super::{Ability, Authenticatable, ErasedGuard, Provider, Registry, ResolveProvider, SESSION_KEY};
 use crate::cookie::{Cookie, EncryptCookies, QueuedCookies, Removal};
-use crate::crypt::Encrypter;
+use crate::crypt::{Encrypter, hmac};
 use crate::error::{Error, Result};
 use crate::hash::{self, MAX_PASSWORD_BYTES, Password, PasswordHash};
 use crate::http::Request;
@@ -833,7 +833,7 @@ impl<'a, U: Authenticatable> IntoFuture for PendingAttempt<'a, U> {
 
 /// A keyed hash of the user's password hash, which changes whenever the password does.
 fn fingerprint<U: Authenticatable>(user: &U, key: &[u8]) -> String {
-    super::sign(key, password_hash(user))
+    hmac::sign(key, [password_hash(user)])
 }
 
 fn fingerprint_matches<U: Authenticatable>(state: &Stateful<U>, user: &U, fingerprint: &str) -> bool {

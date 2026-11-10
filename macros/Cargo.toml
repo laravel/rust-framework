@@ -19,5 +19,8 @@ quote = "1"
 regex = "1"
 syn = { version = "2", default-features = false, features = ["derive", "full", "parsing", "proc-macro", "printing", "visit-mut"] }
 
+[dev-dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+
 [lints.clippy]
 all = { level = "warn", priority = -1 }

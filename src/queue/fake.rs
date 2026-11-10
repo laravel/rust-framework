@@ -76,7 +76,7 @@ impl QueueFake {
     ///
     /// The first call switches from all jobs to a selection, and further calls add jobs.
     /// Configure the selection before dispatching jobs.
-    #[must_use = "Keep the selected queue fake alive while exercising the application."]
+    #[must_use = "keep the selected queue fake alive while exercising the application"]
     pub fn only<J: Job>(self) -> Self {
         self.recording
             .state()
@@ -88,7 +88,7 @@ impl QueueFake {
 
     /// Fake every job except these, which are pushed normally without being recorded. Further
     /// calls add jobs. Configure the selection before dispatching jobs.
-    #[must_use = "Keep the selected queue fake alive while exercising the application."]
+    #[must_use = "keep the selected queue fake alive while exercising the application"]
     pub fn except<J: Job>(self) -> Self {
         self.recording.state().except.insert(J::NAME);
         self

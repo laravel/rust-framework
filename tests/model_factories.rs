@@ -405,6 +405,44 @@ async fn recycle_gives_every_factory_the_same_parent() -> laravel::Result<()> {
 }
 
 #[tokio::test]
+async fn recycle_replaces_the_parent_that_a_factory_given_to_for_would_create() -> laravel::Result<()> {
+    app()
+        .scope(async || {
+            migrate().await?;
+            let users = User::factory().count(3).create().await?;
+
+            let post = Post::factory()
+                .recycle(&users[0])
+                .for_(Post::user, User::factory())
+                .create()
+                .await?;
+            let posts = Post::factory()
+                .count(10)
+                .for_(Post::user, User::factory())
+                .recycle(&users)
+                .create()
+                .await?;
+            Post::factory()
+                .count(2)
+                .for_(Post::user, User::factory())
+                .recycle(&users[0])
+                .insert()
+                .await?;
+
+            assert_eq!(post.user_id, users[0].id);
+            assert!(
+                posts.iter().all(|post| post.user_id == posts[0].user_id),
+                "every row of a create belongs to one recycled user"
+            );
+            assert_eq!(count("users").await?, 3);
+            assert_eq!(count("posts").await?, 13);
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn after_creating_runs_with_the_loaded_model_and_can_roll_back() -> laravel::Result<()> {
     app()
         .scope(async || {

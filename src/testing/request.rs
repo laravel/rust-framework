@@ -468,13 +468,15 @@ impl TestRequest {
 
         let mut body = Vec::new();
         for (name, value) in fields {
+            let name = escape_name(&name);
             body.extend_from_slice(
                 format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
                     .as_bytes(),
             );
         }
         for (name, attachment) in std::mem::take(&mut self.attachments) {
-            let (file_name, content_type) = (&attachment.file_name, attachment.content_type());
+            let (name, file_name) = (escape_name(&name), escape_name(&attachment.file_name));
+            let content_type = attachment.content_type();
             let contents = attachment
                 .read(&self.application.config().app.base_path)
                 .await
@@ -743,6 +745,11 @@ struct RequestCookie {
 }
 
 const MAX_REDIRECTS: usize = 10;
+
+// Browsers escape these characters, so a name can't end its `Content-Disposition` value early...
+fn escape_name(name: &str) -> String {
+    name.replace('"', "%22").replace('\r', "%0D").replace('\n', "%0A")
+}
 
 impl IntoFuture for TestRequest {
     type Output = TestResponse;

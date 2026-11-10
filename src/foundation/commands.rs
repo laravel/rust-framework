@@ -29,6 +29,8 @@ impl ServiceProvider for ConsoleServiceProvider {
         crate::db::migrations::register_commands(commands);
         #[cfg(feature = "openapi")]
         crate::openapi::register_commands(commands);
+        #[cfg(feature = "database")]
+        crate::db::seeders::register(commands);
     }
 }
 
@@ -44,7 +46,7 @@ struct Serve {
     port: Option<u16>,
 }
 
-#[crate::console::command]
+#[crate::console::command(long_running)]
 impl Serve {
     async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<u8> {
         if console.is_captured() {

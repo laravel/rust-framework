@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Authenticatable, Provider, Registry};
 use crate::cache::{CacheManager, Repository};
-use crate::crypt::Encrypter;
+use crate::crypt::{Encrypter, hmac};
 use crate::error::{Error, Result};
 use crate::hash::{self, Password};
 use crate::mail::{self, Address, Mailable, Message};
@@ -194,7 +194,7 @@ impl<U: Authenticatable> Passwords<U> {
 
         let token = token()?;
         let entry = Entry {
-            hash: super::sign(self.encrypter.key(), &signed_value(&token, email)),
+            hash: hmac::sign(self.encrypter.key(), [signed_value(&token, email)]),
             created: now,
         };
         self.cache.put(&key, entry, LIFETIME).await?;

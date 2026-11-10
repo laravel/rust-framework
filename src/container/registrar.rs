@@ -104,6 +104,8 @@ pub struct Registrar {
     pub(crate) ticks: Ticks,
     #[cfg(feature = "database")]
     pub(crate) migrations: crate::db::Migrations,
+    #[cfg(feature = "database")]
+    pub(crate) seeders: crate::db::seeders::Seeders,
     /// The crates whose services have been discovered.
     discovered_crates: HashSet<String>,
     /// While a crate is discovered, which of its registrations bound each key, to catch two binding the same one.
@@ -136,6 +138,8 @@ impl Registrar {
             ticks: Ticks::default(),
             #[cfg(feature = "database")]
             migrations: crate::db::Migrations::default(),
+            #[cfg(feature = "database")]
+            seeders: crate::db::seeders::Seeders::default(),
             discovered_crates: HashSet::new(),
             discovering: None,
             conflicts: Vec::new(),
@@ -518,7 +522,9 @@ impl Registrar {
     /// Discovers and registers a crate's [`#[singleton]`](macro@super::singleton) functions and [`#[derive(Service)]`](derive@super::Service)
     /// types, its [`#[listener]`](crate::event::listener) functions, its
     /// [command functions](macro@crate::console::command), and its
-    /// [`#[schedule::tasks]`](macro@crate::schedule::tasks) functions.
+    /// [`#[schedule::tasks]`](macro@crate::schedule::tasks) functions. It leaves out the crate's
+    /// [`#[seeder]`](macro@crate::db::seeder) functions, which only the application discovers, with
+    /// [`with_seeders`](crate::foundation::ApplicationBuilder::with_seeders).
     ///
     /// Applications discover the `app` crate automatically. They register its services after
     /// providers register theirs and before `with_services` callbacks, and its listeners as

@@ -9,11 +9,12 @@ use laravel::db;
 use laravel::event::{Event, listener};
 use laravel::model::{Created, HasMany, Updated, create, model, update};
 use laravel::queue::{self, Batch, Queueable, callback, job};
-use laravel::testing::{MakesConsoleRequests, TestCommandResult};
+use laravel::testing::{MakesConsoleRequests, RunsJobs, TestCommandResult};
 use serde_json::{Value, json};
 
 use crate::queue::Records;
 use crate::queue::database::{create_failed_table, create_table};
+use crate::queue_batches::create_batch_tables;
 use crate::support::TempDir;
 
 #[model]
@@ -392,12 +393,11 @@ async fn a_missing_row_fails_the_job_for_good_naming_the_model_and_keys() {
 async fn delete_when_missing_models_deletes_the_job_instead() {
     let (_directory, app) = application("queue-models-delete").await;
     let (_, _, posts) = seed(&app).await;
-    app.scope(async || {
-        let post = Some(posts[1].clone());
-        Forget { post, posts }.dispatch().await
-    })
-    .await
-    .unwrap();
+    let forget = || Forget {
+        post: Some(posts[1].clone()),
+        posts: posts.clone(),
+    };
+    app.scope(async || forget().dispatch().await).await.unwrap();
     statement(&app, "DELETE FROM posts WHERE id = 1").await;
 
     work(&app).await.assert_successful();
@@ -405,6 +405,46 @@ async fn delete_when_missing_models_deletes_the_job_instead() {
     assert_eq!(records(&app).await, Vec::<String>::new());
     assert_eq!(queued(&app).await, Vec::<Value>::new());
     assert_eq!(failed_errors(&app).await, Vec::<String>::new());
+    app.job(forget()).await.assert_deleted();
+}
+
+#[tokio::test]
+async fn a_chain_whose_job_is_deleted_for_missing_models_lets_its_batch_finish() {
+    let (_directory, app) = application("queue-models-batched-chain").await;
+    let (taylor, abigail, posts) = seed(&app).await;
+    let id = app
+        .scope(async || {
+            let connection = db::default_connection()?;
+            for table in create_batch_tables(connection.driver()) {
+                connection.query(table).statement().await?;
+            }
+            let forget = Forget {
+                post: Some(posts[0].clone()),
+                posts: Vec::new(),
+            };
+            let announce = Announce {
+                author: abigail,
+                readers: Vec::new(),
+            };
+
+            queue::batch([queue::chain((forget, announce))])
+                .then(Celebrate { user: taylor })
+                .await
+        })
+        .await
+        .unwrap();
+    statement(&app, "DELETE FROM posts").await;
+
+    work(&app).await.assert_successful();
+
+    let batch = app.scope(async || queue::find_batch(id).await).await.unwrap().unwrap();
+    assert_eq!((batch.pending_jobs(), batch.failed_jobs()), (0, 0), "{batch:?}");
+    assert!(batch.is_finished(), "{batch:?}");
+    assert_eq!(
+        records(&app).await,
+        ["celebrate Taylor"],
+        "the rest of the chain doesn't run"
+    );
 }
 
 #[tokio::test]

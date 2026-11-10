@@ -26,7 +26,6 @@ use crate::http::{Request, Response, header};
 /// the form's file inputs. It doesn't read `_method` from a URL-encoded body that has no
 /// `Content-Length` or is over the global [`LimitBody`](super::LimitBody), 2 MB by default. For
 /// those requests, send the header, or `_method` in the query string.
-
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SpoofMethods;
 

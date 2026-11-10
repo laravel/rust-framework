@@ -3,7 +3,7 @@ use quote::{quote, quote_spanned};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
-use syn::{Expr, ExprLit, FnArg, ImplItem, ImplItemFn, ItemImpl, Lit, Meta, Token, Type};
+use syn::{Expr, ExprLit, FnArg, ImplItemFn, ItemImpl, Lit, Meta, Token, Type};
 
 use crate::queue::{self, Provided};
 use crate::syntax;
@@ -124,10 +124,7 @@ impl Options {
 
     /// The `NAME` and `options` items of a job, or of a queued listener's job.
     pub(crate) fn items(&self, ident: &syn::Ident) -> TokenStream {
-        let name = self.name.as_ref().map_or_else(
-            || quote!(::std::concat!(::std::module_path!(), "::", ::std::stringify!(#ident))),
-            |name| quote!(#name),
-        );
+        let name = syntax::registered_name(self.name(), ident);
         let setters = &self.setters;
 
         quote! {
@@ -276,10 +273,7 @@ fn debounce_id(ty: &Type, implementation: &ItemImpl, options: &Options) -> syn::
 }
 
 fn borrowing_method<'a>(implementation: &'a ItemImpl, name: &str) -> syn::Result<Option<&'a ImplItemFn>> {
-    let Some(method) = implementation.items.iter().find_map(|item| match item {
-        ImplItem::Fn(method) if method.sig.ident == name => Some(method),
-        _ => None,
-    }) else {
+    let Some(method) = syntax::method(implementation, name) else {
         return Ok(None);
     };
 

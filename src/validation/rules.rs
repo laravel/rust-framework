@@ -996,8 +996,8 @@ impl Rule {
         Self(Kind::UrlSchemes(schemes.into_iter().map(Into::into).collect()))
     }
 
-    /// Require at least this many entries in an array or object. Other values fail with the `array`
-    /// message.
+    /// Require at least this many entries in an array or object, or this many uploaded files. Other
+    /// values fail with the `array` message.
     ///
     /// ```
     /// use laravel::validation::{Rule, Rules};
@@ -1008,8 +1008,8 @@ impl Rule {
         Self(Kind::MinItems(min))
     }
 
-    /// Allow at most this many entries in an array or object. Other values fail with the `array`
-    /// message.
+    /// Allow at most this many entries in an array or object, or this many uploaded files. Other
+    /// values fail with the `array` message.
     #[must_use]
     pub const fn max_items(max: usize) -> Self {
         Self(Kind::MaxItems(max))

@@ -85,7 +85,8 @@ pub(super) async fn drop_all(connection: &AnyConnection) -> Result<()> {
 }
 
 /// The connection's views and tables, as quoted identifiers. On PostgreSQL, those in every schema
-/// on the search path, except PostGIS's `spatial_ref_sys` table.
+/// on the search path, except PostGIS's `spatial_ref_sys` table. On SQLite, a virtual table but not
+/// its shadow tables, which SQLite drops with it.
 async fn objects(connection: &AnyConnection) -> Result<(Vec<String>, Vec<String>)> {
     let sql = match connection.driver() {
         Driver::Postgres => {
@@ -100,8 +101,9 @@ async fn objects(connection: &AnyConnection) -> Result<(Vec<String>, Vec<String>
              AND table_type IN ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW') ORDER BY name"
         }
         Driver::Sqlite => {
-            "SELECT '\"' || REPLACE(name, '\"', '\"\"') || '\"' AS name, type = 'view' AS is_view FROM sqlite_master \
-             WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name"
+            "SELECT '\"' || REPLACE(name, '\"', '\"\"') || '\"' AS name, type = 'view' AS is_view \
+             FROM pragma_table_list WHERE schema = 'main' AND type IN ('table', 'virtual', 'view') \
+             AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name"
         }
     };
     let rows = connection.query(sql).use_write_connection().select().await?;

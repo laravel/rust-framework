@@ -8,14 +8,14 @@ use super::Field;
 use super::messages::{Message, display_value};
 
 pub(super) fn min_items(field: &Field<'_>, min: usize) -> Option<Message> {
-    collection_len(field.value).map_or_else(
+    item_count(field).map_or_else(
         || Some(Message::rule("array")),
         |len| (len < min).then(|| Message::rule("min_items").with("min", min.to_string())),
     )
 }
 
 pub(super) fn max_items(field: &Field<'_>, max: usize) -> Option<Message> {
-    collection_len(field.value).map_or_else(
+    item_count(field).map_or_else(
         || Some(Message::rule("array")),
         |len| (len > max).then(|| Message::rule("max_items").with("max", max.to_string())),
     )
@@ -98,11 +98,15 @@ fn is_list(value: Option<&Value>) -> bool {
     }
 }
 
-fn collection_len(value: Option<&Value>) -> Option<usize> {
-    match value? {
-        Value::Array(items) => Some(items.len()),
-        Value::Object(items) => Some(items.len()),
-        _ => None,
+/// The number of items in the field's list, or of its uploaded files, as for `photos[]`.
+fn item_count(field: &Field<'_>) -> Option<usize> {
+    match field.value {
+        Some(Value::Array(items)) => Some(items.len()),
+        Some(Value::Object(items)) => Some(items.len()),
+        _ => {
+            let files = field.request?.files(field.name).len();
+            (files > 0).then_some(files)
+        }
     }
 }
 

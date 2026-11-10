@@ -77,7 +77,7 @@ impl EventFake {
     /// # events.assert_dispatched::<OrderPlaced>();
     /// # }));
     /// ```
-    #[must_use = "Keep the selected event fake alive while exercising the application."]
+    #[must_use = "keep the selected event fake alive while exercising the application"]
     pub fn only<E: Send + Sync + 'static>(self) -> Self {
         self.recording
             .state()
@@ -102,7 +102,7 @@ impl EventFake {
     /// # events.assert_dispatched::<OrderPlaced>();
     /// # }));
     /// ```
-    #[must_use = "Keep the selected event fake alive while exercising the application."]
+    #[must_use = "keep the selected event fake alive while exercising the application"]
     pub fn except<E: Send + Sync + 'static>(self) -> Self {
         self.recording.state().except.insert(TypeId::of::<E>());
         self

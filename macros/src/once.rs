@@ -1,5 +1,6 @@
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
+use syn::spanned::Spanned;
 use syn::{FnArg, ItemFn, Pat, Type};
 
 use crate::syntax;
@@ -45,11 +46,19 @@ pub(crate) fn expand(function: ItemFn) -> syn::Result<TokenStream> {
     let output = &signature.output;
     let body = &function.block;
 
+    // rustc checks the bounds at the call and again at the `.await`, and reports them once per span...
+    let span = syntax::output_span(signature);
     // A closure rather than a nested function, so the body can still name the impl's `Self`.
     let call = if bindings.is_empty() {
-        quote!(::laravel::once(async || #output #body).await)
+        quote_spanned!(span=> ::laravel::once(async || #output #body).await)
     } else {
-        quote!(::laravel::once_for((#(#bindings,)*), async |(#(#patterns,)*): (#(#types,)*)| #output #body).await)
+        // A key is reported at its argument's type, and resolves where the parameter it names does...
+        let keys = bindings.iter().zip(&types).map(|(binding, ty)| {
+            let mut key = binding.clone();
+            key.set_span(ty.span().resolved_at(binding.span()));
+            key
+        });
+        quote_spanned!(span=> ::laravel::once_for((#(#keys,)*), async |(#(#patterns,)*): (#(#types,)*)| #output #body).await)
     };
 
     Ok(quote! {
@@ -103,6 +112,29 @@ mod tests {
             let error = expand(syn::parse_str(input).unwrap()).unwrap_err();
             assert!(error.to_string().contains(message), "{input}: {error}");
         }
+    }
+
+    #[test]
+    fn a_result_that_cant_be_cloned_is_reported_once_at_the_return_type() {
+        let input = "async fn find(id: u64) -> Team { Team }";
+        let output = expand(syn::parse_str(input).unwrap()).unwrap();
+
+        for ident in ["once_for", "await"] {
+            assert_eq!(
+                syntax::columns(output.clone(), ident),
+                [input.find("Team").unwrap()],
+                "`{ident}`"
+            );
+        }
+    }
+
+    #[test]
+    fn an_argument_that_cant_be_hashed_is_reported_at_its_type() {
+        let input = "async fn find(id: u64, filter: Filter) -> User { User }";
+        let output = expand(syn::parse_str(input).unwrap()).unwrap();
+
+        let (name, ty) = (input.find("filter").unwrap(), input.find("Filter").unwrap());
+        assert_eq!(syntax::columns(output, "filter"), [name, ty, name]);
     }
 
     #[test]

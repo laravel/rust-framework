@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use cliclack::Theme;
 
 use crate::console::color::Colors;
-use crate::console::theme::ConsoleTheme;
+use crate::console::theme::{ConsoleTheme, template_literal};
 
 /// Changes the label and hint of the bar that [`Console::progress_each`](super::Console::progress_each)
 /// advances.
@@ -121,8 +121,7 @@ impl ProgressUpdate {
                 .force_styling(Colors::stderr() != Colors::Plain)
                 .apply_to(hint)
                 .to_string();
-            // Hints are literal template text, so braces must not become indicatif fields...
-            let hint = hint.replace('{', "{{").replace('}', "}}");
+            let hint = template_literal(&hint);
             let hint = hint
                 .lines()
                 .map(|line| format!("  {line}"))

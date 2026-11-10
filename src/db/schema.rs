@@ -33,8 +33,8 @@ use futures_util::future::BoxFuture;
 
 use self::compile::Step;
 use crate::Result;
+use crate::db::identifier::TableName;
 use crate::db::sqlx::AssertSqlSafe;
-use crate::db::template::TableName;
 use crate::db::transaction::ManagedTransaction;
 use crate::db::{AnyConnection, AnyQuery, AnyTransaction, Driver};
 
@@ -198,6 +198,10 @@ impl<'a> Schema<'a> {
     /// broken. PostgreSQL can't turn checks off, so it defers to the commit only the foreign keys
     /// created `deferrable`. There, `truncate` removes the referencing rows itself.
     ///
+    /// Inside a transaction on the connection, such as a seeder's, the callback runs in a
+    /// savepoint, and the checks are off until it ends. Then they're on again, and on PostgreSQL the
+    /// deferred references are checked.
+    ///
     /// ```no_run
     /// # async fn example(db: &laravel::db::AnyConnection) -> laravel::Result<()> {
     /// use laravel::db;
@@ -214,43 +218,50 @@ impl<'a> Schema<'a> {
     /// # Errors
     ///
     /// Returns the callback's error, or an error when the transaction can't begin, its references
-    /// fail the check, or it can't commit. Also returns an error on a transaction's schema, or on a
-    /// connection with a transaction open, because the checks can't change there. Call it on the
-    /// connection's schema outside the transaction.
+    /// fail the check, or it can't commit. Also returns an error on a transaction's schema, where
+    /// the checks can't change. Call it on the connection's schema instead.
     pub async fn without_foreign_key_constraints<T>(
         self,
         callback: impl AsyncFnOnce(&mut AnyTransaction<'_>) -> Result<T>,
     ) -> Result<T> {
-        let inside = || {
-            crate::abort_with(
+        let On::Connection(any) = self.on else {
+            return Err(crate::abort_with(
                 500,
-                "foreign key checks can't change inside a transaction; call \
-                 `without_foreign_key_constraints` outside it, on the connection's schema",
-            )
+                "foreign key checks can't change on a transaction's schema; call \
+                 `without_foreign_key_constraints` on the connection's schema, such as \
+                 `db::default_connection()?.schema()`",
+            ));
         };
-        let On::Connection(connection) = self.on else {
-            return Err(inside());
-        };
-        match connection {
+        match any {
             #[cfg(feature = "database-postgres")]
-            AnyConnection::Postgres(connection) => {
+            AnyConnection::Postgres(connection) if connection.joined(None)?.is_none() => {
                 let mut tx = AnyTransaction::from(connection.begin().await?);
                 tx.query("set constraints all deferred").statement().await?;
                 finish(tx, Verify::Nothing, callback).await
+            }
+            #[cfg(feature = "database-postgres")]
+            AnyConnection::Postgres(_) => {
+                let checks = ("SET CONSTRAINTS ALL DEFERRED", "SET CONSTRAINTS ALL IMMEDIATE");
+                in_transaction(any, checks, Verify::Nothing, callback).await
             }
             #[cfg(feature = "database-mysql")]
             AnyConnection::MySql(connection) if connection.joined(None)?.is_none() => {
                 without_checks(connection, Verify::Nothing, callback).await
             }
+            #[cfg(feature = "database-mysql")]
+            AnyConnection::MySql(_) => {
+                let checks = ("SET FOREIGN_KEY_CHECKS = 0", "SET FOREIGN_KEY_CHECKS = 1");
+                in_transaction(any, checks, Verify::Nothing, callback).await
+            }
             #[cfg(feature = "database-sqlite")]
             AnyConnection::Sqlite(connection) if connection.joined(None)?.is_none() => {
                 without_checks(connection, Verify::References, callback).await
             }
-            #[cfg_attr(
-                not(any(feature = "database-mysql", feature = "database-sqlite")),
-                expect(unreachable_patterns, reason = "only PostgreSQL is enabled")
-            )]
-            _ => Err(inside()),
+            #[cfg(feature = "database-sqlite")]
+            AnyConnection::Sqlite(_) => {
+                let checks = ("PRAGMA defer_foreign_keys = ON", "PRAGMA defer_foreign_keys = OFF");
+                in_transaction(any, checks, Verify::References, callback).await
+            }
         }
     }
 
@@ -414,6 +425,31 @@ where
         Some(off) => off.restore().await,
         None => Ok(()),
     };
+    let value = result?;
+    restored?;
+    Ok(value)
+}
+
+/// Run `callback` in a savepoint of the transaction open on `connection`, with the checks off
+/// between the `(off, on)` statements, which change only the transaction's connection. Turning
+/// PostgreSQL's checks back on checks the references the callback deferred.
+async fn in_transaction<T>(
+    connection: &AnyConnection,
+    (off, on): (&'static str, &'static str),
+    verify: Verify,
+    callback: impl AsyncFnOnce(&mut AnyTransaction<'_>) -> Result<T>,
+) -> Result<T> {
+    connection.query(off).statement().await?;
+    let result = connection
+        .transaction(async |tx| {
+            let value = callback(tx).await?;
+            if verify == Verify::References {
+                check_foreign_keys(tx).await?;
+            }
+            Ok(value)
+        })
+        .await;
+    let restored = connection.query(on).statement().await;
     let value = result?;
     restored?;
     Ok(value)

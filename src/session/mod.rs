@@ -146,7 +146,8 @@ impl Session {
     }
 
     /// The value at a dot-notation key, such as `get::<String>("user.name")`, or `None` when
-    /// the key is missing or its value isn't a `T`.
+    /// the key is missing or its value isn't a `T`. A numeric segment reaches a list's item, as
+    /// in `cart.items.0`.
     #[must_use]
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
         // Clone the value and release the lock before Deserialize can reenter the session...
@@ -184,7 +185,8 @@ impl Session {
         self.store().get(key).is_some()
     }
 
-    /// Store a value at a dot-notation key.
+    /// Store a value at a dot-notation key, creating the nested objects the key names. A
+    /// numeric segment replaces a list's item, or appends one when it's the list's next index.
     ///
     /// A value that can't be serialized as JSON, such as a map with non-string keys, isn't
     /// stored, and `put` logs an error.
@@ -203,7 +205,8 @@ impl Session {
         Some(value)
     }
 
-    /// Remove the value at a dot-notation key.
+    /// Remove the value at a dot-notation key. A list's item becomes `null` instead, so the
+    /// items after it keep their indexes.
     pub fn forget(&self, key: &str) {
         self.store().remove(key);
     }
@@ -383,8 +386,8 @@ impl Store {
         insert(&mut self.attributes, key, value);
     }
 
-    fn remove(&mut self, key: &str) -> Option<Value> {
-        remove(&mut self.attributes, key)
+    fn remove(&mut self, key: &str) {
+        crate::http::input::forget(&mut self.attributes, key);
     }
 
     fn flash_keys(&self, which: &str) -> Vec<String> {
@@ -442,33 +445,40 @@ fn push_unique(keys: &mut Vec<String>, key: &str) {
 
 fn insert(attributes: &mut Map<String, Value>, key: &str, value: Value) {
     let mut segments = key.split('.');
-    let last = segments.next_back().unwrap_or_default();
-    let mut map = attributes;
+    let first = segments.next().unwrap_or_default();
+    let mut slot = attributes.entry(first).or_insert(Value::Null);
 
     for segment in segments {
-        let entry = map.entry(segment).or_insert_with(|| Value::Object(Map::new()));
-        if !entry.is_object() {
-            *entry = Value::Object(Map::new());
-        }
-        let Value::Object(child) = entry else {
-            unreachable!("the entry was just made an object")
-        };
-        map = child;
+        slot = child(slot, segment);
     }
 
-    map.insert(last.to_owned(), value);
+    *slot = value;
 }
 
-fn remove(attributes: &mut Map<String, Value>, key: &str) -> Option<Value> {
-    let mut segments = key.split('.');
-    let last = segments.next_back()?;
-    let mut map = attributes;
+/// The place a path segment names inside a value, created when it's missing. A list keeps its
+/// items when the segment is one of its indexes or the next one. Any other value that isn't an
+/// object becomes one.
+fn child<'a>(value: &'a mut Value, segment: &str) -> &'a mut Value {
+    let index = match &*value {
+        Value::Array(items) => segment.parse::<usize>().ok().filter(|index| *index <= items.len()),
+        _ => None,
+    };
 
-    for segment in segments {
-        map = map.get_mut(segment)?.as_object_mut()?;
+    match (value, index) {
+        (Value::Array(items), Some(index)) => {
+            if index == items.len() {
+                items.push(Value::Null);
+            }
+
+            &mut items[index]
+        }
+        (Value::Object(object), _) => object.entry(segment).or_insert(Value::Null),
+        (value, _) => {
+            *value = Value::Object(Map::new());
+
+            &mut value[segment]
+        }
     }
-
-    map.remove(last)
 }
 
 /// The current session's CSRF token, for a form's `_token` field or the `X-CSRF-TOKEN` header
@@ -541,6 +551,40 @@ mod tests {
         assert_eq!(session.get::<Value>("user"), Some(json!({ "name": "Taylor" })));
         assert_eq!(session.get::<u64>("cart.items.1"), Some(2));
         assert!(session.has("cart.items.0"));
+    }
+
+    #[test]
+    fn dot_notation_writes_reach_list_items() {
+        let session = session();
+        session.put(
+            "cart.items",
+            [
+                json!({ "sku": "a", "quantity": 1 }),
+                json!({ "sku": "b", "quantity": 1 }),
+            ],
+        );
+
+        session.put("cart.items.1.quantity", 3);
+        session.put("cart.items.2", json!({ "sku": "c", "quantity": 1 }));
+
+        assert_eq!(
+            session.get::<Value>("cart.items"),
+            Some(json!([
+                { "sku": "a", "quantity": 1 },
+                { "sku": "b", "quantity": 3 },
+                { "sku": "c", "quantity": 1 },
+            ]))
+        );
+    }
+
+    #[test]
+    fn pulling_a_list_item_clears_it_and_keeps_the_later_indexes() {
+        let session = session();
+        session.put("cart.items", [1, 2, 3]);
+
+        assert_eq!(session.pull::<u64>("cart.items.1"), Some(2));
+        assert_eq!(session.pull::<u64>("cart.items.1"), None);
+        assert_eq!(session.get::<Value>("cart.items"), Some(json!([1, null, 3])));
     }
 
     #[test]

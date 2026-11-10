@@ -146,9 +146,7 @@ impl Application {
     /// Panics when the application fails to boot. Call [`Application::boot`]
     /// first to handle the error instead.
     pub async fn scope<T>(&self, callback: impl AsyncFnOnce() -> T) -> T {
-        if let Err(error) = self.boot().await {
-            panic!("the application failed to boot: {error}");
-        }
+        self.boot_or_panic().await;
 
         Context::new(Arc::clone(&self.shared), None).scope(callback()).await
     }
@@ -178,9 +176,7 @@ impl Application {
     /// Panics when the application fails to boot, when no service provider
     /// registered the service, or when building it fails.
     pub async fn resolve<T: ?Sized + Send + Sync + 'static>(&self) -> Inject<T> {
-        if let Err(error) = self.boot().await {
-            panic!("the application failed to boot: {error}");
-        }
+        self.boot_or_panic().await;
 
         match self.shared.services.resolve().await.map(Inject::from) {
             Ok(service) => service,
@@ -217,13 +213,17 @@ impl Application {
     /// # }
     /// ```
     pub async fn tick(&self, name: &str) -> crate::Result<()> {
-        if let Err(error) = self.boot().await {
-            panic!("the application failed to boot: {error}");
-        }
+        self.boot_or_panic().await;
 
         match crate::task::ticks::run_named(&self.shared, name).await {
             Some(result) => result,
             None => panic!("no tick is named `{name}`"),
+        }
+    }
+
+    async fn boot_or_panic(&self) {
+        if let Err(error) = self.boot().await {
+            panic!("the application failed to boot: {error:#}");
         }
     }
 
@@ -612,6 +612,19 @@ impl ApplicationBuilder {
         self.registration(|app, config| configure(&mut app.commands, config))
     }
 
+    /// Add seeders that `db:seed` can run by name, with the final configuration. Applications
+    /// discover the seeders in their `app` crate. Package providers can't add seeders.
+    ///
+    /// ```
+    /// laravel::Application::configure().with_seeders(|seeders, _| {
+    ///     seeders.discover(env!("CARGO_CRATE_NAME"));
+    /// });
+    /// ```
+    #[cfg(feature = "database")]
+    pub fn with_seeders(self, configure: impl FnOnce(&mut crate::db::Seeders, &Config) + 'static) -> Self {
+        self.registration(|app, config| configure(&mut app.seeders, config))
+    }
+
     /// Append scheduled tasks after every provider's and the application's
     /// [`#[schedule::tasks]`](macro@crate::schedule::tasks) function's, with final configuration.
     /// The application's `schedule:run` command runs due tasks concurrently, unless they're
@@ -670,15 +683,18 @@ impl ApplicationBuilder {
     /// When the application boots, it borrows a numbered copy of the default connection's
     /// database, such as `laravel_test_1`, that no other running test uses. Laravel creates
     /// the copy if it doesn't exist. It rebuilds the copy as `migrate:fresh` does when the
-    /// migrations changed or a previous test committed to it. Each connection runs the test on one
+    /// application has recompiled since the copy was built, or a previous test committed to it.
+    /// Each connection runs the test on one
     /// physical connection, inside a transaction that's never committed. The application's own
     /// transactions are savepoints in it, and `db::after_commit` callbacks run when they commit.
     /// An in-memory SQLite database starts empty, so each test migrates its own.
     ///
     /// Lock files in the temporary directory mark the copies in use, so tests in other threads and
-    /// processes, under `cargo test` or `cargo nextest`, borrow other copies. A changed migration is
-    /// detected from its file alone. After changing code that a migration calls, drop the numbered
-    /// copies, or delete the numbered SQLite files, and the next tests rebuild them.
+    /// processes, under `cargo test` or `cargo nextest`, borrow other copies. Each
+    /// [`migrations!`](crate::db::migrations!) call records a number that's new each time its crate
+    /// compiles, so any change to the application's code, or to a dependency, rebuilds the copies
+    /// on the next run. Editing only the tests doesn't. To rebuild them anyway, such as after
+    /// changing a file that a migration reads, touch a source file such as `src/app.rs`.
     ///
     /// Inside the transaction:
     ///
@@ -702,6 +718,83 @@ impl ApplicationBuilder {
     pub fn refresh_database(self) -> Self {
         self.registration(|app, _| {
             app.instance(crate::db::migrations::refresh::RefreshDatabase);
+        })
+    }
+
+    /// Run a seeder in each test's transaction, when the application boots. Use it with
+    /// [`refresh_database`](Self::refresh_database), in a test application:
+    ///
+    /// ```no_run
+    /// # use laravel::Application;
+    /// # #[laravel::db::seeder] async fn roles() -> laravel::Result<()> { Ok(()) }
+    /// # fn configure() -> laravel::foundation::ApplicationBuilder {
+    /// #     Application::configure().for_testing(env!("CARGO_MANIFEST_DIR")).refresh_database()
+    /// # }
+    /// fn app_with_roles() -> Application {
+    ///     configure().seed(roles).create()
+    /// }
+    /// ```
+    ///
+    /// The seeder's rows roll back with the rest of the test. Any `async fn` that returns
+    /// [`laravel::Result<()>`](crate::Result) works, and a [`#[seeder]`](macro@crate::db::seeder)
+    /// that the database's [`seed_once`](Self::seed_once) seeder already ran doesn't run again.
+    /// Without `refresh_database`, the application fails to boot instead of seeding a database that
+    /// isn't a test's.
+    #[cfg(feature = "database")]
+    pub fn seed<S, F>(self, seeder: S) -> Self
+    where
+        S: FnOnce() -> F + Send + 'static,
+        F: Future<Output = Result<()>> + Send + 'static,
+    {
+        self.booted(move |app| async move {
+            let manager = app.resolve::<crate::db::DatabaseManager>().await?;
+            crate::db::seeders::seed_test(&manager, Box::pin(seeder())).await
+        })
+    }
+
+    /// Seed each test database once, when [`refresh_database`](Self::refresh_database) builds it,
+    /// so every test starts with the seeder's rows in place:
+    ///
+    /// ```no_run
+    /// # use laravel::Application;
+    /// use laravel::foundation::ApplicationBuilder;
+    /// # #[laravel::db::seeder] async fn database() -> laravel::Result<()> { Ok(()) }
+    ///
+    /// pub fn configure() -> ApplicationBuilder {
+    ///     Application::configure()
+    ///         .for_testing(env!("CARGO_MANIFEST_DIR"))
+    ///         .refresh_database()
+    ///         .seed_once(database)
+    /// }
+    /// ```
+    ///
+    /// The seeder runs after the migrations and commits, and each test rolls back only its own
+    /// changes. A test database is rebuilt and seeded again when the application has recompiled,
+    /// as `refresh_database` describes. Each seeder seeds test databases of its own, named after
+    /// it, such as `laravel_test_database_1`, so tests seeded with different seeders run at the
+    /// same time without rebuilding each other's. A later `seed_once` replaces an earlier one.
+    ///
+    /// Without `refresh_database`, the application doesn't start.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `seeder` isn't a function marked [`#[seeder]`](macro@crate::db::seeder), which
+    /// names the test databases.
+    #[cfg(feature = "database")]
+    #[track_caller]
+    pub fn seed_once<S, F>(self, seeder: S) -> Self
+    where
+        S: Fn() -> F,
+        F: Future<Output = Result<()>>,
+    {
+        let Some(seeder) = crate::db::seeders::registered(&seeder) else {
+            panic!(
+                "`seed_once` takes a function marked `#[seeder]`, not `{}`",
+                std::any::type_name::<S>()
+            );
+        };
+        self.registration(move |app, _| {
+            app.instance(crate::db::seeders::SeedOnce(seeder));
         })
     }
 
@@ -836,6 +929,8 @@ fn register(
     registrar.auth.discover("app");
     registrar.commands.discover("app");
     registrar.schedule.discover("app", config);
+    #[cfg(feature = "database")]
+    registrar.seeders.discover("app");
     for register in registrations {
         register(&mut registrar, config);
     }
@@ -880,11 +975,16 @@ fn register(
         let migrations = std::mem::take(&mut registrar.migrations);
         migrations.validate().map_err(StartupError::Migrations)?;
         registrar.instance(migrations);
-        if registrar.is_bound::<crate::db::migrations::refresh::RefreshDatabase>()
-            && config.app.env != crate::config::app::Environment::Testing
-        {
+        let refreshes = registrar.is_bound::<crate::db::migrations::refresh::RefreshDatabase>();
+        if refreshes && config.app.env != crate::config::app::Environment::Testing {
             return Err(StartupError::RefreshDatabase(config.app.env.as_str().to_owned()));
         }
+        if !refreshes && registrar.is_bound::<crate::db::seeders::SeedOnce>() {
+            return Err(StartupError::SeedOnce);
+        }
+        let seeders = std::mem::take(&mut registrar.seeders);
+        seeders.validate().map_err(StartupError::Seeders)?;
+        registrar.instance(seeders);
     }
     registrar.register_events();
 
@@ -1055,6 +1155,12 @@ pub enum StartupError {
     /// drop the tables of a database that isn't a test's.
     #[error("`refresh_database` drops tables, so it only runs when `APP_ENV` is `testing`, not `{0}`")]
     RefreshDatabase(String),
+    /// Two seeders have the same name, or more than one is the default.
+    #[error("the application's seeders are invalid: {0}")]
+    Seeders(String),
+    /// The application calls `seed_once` without `refresh_database`.
+    #[error("`seed_once` seeds the databases that `refresh_database` builds, so it needs `refresh_database` too")]
+    SeedOnce,
     /// Broadcasting selects an undefined connection or invalid Reverb settings.
     #[error("the application's broadcasting is invalid: {0}")]
     Broadcast(String),

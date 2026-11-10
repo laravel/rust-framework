@@ -292,6 +292,24 @@ async fn fresh_drops_every_table_despite_foreign_keys_then_runs_every_migration(
 }
 
 #[tokio::test]
+async fn fresh_drops_a_sqlite_virtual_table_along_with_its_shadow_tables() -> laravel::Result<()> {
+    let app = application("testing", [users()]);
+    app.command("migrate").await.assert_successful();
+    let connection = app.resolve::<DatabaseManager>().await.connection("primary")?;
+    connection
+        .query("CREATE VIRTUAL TABLE users_search USING fts5(email)")
+        .statement()
+        .await?;
+
+    app.command("migrate:fresh").await.assert_successful();
+    assert_eq!(
+        schema(&app, "primary").await?,
+        ["migrations", "users", "users_email_index"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn status_flags_unregistered_and_out_of_order_migrations_and_migrate_runs_them_in_a_new_batch()
 -> laravel::Result<()> {
     let app = application("testing", [users()]);

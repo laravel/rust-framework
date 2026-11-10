@@ -141,9 +141,7 @@ macro_rules! header_methods {
         pub fn with_header<K, V>(mut self, name: K, value: V) -> Self
         where
             K: TryInto<::http::HeaderName>,
-            K::Error: ::std::fmt::Debug,
             V: TryInto<::http::HeaderValue>,
-            V::Error: ::std::fmt::Debug,
         {
             $crate::http::response_headers::insert(&mut self$(.$field)?, name, value);
             self
@@ -152,7 +150,6 @@ macro_rules! header_methods {
         /// Send several headers with the response, as in
         /// `.with_headers([("x-one", "1"), ("x-two", "2")])`. Each replaces any header of the
         /// same name, so of two with one name, the last wins.
-
         ///
         /// A name or value that isn't a valid header fails the response with
         /// a `500` error when it's sent.
@@ -160,9 +157,7 @@ macro_rules! header_methods {
         pub fn with_headers<K, V>(mut self, headers: impl IntoIterator<Item = (K, V)>) -> Self
         where
             K: TryInto<::http::HeaderName>,
-            K::Error: ::std::fmt::Debug,
             V: TryInto<::http::HeaderValue>,
-            V::Error: ::std::fmt::Debug,
         {
             for (name, value) in headers {
                 $crate::http::response_headers::insert(&mut self$(.$field)?, name, value);

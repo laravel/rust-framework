@@ -139,6 +139,24 @@ async fn associated_functions_can_name_self() {
     .await;
 }
 
+macro_rules! lookup {
+    ($name:ident, $key:tt) => {
+        #[laravel::once]
+        async fn $name(key: $key) -> String {
+            key.to_string()
+        }
+    };
+}
+
+lookup!(lookup_by_id, u64);
+
+#[tokio::test]
+async fn a_macro_can_define_a_memoized_function() {
+    let app = app();
+
+    app.scope(async || assert_eq!(lookup_by_id(7).await, "7")).await;
+}
+
 #[laravel::once]
 async fn slow_team() -> laravel::Result<String> {
     laravel::resolve::<Lookups>().await?.0.fetch_add(1, Ordering::SeqCst);

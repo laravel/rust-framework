@@ -1044,6 +1044,17 @@ impl Rules {
         }
     }
 
+    /// Every name of the field that `name` names, by its declared name or an alias.
+    fn names<'a>(&'a self, name: &'a str) -> Vec<&'a str> {
+        self.0
+            .iter()
+            .find(|(declared, definition)| definition.names(declared).any(|known| known == name))
+            .map_or_else(
+                || vec![name],
+                |(declared, definition)| definition.names(declared).collect(),
+            )
+    }
+
     fn label_for(&self, path: &str) -> Option<String> {
         for (declared_name, definition) in &self.0 {
             for name in definition.names(declared_name) {
@@ -1134,11 +1145,13 @@ impl Validation {
         }
     }
 
-    /// The input decoded without each top-level field that failed its rules or doesn't decode. It
-    /// fails when the input still doesn't decode with every failed field left out, and when so many
-    /// fields failed that validation stopped before checking the rest.
+    /// The input decoded without each top-level field that failed its rules or doesn't decode. A
+    /// failed field is left out under every name `rules` gives it, so serde can't read an alias's
+    /// value in its place. It fails when the input still doesn't decode with every failed field
+    /// left out, and when so many fields failed that validation stopped before checking the rest.
     pub(crate) fn without_failed_fields<T>(
         &self,
+        rules: &Rules,
         input: &Map<String, Value>,
         decode: impl Fn(&Map<String, Value>) -> Result<T, InvalidInput>,
     ) -> Result<T, InvalidInput> {
@@ -1146,10 +1159,11 @@ impl Validation {
             return Err(self.errors.clone());
         }
         let fields = |invalid: &InvalidInput| -> Vec<String> {
-            let paths = invalid.errors().keys().map(|path| self.submitted_path(path));
-            paths
-                .map(|path| path.split('.').next().unwrap_or_default().to_owned())
-                .collect()
+            let fields = invalid
+                .errors()
+                .keys()
+                .map(|path| path.split('.').next().unwrap_or_default());
+            fields.flat_map(|field| rules.names(field)).map(str::to_owned).collect()
         };
         let mut input = input.clone();
         let mut failed = fields(&self.errors);

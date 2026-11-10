@@ -1220,7 +1220,7 @@ async fn invalid_writes_fail_before_running() {
     );
     assert_eq!(
         error(users.clone().limit(1).update(values! { name: "b" }).await),
-        "`update` can't use joins, `order_by`, `limit`, or `offset`; filter with a subquery instead"
+        "`update` can't use joins, `having`, `union`, `order_by`, `limit`, or `offset`; filter with a subquery instead"
     );
     assert_eq!(
         error(
@@ -1230,7 +1230,28 @@ async fn invalid_writes_fail_before_running() {
                 .delete()
                 .await
         ),
-        "`delete` can't use joins, `order_by`, `limit`, or `offset`; filter with a subquery instead"
+        "`delete` can't use joins, `having`, `union`, `order_by`, `limit`, or `offset`; filter with a subquery instead"
+    );
+    assert_eq!(
+        error(
+            users
+                .clone()
+                .group_by(["team_id"])
+                .having(col("*").count().gt(1_i64))
+                .delete()
+                .await
+        ),
+        "`delete` can't use joins, `having`, `union`, `order_by`, `limit`, or `offset`; filter with a subquery instead"
+    );
+    assert_eq!(
+        error(
+            users
+                .clone()
+                .union(db::table("admins"))
+                .update(values! { name: "b" })
+                .await
+        ),
+        "`update` can't use joins, `having`, `union`, `order_by`, `limit`, or `offset`; filter with a subquery instead"
     );
     assert_eq!(
         error(users.insert_using([db::raw!("upper(name)")], db::table("people")).await),

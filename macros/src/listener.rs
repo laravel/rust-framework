@@ -4,8 +4,8 @@ use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{
-    Expr, FnArg, GenericArgument, Ident, ImplItem, ImplItemFn, Item, ItemFn, ItemImpl, Meta, PathArguments, Signature,
-    Token, Type,
+    Expr, FnArg, GenericArgument, Ident, ImplItemFn, Item, ItemFn, ItemImpl, Meta, PathArguments, Signature, Token,
+    Type,
 };
 
 use crate::job;
@@ -340,10 +340,7 @@ fn check_function(signature: &Signature) -> syn::Result<()> {
 }
 
 fn function<'a>(implementation: &'a ItemImpl, name: &str, asynchronous: bool) -> syn::Result<Option<&'a ImplItemFn>> {
-    let Some(function) = implementation.items.iter().find_map(|item| match item {
-        ImplItem::Fn(function) if function.sig.ident == name => Some(function),
-        _ => None,
-    }) else {
+    let Some(function) = syntax::method(implementation, name) else {
         return Ok(None);
     };
 

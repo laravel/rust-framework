@@ -145,6 +145,18 @@ fn app() -> Application {
                     let books = Book::query().order_by(Book::id).simple_paginate(3).await?;
                     Ok::<_, laravel::Error>(Json(books))
                 });
+                route.get("/books/every", async || {
+                    let books = db::table("books")
+                        .select(["title"])
+                        .order_by("id")
+                        .paginate::<Row>(u64::MAX)
+                        .await?;
+                    Ok::<_, laravel::Error>(Json(books))
+                });
+                route.get("/books/every/simple", async || {
+                    let books = Book::query().order_by(Book::id).simple_paginate(u64::MAX).await?;
+                    Ok::<_, laravel::Error>(Json(books))
+                });
             });
         })
         .create()
@@ -273,13 +285,43 @@ async fn a_page_past_the_last_page_is_empty() {
     assert_eq!((page["from"].clone(), page["to"].clone()), (Value::Null, Value::Null));
     assert_eq!(page["prev_page_url"], "http://localhost/books?page=8");
 
-    // Offsets past the largest a database takes, an `i64`, are empty pages too, not query errors...
+    // Pages stop at `u32::MAX`, so a page past it is an empty page too...
     for path in [
         "/books?page=4000000000000000000",
         "/books/simple?page=4000000000000000000",
     ] {
         let far = app.get(path).await.assert_ok().json();
         assert_eq!(far["data"], serde_json::json!([]), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn the_largest_page_size_puts_every_row_on_the_first_page() {
+    let app = app();
+    seed(&app).await;
+
+    // Limits and offsets past the largest a database takes, an `i64`, aren't query errors...
+    for path in ["/books/every", "/books/every/simple"] {
+        let first = app.get(path).await.assert_ok().json();
+        assert_eq!(first["data"].as_array().map(Vec::len), Some(7), "{path}");
+
+        let second = app.get(format!("{path}?page=2")).await.assert_ok().json();
+        assert_eq!(second["data"], json!([]), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_manual_paginator_holds_the_largest_page_a_request_can_ask_for() {
+    let app = app();
+
+    for page in ["9223372036854775807", "18446744073709551615", "4294967296"] {
+        let manual = app.get(format!("/books/manual?page={page}")).await.assert_ok().json();
+
+        assert_eq!(
+            (manual["current_page"].clone(), manual["from"].clone()),
+            (json!(4_294_967_295_u64), json!(12_884_901_883_u64)),
+            "page={page}"
+        );
     }
 }
 

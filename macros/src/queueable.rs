@@ -1,7 +1,8 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
+use syn::ext::IdentExt;
 use syn::spanned::Spanned;
-use syn::{Attribute, Data, DeriveInput, ExprPath, Fields, Index, LitStr, Token};
+use syn::{Attribute, Data, DeriveInput, ExprPath, Fields, Ident, Index, LitStr, Token, Type};
 
 const SUPPORTED: &str = "a field may take `default`, `default = \"..\"`, `rename = \"..\"`, and `alias = \"..\"`";
 
@@ -60,6 +61,12 @@ fn path_name(path: &syn::Path) -> String {
     quote!(#path).to_string().replace(' ', "")
 }
 
+/// A `Field<T>` method's name, spanned at the field's type: the compiler reports a type that is
+/// neither a model nor serializable where the method is called.
+fn at_type(method: &str, ty: &Type) -> Ident {
+    Ident::new(method, ty.span())
+}
+
 /// `#[derive(Queueable)]`: store each field through `ModelField` when its type is a model, an
 /// `Option` or a `Vec` of them, and through `SerdeField` otherwise, chosen by autoref
 /// specialization on `&Field<T>`.
@@ -107,31 +114,30 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 let ident = field.ident.as_ref().expect("a named field");
                 let ty = &field.ty;
                 let attributes = FieldAttributes::parse(&field.attrs)?;
-                let key = attributes
-                    .rename
-                    .unwrap_or_else(|| ident.to_string().trim_start_matches("r#").to_owned());
+                let key = attributes.rename.unwrap_or_else(|| ident.unraw().to_string());
                 let names = std::iter::once(&key).chain(&attributes.aliases);
-                let pending = format_ident!("__laravel_field_{}", ident.to_string().trim_start_matches("r#"));
+                let pending = format_ident!("__laravel_field_{}", ident.unraw());
                 let field = quote!((&#queueable::Field::<#ty>::new()));
+                let [store, collect, kind] = ["store", "collect", "kind"].map(|method| at_type(method, ty));
                 let missing = match attributes.default {
-                    None => quote!(#field.collect(::core::option::Option::None, #key, __laravel_rows)?),
+                    None => quote!(#field.#collect(::core::option::Option::None, #key, __laravel_rows)?),
                     Some(Missing::Trait) => {
                         let default = quote_spanned!(ty.span()=> ::laravel::queue::__queueable::__default::<#ty, _>);
-                        quote!(#default(#field.kind()))
+                        quote!(#default(#field.#kind()))
                     }
                     Some(Missing::Path(path)) => {
                         let default =
                             quote_spanned!(ty.span()=> ::laravel::queue::__queueable::__default_with::<#ty, _>);
-                        quote!(#default(#field.kind(), #path))
+                        quote!(#default(#field.#kind(), #path))
                     }
                 };
                 stores.push(quote! {
-                    __laravel_fields.insert(::std::string::String::from(#key), #field.store(&self.#ident, #key, __laravel_rows)?);
+                    __laravel_fields.insert(::std::string::String::from(#key), #field.#store(&self.#ident, #key, __laravel_rows)?);
                 });
                 collects.push(quote! {
                     let #pending = match __laravel_fields.take_any(&[#(#names),*]) {
                         ::core::option::Option::Some(__laravel_value) => {
-                            #field.collect(::core::option::Option::Some(__laravel_value), #key, __laravel_rows)?
+                            #field.#collect(::core::option::Option::Some(__laravel_value), #key, __laravel_rows)?
                         }
                         ::core::option::Option::None => #missing,
                     };
@@ -167,6 +173,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             }
             let indices: Vec<_> = (0..fields.unnamed.len()).map(Index::from).collect();
             let types: Vec<_> = fields.unnamed.iter().map(|field| &field.ty).collect();
+            let store = types.iter().map(|ty| at_type("store", ty));
+            let collect = types.iter().map(|ty| at_type("collect", ty));
             let keys: Vec<_> = (0..fields.unnamed.len()).map(|index| index.to_string()).collect();
             let pending: Vec<_> = (0..fields.unnamed.len())
                 .map(|index| format_ident!("__laravel_{index}"))
@@ -175,14 +183,14 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             (
                 quote! {
                     ::core::result::Result::Ok(#queueable::Value::Array(::std::vec![
-                        #((&#queueable::Field::<#types>::new()).store(&self.#indices, #keys, __laravel_rows)?),*
+                        #((&#queueable::Field::<#types>::new()).#store(&self.#indices, #keys, __laravel_rows)?),*
                     ]))
                 },
                 quote! {
                     let mut __laravel_fields = #queueable::Fields::array(__laravel_stored, #len)?;
                     #(
                         let #pending = (&#queueable::Field::<#types>::new())
-                            .collect(__laravel_fields.take(#keys), #keys, __laravel_rows)?;
+                            .#collect(__laravel_fields.take(#keys), #keys, __laravel_rows)?;
                     )*
                     ::core::result::Result::Ok(#queueable::Pending::models(move |__laravel_rows| #name(
                         #(#pending.finish(__laravel_rows)),*
@@ -238,6 +246,20 @@ mod tests {
     fn generic_structs_and_enums_are_rejected() {
         assert!(error("struct Job<T> { value: T }").contains("can't be generic"));
         assert!(error("enum Job { A }").contains("only for structs"));
+    }
+
+    #[test]
+    fn a_field_that_cant_be_stored_is_reported_at_its_type() {
+        for input in ["struct Send { report: Report }", "struct Send(Report);"] {
+            let output = expand(syn::parse_str(input).unwrap()).unwrap();
+            let column = input.find("Report").unwrap();
+
+            for method in ["store", "collect"] {
+                let mut columns = crate::syntax::columns(output.clone(), method);
+                columns.dedup();
+                assert_eq!(columns, [column], "{input}: `{method}`");
+            }
+        }
     }
 
     #[test]

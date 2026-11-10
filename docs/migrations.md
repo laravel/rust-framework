@@ -181,6 +181,12 @@ cargo run -- migrate:fresh
 
 `migrate:fresh` drops tables that no migration created too, and deletes all of their data, so don't run it against a database that another application shares.
 
+To fill the rebuilt database, pass `--seed`, which runs your [default seeder](seeding.md) after the migrations. `--seeder=posts` runs another seeder instead:
+
+```shell
+cargo run -- migrate:fresh --seed
+```
+
 <a name="choosing-a-connection"></a>
 ### Choosing a connection
 

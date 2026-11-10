@@ -20,10 +20,11 @@ use crate::time::ExactDuration;
 /// The connections need the `redis` feature. Reading configuration opens no connection.
 ///
 /// ```
-/// use laravel::config::Env;
 /// use laravel::config::redis::{ConnectionConfig, Redis};
+/// use laravel::config::{self, Env};
 ///
-/// pub fn config(env: &Env) -> Redis {
+/// #[config::section]
+/// fn redis(env: &Env) -> Redis {
 ///     let mut redis = Redis::from_env(env);
 ///
 ///     redis.add_connection("reports", ConnectionConfig::new("redis://reports.internal:6379").database(2));

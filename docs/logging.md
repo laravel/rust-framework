@@ -188,7 +188,7 @@ Work outside a request gets a span of its own. Every console command runs inside
 INFO command{command=reports:generate}: app::reports: Generating the monthly report
 ```
 
-Long-running commands, such as `serve`, `schedule:work`, and `queue:work`, have no span of their own. Instead, each request, [scheduled task](scheduling.md), and [queued job](queues.md) they run has its own span. A scheduled task's `scheduled_task` span carries its description, and a job's `job` span carries its ID, name, connection, queue, and attempt.
+[Long-running commands](console.md#long-running-commands), such as `serve`, `schedule:work`, and `queue:work`, have no span of their own. Instead, each request, [scheduled task](scheduling.md), and [queued job](queues.md) they run has its own span. A scheduled task's `scheduled_task` span carries its description, and a job's `job` span carries its ID, name, connection, queue, and attempt.
 
 <a name="adding-context"></a>
 ### Adding context

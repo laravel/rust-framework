@@ -184,7 +184,7 @@ impl Application {
             self.check_auth_pages().map_err(std::io::Error::other)?;
             self.boot()
                 .await
-                .map_err(|error| std::io::Error::other(error.for_boot("the application failed to boot".to_owned())))?;
+                .map_err(|error| std::io::Error::other(error.for_boot("the application failed to boot")))?;
 
             let listener = tokio::net::TcpListener::bind(address).await?;
             self.serve_on(listener, console, shutdown_signal()).await

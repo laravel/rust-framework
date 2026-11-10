@@ -26,7 +26,7 @@ const PRUNE_BATCH: u64 = 1000;
 impl DatabaseStore {
     pub(super) fn new(database: Arc<DatabaseManager>, config: &DatabaseStoreConfig) -> Result<Arc<Self>> {
         for table in [&config.table, &config.lock_table] {
-            if !crate::db::template::is_identifier_path(table) {
+            if !crate::db::identifier::is_identifier_path(table) {
                 return Err(crate::abort_with(
                     500,
                     format!(

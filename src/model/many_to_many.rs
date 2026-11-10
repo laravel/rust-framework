@@ -285,7 +285,7 @@ impl<P: Model, N: Model> ManyToMany<P, N> {
             let attached = changes
                 .attached
                 .iter()
-                .map(|key| (key.clone(), values.get(key).cloned().flatten()))
+                .map(|key| (key.clone(), values.remove(key).flatten()))
                 .collect();
             relation.insert_rows(attached, location).await?;
             for key in &changes.updated {

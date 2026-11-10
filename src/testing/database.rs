@@ -7,8 +7,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::Application;
+use crate::db::identifier::{is_identifier_path, quote};
 use crate::db::sqlx::AssertSqlSafe;
-use crate::db::template::{is_identifier_path, quote};
 use crate::db::{AnyConnection, DatabaseManager, Driver};
 use crate::model::Model;
 use crate::numeric::Decimal;
@@ -67,6 +67,31 @@ const SHOWN_ROWS: usize = 5;
 /// Each method panics when the table or a column isn't an identifier, or the columns aren't an object.
 /// Awaiting the assertion panics when it fails, or when the connection or table can't be read.
 pub trait InteractsWithDatabase {
+    /// Run a seeder in the test's transaction, so its rows roll back when the test ends:
+    ///
+    /// ```no_run
+    /// # use laravel::testing::InteractsWithDatabase;
+    /// # #[laravel::db::seeder] async fn posts() -> laravel::Result<()> { Ok(()) }
+    /// # async fn test(app: laravel::Application) {
+    /// app.seed(posts).await;
+    /// # }
+    /// ```
+    ///
+    /// The seeder runs as a seeding run of its own, so each [`#[seeder]`](macro@crate::db::seeder)
+    /// it calls runs once. Those that seeded the test's database with
+    /// [`seed_once`](crate::foundation::ApplicationBuilder::seed_once), or that ran earlier in the
+    /// test, don't run again.
+    ///
+    /// # Panics
+    ///
+    /// Awaiting it panics when the seeder fails, or when the application doesn't
+    /// [refresh the database](crate::foundation::ApplicationBuilder::refresh_database).
+    #[track_caller]
+    fn seed<S, F>(&self, seeder: S) -> impl Future<Output = ()> + Send + 'static
+    where
+        S: FnOnce() -> F + Send + 'static,
+        F: Future<Output = crate::Result<()>> + Send + 'static;
+
     /// Assert that the table has a row whose columns have the given values.
     #[track_caller]
     fn assert_database_has(&self, table: &str, columns: impl Serialize) -> DatabaseAssertion;
@@ -95,6 +120,24 @@ pub trait InteractsWithDatabase {
 }
 
 impl InteractsWithDatabase for Application {
+    #[track_caller]
+    fn seed<S, F>(&self, seeder: S) -> impl Future<Output = ()> + Send + 'static
+    where
+        S: FnOnce() -> F + Send + 'static,
+        F: Future<Output = crate::Result<()>> + Send + 'static,
+    {
+        let application = self.clone();
+        let location = Location::caller();
+        async move {
+            let seeded = application
+                .scope(async move || crate::db::seeders::seed_test(&crate::db::manager(), Box::pin(seeder())).await)
+                .await;
+            if let Err(error) = seeded {
+                panic!("seeding the test's database failed: {error:#}\n\nat {location}");
+            }
+        }
+    }
+
     #[track_caller]
     fn assert_database_has(&self, table: &str, columns: impl Serialize) -> DatabaseAssertion {
         DatabaseAssertion::new(self, table, Expectation::Has(column_values(columns)))

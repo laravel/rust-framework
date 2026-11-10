@@ -404,7 +404,7 @@ table.drop_constrained_foreign_id("author_id");
 <a name="turning-foreign-key-checks-off"></a>
 ### Turning foreign key checks off
 
-When you truncate or seed tables, foreign keys can force an awkward order. `without_foreign_key_constraints` runs your work in a transaction with the checks off, and turns them back on when the transaction ends, even if the work fails. Call it on a connection, outside any transaction, such as in a seeder or a console command:
+When you truncate or seed tables, foreign keys can force an awkward order. `without_foreign_key_constraints` runs your work in a transaction with the checks off, and turns them back on when the transaction ends, even if the work fails. Call it on a connection's schema, such as in a seeder or a console command:
 
 ```rust
 use laravel::db;

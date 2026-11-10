@@ -26,10 +26,11 @@ use crate::time::ExactDuration;
 /// keys, so two stores that use one table share their values.
 ///
 /// ```
-/// use laravel::config::Env;
 /// use laravel::config::cache::{Cache, DatabaseStore};
+/// use laravel::config::{self, Env};
 ///
-/// pub fn config(env: &Env) -> Cache {
+/// #[config::section]
+/// fn cache(env: &Env) -> Cache {
 ///     let mut cache = Cache::from_env(env);
 ///
 ///     cache.add_store("reports", DatabaseStore::new().connection("reporting").table("report_cache"));
@@ -359,6 +360,7 @@ impl From<DatabaseStore> for StoreConfig {
 ///
 /// Flushing the store runs `FLUSHDB` on its connection's database, which removes every key in it.
 /// Keep locks on another connection's database, as the default does, so flushing keeps them.
+/// When both connections use one database, a value and a lock with the same name are one key.
 ///
 /// ```
 /// use laravel::config::cache::RedisStore;

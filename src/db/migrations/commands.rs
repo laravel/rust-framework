@@ -12,6 +12,7 @@ use crate::console::theme::Tone;
 use crate::console::{Commands, Console, clap};
 use crate::container::Inject;
 use crate::db::DatabaseManager;
+use crate::db::seeders::{self, Seeders};
 use crate::str::Str;
 
 pub(crate) fn register(commands: &mut Commands) {
@@ -134,6 +135,8 @@ struct Migrate {
     /// Run without asking for confirmation in production.
     #[arg(long)]
     force: bool,
+    #[command(flatten)]
+    seed: SeedAfter,
 }
 
 #[crate::console::command]
@@ -142,8 +145,10 @@ impl Migrate {
         self,
         manager: Inject<DatabaseManager>,
         migrations: Inject<Migrations>,
+        seeders: Inject<Seeders>,
         console: &mut Console,
     ) -> Result<u8> {
+        let seeder = self.seed.seeder(&seeders)?;
         if !confirmed(self.force, console).await? {
             return Ok(1);
         }
@@ -153,7 +158,11 @@ impl Migrate {
             if !create_missing_database(&manager, &migrator, self.force, console).await? {
                 return Ok(1);
             }
-            migrate(&migrator, console).await.map(|()| 0)
+            migrate(&migrator, console).await?;
+            if let Some(seeder) = seeder {
+                seeders::seed(seeder, console).await?;
+            }
+            Ok(0)
         })
         .await
     }
@@ -169,6 +178,8 @@ struct Fresh {
     /// Run without asking for confirmation in production.
     #[arg(long)]
     force: bool,
+    #[command(flatten)]
+    seed: SeedAfter,
 }
 
 #[crate::console::command]
@@ -177,8 +188,10 @@ impl Fresh {
         self,
         manager: Inject<DatabaseManager>,
         migrations: Inject<Migrations>,
+        seeders: Inject<Seeders>,
         console: &mut Console,
     ) -> Result<u8> {
+        let seeder = self.seed.seeder(&seeders)?;
         if !confirmed(self.force, console).await? {
             return Ok(1);
         }
@@ -190,9 +203,34 @@ impl Fresh {
             }
             console.step("Dropping all tables...");
             drop_all(&migrator.connection).await?;
-            migrate(&migrator, console).await.map(|()| 0)
+            migrate(&migrator, console).await?;
+            if let Some(seeder) = seeder {
+                seeders::seed(seeder, console).await?;
+            }
+            Ok(0)
         })
         .await
+    }
+}
+
+/// The seeding options of `migrate` and `migrate:fresh`.
+#[derive(clap::Args)]
+struct SeedAfter {
+    /// Run the default seeder after migrating.
+    #[arg(long)]
+    seed: bool,
+    /// Run this seeder after migrating, instead of the default.
+    #[arg(long, value_name = "SEEDER")]
+    seeder: Option<String>,
+}
+
+impl SeedAfter {
+    /// The seeder to run, looked up before anything connects, so a misspelled name fails first.
+    fn seeder(&self, seeders: &Seeders) -> Result<Option<&'static seeders::__Seeder>> {
+        match (self.seed, self.seeder.as_deref()) {
+            (false, None) => Ok(None),
+            (_, name) => seeders.find(name).map(Some),
+        }
     }
 }
 
@@ -325,16 +363,20 @@ fn migrator<'m>(manager: &DatabaseManager, database: Option<&str>, migrations: &
     Ok(Migrator { connection, migrations })
 }
 
-/// Make `--database` the default connection while migrations run, so a connection-free
-/// `db::query!` in a migration uses it too.
-async fn on_database<F: Future>(manager: &DatabaseManager, database: Option<String>, future: F) -> F::Output {
+/// Make `--database` the default connection while migrations or seeders run, so a connection-free
+/// `db::query!` in them uses it too.
+pub(in crate::db) async fn on_database<F: Future>(
+    manager: &DatabaseManager,
+    database: Option<String>,
+    future: F,
+) -> F::Output {
     match database {
         Some(name) => manager.using_connection(name, future).await,
         None => future.await,
     }
 }
 
-async fn confirmed(force: bool, console: &mut Console) -> Result<bool> {
+pub(in crate::db) async fn confirmed(force: bool, console: &mut Console) -> Result<bool> {
     if force || !crate::config().app.env.is_production() {
         return Ok(true);
     }

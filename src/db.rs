@@ -39,6 +39,7 @@ pub(crate) mod callbacks;
 mod connection;
 pub(crate) mod defaults;
 mod diagnostics;
+pub(crate) mod identifier;
 mod literal;
 pub(crate) mod migrations;
 mod neutral;
@@ -46,7 +47,7 @@ mod pools;
 mod query;
 pub(crate) mod routing;
 pub mod schema;
-pub(crate) mod template;
+pub(crate) mod seeders;
 mod transaction;
 
 use std::collections::BTreeMap;
@@ -87,6 +88,8 @@ pub use self::neutral::{
     EncodedJson, FromRow, JsonElement, Nullable, Value,
 };
 pub use self::query::{Query, ResultSet};
+#[doc(hidden)]
+pub use self::seeders::{__Seeder, __seed, Seeders};
 pub use self::transaction::Transaction;
 pub use crate::__db_values as values;
 /// Derive binding and decoding for a fieldless enum, stored as text.
@@ -322,6 +325,50 @@ pub use laravel_rust_macros::query;
 /// let fragment = laravel::db::raw!(String::from("votes > 1"));
 /// ```
 pub use laravel_rust_macros::raw;
+/// Mark an async function as a seeder, which fills the database with rows.
+///
+/// A seeder takes no parameters and returns [`laravel::Result<()>`](crate::Result). Its name is the
+/// function's name. Applications discover the seeders in their `app` crate, and `db:seed` runs one
+/// by name, or the one marked `default` without a name:
+///
+/// ```no_run
+/// use laravel::db::seeder;
+///
+/// #[seeder]
+/// pub async fn roles() -> laravel::Result<()> {
+///     laravel::db::query!("INSERT INTO roles (name) VALUES ('admin'), ('editor')")
+///         .insert()
+///         .await?;
+///
+///     Ok(())
+/// }
+///
+/// #[seeder(default, without_events)]
+/// pub async fn database() -> laravel::Result<()> {
+///     roles().await?;
+///
+///     Ok(())
+/// }
+/// ```
+///
+/// `db:seed`, `migrate --seed`, and the testing helpers start a seeding run: one transaction on the
+/// default connection, which a failure rolls back. Within a run, a seeder that's called again
+/// returns `Ok(())` without running, so each seeder may call the seeders it depends on. Called
+/// outside a run, such as from a console command, a seeder runs every time.
+///
+/// The options:
+///
+/// - `default` marks the seeder that `db:seed` and `migrate --seed` run without a name.
+/// - `without_events` runs the seeder, and every seeder it calls, inside
+///   [`model::without_events`](crate::model::without_events).
+///
+/// A package's seeders aren't discovered, even when its provider calls
+/// [`Registrar::discover`](crate::container::Registrar::discover). Call them from the application's
+/// seeders, or pass them to the testing helpers. To discover another crate's seeders, such as an
+/// application's with another library name, use
+/// [`with_seeders`](crate::foundation::ApplicationBuilder::with_seeders). Two discovered seeders with
+/// one name, or two defaults, stop the application from starting.
+pub use laravel_rust_macros::seeder;
 #[doc(hidden)]
 pub use serde::Serialize as __Serialize;
 #[doc(hidden)]
@@ -1016,6 +1063,7 @@ impl ServiceProvider for DatabaseServiceProvider {
         }
         let manager = app.resolve::<DatabaseManager>().await?;
         let migrations = app.resolve::<Migrations>().await?;
-        migrations::refresh::refresh(&manager, &migrations).await
+        let seed = app.built::<seeders::SeedOnce>().map(|seed| seed.0);
+        migrations::refresh::refresh(&manager, &migrations, seed).await
     }
 }

@@ -473,7 +473,7 @@ impl Head {
 #[track_caller]
 pub fn merge(head: impl Into<Head>) {
     let context = Context::expect("laravel::head::merge()");
-    // The conversion is application code, so it runs before the head's lock is taken.
+    // The conversion is application code, so it runs before the head's lock is taken...
     let head = head.into();
 
     let merged = context.change_head(|request| {

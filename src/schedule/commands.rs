@@ -475,7 +475,7 @@ impl ClearCache {
 #[command(name = "schedule:work")]
 struct Work;
 
-#[crate::console::command]
+#[crate::console::command(long_running)]
 impl Work {
     async fn handle(self, app: &Application, console: &mut Console) -> Result<u8> {
         if console.is_captured() {

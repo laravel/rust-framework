@@ -68,7 +68,7 @@
 //! single byte range. On S3, a request whose object changes between the size check and the read
 //! fails rather than sending bytes with wrong range headers.
 //!
-//! A [fake] disk without a mount, such as a faked S3 disk, still generates URLs: `url`
+//! A [fake](fake()) disk without a mount, such as a faked S3 disk, still generates URLs: `url`
 //! returns an application URL under the disk's name, such as `https://example.com/s3/avatar.png`,
 //! and temporary URLs add `expires` and `operation` parameters without a signature. The
 //! application doesn't serve them.
@@ -251,12 +251,10 @@ impl StorageManager {
         if registry.resolved {
             return Err(error::unsupported("install storage fakes before resolving disks"));
         }
-        if !self.config.disks.contains_key(name) {
-            return Err(error::unknown_disk(name));
-        }
         let config = match self.config.disks.get(name) {
             Some(DiskConfig::Local(config)) => Some(config),
-            _ => None,
+            Some(_) => None,
+            None => return Err(error::unknown_disk(name)),
         };
         let local = Local::fake(Fake::new(name)?, config);
         let disk = Disk(Arc::new(Backend::Store(Store::Local(Arc::new(local)))));

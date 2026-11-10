@@ -77,7 +77,7 @@ impl Ticks {
         H: Callback<Args>,
         H::Output: CallbackResult,
     {
-        self.push(Tick {
+        self.ticks.push_mut(Tick {
             name: None,
             description: container::describe::<H>(Location::caller()),
             interval: crate::clock::exact_duration(interval),
@@ -87,11 +87,6 @@ impl Ticks {
             dependencies: H::dependencies(),
             call: container::boxed(callback),
         })
-    }
-
-    fn push(&mut self, tick: Tick) -> &mut Tick {
-        self.ticks.push(tick);
-        self.ticks.last_mut().expect("the tick was just added")
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {

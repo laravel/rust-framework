@@ -54,7 +54,7 @@ impl Object for TemplateAttributes {
                 self.0.merge(defaults)
             }
             "only" | "except" => {
-                let names = names(args)?;
+                let names = super::strings(args)?;
                 let names: Vec<&str> = names.iter().map(String::as_str).collect();
                 if method == "only" {
                     self.0.only(&names)
@@ -79,21 +79,6 @@ impl Object for TemplateAttributes {
         };
         Ok(Value::from_object(Self(attributes)))
     }
-}
-
-fn names(args: &[Value]) -> Result<Vec<String>, Error> {
-    let mut names = Vec::new();
-    for arg in args {
-        match arg.as_str() {
-            Some(name) => names.push(name.to_owned()),
-            None => {
-                for name in arg.try_iter()? {
-                    names.push(name.to_string());
-                }
-            }
-        }
-    }
-    Ok(names)
 }
 
 fn insert_map(attributes: &mut Attributes, map: &Value) -> Result<(), Error> {

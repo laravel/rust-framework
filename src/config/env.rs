@@ -191,9 +191,7 @@ impl Env {
     }
 
     fn value(&self, key: &str) -> Option<&str> {
-        let value = self.vars.get(key).filter(|value| !is_blank(value))?;
-
-        Some(unquote(value)).filter(|value| !value.is_empty())
+        Some(unquote(self.vars.get(key)?)).filter(|value| !is_blank(value))
     }
 
     fn record(&self, key: &str, message: String) {
@@ -321,6 +319,8 @@ mod tests {
     #[case("NULL")]
     #[case("empty")]
     #[case("(empty)")]
+    #[case::quoted("\"null\"")]
+    #[case::single_quoted("'(empty)'")]
     fn null_and_empty_are_no_value(#[case] value: &str) {
         assert_eq!(
             Env::from_iter([("SESSION_DOMAIN", value)]).get::<String>("SESSION_DOMAIN"),

@@ -22,10 +22,11 @@ use crate::time::ExactDuration;
 /// `TELNYX_MESSAGING_PROFILE_ID`. Reading the configuration doesn't contact Telnyx.
 ///
 /// ```
-/// use laravel::config::Env;
 /// use laravel::config::sms::{Sms, Telnyx};
+/// use laravel::config::{self, Env};
 ///
-/// pub fn config(env: &Env) -> Sms {
+/// #[config::section]
+/// fn sms(env: &Env) -> Sms {
 ///     let mut sms = Sms::from_env(env);
 ///
 ///     sms.add_sender("alerts", Telnyx::new("KEY_ALERTS").messaging_profile_id("4001..."));

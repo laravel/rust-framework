@@ -1,4 +1,4 @@
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use quote::{quote, quote_spanned};
 use syn::parse::Parser;
 use syn::spanned::Spanned;
@@ -38,7 +38,14 @@ pub(crate) fn expand_singleton(args: TokenStream, function: ItemFn) -> syn::Resu
     }
 
     let name = &signature.ident;
-    let register = register(quote!(#name(#(#dependencies),*).await), &contracts, false);
+    // The attribute's hygiene at the return type, where rustc reports the mismatch without suggesting an edit...
+    let output = Span::call_site().located_at(syntax::output_span(signature));
+    let build = quote_spanned! {output=>
+        let __laravel_service = #name(#(#dependencies),*).await;
+        let __laravel_service: ::laravel::Result<_> = __laravel_service;
+        __laravel_service
+    };
+    let register = register(build, &contracts, false);
 
     Ok(quote! {
         #function
@@ -179,6 +186,16 @@ mod tests {
             let error = expand_singleton(TokenStream::new(), syn::parse_str(input).unwrap()).unwrap_err();
             assert!(error.to_string().contains(message), "{error}");
         }
+    }
+
+    #[test]
+    fn a_function_that_doesnt_return_a_result_is_reported_at_its_return_type() {
+        let input = "async fn stripe(mailer: Inject<Mailer>) -> Stripe { todo!() }";
+        let output = expand_singleton(TokenStream::new(), syn::parse_str(input).unwrap()).unwrap();
+
+        let mut columns = syntax::columns(output, "__laravel_service");
+        columns.dedup();
+        assert_eq!(columns, [input.find("Stripe").unwrap()]);
     }
 
     #[test]

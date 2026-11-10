@@ -499,6 +499,16 @@ async fn appears(path: &Path) {
 }
 
 #[tokio::test]
+#[should_panic(
+    expected = "`laravel::process::Process::run()` can only be used inside the application: while it handles a \
+                request or runs a command, in `Application::scope`, or in a task spawned with \
+                `laravel::task::spawn` (called at tests/processes.rs:"
+)]
+async fn running_outside_the_application_panics() {
+    let _ = process::run(["true"]).await;
+}
+
+#[tokio::test]
 async fn missing_programs_fail_to_start() {
     let root = TempDir::new("process-missing");
     let app = app(&root);

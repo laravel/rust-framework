@@ -80,7 +80,8 @@ const MAX_ROWS: u64 = i64::MAX as u64;
 
 /// The page the current request asks for in its `page` query parameter, read as
 /// [`paginate`](crate::db::Builder::paginate) reads it, for building a [`Paginator`] yourself. A
-/// missing page, or one that isn't a whole number of at least 1, is page 1.
+/// missing page, or one that isn't a whole number of at least 1, is page 1. Pages stop at
+/// `u32::MAX`, so an offset such as `(page - 1) * 15` can't overflow.
 ///
 /// ```
 /// assert_eq!(laravel::pagination::current_page(), 1);
@@ -89,8 +90,14 @@ pub fn current_page() -> u64 {
     page_number(Urls::current("page").requested())
 }
 
+/// The last page a paginator can hold. It keeps the offset of every page within what a database
+/// takes, for any page size under two billion.
+const MAX_PAGE: u64 = u32::MAX as u64;
+
 fn page_number(requested: Option<&str>) -> u64 {
-    requested.and_then(|page| page.parse::<u64>().ok()).unwrap_or(1).max(1)
+    requested
+        .and_then(|page| page.parse::<u64>().ok())
+        .map_or(1, |page| page.clamp(1, MAX_PAGE))
 }
 
 /// Which page a paginator holds.
@@ -102,7 +109,8 @@ struct Pages {
 }
 
 impl Pages {
-    /// The page that `requested` names. A page that isn't a whole number of at least 1 is page 1.
+    /// The page that `requested` names. A page that isn't a whole number of at least 1 is page 1,
+    /// and a page past `MAX_PAGE` is that page.
     fn new(urls: Urls, requested: Option<&str>, per_page: u64) -> Self {
         Self {
             current: page_number(requested),
@@ -218,8 +226,8 @@ impl Urls {
 
 impl<T> Paginator<T> {
     /// A paginator for one page of items, out of `total` items. Page URLs start from the current
-    /// request's URL, or the application's URL outside a request. Page numbers and page sizes
-    /// have a minimum of 1.
+    /// request's URL, or the application's URL outside a request. Page numbers run from 1 to
+    /// `u32::MAX`, and page sizes have a minimum of 1.
     ///
     /// ```
     /// use laravel::pagination::Paginator;

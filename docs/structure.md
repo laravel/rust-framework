@@ -29,9 +29,11 @@ A new application starts with these files, leaving out lockfiles and tool settin
 ├── package.json
 ├── vite.config.ts
 ├── database/
-│   └── migrations/
-│       ├── 0001_01_01_000000_create_users_table.rs
-│       └── 0001_01_01_000001_create_jobs_table.rs
+│   ├── migrations/
+│   │   ├── 0001_01_01_000000_create_users_table.rs
+│   │   └── 0001_01_01_000001_create_jobs_table.rs
+│   └── seeders/
+│       └── mod.rs
 ├── public/
 │   └── favicon.ico
 ├── resources/
@@ -102,6 +104,7 @@ A few more paths appear as you work, and Git ignores them: Cargo's build output 
 | `package.json` | Your frontend dependencies and the npm scripts, such as `npm run dev`. |
 | `vite.config.ts` | Vite's configuration: its plugins, your frontend's entry point, and the formatting and lint rules that `npm run check` applies. |
 | `database/migrations/` | Your [migrations](migrations.md), one Rust file per change. |
+| `database/seeders/` | Your [seeders](seeding.md), which fill a database with rows. `src/lib.rs` mounts it as the `seeders` module. |
 | `src/` | Your application's [Rust code](#the-src-directory). |
 | `resources/` | Your [frontend's source](#the-resources-directory), such as page components and styles. |
 | `public/` | Files your application serves as they are, such as `favicon.ico` and the assets in `public/build/`. A route with the same path takes precedence. |

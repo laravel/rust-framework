@@ -29,6 +29,8 @@
 //!
 //! See [Encryption](https://github.com/laravel/rust-framework/blob/main/docs/encryption.md).
 
+pub(crate) mod hmac;
+
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -40,10 +42,8 @@ use aes_gcm::aead::{AeadInOut, KeyInit, Nonce, Tag};
 use aes_gcm::{Aes128Gcm, Aes256Gcm};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use hmac::{Hmac, Mac};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 
 use crate::config::app::App;
 use crate::context::Context;
@@ -167,7 +167,13 @@ impl Cipher {
         }
     }
 
-    const fn validate_key(self, key: &[u8]) -> Result<(), KeyError> {
+    /// The key's bytes, decoded when the key is `base64:...`, once they're the cipher's key size.
+    fn parse_key(self, key: &[u8]) -> Result<Vec<u8>, KeyError> {
+        let key = match key.strip_prefix(b"base64:") {
+            Some(encoded) => BASE64.decode(encoded).map_err(|_| KeyError::InvalidEncoding)?,
+            None => key.to_vec(),
+        };
+
         if key.len() != self.key_size() {
             return Err(KeyError::InvalidLength {
                 cipher: self,
@@ -175,7 +181,7 @@ impl Cipher {
             });
         }
 
-        Ok(())
+        Ok(key)
     }
 
     const fn iv_size(self) -> usize {
@@ -231,11 +237,8 @@ impl Encrypter {
     ///
     /// Fails when a `base64:` key isn't valid base64, or the key isn't the cipher's key size.
     pub fn new(key: impl AsRef<[u8]>, cipher: Cipher) -> Result<Self, KeyError> {
-        let key = parse_key(key.as_ref())?;
-        cipher.validate_key(&key)?;
-
         Ok(Self {
-            keys: Arc::from([key]),
+            keys: Arc::from([cipher.parse_key(key.as_ref())?]),
             cipher,
         })
     }
@@ -246,22 +249,20 @@ impl Encrypter {
     ///
     /// Fails when there's no key, or the key or a previous key isn't valid for the cipher.
     pub fn from_config(app: &App) -> Result<Self, KeyError> {
-        let key = parse_key(app.key.as_deref().ok_or(KeyError::Missing)?.as_bytes())?;
-        app.cipher.validate_key(&key)?;
-
+        let cipher = app.cipher;
+        let key = cipher.parse_key(app.key.as_deref().ok_or(KeyError::Missing)?.as_bytes());
         let previous = app.previous_keys.iter().enumerate().map(|(index, previous)| {
-            parse_key(previous.as_bytes())
-                .ok()
-                .filter(|previous| app.cipher.validate_key(previous).is_ok())
-                .ok_or(KeyError::InvalidPreviousKey {
-                    cipher: app.cipher,
+            cipher
+                .parse_key(previous.as_bytes())
+                .map_err(|_| KeyError::InvalidPreviousKey {
+                    cipher,
                     position: index + 1,
                 })
         });
 
         Ok(Self {
-            keys: std::iter::once(Ok(key)).chain(previous).collect::<Result<_, _>>()?,
-            cipher: app.cipher,
+            keys: std::iter::once(key).chain(previous).collect::<Result<_, _>>()?,
+            cipher,
         })
     }
 
@@ -357,7 +358,7 @@ impl Encrypter {
         let mac = if self.cipher.is_aead() {
             String::new()
         } else {
-            mac(self.key(), &iv, &value)
+            hmac::sign(self.key(), [&iv, &value])
         };
 
         Ok(Payload {
@@ -405,10 +406,9 @@ impl Encrypter {
             return Err(DecryptError::Failed);
         }
 
-        let mac = hex::decode(&payload.mac).map_err(|_| DecryptError::InvalidMac)?;
         let key = self
             .keys()
-            .find(|key| verify_mac(key, &payload.iv, &payload.value, &mac))
+            .find(|key| hmac::verify(key, [&payload.iv, &payload.value], &payload.mac))
             .ok_or(DecryptError::InvalidMac)?;
 
         cbc_decrypt::<C>(key, iv, ciphertext).ok_or(DecryptError::Failed)
@@ -472,37 +472,11 @@ impl Payload {
     }
 }
 
-fn parse_key(key: &[u8]) -> Result<Vec<u8>, KeyError> {
-    key.strip_prefix(b"base64:").map_or_else(
-        || Ok(key.to_vec()),
-        |encoded| BASE64.decode(encoded).map_err(|_| KeyError::InvalidEncoding),
-    )
-}
-
 fn random_bytes(length: usize) -> Result<Vec<u8>, EncryptError> {
     let mut bytes = vec![0; length];
     getrandom::fill(&mut bytes).map_err(EncryptError::Random)?;
 
     Ok(bytes)
-}
-
-type HmacSha256 = Hmac<Sha256>;
-
-fn mac(key: &[u8], iv: &str, value: &str) -> String {
-    let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(key).expect("HMAC accepts keys of any length");
-    mac.update(iv.as_bytes());
-    mac.update(value.as_bytes());
-
-    hex::encode(mac.finalize().into_bytes())
-}
-
-/// Verify a MAC in constant time.
-fn verify_mac(key: &[u8], iv: &str, value: &str, expected: &[u8]) -> bool {
-    let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(key).expect("HMAC accepts keys of any length");
-    mac.update(iv.as_bytes());
-    mac.update(value.as_bytes());
-
-    mac.verify_slice(expected).is_ok()
 }
 
 fn cbc_encrypt<C>(key: &[u8], iv: &[u8], plaintext: &[u8]) -> Vec<u8>

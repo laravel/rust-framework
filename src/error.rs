@@ -244,7 +244,7 @@ impl Error {
 
     /// The error, with context, as a startup failure: a server error without
     /// headers, whatever its status.
-    pub(crate) fn for_boot(self, context: String) -> Self {
+    pub(crate) fn for_boot(self, context: impl fmt::Display) -> Self {
         let mut error = self.context(context);
         error.status = Some(StatusCode::INTERNAL_SERVER_ERROR);
         error.headers = None;

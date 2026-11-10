@@ -200,7 +200,7 @@ impl Application {
 
         tracing::subscriber::set_global_default(tracing_subscriber::registry().with(layers))
             .map_err(|_| LoggingError::AlreadyInstalled)?;
-        // An application that installed its own `log` logger keeps receiving `log` records there.
+        // An application that installed its own `log` logger keeps receiving `log` records there...
         if log::set_logger(&LogBridge).is_ok() {
             log::set_max_level(LevelFilter::current().as_log());
         }
@@ -255,7 +255,7 @@ impl log::Log for LogBridge {
 
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
-            // Always `Ok`: it dispatches rather than writes.
+            // Always `Ok`: it dispatches rather than writes...
             let _ = tracing_log::format_trace(record);
         }
     }

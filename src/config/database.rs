@@ -17,10 +17,11 @@ use crate::time::ExactDuration;
 /// Reading configuration opens no database.
 ///
 /// ```
-/// use laravel::config::Env;
 /// use laravel::config::database::{ConnectionConfig, Database};
+/// use laravel::config::{self, Env};
 ///
-/// pub fn config(env: &Env) -> Database {
+/// #[config::section]
+/// fn database(env: &Env) -> Database {
 ///     let mut database = Database::from_env(env);
 ///
 ///     database.add_connection("reporting", ConnectionConfig::new("sqlite://storage/app/reporting.sqlite?mode=rwc"));
@@ -62,10 +63,11 @@ impl Database {
     /// after defining the default connection:
     ///
     /// ```
-    /// use laravel::config::Env;
     /// use laravel::config::database::{ConnectionConfig, Database};
+    /// use laravel::config::{self, Env};
     ///
-    /// pub fn config(env: &Env) -> Database {
+    /// #[config::section]
+    /// fn database(env: &Env) -> Database {
     ///     let mut database = Database::from_env(env);
     ///
     ///     database

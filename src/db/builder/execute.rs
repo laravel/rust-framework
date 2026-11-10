@@ -140,8 +140,8 @@ impl Builder {
     /// # Errors
     /// Fails when the query has no `order_by`, orders by an expression that isn't a column or an
     /// alias, doesn't select an ordered column, or has a `union`, and when a fetched row holds NULL
-    /// in an ordered column. Also fails when the connection can't be
-    /// resolved, or on query or mapping errors.
+    /// in an ordered column. Also fails when the connection can't be resolved, or on query or
+    /// mapping errors.
     #[track_caller]
     pub fn cursor_paginate<T: FromRow + Send + 'static>(&self, per_page: u64) -> Paginate<CursorPaginator<T>> {
         let query = self.clone().called_at(self.call_site());
@@ -228,8 +228,9 @@ impl Builder {
         Box::pin(async move { Ok(values.await?.into_iter().next().flatten()) })
     }
 
-    /// Run the query and return one column of every row. Use `Option<T>` when the column can be NULL. When the query's select
-    /// returns the column, such as an alias, the query keeps its select.
+    /// Run the query and return one column of every row. Use `Option<T>` when the column can be
+    /// NULL. When the query's select returns the column, such as an alias, the query keeps its
+    /// select.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -799,8 +800,8 @@ impl<M> Builder<M> {
     /// ```
     ///
     /// # Errors
-    /// Fails when `values` is empty, when the query has joins, an ordering, a limit, or an offset,
-    /// or on query errors.
+    /// Fails when `values` is empty, when the query has joins, a `having`, a union, an ordering, a
+    /// limit, or an offset, or on query errors.
     #[track_caller]
     pub fn update(&self, mut values: Values) -> impl Future<Output = Result<u64>> + use<M> {
         self.timestamps.updating(&mut values);
@@ -886,7 +887,8 @@ impl<M> Builder<M> {
     /// Delete matching rows and return how many were deleted.
     ///
     /// # Errors
-    /// Fails when the query has joins, an ordering, a limit, or an offset, or on query errors.
+    /// Fails when the query has joins, a `having`, a union, an ordering, a limit, or an offset, or on
+    /// query errors.
     #[track_caller]
     pub fn delete(&self) -> impl Future<Output = Result<u64>> + use<M> {
         let query = self.prepare(Statement::Delete(&self.select));

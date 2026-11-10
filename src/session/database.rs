@@ -4,7 +4,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use super::middleware::Backend;
 use super::{Identity, SessionStore, Write};
 use crate::container::Registrar;
-use crate::db::template::is_identifier_path;
+use crate::db::identifier::is_identifier_path;
 use crate::db::{self, Builder, DatabaseManager, Value, col, values};
 use crate::error::Result;
 

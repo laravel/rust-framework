@@ -18,6 +18,7 @@
 - [Testing errors](#testing-errors)
 - [Testing the database](#testing-the-database)
     - [Refreshing the database](#refreshing-the-database)
+    - [Seeding the database](#seeding-the-database)
     - [Database assertions](#database-assertions)
 - [Faking events, processes, and HTTP requests](#testing-events)
 - [Swapping services](#swapping-services)
@@ -477,7 +478,13 @@ pub fn configure() -> ApplicationBuilder {
 }
 ```
 
-Each test borrows a numbered copy of that database, such as `laravel_test_1`, that no other running test uses, so tests run in parallel. Laravel creates the copies on PostgreSQL and MySQL, so the database user needs permission to create databases. It runs your migrations again when they change.
+Each test borrows a numbered copy of that database, such as `laravel_test_1`, that no other running test uses, so tests run in parallel. Laravel creates the copies on PostgreSQL and MySQL, so the database user needs permission to create databases.
+
+The copies stay between test runs, so your tests don't wait for the migrations every time. When you change your application's code, including a migration, Laravel rebuilds the copies from your migrations. Changing only your tests doesn't. To rebuild the copies anyway, such as after editing a file that a migration reads, touch a source file before you run your tests:
+
+```shell
+touch src/app.rs && cargo test
+```
 
 Each test runs in a transaction that's never committed, so its changes disappear when the test ends. Keep these differences in mind:
 
@@ -486,6 +493,55 @@ Each test runs in a transaction that's never committed, so its changes disappear
 - Rows that a test writes aren't visible to other processes, such as a queue worker you started yourself.
 
 To give a test the rows it needs, create them with [`create!`](models.md#creating-models), as the test in [Acting as a user](#acting-as-a-user) does.
+
+<a name="seeding-the-database"></a>
+### Seeding the database
+
+To give a test the rows that one of your [seeders](seeding.md) writes, call `seed` with the seeder. It runs in the test's transaction, so its rows disappear when the test ends:
+
+```rust
+use app::seeders;
+use laravel::testing::prelude::*;
+
+#[laravel::test]
+async fn the_archive_lists_every_post(app: Application) -> laravel::Result<()> {
+    app.seed(seeders::posts).await;
+
+    app.get("/archive").await.assert_ok().assert_see("Archive");
+
+    Ok(())
+}
+```
+
+When most of your tests need the same rows, such as your roles, seed each test database once instead. Call `seed_once` in `src/testing.rs`:
+
+```rust
+pub fn configure() -> ApplicationBuilder {
+    crate::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .refresh_database()
+        .seed_once(crate::seeders::roles)
+}
+```
+
+The seeder runs once for each copy of the test database, right after the migrations. Each test rolls back only its own changes, so every test starts with the seeded rows, including tests that count or list rows. Like the migrations, the seeder runs again when you change your application's code.
+
+A test may still call `seed` for the rows it adds on top. Seeders that already ran for the copy don't run again, so a test that seeds `users`, which calls `roles`, doesn't create the roles twice.
+
+To run a seeder before every test of a test application, without keeping its rows between tests, call `seed` on the builder:
+
+```rust
+fn app_with_posts() -> Application {
+    app::testing::configure().seed(app::seeders::posts).create()
+}
+
+#[laravel::test(app = app_with_posts)]
+async fn the_archive_paginates(app: Application) {
+    app.get("/archive?page=2").await.assert_ok();
+}
+```
+
+`seed` and `seed_once` need `refresh_database`, so a test can't write seed data to your development database.
 
 <a name="database-assertions"></a>
 ### Database assertions

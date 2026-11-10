@@ -83,7 +83,8 @@ fn tests_that_run_one_after_another_reuse_one_migrated_database() -> laravel::Re
         })?;
     }
 
-    assert_eq!(files(&root), ["database_1.sqlite"]);
+    // This crate's tests compile with `cfg(test)`, so they get the copies for unit tests.
+    assert_eq!(files(&root), ["database_unit_1.sqlite"]);
     Ok(())
 }
 
@@ -108,7 +109,7 @@ fn tests_that_run_at_the_same_time_get_databases_of_their_own() -> laravel::Resu
         Ok(())
     })?;
 
-    assert_eq!(files(&root), ["database_1.sqlite", "database_2.sqlite"]);
+    assert_eq!(files(&root), ["database_unit_1.sqlite", "database_unit_2.sqlite"]);
     Ok(())
 }
 
@@ -138,7 +139,7 @@ fn a_database_that_a_test_committed_to_is_rebuilt_for_the_next_test() -> laravel
 }
 
 #[test]
-fn changed_migrations_rebuild_the_database() -> laravel::Result<()> {
+fn a_new_build_of_the_migrations_rebuilds_the_database() -> laravel::Result<()> {
     let root = TempDir::new("refresh-changed");
     let url = sqlite(&root);
     let tables = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('users', 'audits')";

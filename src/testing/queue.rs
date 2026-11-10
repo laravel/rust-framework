@@ -206,9 +206,12 @@ impl TestJobResult {
     pub const fn error(&self) -> Option<&Error> {
         match &self.outcome {
             Outcome::Failed { error, .. } => Some(error),
-            Outcome::Succeeded | Outcome::Released(_) | Outcome::Deleted | Outcome::Debounced | Outcome::Skipped => {
-                None
-            }
+            Outcome::Succeeded
+            | Outcome::Released(_)
+            | Outcome::Deleted
+            | Outcome::Debounced
+            | Outcome::Skipped
+            | Outcome::MissingModels => None,
         }
     }
 
@@ -269,7 +272,7 @@ impl TestJobResult {
     #[track_caller]
     pub fn assert_deleted(&self) -> &Self {
         assert!(
-            matches!(self.outcome, Outcome::Deleted),
+            matches!(self.outcome, Outcome::Deleted | Outcome::MissingModels),
             "expected job `{}` to be deleted, but it {}",
             self.job,
             self.ended(),
@@ -315,7 +318,7 @@ impl TestJobResult {
         match &self.outcome {
             Outcome::Succeeded => "succeeded".to_owned(),
             Outcome::Released(delay) => format!("was released for {delay:?}"),
-            Outcome::Deleted => "was deleted".to_owned(),
+            Outcome::Deleted | Outcome::MissingModels => "was deleted".to_owned(),
             Outcome::Debounced => "was debounced".to_owned(),
             Outcome::Skipped => "was skipped".to_owned(),
             Outcome::Failed { error, .. } => format!("failed: {error}"),

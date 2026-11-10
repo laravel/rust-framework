@@ -4,7 +4,6 @@ use std::any::{Any, TypeId};
 use std::panic::Location;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::factory::Scope;
 use super::lifecycle::{Created, Draft, Entries, fire};
 use super::loaded::Slot;
 use super::query::{__query, key_is, on};
@@ -106,21 +105,11 @@ impl<M: Model> CreateBuilder<M> {
         S: Slot<N>,
     {
         let held = Arc::new(Mutex::new(None));
-        let parent = match parent.__parent() {
-            // The factory builds its create once the row needs the parent, so a later value for
-            // the column leaves it unbuilt...
-            Parent::Factory(make) => {
-                let scope = Scope::current();
-                Parent::Later(Box::pin(async move { make(&scope).await }))
-            }
-            parent => parent,
-        };
-        match parent {
+        match parent.__parent() {
             Parent::Model(parent) => {
                 self.values.__set(foreign, F::__from_key(owner.get(&parent).clone()));
                 *lock(&held) = Some(parent);
             }
-            Parent::Factory(_) => unreachable!("a factory's parent became a create above"),
             Parent::Later(parent) => {
                 let held = Arc::clone(&held);
                 let key = async move {
@@ -454,12 +443,7 @@ pub trait IntoParent<N: Model>: Send {
 pub enum Parent<N: Model> {
     Model(N),
     Later(BoxFuture<'static, Result<N>>),
-    /// A factory's create, which can run more than once.
-    Factory(MakeFactory<N>),
 }
-
-/// The create of a factory's model, with the scope of the factory that it runs for.
-pub(super) type MakeFactory<N> = Arc<dyn Fn(&Scope) -> BoxFuture<'static, Result<N>> + Send + Sync>;
 
 impl<N: Model> Parent<N> {
     /// The parent that `create` makes, when the row that belongs to it is created.
@@ -473,7 +457,6 @@ impl<N: Model> std::fmt::Debug for Parent<N> {
         match self {
             Self::Model(_) => formatter.write_str("Parent::Model"),
             Self::Later(_) => formatter.write_str("Parent::Later"),
-            Self::Factory(_) => formatter.write_str("Parent::Factory"),
         }
     }
 }
@@ -581,13 +564,12 @@ impl<M: Model> std::fmt::Debug for CreateMany<M> {
 #[track_caller]
 pub fn __create_many<M: Model, V: IntoCreate<M>>(creates: impl IntoIterator<Item = V>) -> CreateMany<M> {
     let location = Location::caller();
-    CreateMany {
-        creates: creates
+    CreateMany::new(
+        creates
             .into_iter()
             .map(|create| create.__into_create(location))
             .collect(),
-        quietly: false,
-    }
+    )
 }
 
 /// Methods that create through a model query, such as the query of a relation.

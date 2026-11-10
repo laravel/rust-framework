@@ -7,7 +7,7 @@ use std::panic::Location;
 use super::Statements;
 use crate::Result;
 use crate::db::Driver;
-use crate::db::template::{TableName, quote};
+use crate::db::identifier::{TableName, quote};
 
 #[derive(Debug)]
 pub(super) enum Task {

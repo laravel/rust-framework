@@ -69,15 +69,21 @@ pub(crate) fn redirect_guest(
         .pages
         .login?;
 
-    let redirect = || -> Result<Redirect> {
-        if *request.method() == Method::GET {
-            request.session()?.put(INTENDED, request.full_url());
-        }
+    remember_intended(request);
+    let redirect = route_to(login.handler, ()).map(Redirect::to);
 
-        Ok(Redirect::to(route_to(login.handler, ())?))
-    };
+    Some(crate::http::IntoResponse::into_response(redirect).into_http())
+}
 
-    Some(crate::http::IntoResponse::into_response(redirect()).into_http())
+/// Remembers a `GET` request's page for [`Redirect::intended`]. A route without a session, such as
+/// one outside the `web` group that a [`RequestGuard`] protects, still redirects, to the default
+/// page after the login.
+fn remember_intended(request: &Request) {
+    if *request.method() == Method::GET
+        && let Ok(session) = request.session()
+    {
+        session.put(INTENDED, request.full_url());
+    }
 }
 
 impl Authenticate {
@@ -199,9 +205,7 @@ impl Middleware for EnsureEmailIsVerified {
             return Err(crate::abort_with(403, "Your email address is not verified."));
         };
 
-        if *request.method() == Method::GET {
-            request.session()?.put(INTENDED, request.full_url());
-        }
+        remember_intended(&request);
 
         Ok(Response::new(Redirect::to(route_to(notice.handler, ())?)))
     }

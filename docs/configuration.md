@@ -223,15 +223,18 @@ Each of the framework's sections reads its own environment variables. `config.ap
 | `key` | `APP_KEY` | none. Run `cargo run -- key:generate` |
 | `previous_keys` | `APP_PREVIOUS_KEYS`, comma-separated | none |
 | `cipher` | `APP_CIPHER` | `AES-256-CBC` |
+| `signed_url_ignore` | `APP_SIGNED_URL_IGNORE`, comma-separated | none |
 | `base_path` | `APP_BASE_PATH` | `.`, the directory your application starts from |
 
-`config.server` reads these variables, which [serving your application](console.md#serving-your-application) explains:
+`config.server` reads these variables. [Serving your application](console.md#serving-your-application) explains the address and the shutdown timeout, and [body size](middleware.md#body-size) explains the form limits:
 
 | Field | Variable | Default |
 | --- | --- | --- |
 | `host` | `SERVER_HOST` | `127.0.0.1` |
 | `port` | `SERVER_PORT` | `8000` |
 | `shutdown_timeout` | `SERVER_SHUTDOWN_TIMEOUT`, in seconds | 20 seconds |
+| `max_file_uploads` | `SERVER_MAX_FILE_UPLOADS` | `20` |
+| `max_input_vars` | `SERVER_MAX_INPUT_VARS` | `1000` |
 
 The Rustdoc of each section's `from_env`, such as `App::from_env`, lists every variable the section reads. The guide for each of the other sections covers its settings: [cache](cache.md#configuration), [database](database.md#configuration), [encryption](encryption.md#configuration), [filesystems](filesystem.md#configuration), [hashing](hashing.md#configuration), [logging](logging.md#configuration), [mail](mail.md#configuration), [queues](queues.md#configuration), [Redis](redis.md#configuration), [sessions](session.md#configuration), [tracing](tracing.md#exporting-traces), and [CORS](routing.md#cors).
 

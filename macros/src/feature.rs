@@ -216,7 +216,11 @@ pub(crate) fn expand(args: Args, mut function: ItemFn) -> syn::Result<TokenStrea
         Some(_) => quote!(#call.await),
         None => call,
     };
-    let call = quote_spanned! {output_span=> ::laravel::feature::__Outcome::into_result(#call) };
+    // The call's tokens have several spans, so a binding carries its result to the check at the return type...
+    let call = quote_spanned! {output_span=>
+        let __laravel_outcome = #call;
+        ::laravel::feature::__Outcome::into_result(__laravel_outcome)
+    };
     let before = match &args.before {
         None => quote!(::core::option::Option::None),
         Some(before) => {
@@ -236,12 +240,36 @@ pub(crate) fn expand(args: Args, mut function: ItemFn) -> syn::Result<TokenStrea
     function
         .attrs
         .push(syn::parse_quote!(#[allow(clippy::needless_pass_by_value)]));
-    let value = quote_spanned! {output_span=> <#output as ::laravel::feature::__Outcome>::Value };
     let future = quote_spanned! {ident.span()=>
         ::core::option::Option::Some(async move {
             #(#resolve)*
             #call
         })
+    };
+
+    // The scope keeps the attribute's span, which is where the code that reads it resolves names...
+    let scope_binding = quote!(__laravel_scope);
+    // rustc reports an unsupported return type at each item that names the value, and once per span...
+    let value_items = quote_spanned! {output_span=>
+        type Value = <#output as ::laravel::feature::__Outcome>::Value;
+
+        fn __before(
+            #scope_binding: ::core::option::Option<&Self::Scope>,
+        ) -> ::core::option::Option<Self::Value> {
+            #unused_scope
+            #before
+        }
+
+        fn __resolve(
+            #scope_binding: ::core::option::Option<&Self::Scope>,
+        ) -> ::core::option::Option<
+            impl ::core::future::Future<Output = ::laravel::Result<Self::Value>> + ::core::marker::Send,
+        > {
+            #function
+
+            #argument
+            #future
+        }
     };
 
     Ok(quote! {
@@ -253,7 +281,6 @@ pub(crate) fn expand(args: Args, mut function: ItemFn) -> syn::Result<TokenStrea
         impl ::laravel::feature::Feature for #ident {
             const NAME: &'static str = #name;
             type Scope = #scope_type;
-            type Value = #value;
             type __Input<'__laravel_scope> = #input_type;
 
             fn __input(
@@ -262,23 +289,7 @@ pub(crate) fn expand(args: Args, mut function: ItemFn) -> syn::Result<TokenStrea
                 #input
             }
 
-            fn __before(
-                __laravel_scope: ::core::option::Option<&Self::Scope>,
-            ) -> ::core::option::Option<Self::Value> {
-                #unused_scope
-                #before
-            }
-
-            fn __resolve(
-                __laravel_scope: ::core::option::Option<&Self::Scope>,
-            ) -> ::core::option::Option<
-                impl ::core::future::Future<Output = ::laravel::Result<Self::Value>> + ::core::marker::Send,
-            > {
-                #function
-
-                #argument
-                #future
-            }
+            #value_items
         }
 
         ::laravel::__inventory::submit! {
@@ -360,6 +371,28 @@ mod tests {
             let error = error(args, input);
             assert!(error.contains(message), "{args} {input}: {error}");
         }
+    }
+
+    #[test]
+    fn an_unsupported_return_type_is_reported_once_at_the_return_type() {
+        let input = "fn maintenance_banner() -> String { String::new() }";
+        let output = expand(syn::parse_str("").unwrap(), syn::parse_str(input).unwrap()).unwrap();
+
+        for ident in ["Value", "__before", "__resolve", "__laravel_outcome"] {
+            let mut columns = syntax::columns(output.clone(), ident);
+            columns.dedup();
+            assert_eq!(columns, [input.find("String").unwrap()], "`{ident}`");
+        }
+    }
+
+    #[test]
+    fn a_feature_reads_its_scope_where_the_attribute_is() {
+        let input = "fn new_api(user: &User) -> bool { true }";
+        let output = expand(syn::parse_str("").unwrap(), syn::parse_str(input).unwrap()).unwrap();
+
+        let mut columns = syntax::columns(output, "__laravel_scope");
+        columns.dedup();
+        assert_eq!(columns, [0]);
     }
 
     #[test]

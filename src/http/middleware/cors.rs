@@ -23,7 +23,6 @@ use crate::http::{Request, Response};
 /// When the config allows any method or header, the response allows the ones the preflight asks
 /// for. With `credentials`, an allowed origin of "any" becomes the request's own origin, because
 /// browsers refuse `*` with credentials.
-
 #[derive(Debug, Default)]
 pub struct HandleCors {
     layer: OnceLock<CorsLayer>,

@@ -84,6 +84,7 @@ Examples also assume your own application's models, such as `User` and `Post`, a
 - [Pagination](pagination.md)
 - [Schema builder](schema.md)
 - [Migrations](migrations.md)
+- [Seeding](seeding.md)
 - [Redis](redis.md)
 
 ## Models

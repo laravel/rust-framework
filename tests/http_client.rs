@@ -886,6 +886,30 @@ async fn invalid_requests_fail_when_sent_without_panicking() {
     .await;
 }
 
+#[tokio::test]
+async fn urls_without_an_http_scheme_are_invalid_even_when_faked() {
+    let app = application();
+    app.scope(async || {
+        for request in [
+            client::get("localhost:8000/health"),
+            client::get("ftp://example.com/file"),
+            client::base_url("api.example.com").get("/users"),
+        ] {
+            let error = request.clone().retry(3, 5.seconds()).await.unwrap_err();
+            assert!(
+                matches!(&error, Error::Invalid(invalid) if invalid.to_string().contains("must start with `http://` or `https://`")),
+                "{error}"
+            );
+
+            let http = client::fake();
+            let error = request.await.unwrap_err();
+            assert!(matches!(error, Error::Invalid(_)), "{error}");
+            http.assert_nothing_sent();
+        }
+    })
+    .await;
+}
+
 #[test]
 fn debug_output_hides_credentials() {
     let request = client::get("https://example.com")
@@ -904,6 +928,21 @@ fn debug_output_hides_credentials() {
 
     let debug = format!("{request:?}");
     assert!(!debug.contains("secret"), "{debug}");
+
+    let request = client::base_url("https://user:base-secret@example.com/v1")
+        .get("https://user:url-secret@example.com/teams/{team}?api_key=inline-secret")
+        .query([("token", "query-secret")])
+        .url_parameters([("team", "parameter-secret")]);
+
+    let debug = format!("{request:?}");
+    assert!(!debug.contains("secret"), "{debug}");
+    assert!(debug.contains(r#"base_url: Some("https://example.com/v1")"#), "{debug}");
+    assert!(
+        debug.contains(r#"url: Some("https://example.com/teams/{team}")"#),
+        "{debug}"
+    );
+    assert!(debug.contains(r#"query: ["token"]"#), "{debug}");
+    assert!(debug.contains(r#"url_parameters: Some(["team"])"#), "{debug}");
 }
 
 #[tokio::test]

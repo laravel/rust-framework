@@ -169,6 +169,11 @@ fn template_style(tone: Tone) -> String {
     }
 }
 
+/// Escape braces so indicatif prints the text as written instead of reading template fields.
+pub(super) fn template_literal(text: &str) -> String {
+    text.replace('{', "{{").replace('}', "}}")
+}
+
 fn indented(text: &str, style: &console::Style) -> String {
     let mut text = text.to_owned();
     if text.ends_with('\n') {
@@ -381,13 +386,9 @@ impl cliclack::Theme for ConsoleTheme {
         text.replace('\n', "\n  ")
     }
 
-    fn format_progress_start(&self, template: &str, grouped: bool, last: bool) -> String {
-        self.format_progress_with_state(
-            &format!("{{spinner:{}}} {template}", template_style(Tone::Accent)),
-            grouped,
-            last,
-            &cliclack::ThemeState::Active,
-        )
+    fn format_progress_start(&self, template: &str, grouped: bool, _last: bool) -> String {
+        let indent = if grouped { "  " } else { "" };
+        format!("{indent}{{spinner:{}}} {template}", template_style(Tone::Accent))
     }
 
     fn format_progress_with_state(
@@ -407,6 +408,13 @@ impl cliclack::Theme for ConsoleTheme {
             ThemeState::Cancel | ThemeState::Error(_) => String::new(),
         };
         let indent = if grouped { "  " } else { "" };
+        let hanging = if marker.is_empty() { "" } else { "  " };
+        let message = message.replace('\n', &format!("\n{indent}{hanging}"));
+        // Until its group ends, a finished child is redrawn with this line as its indicatif template...
+        let message = match state {
+            ThemeState::Active => template_literal(&message),
+            _ => message,
+        };
         let footer = if grouped && last {
             self.format_footer(state)
         } else {
@@ -442,5 +450,41 @@ mod tests {
 
         let plain = Tone::Accent.style(Colors::Plain).apply_to("›").to_string();
         assert_eq!(plain, "›");
+    }
+
+    #[test]
+    fn a_finished_group_child_keeps_the_braces_in_its_message() {
+        use cliclack::{Theme, ThemeState};
+
+        let running = ConsoleTheme.format_progress_start("{msg}", true, false);
+        assert!(running.starts_with("  {spinner"), "{running}");
+        assert!(running.ends_with("} {msg}"), "{running}");
+
+        let waiting = ConsoleTheme.format_progress_with_state("Saved {name}.", true, false, &ThemeState::Active);
+        assert_eq!(waiting, "  Saved {{name}}.");
+
+        let closed = ConsoleTheme.format_progress_with_state("Saved {name}.", true, false, &ThemeState::Cancel);
+        assert_eq!(closed, "  Saved {name}.");
+    }
+
+    #[test]
+    fn a_finish_message_indents_its_later_lines_under_the_first() {
+        use cliclack::{Theme, ThemeState};
+
+        let marked = ConsoleTheme.format_progress_with_state(
+            "Deployed.\nhttps://example.com",
+            false,
+            false,
+            &ThemeState::Submit,
+        );
+        assert!(marked.ends_with(" Deployed.\n  https://example.com"), "{marked:?}");
+
+        let grouped =
+            ConsoleTheme.format_progress_with_state("Deployed.\nhttps://example.com", true, false, &ThemeState::Submit);
+        assert!(grouped.ends_with(" Deployed.\n    https://example.com"), "{grouped:?}");
+
+        let unmarked =
+            ConsoleTheme.format_progress_with_state("Stopped.\nTry again.", true, false, &ThemeState::Cancel);
+        assert_eq!(unmarked, "  Stopped.\n  Try again.");
     }
 }

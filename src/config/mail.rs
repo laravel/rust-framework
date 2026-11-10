@@ -27,10 +27,11 @@ use crate::time::ExactDuration;
 /// Resend key fails when you send, not at startup.
 ///
 /// ```
-/// use laravel::config::Env;
 /// use laravel::config::mail::{Mail, MailerConfig, Resend};
+/// use laravel::config::{self, Env};
 ///
-/// pub fn config(env: &Env) -> Mail {
+/// #[config::section]
+/// fn mail(env: &Env) -> Mail {
 ///     let mut mail = Mail::from_env(env);
 ///
 ///     mail.add_mailer("marketing", Resend::new("re_marketing_key"));

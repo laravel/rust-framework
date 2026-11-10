@@ -37,7 +37,7 @@ pub fn fake() -> SocialFake {
     }
 }
 
-/// An active social login fake, with assertions. [`fake`] returns one.
+/// An active social login fake, with assertions. [`fake()`] returns one.
 #[must_use = "bind the social fake to a name, as in `let social = social::fake();`, because dropping it restores real logins, and `let _ = ..` drops it straight away"]
 pub struct SocialFake {
     recording: FakeGuard<Recording>,

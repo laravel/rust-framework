@@ -60,7 +60,7 @@ struct Work {
     stop_when_empty: bool,
 }
 
-#[crate::console::command]
+#[crate::console::command(long_running)]
 impl Work {
     async fn handle(self, manager: Inject<QueueManager>, console: &mut Console) -> Result<()> {
         let mut stop = trap_stop(console)?;

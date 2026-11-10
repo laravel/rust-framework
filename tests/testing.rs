@@ -25,6 +25,13 @@ async fn echo(request: Request) -> String {
     format!("{} {}", request.method(), request.string("title").unwrap_or_default())
 }
 
+async fn upload(request: Request) -> Json<Value> {
+    Json(json!({
+        "file": request.file("avatar").map(|file| file.client_name().to_owned()),
+        "input": request.all(),
+    }))
+}
+
 async fn created(request: Request) -> laravel::Result<String> {
     Ok(request.session()?.get::<String>("status").unwrap_or_default())
 }
@@ -69,6 +76,7 @@ fn app() -> Application {
                     route.get("/posts/1", created);
                     route.post("/posts/temporary", || async { Redirect::to("/echo").status(307) });
                     route.post("/echo", echo);
+                    route.post("/upload", upload);
                     route.get("/redirect/reporting", || async {
                         laravel::report(std::io::Error::other("the mail server is down"));
                         Redirect::to("/")
@@ -705,6 +713,20 @@ async fn files_cant_be_attached_to_json_bodies() {
         .json(json!({ "title": "Hello" }))
         .attach("avatar", Attachment::from_data("GIF89a", "taylor.gif"))
         .await;
+}
+
+#[rstest]
+#[case::quotes("my \"best\" photo.gif", "my %22best%22 photo.gif")]
+#[case::line_breaks("two\r\nlines.gif", "two%0D%0Alines.gif")]
+#[tokio::test]
+async fn multipart_names_arrive_escaped_as_a_browser_sends_them(#[case] name: &str, #[case] received: &str) {
+    app()
+        .post("/upload")
+        .attach("avatar", Attachment::from_data("GIF89a", name))
+        .form([(name, "He said \"hi\"")])
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({ "file": received, "input": { received: "He said \"hi\"" } }));
 }
 
 #[tokio::test]

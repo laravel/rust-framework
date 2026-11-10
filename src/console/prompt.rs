@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::future::IntoFuture;
-use std::io::{self, IsTerminal};
+use std::io;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -449,7 +449,7 @@ async fn answer<T: Send + 'static>(
     } else if let Some(script) = &mut console.script {
         let answer = input.decode(question, next_expected(&mut script.expected, question, kind)?)?;
         Some(input.or_default(answer, default.as_ref()))
-    } else if !console.is_captured() && io::stdin().is_terminal() && io::stderr().is_terminal() {
+    } else if console.is_interactive() {
         console.space_after_prompt()?;
         let answer = ask_terminal(question.to_owned(), input, default, options).await;
         console.answered = answer.is_ok();

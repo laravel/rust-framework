@@ -15,7 +15,7 @@ use super::loaded::Slot;
 use super::query::__query;
 use super::{Column, CreateBuilder, Entries, ManyToMany, Model, Parent};
 use crate::Result;
-use crate::db::template::TableName;
+use crate::db::identifier::TableName;
 use crate::db::{AnyRow, Builder, Condition, Decode, Expr, FromRow, IntoCondition, IntoExpr, Requalify, Source};
 use crate::db::{SourceKind, col, exists, row_number};
 

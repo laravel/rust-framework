@@ -55,7 +55,7 @@ pub fn fake() -> NotificationFake {
     }
 }
 
-/// Recorded notifications, with assertions by notification type. [`fake`] returns one.
+/// Recorded notifications, with assertions by notification type. [`fake()`] returns one.
 #[must_use = "bind the notification fake to a name, as in `let notifications = notification::fake();`, because dropping it restores sending, and `let _ = ..` drops it straight away"]
 pub struct NotificationFake {
     recording: FakeGuard<Recording>,

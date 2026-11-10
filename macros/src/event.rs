@@ -1,6 +1,7 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 use std::collections::HashSet;
+use syn::ext::IdentExt;
 use syn::{Data, DeriveInput, Fields, Ident, LitStr, Visibility};
 
 pub(crate) fn expand(event: DeriveInput) -> syn::Result<TokenStream> {
@@ -194,7 +195,7 @@ impl Broadcast {
                 continue;
             }
             let ident = field.ident.as_ref().expect("broadcast events have named fields");
-            let key = rename.unwrap_or_else(|| LitStr::new(ident.to_string().trim_start_matches("r#"), ident.span()));
+            let key = rename.unwrap_or_else(|| LitStr::new(&ident.unraw().to_string(), ident.span()));
             if !keys.insert(key.value()) {
                 return Err(syn::Error::new_spanned(key, "duplicate broadcast payload key"));
             }
@@ -204,7 +205,7 @@ impl Broadcast {
         }
         let mutable = (!payload.is_empty()).then(|| quote! { mut });
         let name = &event.ident;
-        let default_name = LitStr::new(name.to_string().trim_start_matches("r#"), name.span());
+        let default_name = LitStr::new(&name.unraw().to_string(), name.span());
         let broadcast_name = self.name.as_ref().unwrap_or(&default_name);
         let immediately = self.immediately;
         let channels = self
@@ -275,7 +276,7 @@ fn channel_template(template: &LitStr, fields: &Fields) -> syn::Result<TokenStre
                     }
                 }
                 let field = fields.iter().filter_map(|field| field.ident.as_ref()).find(|ident| {
-                    ident.to_string().trim_start_matches("r#") == field_name
+                    ident.unraw() == field_name
                 }).ok_or_else(|| syn::Error::new_spanned(template, format!("unknown channel field `{field_name}`; expected a named field without formatting specifiers")))?;
                 format.push_str("{}");
                 arguments.push(quote! { (&::laravel::broadcast::__placeholder::Part(&self.#field)).part() });

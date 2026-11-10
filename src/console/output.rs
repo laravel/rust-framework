@@ -388,17 +388,13 @@ impl Console {
         } else {
             Verbosity::Normal
         };
-        if self.verbosity < minimum || self.closed.contains(Stream::Stderr) {
-            return;
-        }
 
-        let result = if self.marks_stderr() {
+        if self.marks_stderr() {
             let marker = status.paint(self.stderr_colors());
-            self.try_write_line(Stream::Stderr, &marked(&marker, message))
+            self.write_line(Stream::Stderr, &marked(&marker, message), minimum);
         } else {
-            self.try_write_line(Stream::Stderr, message)
-        };
-        self.record(Stream::Stderr, result);
+            self.write_line(Stream::Stderr, message, minimum);
+        }
     }
 
     /// Whether stderr is a terminal that shows markers. `NO_COLOR` keeps them, uncolored.

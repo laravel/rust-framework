@@ -28,10 +28,11 @@ use crate::time::ExactDuration;
 /// configuration.
 ///
 /// ```
-/// use laravel::config::Env;
 /// use laravel::config::queue::{DatabaseQueue, Queue};
+/// use laravel::config::{self, Env};
 ///
-/// pub fn config(env: &Env) -> Queue {
+/// #[config::section]
+/// fn queue(env: &Env) -> Queue {
 ///     let mut queue = Queue::from_env(env);
 ///
 ///     queue.add_connection("reports", DatabaseQueue::new().connection("reporting").queue("reports"));

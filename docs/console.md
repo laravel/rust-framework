@@ -24,6 +24,7 @@
     - [Processing collections](#processing-collections)
     - [Running work with a spinner](#running-work-with-a-spinner)
 - [Handling signals](#handling-signals)
+    - [Long-running commands](#long-running-commands)
 - [Background work](#background-work)
 - [Testing commands](#testing-commands)
 
@@ -651,6 +652,31 @@ The callback runs on the command's task while the command awaits, so keep it sho
 `Signal::Interrupt` is Ctrl+C on every platform. On Unix, you may also trap `Terminate`, `Hangup`, `Quit`, `User1`, and `User2`.
 
 To stop waiting on a single piece of work instead, `select!` on `console.shutdown()`, which completes on Ctrl+C or `SIGTERM`.
+
+<a name="long-running-commands"></a>
+### Long-running commands
+
+Some commands never finish on their own. A command that fetches your feeds every five minutes runs until you stop it, as `serve` and `queue:work` do. Laravel runs every command inside a `command` [span](logging.md#command-context) that lasts as long as the command does. Under a command that never ends, the span stays open for the life of the process, and everything the command does becomes part of one [trace](tracing.md) that never finishes. Add `long_running` to the attribute and the command runs without the span:
+
+```rust
+use laravel::console::command;
+use laravel::prelude::*;
+use laravel::task;
+
+use crate::feeds;
+
+/// Fetch new posts from every feed until stopped.
+#[command("feeds:watch", long_running)]
+pub async fn watch_feeds() -> laravel::Result<()> {
+    loop {
+        feeds::refresh().await?;
+
+        task::sleep(5.minutes()).await;
+    }
+}
+```
+
+On a [command struct](#command-structs), write `#[laravel::console::command(long_running)]` on the impl.
 
 <a name="background-work"></a>
 ## Background work

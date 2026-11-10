@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures_util::future::BoxFuture;
 use tokio::sync::OnceCell;
 
-use super::create::{CreateBuilder, CreateMany, IntoParent, MakeFactory, Parent};
+use super::create::{CreateBuilder, CreateMany, IntoParent, Parent};
 use super::faker::{Faker, UniqueValues};
 use super::many_to_many::runs;
 use super::query::__query;
@@ -175,17 +175,12 @@ impl<M: Model> Factory<M> {
 
     #[doc(hidden)]
     pub fn __parent(self) -> Parent<M> {
-        match self.recycled_or_make() {
-            Ok(model) => Parent::Model(model),
-            Err(make) => Parent::Factory(make),
-        }
-    }
-
-    /// A recycled model of the scope that's building, or the create of a model.
-    fn recycled_or_make(self) -> std::result::Result<M, MakeFactory<M>> {
-        match Scope::current().recycled.pick::<M>() {
-            Some(model) => Ok(model),
-            None => Err(Arc::new(move |scope| self.build(scope, 0).run())),
+        let scope = Scope::current();
+        match scope.recycled.pick::<M>() {
+            Some(model) => Parent::Model(model),
+            // The factory builds its create once the row needs the parent, so a later value for
+            // the column leaves it unbuilt...
+            None => Parent::Later(Box::pin(async move { self.build(&scope, 0).run().await })),
         }
     }
 
@@ -404,7 +399,7 @@ impl fmt::Debug for Scope {
 
 impl Scope {
     /// The scope of the factory whose definition or states are running, if any.
-    pub(super) fn current() -> Self {
+    fn current() -> Self {
         Building::current().unwrap_or_default()
     }
 
@@ -415,12 +410,13 @@ impl Scope {
         }
     }
 
-    /// The cell that holds the parent of the `for_` call `id`, for the rows of this create.
+    /// The cell that holds the parent of the `for_` call `id`, for the rows of this create. It
+    /// starts with a recycled model, when the scope has one.
     fn shared<N: Model>(&self, id: u64) -> Arc<OnceCell<N>> {
         let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         let cell = shared
             .entry(id)
-            .or_insert_with(|| Box::new(Arc::new(OnceCell::<N>::new())));
+            .or_insert_with(|| Box::new(Arc::new(OnceCell::new_with(self.recycled.pick::<N>()))));
         Arc::clone(
             cell.downcast_ref::<Arc<OnceCell<N>>>()
                 .expect("each `for_` call holds one model type"),
@@ -432,9 +428,13 @@ impl Scope {
 #[doc(hidden)]
 pub enum Shared<N: Model> {
     Model(N),
-    /// A factory, which creates one parent for the rows of each create, with that create's scope.
+    /// A factory, which creates one parent for the rows of each create, with that create's scope,
+    /// unless the scope recycles one.
     Factory(MakeFactory<N>),
 }
+
+/// The create of a factory's model, with the scope of the factory that it runs for.
+type MakeFactory<N> = Arc<dyn Fn(&Scope) -> BoxFuture<'static, Result<N>> + Send + Sync>;
 
 impl<N: Model> fmt::Debug for Shared<N> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -450,9 +450,12 @@ impl<N: Model> Shared<N> {
         match self {
             Self::Model(model) => Parent::Model(model.clone()),
             Self::Factory(make) => {
+                let cell = scope.shared::<N>(id);
+                if let Some(parent) = cell.get() {
+                    return Parent::Model(parent.clone());
+                }
                 let make = Arc::clone(make);
                 let scope = scope.clone();
-                let cell = scope.shared(id);
                 Parent::Later(Box::pin(
                     async move { cell.get_or_try_init(|| make(&scope)).await.cloned() },
                 ))
@@ -487,10 +490,7 @@ impl<N: Model> ForParent<N> for &N {
 
 impl<N: Model> ForParent<N> for Factory<N> {
     fn __for_parent(self) -> Shared<N> {
-        match self.recycled_or_make() {
-            Ok(model) => Shared::Model(model),
-            Err(make) => Shared::Factory(make),
-        }
+        Shared::Factory(Arc::new(move |scope| self.build(scope, 0).run()))
     }
 }
 

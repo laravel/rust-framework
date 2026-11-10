@@ -539,6 +539,8 @@ async fn fakes_are_isolated_and_reject_late_installation(_app: laravel::Applicat
     let (_other_root, other_manager) = fixture();
     let other = other_manager.fake("primary").unwrap();
     other.assert_missing("file").await;
+    let unknown = other_manager.fake("unknown").unwrap_err();
+    assert_eq!(unknown.to_string(), "disk `unknown` isn't defined");
 }
 
 #[cfg(feature = "s3")]
