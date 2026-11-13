@@ -116,7 +116,7 @@ mod tests {
                 "line 3 (`APP_KEY`) is invalid",
             ),
         ] {
-            let message = parse(contents).unwrap_err().to_string();
+            let message = parse(contents).unwrap_err();
 
             assert!(message.contains(expected), "{message}");
             assert!(!message.contains("secret"), "{message}");

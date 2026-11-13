@@ -90,5 +90,5 @@ impl MissingDatabase {
 
 fn database_name(name: Option<&str>) -> Result<String> {
     name.map(str::to_owned)
-        .ok_or_else(|| crate::abort_with(500, "the database connection doesn't name a database to create"))
+        .ok_or_else(|| crate::error::fail("the database connection doesn't name a database to create"))
 }

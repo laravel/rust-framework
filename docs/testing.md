@@ -42,7 +42,7 @@ async fn the_application_returns_a_successful_response(app: Application) {
 
 `get` makes a `GET` request, and `assert_ok` asserts a `200` status code. The request goes through middleware, routing, and error handling, as a request from a browser does. Most of your tests should look like this one, because a test that makes a request checks your routes, middleware, and handlers together.
 
-`laravel::testing::prelude` imports everything in the [prelude](README.md#the-prelude), plus the traits that add the test client's methods to `Application`. The examples on this page assume it.
+`laravel::testing::prelude` imports everything in the [prelude](README.md#the-prelude), plus the traits that add the test client's methods to `Application` and the `json!` macro for JSON bodies and assertions. The examples on this page assume it.
 
 <a name="unit-and-application-tests"></a>
 ## Writing tests

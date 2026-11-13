@@ -317,7 +317,9 @@ impl FromStr for LogChannel {
     type Err = UnknownValue;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value.trim().to_ascii_lowercase().as_str() {
+        let value = value.trim();
+
+        match value.to_ascii_lowercase().as_str() {
             "stderr" => Ok(Self::stderr()),
             "stdout" => Ok(Self::stdout()),
             "daily" => Ok(Self::daily()),
@@ -409,10 +411,15 @@ mod tests {
 
     #[test]
     fn unknown_channels_are_invalid() {
-        let env = Env::from_iter([("LOG_CHANNEL", "daily,slack")]);
+        let env = Env::from_iter([("LOG_CHANNEL", "daily, slack")]);
         Logging::from_env(&env);
 
-        assert!(env.validate().is_err());
+        assert!(
+            env.validate()
+                .unwrap_err()
+                .to_string()
+                .ends_with("which is invalid: `slack` isn't one of: stderr, stdout, daily")
+        );
     }
 
     #[test]

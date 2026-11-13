@@ -29,6 +29,8 @@
 //!
 //! See [Encryption](https://github.com/laravel/rust-framework/blob/main/docs/encryption.md).
 
+#[cfg(feature = "database")]
+mod encrypted;
 pub(crate) mod hmac;
 
 use std::fmt;
@@ -47,6 +49,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::app::App;
 use crate::context::Context;
+
+#[doc(hidden)]
+#[cfg(feature = "database")]
+pub use self::encrypted::{__KeepCiphertext, __decrypt_json, __encrypt_json, __same_json};
+#[cfg(feature = "database")]
+pub use self::encrypted::{Encryptable, Encrypted};
 
 /// Encrypt a string with the application's key, as [`Encrypter::encrypt_string`] does.
 ///
@@ -315,7 +323,15 @@ impl Encrypter {
     /// Fails when the payload is invalid, was tampered with, was encrypted with another key, or
     /// doesn't hold UTF-8 text.
     pub fn decrypt_string(&self, payload: &str) -> Result<String, DecryptError> {
-        String::from_utf8(self.decrypt_bytes(payload)?).map_err(|_| DecryptError::Failed)
+        self.decrypt_string_with_key(payload).map(|(value, _)| value)
+    }
+
+    /// Decrypt a string like [`decrypt_string`](Self::decrypt_string), with the position of the key
+    /// that decrypted it: 0 for the current key, then 1 for the first previous key, and so on.
+    pub(crate) fn decrypt_string_with_key(&self, payload: &str) -> Result<(String, usize), DecryptError> {
+        let (bytes, key) = self.decrypt_bytes(payload)?;
+
+        Ok((String::from_utf8(bytes).map_err(|_| DecryptError::Failed)?, key))
     }
 
     /// Encrypt a serializable value, as JSON.
@@ -339,7 +355,7 @@ impl Encrypter {
     ///
     /// Fails like [`Encrypter::decrypt_string`], or when the value isn't a `T`.
     pub fn decrypt<T: DeserializeOwned>(&self, payload: &str) -> Result<T, DecryptError> {
-        serde_json::from_slice(&self.decrypt_bytes(payload)?).map_err(|_| DecryptError::Failed)
+        serde_json::from_slice(&self.decrypt_bytes(payload)?.0).map_err(|_| DecryptError::Failed)
     }
 
     fn encrypt_bytes(&self, plaintext: &[u8]) -> Result<String, EncryptError> {
@@ -370,7 +386,8 @@ impl Encrypter {
         .encode())
     }
 
-    fn decrypt_bytes(&self, payload: &str) -> Result<Vec<u8>, DecryptError> {
+    /// The plaintext, with the position of the key that decrypted it.
+    fn decrypt_bytes(&self, payload: &str) -> Result<(Vec<u8>, usize), DecryptError> {
         let payload = Payload::decode(payload)?;
 
         let iv = BASE64.decode(&payload.iv).map_err(|_| DecryptError::InvalidPayload)?;
@@ -397,7 +414,7 @@ impl Encrypter {
         iv: &[u8],
         ciphertext: &[u8],
         tag: &[u8],
-    ) -> Result<Vec<u8>, DecryptError>
+    ) -> Result<(Vec<u8>, usize), DecryptError>
     where
         C: BlockCipherDecrypt,
         cbc::Decryptor<C>: KeyIvInit + BlockModeDecrypt,
@@ -406,12 +423,15 @@ impl Encrypter {
             return Err(DecryptError::Failed);
         }
 
-        let key = self
+        let (position, key) = self
             .keys()
-            .find(|key| hmac::verify(key, [&payload.iv, &payload.value], &payload.mac))
+            .enumerate()
+            .find(|(_, key)| hmac::verify(key, [&payload.iv, &payload.value], &payload.mac))
             .ok_or(DecryptError::InvalidMac)?;
 
-        cbc_decrypt::<C>(key, iv, ciphertext).ok_or(DecryptError::Failed)
+        let plaintext = cbc_decrypt::<C>(key, iv, ciphertext).ok_or(DecryptError::Failed)?;
+
+        Ok((plaintext, position))
     }
 
     fn gcm_decrypt<C: KeyInit + AeadInOut>(
@@ -419,13 +439,14 @@ impl Encrypter {
         iv: &[u8],
         ciphertext: &[u8],
         tag: &[u8],
-    ) -> Result<Vec<u8>, DecryptError> {
+    ) -> Result<(Vec<u8>, usize), DecryptError> {
         if tag.len() != GCM_TAG_SIZE {
             return Err(DecryptError::Failed);
         }
 
         self.keys()
-            .find_map(|key| gcm_decrypt::<C>(key, iv, ciphertext, tag))
+            .enumerate()
+            .find_map(|(position, key)| Some((gcm_decrypt::<C>(key, iv, ciphertext, tag)?, position)))
             .ok_or(DecryptError::Failed)
     }
 }

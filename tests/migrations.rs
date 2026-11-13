@@ -230,9 +230,8 @@ async fn a_failed_migration_keeps_neither_its_changes_nor_its_record() -> larave
         migrate.error_output().lines().last(),
         Some(
             format!(
-                "migration `{POSTS}` failed: database query on `primary` (SQLite): \
-                 INSERT INTO missing (id) VALUES (1): error returned from database: \
-                 (code: 1) no such table: missing"
+                "migration `{POSTS}` failed: no such table: missing (Connection: primary, Driver: SQLite, \
+                 SQL: INSERT INTO missing (id) VALUES (1))"
             )
             .as_str()
         )
@@ -416,10 +415,18 @@ async fn postgres_runs_transaction_steps_atomically_and_connection_steps_outside
         .create();
     let connection = app.resolve::<DatabaseManager>().await.connection("postgres")?;
 
-    app.command("migrate")
-        .await
-        .assert_failed()
-        .assert_error_output_contains(&format!("migration `{POSTS}` failed: "));
+    let migrate = app.command("migrate").await;
+    migrate.assert_failed();
+    assert_eq!(
+        migrate.error_output().lines().last(),
+        Some(
+            format!(
+                "migration `{POSTS}` failed: relation \"missing\" does not exist (Connection: postgres, \
+                 Driver: PostgreSQL, SQL: INSERT INTO missing (id) VALUES (1))"
+            )
+            .as_str()
+        )
+    );
     assert_eq!(recorded(&app, "postgres").await?, ran(&[(USERS, 1), (INDEX, 1)]));
     let tables = connection
         .query(

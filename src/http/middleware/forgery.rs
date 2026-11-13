@@ -135,10 +135,7 @@ impl PreventRequestForgery {
 impl Middleware for PreventRequestForgery {
     async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
         let session = request.extension::<Session>().cloned().ok_or_else(|| {
-            abort_with(
-                500,
-                "PreventRequestForgery needs a session: it must run after StartSession",
-            )
+            crate::error::fail("PreventRequestForgery needs a session: it must run after StartSession")
         })?;
 
         let is_reading = matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS);

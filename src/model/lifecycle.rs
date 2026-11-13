@@ -3,6 +3,7 @@
 use std::any::Any;
 use std::fmt;
 use std::marker::PhantomData;
+use std::panic::Location;
 use std::sync::Arc;
 
 use super::{Column, Model};
@@ -19,7 +20,6 @@ use crate::db::{Expr, IntoExpr, Value, Values};
 /// use laravel::str::Str;
 ///
 /// #[model(hooks)]
-/// #[derive(Clone)]
 /// pub struct Post {
 ///     pub id: i64,
 ///     pub title: String,
@@ -180,6 +180,85 @@ impl<M> Entries<M> {
     }
 }
 
+/// What a create through a query sets: the columns of the relation the query belongs to, such as
+/// its foreign key, or nothing, because the query is a through relation's, which only reads.
+pub(crate) enum Creates<M> {
+    Sets(Entries<M>),
+    /// The query of `relation`, a `#[has_many_through]` or `#[has_one_through]` relation, whose
+    /// rows a create through `create_through`, the intermediate model's relation, sets up.
+    ReadOnly {
+        relation: &'static str,
+        create_through: &'static str,
+    },
+}
+
+impl<M> Creates<M> {
+    /// Add what `other` sets, replacing a column these already set. A through relation's query
+    /// can't create, whatever else it sets.
+    pub(crate) fn extend(&mut self, other: Self) {
+        match other {
+            Self::Sets(other) => {
+                if let Self::Sets(entries) = self {
+                    entries.extend(other);
+                }
+            }
+            read_only @ Self::ReadOnly { .. } => *self = read_only,
+        }
+    }
+
+    /// Whether a create through the query sets `column`.
+    pub(crate) fn has(&self, column: &str) -> bool {
+        matches!(self, Self::Sets(entries) if entries.has(column))
+    }
+
+    /// The columns to set.
+    ///
+    /// # Errors
+    /// Fails for a through relation's query, naming the relation that creates its rows.
+    pub(crate) fn columns(self, location: &'static Location<'static>) -> crate::Result<Entries<M>> {
+        match self {
+            Self::Sets(entries) => Ok(entries),
+            Self::ReadOnly {
+                relation,
+                create_through,
+            } => {
+                let message = format!("`{relation}` only reads, so it can't create; create through `{create_through}`");
+                Err(crate::error::fail(message).at(location))
+            }
+        }
+    }
+}
+
+impl<M> Default for Creates<M> {
+    fn default() -> Self {
+        Self::Sets(Entries::default())
+    }
+}
+
+impl<M> Clone for Creates<M> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Sets(entries) => Self::Sets(entries.clone()),
+            Self::ReadOnly {
+                relation,
+                create_through,
+            } => Self::ReadOnly {
+                relation,
+                create_through,
+            },
+        }
+    }
+}
+
+impl<M> fmt::Debug for Creates<M> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sets(entries) => entries.fmt(formatter),
+            Self::ReadOnly { relation, .. } => formatter.debug_tuple("ReadOnly").field(relation).finish(),
+        }
+    }
+}
+
 impl<M> Default for Draft<M> {
     fn default() -> Self {
         Self(Entries::default())
@@ -227,7 +306,7 @@ impl<M> fmt::Debug for Entries<M> {
 ///
 /// ```no_run
 /// # use laravel::model::model;
-/// # #[model] #[derive(Clone)] pub struct User { pub id: i64, pub email: String }
+/// # #[model] pub struct User { pub id: i64, pub email: String }
 /// use laravel::event::{Event, listener};
 /// use laravel::model::Updated;
 ///
@@ -431,7 +510,7 @@ impl<M> fmt::Debug for Changes<M> {
 ///
 /// ```no_run
 /// # use laravel::model::model;
-/// # #[model] #[derive(Clone)] pub struct User { pub id: i64, pub email: String }
+/// # #[model] pub struct User { pub id: i64, pub email: String }
 /// use laravel::event::{Event, listener};
 /// use laravel::model::Created;
 ///
@@ -477,7 +556,7 @@ tokio::task_local! {
 ///
 /// ```no_run
 /// # use laravel::model::model;
-/// # #[model] #[derive(Clone)] pub struct User { pub id: i64, pub name: String }
+/// # #[model] pub struct User { pub id: i64, pub name: String }
 /// # async fn example() -> laravel::Result<()> {
 /// use laravel::model::{self, create};
 ///

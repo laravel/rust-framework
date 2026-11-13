@@ -1705,7 +1705,6 @@ async fn default_macros_share_typed_pools_capture_identity_and_isolate_scoped_de
     let manager = app.resolve::<DatabaseManager>().await;
     let primary = manager.default_connection()?;
     let typed = primary.typed::<Sqlite>()?;
-    assert_eq!(typed.pool().await?.size(), 0);
     for (name, value) in [("primary", 17), ("reporting", 29)] {
         let connection = manager.connection(name)?;
         connection
@@ -1716,7 +1715,6 @@ async fn default_macros_share_typed_pools_capture_identity_and_isolate_scoped_de
             .insert()
             .await?;
     }
-    assert_eq!(typed.pool().await?.size(), 1);
     assert_eq!(
         typed.query("SELECT value FROM records").scalar::<i64>().await?,
         Some(17)

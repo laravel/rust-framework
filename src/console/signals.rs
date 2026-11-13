@@ -479,17 +479,17 @@ impl Console {
     /// [`trap`](Self::trap).
     ///
     /// ```no_run
-    /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
+    /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<u8> {
     /// let shutdown = console.shutdown();
     /// let spinner = console.spinner("Working...")?;
     /// tokio::select! {
     ///     () = shutdown => {
     ///         spinner.cancel("Cancelled.")?;
-    ///         return Err(laravel::console::PromptError::Cancelled.into());
+    ///         return Ok(130);
     ///     }
     ///     () = async { /* Work here. */ } => spinner.finish("Done.")?,
     /// }
-    /// # Ok(()) }
+    /// # Ok(0) }
     /// ```
     pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static {
         let captured = self.is_captured();

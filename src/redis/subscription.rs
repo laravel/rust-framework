@@ -68,7 +68,7 @@ impl Listener {
 
         Ok(tokio::time::timeout(self.connect_timeout, opening)
             .await
-            .map_err(|_| crate::abort_with(500, "opening a Redis subscription timed out"))??)
+            .map_err(|_| crate::error::fail("opening a Redis subscription timed out"))??)
     }
 
     async fn listen(&self, pubsub: &mut PubSub) -> RedisResult<()> {

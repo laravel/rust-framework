@@ -56,14 +56,14 @@ A seeder takes no parameters and returns `laravel::Result<()>`. Inside it, write
 ```rust
 // database/seeders/roles.rs
 use laravel::db::seeder;
-use laravel::model::create;
+use laravel::model::row;
 
 use crate::models::Role;
 
 /// The roles every user is given one of.
 #[seeder]
 pub async fn roles() -> laravel::Result<()> {
-    let roles = ["admin", "editor", "viewer"].map(|name| create!(Role { name }));
+    let roles = ["admin", "editor", "viewer"].map(|name| row!(Role { name }));
     Role::upsert(roles, [Role::name], [Role::name]).await?;
 
     Ok(())

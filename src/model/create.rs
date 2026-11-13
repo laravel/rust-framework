@@ -4,15 +4,17 @@ use std::any::{Any, TypeId};
 use std::panic::Location;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::lifecycle::{Created, Draft, Entries, fire};
+use super::factory::Scope;
+use super::lifecycle::{Created, Creates, Draft, Entries, fire};
 use super::loaded::Slot;
+use super::morph::{IntoMorphParent, Morph, MorphField, MorphParent, MorphSlot};
 use super::query::{__query, key_is, on};
 use super::relation::{Relation, RelationQuery};
 use super::update::UpdateBuilder;
-use super::write::{Assignments, FillValue};
+use super::write::{Assignments, Columns, FillValue};
 use super::{Column, Field, Fill, ForeignKey, KeySource, Model, ModelKey, Timestamps};
 use crate::Result;
-use crate::db::{Builder, IntoExpr, Values};
+use crate::db::{AnyConnection, Builder, IntoExpr, On, Values};
 use futures_util::future::BoxFuture;
 
 /// The values of a row to insert, and what to do around the insert. `#[model]` wraps it in the
@@ -26,7 +28,7 @@ pub struct CreateBuilder<M: Model> {
     values: Assignments<M>,
     /// The columns of the relation that the create goes through, such as its foreign key. They
     /// replace the values that the code sets.
-    creates: Entries<M>,
+    creates: Creates<M>,
     /// What runs with the new model after the insert, such as creating related models.
     after: Vec<After<M>>,
     /// What puts the related models that the create wrote into the new model's relation fields.
@@ -36,7 +38,11 @@ pub struct CreateBuilder<M: Model> {
     collected: Vec<(TypeId, Box<dyn Any + Send>)>,
     /// What runs with the new model once it holds its related models.
     created: Vec<After<M>>,
+    /// The connection to insert on: the model's, or that of the query the create goes through.
+    on: On,
     quietly: bool,
+    /// The scope of the factory that built the create, which `recycle` adds models to.
+    pub(super) scope: Option<Scope>,
     location: &'static Location<'static>,
 }
 
@@ -46,6 +52,21 @@ type Hold<M> = Box<dyn FnOnce(&mut M) -> Result<()> + Send>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A model that a struct literal nested in `create!` creates, such as `Comment { .. }` in a post's
+/// `comments` field. `#[model]` implements it.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`create!` reads `{Self} {{ .. }}` as a related model to create, but `{Self}` isn't a model",
+    label = "a struct literal in `create!` creates a related model",
+    note = "to set a column to a struct value, wrap the value in parentheses, such as `({Self} {{ .. }})`"
+)]
+pub trait __Related: Model {
+    #[track_caller]
+    fn __create() -> Self::Create {
+        CreateBuilder::new().into()
+    }
 }
 
 impl<M: Model> CreateBuilder<M> {
@@ -62,12 +83,14 @@ impl<M: Model> CreateBuilder<M> {
         Self {
             attributes: Entries::default(),
             values: Assignments::default(),
-            creates: Entries::default(),
+            creates: Creates::default(),
             after: Vec::new(),
             holds: Vec::new(),
             collected: Vec::new(),
             created: Vec::new(),
+            on: on::<M>(),
             quietly: false,
+            scope: None,
             location,
         }
     }
@@ -102,7 +125,7 @@ impl<M: Model> CreateBuilder<M> {
         N: Model,
         K: Clone + PartialEq + Send + Sync + 'static,
         F: ForeignKey<K> + IntoExpr + Clone + Send + Sync + 'static,
-        S: Slot<N>,
+        S: Slot<N, Join = ()>,
     {
         let held = Arc::new(Mutex::new(None));
         match parent.__parent() {
@@ -124,7 +147,43 @@ impl<M: Model> CreateBuilder<M> {
         // A later value for the column replaces this parent, so hold it only when the row has its key...
         self.holds.push(Box::new(move |model| match lock(&held).take() {
             Some(parent) if foreign.get(model).key() == Some(owner.get(&parent)) => {
-                field(model).fill(vec![parent], relation)
+                field(model).fill(vec![(parent, ())], relation)
+            }
+            _ => Ok(()),
+        }));
+        self
+    }
+
+    /// Set the type and key columns of the `#[morph_to]` relation `K` to `value`'s, and hold
+    /// `value` in the relation's field.
+    pub fn morph_to<K: MorphField<Parent = M>>(mut self, value: impl IntoMorphParent<K::Enum>) -> Self {
+        let held = Arc::new(Mutex::new(None));
+        match value.__morph_parent() {
+            MorphParent::Model(value) => {
+                let (morph, key) = super::morph::columns::<K>(&value);
+                self.values.__set(K::TYPE, morph);
+                self.values.__set(K::ID, key);
+                *lock(&held) = Some(value);
+            }
+            MorphParent::Later(morph, value) => {
+                self.values.__set(K::TYPE, K::Type::__from_key(morph));
+                let held = Arc::clone(&held);
+                let key = async move {
+                    let value = value.await?;
+                    let key = K::Id::__from_key(Morph::key(&value).clone());
+                    *lock(&held) = Some(value);
+                    Ok(key)
+                };
+                self.values.push(K::ID, key, true);
+            }
+        }
+        // A later value for a column replaces this model, so hold it only when the row refers to it.
+        self.holds.push(Box::new(move |model| match lock(&held).take() {
+            Some(value)
+                if K::TYPE.get(model).key() == Some(&Morph::morph(&value))
+                    && K::ID.get(model).key() == Some(Morph::key(&value)) =>
+            {
+                MorphSlot::fill(K::field(model), Some(value), K::NAME)
             }
             _ => Ok(()),
         }));
@@ -168,9 +227,7 @@ impl<M: Model> CreateBuilder<M> {
                 .map(|(index, child)| {
                     let mut child = through(relation(parent), child, index);
                     if let (Some(inverse), Some(parent)) = (inverse, parent_model.clone()) {
-                        child
-                            .holds
-                            .push(Box::new(move |model| inverse.put(model, vec![parent])));
+                        child.holds.push(Box::new(move |model| inverse.hold(model, parent)));
                     }
                     child
                 })
@@ -226,9 +283,16 @@ impl<M: Model> CreateBuilder<M> {
     }
 
     /// Replace the values of the columns in `creates`, such as a relation's foreign key.
-    pub(super) fn with_creates(mut self, creates: Entries<M>) -> Self {
-        self.creates.extend(creates);
+    /// Create through `query`, such as a relation's: on its connection, with the columns it sets.
+    pub(super) fn through_query(mut self, query: Builder<M>) -> Self {
+        self.creates.extend(query.creates);
+        self.on = query.on;
         self
+    }
+
+    /// The connection the create inserts on.
+    pub(super) fn connection(&self) -> Result<AnyConnection> {
+        self.on.connection()
     }
 
     /// Run `after` with the new model, after the insert.
@@ -255,12 +319,6 @@ impl<M: Model> CreateBuilder<M> {
         self.values.creates_rows(|column| self.creates.has(column))
             || !self.after.is_empty()
             || !self.created.is_empty()
-    }
-
-    /// The values to insert, without the hooks, for a write that inserts no model, such as `upsert`.
-    pub(super) async fn into_draft(self, writer: &str) -> Result<Draft<M>> {
-        self.reject_related(writer, PASS_PARENTS)?;
-        draft(self.attributes, self.values, self.creates).await
     }
 
     /// The update that sets these values on `model`, for a write that finds the row, such as
@@ -301,25 +359,23 @@ impl<M: Model> CreateBuilder<M> {
             "`{writer}` can't create the related models of a `{}`; {fix}",
             M::META.name
         );
-        Err(crate::abort_with(500, message).at(self.location))
+        Err(crate::error::fail(message).at(self.location))
     }
 
-    /// The values to insert as a row, without the hooks, for a factory's `insert`, which inserts
-    /// rows without reading them back.
-    pub(super) async fn into_row(self) -> Result<Values> {
+    /// The values to insert as a row with the timestamps and a generated key, without the hooks,
+    /// for `writer`, which inserts rows without reading them back. Fails when the create writes
+    /// related rows, and says how to `fix` it.
+    pub(super) async fn into_row(self, writer: &str, fix: &str) -> Result<Values> {
         if !self.created.is_empty() {
             let message = format!(
-                "`insert` can't run the `after_creating` callbacks of a `{}`; create the rows with `create`",
+                "`{writer}` can't run the `after_creating` callbacks of a `{}`; create the rows with `create`",
                 M::META.name
             );
-            return Err(crate::abort_with(500, message).at(self.location));
+            return Err(crate::error::fail(message).at(self.location));
         }
-        self.reject_related(
-            "insert",
-            "give the factory parents that exist with `for_` or `recycle`, and create children with `create`",
-        )?;
+        self.reject_related(writer, fix)?;
         let left_out = self.values.left_out.clone();
-        let draft = draft(self.attributes, self.values, self.creates).await?;
+        let draft = draft(self.attributes, self.values, self.creates, self.location).await?;
         row(&draft, &left_out, self.location)
     }
 
@@ -333,14 +389,16 @@ impl<M: Model> CreateBuilder<M> {
             holds,
             collected: _,
             created: callbacks,
+            on,
             quietly,
+            scope: _,
             location,
         } = self;
         let created = async move {
             let left_out = std::mem::take(&mut values.left_out);
-            let mut draft = draft(attributes, values, creates).await?;
+            let mut draft = draft(attributes, values, creates, location).await?;
             M::creating(&mut draft).await?;
-            let mut model = insert(draft, &left_out, location).await?;
+            let mut model = insert(draft, &left_out, on, location).await?;
             for after in after {
                 after(&model).await?;
             }
@@ -362,7 +420,13 @@ impl<M: Model> CreateBuilder<M> {
 }
 
 /// The columns to insert: `attributes`, replaced by `values`, replaced by `creates`.
-async fn draft<M: Model>(attributes: Entries<M>, mut values: Assignments<M>, creates: Entries<M>) -> Result<Draft<M>> {
+async fn draft<M: Model>(
+    attributes: Entries<M>,
+    mut values: Assignments<M>,
+    creates: Creates<M>,
+    location: &'static Location<'static>,
+) -> Result<Draft<M>> {
+    let creates = creates.columns(location)?;
     // The relation's values replace these, so they don't resolve, such as a parent that a
     // factory would create...
     values.forget(|column| creates.has(column));
@@ -386,7 +450,7 @@ impl<M: Model> IntoFuture for CreateBuilder<M> {
         }
 
         Box::pin(async move {
-            let connection = on::<M>().connection()?;
+            let connection = self.connection()?;
             connection.transaction(async move |_| self.run().await).await
         })
     }
@@ -423,6 +487,79 @@ pub trait IntoCreate<M: Model>: Send {
 impl<M: Model, F: Fill<M>> IntoCreate<M> for F {
     fn __into_create(self, location: &'static Location<'static>) -> CreateBuilder<M> {
         CreateBuilder::at(location).fill(self)
+    }
+}
+
+/// A row of a model `M` for [`insert`](macro@super::model) and [`upsert`](macro@super::model), which
+/// set the timestamps and run no hooks: a row from [`row!`](super::row), or a struct that derives
+/// [`Fill`].
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't a row of `{M}`",
+    label = "expected `row!({M} {{ .. }})` or a `Fill` struct",
+    note = "`insert` and `upsert` run no hooks and create no related models, so write each row with \
+            `row!({M} {{ .. }})`, or pass a struct that derives `Fill` with `#[fills({M})]`"
+)]
+pub trait IntoRow<M: Model>: Send {
+    #[doc(hidden)]
+    fn __into_row(self, location: &'static Location<'static>) -> CreateBuilder<M>;
+}
+
+impl<M: Model, F: Fill<M>> IntoRow<M> for F {
+    fn __into_row(self, location: &'static Location<'static>) -> CreateBuilder<M> {
+        CreateBuilder::at(location).fill(self)
+    }
+}
+
+/// The columns of a model to copy into a new row, which the model's `replicate` returns: every
+/// column but the key and the timestamps, which the create sets as it does for any row. It fills
+/// a create, as in `create!(Post { title: "Copy", ..post.replicate() })`, where the fields
+/// replace its values. The new model holds none of the relations that the original loaded.
+///
+/// ```no_run
+/// # use laravel::model::model;
+/// # #[model] pub struct Post { pub id: i64, pub title: String, #[default] pub views: i64 }
+/// # async fn example(post: Post) -> laravel::Result<()> {
+/// use laravel::model::create;
+///
+/// let copy = create!(Post { title: "Copy", ..post.replicate().except([Post::views]) }).await?;
+/// # Ok(()) }
+/// ```
+#[must_use = "a replica fills a create, such as `create!(Post { ..post.replicate() })`"]
+pub struct Replica<'a, M: Model> {
+    model: &'a M,
+    except: Vec<&'static str>,
+}
+
+impl<'a, M: Model> Replica<'a, M> {
+    #[doc(hidden)]
+    pub const fn __new(model: &'a M) -> Self {
+        Self {
+            model,
+            except: Vec::new(),
+        }
+    }
+
+    /// Leave out `columns`, so the new row takes their database defaults, or NULL. Pass columns of
+    /// one type as an array, or columns of several types as a tuple.
+    pub fn except(mut self, columns: impl Columns<M>) -> Self {
+        self.except.extend(columns.names());
+        self
+    }
+}
+
+impl<M: Model> Fill<M> for Replica<'_, M> {
+    fn __fill(self, values: &mut Assignments<M>) {
+        self.model.__replicate(values, &self.except);
+    }
+}
+
+impl<M: Model> std::fmt::Debug for Replica<'_, M> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Replica")
+            .field("model", &M::META.name)
+            .field("except", &self.except)
+            .finish()
     }
 }
 
@@ -480,7 +617,7 @@ impl<N: Model> IntoParent<N> for &N {
 }
 
 /// How to fix a write that can't create related models.
-const PASS_PARENTS: &str = "create a parent first and pass it by reference, such as `user: &user`, or pass its \
+pub(super) const PASS_PARENTS: &str = "create a parent first and pass it by reference, such as `user: &user`, or pass its \
                             foreign key, and create children on their own";
 
 /// Several creates of a model `M` in one transaction, which returns the models in order. Inside a
@@ -489,8 +626,8 @@ const PASS_PARENTS: &str = "create a parent first and pass it by reference, such
 ///
 /// ```no_run
 /// # use laravel::model::{HasMany, model};
-/// # #[model] #[derive(Clone)] pub struct User { pub id: i64, #[has_many] pub posts: HasMany<Post> }
-/// # #[model] #[derive(Clone)] pub struct Post { pub id: i64, pub user_id: i64, pub title: String }
+/// # #[model] pub struct User { pub id: i64, #[has_many] pub posts: HasMany<Post> }
+/// # #[model] pub struct Post { pub id: i64, pub user_id: i64, pub title: String }
 /// # async fn example(user: User) -> laravel::Result<()> {
 /// use laravel::model::create;
 ///
@@ -531,7 +668,10 @@ impl<M: Model> IntoFuture for CreateMany<M> {
     fn into_future(self) -> Self::IntoFuture {
         let Self { creates, quietly } = self;
         let created = async move {
-            let connection = on::<M>().connection()?;
+            let connection = match creates.first() {
+                Some(create) => create.connection()?,
+                None => on::<M>().connection()?,
+            };
             connection
                 .transaction(async move |_| {
                     let mut created = Vec::with_capacity(creates.len());
@@ -580,9 +720,9 @@ impl<M: Model> Builder<M> {
     ///
     /// ```no_run
     /// # use laravel::model::{HasMany, model};
-    /// # #[model] #[derive(Clone)] pub struct User { pub id: i64 }
-    /// # #[model] #[derive(Clone)] pub struct Post { pub id: i64, #[has_many] pub comments: HasMany<Comment> }
-    /// # #[model] #[derive(Clone)] pub struct Comment { pub id: i64, pub post_id: i64, pub user_id: i64, pub body: String }
+    /// # #[model] pub struct User { pub id: i64 }
+    /// # #[model] pub struct Post { pub id: i64, #[has_many] pub comments: HasMany<Comment> }
+    /// # #[model] pub struct Comment { pub id: i64, pub post_id: i64, pub user_id: i64, pub body: String }
     /// # async fn example(post: Post, user: User) -> laravel::Result<()> {
     /// let comment = post.comments().create().body("First").user_id(user.id).await?;
     /// assert_eq!(comment.post_id, post.id);
@@ -610,20 +750,24 @@ impl<M: Model> Builder<M> {
 async fn insert<M: Model>(
     draft: Draft<M>,
     left_out: &[&'static str],
+    on: On,
     location: &'static Location<'static>,
 ) -> Result<M> {
     let values = row(&draft, left_out, location)?;
     let key = M::META.key.name();
-    let query = __query::<M>().called_at(location);
-    let model = if on::<M>().connection()?.driver().returns_inserted_rows() {
+    let returns_inserted_rows = on.connection()?.driver().returns_inserted_rows();
+    let mut query = __query::<M>().called_at(location);
+    query.on = on;
+    let model = if returns_inserted_rows {
         query.insert_returning::<M>(&values).await?
     } else {
+        let table = query.retyped::<()>();
         let inserted = match values.get(key).cloned() {
             Some(inserted) => {
-                query.insert(values).await?;
+                table.insert(values).await?;
                 inserted
             }
-            None => query.insert_get_id(values, key).await?.into_expr(),
+            None => table.insert_get_id(values, key).await?.into_expr(),
         };
         query
             .use_write_connection()
@@ -632,7 +776,7 @@ async fn insert<M: Model>(
             .await?
             .ok_or_else(|| {
                 let message = format!("can't read the new `{}` back by its key", M::META.name);
-                crate::abort_with(500, message).at(location)
+                crate::error::fail(message).at(location)
             })?
     };
     fire(Created { model: model.clone() }).await?;
@@ -647,7 +791,7 @@ fn row<M: Model>(draft: &Draft<M>, left_out: &[&'static str], location: &'static
     let key = M::META.key.name();
     let missing = missing_columns::<M>(&values);
     if !missing.is_empty() {
-        return Err(crate::abort_with(500, missing_message(&missing, left_out)).at(location));
+        return Err(crate::error::fail(missing_message(&missing, left_out)).at(location));
     }
     if values.get(key).is_none()
         && let KeySource::Generated(generated) = M::Key::source()
@@ -710,16 +854,18 @@ fn listed(items: &[String]) -> String {
 }
 
 /// Fail to compile when `listed` leaves out a column of `required`, which pairs each required
-/// column with the names of the fields that set it. `create!` calls it in a constant. `None`
-/// checks nothing.
+/// column with the names of the fields that set it. `create!` and `row!` call it in a constant,
+/// and the error says the model can't be `written` without the columns. `None` checks nothing.
 #[doc(hidden)]
-pub const fn __require_columns(model: &str, required: Option<&[(&str, &[&str])]>, listed: &[&str]) {
+pub const fn __require_columns(written: &str, model: &str, required: Option<&[(&str, &[&str])]>, listed: &[&str]) {
     const CAPACITY: usize = 1024;
     let Some(required) = required else {
         return;
     };
     let mut message = [0; CAPACITY];
-    let mut length = write(&mut message, 0, "can't create a `");
+    let mut length = write(&mut message, 0, "can't ");
+    length = write(&mut message, length, written);
+    length = write(&mut message, length, " a `");
     length = write(&mut message, length, model);
     length = write(&mut message, length, "` without ");
 

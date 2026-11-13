@@ -152,7 +152,7 @@ Sometimes you want to stop checking a field after its first failure. Add `bail` 
 title: String,
 ```
 
-`bail` stops only its own field. Other fields keep validating, so the user still sees every field that needs fixing. When `required` or another [presence rule](#presence-and-acceptance) fails, Laravel skips the rest of that field's rules even without `bail`.
+`bail` stops only its own field. Other fields keep validating, so the user still sees every field that needs fixing. When a [presence rule](#presence-and-acceptance) such as `required` fails, Laravel skips the rest of that field's rules even without `bail`. `prohibited` is the exception.
 
 <a name="validation-responses"></a>
 ### Validation responses
@@ -208,7 +208,7 @@ Views also receive every error as `errors`, so `errors.title` holds the title's 
 
 [Forms and CSRF](templates.md#forms-and-csrf) shows a complete form. Inertia pages receive each field's first message in the `errors` prop, where Inertia's form helpers read them.
 
-In a handler, [`request.old("title")`](requests.md#old-input) returns the submitted value as an `Option<serde_json::Value>`. It accepts dotted paths, such as `author.name`, and returns `None` when the field wasn't submitted.
+In a handler, [`request.old::<String>("title")`](requests.md#old-input) returns the submitted value as the type you name. It accepts dotted paths, such as `author.name`, and returns `None` when the field wasn't submitted or isn't that type.
 
 Old input never includes passwords or uploaded files, so the user enters those again. Laravel leaves out every [`Password`](hashing.md#password-length) field of the validated type, and any field named `password`, `password_confirmation`, or `current_password`. To keep other fields out of the session, list them with [`dont_flash`](errors.md#keeping-input-out-of-old-input).
 
@@ -800,7 +800,7 @@ Rust's regex syntax doesn't support look-around or backreferences.
 | `accepted` | `"yes"`, `"on"`, `"1"`, `1`, `true`, or `"true"` |
 | `declined` | `"no"`, `"off"`, `"0"`, `0`, `false`, or `"false"` |
 
-An empty value is `null`, blank text, or an empty list. Unlike other rules, these rules check fields that are missing or empty. When one fails, Laravel skips the field's later rules. Rules that apply only when another field has a value, such as `required_if`, are in [Conditional rules](#conditional-rules).
+An empty value is `null`, blank text, or an empty list. Unlike other rules, these rules check fields that are missing or empty. When one fails, Laravel skips the field's later rules. `prohibited` is the exception, so a prohibited field that's also malformed shows both errors. Rules that apply only when another field has a value, such as `required_if`, are in [Conditional rules](#conditional-rules).
 
 Use `accepted` for a checkbox that the user must tick, such as accepting your terms of service. A browser doesn't submit an unchecked checkbox at all, so give an optional checkbox's `bool` field `#[serde(default)]`. Without it, an unchecked box fails with "The newsletter field is required.":
 

@@ -34,7 +34,7 @@ To change how your application reports and renders errors, call `with_exceptions
 <a name="debug-mode"></a>
 ## Debug mode
 
-The `APP_DEBUG` environment variable decides how much detail a failure shows. With `APP_DEBUG=true`, a failure renders a detailed page with the error, where it happened, the errors that caused it, and the request, and JSON responses gain the error's type, file, and line. Without debug mode, a failure's message shows as "Server Error", so a message written for your logs never reaches your users.
+The `APP_DEBUG` environment variable decides how much detail a failure shows. With `APP_DEBUG=true`, a failure renders a detailed page with the error, where it happened, the errors that caused it, and the request, and JSON responses gain the error's type, file, and line. Without debug mode, a failure's message shows as "Server Error", so a message written for your logs never reaches your users. Only a failure you raise for your users with `abort_with`, such as `laravel::abort_with(503, "We're upgrading. Back in a minute.")`, shows its message, and only as JSON.
 
 New applications set `APP_DEBUG` to `true` in their `.env` file for local development:
 
@@ -239,8 +239,8 @@ Laravel handles the error as a failed [validation](validation.md#adding-errors-a
 
 Laravel treats an error according to its status:
 
-- A **failure** has a server status, such as `500` or `503`. Laravel reports it, which means it logs the failure and passes it to your [reporters](#reporting-errors). It hides the failure's message from users.
-- An **expected outcome** has any other status, usually a client status such as `404`, `403`, or the `422` of invalid input. Laravel doesn't report it, and it shows the message to the user.
+- A **failure** has a server status, such as `500` or `503`. Laravel reports it, which means it logs the failure and passes it to your [reporters](#reporting-errors). It hides the failure's message from users, unless you raised the failure with `abort_with`.
+- An **expected outcome** has any other status, usually a client status such as `404`, `403`, or the `422` of invalid input. Laravel doesn't report it. A JSON response shows its message, and an error page shows its status.
 
 Each report includes where the error happened: the `?` that converted it, or the `abort` that created it.
 
@@ -283,17 +283,19 @@ When a handler panics, Laravel catches the panic and renders a `500`, as it does
 <a name="error-pages"></a>
 ## Error pages
 
-Requests that [expect JSON](requests.md#content-negotiation), and every request to a route in the `api` group, get errors as JSON, such as `{ "message": "Not Found" }`. Every other request gets an error page. Laravel's built-in page shows the status and the message.
+Requests that [expect JSON](requests.md#content-negotiation), and every request to a route in the `api` group, get errors as JSON, such as `{ "message": "Not Found" }`. Every other request gets an error page.
 
-A client error, such as a `404` or a `409`, shows the message of the error that set its status. You may write that message with `abort!` or `abort_with`, or with the `#[error("...")]` of an error type that [has its own status](#errors-with-their-own-status):
+A JSON response's message is the message of the error that set its status. You may write that message with `abort!` or `abort_with`, or with the `#[error("...")]` of an error type that [has its own status](#errors-with-their-own-status):
 
 ```rust
 laravel::abort!(404, "That post doesn't exist.");
 ```
 
-A `BookingConflict` [with a `409` status](#errors-with-their-own-status) tells the user "This time slot is already booked", even with context added. A failure, such as a `500`, tells the user "Server Error" unless debug mode is on.
+A `BookingConflict` [with a `409` status](#errors-with-their-own-status) gives the JSON message "This time slot is already booked", even with context added. A missing row gives the message of `ModelNotFound`, which names the model and the key. A failure gives "Server Error" unless debug mode is on or you raised it with `abort_with`.
 
-To give your error pages your application's look, add a [view](views.md) named for a status, such as `resources/views/errors/404.html`. You may also add a view for a whole class of statuses, `errors/4xx.html` or `errors/5xx.html`, which renders when no view matches the exact status. The view receives the `status` and the `message`, which is "Server Error" for a failure:
+An error page shows the status and its reason, such as "404 Not Found" or "419 Page Expired", whether debug mode is on or off. A `403` page shows the error's message instead, so a [policy's denial](authorization.md#denying-with-a-message) can tell the user why. With debug mode on, a failure renders the debug page instead.
+
+To give your error pages your application's look, add a [view](views.md) named for a status, such as `resources/views/errors/404.html`. You may also add a view for a whole class of statuses, `errors/4xx.html` or `errors/5xx.html`, which renders when no view matches the exact status. The view receives the `status` and the `message` that the built-in page shows:
 
 ```html
 {% extends "layouts.app" %}

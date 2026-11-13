@@ -586,6 +586,25 @@ async fn the_application_names_a_missing_service() {
 }
 
 #[tokio::test]
+#[should_panic(expected = "the database can't be reached: connection refused")]
+async fn the_application_names_why_a_service_failed_to_build() {
+    use anyhow::Context;
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services(|app| {
+            app.singleton(|_| async {
+                Err::<Database, _>(std::io::Error::other("connection refused"))
+                    .context("the database can't be reached")
+                    .map_err(laravel::Error::from)
+            });
+        })
+        .create();
+
+    app.resolve::<Database>().await;
+}
+
+#[tokio::test]
 async fn every_resolution_path_shares_the_same_service() {
     struct Visits(AtomicUsize);
     struct DashboardVisits(Arc<Visits>);

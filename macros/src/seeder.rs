@@ -5,6 +5,8 @@ use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{GenericArgument, Ident, ItemFn, PathArguments, ReturnType, Token, Type};
 
+use crate::syntax;
+
 #[derive(Default)]
 pub(crate) struct Args {
     default: bool,
@@ -37,12 +39,10 @@ impl Parse for Args {
 /// Wrap the seeder's body so it runs once per seeding run, and register it for discovery.
 pub(crate) fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
     let signature = &function.sig;
-    if signature.asyncness.is_none() || signature.unsafety.is_some() || !signature.generics.params.is_empty() {
-        return Err(syn::Error::new_spanned(
-            signature,
-            "a seeder is an async function, such as `async fn users() -> laravel::Result<()>`",
-        ));
-    }
+    syntax::require_async(
+        signature,
+        "a seeder is a safe async function without generic parameters, such as `async fn users() -> laravel::Result<()>`",
+    )?;
     if !signature.inputs.is_empty() {
         return Err(syn::Error::new_spanned(
             &signature.inputs,

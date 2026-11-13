@@ -102,13 +102,12 @@ impl Payload {
     }
 
     pub(crate) fn encode(&self) -> Result<String> {
-        serde_json::to_string(self)
-            .map_err(|error| crate::abort_with(500, format!("a job couldn't be encoded: {error}")))
+        serde_json::to_string(self).map_err(|error| crate::error::fail(format!("a job couldn't be encoded: {error}")))
     }
 
     pub(crate) fn decode(payload: &str) -> Result<Self> {
         serde_json::from_str(payload)
-            .map_err(|error| crate::abort_with(500, format!("a queued job couldn't be read: {error}")))
+            .map_err(|error| crate::error::fail(format!("a queued job couldn't be read: {error}")))
     }
 
     pub(crate) async fn attempt(&self, place: Place<'_>) -> Ran {
@@ -126,13 +125,10 @@ impl Payload {
 
     pub(crate) async fn run(&self, place: Place<'_>) -> Ran {
         if self.version != VERSION {
-            return Ran::failed(crate::abort_with(
-                500,
-                format!(
-                    "the job `{}` was queued in payload format {}, which this application can't read",
-                    self.job, self.version
-                ),
-            ));
+            return Ran::failed(crate::error::fail(format!(
+                "the job `{}` was queued in payload format {}, which this application can't read",
+                self.job, self.version
+            )));
         }
 
         self.in_context(async {
@@ -236,7 +232,7 @@ impl Payload {
                 Outcome::Failed { error, .. } => {
                     tracing::Span::current().record("otel.status_code", "error");
                     if let Err(error) = finished {
-                        self.report(error).await;
+                        self.report(error, context.as_ref()).await;
                     }
                     self.run_failed_hook(place, &error, context.as_ref()).await;
                     Err(error)
@@ -307,8 +303,8 @@ impl Payload {
         .await;
     }
 
-    pub(crate) async fn report(&self, error: Error) {
-        self.in_context(async { Context::expect("a failed job").report(error) })
+    pub(crate) async fn report(&self, error: Error, values: Option<&ContextValues>) {
+        self.in_context_with(values, async { Context::expect("a failed job").report(error) })
             .await;
     }
 
@@ -316,7 +312,9 @@ impl Payload {
         self.in_context_with(None, future).await
     }
 
-    async fn in_context_with<F: Future>(&self, values: Option<&ContextValues>, future: F) -> F::Output {
+    /// Run `future` in a fresh context with `values`, the values a run of the job ended with, or
+    /// without them, the values the job was dispatched with.
+    pub(crate) async fn in_context_with<F: Future>(&self, values: Option<&ContextValues>, future: F) -> F::Output {
         let context = Context::expect("a queued job").fresh();
         let (logged, hidden) = values.map_or_else(
             || (self.context.clone(), self.hidden_context.clone()),

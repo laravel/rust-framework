@@ -296,13 +296,10 @@ fn publish<V: Sealed>(context: &Context, feature: &'static str, key: ScopeKey, v
 pub(super) async fn write<F: Feature>(scope: Option<&F::Scope>, value: Option<F::Value>) -> Result<()> {
     let context = Context::expect("laravel::feature");
     if scope.is_none() && F::__resolve(None).is_none() {
-        return Err(crate::abort_with(
-            500,
-            format!(
-                "can't change the `{}` feature for a guest, since it doesn't run for guests",
-                F::NAME
-            ),
-        ));
+        return Err(crate::error::fail(format!(
+            "can't change the `{}` feature for a guest, since it doesn't run for guests",
+            F::NAME
+        )));
     }
 
     let key = key_of(scope);

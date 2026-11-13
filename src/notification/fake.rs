@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use super::sealed::{Delivery, Prepared, Route};
 use super::{Channel, NotifiedBy};
 use crate::context::Context;
-use crate::mail::Email;
+use crate::mail::{Built, Email, Mailable};
 use crate::sms::Sms;
 use crate::testing::{FakeGuard, FakeStack};
 
@@ -37,7 +37,7 @@ use crate::testing::{FakeGuard, FakeStack};
 /// ```
 ///
 /// The fake records one [`SentNotification`] for each notifiable that receives at least one
-/// channel, with the message each channel built. The messages are rendered and checked as they
+/// channel, with the notification and the message each channel built. The messages are rendered and checked as they
 /// are for real sends, so a template error or an invalid number fails the test. While the fake
 /// is active, notifications don't reach the mail or SMS fakes. Queued notifications are recorded
 /// when the current database transaction commits. Dropping the handle restores the enclosing
@@ -64,12 +64,21 @@ pub struct NotificationFake {
 impl NotificationFake {
     /// The notifications of this type, one for each notifiable, in order. Sent and queued
     /// notifications are both included. [`SentNotification::queued`] tells them apart.
-    pub fn sent<T>(&self) -> Vec<SentNotification> {
-        self.recording
+    pub fn sent<T: Send + Sync + 'static>(&self) -> Vec<SentNotification<T>> {
+        let matching: Vec<(Arc<dyn Any + Send + Sync>, Messages)> = self
+            .recording
             .records()
             .iter()
-            .filter(|record| record.notification == type_name::<T>())
-            .map(|record| record.sent.clone())
+            .filter(|record| record.notification.is::<T>())
+            .map(|record| (Arc::clone(&record.notification), record.messages.clone()))
+            .collect();
+
+        matching
+            .into_iter()
+            .filter_map(|(notification, messages)| {
+                let notification = notification.downcast::<T>().ok()?;
+                Some(SentNotification { notification, messages })
+            })
             .collect()
     }
 
@@ -79,7 +88,7 @@ impl NotificationFake {
     ///
     /// Panics when none was, listing what the fake recorded.
     #[track_caller]
-    pub fn assert_sent<T>(&self) -> &Self {
+    pub fn assert_sent<T: Send + Sync + 'static>(&self) -> &Self {
         self.assert_sent_where::<T>(|_| true)
     }
 
@@ -89,7 +98,10 @@ impl NotificationFake {
     ///
     /// Panics when none matches, listing what the fake recorded.
     #[track_caller]
-    pub fn assert_sent_where<T>(&self, predicate: impl Fn(&SentNotification) -> bool) -> &Self {
+    pub fn assert_sent_where<T: Send + Sync + 'static>(
+        &self,
+        predicate: impl Fn(&SentNotification<T>) -> bool,
+    ) -> &Self {
         assert!(
             self.sent::<T>().iter().any(predicate),
             "no matching `{}` was sent; recorded notifications: {:?}",
@@ -130,27 +142,27 @@ impl NotificationFake {
     ///
     /// Panics when none was, listing what the fake recorded.
     #[track_caller]
-    pub fn assert_sent_to<T>(&self, notifiable: &impl NotifiedBy<T>) -> &Self {
+    pub fn assert_sent_to<T: Send + Sync + 'static>(&self, notifiable: &impl NotifiedBy<T>) -> &Self {
         self.assert_sent_to_where::<T>(notifiable, |_| true)
     }
 
     /// Assert a notification of this type, sent or queued to this notifiable, matches the
-    /// predicate, as in `|sent| sent.sms().is_none()`.
+    /// predicate, as in `|sent| sent.notification().invoice_id == 42 && sent.sms().is_none()`.
     ///
     /// # Panics
     ///
     /// Panics when none matches, listing what the fake recorded.
     #[track_caller]
-    pub fn assert_sent_to_where<T>(
+    pub fn assert_sent_to_where<T: Send + Sync + 'static>(
         &self,
         notifiable: &impl NotifiedBy<T>,
-        predicate: impl Fn(&SentNotification) -> bool,
+        predicate: impl Fn(&SentNotification<T>) -> bool,
     ) -> &Self {
         let routes = notifiable.__routes();
         assert!(
             self.sent::<T>()
                 .iter()
-                .any(|sent| sent.routes == routes && predicate(sent)),
+                .any(|sent| sent.messages.routes == routes && predicate(sent)),
             "no matching `{}` was sent to the notifiable; recorded notifications: {:?}",
             type_name::<T>(),
             self.recorded(),
@@ -164,10 +176,10 @@ impl NotificationFake {
     ///
     /// Panics when one was, listing what the fake recorded.
     #[track_caller]
-    pub fn assert_not_sent_to<T>(&self, notifiable: &impl NotifiedBy<T>) -> &Self {
+    pub fn assert_not_sent_to<T: Send + Sync + 'static>(&self, notifiable: &impl NotifiedBy<T>) -> &Self {
         let routes = notifiable.__routes();
         assert!(
-            !self.sent::<T>().iter().any(|sent| sent.routes == routes),
+            !self.sent::<T>().iter().any(|sent| sent.messages.routes == routes),
             "a `{}` was sent to the notifiable; recorded notifications: {:?}",
             type_name::<T>(),
             self.recorded(),
@@ -181,7 +193,7 @@ impl NotificationFake {
     ///
     /// Panics when the count differs, listing what the fake recorded.
     #[track_caller]
-    pub fn assert_sent_times<T>(&self, expected: usize) -> &Self {
+    pub fn assert_sent_times<T: Send + Sync + 'static>(&self, expected: usize) -> &Self {
         assert_eq!(
             self.sent::<T>().len(),
             expected,
@@ -198,7 +210,7 @@ impl NotificationFake {
     ///
     /// Panics when one was, listing what the fake recorded.
     #[track_caller]
-    pub fn assert_not_sent<T>(&self) -> &Self {
+    pub fn assert_not_sent<T: Send + Sync + 'static>(&self) -> &Self {
         self.assert_sent_times::<T>(0)
     }
 
@@ -222,17 +234,18 @@ impl NotificationFake {
             .records()
             .iter()
             .map(|record| {
-                let delivery = if record.sent.queued { "queued" } else { "sent" };
+                let messages = &record.messages;
+                let delivery = if messages.queued { "queued" } else { "sent" };
                 let mut channels = Vec::new();
-                if let Some(email) = &record.sent.mail {
+                if let Some((email, _)) = &messages.mail {
                     let to: Vec<String> = email.to().iter().map(ToString::to_string).collect();
                     channels.push(format!("mail to [{}]: {:?}", to.join(", "), email.subject()));
                 }
-                if let Some(sms) = &record.sent.sms {
+                if let Some(sms) = &messages.sms {
                     channels.push(format!("sms to {}: {:?}", sms.to(), sms.text()));
                 }
-                channels.extend(record.sent.channels.iter().map(|sent| sent.summary.clone()));
-                format!("{} {delivery} by {}", record.notification, channels.join(" and "))
+                channels.extend(messages.channels.iter().map(|sent| sent.summary.clone()));
+                format!("{} {delivery} by {}", record.name, channels.join(" and "))
             })
             .collect()
     }
@@ -248,9 +261,16 @@ impl fmt::Debug for NotificationFake {
 
 /// A notification that [`NotificationFake`] recorded for one notifiable, with the message each
 /// channel built.
+#[derive(Debug)]
+pub struct SentNotification<T> {
+    notification: Arc<T>,
+    messages: Messages,
+}
+
+/// The messages one notifiable received, with where each listed channel reaches it.
 #[derive(Debug, Clone)]
-pub struct SentNotification {
-    mail: Option<Email>,
+struct Messages {
+    mail: Option<(Email, Built)>,
     sms: Option<Sms>,
     channels: Vec<ChannelMessage>,
     queued: bool,
@@ -271,24 +291,42 @@ impl fmt::Debug for ChannelMessage {
     }
 }
 
-impl SentNotification {
+impl<T> SentNotification<T> {
+    /// The notification, as it was when sent.
+    #[must_use]
+    pub fn notification(&self) -> &T {
+        &self.notification
+    }
+
     /// The email, when the notifiable received the mail channel.
     #[must_use]
-    pub const fn mail(&self) -> Option<&Email> {
-        self.mail.as_ref()
+    pub fn mail(&self) -> Option<&Email> {
+        self.messages.mail.as_ref().map(|(email, _)| email)
+    }
+
+    /// The mailable that built the email, when the notifiable received the mail channel and the
+    /// notification's `mail` method returned an `M`, as in
+    /// `sent.mailable::<InvoicePaidEmail>()`.
+    #[must_use]
+    pub fn mailable<M: Mailable>(&self) -> Option<&M> {
+        self.messages
+            .mail
+            .as_ref()
+            .and_then(|(_, mailable)| mailable.downcast_ref())
     }
 
     /// The text message, when the notifiable received the SMS channel.
     #[must_use]
     pub const fn sms(&self) -> Option<&Sms> {
-        self.sms.as_ref()
+        self.messages.sms.as_ref()
     }
 
     /// The message on a package channel, when the notifiable received it, as in
     /// `sent.message::<Slack>()`.
     #[must_use]
     pub fn message<C: Channel>(&self) -> Option<&C::Message> {
-        self.channels
+        self.messages
+            .channels
             .iter()
             .find(|sent| sent.channel == C::NAME)
             .and_then(|sent| sent.message.downcast_ref())
@@ -297,7 +335,16 @@ impl SentNotification {
     /// Whether the notification was queued, rather than sent now.
     #[must_use]
     pub const fn queued(&self) -> bool {
-        self.queued
+        self.messages.queued
+    }
+}
+
+impl<T> Clone for SentNotification<T> {
+    fn clone(&self) -> Self {
+        Self {
+            notification: Arc::clone(&self.notification),
+            messages: self.messages.clone(),
+        }
     }
 }
 
@@ -318,16 +365,17 @@ pub(crate) struct Recording(Mutex<Vec<Record>>);
 
 #[derive(Debug)]
 struct Record {
-    notification: &'static str,
-    sent: SentNotification,
+    notification: Arc<dyn Any + Send + Sync>,
+    name: &'static str,
+    messages: Messages,
 }
 
 impl Recording {
-    /// Record each notifiable's messages under the notification's type name. Borrowed
-    /// notifications have no `TypeId`, so the name identifies the type...
-    pub(super) fn record<T>(&self, deliveries: Vec<Delivery>, queued: bool) {
+    /// Record each notifiable's messages next to the notification, which they all share.
+    pub(super) fn record<T: Send + Sync + 'static>(&self, notification: T, deliveries: Vec<Delivery>, queued: bool) {
+        let notification: Arc<dyn Any + Send + Sync> = Arc::new(notification);
         let records = deliveries.into_iter().map(|delivery| {
-            let mut sent = SentNotification {
+            let mut messages = Messages {
                 mail: None,
                 sms: None,
                 channels: Vec::new(),
@@ -336,12 +384,12 @@ impl Recording {
             };
             for message in delivery.messages {
                 match message {
-                    Prepared::Mail(rendered) => sent.mail = Some(rendered.email),
-                    Prepared::Sms(sms) => sent.sms = Some(sms.sms),
+                    Prepared::Mail(rendered) => messages.mail = Some((rendered.email, rendered.mailable)),
+                    Prepared::Sms(sms) => messages.sms = Some(sms.sms),
                     Prepared::Channel(outgoing) => {
                         let channel = outgoing.channel();
                         let (message, summary) = outgoing.into_recorded();
-                        sent.channels.push(ChannelMessage {
+                        messages.channels.push(ChannelMessage {
                             channel,
                             message,
                             summary,
@@ -350,8 +398,9 @@ impl Recording {
                 }
             }
             Record {
-                notification: type_name::<T>(),
-                sent,
+                notification: Arc::clone(&notification),
+                name: type_name::<T>(),
+                messages,
             }
         });
         let records: Vec<Record> = records.collect();

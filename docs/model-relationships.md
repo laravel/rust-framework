@@ -5,16 +5,30 @@
     - [Belongs to](#belongs-to)
     - [Has one and has many](#has-one-and-has-many)
     - [Belongs to many](#belongs-to-many)
+    - [Has one of many](#has-one-of-many)
+    - [Filtered relationships](#filtered-relationships)
+    - [Has one through and has many through](#has-many-through)
 - [Querying related models](#querying-related-models)
 - [Filtering by related rows](#filtering-by-related-rows)
+    - [Filtering by the number of related rows](#filtering-by-the-number-of-related-rows)
 - [Eager loading](#eager-loading)
     - [Nested eager loading](#nested-eager-loading)
     - [Constraining eager loads](#constraining-eager-loads)
     - [Counting related rows](#counting-related-rows)
+    - [Sums, extremes, averages, and existence](#other-aggregate-functions)
     - [Loading into models you already have](#loading-into-models-you-already-have)
     - [Reading loaded relationships](#reading-loaded-relationships)
 - [Creating and updating related models](#creating-related-models)
 - [Attaching and syncing join rows](#attaching-and-syncing-join-rows)
+- [Reading join-row columns](#reading-join-row-columns)
+    - [Filtering and ordering by join-row columns](#filtering-by-join-row-columns)
+    - [Writing join-row columns](#writing-join-row-columns)
+- [Polymorphic relationships](#polymorphic-relationships)
+    - [Declaring polymorphic relationships](#declaring-polymorphic-relationships)
+    - [Loading polymorphic relationships](#loading-polymorphic-relationships)
+    - [Filtering by the model a relationship refers to](#filtering-polymorphic-relationships)
+    - [Writing polymorphic relationships](#writing-polymorphic-relationships)
+    - [Many-to-many polymorphic relationships](#many-to-many-polymorphic-relationships)
 - [Serializing relationships](#serializing-relationships)
 
 <a name="introduction"></a>
@@ -32,7 +46,6 @@ use laravel::time::Timestamp;
 use crate::models::{Comment, User};
 
 #[model]
-#[derive(Clone, Debug, Serialize)]
 pub struct Post {
     pub id: i64,
     pub user_id: i64,
@@ -57,7 +70,6 @@ use laravel::model::{BelongsTo, model};
 use crate::models::User;
 
 #[model]
-#[derive(Clone, Debug, Serialize)]
 pub struct Comment {
     pub id: i64,
     pub post_id: i64,
@@ -77,7 +89,7 @@ Declaring `comments` gives you three ways to name it, and each one does a differ
 | --- | --- |
 | `post.comments` | The comments that a query loaded. Reading them runs no query |
 | `post.comments()` | A query of this post's comments |
-| `Post::comments` | The relationship itself, which you pass to `with`, `has`, and `with_count` |
+| `Post::comments` | The relationship itself, which you pass to `with`, `has`, and `with_count`, and whose `count()` filters by the number of comments |
 
 This handler uses all three. It loads the post with its user and comments, then counts the approved comments with a query of its own:
 
@@ -108,7 +120,15 @@ Mark a field with a relationship attribute, and give it the matching type:
 | `#[belongs_to]` | `BelongsTo<User>` or `BelongsTo<Option<User>>` | `User` or `Option<User>` |
 | `#[has_one]` | `HasOne<Profile>` or `HasOne<Option<Profile>>` | `Profile` or `Option<Profile>` |
 | `#[has_many]` | `HasMany<Post>` | `[Post]` |
-| `#[belongs_to_many]` | `BelongsToMany<Tag>` | `[Tag]` |
+| `#[belongs_to_many]` | `BelongsToMany<Tag>`, or `BelongsToMany<Role, Membership>` with [join-row columns](#reading-join-row-columns) | `[Tag]`, or `[Joined<Role, Membership>]` |
+| `#[has_one(latest_of_many)]` | `HasOne<Option<Order>>`, with [one row picked from many](#has-one-of-many) | `Option<Order>` |
+| `#[has_one_through(Mechanic::car, Car::owner)]` | `HasOneThrough<Owner>` or `HasOneThrough<Option<Owner>>` | `Owner` or `Option<Owner>` |
+| `#[has_many_through(Project::environments, Environment::deployments)]` | `HasManyThrough<Deployment>` | `[Deployment]` |
+| `#[morph_to]` | `MorphTo<Commentable>` or `MorphTo<Option<Commentable>>`, with a [`#[morph]` enum](#polymorphic-relationships) | `Commentable` or `Option<Commentable>` |
+| `#[morph_one(Image::imageable)]` | `MorphOne<Image>` or `MorphOne<Option<Image>>` | `Image` or `Option<Image>` |
+| `#[morph_many(Comment::commentable)]` | `MorphMany<Comment>` | `[Comment]` |
+| `#[morph_to_many(Tagging::taggable)]` | `MorphToMany<Tag>` or `MorphToMany<Tag, Tagging>` | `[Tag]` or `[Joined<Tag, Tagging>]` |
+| `#[morphed_by_many(Tagging::taggable)]` | `MorphedByMany<Post>` or `MorphedByMany<Post, Tagging>` | `[Post]` or `[Joined<Post, Tagging>]` |
 
 A relationship field isn't a column. A query returns each model with its relationships unloaded, until you ask for them with [eager loading](#eager-loading).
 
@@ -123,7 +143,6 @@ use laravel::model::{BelongsTo, model};
 use crate::models::User;
 
 #[model]
-#[derive(Clone)]
 pub struct Post {
     pub id: i64,
     pub user_id: i64,
@@ -158,7 +177,7 @@ use laravel::model::{HasMany, model};
 use crate::models::Post;
 
 #[model]
-#[derive(Clone, Debug, Serialize, Authenticatable)]
+#[derive(Authenticatable)]
 pub struct User {
     pub id: i64,
     pub name: String,
@@ -196,7 +215,6 @@ use laravel::model::{BelongsToMany, model};
 use crate::models::Tag;
 
 #[model]
-#[derive(Clone, Debug, Serialize)]
 pub struct Post {
     pub id: i64,
     // ...
@@ -211,7 +229,6 @@ pub struct Post {
 use laravel::model::model;
 
 #[model]
-#[derive(Clone, Debug, Serialize)]
 pub struct Tag {
     pub id: i64,
     pub name: String,
@@ -250,6 +267,165 @@ To use other names, pass the options:
 #[belongs_to_many(table = "role_user", parent_column = "member_id", related_column = "role_id")]
 pub roles: BelongsToMany<Role>,
 ```
+
+<a name="has-one-of-many"></a>
+### Has one of many
+
+Sometimes a model has many related models, but you often need only one of them, such as a user's latest order. Declare a `#[has_one]` with `latest_of_many`, next to the `#[has_many]`:
+
+```rust
+// src/models/user.rs
+use laravel::model::{HasMany, HasOne, model};
+
+use crate::models::Order;
+
+#[model]
+pub struct User {
+    pub id: i64,
+    // ...
+
+    #[has_many]
+    pub orders: HasMany<Order>,
+    #[has_one(latest_of_many)]
+    pub latest_order: HasOne<Option<Order>>,
+}
+```
+
+`latest_order` holds the order with the largest key, and `oldest_of_many` picks the smallest. Declare the field `HasOne<Option<Order>>`, unless every user has an order. To pick by another column, name it. These pick the most recently placed order and the most expensive one:
+
+```rust
+#[has_one(latest_of_many = Order::placed_at)]
+pub latest_order: HasOne<Option<Order>>,
+#[has_one(of_many(Order::price, max))]
+pub largest_order: HasOne<Option<Order>>,
+```
+
+`of_many` takes `max` or `min`. When two orders share the largest price, the one with the larger key wins, and orders whose column is `NULL` are never picked. `#[morph_one]` and `#[has_one_through]` take the same options, as in `#[morph_one(Image::imageable, latest_of_many)]`.
+
+A relationship that picks one of many works like any `#[has_one]`. You may load it with `with`, count it with `with_count`, and filter by it with `has_where`. A condition applies to the order the relationship picked, so this finds the users whose latest order is still pending, not the users with any pending order:
+
+```rust
+use crate::models::{Order, User};
+
+let waiting = User::query()
+    .has_where(User::latest_order, Order::status.eq("pending"))
+    .with(User::latest_order)
+    .get()
+    .await?;
+```
+
+The same goes for [constrained eager loads](#constraining-eager-loads). `User::latest_order.query(|orders| orders.filter(..))` loads the latest order only when it meets the filter. To declare the latest order that meets a condition, such as the latest paid order, give the relationship a [`filter`](#filtered-relationships), which applies before the pick.
+
+<a name="filtered-relationships"></a>
+### Filtered relationships
+
+Some relationships hold only some of the related rows, such as a user's published posts or the roles a user administers. Give the relationship a `filter`, a condition that every related row meets, and declare it next to the relationship that holds them all:
+
+```rust
+// src/models/user.rs
+use laravel::model::{HasMany, model};
+
+use crate::models::Post;
+
+#[model]
+pub struct User {
+    pub id: i64,
+    // ...
+
+    #[has_many]
+    pub posts: HasMany<Post>,
+    #[has_many(filter = !Post::published_at.is_null())]
+    pub published_posts: HasMany<Post>,
+}
+```
+
+`published_posts` works like any `#[has_many]`. `user.published_posts()` queries only the published posts, and `with`, `with_count`, `has`, `has_where`, and `doesnt_have_where` read only them. This lists the users who have published a post, with their published posts:
+
+```rust
+use crate::models::User;
+
+let authors = User::query()
+    .has(User::published_posts)
+    .with(User::published_posts)
+    .get()
+    .await?;
+```
+
+The filter is a condition built from typed columns, as a query's `filter` takes, so the compiler checks each column's name and the type of its value. Join conditions with `&`, or call a [scope](models.md#scopes), as in `filter = Post::published()`. Every relationship attribute takes `filter`, except `#[morph_to]`.
+
+A `#[belongs_to_many]` filter may name the columns of its [join row](#reading-join-row-columns). These are the roles whose `role_user` row holds the level `admin`:
+
+```rust
+#[belongs_to_many(filter = Membership::level.eq("admin"))]
+pub admin_roles: BelongsToMany<Role, Membership>,
+```
+
+Creating through a filtered relationship sets the columns that the filter compares with `eq`, so the new row belongs to the relationship. `create!(post.approved_comments() { body: "Thanks!" })` sets `approved` to `true`, even when the literal sets it too, and `user.admin_roles().attach(&role)` inserts a join row whose `level` is `admin`. Other comparisons set nothing, so a post created through `published_posts` is a draft until you set its `published_at`.
+
+The writes of a filtered `#[belongs_to_many]`, `detach`, `sync`, `toggle`, and `update_join_row`, touch only the join rows of the roles that meet the filter, so `user.admin_roles().sync(&input.role_ids)` leaves the user's other roles alone. A user has one `role_user` row per role, so attaching a role the user already holds at another level fails on the table's unique index. Change that row's level with `user.roles().update_join_row(..)` instead.
+
+The filter applies wherever the relationship does. `#[has_one(latest_of_many, filter = !Post::published_at.is_null())]` holds the latest published post, a [through relationship](#has-many-through) such as `#[has_many_through(User::published_posts, Post::comments)]` reads only the comments on published posts, and a [nested route binding](models.md#nested-models) scoped through a filtered relationship binds only a row that meets the filter.
+
+<a name="has-many-through"></a>
+### Has one through and has many through
+
+A through relationship reaches distant rows through an intermediate model. Say a project has many environments, and each environment has many deployments. A project has no column that deployments refer to, but its deployments are the deployments of its environments:
+
+```rust
+// src/models/project.rs
+use laravel::model::{HasMany, HasManyThrough, model};
+
+use crate::models::{Deployment, Environment};
+
+#[model]
+pub struct Project {
+    pub id: i64,
+    pub name: String,
+
+    #[has_many]
+    pub environments: HasMany<Environment>,
+    #[has_many_through(Project::environments, Environment::deployments)]
+    pub deployments: HasManyThrough<Deployment>,
+}
+```
+
+```rust
+// src/models/environment.rs
+use laravel::model::{HasMany, model};
+
+use crate::models::Deployment;
+
+#[model]
+pub struct Environment {
+    pub id: i64,
+    pub project_id: i64,
+    pub name: String,
+
+    #[has_many]
+    pub deployments: HasMany<Deployment>,
+}
+```
+
+`#[has_many_through]` names two relationships: this model's relationship to the intermediate model, then the intermediate model's relationship to the related model. Each may be a `#[has_one]`, `#[has_many]`, `#[morph_one]`, or `#[morph_many]` that doesn't [pick one of many](#has-one-of-many) rows, and the keys and columns come from them, so a through relationship takes no key or column options. It does take [`filter`](#filtered-relationships), and `#[has_one_through]` takes the options that pick one of many rows. When the second relationship isn't a relationship of the first one's model, or isn't one of those, the attribute fails to compile.
+
+`#[has_one_through]` works the same way when there's at most one related row, such as a mechanic's car's owner, where a mechanic has one car and a car has one owner:
+
+```rust
+#[has_one]
+pub car: HasOne<Option<Car>>,
+#[has_one_through(Mechanic::car, Car::owner)]
+pub car_owner: HasOneThrough<Option<Owner>>,
+```
+
+To pick one of many rows through the intermediate model, such as a project's latest deployment in any environment, give `#[has_one_through]` the [option](#has-one-of-many) itself, as in `#[has_one_through(Project::environments, Environment::deployments, latest_of_many)]`. Naming an environment's own `latest_deployment` as the second relationship doesn't compile.
+
+A through relationship reads like a `#[has_many]` or `#[has_one]`: `project.deployments` holds the loaded deployments, `project.deployments()` queries them, and `Project::deployments` works with `with`, `has`, and `with_count`. The query joins the intermediate table, so you may filter by its columns. These are the project's production deployments:
+
+```rust
+let deployments = project.deployments().filter(Environment::name.eq("production")).get().await?;
+```
+
+A through relationship only reads, since it can't choose which environment a new deployment belongs to. To create a deployment, create it through its environment, as in `create!(environment.deployments() { .. })`. A create through `project.deployments()` fails before it inserts anything, with an error that names `Environment::deployments`.
 
 <a name="querying-related-models"></a>
 ## Querying related models
@@ -297,6 +473,7 @@ use crate::models::{Post, User};
 let authors = User::query().has(User::posts).get().await?;
 let popular = User::query().has_where(User::posts, Post::votes.gt(10)).get().await?;
 let lurkers = User::query().doesnt_have(User::posts).get().await?;
+let unrecognized = User::query().doesnt_have_where(User::posts, Post::votes.gt(10)).get().await?;
 ```
 
 | Method | Keeps the models that have |
@@ -304,6 +481,7 @@ let lurkers = User::query().doesnt_have(User::posts).get().await?;
 | `has(User::posts)` | At least one post |
 | `has_where(User::posts, condition)` | At least one post that meets `condition` |
 | `doesnt_have(User::posts)` | No posts |
+| `doesnt_have_where(User::posts, condition)` | No post that meets `condition`, which includes having no posts |
 
 `User::posts.exists()` is the condition that `has` adds. It's a `db::Condition`, so you may combine it with `|`, `&`, and `!`, or nest it in `has_where`. These find the users who have a post or a `@laravel.com` address, and the users who have a post with comments:
 
@@ -311,6 +489,50 @@ let lurkers = User::query().doesnt_have(User::posts).get().await?;
 let users = User::query().filter(User::posts.exists() | User::email.ends_with("@laravel.com")).get().await?;
 let commented = User::query().has_where(User::posts, Post::comments.exists()).get().await?;
 ```
+
+`exists_where` is the condition that `has_where` adds, and you may combine it the same way. This finds the users who have a post with more than 10 votes or a `@laravel.com` address:
+
+```rust
+let users = User::query()
+    .filter(User::posts.exists_where(Post::votes.gt(10)) | User::email.ends_with("@laravel.com"))
+    .get()
+    .await?;
+```
+
+<a name="filtering-by-the-number-of-related-rows"></a>
+### Filtering by the number of related rows
+
+Sometimes one related row isn't enough, such as when a leaderboard lists only the users who have written three or more posts. `User::posts.count()` is the number of a user's posts, and you compare it with a number to get a condition:
+
+```rust
+use crate::models::{Post, User};
+
+let prolific = User::query().filter(User::posts.count().ge(3)).get().await?;
+```
+
+To count only some of the rows, pass a condition to `count_where`. This finds the users with at least three posts that have more than 10 votes:
+
+```rust
+let popular = User::query()
+    .filter(User::posts.count_where(Post::votes.gt(10)).ge(3))
+    .get()
+    .await?;
+```
+
+The comparison is a condition like any other, so it combines with `|` and nests in `has_where`. These find the users with exactly one post or a `@laravel.com` address, and the users who have a post with five or more comments:
+
+```rust
+let users = User::query().filter(User::posts.count().eq(1) | User::email.ends_with("@laravel.com")).get().await?;
+let discussed = User::query().has_where(User::posts, Post::comments.count().ge(5)).get().await?;
+```
+
+The count also orders a query. This lists the users with the most posts first:
+
+```rust
+let busiest = User::query().order_by(User::posts.count().desc()).limit(10).get().await?;
+```
+
+The count takes `eq`, `ne`, `lt`, `le`, `gt`, `ge`, and `between`, each with a whole number.
 
 <a name="eager-loading"></a>
 ## Eager loading
@@ -389,6 +611,48 @@ let posts = Post::query()
     .await?;
 ```
 
+<a name="other-aggregate-functions"></a>
+### Sums, extremes, averages, and existence
+
+Besides counting, you may add up, average, or pick the largest or smallest value of a related model's column, without loading the related models. A list of authors may show each author's total votes across their posts, and when they last published. Pass the relationship and the related model's column to `with_sum`, `with_max`, `with_min`, or `with_avg`, then read the value back with the method of the same name on the relationship field:
+
+```rust
+use laravel::time::Timestamp;
+
+use crate::models::{Post, User};
+
+let users = User::query()
+    .with_sum(User::posts, Post::votes)
+    .with_max(User::posts, Post::published_at)
+    .get()
+    .await?;
+
+for user in &users {
+    let votes: i64 = user.posts.sum(Post::votes);
+    let latest: Option<Timestamp> = user.posts.max(Post::published_at);
+}
+```
+
+The column's type decides what each value reads as:
+
+| Method | Columns | Reads as |
+| --- | --- | --- |
+| `sum(column)` | Numbers | An `i64` for integers, an `f64` for floats, and a `Decimal` for decimals, which is 0 when no row has a value |
+| `avg(column)` | Numbers | `Option<f64>` |
+| `max(column)`, `min(column)` | Numbers, text, dates, and times | `Option` of the column's type, without its own `Option` |
+
+`with_exists` checks whether each model has any related rows, and the field's `exists()` returns the answer. Like `with_count`, it takes a tuple of relationships:
+
+```rust
+let users = User::query().with_exists((User::posts, User::profile)).get().await?;
+
+let writers = users.iter().filter(|user| user.posts.exists()).count();
+```
+
+A constrained relationship works with each of these, as it does with `with_count`. The column may also be a [join-row column](#reading-join-row-columns), such as `with_max(User::roles, Membership::expires_at)`. A model can hold several values of one relationship at once, so `with_count(User::posts)` and `with_sum(User::posts, Post::votes)` both fill `user.posts`.
+
+A model query has no `select` or `add_select`, because a model reads only its own columns. When a page needs other values from the database, these methods cover the common cases. For anything else, query with [`db::table`](queries.md#retrieving-rows) and map the rows into a struct that derives `db::FromRow`.
+
 <a name="loading-into-models-you-already-have"></a>
 ### Loading into models you already have
 
@@ -432,6 +696,28 @@ A nested relationship loads the same way at each level. This loads the posts of 
 users.load_missing(User::posts.with(Post::comments)).await?;
 ```
 
+`load_count` counts a relationship's rows for models you already have, as `with_count` does in a query. `load_exists`, `load_sum`, `load_max`, `load_min`, and `load_avg` work the same way, and each also works on a `Vec` of models. This handler shows a user from route model binding with their number of posts and the posts' total votes:
+
+```rust
+use laravel::inertia::{self, props};
+
+use crate::models::{Post, User};
+
+pub async fn show(mut user: User) -> laravel::Result<inertia::Response> {
+    user.load_count(User::posts).await?;
+    user.load_sum(User::posts, Post::votes).await?;
+
+    inertia::render("Users/Show", props! { user })
+}
+```
+
+The same methods work on a relationship you've loaded, so you may count each post's comments after loading a user's posts:
+
+```rust
+user.load(User::posts).await?;
+user.posts.load_count(Post::comments).await?;
+```
+
 A model that holds only a relationship's count from [`with_count`](#counting-related-rows) doesn't hold the relationship, so `load_missing` loads it. A constrained relationship's clauses apply only to the models that `load_missing` loads into. A model that already holds the relationship keeps it as it is, even when another query loaded it. To replace it, use `load`.
 
 <a name="reading-loaded-relationships"></a>
@@ -463,6 +749,10 @@ When loading depends on a condition, use the methods that don't panic:
 | `is_loaded()` | Whether a query loaded the relationship |
 | `try_loaded()` | `Some` of the loaded value, or `None` |
 | `count()` | The number from [`with_count`](#counting-related-rows). On `HasMany` and `BelongsToMany`, without `with_count`, the number of loaded models |
+| `exists()` | Whether a related row exists, from `with_exists`, `with_count`, or the loaded models |
+| `sum(column)`, `max(column)`, `min(column)`, `avg(column)` | The value from [`with_sum` and its relatives](#other-aggregate-functions) |
+
+Reading a value the query didn't compute panics too, and names the call to add, such as `` add `.with_max(User::posts, Post::votes)` to the query ``.
 
 <a name="creating-related-models"></a>
 ## Creating and updating related models
@@ -572,6 +862,8 @@ post.tags().attach((&rust, db::values! { pinned: true })).await?;
 post.tags().sync([(&release, db::values! { pinned: true }), (&rust, db::values! { pinned: false })]).await?;
 ```
 
+To read these columns back with the tags, and to have the compiler check their names and types, describe them in a [join row](#reading-join-row-columns).
+
 `sync` and `toggle` return a `model::SyncChanges`, with the keys they `attached` and `detached`, and the keys whose values `sync` `updated`:
 
 ```rust
@@ -582,10 +874,563 @@ if !changes.attached.is_empty() {
 }
 ```
 
+<a name="reading-join-row-columns"></a>
+## Reading join-row columns
+
+A join table often holds more than the two keys. A user's role may expire, so `role_user` has an `expires_at` column next to `user_id` and `role_id`, and the admin page shows each role with its expiry. To read these columns with the related models, describe them in a struct marked `#[join_row]`, with a field per column:
+
+```rust
+// src/models/membership.rs
+use laravel::model::join_row;
+use laravel::time::Timestamp;
+
+/// A row of `role_user`: a user's role, and when it expires.
+#[join_row(table = "role_user")]
+pub struct Membership {
+    pub level: String,
+    pub expires_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+```
+
+The struct lists only the columns you use. By default, its table is the struct's name in snake case, so a `RoleUser` struct reads `role_user`. A struct with a name of its own, such as `Membership`, names its table with `#[join_row(table = "..")]`. A field's type is its cast, as on a model, and `#[column("..")]` and `#[default]` work as they do on a model's fields. Like `#[model]`, `#[join_row]` derives `Clone`, `Debug`, and `Serialize`, so a user's roles serialize with their rows under `join`. As with a model's timestamps, a `created_at` field gets the current time when a write inserts the join row, and an `updated_at` field gets it whenever a write inserts or changes the row.
+
+Then name the struct as the relationship field's second type parameter, on both sides of the relationship:
+
+```rust
+// src/models/user.rs
+use laravel::model::{BelongsToMany, model};
+
+use crate::models::{Membership, Role};
+
+#[model]
+pub struct User {
+    pub id: i64,
+    // ...
+
+    #[belongs_to_many]
+    pub roles: BelongsToMany<Role, Membership>,
+}
+```
+
+```rust
+// src/models/role.rs
+#[model]
+pub struct Role {
+    pub id: i64,
+    pub name: String,
+
+    #[belongs_to_many]
+    pub users: BelongsToMany<User, Membership>,
+}
+```
+
+The relationship takes its table from the join row.
+
+Eager loading reads the join row of each related model. Each item of `user.roles` is a `model::Joined<Role, Membership>`, which reads like a `Role` and holds its row in `join`:
+
+```rust
+pub async fn show(mut user: User) -> laravel::Result<Response> {
+    user.load(User::roles).await?;
+
+    let admin_until = user
+        .roles
+        .iter()
+        .find(|role| role.name == "admin")
+        .and_then(|role| role.join.expires_at);
+
+    inertia::render("Users/Show", props! { user, admin_until })
+}
+```
+
+A role's methods work through it, and a `&Joined<Role, Membership>` passes where a function takes a `&Role`. The writes of `user.roles()` take a loaded role as they take a `Role`, so `user.roles().detach(&user.roles[0])` unlinks that role.
+
+To query one user's roles with their join rows without loading them into the user, such as to show them a page at a time, call `joined` on the relationship. Add clauses with `query`, then call `get`, `first`, `paginate`, `simple_paginate`, or `cursor`:
+
+```rust
+let roles = user
+    .roles()
+    .joined()
+    .query(|roles| roles.order_by(Membership::created_at.desc()))
+    .paginate(15)
+    .await?;
+```
+
+`find` and `find_or_fail` read one related model with its row, by the model's key. `find` returns `None` when the user isn't linked to the role:
+
+```rust
+let expires_at = user
+    .roles()
+    .joined()
+    .find(2)
+    .await?
+    .and_then(|role| role.join.expires_at);
+```
+
+`user.roles().get()` still returns plain roles.
+
+<a name="filtering-by-join-row-columns"></a>
+### Filtering and ordering by join-row columns
+
+`#[join_row]` gives the struct a typed column per field, such as `Membership::expires_at`. It works in every query that already joins the join table: the relationship's own query, the clauses of an eager load, `has_where`, `doesnt_have_where`, and `with_count`. A scope on the join row names a filter you use often, and a method on the join row checks one row you've loaded:
+
+```rust
+use laravel::db::Condition;
+
+impl Membership {
+    /// Memberships that haven't expired.
+    pub fn current() -> Condition {
+        Membership::expires_at.is_null() | Membership::expires_at.gt(laravel::now())
+    }
+
+    /// Whether this membership hasn't expired.
+    pub fn is_current(&self) -> bool {
+        self.expires_at
+            .is_none_or(|expires_at| expires_at > laravel::now().timestamp())
+    }
+}
+
+let user = User::query()
+    .with(User::roles.query(|roles| roles.filter(Membership::current()).order_by(Membership::created_at.desc())))
+    .find_or_fail(1)
+    .await?;
+
+let admins = User::query().has_where(User::roles, Role::name.eq("admin") & Membership::current()).get().await?;
+let lapsed = User::query().doesnt_have_where(User::roles, Membership::current()).get().await?;
+```
+
+After `user.load(User::roles)`, as in the `show` handler above, `is_current` picks out the expired roles:
+
+```rust
+let expired: Vec<&str> = user
+    .roles
+    .iter()
+    .filter(|role| !role.join.is_current())
+    .map(|role| role.name.as_str())
+    .collect();
+```
+
+To check one user's role without loading their roles, such as in a policy, filter the relationship's query:
+
+```rust
+let is_admin = user
+    .roles()
+    .query()
+    .filter(Role::name.eq("admin") & Membership::current())
+    .exists()
+    .await?;
+```
+
+`latest`, `oldest`, `pluck`, and `value` take join-row columns too:
+
+```rust
+let newest: Vec<String> = user
+    .roles()
+    .query()
+    .latest(Membership::created_at)
+    .pluck(Role::name)
+    .await?;
+```
+
+<a name="writing-join-row-columns"></a>
+### Writing join-row columns
+
+To set a join row's columns in `attach`, `sync`, `toggle`, and `update_join_row`, pair the related model with `joined!`, followed by the join row's name and its columns. The compiler checks each column's name and the type of its value. As in a struct literal, a variable with the column's name may stand alone, as `level` does here:
+
+```rust
+use laravel::model::joined;
+use laravel::validation::Valid;
+
+#[laravel::form]
+#[validate(anyone)]
+pub struct GrantRole {
+    pub level: String,
+}
+
+pub async fn grant(user: User, role: Role, Valid(GrantRole { level }): Valid<GrantRole>) -> laravel::Result<Redirect> {
+    user.roles()
+        .attach((&role, joined!(Membership { level, expires_at: laravel::now().plus(30.days()) })))
+        .await?;
+
+    Ok(Redirect::back())
+}
+```
+
+`sync` takes a list of pairs, one per role, and `update_join_row` takes the role and its values:
+
+```rust
+user.roles()
+    .sync([
+        (1, joined!(Membership { level: "owner", expires_at: None })),
+        (2, joined!(Membership { level: "member", expires_at: laravel::now().plus(7.days()) })),
+    ])
+    .await?;
+
+user.roles().update_join_row(&role, joined!(Membership { expires_at: None })).await?;
+```
+
+An edit form that sends only the fields that changed, such as a `PATCH` request, needs a [fill struct](models.md#fill-structs) for the join row, with [`Sometimes`](models.md#updating-only-the-fields-a-request-sends) fields. Put `..input` at the end of `joined!`, and a field the request leaves out keeps its column:
+
+```rust
+use laravel::validation::{Sometimes, Valid};
+
+#[laravel::form(fills = Membership)]
+#[validate(anyone)]
+pub struct EditMembership {
+    pub level: Sometimes<String>,
+    pub expires_at: Sometimes<Option<Timestamp>>,
+}
+
+pub async fn update(user: User, role: Role, Valid(input): Valid<EditMembership>) -> laravel::Result<Redirect> {
+    user.roles().update_join_row(&role, joined!(Membership { ..input })).await?;
+
+    Ok(Redirect::back())
+}
+```
+
+When your code decides which columns to set, build the values in steps. `Membership::values()` returns a builder with a setter for each column, and `.fill(input)` is the builder's `..input`. The writes take the builder as they take `joined!`:
+
+```rust
+let mut values = Membership::values().fill(input);
+
+if role.name == "admin" {
+    values = values.expires_at(laravel::now().plus(30.days()));
+}
+
+user.roles().update_join_row(&role, values).await?;
+```
+
+To create a role and link it with its join row's columns, create the role, then attach it, in a [transaction](database.md#transactions):
+
+```rust
+use laravel::db;
+use laravel::model::create;
+
+let role = db::transaction(async |_| {
+    let role = create!(Role { name: "Billing" }).await?;
+    user.roles().attach((&role, joined!(Membership { level: "owner" }))).await?;
+
+    Ok(role)
+})
+.await?;
+```
+
+<a name="polymorphic-relationships"></a>
+## Polymorphic relationships
+
+Sometimes one kind of model belongs to more than one kind of parent. Say your application lets users comment on both blog posts and videos. Rather than a `comments` table for each, a polymorphic relationship keeps every comment in one table, and each row says which kind of model it belongs to and which one.
+
+The `comments` table holds a type column and a key column for the parent. The schema builder's `morphs` adds both, with an index on the pair:
+
+```rust
+tx.schema()
+    .create("comments", |table| {
+        table.id();
+        table.text("body");
+        table.morphs("commentable");
+        table.timestamps();
+    })
+    .await?;
+```
+
+`morphs("commentable")` adds `commentable_type`, a string, and `commentable_id`, a big integer. Use `uuid_morphs` or `ulid_morphs` when the parents have UUID or ULID keys, and the `nullable_` forms when a row may belong to nothing.
+
+<a name="declaring-polymorphic-relationships"></a>
+### Declaring polymorphic relationships
+
+First, list the models a comment may belong to as an enum, and mark it `#[morph]`. Each variant holds one model:
+
+```rust
+// src/models/comment.rs
+use laravel::model::{MorphTo, MorphType, model, morph};
+use laravel::time::Timestamp;
+
+use crate::models::{Post, Video};
+
+#[morph]
+pub enum Commentable {
+    Post(Post),
+    Video(Video),
+}
+
+#[model]
+pub struct Comment {
+    pub id: i64,
+    pub body: String,
+    pub commentable_type: MorphType<Commentable>,
+    pub commentable_id: i64,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[morph_to]
+    pub commentable: MorphTo<Commentable>,
+}
+```
+
+A `#[morph_to]` field reads the two columns named after it, so `commentable` reads `commentable_type` and `commentable_id`. When those columns are nullable, make both fields `Option`s and declare the relationship `MorphTo<Option<Commentable>>`.
+
+The type column stores each model's morph name. A model's morph name is its struct's name in snake case, so `Post` stores `post` and `BlogPost` stores `blog_post`. To store another name, such as one that rows already hold, give it with `#[model(morph = "..")]`:
+
+```rust
+#[model(morph = "clip")]
+pub struct Video {
+    // ...
+}
+```
+
+The enum is the complete list. `MorphType<Commentable>` reads only `post` and `clip`, so a query that reads a comment with any other type fails, and a write can only store the name of a model the enum lists. Each of the enum's models needs the same key type, and two of them can't share a morph name. Renaming a struct changes its morph name, so a model that rows already refer to keeps its old name with `#[model(morph = "..")]`.
+
+Then declare the other side on each parent. `#[morph_many]` names the `#[morph_to]` relationship that points back, so a typo, or a parent the enum doesn't list, fails to compile:
+
+```rust
+// src/models/post.rs
+use laravel::model::{MorphMany, MorphOne, model};
+
+use crate::models::{Comment, Image};
+
+#[model]
+pub struct Post {
+    pub id: i64,
+    pub title: String,
+
+    #[morph_many(Comment::commentable)]
+    pub comments: MorphMany<Comment>,
+    #[morph_one(Image::imageable)]
+    pub image: MorphOne<Option<Image>>,
+}
+```
+
+`#[morph_one]` works the same way for a parent with at most one related row, such as a post's cover image. Both read like `#[has_many]` and `#[has_one]`: `post.comments` holds the loaded comments, `post.comments()` queries them, and `Post::comments` works with `with`, `has`, and `with_count`. They read only the rows whose type column holds the parent's morph name, so a video's comments never show up under the post with the same key. `local_key` names another column of the parent, as `#[has_many]` does, and `#[morph_one]` takes [`latest_of_many`](#has-one-of-many) and the other options that pick one of many rows.
+
+<a name="loading-polymorphic-relationships"></a>
+### Loading polymorphic relationships
+
+Load a `#[morph_to]` relationship with `with`, like any other. The field derefs to the enum, so match on it to reach the model:
+
+```rust
+use crate::models::{Comment, Commentable};
+
+pub async fn index() -> laravel::Result<inertia::Response> {
+    let comments = Comment::query()
+        .with(Comment::commentable)
+        .order_by(Comment::created_at.desc())
+        .limit(50)
+        .get()
+        .await?;
+
+    for comment in &comments {
+        let title = match &*comment.commentable {
+            Commentable::Post(post) => post.title.as_str(),
+            Commentable::Video(video) => video.name.as_str(),
+        };
+    }
+
+    inertia::render("Comments/Index", props! { comments })
+}
+```
+
+Loading `MorphTo<Commentable>` fails when a comment refers to a row that's gone. Declare `MorphTo<Option<Commentable>>` if that can happen.
+
+Each model in the enum has relationships of its own. To load them, name them with `morph_with`, once for each model whose relationships you need. A relationship of a model that the enum doesn't list fails to compile:
+
+```rust
+let comments = Comment::query()
+    .with(
+        Comment::commentable
+            .morph_with(Post::user)
+            .morph_with((Video::channel, Video::tags)),
+    )
+    .get()
+    .await?;
+```
+
+`query::<Post>(..)` adds clauses to one model's query, as `query` does for other relationships, such as `Comment::commentable.query::<Post>(|posts| posts.with(Post::user))`. `load` and `load_missing` take the same values, and `comment.commentable().first()` reads one comment's parent without loading it into the field. A `#[morph_to]` relationship refers to one row, so passing one to `with_count` fails to compile. Filter with `has` instead.
+
+<a name="filtering-polymorphic-relationships"></a>
+### Filtering by the model a relationship refers to
+
+`has(Comment::commentable)` keeps the comments whose parent exists, and `doesnt_have` keeps the rest. To filter by the parent's columns, narrow the relationship to one model with `of`. That model's columns are the only ones the condition can name:
+
+```rust
+let about_rust = Comment::query()
+    .has_where(Comment::commentable.of::<Post>(), Post::title.contains("Rust"))
+    .get()
+    .await?;
+```
+
+`doesnt_have(Comment::commentable.of::<Post>())` keeps the comments on a post that's gone. It skips the comments on videos. `doesnt_have_where(Comment::commentable.of::<Post>(), Post::title.contains("Rust"))` also keeps the comments on posts whose title doesn't mention Rust.
+
+To match on several models, combine conditions with `|`. `exists_where` is the condition form of `has_where`:
+
+```rust
+let about_rust = Comment::query()
+    .filter(
+        Comment::commentable.of::<Post>().exists_where(Post::title.contains("Rust"))
+            | Comment::commentable.of::<Video>().exists_where(Video::name.contains("Rust")),
+    )
+    .get()
+    .await?;
+```
+
+To find the comments of one model you already have, filter with `is`. It compares both columns, so it never matches a comment on a video that shares the post's key:
+
+```rust
+let comments = Comment::query().filter(Comment::commentable.is(&post)).get().await?;
+```
+
+On the parent's side, `post.comments()` gives the same rows. To filter by type without a model, compare the type column with `MorphType::of`, as in `Comment::commentable_type.eq(MorphType::of::<Video>())`.
+
+<a name="writing-polymorphic-relationships"></a>
+### Writing polymorphic relationships
+
+Creating a comment through its parent's relationship sets both columns:
+
+```rust
+use laravel::model::create;
+
+let comment = create!(post.comments() { body: "Great post!" }).await?;
+```
+
+To set the parent directly, give the `#[morph_to]` field a reference to any model the enum lists. The same works in `update!`, to move a comment to another parent:
+
+```rust
+use laravel::model::{create, update};
+
+let mut comment = create!(Comment { body: "Great video!", commentable: &video }).await?;
+
+update!(comment { commentable: &post }).await?;
+```
+
+The field then holds the parent you passed, so reading `comment.commentable` runs no query.
+
+A post created with its comments works the same way as a `#[has_many]`. The post holds the comments, and each comment holds the post in `commentable`:
+
+```rust
+let post = create!(Post {
+    title: "Hello",
+    user: &user,
+    comments: [Comment { body: "First!" }, Comment { body: "Second!" }],
+})
+.await?;
+```
+
+The post in each comment's `commentable` doesn't hold its own relationships, so `post.comments` isn't loaded inside it. A [factory's `has`](factories.md#has-one-and-has-many) fills `commentable` too. A comment from `post.comments().create()` holds only the columns, so `with(Comment::commentable)` or `load` reads its parent.
+
+The field also takes a create builder or a [factory](factories.md#parents-in-a-definition) of one of the enum's models, which is created first, in the same transaction. A factory's definition can then give each comment a post of its own, with `commentable: Post::factory()`.
+
+When a form names the parent, such as an image's owner picked from a list, take the type and key as fields and find the model with the enum's `find`. A `MorphType` field accepts only the enum's morph names, so any other type fails validation before the handler runs:
+
+```rust
+use laravel::model::{MorphType, update};
+use laravel::validation::Valid;
+
+use crate::models::{Image, Imageable};
+
+#[laravel::form]
+#[validate(anyone)]
+pub struct ImageOwner {
+    pub imageable_type: MorphType<Imageable>,
+    pub imageable_id: i64,
+}
+
+pub async fn update(mut image: Image, Valid(input): Valid<ImageOwner>) -> laravel::Result<Redirect> {
+    let owner = Imageable::find(input.imageable_type, input.imageable_id).await?.or_abort(404)?;
+
+    update!(image { imageable: &owner }).await?;
+
+    Ok(Redirect::back())
+}
+```
+
+`find` returns `None` when no row of that model has the key.
+
+<a name="many-to-many-polymorphic-relationships"></a>
+### Many-to-many polymorphic relationships
+
+Tags are a common use of a polymorphic many-to-many relationship. A post has many tags and a video has many tags, and each tag belongs to many posts and many videos. One `taggables` join table holds every link, with the tag's key and the type and key of the model it tags:
+
+```rust
+tx.schema()
+    .create("taggables", |table| {
+        table.foreign_id("tag_id");
+        table.morphs("taggable");
+        table.timestamps();
+    })
+    .await?;
+```
+
+A join table has no model to hold a `#[morph_to]`, so its [join row](#reading-join-row-columns) holds the pair instead. Declare a `#[morph]` enum of the models that can be tagged, and give the join row a `MorphKey` field of it. The field reads the two columns named after it, so `taggable` reads `taggable_type` and `taggable_id`:
+
+```rust
+// src/models/tag.rs
+use laravel::model::{MorphKey, MorphedByMany, join_row, model, morph};
+use laravel::time::Timestamp;
+
+use crate::models::{Post, Video};
+
+#[morph]
+pub enum Taggable {
+    Post(Post),
+    Video(Video),
+}
+
+#[join_row(table = "taggables")]
+pub struct Tagging {
+    pub taggable: MorphKey<Taggable>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[model]
+pub struct Tag {
+    pub id: i64,
+    pub name: String,
+
+    #[morphed_by_many(Tagging::taggable)]
+    pub posts: MorphedByMany<Post>,
+    #[morphed_by_many(Tagging::taggable)]
+    pub videos: MorphedByMany<Video>,
+}
+```
+
+Each model that can be tagged declares `#[morph_to_many]`, naming the same field:
+
+```rust
+// src/models/post.rs
+use laravel::model::{MorphToMany, model};
+
+use crate::models::{Tag, Tagging};
+
+#[model]
+pub struct Post {
+    pub id: i64,
+    pub title: String,
+
+    #[morph_to_many(Tagging::taggable)]
+    pub tags: MorphToMany<Tag, Tagging>,
+}
+```
+
+The join row's table is the join table, and the tag's column is the related model's name followed by `_id`, so `tag_id`. Name another with `related_column` on `#[morph_to_many]`, or `parent_column` on `#[morphed_by_many]`. A tag declares one `#[morphed_by_many]` relationship per model type. There's no relationship that holds a tag's posts and videos together.
+
+These relationships work as [`#[belongs_to_many]`](#belongs-to-many) does, and read only the join rows that hold the model's morph name. `with`, `with_count`, `has`, `has_where`, `doesnt_have`, and `doesnt_have_where` take them. `post.tags()` returns the same writes, so `attach`, `detach`, `sync`, `toggle`, and `update_join_row` write the `taggable_type` column for you, and `sync` on a video never touches a post's tags:
+
+```rust
+use laravel::model::create;
+
+post.tags().sync([rust.id, laravel.id]).await?;
+video.tags().attach(&rust).await?;
+
+let tag = create!(post.tags() { name: "Tutorial" }).await?;
+```
+
+As with `#[belongs_to_many]`, the second type parameter is optional. `MorphToMany<Tag, Tagging>` holds each tag with its row in `join`, where `tag.join.taggable.morph()` and `tag.join.taggable.key()` read the pair. Without it, `MorphToMany<Tag>` holds the tags alone, and it still writes the join row's other columns, such as its timestamps, because the attribute names the join row. [`joined!`](#writing-join-row-columns) writes those columns. The relationship writes the pair itself, so `joined!` has no field for it.
+
 <a name="serializing-relationships"></a>
 ## Serializing relationships
 
-When a model derives `Serialize`, a loaded relationship serializes under its field's name, and a `with_count` count under the field's name with `_count` added. An unloaded relationship is left out, so a page gets only what you loaded:
+When you serialize a model, a loaded relationship serializes under its field's name, and a `with_count` count under the field's name with `_count` added. `with_exists` adds `_exists`, and the other aggregates add the function and the column, such as `posts_sum_votes` and `posts_max_published_at`. An unloaded relationship is left out, so a page gets only what you loaded:
 
 ```rust
 let user = User::query()
@@ -605,4 +1450,18 @@ To serialize a model without the relationships it has loaded, call `without_rela
 let json = serde_json::to_string(&user.without_relations())?;
 ```
 
-A `#[serde(rename_all = "camelCase")]` on the model renames both keys as it renames the columns, so a `blog_posts` relationship serializes as `blogPosts` and `blogPostsCount`.
+A related model with a [join row](#reading-join-row-columns) serializes as its fields with the row under `join`:
+
+```json
+{"id":1,"name":"Taylor","roles":[{"id":2,"name":"admin","join":{"level":"owner","expires_at":null,"created_at":"2026-11-10T09:00:00Z","updated_at":"2026-11-10T09:00:00Z"}}]}
+```
+
+A loaded `#[morph_to]` relationship serializes as the model it holds, with no tag. The row's type column, such as `"commentable_type":"post"`, says which model it is:
+
+```json
+{"id":4,"body":"Great video!","commentable_type":"clip","commentable_id":1,"commentable":{"id":1,"name":"Intro"}}
+```
+
+A join row's `MorphKey` field serializes as its type and key, such as `"taggable":{"type":"post","id":1}`.
+
+A `#[serde(rename_all = "camelCase")]` on the model renames these keys as it renames the columns, so a `blog_posts` relationship serializes as `blogPosts`, `blogPostsCount`, and `blogPostsSumVotes`.

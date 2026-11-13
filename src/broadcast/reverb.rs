@@ -36,16 +36,22 @@ pub(super) async fn publish(settings: &Reverb, message: &super::Message) -> crat
             .query(query)
             .body(body, "application/json")
             .timeout(*settings.timeout)
-            .stream()
+            .send()
             .await
-            .map_err(|error| transport_error(&error))?;
-
+            .map_err(|error| failed(error, "couldn't send the broadcast to Reverb"))?;
         if !response.successful() {
-            return Err(anyhow::anyhow!("Reverb publishing failed with HTTP status {}", response.status()).into());
+            let reason = format!("Reverb refused the broadcast with HTTP {}", response.status().as_u16());
+            return Err(failed(client::Error::Status(Box::new(response)), reason));
         }
     }
 
     Ok(())
+}
+
+/// The error, with the HTTP client's error as its source, which says why without the signed
+/// query string and lets a queued broadcast tell a refusal from an outage...
+fn failed(error: client::Error, reason: impl std::fmt::Display + Send + Sync + 'static) -> crate::Error {
+    crate::Error::new(500, anyhow::Error::new(error).context(reason))
 }
 
 fn signed_query(settings: &Reverb, path: &str, body: &[u8], timestamp: i64) -> Vec<(&'static str, String)> {
@@ -82,17 +88,6 @@ pub(super) fn grant(settings: &Reverb, socket: &str, channel: &str, channel_data
     }
 
     response
-}
-
-fn transport_error(error: &client::Error) -> crate::Error {
-    // Provider errors and their source chains can contain credentials or signed URLs...
-    let reason = if error.is_timeout() {
-        "Reverb publishing timed out"
-    } else {
-        "Reverb publishing failed while sending the HTTP request"
-    };
-
-    anyhow::anyhow!(reason).into()
 }
 
 #[cfg(test)]
@@ -158,5 +153,49 @@ mod tests {
 
         assert_eq!(body["data"], data);
         assert_eq!(body["socket_id"], "123.456");
+    }
+
+    #[tokio::test]
+    async fn failures_name_reverb_and_its_reason_and_only_refusals_skip_retries() {
+        crate::Application::configure()
+            .replace_env(crate::config::Env::default())
+            .create()
+            .scope(async || {
+                let settings = Reverb::new("app", "key", "secret");
+                let message = super::super::Message::new("Updated".into(), vec!["orders".into()], json!({})).unwrap();
+                for (response, permanent, reason) in [
+                    (
+                        client::response().status(401).body("Authentication signature invalid."),
+                        true,
+                        "Authentication signature invalid.",
+                    ),
+                    (
+                        client::response().status(404).body("No matching application for ID [app]."),
+                        true,
+                        "No matching application for ID [app].",
+                    ),
+                    (client::response().status(503), false, "503 Service Unavailable"),
+                    (client::response().status(429), false, "429 Too Many Requests"),
+                ] {
+                    let _http = client::fake().with("localhost:8080/*", response);
+
+                    let error = publish(&settings, &message).await.unwrap_err();
+
+                    let report = format!("{error:#}");
+                    assert!(report.starts_with("Reverb refused the broadcast"), "{report}");
+                    assert!(report.contains(reason), "{report}");
+                    assert_eq!(crate::queue::delivery::refused(&error), permanent, "{report}");
+                }
+
+                let _http = client::fake().with("localhost:8080/*", client::failed_connection());
+                let error = publish(&settings, &message).await.unwrap_err();
+                let report = format!("{error:#}");
+                assert!(
+                    report.starts_with("couldn't send the broadcast to Reverb: the HTTP request to http://localhost:8080/apps/app/events failed"),
+                    "{report}"
+                );
+                assert!(!crate::queue::delivery::refused(&error));
+            })
+            .await;
     }
 }

@@ -1,14 +1,15 @@
 use std::any::Any;
 use std::borrow::Cow;
+use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use futures_util::future::{BoxFuture, join_all};
 use sqlx::pool::{PoolConnection, PoolOptions};
-use sqlx::{Pool, SqlStr};
+use sqlx::{Connection as _, Pool, SqlStr};
 use sqlx_core::transaction::TransactionManager;
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 
 use crate::config::database::{ConnectionConfig, Endpoint, Source};
 use crate::{Error, Result};
@@ -22,12 +23,15 @@ trait ManagedPools: Any + Send + Sync {
     fn drained(&self) -> bool;
 }
 
-impl<DB: Backend> ManagedPools for Vec<Pool<DB>> {
+impl<DB: Backend> ManagedPools for Vec<Host<DB>> {
     fn retire(&self) {
-        for pool in self {
+        for Host { pool, parking } in self {
             let closing = pool.is_closed();
             // Initiate closure even if there is no runtime available to await the drain...
             drop(pool.close());
+            if let Some(parking) = parking {
+                parking.close();
+            }
             if !closing && let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 let pool = pool.clone();
                 runtime.spawn(async move { pool.close().await });
@@ -37,12 +41,178 @@ impl<DB: Backend> ManagedPools for Vec<Pool<DB>> {
 
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {
-            join_all(self.iter().map(Pool::close)).await;
+            join_all(self.iter().map(|host| {
+                let close = host.pool.close();
+                if let Some(parking) = &host.parking {
+                    parking.close();
+                }
+                close
+            }))
+            .await;
         })
     }
 
     fn drained(&self) -> bool {
-        self.iter().all(|pool| pool.is_closed() && pool.size() == 0)
+        self.iter().all(|host| host.pool.is_closed() && host.pool.size() == 0)
+    }
+}
+
+/// One host's `SQLx` pool, and the connections parked in front of it.
+pub(super) struct Host<DB: Backend> {
+    pool: Pool<DB>,
+    /// `None` for a test's pool, whose checkout and release hooks run on every query.
+    parking: Option<Arc<Parking<DB>>>,
+}
+
+/// How long a connection stays parked before it goes back to `SQLx`, which closes it once it has been
+/// idle for the pool's idle timeout.
+const PARK_IDLE: Duration = Duration::from_secs(1);
+
+/// How long a connection can pass between queries without going back to `SQLx`, which then checks it
+/// and applies the pool's maximum lifetime.
+const LEASE_MAX: Duration = Duration::from_mins(1);
+
+/// Connections that the framework's own queries checked out from `SQLx` and finished with cleanly,
+/// kept checked out so the next query skips `SQLx`'s check-in and checkout. Its permits count the
+/// connections that queries hold, so a query waits for a parked connection instead of in `SQLx`.
+pub(super) struct Parking<DB: Backend> {
+    permits: Arc<Semaphore>,
+    parked: Mutex<Vec<Parked<DB>>>,
+}
+
+struct Parked<DB: Backend> {
+    connection: PoolConnection<DB>,
+    parked_at: Instant,
+    leased_at: Instant,
+}
+
+impl<DB: Backend> Parking<DB> {
+    fn new(max_connections: u32) -> Arc<Self> {
+        let parking = Arc::new(Self {
+            permits: Arc::new(Semaphore::new(max_connections as usize)),
+            parked: Mutex::default(),
+        });
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(sweep(Arc::downgrade(&parking)));
+        }
+        parking
+    }
+
+    fn take(&self) -> Option<Parked<DB>> {
+        self.parked.lock().unwrap_or_else(PoisonError::into_inner).pop()
+    }
+
+    fn park(&self, parked: Parked<DB>) {
+        if self.permits.is_closed() {
+            return;
+        }
+        self.parked.lock().unwrap_or_else(PoisonError::into_inner).push(parked);
+    }
+
+    /// Fail every wait for a permit and drop the parked connections. Detaching closes each one
+    /// without a runtime, which retiring may not have.
+    fn close(&self) {
+        self.permits.close();
+        let parked = std::mem::take(&mut *self.parked.lock().unwrap_or_else(PoisonError::into_inner));
+        for parked in parked {
+            drop(parked.connection.detach());
+        }
+    }
+
+    /// Return connections parked longer than [`PARK_IDLE`] to `SQLx`.
+    fn sweep(&self) {
+        let idle: Vec<Parked<DB>> = {
+            let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+            let (idle, busy) = std::mem::take(&mut *parked)
+                .into_iter()
+                .partition(|parked| parked.parked_at.elapsed() >= PARK_IDLE);
+            *parked = busy;
+            idle
+        };
+        drop(idle);
+    }
+}
+
+async fn sweep<DB: Backend>(parking: Weak<Parking<DB>>) {
+    loop {
+        tokio::time::sleep(PARK_IDLE).await;
+        let Some(parking) = parking.upgrade() else {
+            return;
+        };
+        if parking.permits.is_closed() {
+            return;
+        }
+        parking.sweep();
+    }
+}
+
+/// A connection one of the framework's queries or transactions holds. Once marked clean, it's parked
+/// for the next query when dropped. Otherwise it goes back to `SQLx`, which tests it on check-in.
+pub(super) struct Lease<DB: Backend> {
+    connection: Option<PoolConnection<DB>>,
+    parking: Option<(Arc<Parking<DB>>, OwnedSemaphorePermit)>,
+    leased_at: Instant,
+    clean: bool,
+}
+
+impl<DB: Backend> Lease<DB> {
+    /// Mark the connection free of unread results and open transactions, after a statement on it ran to
+    /// completion.
+    pub(super) const fn mark_clean(&mut self) {
+        self.clean = true;
+    }
+
+    /// Close the connection when the lease drops instead of reusing it.
+    pub(super) fn close_on_drop(&mut self) {
+        self.clean = false;
+        self.connection
+            .as_mut()
+            .expect("a lease holds its connection until dropped")
+            .close_on_drop();
+    }
+
+    /// Hand the connection to application code, which the framework can't tell is clean.
+    pub(super) fn into_native(mut self) -> PoolConnection<DB> {
+        self.connection
+            .take()
+            .expect("a lease holds its connection until dropped")
+    }
+}
+
+impl<DB: Backend> Deref for Lease<DB> {
+    type Target = PoolConnection<DB>;
+
+    fn deref(&self) -> &Self::Target {
+        self.connection
+            .as_ref()
+            .expect("a lease holds its connection until dropped")
+    }
+}
+
+impl<DB: Backend> DerefMut for Lease<DB> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.connection
+            .as_mut()
+            .expect("a lease holds its connection until dropped")
+    }
+}
+
+impl<DB: Backend> Drop for Lease<DB> {
+    fn drop(&mut self) {
+        let Some(connection) = self.connection.take() else {
+            return;
+        };
+        // Park before the permit drops, so the query that gets the permit finds the connection.
+        if let Some((parking, _permit)) = self.parking.take()
+            && self.clean
+            && self.leased_at.elapsed() < LEASE_MAX
+        {
+            parking.park(Parked {
+                connection,
+                parked_at: Instant::now(),
+                leased_at: self.leased_at,
+            });
+        }
     }
 }
 
@@ -72,13 +242,6 @@ impl Lifecycle {
             return Err(sqlx::Error::PoolClosed.into());
         }
         Ok(())
-    }
-
-    fn forget(&self, pools: &Arc<dyn ManagedPools>) {
-        let mut resources = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        resources
-            .pools
-            .retain(|tracked| !std::ptr::addr_eq(Arc::as_ptr(tracked), Arc::as_ptr(pools)));
     }
 
     fn is_closed(&self) -> bool {
@@ -165,10 +328,6 @@ impl Pools {
         self.groups().for_each(Group::retire);
     }
 
-    pub(super) fn release(&self, lifecycle: &Lifecycle) {
-        self.groups().for_each(|group| group.release(lifecycle));
-    }
-
     pub(super) async fn close(&self) {
         self.retire();
         for group in self.groups() {
@@ -185,7 +344,6 @@ pub(super) struct Group {
     pools: OnceCell<Arc<dyn ManagedPools>>,
     preferred: AtomicUsize,
     retired: AtomicBool,
-    shared: AtomicBool,
 }
 
 impl Group {
@@ -197,11 +355,10 @@ impl Group {
             pools: OnceCell::new(),
             preferred: AtomicUsize::new(0),
             retired: AtomicBool::new(false),
-            shared: AtomicBool::new(false),
         }
     }
 
-    async fn pools<DB: Backend>(&self, entry: &Entry, endpoint: Option<&Endpoint>) -> Result<&Vec<Pool<DB>>> {
+    async fn pools<DB: Backend>(&self, entry: &Entry, endpoint: Option<&Endpoint>) -> Result<&Vec<Host<DB>>> {
         if entry.lifecycle.is_closed() || self.retired.load(Ordering::Acquire) {
             return Err(sqlx::Error::PoolClosed.into());
         }
@@ -220,8 +377,8 @@ impl Group {
         }
 
         (&**pools as &dyn Any)
-            .downcast_ref::<Vec<Pool<DB>>>()
-            .ok_or_else(|| crate::abort_with(500, "database pool backend mismatch"))
+            .downcast_ref::<Vec<Host<DB>>>()
+            .ok_or_else(|| crate::error::fail("database pool backend mismatch"))
     }
 
     fn preferred(&self, state: Option<&RoutingState>, count: usize) -> Result<usize> {
@@ -239,15 +396,15 @@ impl Group {
         Ok(index)
     }
 
-    pub(super) async fn pool<DB: Backend>(
+    /// The `SQLx` pool of this group's preferred host, for tests that watch pools open and close.
+    #[cfg(test)]
+    pub(super) async fn native_pool<DB: Backend>(
         &self,
         entry: &Entry,
         endpoint: Option<&Endpoint>,
-        state: Option<&RoutingState>,
     ) -> Result<Pool<DB>> {
         let pools = self.pools::<DB>(entry, endpoint).await?;
-        self.shared.store(true, Ordering::Release);
-        Ok(pools[self.preferred(state, pools.len())?].clone())
+        Ok(pools[self.preferred(None, pools.len())?].pool.clone())
     }
 
     pub(super) async fn acquire<DB: Backend>(
@@ -255,7 +412,7 @@ impl Group {
         entry: &Entry,
         endpoint: Option<&Endpoint>,
         state: Option<&RoutingState>,
-    ) -> Result<PoolConnection<DB>> {
+    ) -> Result<Lease<DB>> {
         let pools = self.pools::<DB>(entry, endpoint).await?;
         let start = self.preferred(state, pools.len())?;
         let mut last_error = sqlx::Error::PoolClosed;
@@ -263,7 +420,8 @@ impl Group {
             let index = (start + offset) % pools.len();
             // SQLx's acquire future holds its whole connect and TLS handshake. Erasing its type keeps...
             // that depth out of every future that acquires, which rustc's layout and `Send` checks walk...
-            let acquire: BoxFuture<'static, sqlx::Result<PoolConnection<DB>>> = Box::pin(pools[index].acquire());
+            let deadline = tokio::time::Instant::now() + *entry.config.acquire_timeout;
+            let acquire: BoxFuture<'static, sqlx::Result<Lease<DB>>> = Box::pin(lease(&pools[index], deadline));
             match acquire.await {
                 Ok(connection) => {
                     if let Some(state) = state {
@@ -281,7 +439,7 @@ impl Group {
         }
 
         // A pool with no connection timed out connecting, not waiting for a connection in use.
-        let held = pools.iter().any(|pool| pool.size() > 0);
+        let held = pools.iter().any(|host| host.pool.size() > 0);
         let context =
             if matches!(self.mode, Mode::Test { .. }) && held && matches!(last_error, sqlx::Error::PoolTimedOut) {
                 format!(
@@ -301,21 +459,49 @@ impl Group {
             pools.retire();
         }
     }
+}
 
-    fn release(&self, lifecycle: &Lifecycle) {
-        let Some(pools) = self.pools.get() else {
-            return;
+/// Check out a connection from `host` by `deadline`: a parked one when there is one, otherwise one from
+/// `SQLx`.
+fn lease<DB: Backend>(
+    host: &Host<DB>,
+    deadline: tokio::time::Instant,
+) -> impl Future<Output = sqlx::Result<Lease<DB>>> + 'static {
+    let pool = host.pool.clone();
+    let parking = host.parking.clone();
+    async move {
+        let Some(parking) = parking else {
+            return Ok(Lease {
+                connection: Some(pool.acquire().await?),
+                parking: None,
+                leased_at: Instant::now(),
+                clean: false,
+            });
         };
-        if self.shared.load(Ordering::Acquire) {
-            // Closing would fail the application's native clones, which close when it drops the last one...
-            lifecycle.forget(pools);
-        } else {
-            pools.retire();
-        }
+        let permit = tokio::time::timeout_at(deadline, Arc::clone(&parking.permits).acquire_owned())
+            .await
+            .map_err(|_| sqlx::Error::PoolTimedOut)?
+            .map_err(|_| sqlx::Error::PoolClosed)?;
+        let (connection, leased_at) = match parking.take() {
+            Some(parked) => (parked.connection, parked.leased_at),
+            // `SQLx`'s own acquire timeout stays as a backstop.
+            None => (
+                tokio::time::timeout_at(deadline, pool.acquire())
+                    .await
+                    .map_err(|_| sqlx::Error::PoolTimedOut)??,
+                Instant::now(),
+            ),
+        };
+        Ok(Lease {
+            connection: Some(connection),
+            parking: Some((parking, permit)),
+            leased_at,
+            clean: false,
+        })
     }
 }
 
-fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mode) -> Result<Vec<Pool<DB>>> {
+fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mode) -> Result<Vec<Host<DB>>> {
     let config = &entry.config;
     // A test's own database replaces the connection's, on its own host.
     let (endpoint, source) = match (mode.database(), endpoint.and_then(|endpoint| endpoint.url.as_ref())) {
@@ -324,14 +510,14 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mo
         (None, None) => (endpoint, Cow::Borrowed(&config.source)),
     };
     if !DB::accepts(&source) {
-        return Err(crate::abort_with(
-            500,
-            format!("database endpoint for `{}` doesn't use {}", entry.name, DB::NAME),
-        ));
+        return Err(crate::error::fail(format!(
+            "database endpoint for `{}` doesn't use {}",
+            entry.name,
+            DB::NAME
+        )));
     }
     if config.max_connections == 0 {
-        return Err(crate::abort_with(
-            500,
+        return Err(crate::error::fail(
             "database `max_connections` must be greater than zero",
         ));
     }
@@ -347,16 +533,34 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mo
                     .acquire_timeout(*config.acquire_timeout)
                     .idle_timeout(config.idle_timeout.map(Duration::from))
                     .max_lifetime(config.max_lifetime.map(Duration::from))
+                    // SQLx pings every connection it hands out by default, a round trip per query.
+                    // Ping only a connection that sat idle long enough for the server or a proxy to drop it.
+                    .test_before_acquire(false)
+                    .before_acquire(|connection, metadata| {
+                        Box::pin(async move {
+                            if metadata.idle_for > PING_IDLE_AFTER {
+                                connection.ping().await?;
+                            }
+                            Ok(true)
+                        })
+                    })
                     .after_connect(move |connection, _| {
                         let statements = Arc::clone(&statements);
                         Box::pin(async move { DB::initialize(connection, &statements).await })
                     }),
                 Mode::Test { pinned, .. } => test_pool(config, statements, *pinned),
             };
-            Ok(pool.min_connections(0).connect_lazy_with(options))
+            let parking = matches!(mode, Mode::Configured).then(|| Parking::new(config.max_connections));
+            Ok(Host {
+                pool: pool.min_connections(0).connect_lazy_with(options),
+                parking,
+            })
         })
         .collect()
 }
+
+/// How long a pooled connection may sit idle before it's pinged on checkout.
+const PING_IDLE_AFTER: Duration = Duration::from_mins(1);
 
 /// How long a test waits for its one connection, which only an unfinished transaction or query
 /// can hold.
@@ -448,6 +652,41 @@ fn random_index(count: usize) -> Result<usize> {
         return Ok(0);
     }
     let mut bytes = [0; size_of::<usize>()];
-    getrandom::fill(&mut bytes).map_err(|_| crate::abort_with(500, "couldn't randomize database hosts"))?;
+    getrandom::fill(&mut bytes).map_err(|_| crate::error::fail("couldn't randomize database hosts"))?;
     Ok(usize::from_ne_bytes(bytes) % count)
+}
+
+#[cfg(all(test, feature = "database-sqlite"))]
+mod tests {
+    use sqlx::Sqlite;
+
+    use crate::config::database::{ConnectionConfig, Database, Endpoint};
+    use crate::db::DatabaseManager;
+
+    #[tokio::test]
+    async fn disconnect_closes_both_pools_and_their_replacements_open_lazily() -> crate::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut config = ConnectionConfig::new("sqlite://unused/never.sqlite");
+        config.write = Some(Endpoint::new("sqlite://writer.sqlite?mode=rwc"));
+        config.read = Some(Endpoint::new("sqlite://reader.sqlite?mode=rwc"));
+        let connection = DatabaseManager::new(&Database::default(), directory.path())
+            .connect(config)?
+            .typed::<Sqlite>()?;
+        let writer = connection.native_pool().await?;
+        let reader = connection.native_read_pool().await?;
+        assert_eq!((writer.size(), reader.size()), (0, 0));
+
+        let mut transaction = connection.begin().await?;
+        connection.disconnect();
+        assert!(writer.is_closed() && reader.is_closed());
+        transaction
+            .query("CREATE TABLE records (value INTEGER)")
+            .statement()
+            .await?;
+        transaction.commit().await?;
+
+        assert_eq!(connection.native_pool().await?.size(), 0);
+        assert_eq!(connection.native_read_pool().await?.size(), 0);
+        Ok(())
+    }
 }

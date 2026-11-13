@@ -1,0 +1,557 @@
+//! Model columns of application types: `db::Newtype` structs, `db::Enum` enums, and `db::Json`
+//! structs, through creates, factories, filters, updates, validation, and serialization.
+
+use std::fmt;
+use std::ops::{Add, Sub};
+
+use laravel::config::database::ConnectionConfig;
+use laravel::db::{self, col, values};
+use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model, update};
+use laravel::testing::prelude::*;
+use laravel::validation::Valid;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+/// A newtype whose constructor checks its value, which request decoding runs through `try_from`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Newtype)]
+#[serde(try_from = "String")]
+pub struct Email(String);
+
+impl TryFrom<String> for Email {
+    type Error = &'static str;
+
+    fn try_from(address: String) -> Result<Self, Self::Error> {
+        if address.contains('@') {
+            Ok(Self(address))
+        } else {
+            Err("must be an email address")
+        }
+    }
+}
+
+fn email(address: &str) -> Email {
+    Email(address.to_owned())
+}
+
+/// A newtype key, which the database assigns as it does an `i64`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, db::Newtype)]
+pub struct CustomerId(i64);
+
+impl fmt::Display for CustomerId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+/// A newtype with `Add` and `Sub`, so `update!` takes `+=` and `-=` on its columns.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, db::Newtype)]
+pub struct Cents(i64);
+
+impl Add for Cents {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self(self.0 + other.0)
+    }
+}
+
+impl Sub for Cents {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        Self(self.0 - other.0)
+    }
+}
+
+/// A newtype with a named field.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Newtype)]
+pub struct Locale {
+    tag: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, db::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Plan {
+    Free,
+    Pro,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Json)]
+pub struct Address {
+    city: String,
+    country: String,
+}
+
+fn address(city: &str) -> Address {
+    Address {
+        city: city.to_owned(),
+        country: "US".to_owned(),
+    }
+}
+
+#[model]
+pub struct Customer {
+    pub id: CustomerId,
+    pub email: Email,
+    pub backup_email: Option<Email>,
+    pub balance: Cents,
+    pub credit: Option<Cents>,
+    pub locale: Locale,
+    pub plan: Plan,
+    pub address: Address,
+    pub billing_address: Option<Address>,
+    #[has_many]
+    pub orders: HasMany<Order>,
+}
+
+#[model]
+pub struct Order {
+    pub id: i64,
+    pub customer_id: CustomerId,
+    pub total: Cents,
+    #[belongs_to]
+    pub customer: BelongsTo<Customer>,
+}
+
+#[factory(Customer)]
+pub struct CustomerFactory;
+
+impl CustomerFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<Customer> {
+        create!(Customer {
+            email: Email(fake.unique().email()),
+            balance: Cents(0),
+            locale: (Locale { tag: "en_US".into() }),
+            plan: Plan::Free,
+            address: (Address {
+                city: fake.city(),
+                country: "US".into(),
+            }),
+        })
+    }
+}
+
+#[laravel::form(fills = Customer)]
+#[validate(anyone)]
+pub struct NewCustomer {
+    #[validate(unique(Customer::email))]
+    pub email: Email,
+    pub balance: Cents,
+    pub locale: Locale,
+    pub plan: Plan,
+    pub address: Address,
+}
+
+async fn store_customer(Valid(input): Valid<NewCustomer>) -> laravel::Result<laravel::http::Json<Customer>> {
+    Ok(laravel::http::Json(Customer::create().fill(input).await?))
+}
+
+fn app(connection: ConnectionConfig) -> Application {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(move |config, _| {
+            config.database.default = "app".into();
+            config.database.add_connection("app", connection);
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.post("/customers", store_customer);
+                route.get(
+                    "/customers/{customer}",
+                    |customer: Customer| async move { customer.email.0 },
+                );
+            });
+        })
+        .create()
+}
+
+async fn create_table() -> laravel::Result<()> {
+    db::default_connection()?
+        .schema()
+        .create("customers", |table| {
+            table.id();
+            table.string("email").unique();
+            table.string("backup_email").nullable();
+            table.big_integer("balance");
+            table.big_integer("credit").nullable();
+            table.string("locale");
+            table.string("plan");
+            table.json("address");
+            table.json("billing_address").nullable();
+        })
+        .await?;
+    db::default_connection()?
+        .schema()
+        .create("orders", |table| {
+            table.id();
+            table.big_integer("customer_id");
+            table.big_integer("total");
+        })
+        .await?;
+
+    Ok(())
+}
+
+fn emails(customers: &[Customer]) -> Vec<&str> {
+    customers.iter().map(|customer| customer.email.0.as_str()).collect()
+}
+
+async fn columns_of_application_types_read_write_and_filter(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        create_table().await?;
+
+        let mut taylor = create!(Customer {
+            email: email("taylor@laravel.com"),
+            backup_email: &email("otwell@example.com"),
+            balance: Cents(1500),
+            credit: Cents(200),
+            locale: (Locale { tag: "en_US".into() }),
+            plan: Plan::Pro,
+            address: address("Little Rock"),
+            billing_address: address("Austin"),
+        })
+        .await?;
+        let abigail = create!(Customer::factory() {
+            email: email("abigail@example.com"),
+            balance: Cents(300),
+        })
+        .await?;
+        create!(Customer::factory() {
+            email: email("jess@laravel.com"),
+            balance: Cents(50),
+        })
+        .await?;
+
+        let found = Customer::find_or_fail(taylor.id).await?;
+        assert_eq!(
+            (
+                &found.email,
+                &found.backup_email,
+                found.balance,
+                found.credit,
+                &found.locale,
+                found.plan,
+                &found.address,
+                &found.billing_address,
+            ),
+            (
+                &email("taylor@laravel.com"),
+                &Some(email("otwell@example.com")),
+                Cents(1500),
+                Some(Cents(200)),
+                &Locale { tag: "en_US".into() },
+                Plan::Pro,
+                &address("Little Rock"),
+                &Some(address("Austin")),
+            ),
+            "every column reads back as it was written"
+        );
+        assert_eq!(
+            (
+                abigail.backup_email,
+                abigail.credit,
+                abigail.billing_address,
+                abigail.plan
+            ),
+            (None, None, None, Plan::Free),
+            "a factory leaves the nullable columns NULL"
+        );
+
+        let ordered = |filter: db::Condition| async move {
+            Customer::query()
+                .filter(filter)
+                .order_by(Customer::balance.desc())
+                .get()
+                .await
+        };
+        let cases = [
+            (
+                Customer::email.eq(email("abigail@example.com")),
+                vec!["abigail@example.com"],
+            ),
+            (
+                Customer::email.ends_with("@laravel.com"),
+                vec!["taylor@laravel.com", "jess@laravel.com"],
+            ),
+            (Customer::email.like("%IGAIL%"), vec!["abigail@example.com"]),
+            (
+                Customer::backup_email.eq(email("otwell@example.com")),
+                vec!["taylor@laravel.com"],
+            ),
+            (
+                Customer::backup_email.is_null(),
+                vec!["abigail@example.com", "jess@laravel.com"],
+            ),
+            (
+                Customer::balance.ge(Cents(300)),
+                vec!["taylor@laravel.com", "abigail@example.com"],
+            ),
+            (
+                Customer::balance.between(Cents(50), Cents(300)),
+                vec!["abigail@example.com", "jess@laravel.com"],
+            ),
+            (
+                Customer::balance.is_in([Cents(50), Cents(1500)]),
+                vec!["taylor@laravel.com", "jess@laravel.com"],
+            ),
+            (
+                Customer::credit.eq(None),
+                vec!["abigail@example.com", "jess@laravel.com"],
+            ),
+            (
+                Customer::locale.starts_with("en_"),
+                vec!["taylor@laravel.com", "abigail@example.com", "jess@laravel.com"],
+            ),
+            (Customer::plan.eq(Plan::Pro), vec!["taylor@laravel.com"]),
+            (!Customer::billing_address.is_null(), vec!["taylor@laravel.com"]),
+        ];
+        for (index, (filter, expected)) in cases.into_iter().enumerate() {
+            assert_eq!(emails(&ordered(filter).await?), expected, "filter {index}");
+        }
+        assert_eq!(
+            Customer::query()
+                .order_by(Customer::balance.asc())
+                .pluck(Customer::balance)
+                .await?,
+            [Cents(50), Cents(300), Cents(1500)],
+            "pluck decodes the column's type"
+        );
+
+        update!(taylor {
+            email: email("taylor@example.com"),
+            backup_email: None,
+            credit: Cents(0),
+            plan: Plan::Free,
+            address: address("Dallas"),
+        })
+        .await?;
+        let found = Customer::find_or_fail(taylor.id).await?;
+        assert_eq!(
+            (
+                &found.email,
+                &found.backup_email,
+                found.credit,
+                found.plan,
+                &found.address
+            ),
+            (&taylor.email, &None, Some(Cents(0)), Plan::Free, &address("Dallas")),
+        );
+        assert_eq!(found.email, email("taylor@example.com"));
+
+        let changed =
+            update!(Customer::query().filter(Customer::plan.eq(Plan::Free) & Customer::balance.lt(Cents(500))) {
+                plan: Plan::Pro,
+                credit: Cents(25),
+            })
+            .await?;
+        assert_eq!(changed, 2, "a query update sets every row it matches");
+        let changed = Customer::query()
+            .filter(Customer::email.eq(email("jess@laravel.com")))
+            .update_values(values! { balance: Cents(75), backup_email: email("jo@example.com") })
+            .await?;
+        assert_eq!(changed, 1);
+        let jess = Customer::query()
+            .filter(Customer::email.eq(email("jess@laravel.com")))
+            .sole()
+            .await?;
+        assert_eq!(
+            (jess.plan, jess.credit, jess.balance, jess.backup_email),
+            (Plan::Pro, Some(Cents(25)), Cents(75), Some(email("jo@example.com"))),
+        );
+
+        let created = Customer::first_or_create(
+            Customer::email.eq(email("dee@example.com")),
+            create!(Customer {
+                balance: Cents(0),
+                locale: (Locale { tag: "fr_FR".into() }),
+                plan: Plan::Free,
+                address: address("Paris"),
+                ..
+            }),
+        )
+        .await?;
+        assert_eq!(
+            created.email,
+            email("dee@example.com"),
+            "the condition's newtype fills the new row"
+        );
+        let typed: i64 = db::table("customers")
+            .filter(col("email").eq("dee@example.com"))
+            .value("balance")
+            .await?
+            .expect("the row exists");
+        assert_eq!(typed, 0, "a newtype stores its field's value");
+
+        assert_eq!(
+            serde_json::to_value(&found)?,
+            json!({
+                "id": found.id,
+                "email": "taylor@example.com",
+                "backup_email": null,
+                "balance": 1500,
+                "credit": 0,
+                "locale": { "tag": "en_US" },
+                "plan": "free",
+                "address": { "city": "Dallas", "country": "US" },
+                "billing_address": { "city": "Austin", "country": "US" },
+            }),
+            "a model serializes each column as its type does"
+        );
+
+        let mut abigail = Customer::find_or_fail(abigail.id).await?;
+        update!(abigail { balance += Cents(500) }).await?;
+        update!(abigail { balance -= Cents(25) }).await?;
+        assert_eq!(abigail.balance, Cents(775), "`+=` and `-=` change the model");
+        let changed = update!(Customer::query().filter(Customer::id.eq(abigail.id)) { balance += Cents(5) }).await?;
+        assert_eq!(changed, 1);
+        assert_eq!(
+            Customer::find_or_fail(abigail.id).await?.balance,
+            Cents(780),
+            "`+=` and `-=` add and subtract in the database"
+        );
+
+        assert_eq!(
+            (taylor.id, abigail.id),
+            (CustomerId(1), CustomerId(2)),
+            "the database assigns a newtype key"
+        );
+        let order = create!(Order {
+            customer: &abigail,
+            total: Cents(250),
+        })
+        .await?;
+        create!(abigail.orders() { total: Cents(100) }).await?;
+        assert_eq!(order.customer_id, abigail.id);
+        let customers = Customer::query()
+            .with(Customer::orders)
+            .filter(Customer::id.is_in([taylor.id, abigail.id]))
+            .order_by(Customer::id)
+            .get()
+            .await?;
+        let totals: Vec<(CustomerId, Vec<Cents>)> = customers
+            .iter()
+            .map(|customer| (customer.id, customer.orders.iter().map(|order| order.total).collect()))
+            .collect();
+        assert_eq!(
+            totals,
+            [(taylor.id, vec![]), (abigail.id, vec![Cents(250), Cents(100)])],
+            "a has-many loads by a newtype key"
+        );
+        let orders = Order::query().with(Order::customer).get().await?;
+        assert!(
+            orders.iter().all(|order| order.customer.id == abigail.id),
+            "a belongs-to loads by a newtype key"
+        );
+        assert_eq!(
+            Customer::query().has(Customer::orders).pluck(Customer::id).await?,
+            [abigail.id]
+        );
+        assert_eq!(Customer::find_many([taylor.id, abigail.id]).await?.len(), 2);
+
+        let customers = Customer::query()
+            .with_sum(Customer::orders, Order::total)
+            .with_max(Customer::orders, Order::total)
+            .filter(Customer::id.is_in([taylor.id, abigail.id]))
+            .order_by(Customer::id)
+            .get()
+            .await?;
+        let aggregates: Vec<(i64, Option<Cents>)> = customers
+            .iter()
+            .map(|customer| (customer.orders.sum(Order::total), customer.orders.max(Order::total)))
+            .collect();
+        assert_eq!(
+            aggregates,
+            [(0, None), (350, Some(Cents(250)))],
+            "a newtype sums as its field and picks as itself"
+        );
+
+        Ok(())
+    })
+    .await
+}
+
+async fn requests_validate_and_fill_columns_of_application_types(app: Application) -> laravel::Result<()> {
+    app.scope(async || create_table().await).await?;
+    let body = |address: &str| {
+        json!({
+            "email": address,
+            "balance": 1200,
+            "locale": { "tag": "en_GB" },
+            "plan": "pro",
+            "address": { "city": "London", "country": "GB" },
+        })
+    };
+
+    app.post("/customers")
+        .json(body("taylor@laravel.com"))
+        .await
+        .assert_ok()
+        .assert_json_path("email", "taylor@laravel.com")
+        .assert_json_path("plan", "pro")
+        .assert_json_path("address.city", "London");
+    app.post("/customers")
+        .json(body("taylor@laravel.com"))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("errors", json!({ "email": ["The email has already been taken."] }));
+    app.get("/customers/1")
+        .await
+        .assert_ok()
+        .assert_see("taylor@laravel.com");
+    app.get("/customers/2").await.assert_not_found();
+    app.post("/customers")
+        .json(body("taylor"))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("errors", json!({ "email": ["The email field is invalid."] }));
+
+    Ok(())
+}
+
+/// One test per scenario and database: SQLite in memory, and a fresh database named `$database`
+/// on the PostgreSQL and MySQL servers the environment names.
+macro_rules! on_each_database {
+    ($($scenario:ident => $database:literal,)*) => {
+        mod sqlite {
+            $(
+                #[tokio::test]
+                async fn $scenario() -> laravel::Result<()> {
+                    let mut connection = super::ConnectionConfig::new("sqlite::memory:");
+                    connection.max_connections = 1;
+                    super::$scenario(super::app(connection)).await
+                }
+            )*
+        }
+
+        #[cfg(feature = "database-postgres")]
+        mod postgres {
+            $(
+                #[tokio::test]
+                #[ignore = "requires OMEGA_TEST_POSTGRES_URL pointing to a disposable database"]
+                async fn $scenario() -> laravel::Result<()> {
+                    let url = std::env::var("OMEGA_TEST_POSTGRES_URL")?;
+                    let connection = crate::support::fresh_database(&url, $database).await?;
+                    super::$scenario(super::app(connection)).await
+                }
+            )*
+        }
+
+        #[cfg(feature = "database-mysql")]
+        mod mysql {
+            $(
+                #[tokio::test]
+                #[ignore = "requires OMEGA_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+                async fn $scenario() -> laravel::Result<()> {
+                    let url = crate::support::mysql_or_mariadb_url().await?;
+                    let connection = crate::support::fresh_database(&url, $database).await?;
+                    super::$scenario(super::app(connection)).await
+                }
+            )*
+        }
+    };
+}
+
+on_each_database! {
+    columns_of_application_types_read_write_and_filter => "omega_column_types",
+    requests_validate_and_fill_columns_of_application_types => "omega_column_requests",
+}

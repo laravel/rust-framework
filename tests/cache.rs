@@ -220,7 +220,20 @@ async fn remember_and_flexible_replace_a_value_cached_as_another_type() -> larav
             assert_eq!(stats, taylor());
             assert_eq!(cache::get::<User>("stats").await?, Some(taylor()));
 
-            assert!(cache::get::<u64>("user").await.is_err(), "get still fails");
+            cache::put("visits", "many", MINUTE).await?;
+            let unreadable = cache::get::<u64>("visits").await.unwrap_err();
+            assert_eq!(
+                unreadable.to_string(),
+                "the cached value of `visits` in cache store `memory` can't be read: \
+                 invalid type: string \"many\", expected u64 at line 1 column 6"
+            );
+            let unreadable = cache::many::<u64>(["user:42", "visits"]).await.unwrap_err();
+            assert!(
+                unreadable
+                    .to_string()
+                    .starts_with("the cached value of `visits` in cache store `memory`"),
+                "{unreadable}"
+            );
             Ok(())
         })
         .await
@@ -1024,7 +1037,7 @@ async fn handlers_that_time_out_on_a_lock_respond_423() -> laravel::Result<()> {
     app.get("/reports")
         .await
         .assert_status(423)
-        .assert_see("This resource is busy. Please try again.")
+        .assert_see("Locked")
         .assert_dont_see("reports`");
 
     app.scope(async || holder.release().await).await?;

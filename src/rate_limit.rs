@@ -380,10 +380,10 @@ impl Bucket {
     }
 
     fn contended(&self) -> crate::Error {
-        crate::abort_with(
-            500,
-            format!("the rate limit `{}` kept changing while it was counted", self.key),
-        )
+        crate::error::fail(format!(
+            "the rate limit `{}` kept changing while it was counted",
+            self.key
+        ))
     }
 }
 

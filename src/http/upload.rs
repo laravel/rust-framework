@@ -14,7 +14,8 @@ use tempfile::TempPath;
 use tokio::io::AsyncWriteExt;
 
 use super::input;
-use super::request::is_over_limit;
+use super::middleware::limits;
+use super::request::{BodyKind, is_over_limit};
 use crate::error::{Error, Result};
 
 /// A file uploaded with a `multipart/form-data` form. Get one with
@@ -345,7 +346,11 @@ pub async fn read(
     let mut read = 0;
     let mut text_read = 0;
 
-    while let Some(mut field) = multipart.next_field().await.map_err(|error| multipart_error(&error))? {
+    while let Some(mut field) = multipart
+        .next_field()
+        .await
+        .map_err(|error| multipart_error(&error, limit))?
+    {
         let Some(name) = field.name().map(str::to_owned) else {
             continue;
         };
@@ -355,13 +360,10 @@ pub async fn read(
                 return Err(input::too_many_fields(server.max_input_vars));
             }
             let mut text = Vec::new();
-            while let Some(chunk) = next_chunk(&mut field).await? {
+            while let Some(chunk) = next_chunk(&mut field, limit).await? {
                 text_read += chunk.len();
                 if text_read > text_limit {
-                    return Err(crate::abort_with(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        "The form's text fields are over the body limit.",
-                    ));
+                    return Err(limits::text_fields_too_large(text_limit));
                 }
                 text.extend_from_slice(&chunk);
             }
@@ -369,7 +371,7 @@ pub async fn read(
             fields.push((name, String::from_utf8_lossy(&text).into_owned()));
             continue;
         };
-        let first_chunk = next_chunk(&mut field).await?;
+        let first_chunk = next_chunk(&mut field, limit).await?;
 
         // A file input left empty still sends a part, without a name or content...
         if client_name.is_empty() && first_chunk.is_none() {
@@ -378,16 +380,13 @@ pub async fn read(
 
         // Check the file count before writing so many tiny files can't fill the temporary directory first...
         if files.len() >= server.max_file_uploads {
-            return Err(crate::abort_with(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                format!(
-                    "The form uploads more than {} files (`SERVER_MAX_FILE_UPLOADS`).",
-                    server.max_file_uploads
-                ),
-            ));
+            return Err(crate::http::middleware::limits::post_too_large(format!(
+                "the form uploads more than {} files (`SERVER_MAX_FILE_UPLOADS`)",
+                server.max_file_uploads
+            )));
         }
 
-        let file = store(field, first_chunk, client_name).await?;
+        let file = store(field, first_chunk, client_name, limit).await?;
         read += file.0.size as usize;
         files.push((file_path(&name, &files), file));
     }
@@ -395,17 +394,17 @@ pub async fn read(
     Ok((input::parse_pairs(fields), Files(Arc::new(files)), read))
 }
 
-async fn store(mut field: multer::Field<'_>, first_chunk: Option<Bytes>, client_name: String) -> Result<UploadedFile> {
+async fn store(
+    mut field: multer::Field<'_>,
+    first_chunk: Option<Bytes>,
+    client_name: String,
+    limit: usize,
+) -> Result<UploadedFile> {
     let client_content_type = field.content_type().map(ToString::to_string);
     let temporary = tempfile::Builder::new()
         .prefix("laravel-upload-")
         .tempfile()
-        .map_err(|error| {
-            crate::abort_with(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("can't store the upload: {error}"),
-            )
-        })?;
+        .map_err(|error| crate::error::fail(format!("can't store the upload: {error}")))?;
     let (file, path) = temporary.into_parts();
     let mut file = tokio::fs::File::from_std(file);
 
@@ -419,7 +418,7 @@ async fn store(mut field: multer::Field<'_>, first_chunk: Option<Bytes>, client_
         }
         size += data.len();
         file.write_all(&data).await?;
-        chunk = next_chunk(&mut field).await?;
+        chunk = next_chunk(&mut field, limit).await?;
     }
     file.flush().await?;
 
@@ -432,9 +431,9 @@ async fn store(mut field: multer::Field<'_>, first_chunk: Option<Bytes>, client_
     })))
 }
 
-async fn next_chunk(field: &mut multer::Field<'_>) -> Result<Option<Bytes>> {
+async fn next_chunk(field: &mut multer::Field<'_>, limit: usize) -> Result<Option<Bytes>> {
     loop {
-        match field.chunk().await.map_err(|error| multipart_error(&error))? {
+        match field.chunk().await.map_err(|error| multipart_error(&error, limit))? {
             Some(chunk) if chunk.is_empty() => {}
             chunk => return Ok(chunk),
         }
@@ -467,11 +466,11 @@ fn file_path(name: &str, files: &[(String, UploadedFile)]) -> String {
     path
 }
 
-fn multipart_error(error: &multer::Error) -> Error {
+fn multipart_error(error: &multer::Error, limit: usize) -> Error {
     let too_large = matches!(error, multer::Error::StreamReadFailed(source) if is_over_limit(&**source));
 
     if too_large {
-        crate::abort_with(StatusCode::PAYLOAD_TOO_LARGE, "length limit exceeded")
+        limits::too_large(BodyKind::Multipart, limit)
     } else {
         crate::abort_with(StatusCode::BAD_REQUEST, format!("Invalid multipart body: {error}"))
     }

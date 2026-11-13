@@ -194,14 +194,16 @@ impl fmt::Display for ProcessTimedOut {
         if self.idle {
             write!(
                 f,
-                "the command `{}` produced no output for {:?} and was killed",
-                self.result.command, self.timeout
+                "the command `{}` produced no output for {} and was killed",
+                self.result.command,
+                self.timeout()
             )?;
         } else {
             write!(
                 f,
-                "the command `{}` exceeded its timeout of {:?} and was killed",
-                self.result.command, self.timeout
+                "the command `{}` exceeded its timeout of {} and was killed",
+                self.result.command,
+                self.timeout()
             )?;
         }
 

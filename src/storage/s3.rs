@@ -30,6 +30,14 @@ impl S3 {
         }
     }
 
+    pub fn failed(&self, operation: &str, path: &str, error: Error) -> Error {
+        if error.is::<super::NotFound>() {
+            return error;
+        }
+
+        error.context(format!("can't {operation} `s3://{}/{path}`", self.config.bucket))
+    }
+
     pub fn public_url(&self) -> Result<String> {
         if let Some(url) = &self.config.public_url {
             return Ok(url.clone());
@@ -201,7 +209,7 @@ impl S3 {
                             .map_err(backend)?;
                         let id = output
                             .upload_id()
-                            .ok_or_else(|| crate::abort_with(500, "S3 didn't return a multipart upload ID"))?;
+                            .ok_or_else(|| crate::error::fail("S3 didn't return a multipart upload ID"))?;
                         upload = Some(Upload {
                             client: client.clone(),
                             bucket: self.config.bucket.clone(),
@@ -443,7 +451,7 @@ impl Upload {
             .map_err(backend)?;
         let etag = output
             .e_tag()
-            .ok_or_else(|| crate::abort_with(500, "S3 didn't return a part ETag"))?;
+            .ok_or_else(|| crate::error::fail("S3 didn't return a part ETag"))?;
         Ok(CompletedPart::builder().part_number(number as i32).e_tag(etag).build())
     }
 }

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use super::registrar::{Binding, Factory, Kind, Lifetime};
-use super::{Requirement, boot_error, unregistered};
+use super::{Requirement, unregistered};
 use crate::config::Config;
 use crate::context::{self, Context};
 use crate::error::{Error, Result};
@@ -305,7 +305,7 @@ impl Services {
 
         let names: Vec<&str> = cycle.iter().chain(cycle.first()).map(Product::name).collect();
 
-        boot_error(format!("{} depends on itself: {}", cycle[0], names.join(" → ")))
+        crate::error::fail(format!("{} depends on itself: {}", cycle[0], names.join(" → ")))
     }
 
     fn construct(
@@ -340,7 +340,7 @@ fn missing(name: &str, dependent: Option<&Product>) -> Error {
 }
 
 fn dropped() -> Error {
-    boot_error("the application was dropped before its services were built")
+    crate::error::fail("the application was dropped before its services were built")
 }
 
 /// The service a slot holds, as the type it's registered under.

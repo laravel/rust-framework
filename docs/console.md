@@ -623,7 +623,7 @@ use crate::models::Post;
 
 /// Delete every unpublished draft.
 #[command("posts:prune")]
-pub async fn prune_drafts(console: &mut Console) -> laravel::Result<()> {
+pub async fn prune_drafts(console: &mut Console) -> laravel::Result<u8> {
     let stopping = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&stopping);
 
@@ -639,15 +639,15 @@ pub async fn prune_drafts(console: &mut Console) -> laravel::Result<()> {
         if stopping.load(Ordering::Relaxed) {
             console.info("Stopped. Run the command again to delete the rest.");
 
-            break;
+            return Ok(130);
         }
     }
 
-    Ok(())
+    Ok(0)
 }
 ```
 
-The callback runs on the command's task while the command awaits, so keep it short: set a flag, and do the cleanup in the command. A trapped signal doesn't stop the command or set its exit status. Return `Ok(())` to exit with status `0`, or `PromptError::Cancelled` to exit with status `130`.
+The callback runs on the command's task while the command awaits, so keep it short: set a flag, and do the cleanup in the command. A trapped signal doesn't stop the command or set its exit status. This command returns `Ok(130)` when it stops early, the status a shell gives a command that Ctrl+C stops, so a script that runs it can tell the drafts aren't all deleted.
 
 `Signal::Interrupt` is Ctrl+C on every platform. On Unix, you may also trap `Terminate`, `Hangup`, `Quit`, `User1`, and `User2`.
 

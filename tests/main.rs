@@ -76,13 +76,21 @@ mod middleware_functions;
 #[cfg(feature = "database-sqlite")]
 mod migrations;
 #[cfg(feature = "database-sqlite")]
+mod model_columns;
+#[cfg(feature = "database-sqlite")]
 mod model_databases;
 #[cfg(feature = "database-sqlite")]
 mod model_factories;
 #[cfg(feature = "database-sqlite")]
+mod model_filters;
+#[cfg(feature = "database-sqlite")]
 mod model_lifecycle;
 #[cfg(feature = "database-sqlite")]
+mod model_morphs;
+#[cfg(feature = "database-sqlite")]
 mod model_relations;
+#[cfg(feature = "database-sqlite")]
+mod model_through;
 #[cfg(feature = "database-sqlite")]
 mod models;
 mod notifications;

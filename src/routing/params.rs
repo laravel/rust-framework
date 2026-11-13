@@ -51,7 +51,7 @@ where
         let route = parts
             .extensions
             .get::<CurrentRoute>()
-            .ok_or_else(|| crate::abort_with(500, "`Params` can only be extracted for a route's handler"))?;
+            .ok_or_else(|| crate::error::fail("`Params` can only be extracted for a route's handler"))?;
 
         parse(route.params(), |error| {
             format!("the route's parameters don't fit the handler's `Params`: {error}")
@@ -70,7 +70,7 @@ pub(crate) fn parse<T: DeserializeOwned>(
     let caller = std::panic::Location::caller();
     T::deserialize(Parameters(params)).map_err(|error| {
         if error.programmer_error {
-            crate::abort_with(500, describe(&error)).at(caller)
+            crate::error::fail(describe(&error)).at(caller)
         } else {
             abort(404)
         }

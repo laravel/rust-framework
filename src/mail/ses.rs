@@ -58,7 +58,7 @@ impl SesTransport {
 impl Transport for SesTransport {
     async fn send(&self, email: &Email) -> Result<SentMessage> {
         if email.html().is_none() && email.text().is_none() {
-            return Err(crate::abort_with(500, "SES needs an `html` or `text` body"));
+            return Err(crate::error::fail("SES needs an `html` or `text` body"));
         }
         let addresses = |addresses: &[super::Address]| {
             Some(
@@ -102,7 +102,7 @@ impl Transport for SesTransport {
                     Some(status) if crate::http::client::is_permanent_status(status) => {
                         Error::new(500, crate::queue::delivery::Refused(message))
                     }
-                    _ => crate::abort_with(500, message),
+                    _ => crate::error::fail(message),
                 }
             })?;
 

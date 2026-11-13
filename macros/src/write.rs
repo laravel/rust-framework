@@ -1,4 +1,5 @@
-//! `create!` and `update!`: struct syntax for a model's create and update builders.
+//! `create!`, `row!`, and `update!`: struct syntax for a model's create and update builders, and
+//! for the rows of its `insert` and `upsert`.
 
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use quote::{quote, quote_spanned};
@@ -11,6 +12,8 @@ use syn::{Expr, Ident, Member, Path, Token};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Write {
     Create,
+    /// `row!`, which builds a row with the create's setters but creates no related models.
+    Row,
     Update,
 }
 
@@ -62,7 +65,7 @@ pub(crate) fn expand_create(input: TokenStream) -> syn::Result<TokenStream> {
     {
         let creates = items(group.stream())
             .into_iter()
-            .map(|item| literal(item, Write::Create).map(|literal| create(&literal, true)))
+            .map(|item| literal(item, Write::Create).map(|literal| create(&literal, Some(Write::Create))))
             .collect::<syn::Result<Vec<_>>>()?;
         if creates.is_empty() {
             return Err(syn::Error::new(
@@ -73,7 +76,38 @@ pub(crate) fn expand_create(input: TokenStream) -> syn::Result<TokenStream> {
         return Ok(quote!(::laravel::model::__create_many([#(#creates),*])));
     }
 
-    Ok(create(&literal(input, Write::Create)?, true))
+    Ok(create(&literal(input, Write::Create)?, Some(Write::Create)))
+}
+
+pub(crate) fn expand_row(input: TokenStream) -> syn::Result<TokenStream> {
+    let tokens: Vec<TokenTree> = input.clone().into_iter().collect();
+    if let [TokenTree::Group(group)] = tokens.as_slice()
+        && group.delimiter() == Delimiter::Bracket
+    {
+        let rows = items(group.stream())
+            .into_iter()
+            .map(|item| literal(item, Write::Row).map(|literal| row(&literal)))
+            .collect::<syn::Result<Vec<_>>>()?;
+        if rows.is_empty() {
+            return Err(syn::Error::new(
+                group.span(),
+                "list at least one row, such as `[Post { title: \"One\" }]`",
+            ));
+        }
+        return Ok(quote!([#(#rows),*]));
+    }
+
+    Ok(row(&literal(input, Write::Row)?))
+}
+
+/// The row of a `row!` literal: the create's setters, with the required columns checked for the
+/// insert, since no hook runs to set them.
+fn row(literal: &Literal) -> TokenStream {
+    let Target::Model(path) = &literal.target else {
+        unreachable!("`row!` parses its target as a model")
+    };
+    let create = create(literal, Some(Write::Row));
+    quote_spanned!(path.span()=> #path::__row(#create))
 }
 
 pub(crate) fn expand_update(input: TokenStream) -> syn::Result<TokenStream> {
@@ -105,11 +139,13 @@ pub(crate) fn expand_update(input: TokenStream) -> syn::Result<TokenStream> {
     Ok(quote!({ #(#values)* #model.update() #(#calls)* }))
 }
 
-/// The builder calls of a create literal. `checked` adds the compile-time check for required
-/// columns, which only applies to a model type without `..`.
-fn create(literal: &Literal, checked: bool) -> TokenStream {
+/// The builder calls of a create literal, or of a nested one when `checked` is `None`. `checked`
+/// adds the compile-time check for required columns of `create!` or `row!`, which only applies to
+/// a model type without `..`.
+fn create(literal: &Literal, checked: Option<Write>) -> TokenStream {
     let start = match &literal.target {
-        Target::Model(path) => quote_spanned!(path.span()=> #path::create()),
+        Target::Model(path) if checked.is_some() => quote_spanned!(path.span()=> #path::create()),
+        Target::Model(path) => quote_spanned!(path.span()=> <#path as ::laravel::model::__Related>::__create()),
         Target::Expr(relation) => quote!(#relation.create()),
     };
     let fill = match &literal.rest {
@@ -123,22 +159,27 @@ fn create(literal: &Literal, checked: bool) -> TokenStream {
         }
         Value::Shorthand => quote!(.#ident(#ident)),
         Value::Create(related) => {
-            let related = create(related, false);
+            let related = create(related, None);
             quote!(.#ident(#related))
         }
         Value::CreateMany(related) => {
-            let related = related.iter().map(|related| create(related, false));
+            let related = related.iter().map(|related| create(related, None));
             quote!(.#ident([#(#related),*]))
         }
         Value::Add(_) | Value::Subtract(_) => unreachable!("`create!` parses no arithmetic"),
     });
-    let check = match &literal.target {
-        Target::Model(path) if checked && literal.rest.is_none() && !names_self(path) => {
+    let check = match (&literal.target, checked) {
+        (Target::Model(path), Some(write)) if literal.rest.is_none() && !names_self(path) => {
             let listed = literal.fields.iter().map(|field| field.ident.unraw().to_string());
+            let (written, required) = match write {
+                Write::Row => ("insert", quote!(::core::option::Option::Some(#path::__ROW_REQUIRED))),
+                Write::Create | Write::Update => ("create", quote!(#path::__REQUIRED)),
+            };
             Some(quote_spanned! {path.span()=>
                 const _: () = ::laravel::model::__require_columns(
+                    #written,
                     <#path as ::laravel::model::Model>::META.name,
-                    #path::__REQUIRED,
+                    #required,
                     &[#(#listed),*],
                 );
             })
@@ -192,6 +233,7 @@ fn literal(input: TokenStream, write: Write) -> syn::Result<Literal> {
                 "expected a model and its fields, such as `Post { title: \"Hello\" }`, or a relationship and its \
                  fields, such as `user.posts() { title: \"Hello\" }`"
             }
+            Write::Row => "expected a model and its fields, such as `Post { title: \"Hello\" }`",
             Write::Update => "expected a model and the fields to change, such as `post { title: \"Hello\" }`",
         };
         syn::Error::new(span, message)
@@ -206,6 +248,7 @@ fn literal(input: TokenStream, write: Write) -> syn::Result<Literal> {
             Ok(path) => Target::Model(path),
             Err(_) => Target::Expr(postfix(syn::parse2(target)?)),
         },
+        Write::Row => Target::Model(syn::parse2::<Path>(target).map_err(|_| expected())?),
         Write::Update => Target::Expr(postfix(syn::parse2(target)?)),
     };
     let (fields, rest) = (|input: ParseStream| parse_fields(input, write)).parse2(fields.stream())?;
@@ -240,6 +283,7 @@ fn parse_fields(input: ParseStream, write: Write) -> syn::Result<(Vec<Field>, Op
             let value: Expr = input.parse()?;
             match write {
                 Write::Create => related(value)?,
+                Write::Row => column(value)?,
                 Write::Update => Value::Expr(value),
             }
         } else {
@@ -264,11 +308,20 @@ fn parse_fields(input: ParseStream, write: Write) -> syn::Result<(Vec<Field>, Op
 fn parse_rest(input: ParseStream, write: Write) -> syn::Result<Rest> {
     let dots = input.parse::<Token![..]>()?;
     let rest = if input.is_empty() || input.peek(Token![,]) {
-        if write == Write::Update {
-            return Err(syn::Error::new(
-                dots.span(),
-                "a bare `..` only works in `create!`; list the columns to change, or fill them with `..input`",
-            ));
+        match write {
+            Write::Create => {}
+            Write::Row => {
+                return Err(syn::Error::new(
+                    dots.span(),
+                    "a bare `..` only works in `create!`; list the row's columns, or fill them with `..input`",
+                ));
+            }
+            Write::Update => {
+                return Err(syn::Error::new(
+                    dots.span(),
+                    "a bare `..` only works in `create!`; list the columns to change, or fill them with `..input`",
+                ));
+            }
         }
         Rest::Elsewhere
     } else {
@@ -300,7 +353,7 @@ fn arithmetic(input: ParseStream, write: Write) -> syn::Result<Value> {
     } else {
         input.parse::<Token![-=]>()?.span()
     };
-    if write == Write::Create {
+    if write != Write::Update {
         return Err(syn::Error::new(
             operator,
             "`+=` and `-=` only work in `update!`; give the column its value, such as `views: 1`",
@@ -315,9 +368,11 @@ fn arithmetic(input: ParseStream, write: Write) -> syn::Result<Value> {
     })
 }
 
-/// A create field's value: a struct literal or a list of them is a related model to create.
+/// A create field's value: a struct literal or a list of them is a related model to create. A value
+/// in parentheses is a column's value, without the parentheses, which `unused_parens` would flag.
 fn related(value: Expr) -> syn::Result<Value> {
     Ok(match value {
+        Expr::Paren(value) => Value::Expr(*value.expr),
         Expr::Struct(literal) => Value::Create(Box::new(struct_literal(literal)?)),
         Expr::Array(array)
             if !array.elems.is_empty() && array.elems.iter().all(|element| matches!(element, Expr::Struct(_))) =>
@@ -330,6 +385,19 @@ fn related(value: Expr) -> syn::Result<Value> {
         }
         value => Value::Expr(value),
     })
+}
+
+/// A row field's value, which is a column's value: a related model to create is an error.
+fn column(value: Expr) -> syn::Result<Value> {
+    let span = value.span();
+    match related(value)? {
+        Value::Create(_) | Value::CreateMany(_) => Err(syn::Error::new(
+            span,
+            "a row can't create related models, since `insert` and `upsert` insert only their own rows; pass \
+             a parent that exists, such as `user: &user`, or create the rows with `create!`",
+        )),
+        value => Ok(value),
+    }
 }
 
 /// A nested `Post { .. }`, which syn parsed as a struct literal.
@@ -391,6 +459,34 @@ mod tests {
     }
 
     #[test]
+    fn rows_expand_to_the_creates_setters_checked_for_an_insert() {
+        let expanded = expand_row(quote!([
+            User { name },
+            User {
+                name: (Name("Jess")),
+                ..input
+            }
+        ]))
+        .unwrap();
+        let check = quote!(
+            const _: () = ::laravel::model::__require_columns(
+                "insert",
+                <User as ::laravel::model::Model>::META.name,
+                ::core::option::Option::Some(User::__ROW_REQUIRED),
+                &["name"],
+            );
+        );
+        assert_eq!(
+            expanded.to_string(),
+            quote!([
+                User::__row({ #check User::create().name(name) }),
+                User::__row({ User::create().fill(input).name(Name("Jess")) })
+            ])
+            .to_string()
+        );
+    }
+
+    #[test]
     fn updates_expand_to_builder_calls_with_arithmetic() {
         let expanded = expand_update(quote!(post { views += 1, likes -= 2, title, ..input })).unwrap();
         assert_eq!(
@@ -448,6 +544,30 @@ mod tests {
             ),
             (Write::Create, quote!(Post { views += 1 }), "only work in `update!`"),
             (
+                Write::Row,
+                quote!(user.posts() { title }),
+                "expected a model and its fields",
+            ),
+            (Write::Row, quote!([]), "list at least one row"),
+            (
+                Write::Row,
+                quote!(Post { user: User { name } }),
+                "a row can't create related models",
+            ),
+            (
+                Write::Row,
+                quote!(User {
+                    posts: [Post { title }]
+                }),
+                "a row can't create related models",
+            ),
+            (
+                Write::Row,
+                quote!(User { name, .. }),
+                "a bare `..` only works in `create!`",
+            ),
+            (Write::Row, quote!(Post { views += 1 }), "only work in `update!`"),
+            (
                 Write::Create,
                 quote!(Post { title: "a", title: "b" }),
                 "`title` is given twice",
@@ -468,6 +588,7 @@ mod tests {
         ] {
             let error = match write {
                 Write::Create => expand_create(input.clone()),
+                Write::Row => expand_row(input.clone()),
                 Write::Update => expand_update(input.clone()),
             }
             .err()

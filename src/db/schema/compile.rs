@@ -62,7 +62,7 @@ pub(crate) fn plan(driver: Driver, operation: &Operation) -> Result<Vec<Step>> {
         Operation::VectorExtension => match driver {
             Driver::Postgres => ddl.sql("create extension if not exists vector".into()),
             Driver::MySql | Driver::MariaDb | Driver::Sqlite => {
-                return Err(crate::abort_with(500, "the vector extension is a PostgreSQL extension"));
+                return Err(crate::error::fail("the vector extension is a PostgreSQL extension"));
             }
         },
     }
@@ -82,16 +82,16 @@ impl Ddl {
 
     fn create(&mut self, blueprint: &Blueprint) -> Result<()> {
         if let Some(command) = blueprint.commands.iter().find(|command| !creates(command)) {
-            return Err(crate::abort_with(
-                500,
-                format!("`{}` can't run in `create`; use `alter`", command_name(command)),
-            ));
+            return Err(crate::error::fail(format!(
+                "`{}` can't run in `create`; use `alter`",
+                command_name(command)
+            )));
         }
         if let Some(column) = blueprint.columns.iter().find(|column| column.change) {
-            return Err(crate::abort_with(
-                500,
-                format!("`change` can't run in `create`, as on column `{}`", column.name),
-            ));
+            return Err(crate::error::fail(format!(
+                "`change` can't run in `create`, as on column `{}`",
+                column.name
+            )));
         }
 
         let mut definitions = Vec::new();
@@ -155,8 +155,7 @@ impl Ddl {
     fn alter(&mut self, blueprint: &Blueprint) -> Result<()> {
         let options = &blueprint.options;
         if options.temporary || options.engine.is_some() || options.charset.is_some() || options.collation.is_some() {
-            return Err(crate::abort_with(
-                500,
+            return Err(crate::error::fail(
                 "`temporary`, `engine`, `charset`, and `collation` apply only to `create`",
             ));
         }
@@ -402,13 +401,10 @@ impl Ddl {
                         clauses.push(format!("alter column {name} set default {}", self.default(column)?));
                     }
                     Some(ColumnValue::Stored(_) | ColumnValue::Virtual(_)) => {
-                        return Err(crate::abort_with(
-                            500,
-                            format!(
-                                "PostgreSQL can't change column `{}` into a generated column",
-                                column.name
-                            ),
-                        ));
+                        return Err(crate::error::fail(format!(
+                            "PostgreSQL can't change column `{}` into a generated column",
+                            column.name
+                        )));
                     }
                     // An auto-incrementing column's default draws from its sequence.
                     None if is_auto_increment(column) => {}
@@ -500,10 +496,9 @@ impl Ddl {
             (None, _) => None,
             (Some(algorithm), IndexKind::Index) => Some(sql_name(algorithm)?),
             (Some(_), _) => {
-                return Err(crate::abort_with(
-                    500,
-                    format!("`algorithm` applies only to `index`, not to `{name}`"),
-                ));
+                return Err(crate::error::fail(format!(
+                    "`algorithm` applies only to `index`, not to `{name}`"
+                )));
             }
         };
         let mut sql = match (self.driver, index.kind) {
@@ -569,13 +564,12 @@ impl Ddl {
                 )
             }
             (Driver::Sqlite, IndexKind::FullText) => {
-                return Err(crate::abort_with(
-                    500,
+                return Err(crate::error::fail(
                     "full-text indexes run on PostgreSQL, MySQL, and MariaDB, not SQLite",
                 ));
             }
             (Driver::Sqlite, IndexKind::Spatial) => {
-                return Err(crate::abort_with(500, "spatial indexes don't run on SQLite"));
+                return Err(crate::error::fail("spatial indexes don't run on SQLite"));
             }
         };
         self.push_algorithm(&mut sql, false, index.lock);
@@ -639,27 +633,21 @@ impl Ddl {
     /// A column's definition: its name, type, and modifiers.
     fn column(&self, column: &ColumnDefinition) -> Result<String> {
         if let Some(misuse) = &column.misuse {
-            return Err(crate::abort_with(500, misuse.clone()));
+            return Err(crate::error::fail(misuse.clone()));
         }
         let generated = matches!(column.value, Some(ColumnValue::Stored(_) | ColumnValue::Virtual(_)));
         let auto_increment = is_auto_increment(column);
         if column.starting_value.is_some() && !auto_increment {
-            return Err(crate::abort_with(
-                500,
-                format!(
-                    "`starting_value` needs an auto-incrementing column; add `auto_increment` to column `{}`",
-                    column.name
-                ),
-            ));
+            return Err(crate::error::fail(format!(
+                "`starting_value` needs an auto-incrementing column; add `auto_increment` to column `{}`",
+                column.name
+            )));
         }
         if column.using.is_some() && !column.change {
-            return Err(crate::abort_with(
-                500,
-                format!(
-                    "`using` converts the values of a column that `change` changes; add `change` to column `{}`",
-                    column.name
-                ),
-            ));
+            return Err(crate::error::fail(format!(
+                "`using` converts the values of a column that `change` changes; add `change` to column `{}`",
+                column.name
+            )));
         }
         let mut sql = format!("{} {}", self.quote(&column.name), self.column_type(column)?);
 
@@ -779,14 +767,11 @@ impl Ddl {
 
     fn column_type(&self, column: &ColumnDefinition) -> Result<String> {
         let unsupported = |driver: &str| {
-            crate::abort_with(
-                500,
-                format!(
-                    "{} columns don't run on {driver}, as column `{}`",
-                    column.kind.name(),
-                    column.name
-                ),
-            )
+            crate::error::fail(format!(
+                "{} columns don't run on {driver}, as column `{}`",
+                column.kind.name(),
+                column.name
+            ))
         };
         let sql = match self.driver {
             Driver::Postgres => match &column.kind {
@@ -879,10 +864,10 @@ impl Ddl {
                     length: None,
                     fixed: true,
                 } => {
-                    return Err(crate::abort_with(
-                        500,
-                        format!("`fixed` needs a `length`, as on column `{}`", column.name),
-                    ));
+                    return Err(crate::error::fail(format!(
+                        "`fixed` needs a `length`, as on column `{}`",
+                        column.name
+                    )));
                 }
                 Type::Binary { length: None, .. } => "blob".into(),
                 Type::Binary {
@@ -938,12 +923,9 @@ impl Ddl {
     fn text(&self, text: &str) -> Result<String> {
         match self.driver {
             Driver::MySql | Driver::MariaDb => quoted(text).ok_or_else(|| {
-                crate::abort_with(
-                    500,
-                    format!(
-                        "MySQL and MariaDB comments and enumeration values can't contain `\\` or NUL, as in `{text}`"
-                    ),
-                )
+                crate::error::fail(format!(
+                    "MySQL and MariaDB comments and enumeration values can't contain `\\` or NUL, as in `{text}`"
+                ))
             }),
             Driver::Postgres | Driver::Sqlite => Ok(escape(self.driver, Literal::from(text))?.as_str().to_owned()),
         }
@@ -1022,13 +1004,10 @@ impl Parameters for Literals {
 /// quoted string correctly.
 fn expression_text(text: &str) -> Result<String> {
     quoted(text).ok_or_else(|| {
-        crate::abort_with(
-            500,
-            format!(
-                "MariaDB stores checks, generated columns, and the defaults of text and JSON columns as \
+        crate::error::fail(format!(
+            "MariaDB stores checks, generated columns, and the defaults of text and JSON columns as \
                  expressions, which can't contain text with `\\` or NUL, as in `{text}`"
-            ),
-        )
+        ))
     })
 }
 
@@ -1177,8 +1156,5 @@ const fn command_name(command: &Command) -> &'static str {
 }
 
 fn vector_error() -> crate::Error {
-    crate::abort_with(
-        500,
-        "vector columns run only on PostgreSQL with pgvector and on MariaDB 11.7 or later",
-    )
+    crate::error::fail("vector columns run only on PostgreSQL with pgvector and on MariaDB 11.7 or later")
 }

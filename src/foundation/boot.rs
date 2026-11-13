@@ -6,7 +6,7 @@ use futures_util::future::{BoxFuture, Shared};
 
 use super::provider::Providers;
 use crate::cache::CacheManager;
-use crate::container::{Container, boot_error};
+use crate::container::Container;
 use crate::context::{self, Context};
 use crate::error::Result;
 use crate::exceptions::panic;
@@ -38,7 +38,7 @@ impl Boot {
 async fn boot(app: Weak<context::App>, providers: Providers, booted: Vec<Booted>) -> Result<()> {
     let app = app
         .upgrade()
-        .ok_or_else(|| boot_error("the application was dropped before it booted"))?;
+        .ok_or_else(|| crate::error::fail("the application was dropped before it booted"))?;
     let container = app.services.container();
 
     Context::new(app, None)

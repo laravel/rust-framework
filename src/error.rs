@@ -163,6 +163,11 @@ impl Error {
     }
 
     /// The error's message without the [context](Self::context) added to it.
+    /// Whether `abort` or one of its relatives created the error, as an HTTP error for the user.
+    pub(crate) fn is_abort(&self) -> bool {
+        self.inner.is::<HttpError>()
+    }
+
     pub(crate) fn without_context(&self) -> &anyhow::Error {
         &self.inner
     }
@@ -345,31 +350,60 @@ impl fmt::Display for Error {
         for context in self.context.iter().rev() {
             write!(f, "{context}: ")?;
         }
-        if !f.alternate() {
-            return fmt::Display::fmt(&self.inner, f);
+        // A failed query's message leads with the database's reason, which its causes only repeat...
+        #[cfg(feature = "database")]
+        let states_its_causes = self.inner.is::<crate::db::QueryError>();
+        #[cfg(not(feature = "database"))]
+        let states_its_causes = false;
+        if f.alternate() && !states_its_causes {
+            return f.write_str(&join_causes(self.inner.chain()));
         }
-        let mut previous: Option<&(dyn std::error::Error + 'static)> = None;
-        for cause in self.inner.chain() {
-            match previous {
-                None => write!(f, "{cause}")?,
-                Some(previous) if includes_its_source(previous) => {}
-                Some(_) => write!(f, ": {cause}")?,
-            }
-            previous = Some(cause);
-        }
-        Ok(())
+
+        f.write_str(&message(&**self.inner))
     }
 }
 
-/// Whether an error's message already includes its source's, as a SQLx database error's does.
-#[cfg(feature = "database")]
-fn includes_its_source(error: &(dyn std::error::Error + 'static)) -> bool {
-    matches!(error.downcast_ref::<sqlx::Error>(), Some(sqlx::Error::Database(_)))
+/// An error's message. SQLx ends a PostgreSQL error's message with the line of PostgreSQL's own
+/// source that raised it, which reads as a line of the query, so it's left out.
+pub(crate) fn message(error: &(dyn StdError + 'static)) -> String {
+    let message = error.to_string();
+    #[cfg(feature = "database-postgres")]
+    {
+        use crate::db::sqlx::{self, error::DatabaseError, postgres::PgDatabaseError};
+
+        // A SQLx error's source is its boxed database error...
+        let database = error
+            .downcast_ref::<sqlx::Error>()
+            .and_then(sqlx::Error::as_database_error)
+            .or_else(|| error.downcast_ref::<Box<dyn DatabaseError>>().map(|error| &**error));
+        if let Some(line) = database
+            .and_then(|error| error.try_downcast_ref::<PgDatabaseError>())
+            .and_then(PgDatabaseError::line)
+            && let Some(message) = message.strip_suffix(&format!(" at line {line}"))
+        {
+            return message.to_owned();
+        }
+    }
+
+    message
 }
 
-#[cfg(not(feature = "database"))]
-const fn includes_its_source(_: &(dyn std::error::Error + 'static)) -> bool {
-    false
+/// Errors' messages joined with `: `. A cause whose message is the last part of the text already,
+/// as a SQLx database error's source is, is written once.
+pub(crate) fn join_causes<'a>(causes: impl Iterator<Item = &'a (dyn StdError + 'static)>) -> String {
+    let mut message = String::new();
+    for cause in causes {
+        let cause = self::message(cause);
+        if message == cause || message.ends_with(&format!(": {cause}")) {
+            continue;
+        }
+        if !message.is_empty() {
+            message.push_str(": ");
+        }
+        message.push_str(&cause);
+    }
+
+    message
 }
 
 impl fmt::Debug for Error {
@@ -534,9 +568,27 @@ pub fn abort_unless(condition: bool, status: impl IntoStatusCode) -> Result<()> 
     abort_if(!condition, status)
 }
 
+/// A `500` whose message is for developers. Unlike an `abort_with(500, ..)`, which the application
+/// raises for its users, its message stays out of responses outside debug mode.
+#[track_caller]
+pub(crate) fn fail(message: impl Into<String>) -> Error {
+    Error::new(StatusCode::INTERNAL_SERVER_ERROR, Message(message.into()))
+}
+
+/// The status's reason, as Laravel Classic's error pages show it.
+pub(crate) fn reason(status: StatusCode) -> &'static str {
+    match status.as_u16() {
+        413 => "Content Too Large",
+        419 => "Page Expired",
+        422 => "Unprocessable Content",
+        500 => "Server Error",
+        _ => status.canonical_reason().unwrap_or("Error"),
+    }
+}
+
 #[track_caller]
 fn http_error(status: StatusCode, message: Option<String>) -> Error {
-    let message = message.unwrap_or_else(|| status.canonical_reason().unwrap_or("Error").to_owned());
+    let message = message.unwrap_or_else(|| reason(status).to_owned());
 
     Error::new(status, HttpError(message))
 }
@@ -621,6 +673,19 @@ mod tests {
         assert_eq!(error.to_string(), "disk full");
         assert_eq!(error.type_name(), type_name::<std::io::Error>());
         assert!(error.is::<std::io::Error>());
+    }
+
+    #[test]
+    fn the_alternate_format_writes_a_repeated_cause_once_and_keeps_one_that_only_ends_a_word() {
+        let repeated = anyhow::Error::new(std::io::Error::other("no such table: posts"))
+            .context("error returned from database: no such table: posts");
+        let partial = anyhow::Error::new(std::io::Error::other("error")).context("network error");
+
+        assert_eq!(
+            format!("{:#}", Error::from(repeated)),
+            "error returned from database: no such table: posts"
+        );
+        assert_eq!(format!("{:#}", Error::from(partial)), "network error: error");
     }
 
     #[test]
@@ -709,7 +774,7 @@ mod tests {
             (read().unwrap_err(), line - 4),
             (abort(404), line + 3),
             (None::<u8>.or_abort(404).unwrap_err(), line + 4),
-            (crate::abort_with(500, "broken"), line + 5),
+            (crate::error::fail("broken"), line + 5),
         ];
 
         for (error, line) in errors {

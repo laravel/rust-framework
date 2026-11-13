@@ -1,3 +1,4 @@
+use super::table::Unfilled;
 use super::url::Params;
 use crate::error::{Error, Result};
 
@@ -58,31 +59,36 @@ impl Domain {
         Some(params)
     }
 
-    pub(super) fn root(&self, root: &str, params: &mut Params) -> Result<String> {
+    /// The host with the parameters filled in.
+    pub(super) fn host(&self, params: &mut Params<'_>) -> std::result::Result<String, Unfilled<'_>> {
         let mut labels = Vec::new();
         for label in &self.labels {
             let value = match label {
                 Label::Literal(value) => value.clone(),
                 Label::Parameter(name) => {
-                    let value = params
-                        .take(name)
-                        .ok_or_else(|| crate::abort_with(500, format!("missing domain parameter `{name}`")))?;
+                    let value = params.take(name).ok_or(Unfilled::Missing(name))?.to_route_param();
                     if !is_label(&value) {
-                        return Err(crate::abort_with(
-                            500,
-                            format!("domain parameter `{name}` must be a single host label"),
-                        ));
+                        return Err(Unfilled::Invalid {
+                            param: name,
+                            problem: format!("`{value}` isn't a single host label"),
+                        });
                     }
                     value.to_ascii_lowercase()
                 }
             };
             labels.push(value);
         }
-        let uri: http::Uri = root.parse().map_err(|error| Error::new(500, error))?;
-        let scheme = uri.scheme_str().unwrap_or("http");
-        let port = uri.port_u16().map_or_else(String::new, |port| format!(":{port}"));
-        Ok(format!("{scheme}://{}{port}", labels.join(".")))
+        Ok(labels.join("."))
     }
+}
+
+/// The root of a URL on `host`, with the scheme and port of `root`.
+pub(super) fn root_on(host: &str, root: &str) -> Result<String> {
+    let uri: http::Uri = root.parse().map_err(|error| Error::new(500, error))?;
+    let scheme = uri.scheme_str().unwrap_or("http");
+    let port = uri.port_u16().map_or_else(String::new, |port| format!(":{port}"));
+
+    Ok(format!("{scheme}://{host}{port}"))
 }
 
 fn is_label(label: &str) -> bool {

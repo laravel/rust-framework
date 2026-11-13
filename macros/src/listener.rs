@@ -4,13 +4,12 @@ use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{
-    Expr, FnArg, GenericArgument, Ident, ImplItemFn, Item, ItemFn, ItemImpl, Meta, PathArguments, Signature, Token,
-    Type,
+    Expr, FnArg, GenericArgument, Ident, ImplItemFn, ItemFn, ItemImpl, Meta, PathArguments, Signature, Token, Type,
 };
 
 use crate::job;
 use crate::queue::{self, Provided};
-use crate::syntax;
+use crate::syntax::{self, FnOrImpl};
 
 const OPTIONS: &str = "`at_dispatch`, or `queued` with `connection`, `delay`, `name`, `queue`, `tries`, \
      `max_errors`, `backoff`, `timeout`, `retry_for`, `debounce_for`, `max_wait` or `delete_when_missing_models`";
@@ -94,19 +93,15 @@ impl Parse for Args {
     }
 }
 
-pub(crate) fn expand(args: Args, item: Item) -> syn::Result<TokenStream> {
+pub(crate) fn expand(args: Args, item: FnOrImpl) -> syn::Result<TokenStream> {
     match (args, item) {
-        (Args::Queued(queued), Item::Fn(function)) => expand_queued_function(*queued, function),
-        (Args::Queued(queued), Item::Impl(implementation)) => expand_queued_impl(*queued, implementation),
-        (Args::AfterCommit, Item::Fn(function)) => expand_function(quote!(listen), function),
-        (Args::AtDispatch, Item::Fn(function)) => expand_function(quote!(listen_at_dispatch), function),
-        (_, Item::Impl(implementation)) => Err(syn::Error::new_spanned(
+        (Args::Queued(queued), FnOrImpl::Fn(function)) => expand_queued_function(*queued, function),
+        (Args::Queued(queued), FnOrImpl::Impl(implementation)) => expand_queued_impl(*queued, implementation),
+        (Args::AfterCommit, FnOrImpl::Fn(function)) => expand_function(quote!(listen), function),
+        (Args::AtDispatch, FnOrImpl::Fn(function)) => expand_function(quote!(listen_at_dispatch), function),
+        (_, FnOrImpl::Impl(implementation)) => Err(syn::Error::new_spanned(
             implementation.impl_token,
             "a listener impl runs on the queue: add `queued`, as in `#[listener(queued)]`",
-        )),
-        (_, item) => Err(syn::Error::new_spanned(
-            item,
-            "`listener` goes on an async function, or with `queued` on the impl of a listener struct",
         )),
     }
 }
@@ -475,7 +470,6 @@ mod tests {
                 "async fn example(e: Event<E>) {}",
                 "add `debounce_for`",
             ),
-            ("", "struct Example;", "goes on an async function"),
         ] {
             let error = error(args, input);
             assert!(error.contains(message), "{args} {input}: {error}");

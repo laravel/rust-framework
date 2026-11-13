@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::Model;
 use super::lifecycle::Changes;
-use super::query::{__query, key_is, on};
+use super::query::{__query, key_is, query_of};
 use super::update::save;
 use super::write::key_of;
 use crate::Result;
@@ -27,11 +27,13 @@ use crate::hash::PasswordHash;
 /// use laravel::model::{self, model};
 ///
 /// #[model]
-/// #[derive(Clone, Authenticatable)]
+/// #[derive(Authenticatable)]
 /// pub struct User {
 ///     pub id: i64,
 ///     pub email: String,
+///     #[serde(skip)]
 ///     pub password: PasswordHash,
+///     #[serde(skip)]
 ///     pub remember_token: Option<RememberToken>,
 /// }
 ///
@@ -48,11 +50,13 @@ use crate::hash::PasswordHash;
 /// # use laravel::hash::PasswordHash;
 /// # use laravel::model::{self, model};
 /// #[model]
-/// #[derive(Clone, Authenticatable)]
+/// #[derive(Authenticatable)]
 /// pub struct User {
 ///     pub id: i64,
 ///     pub username: String,
+///     #[serde(skip)]
 ///     pub password: PasswordHash,
+///     #[serde(skip)]
 ///     pub remember_token: Option<RememberToken>,
 /// }
 ///
@@ -102,10 +106,10 @@ where
             }
         };
         let Some(column) = M::META.columns.iter().find(|column| column.field == field) else {
-            return Err(crate::abort_with(
-                500,
-                format!("`{}`'s username field, `{field}`, isn't a column", M::META.name),
-            ));
+            return Err(crate::error::fail(format!(
+                "`{}`'s username field, `{field}`, isn't a column",
+                M::META.name
+            )));
         };
 
         __query::<M>()
@@ -126,7 +130,7 @@ where
         updated.set_remember_token(token.to_owned());
         let values = Changes::between(user.clone(), updated).values();
 
-        Builder::<M>::new(on::<M>(), Source::from(M::META.table))
+        Builder::<()>::new(query_of(user).on, Source::from(M::META.table))
             .filter(key_is::<M>(key_of(user)))
             .update(values)
             .await?;
@@ -135,10 +139,10 @@ where
 
     async fn mark_email_as_verified(&self, user: &M) -> Result<()> {
         let Some(verify) = crate::auth::verify_of::<M>() else {
-            return Err(crate::abort_with(
-                500,
-                format!("`{}` doesn't derive `MustVerifyEmail`", type_name::<M>()),
-            ));
+            return Err(crate::error::fail(format!(
+                "`{}` doesn't derive `MustVerifyEmail`",
+                type_name::<M>()
+            )));
         };
         let mut updated = user.clone();
         verify(&mut updated);

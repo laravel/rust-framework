@@ -187,10 +187,12 @@ impl MiniJinja {
         });
         environment.add_function("error", error);
         environment.add_function("old", |state: &State, name: &str, default: Option<Value>| {
-            session(state).and_then(|session| session.old(name)).map_or_else(
-                || default.unwrap_or_else(|| Value::from(())),
-                |value| json_value(&value),
-            )
+            session(state)
+                .and_then(|session| session.old::<serde_json::Value>(name))
+                .map_or_else(
+                    || default.unwrap_or_else(|| Value::from(())),
+                    |value| json_value(&value),
+                )
         });
 
         for configure in template.minijinja {

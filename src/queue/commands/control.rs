@@ -145,14 +145,11 @@ fn shared_store(console: &mut Console) -> Result<Repository> {
     let cache = &crate::config().cache;
     match cache.stores.get(&cache.default) {
         Some(StoreConfig::Discard) => {
-            return Err(crate::abort_with(
-                500,
-                format!(
-                    "the default cache store `{}` keeps nothing, so no worker would see this; set `CACHE_STORE` \
+            return Err(crate::error::fail(format!(
+                "the default cache store `{}` keeps nothing, so no worker would see this; set `CACHE_STORE` \
                      to a shared store, such as `database` or `redis`",
-                    cache.default
-                ),
-            ));
+                cache.default
+            )));
         }
         Some(StoreConfig::Memory) => console.warn(format!(
             "The `{}` cache store only reaches this process. Set `CACHE_STORE` to a shared store, such as `database`.",

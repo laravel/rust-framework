@@ -223,10 +223,10 @@ impl RedisDriver {
             tokio::time::timeout(block_for + BLOCK_SLACK, blocking.blpop(notify, block_for.as_secs_f64()))
                 .await
                 .map_err(|_| {
-                    crate::abort_with(
-                        500,
-                        format!("Redis connection `{}` didn't answer `BLPOP` in time", self.connection),
-                    )
+                    crate::error::fail(format!(
+                        "Redis connection `{}` didn't answer `BLPOP` in time",
+                        self.connection
+                    ))
                 })??;
         *self.blocking.lock().unwrap_or_else(PoisonError::into_inner) = Some(blocking);
 

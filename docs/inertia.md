@@ -343,7 +343,7 @@ impl inertia::Middleware for HandleInertiaRequests {
 }
 ```
 
-The `Error` component receives `status` and `message` props, along with your shared props. Read shared props as optional there, because a shared prop that fails is left out of the error page. Requests that expect JSON still get JSON, and failures in [debug mode](errors.md#debug-mode) still show the debug page.
+The `Error` component receives `status` and `message` props, along with your shared props. The message is the one an [error page](errors.md#error-pages) shows. Read shared props as optional there, because a shared prop that fails is left out of the error page. Requests that expect JSON still get JSON, and failures in [debug mode](errors.md#debug-mode) still show the debug page.
 
 On routes that run the middleware, the error page replaces your [error views](errors.md#error-pages). A URL that matches no route doesn't run the middleware. That's why the skeleton's web routes end with a fallback route, `route.fallback(async || laravel::abort(404))`, so "not found" pages render as the error page too.
 

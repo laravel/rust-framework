@@ -422,6 +422,48 @@ async fn the_error_page_leaves_out_the_errors_context() {
         .equals("message", "Not Found");
 }
 
+#[cfg(feature = "database")]
+#[tokio::test]
+async fn the_error_page_shows_a_missing_models_status() {
+    let app = |debug: &str| {
+        Application::configure()
+            .replace_env(Env::from_iter([("APP_DEBUG", debug)]))
+            .with_config(|config, _| {
+                config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+                config.session.driver = Driver::Memory;
+            })
+            .with_routing(|routing, _| {
+                routing.web(|route: &mut Router| {
+                    route.get("/posts/abc", || async {
+                        Err::<(), _>(laravel::Error::from(laravel::model::ModelNotFound {
+                            model: "Post",
+                            key: "abc".to_owned(),
+                        }))
+                    });
+                });
+            })
+            .with_middleware(|middleware, _| {
+                middleware.web(|web| {
+                    web.append(inertia::middleware(HandleInertiaRequests));
+                });
+            })
+            .create()
+    };
+
+    for debug in ["true", "false"] {
+        app(debug)
+            .get("/posts/abc")
+            .header("x-inertia", "true")
+            .header("x-inertia-version", "1")
+            .await
+            .assert_not_found()
+            .assert_inertia()
+            .component("Error")
+            .equals("status", 404)
+            .equals("message", "Not Found");
+    }
+}
+
 #[tokio::test]
 async fn a_failing_prop_renders_as_any_error_does() {
     app()

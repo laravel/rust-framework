@@ -15,7 +15,7 @@ use axum::routing::{MethodFilter, MethodRouter};
 use tower::ServiceExt;
 
 /// Route middleware that responds `400 Bad Request` unless the feature is active. In debug mode,
-/// the response names the feature. A user's feature is checked for the request's user, and is
+/// a JSON response names the feature. A user's feature is checked for the request's user, and is
 /// inactive for guests unless it takes `Option<&User>`. Stack it to require several features:
 ///
 /// ```no_run,standalone_crate

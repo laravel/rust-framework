@@ -12,14 +12,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 #[model]
-#[derive(Clone, Debug, Serialize)]
 pub struct Author {
     pub id: i64,
     pub name: String,
 }
 
 #[model]
-#[derive(Clone, Debug, Serialize)]
 pub struct Book {
     pub id: i64,
     pub author_id: i64,
@@ -40,7 +38,6 @@ struct Listing {
 }
 
 #[model]
-#[derive(Clone, Debug, Serialize)]
 pub struct Article {
     pub id: i64,
     pub author_id: i64,
@@ -51,7 +48,6 @@ pub struct Article {
 }
 
 #[model]
-#[derive(Clone, Debug)]
 pub struct Note {
     pub id: i64,
     pub pinned_at: Option<Timestamp>,
@@ -618,6 +614,19 @@ async fn cursor_contract(app: Application) -> laravel::Result<()> {
         assert_eq!(titles_of(&rest, article_title), ["D", "E"]);
         assert_eq!(rest.items()[1].author.name, "Ursula");
 
+        // A model query ordered by a joined table's column selects it under an alias for the
+        // cursor, so it can't replace a model column of the same name.
+        let by_author = || {
+            Article::query()
+                .join("authors", col("authors.id").eq(col("articles.author_id")))
+                .order_by(col("authors.name"))
+                .order_by(Article::id.desc())
+        };
+        let first = by_author().cursor_paginate(3).await?;
+        let next = by_author().cursor_paginate(3).cursor(first.next_cursor().unwrap()).await?;
+        assert_eq!(titles_of(&first, article_title), ["E", "D", "C"]);
+        assert_eq!(titles_of(&next, article_title), ["B", "A"]);
+
         // `WHERE` can't name a select alias, so the cursor compares the aliased expression...
         let doubled = db::table("articles")
             .select(("id", (col("id") * 2).alias("doubled")))
@@ -790,14 +799,6 @@ async fn cursor_pagination_needs_ordered_columns_it_can_read_back() {
                 .cursor_paginate::<(i64, String)>(2)
                 .await
                 .unwrap_err();
-            let joined = Article::query()
-                .join("authors", col("authors.id").eq(col("articles.author_id")))
-                .order_by(col("authors.name"))
-                .order_by(Article::id)
-                .cursor_paginate(2)
-                .await
-                .unwrap_err();
-
             let same_name = db::table("articles")
                 .join("authors", col("authors.id").eq(col("articles.author_id")))
                 .order_by(col("authors.id"))
@@ -814,16 +815,7 @@ async fn cursor_pagination_needs_ordered_columns_it_can_read_back() {
                 .unwrap_err();
 
             Ok::<_, laravel::Error>(
-                [
-                    unordered,
-                    expression,
-                    unselected,
-                    aliased,
-                    joined,
-                    same_name,
-                    other_table,
-                ]
-                .map(|error| error.to_string()),
+                [unordered, expression, unselected, aliased, same_name, other_table].map(|error| error.to_string()),
             )
         })
         .await
@@ -836,7 +828,6 @@ async fn cursor_pagination_needs_ordered_columns_it_can_read_back() {
             "`cursor_paginate` orders by columns only, such as `\"created_at\"`",
             "`cursor_paginate` reads `id` from each row, so select it",
             "`cursor_paginate` reads `title` from each row, but the query selects it as `headline`, so order by `headline`",
-            "`cursor_paginate` reads `name` from each row, so add it with `add_select`",
             "`cursor_paginate` orders by `authors.id` and `articles.id`, which each row holds as `id`; select one with an alias, such as `\"articles.id as articles_id\"`, and order by the alias",
             "`cursor_paginate` orders by `articles.id`, but each row's `id` is `authors.id`; select `articles.id` with an alias and order by the alias",
         ]

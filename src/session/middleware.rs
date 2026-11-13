@@ -90,11 +90,6 @@ impl Middleware for StartSession {
             }
         }
 
-        // Version reloads haven't rendered a page, so keep flash data for the following full-page visit...
-        if response.status() == http::StatusCode::CONFLICT && response.headers().contains_key("x-inertia-version") {
-            session.reflash();
-        }
-
         let value = backend
             .save(session.save(), identity, &shared, encrypter.as_ref())
             .await?;
@@ -230,14 +225,11 @@ fn ensure_browsers_keep(name: &str, value: &str, encrypter: &Encrypter, config: 
         return Ok(());
     }
 
-    let error = crate::abort_with(
-        500,
-        format!(
-            "the encrypted session cookie is {size} bytes, and browsers ignore cookies over \
+    let error = crate::error::fail(format!(
+        "the encrypted session cookie is {size} bytes, and browsers ignore cookies over \
              {BROWSER_COOKIE_LIMIT} bytes, so they won't keep this session: store less in it, \
              or choose another session driver"
-        ),
-    );
+    ));
     if config.app.debug || config.app.env == Environment::Testing {
         return Err(error);
     }

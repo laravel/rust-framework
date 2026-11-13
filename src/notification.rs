@@ -111,8 +111,9 @@ pub use self::fake::{NotificationFake, SentNotification, fake};
 /// ```
 ///
 /// The notifiable type is a parameter, so one notification can have an implementation for users
-/// and another for teams.
-pub trait Notification<N>: Send + Sized {
+/// and another for teams. A notification owns its data, so a [notification fake](fake()) can keep
+/// it and a test can assert on its fields.
+pub trait Notification<N>: Send + Sync + Sized + 'static {
     /// The channels each notifiable receives, unless [`channels`](Self::channels) picks others.
     type Channels: Channels<Self, N>;
 
@@ -689,7 +690,7 @@ pub struct PendingSend<'a, N, T> {
     caller: &'static Location<'static>,
 }
 
-impl<'a, N: Sync, T: Notification<N> + 'a> IntoFuture for PendingSend<'a, N, T> {
+impl<'a, N: Sync, T: Notification<N>> IntoFuture for PendingSend<'a, N, T> {
     type Output = Result<()>;
     type IntoFuture = BoxFuture<'a, Self::Output>;
 
@@ -699,7 +700,7 @@ impl<'a, N: Sync, T: Notification<N> + 'a> IntoFuture for PendingSend<'a, N, T> 
             let deliveries = prepare(&context, &self.notification, &self.notifiables)?;
 
             if let Some(recording) = Fakes::of(&context).active() {
-                recording.record::<T>(with_routes::<N, T>(deliveries), false);
+                recording.record(self.notification, with_routes::<N, T>(deliveries), false);
                 return Ok(());
             }
             for message in deliveries.into_iter().flat_map(|(_, messages)| messages) {
@@ -752,7 +753,7 @@ impl<N, T> PendingQueue<'_, N, T> {
     }
 }
 
-impl<'a, N: Sync, T: Notification<N> + 'a> IntoFuture for PendingQueue<'a, N, T> {
+impl<'a, N: Sync, T: Notification<N>> IntoFuture for PendingQueue<'a, N, T> {
     type Output = Result<()>;
     type IntoFuture = BoxFuture<'a, Self::Output>;
 
@@ -768,8 +769,9 @@ impl<'a, N: Sync, T: Notification<N> + 'a> IntoFuture for PendingQueue<'a, N, T>
                     }
                 }
                 let deliveries = with_routes::<N, T>(deliveries);
+                let notification = self.notification;
                 let record = move || async move {
-                    recording.record::<T>(deliveries, true);
+                    recording.record(notification, deliveries, true);
                     Ok(())
                 };
                 return delivery::record(record).await;

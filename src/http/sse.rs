@@ -189,10 +189,9 @@ impl Event {
             if let Some(value) = value
                 && value.contains(['\n', '\r', '\0'])
             {
-                return Err(crate::abort_with(
-                    500,
-                    format!("an event's {field} can't contain line breaks: `{value}`"),
-                ));
+                return Err(crate::error::fail(format!(
+                    "an event's {field} can't contain line breaks: `{value}`"
+                )));
             }
         }
 
@@ -200,7 +199,7 @@ impl Event {
             Data::Text(text) => text,
             Data::Html(html) => html.into_string(),
             Data::View(view) => view.render()?.into_string(),
-            Data::Json(json) => json.map_err(|error| crate::abort_with(500, error))?,
+            Data::Json(json) => json.map_err(|error| crate::error::fail(error))?,
         };
         // Axum splits at both CR and LF, so normalize CRLF to avoid adding blank data lines...
         if data.contains("\r\n") {

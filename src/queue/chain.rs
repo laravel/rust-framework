@@ -381,10 +381,10 @@ impl PendingChain {
     pub(super) fn into_chain(self) -> Result<Chain> {
         let chain = self.chain?;
         if chain.jobs.is_empty() {
-            return Err(crate::abort_with(500, "the chain has no jobs to dispatch"));
+            return Err(crate::error::fail("the chain has no jobs to dispatch"));
         }
         if self.delay.is_some() {
-            return Err(crate::abort_with(500, "a chain in a batch can't have a delay"));
+            return Err(crate::error::fail("a chain in a batch can't have a delay"));
         }
 
         Ok(chain)
@@ -395,7 +395,7 @@ impl PendingChain {
         let context = Context::expect_for("laravel::queue::chain()", self.caller);
         let delay = self.delay.map(|delay| delay.remaining());
         if rest.jobs.is_empty() {
-            return Err(crate::abort_with(500, "the chain has no jobs to dispatch"));
+            return Err(crate::error::fail("the chain has no jobs to dispatch"));
         }
         let first = rest.jobs.remove(0);
 
@@ -406,10 +406,7 @@ impl PendingChain {
                 .map(ChainDispatched::Job),
             Link::Batch { batch } => {
                 if delay.is_some() {
-                    return Err(crate::abort_with(
-                        500,
-                        "a chain starting with a batch can't have a delay",
-                    ));
+                    return Err(crate::error::fail("a chain starting with a batch can't have a delay"));
                 }
 
                 batch

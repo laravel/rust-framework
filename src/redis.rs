@@ -96,7 +96,7 @@ impl RedisManager {
         let config = registry
             .definitions
             .get(name)
-            .ok_or_else(|| crate::abort_with(500, format!("Redis connection `{name}` isn't defined")))?;
+            .ok_or_else(|| crate::error::fail(format!("Redis connection `{name}` isn't defined")))?;
         let connection = Connection::new(name, config)?;
         registry.connections.insert(name.to_owned(), connection.clone());
 

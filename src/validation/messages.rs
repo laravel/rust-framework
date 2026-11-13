@@ -125,33 +125,37 @@ pub(super) fn display_value(value: &Value) -> String {
         Value::String(value) => value.clone(),
         Value::Bool(value) => value.to_string(),
         Value::Number(number) if number.is_i64() => number.as_i64().expect("the number is an integer").to_string(),
-        Value::Number(number) => {
-            let value: f64 = number
+        Value::Number(number) => float_text(
+            number
                 .as_str()
                 .parse()
-                .expect("JSON numbers have valid floating-point syntax");
-            if !value.is_finite() {
-                return if value.is_sign_negative() { "-INF" } else { "INF" }.to_owned();
-            }
+                .expect("JSON numbers have valid floating-point syntax"),
+        ),
+    }
+}
 
-            // Display floats with fourteen significant digits without changing the submitted value...
-            let scientific = format!("{value:.13e}");
-            let (mantissa, exponent) = scientific.split_once('e').expect("scientific notation has an exponent");
-            let exponent: i32 = exponent.parse().expect("a floating-point exponent fits i32");
-            if !(-4..14).contains(&exponent) {
-                let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
-                let fraction = if mantissa.contains('.') { "" } else { ".0" };
-                format!("{mantissa}{fraction}E{exponent:+}")
-            } else {
-                let places = usize::try_from(13 - exponent).expect("fixed notation has nonnegative precision");
-                let fixed = format!("{value:.places$}");
-                if fixed.contains('.') {
-                    fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
-                } else {
-                    fixed
-                }
-            }
-        }
+/// A float as Laravel Classic writes it as text: fourteen significant digits, in scientific
+/// notation outside `1e-4..1e14`.
+pub(super) fn float_text(value: f64) -> String {
+    if !value.is_finite() {
+        return if value.is_sign_negative() { "-INF" } else { "INF" }.to_owned();
+    }
+
+    let scientific = format!("{value:.13e}");
+    let (mantissa, exponent) = scientific.split_once('e').expect("scientific notation has an exponent");
+    let exponent: i32 = exponent.parse().expect("a floating-point exponent fits i32");
+    if !(-4..14).contains(&exponent) {
+        let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+        let fraction = if mantissa.contains('.') { "" } else { ".0" };
+        return format!("{mantissa}{fraction}E{exponent:+}");
+    }
+
+    let places = usize::try_from(13 - exponent).expect("fixed notation has nonnegative precision");
+    let fixed = format!("{value:.places$}");
+    if fixed.contains('.') {
+        fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        fixed
     }
 }
 

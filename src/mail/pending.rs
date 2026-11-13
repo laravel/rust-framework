@@ -8,7 +8,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
-use super::fake::{Delivery, Kind, QueuedEmail};
+use super::fake::{Built, Delivery};
 use super::message::Envelope;
 use super::transport::Mailer;
 use super::{Email, MailManager, Mailable, Recipients, SentMessage};
@@ -168,9 +168,10 @@ impl PendingMail {
             let (runtime, work) = crate::task::admit(&context, admission, "background mail")?;
             if let Some(recording) = fakes.active() {
                 recording.record(
-                    rendered.kind,
+                    rendered.mailable,
                     rendered.mailer.name.to_string(),
-                    Delivery::Sent(rendered.email),
+                    rendered.email,
+                    Delivery::Sent,
                 );
                 return Ok(());
             }
@@ -197,14 +198,14 @@ impl PendingMail {
         let mailer = manager
             .mailer(self.mailer.as_deref().unwrap_or(&manager.default))?
             .clone();
-        let email = render(context, mailable, self.envelope)?;
+        let email = render(context, &mailable, self.envelope)?;
         if email.recipient_count() == 0 {
-            return Err(crate::abort_with(500, "the email has no recipients"));
+            return Err(crate::error::fail("the email has no recipients"));
         }
 
         Ok(Rendered {
             mailer,
-            kind: Kind::of::<M>(),
+            mailable: Built::new(mailable),
             email,
         })
     }
@@ -308,7 +309,7 @@ impl<M: Mailable> IntoFuture for PendingQueue<M> {
 #[derive(Debug)]
 pub struct Rendered {
     mailer: Mailer,
-    kind: Kind,
+    pub(crate) mailable: Built,
     pub(crate) email: Email,
 }
 
@@ -316,7 +317,7 @@ impl Rendered {
     /// Send the email through its mailer now, or record it in the active fake.
     pub(crate) async fn send(self, context: &Context) -> Result<SentMessage> {
         if let Some(recording) = MailManager::of(context).fakes.active() {
-            recording.record(self.kind, self.mailer.name.to_string(), Delivery::Sent(self.email));
+            recording.record(self.mailable, self.mailer.name.to_string(), self.email, Delivery::Sent);
             return Ok(SentMessage::default());
         }
 
@@ -332,8 +333,12 @@ impl Rendered {
         if let Some(recording) = MailManager::of(context).fakes.active() {
             let delay = placement.delay.map_or(Duration::ZERO, |delay| delay.remaining());
             let record = move || async move {
-                let queued = QueuedEmail::new(self.email, connection, queue, delay);
-                recording.record(self.kind, mailer, Delivery::Queued(queued));
+                let delivery = Delivery::Queued {
+                    connection,
+                    queue,
+                    delay,
+                };
+                recording.record(self.mailable, mailer, self.email, delivery);
                 Ok(())
             };
             return delivery::record(record).await;
@@ -360,7 +365,7 @@ pub(crate) fn queue_placement(context: &Context, placement: &Placement) -> Resul
 }
 
 /// Build and render a mailable in a `mail.render` span...
-pub(super) fn render<M: Mailable>(context: &Context, mailable: M, envelope: Envelope) -> Result<Email> {
+pub(super) fn render<M: Mailable>(context: &Context, mailable: &M, envelope: Envelope) -> Result<Email> {
     let id = crate::str::uuid7().to_string();
     let span = tracing::debug_span!(
         target: MAIL_TARGET,

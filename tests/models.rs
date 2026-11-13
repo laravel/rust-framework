@@ -3,9 +3,13 @@ use std::sync::{Arc, Mutex};
 
 use laravel::auth::{Access, Authenticatable, RememberToken, UserProvider, policy};
 use laravel::config::database::ConnectionConfig;
+use laravel::crypt::{Cipher, Encrypted, Encrypter};
 use laravel::db::{self, Value};
 use laravel::hash::{Password, PasswordHash};
-use laravel::model::{BelongsTo, Draft, Fill, Hooks, ModelNotFound, create, model, update};
+use laravel::http::Request;
+use laravel::model::{
+    BelongsTo, BelongsToMany, Draft, Fill, HasMany, Hooks, ModelNotFound, create, model, row, update,
+};
 use laravel::str::Uuid;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
@@ -14,11 +18,12 @@ use serde::Deserialize;
 use serde_json::json;
 
 #[model]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(PartialEq)]
 pub struct User {
     pub id: i64,
     pub name: String,
     pub email: String,
+    #[serde(skip)]
     pub password: PasswordHash,
     #[default]
     pub votes: i64,
@@ -46,7 +51,7 @@ pub struct UpdateProfile {
 }
 
 #[model(table = "people", connection = "directory", route_key = "slug")]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(PartialEq)]
 pub struct Person {
     #[key]
     pub uuid: Uuid,
@@ -56,7 +61,7 @@ pub struct Person {
 }
 
 #[model]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(PartialEq)]
 pub struct BlogPost {
     pub id: i64,
     pub user_id: i64,
@@ -77,13 +82,41 @@ pub struct Retitle {
 }
 
 #[model]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(PartialEq)]
 pub struct Badge {
     pub id: i64,
     pub person_uuid: Uuid,
     pub name: String,
     #[belongs_to(foreign_key = "person_uuid")]
     pub person: BelongsTo<Person>,
+}
+
+#[model]
+pub struct Team {
+    pub id: i64,
+    pub name: String,
+    #[belongs_to_many]
+    pub members: BelongsToMany<User>,
+    #[has_many]
+    pub projects: HasMany<Project>,
+    #[has_many]
+    pub open_projects: HasMany<Project>,
+}
+
+#[model]
+pub struct Project {
+    pub id: i64,
+    pub team_id: i64,
+    pub name: String,
+}
+
+#[model]
+pub struct Post {
+    pub id: i64,
+    pub author_id: i64,
+    pub title: String,
+    #[belongs_to]
+    pub author: BelongsTo<User>,
 }
 
 fn register(name: &str, email: &str) -> Register {
@@ -124,16 +157,55 @@ fn app_on(connection: fn() -> ConnectionConfig) -> Application {
                 route.get("/people/{person}", show_person);
                 route.put("/blog-posts/{blog_post}", retitle);
                 route.get("/posts/{blog_post}", |post: BlogPost| async move { post.title });
-                route.get("/users/{user}/posts/{blog_post}", user_post);
-                route
-                    .get("/unscoped/users/{user}/posts/{blog_post}", user_post)
-                    .without_scoped_bindings();
-                route.without_scoped_bindings().prefix("/archive").group(|route| {
+                route.get("/users/{user}/posts/{blog_post}", user_post).scope_bindings();
+                route.get("/any/users/{user}/posts/{blog_post}", user_post);
+                route.scope_bindings().prefix("/scoped").group(|route| {
                     route.get("/users/{user}/posts/{blog_post}", user_post);
+                    route
+                        .get("/unscoped/users/{user}/posts/{blog_post}", user_post)
+                        .without_scoped_bindings();
+                });
+                route.without_scoped_bindings().prefix("/archive").group(|route| {
+                    route.get(
+                        "/emails/{user:email}/posts/{blog_post:title}",
+                        |user: User, post: BlogPost| async move { format!("{}: {}", user.name, post.title) },
+                    );
+                    route
+                        .get("/scoped/users/{user}/posts/{blog_post}", user_post)
+                        .scope_bindings();
+                });
+                route.get("/emails/{user:email}", show_author);
+                route.get("/emails/{user:email}/posts/{blog_post:title}", author_post);
+                route.get("/nicknames/{user:nickname}", |user: User| async move { user.name });
+                route.get("/joined/{user:created_at}", |user: User| async move { user.name });
+                route.get("/missing/{user:handle}", |user: User| async move { user.name });
+                route.scope_bindings().group(|route| {
+                    route.get("/teams/{team}/members/{user}", |team: Team, user: User| async move {
+                        format!("{}: {}", team.name, user.name)
+                    });
+                    route.get(
+                        "/teams/{team}/projects/{project}",
+                        |team: Team, project: Project| async move { format!("{}: {}", team.name, project.name) },
+                    );
+                    route.get("/teams/{team}/tasks/{task}", |request: Request| async move {
+                        request.model::<Project>("task").await.map(|task| task.name)
+                    });
+                    route.get(
+                        "/authors/{author}/posts/{post}",
+                        |post: Post, request: Request| async move {
+                            let author: User = request.model("author").await?;
+
+                            Ok::<_, laravel::Error>(format!("{}: {}", author.name, post.title))
+                        },
+                    );
+                    route.get(
+                        "/people/{person}/badges/{badge}",
+                        |person: Person, badge: Badge| async move { format!("{}: {}", person.slug, badge.name) },
+                    );
                 });
                 route.get(
-                    "/people/{person}/badges/{badge}",
-                    |person: Person, badge: Badge| async move { format!("{}: {}", person.slug, badge.name) },
+                    "/any/teams/{team}/members/{user}",
+                    |team: Team, user: User| async move { format!("{}: {}", team.name, user.name) },
                 );
             });
         })
@@ -151,6 +223,14 @@ async fn show_person(person: Person) -> String {
 }
 
 async fn user_post(user: User, post: BlogPost) -> String {
+    format!("{}: {}", user.name, post.title)
+}
+
+async fn show_author(user: User) -> String {
+    user.name
+}
+
+async fn author_post(user: User, post: BlogPost) -> String {
     format!("{}: {}", user.name, post.title)
 }
 
@@ -182,6 +262,36 @@ async fn create_tables() -> laravel::Result<()> {
             table.id();
             table.uuid("person_uuid");
             table.string("name");
+        })
+        .await?;
+    db::default_connection()?
+        .schema()
+        .create("teams", |table| {
+            table.id();
+            table.string("name");
+        })
+        .await?;
+    db::default_connection()?
+        .schema()
+        .create("team_user", |table| {
+            table.big_integer("team_id");
+            table.big_integer("user_id");
+        })
+        .await?;
+    db::default_connection()?
+        .schema()
+        .create("projects", |table| {
+            table.id();
+            table.big_integer("team_id");
+            table.string("name");
+        })
+        .await?;
+    db::default_connection()?
+        .schema()
+        .create("posts", |table| {
+            table.id();
+            table.big_integer("author_id");
+            table.string("title");
         })
         .await?;
     db::connection("directory")?
@@ -332,7 +442,7 @@ async fn writes_set_timestamps_to_whole_seconds() -> laravel::Result<()> {
 #[tokio::test]
 async fn borrowed_keys_find_and_destroy_string_models() -> laravel::Result<()> {
     #[model(table = "orders")]
-    #[derive(Clone, Debug, PartialEq)]
+    #[derive(PartialEq)]
     struct Order {
         id: String,
         total: i64,
@@ -397,7 +507,10 @@ async fn find_uses_the_key_and_find_or_fail_is_a_404() -> laravel::Result<()> {
 
         let missing = User::find_or_fail(3).await.unwrap_err();
         assert_eq!(missing.status(), 404);
-        assert_eq!(missing.to_string(), "no `User` has the key `3`");
+        assert_eq!(
+            missing.to_string(),
+            "No query results for model `User` with the key `3`."
+        );
         assert!(missing.is::<ModelNotFound>());
 
         Ok(())
@@ -592,9 +705,9 @@ async fn borrowed_strings_fill_and_update_optional_columns() -> laravel::Result<
 }
 
 #[model]
-#[derive(Clone, Debug)]
 pub struct Member {
     pub id: i64,
+    #[serde(skip)]
     pub password: Option<PasswordHash>,
 }
 
@@ -707,7 +820,7 @@ async fn passwords_fill_optional_password_columns_with_their_hash() -> laravel::
 }
 
 #[model]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(PartialEq)]
 pub struct Device {
     pub id: i64,
     pub token: Option<Vec<u8>>,
@@ -750,6 +863,7 @@ async fn zoned_times_and_optional_references_fill_their_columns() -> laravel::Re
             score: Some(7),
             seen_at: at("2026-11-03T09:00:00Z"),
             verified_at: Some(at("2026-11-03T09:00:00Z")),
+            ..device.clone()
         };
         assert_eq!(device, expected);
         assert_eq!(Device::find_or_fail(device.id).await?, expected);
@@ -863,6 +977,7 @@ async fn listed_fields_replace_the_values_of_the_input() -> laravel::Result<()> 
 fn the_compile_time_check_names_the_relation_that_sets_a_missing_foreign_key() {
     let check = || {
         laravel::model::__require_columns(
+            "create",
             <BlogPost as laravel::model::Model>::META.name,
             BlogPost::__REQUIRED,
             &["editor_id"],
@@ -982,6 +1097,34 @@ async fn update_arithmetic_writes_sql_arithmetic() -> laravel::Result<()> {
             "a column that the update also sets is written as the value"
         );
 
+        let ((), sql) =
+            statements(async || user.update().increment(User::votes, 1).increment(User::votes, 2).await).await?;
+        assert_eq!(
+            sql,
+            ["update `users` set `votes` = `votes` + ? + ?, `updated_at` = ? where `users`.`id` = ?"]
+        );
+        assert_eq!(user.votes, 14);
+        assert_eq!(
+            User::find_or_fail(user.id).await?.votes,
+            14,
+            "both additions reach the row"
+        );
+
+        let taylor = User::query().filter(User::id.eq(user.id));
+        let (_, sql) = statements(async || taylor.update().votes(10).increment(User::votes, 1).await).await?;
+        assert_eq!(
+            sql,
+            ["update `users` set `votes` = ? + ?, `updated_at` = ? where `users`.`id` = ?"],
+            "a query update adds to the value it sets, as a model's update does"
+        );
+        assert_eq!(User::find_or_fail(user.id).await?.votes, 11);
+        taylor
+            .update()
+            .increment(User::votes, 1)
+            .decrement(User::votes, 3)
+            .await?;
+        assert_eq!(User::find_or_fail(user.id).await?.votes, 9);
+
         Ok(())
     })
     .await
@@ -1062,6 +1205,78 @@ async fn uuid_keys_custom_tables_columns_and_connections() -> laravel::Result<()
 }
 
 #[tokio::test]
+async fn models_write_and_relate_on_the_connection_they_were_read_from() -> laravel::Result<()> {
+    let app = app();
+
+    app.scope(async || {
+        create_tables().await?;
+        let directory = db::connection("directory")?;
+        directory
+            .schema()
+            .create("teams", |table| {
+                table.id();
+                table.string("name");
+            })
+            .await?;
+        directory
+            .schema()
+            .create("projects", |table| {
+                table.id();
+                table.big_integer("team_id");
+                table.string("name");
+            })
+            .await?;
+        directory
+            .table("teams")
+            .insert(db::values! { id: 1, name: "Directory" })
+            .await?;
+        directory
+            .table("projects")
+            .insert(db::values! { team_id: 1, name: "Census" })
+            .await?;
+
+        let mut team = Team::query()
+            .connection("directory")
+            .find(1)
+            .await?
+            .expect("the directory has team 1");
+        update!(team { name: "Renamed" }).await?;
+        let names: Vec<String> = directory.table("teams").pluck("name").await?;
+        assert_eq!(names, ["Renamed"]);
+        assert_eq!(team.fresh().await?.map(|team| team.name), Some("Renamed".to_owned()));
+
+        let mut atlas = team.projects().create().name("Atlas").await?;
+        let projects: Vec<String> = team.projects().pluck(Project::name).await?;
+        assert_eq!(projects, ["Census", "Atlas"]);
+        update!(atlas { name: "Atlas 2" }).await?;
+        let projects: Vec<String> = directory.table("projects").pluck("name").await?;
+        assert_eq!(projects, ["Census", "Atlas 2"]);
+
+        let teams = Team::query()
+            .connection("directory")
+            .with(Team::projects)
+            .with_count(Team::projects)
+            .get()
+            .await?;
+        assert_eq!(teams[0].projects.len(), 2);
+        assert_eq!(serde_json::to_value(&teams[0])?["projects_count"], 2);
+        team.load(Team::projects).await?;
+        assert_eq!(team.projects.len(), 2);
+
+        team.delete().await?;
+        assert_eq!(directory.table("teams").count().await?, 0);
+        assert_eq!(
+            db::table("teams").count().await?,
+            0,
+            "the default connection has no teams"
+        );
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn keys_lists_each_model_key_in_order() -> laravel::Result<()> {
     let app = app();
 
@@ -1087,7 +1302,7 @@ async fn keys_lists_each_model_key_in_order() -> laravel::Result<()> {
 }
 
 #[tokio::test]
-async fn first_or_create_update_or_create_and_upsert() -> laravel::Result<()> {
+async fn first_or_create_update_or_create_upsert_and_insert() -> laravel::Result<()> {
     let app = app();
 
     app.scope(async || {
@@ -1123,18 +1338,18 @@ async fn first_or_create_update_or_create_and_upsert() -> laravel::Result<()> {
         assert_eq!(created.id, 2);
 
         let written = User::upsert(
-            [
-                create!(User {
+            row!([
+                User {
                     name: "Jess Archer",
                     email: "jess@laravel.com",
                     password: "secret"
-                }),
-                create!(User {
+                },
+                User {
                     name: "James",
                     email: "james@laravel.com",
                     password: "secret"
-                }),
-            ],
+                },
+            ]),
             [User::email],
             (User::name,),
         )
@@ -1149,6 +1364,128 @@ async fn first_or_create_update_or_create_and_upsert() -> laravel::Result<()> {
             Some(None),
             "a NULL is `Some(None)`"
         );
+
+        let (inserted, sql) = statements(async || {
+            User::insert([
+                row!(User {
+                    name: "Nuno",
+                    email: "nuno@laravel.com",
+                    password: "secret"
+                }),
+                row!(User {
+                    ..register("Abigail", "abigail@laravel.com")
+                }),
+            ])
+            .await
+        })
+        .await?;
+        assert_eq!(
+            (inserted, sql.len()),
+            (2, 1),
+            "one statement inserts every row: {sql:#?}"
+        );
+        let nuno = User::first_where(User::email.eq("nuno@laravel.com")).await?.unwrap();
+        assert!(
+            laravel::hash::check("secret", &nuno.password).await,
+            "a row hashes its password as a create does"
+        );
+        let (inserted, sql) = statements(async || User::insert(Vec::<UserRow>::new()).await).await?;
+        assert_eq!((inserted, sql), (0, Vec::<String>::new()), "no rows run no query");
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_replica_creates_a_row_with_the_columns_but_the_key_and_timestamps() -> laravel::Result<()> {
+    let app = app();
+    app.travel_to(at("2026-11-03T09:00:00Z"));
+
+    app.scope(async || {
+        create_tables().await?;
+        let mut taylor = create!(User {
+            nickname: "otwell",
+            ..register("Taylor", "taylor@laravel.com")
+        })
+        .await?;
+        update!(taylor { votes: 5 }).await?;
+        app.travel_to(at("2026-11-04T10:00:00Z"));
+
+        let copy = create!(User {
+            email: "copy@laravel.com",
+            ..taylor.replicate()
+        })
+        .await?;
+        assert_eq!(copy.id, 2);
+        assert_eq!(
+            (copy.name.as_str(), copy.email.as_str(), copy.nickname.as_deref()),
+            ("Taylor", "copy@laravel.com", Some("otwell"))
+        );
+        assert_eq!(copy.votes, 5, "a `#[default]` column keeps the original's value");
+        assert_eq!(copy.password, taylor.password, "the hash is copied, not hashed again");
+        assert_eq!(copy.created_at, at("2026-11-04T10:00:00Z"));
+        assert_eq!(copy.updated_at, at("2026-11-04T10:00:00Z"));
+
+        let fresh = create!(User {
+            email: "fresh@laravel.com",
+            ..taylor.replicate().except((User::votes, User::nickname))
+        })
+        .await?;
+        assert_eq!(
+            (fresh.votes, fresh.nickname),
+            (0, None),
+            "the database default and NULL"
+        );
+
+        let error = create!(User {
+            ..taylor.replicate().except([User::email])
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "can't create a `User` without `email`");
+        assert_eq!(User::find(taylor.id).await?, Some(taylor));
+        assert_eq!(User::query().count().await?, 3);
+
+        let ada = create!(Person {
+            slug: "ada",
+            admin: true
+        })
+        .await?;
+        let grace = create!(Person {
+            slug: "grace",
+            ..ada.replicate()
+        })
+        .await?;
+        assert_ne!(grace.uuid, ada.uuid, "`create` generates a new `Uuid` key");
+        assert!(grace.admin);
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_replica_holds_none_of_the_relations_the_original_loaded() -> laravel::Result<()> {
+    let app = app();
+
+    app.scope(async || {
+        create_tables().await?;
+        let taylor = create!(User {
+            ..register("Taylor", "taylor@laravel.com")
+        })
+        .await?;
+        let mut post = create!(BlogPost {
+            title: "Hello",
+            user: &taylor
+        })
+        .await?;
+        post.load(BlogPost::user).await?;
+
+        let copy = BlogPost::create().fill(post.replicate()).title("Copy").await?;
+        assert_eq!((copy.user_id, copy.title.as_str()), (taylor.id, "Copy"));
+        assert!(!copy.user.is_loaded());
+        assert!(post.user.is_loaded());
 
         Ok(())
     })
@@ -1195,7 +1532,7 @@ async fn a_joined_query_returns_the_models_own_columns() -> laravel::Result<()> 
 /// A model whose `creating` hook commits a competing row on another connection before a "Late"
 /// insert, as a concurrent request would between `first_or_create`'s lookup and its insert.
 #[model(hooks)]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(PartialEq)]
 pub struct Contestant {
     pub id: i64,
     pub name: String,
@@ -1465,7 +1802,7 @@ async fn a_nested_model_binds_only_when_it_belongs_to_the_earlier_parameters_mod
         *selects.lock().unwrap(),
         [
             "select `users`.* from `users` where `users`.`id` = ? limit 1",
-            "select `blog_posts`.* from `blog_posts` where `blog_posts`.`id` = ? and `blog_posts`.`user_id` = ? limit 1",
+            "select `blog_posts`.* from `blog_posts` where `blog_posts`.`user_id` = ? and `blog_posts`.`id` = ? limit 1",
         ],
         "the user is read once, for the handler and the post's scope"
     );
@@ -1474,19 +1811,227 @@ async fn a_nested_model_binds_only_when_it_belongs_to_the_earlier_parameters_mod
     app.get("/users/1/posts/3").await.assert_not_found();
     app.get("/users/3/posts/1").await.assert_not_found();
     app.get("/posts/2").await.assert_ok().assert_see("Abigail's post");
-    app.get("/unscoped/users/1/posts/2")
+    app.get("/any/users/1/posts/2")
         .await
         .assert_ok()
         .assert_see("Taylor: Abigail's post");
-    app.get("/archive/users/1/posts/2")
+    app.get("/scoped/users/1/posts/2").await.assert_not_found();
+    app.get("/scoped/users/1/posts/1").await.assert_ok();
+    app.get("/scoped/unscoped/users/1/posts/2")
         .await
         .assert_ok()
         .assert_see("Taylor: Abigail's post");
+    app.get("/archive/emails/taylor@laravel.com/posts/Abigail's%20post")
+        .await
+        .assert_ok()
+        .assert_see("Taylor: Abigail's post");
+    app.get("/archive/scoped/users/1/posts/2").await.assert_not_found();
     app.get("/people/ada/badges/1")
         .await
         .assert_ok()
         .assert_see("ada: Pioneer");
     app.get("/people/ada/badges/2").await.assert_not_found();
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_route_finds_a_model_by_the_field_its_parameter_names() -> laravel::Result<()> {
+    let app = app();
+    let selects = Arc::new(Mutex::new(Vec::new()));
+    let (taylor, post) = app
+        .scope(async || {
+            create_tables().await?;
+            let taylor = create!(User {
+                nickname: Some("otwell"),
+                ..register("Taylor", "taylor@laravel.com")
+            })
+            .await?;
+            create!(User {
+                ..register("Abigail", "abigail@laravel.com")
+            })
+            .await?;
+            let post = create!(BlogPost {
+                user_id: 1,
+                title: "Hello"
+            })
+            .await?;
+            create!(BlogPost {
+                user_id: 2,
+                title: "Abigail's"
+            })
+            .await?;
+            db::listen({
+                let selects = Arc::clone(&selects);
+                move |query| {
+                    if query.sql.starts_with("select") {
+                        selects.lock().unwrap().push(query.sql.clone());
+                    }
+                }
+            });
+
+            Ok::<_, laravel::Error>((taylor, post))
+        })
+        .await?;
+
+    app.get("/emails/taylor@laravel.com")
+        .await
+        .assert_ok()
+        .assert_see("Taylor");
+    app.get("/emails/1").await.assert_not_found();
+    app.get("/nicknames/otwell").await.assert_ok().assert_see("Taylor");
+    selects.lock().unwrap().clear();
+
+    app.get("/emails/taylor@laravel.com/posts/Hello")
+        .await
+        .assert_ok()
+        .assert_see("Taylor: Hello");
+    assert_eq!(
+        *selects.lock().unwrap(),
+        [
+            "select `users`.* from `users` where `users`.`email` = ? limit 1",
+            "select `blog_posts`.* from `blog_posts` where `blog_posts`.`user_id` = ? and `blog_posts`.`title` = ? limit 1",
+        ],
+        "the post is found by its title among the user's, and the user is read once"
+    );
+    app.get("/emails/taylor@laravel.com/posts/Abigail's")
+        .await
+        .assert_not_found();
+    app.get("/emails/abigail@laravel.com/posts/Abigail's")
+        .await
+        .assert_ok()
+        .assert_see("Abigail: Abigail's");
+
+    let unknown = app.get("/missing/taylor").await;
+    unknown.assert_server_error();
+    let message = unknown.error().unwrap().to_string();
+    assert!(message.contains("`User` has no `handle` field"), "{message}");
+    let unroutable = app.get("/joined/2026").await;
+    unroutable.assert_server_error();
+    let message = unroutable.error().unwrap().to_string();
+    assert!(
+        message.contains("a route can't name `User`'s `created_at` field"),
+        "{message}"
+    );
+
+    app.scope(async || {
+        assert_eq!(
+            laravel::url::route(show_author, &taylor)?,
+            "http://localhost/emails/taylor%40laravel.com"
+        );
+        assert_eq!(
+            laravel::url::route(author_post, (&taylor, &post))?,
+            "http://localhost/emails/taylor%40laravel.com/posts/Hello"
+        );
+        assert_eq!(
+            laravel::url::route(author_post, ("abigail@laravel.com", "Hi"))?,
+            "http://localhost/emails/abigail%40laravel.com/posts/Hi"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_nested_model_binds_through_the_parents_relationships() -> laravel::Result<()> {
+    let app = app();
+    let selects = Arc::new(Mutex::new(Vec::new()));
+    app.scope(async || {
+        create_tables().await?;
+        let taylor = create!(User {
+            ..register("Taylor", "taylor@laravel.com")
+        })
+        .await?;
+        create!(User {
+            ..register("Abigail", "abigail@laravel.com")
+        })
+        .await?;
+        let laravel = create!(Team { name: "Laravel" }).await?;
+        create!(Team { name: "Forge" }).await?;
+        laravel.members().attach(&taylor).await?;
+        create!(Project {
+            team_id: 1,
+            name: "Framework"
+        })
+        .await?;
+        create!(Project {
+            team_id: 2,
+            name: "Servers"
+        })
+        .await?;
+        create!(Post {
+            author: &taylor,
+            title: "Taylor's post"
+        })
+        .await?;
+        create!(Post {
+            author_id: 2,
+            title: "Abigail's post"
+        })
+        .await?;
+        db::listen({
+            let selects = Arc::clone(&selects);
+            move |query| {
+                if query.sql.starts_with("select") {
+                    selects.lock().unwrap().push(query.sql.clone());
+                }
+            }
+        });
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    app.get("/teams/1/members/1")
+        .await
+        .assert_ok()
+        .assert_see("Laravel: Taylor");
+    let selects_for_member = std::mem::take(&mut *selects.lock().unwrap());
+    assert_eq!(
+        selects_for_member.len(),
+        2,
+        "the team is read once: {selects_for_member:?}"
+    );
+    assert!(
+        selects_for_member[1].contains("`team_user`") && selects_for_member[1].contains("`users`.`id` = ?"),
+        "the member is found among the team's members: {selects_for_member:?}"
+    );
+    app.get("/teams/1/members/2").await.assert_not_found();
+    app.get("/teams/2/members/1").await.assert_not_found();
+    app.get("/teams/3/members/1").await.assert_not_found();
+    app.get("/any/teams/2/members/1")
+        .await
+        .assert_ok()
+        .assert_see("Forge: Taylor");
+
+    app.get("/teams/1/projects/1")
+        .await
+        .assert_ok()
+        .assert_see("Laravel: Framework");
+    app.get("/teams/1/projects/2").await.assert_not_found();
+    app.get("/teams/2/projects/2")
+        .await
+        .assert_ok()
+        .assert_see("Forge: Servers");
+
+    app.get("/authors/1/posts/1")
+        .await
+        .assert_ok()
+        .assert_see("Taylor: Taylor's post");
+    app.get("/authors/1/posts/2").await.assert_not_found();
+    app.get("/authors/2/posts/2")
+        .await
+        .assert_ok()
+        .assert_see("Abigail: Abigail's post");
+
+    let ambiguous = app.get("/teams/1/tasks/1").await;
+    ambiguous.assert_server_error();
+    let message = ambiguous.error().unwrap().to_string();
+    assert!(
+        message
+            .contains("can't tell how `{task}` belongs to `{team}`: through `Team::open_projects` or `Team::projects`"),
+        "{message}"
+    );
 
     Ok(())
 }
@@ -1586,7 +2131,8 @@ async fn query_writes_of_a_model_set_updated_at() -> laravel::Result<()> {
         app.travel_to(at("2026-11-03T10:00:00.5Z"));
         let taylor = User::query().filter(User::id.eq(user.id));
 
-        let (_, sql) = statements(async || taylor.update(db::values! { name: "Taylor Otwell" }).await).await?;
+        let (updated, sql) = statements(async || update!(taylor { name: "Taylor Otwell" }).await).await?;
+        assert_eq!(updated, 1);
         assert_eq!(
             sql,
             ["update `users` set `name` = ?, `updated_at` = ? where `users`.`id` = ?"]
@@ -1595,12 +2141,12 @@ async fn query_writes_of_a_model_set_updated_at() -> laravel::Result<()> {
         assert_eq!(updated_at().await?, at("2026-11-03T10:00:00Z"));
 
         let imported = at("2020-01-01T00:00:00Z");
-        taylor.update(db::values! { updated_at: imported }).await?;
+        update!(taylor { updated_at: imported }).await?;
         assert_eq!(updated_at().await?, imported, "the values' updated_at is kept");
 
         let (_, sql) = statements(async || {
-            taylor.increment("votes", 2).await?;
-            taylor.decrement("votes", 1).await
+            taylor.increment(User::votes, 2).await?;
+            taylor.decrement(User::votes, 1).await
         })
         .await?;
         assert_eq!(
@@ -1612,17 +2158,38 @@ async fn query_writes_of_a_model_set_updated_at() -> laravel::Result<()> {
         );
         assert_eq!(updated_at().await?, at("2026-11-03T10:00:00Z"));
 
+        let (updated, sql) =
+            statements(async || taylor.update_values(db::values! { votes: db::col("votes") * 3 }).await).await?;
+        assert_eq!(updated, 1);
+        assert_eq!(
+            sql,
+            ["update `users` set `votes` = `votes` * ?, `updated_at` = ? where `users`.`id` = ?"],
+            "untyped values keep the typed filter and set updated_at"
+        );
+        assert_eq!(User::find_or_fail(user.id).await?.votes, 3);
+        taylor.update_values(db::values! { updated_at: imported }).await?;
+        assert_eq!(updated_at().await?, imported, "the values' updated_at is kept");
+        let (updated, sql) = statements(async || taylor.update_values(db::Values::new()).await).await?;
+        assert_eq!((updated, sql), (0, Vec::<String>::new()), "no values run no query");
+
         app.travel_to(at("2026-11-03T11:00:00Z"));
-        User::query()
-            .upsert(
-                [
-                    db::values! { name: "Taylor", email: "taylor@laravel.com", password: "x" },
-                    db::values! { name: "Jess", email: "jess@laravel.com", password: "x" },
-                ],
-                ["email"],
-                ["name"],
-            )
-            .await?;
+        User::upsert(
+            row!([
+                User {
+                    name: "Taylor",
+                    email: "taylor@laravel.com",
+                    password: "x"
+                },
+                User {
+                    name: "Jess",
+                    email: "jess@laravel.com",
+                    password: "x"
+                },
+            ]),
+            [User::email],
+            [User::name],
+        )
+        .await?;
         let jess = User::first_where(User::email.eq("jess@laravel.com")).await?.unwrap();
         assert_eq!(
             (jess.created_at, jess.updated_at),
@@ -1646,6 +2213,142 @@ async fn query_writes_of_a_model_set_updated_at() -> laravel::Result<()> {
             ["update `users` set `name` = ? where `id` = ?"],
             "a table query sets no timestamp"
         );
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_models_update_values_writes_its_row_and_reads_it_back() -> laravel::Result<()> {
+    let app = app();
+    app.travel_to(at("2026-11-03T09:00:00Z"));
+
+    app.scope(async || {
+        create_tables().await?;
+        let mut taylor = create!(User {
+            votes: 4,
+            ..register("Taylor", "taylor@laravel.com")
+        })
+        .await?;
+        let jess = create!(User {
+            votes: 4,
+            ..register("Jess", "jess@laravel.com")
+        })
+        .await?;
+        app.travel_to(at("2026-11-03T10:00:00Z"));
+
+        let ((), sql) =
+            statements(async || taylor.update_values(db::values! { votes: db::col("votes") * 3 }).await).await?;
+
+        assert_eq!(
+            sql[0],
+            "update `users` set `votes` = `votes` * ?, `updated_at` = ? where `users`.`id` = ?"
+        );
+        assert_eq!(
+            (taylor.votes, taylor.updated_at),
+            (12, at("2026-11-03T10:00:00Z")),
+            "the model holds what the database computed"
+        );
+        assert_eq!(
+            User::find_or_fail(jess.id).await?.votes,
+            4,
+            "only the model's row changes"
+        );
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_query_update_takes_the_models_typed_setters() -> laravel::Result<()> {
+    let app = app();
+
+    app.scope(async || {
+        create_tables().await?;
+        let taylor = create!(User {
+            ..register("Taylor", "taylor@laravel.com")
+        })
+        .await?;
+        let abigail = create!(User {
+            nickname: "abby",
+            ..register("Abigail", "abigail@laravel.com")
+        })
+        .await?;
+        for title in ["One", "Two"] {
+            create!(BlogPost { title, user: &taylor }).await?;
+        }
+        create!(BlogPost {
+            title: "Three",
+            user: &abigail
+        })
+        .await?;
+
+        let edited = update!(BlogPost::query().filter(BlogPost::user_id.eq(taylor.id)) { editor: &abigail }).await?;
+        assert_eq!(edited, 2, "it returns how many rows changed");
+        let editors = BlogPost::query()
+            .order_by(BlogPost::id)
+            .pluck(BlogPost::editor_id)
+            .await?;
+        assert_eq!(editors, [Some(abigail.id), Some(abigail.id), None]);
+
+        let everyone = User::query();
+        update!(everyone {
+            password: "rotated",
+            nickname: None
+        })
+        .await?;
+        for user in User::all().await? {
+            assert!(
+                laravel::hash::check("rotated", &user.password).await,
+                "a password is hashed"
+            );
+            assert_eq!(user.nickname, None);
+        }
+        let profile = UpdateProfile {
+            name: "Taylor Otwell".into(),
+            handle: "taylor".into(),
+        };
+        update!(User::query().filter(User::id.eq(taylor.id)) { votes += 2, ..profile }).await?;
+        let stored = User::find_or_fail(taylor.id).await?;
+        assert_eq!(
+            (stored.name.as_str(), stored.nickname.as_deref(), stored.votes),
+            ("Taylor Otwell", Some("taylor"), 2),
+            "a fill struct writes its renamed columns"
+        );
+
+        let (updated, sql) = statements(async || User::query().update().await).await?;
+        assert_eq!(
+            (updated, sql),
+            (0, Vec::<String>::new()),
+            "nothing to set runs no query"
+        );
+
+        let team = create!(Team { name: "Laravel" }).await?;
+        team.members().attach(&abigail).await?;
+        let (updated, sql) = statements(async || update!(team.members() { votes: 9 }).await).await?;
+        assert_eq!(updated, 1);
+        assert_eq!(
+            sql,
+            [
+                "update `users` set `votes` = ?, `updated_at` = ? where `users`.`id` in (select `laravel_key` from \
+                 (select `users`.`id` as `laravel_key` from `users` inner join `team_user` on `team_user`.`user_id` \
+                 = `users`.`id` where `team_user`.`team_id` = ?) as `laravel_keys`)"
+            ],
+            "the join to the join table moves into a subquery of keys"
+        );
+        let votes = User::query().order_by(User::id).pluck(User::votes).await?;
+        assert_eq!(votes, [2, 9]);
+
+        let elsewhere = team.members().query().connection("directory");
+        let error = update!(elsewhere { votes: 0 }).await.unwrap_err();
+        assert!(
+            error.to_string().contains("(Connection: directory, "),
+            "a joined update runs on the query's connection: {error}"
+        );
+        let votes = User::query().order_by(User::id).pluck(User::votes).await?;
+        assert_eq!(votes, [2, 9]);
 
         Ok(())
     })
@@ -1683,11 +2386,9 @@ async fn writes_that_cant_create_a_parent_with_the_row_reject_a_nested_parent() 
         let message = "`upsert` can't create the related models of a `BlogPost`; create a parent first and pass it \
                        by reference, such as `user: &user`, or pass its foreign key, and create children on their own";
         let (error, sql) = statements(async || {
-            let row = create!(BlogPost {
+            let row = row!(BlogPost {
                 title: "Hello",
-                user: User {
-                    ..register("Taylor", "taylor@laravel.com")
-                },
+                user: User::create().fill(register("Taylor", "taylor@laravel.com")),
             });
             Ok(BlogPost::upsert([row], [BlogPost::id], (BlogPost::title,))
                 .await
@@ -1794,6 +2495,191 @@ async fn find_or_create_functions_create_from_the_conditions_equalities_and_the_
             error.to_string(),
             "can't create a `User` without `email`",
             "an `or` only filters"
+        );
+
+        Ok(())
+    })
+    .await
+}
+
+#[model]
+#[derive(PartialEq)]
+pub struct Vault {
+    pub id: i64,
+    #[serde(skip)]
+    pub token: Encrypted<String>,
+    #[serde(skip)]
+    pub codes: Option<Encrypted<Vec<String>>>,
+    #[serde(skip)]
+    pub hook: Option<Encrypted<Hook>>,
+}
+
+/// A struct that an encrypted column stores as JSON, because it derives `db::Json`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, Deserialize, db::Json)]
+pub struct Hook {
+    pub url: String,
+    pub secret: String,
+}
+
+fn vaults_app(key: &str, previous_keys: &[&str]) -> Application {
+    let (key, previous_keys) = (
+        key.to_owned(),
+        previous_keys.iter().map(|key| key.to_string()).collect(),
+    );
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(move |config, _| {
+            config.app.key = Some(key);
+            config.app.previous_keys = previous_keys;
+            config.database.default = "app".into();
+            config.database.add_connection("app", connection());
+        })
+        .create()
+}
+
+async fn create_vaults() -> laravel::Result<()> {
+    db::default_connection()?
+        .schema()
+        .create("vaults", |table| {
+            table.id();
+            table.text("token");
+            table.text("codes").nullable();
+            table.text("hook").nullable();
+        })
+        .await
+}
+
+#[tokio::test]
+async fn encrypted_columns_store_ciphertext_as_laravel_classic_does() -> laravel::Result<()> {
+    let key = Encrypter::generate_key(Cipher::Aes256Cbc);
+    let app = vaults_app(&key, &[]);
+
+    app.scope(async || {
+        create_vaults().await?;
+        let vault = create!(Vault {
+            token: "ghp_secret",
+            codes: vec!["7f3a".to_string(), "91c2".to_string()],
+            hook: (Hook {
+                url: "https://example.com".into(),
+                secret: "whsec".into()
+            }),
+        })
+        .await?;
+        let empty = create!(Vault { token: "ghp_other" }).await?;
+
+        // The columns hold ciphertext, which Classic's `encrypted` and `encrypted:array` casts read:
+        // the string's own text, and the list's JSON.
+        let (token, codes, hook) = db::table("vaults")
+            .filter(db::col("id").eq(vault.id))
+            .select(["token", "codes", "hook"])
+            .first::<(String, Option<String>, Option<String>)>()
+            .await?
+            .unwrap();
+        let encrypter = Encrypter::new(&key, Cipher::Aes256Cbc)?;
+        assert!(!token.contains("ghp_secret"));
+        assert_eq!(encrypter.decrypt_string(&token)?, "ghp_secret");
+        assert_eq!(encrypter.decrypt_string(&codes.unwrap())?, r#"["7f3a","91c2"]"#);
+        assert_eq!(
+            encrypter.decrypt_string(&hook.unwrap())?,
+            r#"{"url":"https://example.com","secret":"whsec"}"#
+        );
+        assert_eq!(
+            db::table("vaults")
+                .filter(db::col("id").eq(empty.id))
+                .value::<String>("codes")
+                .await?,
+            None
+        );
+
+        let found = Vault::find_or_fail(vault.id).await?;
+        assert_eq!(found, vault);
+        assert_eq!(&*found.token, "ghp_secret");
+        assert_eq!(found.codes.as_ref().unwrap().len(), 2);
+        assert_eq!(found.hook.as_deref().map(|hook| hook.secret.as_str()), Some("whsec"));
+        assert!(!found.token.uses_previous_key());
+        assert_eq!(Vault::find_or_fail(empty.id).await?.codes, None);
+
+        let shown = format!("{found:?}");
+        assert!(
+            !shown.contains("ghp_secret") && !shown.contains("7f3a") && !shown.contains("whsec"),
+            "{shown}"
+        );
+        assert_eq!(serde_json::to_value(&found)?, json!({ "id": vault.id }));
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn encrypted_columns_move_to_the_current_key_when_set_again() -> laravel::Result<()> {
+    let (old_key, key) = (
+        Encrypter::generate_key(Cipher::Aes256Cbc),
+        Encrypter::generate_key(Cipher::Aes256Cbc),
+    );
+    let old = Encrypter::new(&old_key, Cipher::Aes256Cbc)?;
+    let current = Encrypter::new(&key, Cipher::Aes256Cbc)?;
+    let app = vaults_app(&key, &[&old_key]);
+
+    app.scope(async || {
+        create_vaults().await?;
+        db::table("vaults")
+            .insert(db::values! {
+                token: old.encrypt_string("ghp_old")?,
+                codes: old.encrypt_string(r#"["7f3a"]"#)?,
+            })
+            .await?;
+        let mut vault = Vault::query().first().await?.unwrap();
+        assert!(vault.token.uses_previous_key());
+        assert_eq!(&*vault.token, "ghp_old");
+        assert_eq!(**vault.codes.as_ref().unwrap(), vec!["7f3a".to_string()]);
+
+        // Setting the value again encrypts it with the current key...
+        let (token, codes) = ((*vault.token).clone(), vault.codes.clone().map(Encrypted::into_inner));
+        update!(vault { token, codes }).await?;
+        let stored = db::table("vaults").value::<String>("token").await?.unwrap();
+        assert_eq!(current.decrypt_string(&stored)?, "ghp_old");
+        let codes = db::table("vaults").value::<String>("codes").await?.unwrap();
+        assert_eq!(current.decrypt_string(&codes)?, r#"["7f3a"]"#);
+        assert!(!Vault::find_or_fail(vault.id).await?.token.uses_previous_key());
+
+        // ...and once it uses the current key, setting the same value writes nothing.
+        let (_, unchanged) = statements(async || {
+            update!(vault {
+                token: "ghp_old",
+                codes: vec!["7f3a".to_string()]
+            })
+            .await?;
+            Ok(())
+        })
+        .await?;
+        assert_eq!(unchanged, Vec::<String>::new());
+        assert_eq!(db::table("vaults").value::<String>("token").await?.unwrap(), stored);
+
+        let (_, changed) = statements(async || update!(vault { token: "ghp_new" }).await).await?;
+        assert_eq!(changed.len(), 1, "{changed:?}");
+        assert_eq!(&*Vault::find_or_fail(vault.id).await?.token, "ghp_new");
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn encrypted_columns_that_no_key_decrypts_fail_the_query() -> laravel::Result<()> {
+    let app = vaults_app(&Encrypter::generate_key(Cipher::Aes256Cbc), &[]);
+    let stranger = Encrypter::new(Encrypter::generate_key(Cipher::Aes256Cbc), Cipher::Aes256Cbc)?;
+
+    app.scope(async || {
+        create_vaults().await?;
+        db::table("vaults")
+            .insert(db::values! { token: stranger.encrypt_string("ghp_lost")? })
+            .await?;
+
+        let error = Vault::query().first().await.unwrap_err().to_string();
+        assert!(
+            error.contains("token") && error.contains("The MAC is invalid."),
+            "{error}"
         );
 
         Ok(())

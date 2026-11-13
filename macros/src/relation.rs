@@ -8,10 +8,10 @@ use syn::{Field, Ident, LitStr, Meta, Token, Type, parse_quote};
 use crate::model::{Column, snake_case};
 use crate::syntax;
 
-/// Which of serde's traits a model derives, with the `rename_all` rule of each.
+/// The `rename_all` rule of the model's `Serialize`, and of its `Deserialize` when it derives one.
 #[derive(Clone, Copy)]
 pub(crate) struct Serde {
-    pub(crate) serialize: Option<Rename>,
+    pub(crate) serialize: Rename,
     pub(crate) deserialize: Option<Rename>,
 }
 
@@ -27,6 +27,20 @@ pub(crate) enum Rename {
 }
 
 impl Rename {
+    /// The rule as the framework's runtime value, which renames the keys of a relation's
+    /// aggregates.
+    fn tokens(self) -> TokenStream {
+        let variant = match self {
+            Self::None => quote!(None),
+            Self::Upper => quote!(Upper),
+            Self::Pascal => quote!(Pascal),
+            Self::Camel => quote!(Camel),
+            Self::Kebab => quote!(Kebab),
+            Self::ScreamingKebab => quote!(ScreamingKebab),
+        };
+        quote!(::laravel::model::SerdeRename::#variant)
+    }
+
     /// The rule that serde names `rule`, such as `camelCase`.
     pub(crate) fn parse(rule: &LitStr) -> syn::Result<Self> {
         Ok(match rule.value().as_str() {
@@ -39,31 +53,6 @@ impl Rename {
             _ => return Err(syn::Error::new_spanned(rule, "unknown serde `rename_all` rule")),
         })
     }
-
-    /// `field` renamed as serde renames a field.
-    fn apply(self, field: &str) -> String {
-        match self {
-            Self::None => field.to_owned(),
-            Self::Upper => field.to_ascii_uppercase(),
-            Self::Pascal | Self::Camel => {
-                let mut renamed = String::with_capacity(field.len());
-                let mut capitalize = matches!(self, Self::Pascal);
-                for character in field.chars() {
-                    if character == '_' {
-                        capitalize = true;
-                    } else if capitalize {
-                        renamed.push(character.to_ascii_uppercase());
-                        capitalize = false;
-                    } else {
-                        renamed.push(character);
-                    }
-                }
-                renamed
-            }
-            Self::Kebab => field.replace('_', "-"),
-            Self::ScreamingKebab => field.to_ascii_uppercase().replace('_', "-"),
-        }
-    }
 }
 
 /// What a relation attribute declares.
@@ -73,10 +62,29 @@ enum Kind {
     HasOne,
     HasMany,
     BelongsToMany,
+    MorphTo,
+    MorphOne,
+    MorphMany,
+    MorphToMany,
+    MorphedByMany,
+    HasOneThrough,
+    HasManyThrough,
 }
 
 impl Kind {
-    const ALL: [Self; 4] = [Self::BelongsTo, Self::HasOne, Self::HasMany, Self::BelongsToMany];
+    const ALL: [Self; 11] = [
+        Self::BelongsTo,
+        Self::HasOne,
+        Self::HasMany,
+        Self::HasOneThrough,
+        Self::HasManyThrough,
+        Self::BelongsToMany,
+        Self::MorphTo,
+        Self::MorphOne,
+        Self::MorphMany,
+        Self::MorphToMany,
+        Self::MorphedByMany,
+    ];
 
     fn of(field: &Field) -> Option<(Self, &syn::Attribute)> {
         field
@@ -97,6 +105,13 @@ impl Kind {
             Self::HasOne => "has_one",
             Self::HasMany => "has_many",
             Self::BelongsToMany => "belongs_to_many",
+            Self::MorphTo => "morph_to",
+            Self::MorphOne => "morph_one",
+            Self::MorphMany => "morph_many",
+            Self::MorphToMany => "morph_to_many",
+            Self::MorphedByMany => "morphed_by_many",
+            Self::HasOneThrough => "has_one_through",
+            Self::HasManyThrough => "has_many_through",
         }
     }
 
@@ -106,15 +121,48 @@ impl Kind {
             Self::HasOne => "HasOne",
             Self::HasMany => "HasMany",
             Self::BelongsToMany => "BelongsToMany",
+            Self::MorphTo => "MorphTo",
+            Self::MorphOne => "MorphOne",
+            Self::MorphMany => "MorphMany",
+            Self::MorphToMany => "MorphToMany",
+            Self::MorphedByMany => "MorphedByMany",
+            Self::HasOneThrough => "HasOneThrough",
+            Self::HasManyThrough => "HasManyThrough",
         }
     }
 
     const fn options(self) -> &'static [&'static str] {
         match self {
-            Self::BelongsTo => &["foreign_key", "owner_key"],
-            Self::HasOne | Self::HasMany => &["foreign_key", "local_key"],
-            Self::BelongsToMany => &["table", "parent_column", "related_column"],
+            Self::BelongsTo => &["foreign_key", "owner_key", FILTER],
+            Self::HasOne => &["foreign_key", "local_key", LATEST, OLDEST, OF_MANY, FILTER],
+            Self::HasMany => &["foreign_key", "local_key", FILTER],
+            Self::BelongsToMany => &["table", "parent_column", "related_column", FILTER],
+            Self::MorphTo => &[],
+            Self::HasManyThrough => &[FILTER],
+            Self::MorphOne => &["local_key", LATEST, OLDEST, OF_MANY, FILTER],
+            Self::MorphMany => &["local_key", FILTER],
+            Self::MorphToMany => &["related_column", FILTER],
+            Self::MorphedByMany => &["parent_column", FILTER],
+            Self::HasOneThrough => &[LATEST, OLDEST, OF_MANY, FILTER],
         }
+    }
+
+    /// How many paths the attribute names before its options: the `#[morph_to]` relation or
+    /// `MorphKey` field of a morph attribute, as in `#[morph_many(Comment::commentable)]`, or
+    /// the two relations of a through attribute, as in
+    /// `#[has_many_through(Project::environments, Environment::deployments)]`.
+    const fn paths(self) -> usize {
+        match self {
+            Self::MorphOne | Self::MorphMany | Self::MorphToMany | Self::MorphedByMany => 1,
+            Self::HasOneThrough | Self::HasManyThrough => 2,
+            Self::BelongsTo | Self::HasOne | Self::HasMany | Self::BelongsToMany | Self::MorphTo => 0,
+        }
+    }
+
+    /// Whether the relation links its rows through a join table, and its method returns a
+    /// `ManyToMany`.
+    const fn is_many_to_many(self) -> bool {
+        matches!(self, Self::BelongsToMany | Self::MorphToMany | Self::MorphedByMany)
     }
 }
 
@@ -129,9 +177,43 @@ pub(crate) struct Relation {
     /// The related model's name, such as `BlogPost`.
     related_name: String,
     optional: bool,
-    options: Vec<(String, LitStr)>,
+    /// The `#[belongs_to_many]` field's join row, such as `Membership` in
+    /// `BelongsToMany<Role, Membership>`.
+    join: Option<TokenStream>,
+    options: Options,
+    /// The related model's `#[morph_to]` relation that a `#[morph_one]` or `#[morph_many]`
+    /// attribute names, such as `Comment::commentable`.
+    morph_to: Option<TokenStream>,
+    /// The relations that a `#[has_one_through]` or `#[has_many_through]` attribute names.
+    through: Option<Through>,
+    /// How a relation that holds one model picks it from many related rows.
+    of_many: Option<OfMany>,
+    /// The condition that every related row meets, as in `filter = !Post::published_at.is_null()`.
+    filter: Option<syn::Expr>,
     serde: Serde,
 }
+
+/// The relations of a through attribute: this model's relation to the intermediate model, as
+/// its field, and the intermediate model's relation to the related model, as a path.
+struct Through {
+    first: Ident,
+    second: TokenStream,
+    /// The hidden function of the intermediate model that says whether `second` can be a
+    /// through relation's second relation, as [`Relation::hop`] declares it.
+    hop: TokenStream,
+}
+
+/// A `latest_of_many`, `oldest_of_many`, or `of_many` option: whether it picks the row with the
+/// largest value, and the related model's column it compares, or else the key.
+struct OfMany {
+    max: bool,
+    column: Option<syn::Path>,
+}
+
+const LATEST: &str = "latest_of_many";
+const OLDEST: &str = "oldest_of_many";
+const OF_MANY: &str = "of_many";
+const FILTER: &str = "filter";
 
 /// A marker trait's impl for a relation, such as `impl __BelongsTo<User> for Post {}`.
 pub(crate) struct Marker {
@@ -150,14 +232,54 @@ impl Marker {
 }
 
 impl Relation {
-    /// The relation that `field` declares, if it has a relation attribute, which this removes. When
-    /// the model derives serde's traits, it marks the field to flatten into the model's map
-    /// through the functions that [`Self::serde`] generates.
+    /// The relation that `field` declares, if it has a relation attribute, which this removes. It
+    /// marks the field to flatten into the model's map through the functions that [`Self::serde`]
+    /// generates.
     pub(crate) fn of(field: &mut Field, model: &Ident, serde: Serde) -> syn::Result<Option<Self>> {
         let Some((kind, attr)) = Kind::of(field) else {
             return Ok(None);
         };
-        let options = options(kind, attr)?;
+        let Attribute {
+            options,
+            paths,
+            of_many,
+            filter,
+        } = Attribute::parse(kind, attr)?;
+        let (morph_to, through) = match &paths[..] {
+            [] => (None, None),
+            [morph] => (Some(morph.to_token_stream()), None),
+            [first, second] => {
+                let own = first.leading_colon.is_none()
+                    && first.segments.len() == 2
+                    && (first.segments[0].ident == "Self" || first.segments[0].ident == *model);
+                if !own {
+                    let field = first.segments.last().map(|segment| segment.ident.unraw().to_string());
+                    return Err(syn::Error::new_spanned(
+                        first,
+                        format!(
+                            "`#[{}]` names one of `{model}`'s relations first, as in `{model}::{}`",
+                            kind.attribute(),
+                            field.unwrap_or_default()
+                        ),
+                    ));
+                }
+                // The intermediate model's hidden `__laravel_hop_<field>` function, at the path of
+                // the relation it describes.
+                let leading = &second.leading_colon;
+                let init = second.segments.iter().take(second.segments.len().saturating_sub(1));
+                let last = second
+                    .segments
+                    .last()
+                    .map(|last| format_ident!("__laravel_hop_{}", last.ident.unraw(), span = last.ident.span()));
+                let through = Through {
+                    first: first.segments[1].ident.clone(),
+                    second: second.to_token_stream(),
+                    hop: quote!(#leading #(#init ::)* #last),
+                };
+                (None, Some(through))
+            }
+            _ => unreachable!("`Attribute::parse` reads at most two paths"),
+        };
         if field.attrs.iter().filter(|attr| Kind::of_attr(attr).is_some()).count() > 1 {
             return Err(syn::Error::new_spanned(
                 &field.ty,
@@ -168,21 +290,17 @@ impl Relation {
 
         let ident = field.ident.clone().expect("named fields have names");
         let (related, related_name, optional) = related(&field.ty, kind)?;
+        let join = join_row(&field.ty, kind)?;
         let field_name = ident.unraw().to_string();
         reject_rename(field, &field_name)?;
-        if serde.serialize.is_some() || serde.deserialize.is_some() {
-            let serialize = serde.serialize.map(|_| {
-                let path = format!("{model}::__serialize_{field_name}");
-                quote!(serialize_with = #path,)
-            });
-            let deserialize = serde.deserialize.map(|_| {
-                let path = format!("{model}::__deserialize_{field_name}");
-                quote!(deserialize_with = #path,)
-            });
-            field
-                .attrs
-                .push(parse_quote!(#[serde(flatten, #serialize #deserialize)]));
-        }
+        let serialize = format!("{model}::__serialize_{field_name}");
+        let deserialize = serde.deserialize.map(|_| {
+            let path = format!("{model}::__deserialize_{field_name}");
+            quote!(deserialize_with = #path,)
+        });
+        field
+            .attrs
+            .push(parse_quote!(#[serde(flatten, serialize_with = #serialize, #deserialize)]));
 
         Ok(Some(Self {
             ident,
@@ -192,35 +310,37 @@ impl Relation {
             related,
             related_name,
             optional,
+            join,
             options,
+            morph_to,
+            through,
+            of_many,
+            filter,
             serde,
         }))
     }
 
-    /// The functions that serialize the field as the entries `posts` and `posts_count` of the
-    /// model's map, and read them back, for the serde traits the model derives.
+    /// The functions that serialize the field as the entries `posts`, `posts_count`, and the
+    /// other aggregates of the model's map, and read them back when the model derives
+    /// `Deserialize`.
     pub(crate) fn serde(&self, model: &Ident) -> TokenStream {
         let Self { ident, ty, serde, .. } = self;
         let field = ident.unraw().to_string();
         let keys = |rename: Rename| {
-            [
-                LitStr::new(&rename.apply(&field), ident.span()),
-                LitStr::new(&rename.apply(&format!("{field}_count")), ident.span()),
-            ]
+            let rename = rename.tokens();
+            quote!(&::laravel::model::RelationKeys { field: #field, rename: #rename })
         };
-        let serialize = serde.serialize.map(|rename| {
-            let keys = keys(rename);
-            let function = format_ident!("__serialize_{field}");
-            quote! {
-                #[doc(hidden)]
-                fn #function<S: ::laravel::model::__serde::Serializer>(
-                    __laravel_field: &#ty,
-                    __laravel_serializer: S,
-                ) -> ::core::result::Result<S::Ok, S::Error> {
-                    __laravel_field.__serialize(&[#(#keys),*], __laravel_serializer)
-                }
+        let serialize_keys = keys(serde.serialize);
+        let serialize_function = format_ident!("__serialize_{field}");
+        let serialize = quote! {
+            #[doc(hidden)]
+            fn #serialize_function<S: ::laravel::model::__serde::Serializer>(
+                __laravel_field: &#ty,
+                __laravel_serializer: S,
+            ) -> ::core::result::Result<S::Ok, S::Error> {
+                __laravel_field.__serialize(#serialize_keys, __laravel_serializer)
             }
-        });
+        };
         let deserialize = serde.deserialize.map(|rename| {
             let keys = keys(rename);
             let function = format_ident!("__deserialize_{field}");
@@ -230,7 +350,7 @@ impl Relation {
                 fn #function<'de, D: ::laravel::model::__serde::Deserializer<'de>>(
                     __laravel_deserializer: D,
                 ) -> ::core::result::Result<#ty, D::Error> {
-                    <#ty>::__deserialize(__laravel_deserializer, #name, &[#(#keys),*])
+                    <#ty>::__deserialize(__laravel_deserializer, #name, #keys)
                 }
             }
         });
@@ -252,6 +372,7 @@ impl Relation {
         model: &Ident,
         columns: &[Column],
         key: &Column,
+        relations: &[Self],
     ) -> syn::Result<(TokenStream, TokenStream, TokenStream)> {
         let Self {
             ident,
@@ -260,7 +381,10 @@ impl Relation {
             related,
             ..
         } = self;
-        let definition = self.definition(model, columns, key)?;
+        if self.kind == Kind::MorphTo {
+            return self.expand_morph_to(model, columns);
+        }
+        let definition = self.definition(model, columns, key, relations)?;
         let field = ident.unraw().to_string();
         let static_name = self.static_name(model);
         let lint = static_name.to_string().chars().any(char::is_lowercase).then(|| {
@@ -276,12 +400,13 @@ impl Relation {
             #lint
             static #static_name: &'static dyn #relation = &#definition;
         };
-        let method = if self.kind == Kind::BelongsToMany {
+        let method = if self.kind.is_many_to_many() {
             let doc =
                 format!("The `{field}` relation: a query of the related models, and the writes to its join table.");
+            let join = self.join.clone().unwrap_or_else(|| quote!(()));
             quote! {
                 #[doc = #doc]
-                #vis fn #ident(&self) -> ::laravel::model::ManyToMany<Self, #related> {
+                #vis fn #ident(&self) -> ::laravel::model::ManyToMany<Self, #related, #join> {
                     ::laravel::model::ManyToMany::__new(#static_name, self)
                 }
             }
@@ -351,7 +476,27 @@ impl Relation {
                 };
                 (setter, Some(update))
             }
-            Kind::HasOne => {
+            Kind::MorphTo => {
+                let marker = self.marker(model);
+                let doc = format!(
+                    "Set the type and key columns of `{field}` to the model's, and hold the model in `{field}`."
+                );
+                let enumeration = &self.related;
+                let setter = quote! {
+                    #[doc = #doc]
+                    #vis fn #ident(self, #ident: impl ::laravel::model::IntoMorphParent<#enumeration>) -> Self {
+                        Self(self.0.morph_to::<#marker>(#ident))
+                    }
+                };
+                let update = quote! {
+                    #[doc = #doc]
+                    #vis fn #ident(self, #ident: impl ::laravel::model::IntoMorph<#enumeration>) -> Self {
+                        Self(self.0.morph_to::<#marker>(#ident))
+                    }
+                };
+                (setter, Some(update))
+            }
+            Kind::HasOne | Kind::MorphOne => {
                 let doc = format!("Create the `{field}` model after the row.");
                 let setter = quote! {
                     #[doc = #doc]
@@ -361,7 +506,8 @@ impl Relation {
                 };
                 (setter, None)
             }
-            Kind::HasMany | Kind::BelongsToMany => {
+            Kind::HasOneThrough | Kind::HasManyThrough => (TokenStream::new(), None),
+            Kind::HasMany | Kind::BelongsToMany | Kind::MorphMany | Kind::MorphToMany | Kind::MorphedByMany => {
                 let doc = format!("Create the `{field}` models after the row.");
                 let setter = quote! {
                     #[doc = #doc]
@@ -395,9 +541,14 @@ impl Relation {
     pub(crate) fn markers(&self, model: &Ident) -> Vec<Marker> {
         let markers = match self.kind {
             Kind::BelongsTo => vec!["__BelongsTo"],
-            Kind::HasOne => vec!["__Has"],
-            Kind::HasMany => vec!["__Has", "__HasMany"],
-            Kind::BelongsToMany => vec![],
+            Kind::HasOne | Kind::MorphOne => vec!["__Has"],
+            Kind::HasMany | Kind::MorphMany => vec!["__Has", "__HasMany"],
+            Kind::BelongsToMany
+            | Kind::MorphTo
+            | Kind::MorphToMany
+            | Kind::MorphedByMany
+            | Kind::HasOneThrough
+            | Kind::HasManyThrough => vec![],
         };
         let related = &self.related;
         // The path's segments without its leading `crate`, `self`, and `super`, so `User` and
@@ -422,20 +573,155 @@ impl Relation {
             .collect()
     }
 
+    /// A `#[morph_to]` relation's marker type, which carries its columns and field, and its
+    /// method, which returns a `MorphQuery` of the marker.
+    fn expand_morph_to(
+        &self,
+        model: &Ident,
+        columns: &[Column],
+    ) -> syn::Result<(TokenStream, TokenStream, TokenStream)> {
+        let Self {
+            ident,
+            vis,
+            ty,
+            related,
+            ..
+        } = self;
+        let (morph, key) = self.morph_columns(columns)?;
+        let marker = self.marker(model);
+        let name = self.name(model);
+        let (morph_ident, morph_ty) = (&morph.ident, &morph.ty);
+        let (key_ident, key_ty) = (&key.ident, &key.ty);
+        let field = ident.unraw().to_string();
+        let definition = quote! {
+            #[doc(hidden)]
+            #[derive(::core::clone::Clone, ::core::marker::Copy)]
+            #[expect(non_camel_case_types, reason = "named as the model and field are written")]
+            #vis struct #marker;
+
+            impl ::laravel::model::MorphField for #marker {
+                type Parent = #model;
+                type Enum = #related;
+                type Type = #morph_ty;
+                type Id = #key_ty;
+                type Slot = #ty;
+
+                const NAME: &'static str = #name;
+                const TYPE: ::laravel::model::Column<#model, #morph_ty> = #model::#morph_ident;
+                const ID: ::laravel::model::Column<#model, #key_ty> = #model::#key_ident;
+
+                fn field(__laravel_parent: &mut #model) -> &mut #ty {
+                    &mut __laravel_parent.#ident
+                }
+            }
+        };
+        let doc = format!("The `{field}` relation: the model it refers to.");
+        let method = quote! {
+            #[doc = #doc]
+            #vis fn #ident(&self) -> ::laravel::model::MorphQuery<#marker> {
+                ::laravel::model::MorphQuery::__new(self)
+            }
+        };
+
+        Ok((definition, method, TokenStream::new()))
+    }
+
+    /// The marker type of a `#[morph_to]` relation.
+    fn marker(&self, model: &Ident) -> Ident {
+        format_ident!("__laravel_morph_{model}_{}", self.ident.unraw().to_string())
+    }
+
+    /// A `#[morph_to]` relation's type and key columns, such as `commentable_type` and
+    /// `commentable_id`, checked against whether the relation can be empty.
+    fn morph_columns<'a>(&self, columns: &'a [Column]) -> syn::Result<(&'a Column, &'a Column)> {
+        let field = self.ident.unraw().to_string();
+        let find = |suffix: &str| {
+            let name = format!("{field}_{suffix}");
+            let column = columns
+                .iter()
+                .find(|column| column.ident.unraw() == name)
+                .ok_or_else(|| {
+                    syn::Error::new(
+                        self.ident.span(),
+                        format!(
+                            "`#[morph_to]` on `{field}` needs the fields `{field}_type` and `{field}_id`; add `{name}`"
+                        ),
+                    )
+                })?;
+            match (self.optional, column.optional) {
+                (false, true) => Err(syn::Error::new_spanned(
+                    &self.ty,
+                    format!(
+                        "`{name}` is an `Option`, so `{field}` can be empty; declare the field `MorphTo<Option<{}>>`",
+                        self.related_name
+                    ),
+                )),
+                (true, false) => Err(syn::Error::new_spanned(
+                    &self.ty,
+                    format!(
+                        "`{name}` isn't an `Option`, so `{field}` always has a row; declare the field `MorphTo<{}>`",
+                        self.related_name
+                    ),
+                )),
+                _ => Ok(column),
+            }
+        };
+        Ok((find("type")?, find("id")?))
+    }
+
     fn static_name(&self, model: &Ident) -> Ident {
         format_ident!("__LARAVEL_{model}_{}", self.ident.unraw().to_string())
     }
 
-    /// The column that a `#[belongs_to]` relation's setter sets.
-    pub(crate) fn sets_column<'a>(&self, columns: &'a [Column]) -> Option<&'a Column> {
+    /// The columns that a `#[belongs_to]` or `#[morph_to]` relation's setter sets.
+    pub(crate) fn sets_columns<'a>(&self, columns: &'a [Column]) -> Vec<&'a Column> {
         match self.kind {
-            Kind::BelongsTo => self.foreign_key(columns).ok(),
-            Kind::HasOne | Kind::HasMany | Kind::BelongsToMany => None,
+            Kind::BelongsTo => self.foreign_key(columns).into_iter().collect(),
+            Kind::MorphTo => self
+                .morph_columns(columns)
+                .map(|(morph, key)| vec![morph, key])
+                .unwrap_or_default(),
+            Kind::HasOne
+            | Kind::HasMany
+            | Kind::BelongsToMany
+            | Kind::MorphOne
+            | Kind::MorphMany
+            | Kind::MorphToMany
+            | Kind::MorphedByMany
+            | Kind::HasOneThrough
+            | Kind::HasManyThrough => Vec::new(),
         }
     }
 
     pub(crate) fn ident(&self) -> &Ident {
         &self.ident
+    }
+
+    /// Whether a through relation may reach rows through this relation: a `#[has_one]`,
+    /// `#[has_many]`, `#[morph_one]`, or `#[morph_many]` that doesn't pick one of many rows.
+    fn reaches_rows(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::HasOne | Kind::HasMany | Kind::MorphOne | Kind::MorphMany
+        ) && self.of_many.is_none()
+    }
+
+    /// The hidden function that tells a through relation of another model, at compile time,
+    /// whether it may name this relation second.
+    pub(crate) fn hop(&self) -> TokenStream {
+        let name = format_ident!("__laravel_hop_{}", self.ident.unraw());
+        let marker = if self.reaches_rows() {
+            quote!(::laravel::model::__ReachesRows)
+        } else {
+            quote!(::laravel::model::__PicksOrOwns)
+        };
+
+        quote! {
+            #[doc(hidden)]
+            pub const fn #name() -> #marker {
+                #marker
+            }
+        }
     }
 
     /// The relation's name in messages, such as `User::posts`.
@@ -450,8 +736,42 @@ impl Relation {
             .map(|(_, value)| value)
     }
 
+    /// A `Definition` constructor call for this relation, with its `filter` and how it picks one
+    /// of many rows.
+    fn definition(
+        &self,
+        model: &Ident,
+        columns: &[Column],
+        key: &Column,
+        relations: &[Self],
+    ) -> syn::Result<TokenStream> {
+        let mut definition = self.constructor(model, columns, key, relations)?;
+        if let Some(filter) = &self.filter {
+            let condition = quote_spanned!(filter.span()=> ::laravel::db::IntoCondition::into_condition(#filter));
+            definition = quote!(#definition.filter(|| #condition));
+        }
+        let Some(OfMany { max, column }) = &self.of_many else {
+            return Ok(definition);
+        };
+        let related = &self.related;
+        let column = match column {
+            Some(column) => column.to_token_stream(),
+            None => quote!(<#related as ::laravel::model::Model>::META.key),
+        };
+        let aggregate = if *max { quote!(max) } else { quote!(min) };
+        let of_many = quote_spanned!(column.span()=> ::laravel::model::OfMany::#aggregate::<#related, _>(#column));
+
+        Ok(quote!(#definition.of_many(#of_many)))
+    }
+
     /// A `Definition` constructor call for this relation.
-    fn definition(&self, model: &Ident, columns: &[Column], key: &Column) -> syn::Result<TokenStream> {
+    fn constructor(
+        &self,
+        model: &Ident,
+        columns: &[Column],
+        key: &Column,
+        relations: &[Self],
+    ) -> syn::Result<TokenStream> {
         let Self { ident, ty, related, .. } = self;
         let name = self.name(model);
         let parent = snake_case(&model.to_string());
@@ -489,7 +809,7 @@ impl Relation {
                     )
                 }
             }
-            Kind::HasOne | Kind::HasMany => {
+            Kind::HasOne | Kind::HasMany | Kind::MorphOne | Kind::MorphMany => {
                 let local = match self.option("local_key") {
                     Some(local) => columns
                         .iter()
@@ -506,9 +826,82 @@ impl Relation {
                 let local_name = &local.name;
                 let local_ty = &local.ty;
                 let parent_key = key_of(local);
+                match &self.morph_to {
+                    Some(morph_to) => {
+                        let pair = quote_spanned! {morph_to.span()=>
+                            ::laravel::model::__morph_pair::<#related, #model, _>(#morph_to)
+                        };
+                        quote! {
+                            ::laravel::model::Definition::<#model, #related, #local_ty, #ty>::morph(
+                                #name, #local_name, #parent_key, #pair, #field,
+                            )
+                        }
+                    }
+                    None => quote! {
+                        ::laravel::model::Definition::<#model, #related, #local_ty, #ty>::has(
+                            #name, #local_name, #parent_key, #related::#foreign, #field,
+                        )
+                    },
+                }
+            }
+            Kind::MorphTo => unreachable!("`expand_morph_to` declares a `#[morph_to]` relation"),
+            Kind::HasOneThrough | Kind::HasManyThrough => {
+                let Through { first, second, hop } =
+                    self.through.as_ref().expect("`Attribute::parse` requires the paths");
+                let reaches = |relation: &&Self| relation.reaches_rows();
+                let Some(intermediate) = relations
+                    .iter()
+                    .find(|relation| relation.ident.unraw() == first.unraw())
+                    .filter(reaches)
+                else {
+                    return Err(syn::Error::new_spanned(
+                        first,
+                        format!(
+                            "`#[{}]` reaches the intermediate model through a `#[has_one]`, `#[has_many]`, \
+                             `#[morph_one]`, or `#[morph_many]` relation of `{model}` without `of_many`, and `{}` isn't one",
+                            self.kind.attribute(),
+                            first.unraw()
+                        ),
+                    ));
+                };
+                let first = intermediate.definition(model, columns, key, relations)?;
+                let intermediate = &intermediate.related;
+                let hop = quote_spanned!(second.span()=> ::laravel::model::__hop::<#intermediate, #related, _, _>(#second, #hop()));
                 quote! {
-                    ::laravel::model::Definition::<#model, #related, #local_ty, #ty>::has(
-                        #name, #local_name, #parent_key, #related::#foreign, #field,
+                    ::laravel::model::Definition::<#model, #related, _, #ty>::through(#name, &#first, #hop, #field)
+                }
+            }
+            Kind::MorphToMany | Kind::MorphedByMany => {
+                let path = self.morph_to.as_ref().expect("`options` requires the path");
+                let model_trait = quote!(::laravel::model::Model);
+                let option = |name: &str, default: String| {
+                    let value = self.option(name).map_or(default, LitStr::value);
+                    LitStr::new(&value, ident.span())
+                };
+                // The model whose morph name the rows hold: this one for `#[morph_to_many]`, the
+                // related one for `#[morphed_by_many]`.
+                let morphed = if self.kind == Kind::MorphToMany {
+                    quote!(#model)
+                } else {
+                    quote!(#related)
+                };
+                let join = self.join.as_ref().map_or_else(|| quote!(_), |join| quote!(#join));
+                let table = if self.kind == Kind::MorphToMany {
+                    let related_column = option("related_column", format!("{related_name}_id"));
+                    quote_spanned!(path.span()=> ::laravel::model::JoinTable::morph_to_many::<#join, #morphed, _>(#path, #related_column))
+                } else {
+                    let parent_column = option("parent_column", format!("{parent}_id"));
+                    quote_spanned!(path.span()=> ::laravel::model::JoinTable::morphed_by_many::<#join, #morphed, _>(#path, #parent_column))
+                };
+                let key_ident = &key.ident;
+                quote! {
+                    ::laravel::model::Definition::<#model, #related, <#model as #model_trait>::Key, #ty>::belongs_to_many(
+                        #name,
+                        #table,
+                        <#model as #model_trait>::META.key.name(),
+                        |__laravel_model| ::core::option::Option::Some(&__laravel_model.#key_ident),
+                        <#related as #model_trait>::META.key.name(),
+                        #field,
                     )
                 }
             }
@@ -519,7 +912,7 @@ impl Relation {
                 };
                 let mut names = [parent.clone(), related_name.clone()];
                 names.sort();
-                let table = option("table", names.join("_"));
+                let model_trait = quote!(::laravel::model::Model);
                 let parent_column = option("parent_column", format!("{parent}_id"));
                 let related_column = option("related_column", format!("{related_name}_id"));
                 if parent_column.value() == related_column.value() {
@@ -533,16 +926,29 @@ impl Relation {
                         ),
                     ));
                 }
+                let table = match &self.join {
+                    Some(join) => {
+                        if let Some(table) = self.option("table") {
+                            return Err(syn::Error::new_spanned(
+                                table,
+                                format!(
+                                    "`{}` reads its join table from `#[join_row(table)]` on its join row; remove `table`",
+                                    ident.unraw()
+                                ),
+                            ));
+                        }
+                        quote!(::laravel::model::JoinTable::of::<#join>(#parent_column, #related_column))
+                    }
+                    None => {
+                        let table = option("table", names.join("_"));
+                        quote!(::laravel::model::JoinTable::new(#table, #parent_column, #related_column))
+                    }
+                };
                 let key_ident = &key.ident;
-                let model_trait = quote!(::laravel::model::Model);
                 quote! {
                     ::laravel::model::Definition::<#model, #related, <#model as #model_trait>::Key, #ty>::belongs_to_many(
                         #name,
-                        ::laravel::model::JoinTable {
-                            table: #table,
-                            parent_column: #parent_column,
-                            related_column: #related_column,
-                        },
+                        #table,
                         <#model as #model_trait>::META.key.name(),
                         |__laravel_model| ::core::option::Option::Some(&__laravel_model.#key_ident),
                         <#related as #model_trait>::META.key.name(),
@@ -553,38 +959,74 @@ impl Relation {
         })
     }
 
-    /// For the `#[belongs_to]` relation that scopes route bindings to its related model, the
-    /// statement of `RouteModel::__find_in_route` that narrows `query` to the rows of the related
-    /// model that an earlier route parameter names.
-    pub(crate) fn route_scope(&self, columns: &[Column], relations: &[Self]) -> syn::Result<Option<TokenStream>> {
-        if !self.scopes_bindings(relations) {
+    /// The hidden method that scopes a nested route binding through this relation, and the
+    /// registration that lets the child's binding find it: the parent's query of its related rows,
+    /// or, for a `#[belongs_to]`, the child's rows whose foreign key holds the parent's key.
+    pub(crate) fn route_scope(
+        &self,
+        model: &Ident,
+        columns: &[Column],
+    ) -> syn::Result<Option<(TokenStream, TokenStream)>> {
+        // A relation that picks one of many rows doesn't say which rows a parent owns.
+        if self.kind == Kind::MorphTo || self.of_many.is_some() {
             return Ok(None);
         }
-        let foreign = &self.foreign_key(columns)?.name;
-        let owner = self.owner()?;
+        let field = self.ident.unraw().to_string();
+        let related = &self.related;
+        let method = format_ident!("__laravel_route_scope_{field}");
+        let name = format!("{model}::{field}");
+        let parameter = quote!(::laravel::routing::__Parameter);
+        let scope = quote! {
+            ::core::pin::Pin<::std::boxed::Box<
+                dyn ::core::future::Future<
+                    Output = ::laravel::Result<::std::boxed::Box<dyn ::core::any::Any + ::core::marker::Send>>,
+                > + ::core::marker::Send + 'a,
+            >>
+        };
+        let (child, parent, side, body) = if self.kind == Kind::BelongsTo {
+            let foreign = &self.foreign_key(columns)?.name;
+            let owner = self.owner()?;
+            let static_name = self.static_name(model);
+            let body = quote! {
+                ::laravel::model::__scope_owned::<#model, #related, _>(
+                    #static_name, #foreign, #owner, __laravel_parent, __laravel_grandparents,
+                )
+            };
+            (quote!(#model), quote!(#related), quote!(Child), body)
+        } else {
+            let static_name = self.static_name(model);
+            let body = quote! {
+                ::laravel::model::__scope_through::<#model, #related>(#static_name, __laravel_parent, __laravel_grandparents)
+            };
+            (quote!(#related), quote!(#model), quote!(Parent), body)
+        };
 
-        Ok(Some(quote! {
-            let __laravel_query = ::laravel::model::__owned_by(__laravel_query, #foreign, #owner, __laravel_parents).await?;
-        }))
-    }
+        let method_tokens = quote! {
+            #[doc(hidden)]
+            fn #method<'a>(
+                __laravel_parent: &'a #parameter,
+                __laravel_grandparents: &'a [#parameter],
+            ) -> #scope {
+                #body
+            }
+        };
+        let filtered = self.filter.is_some();
+        let registration = quote! {
+            ::laravel::__inventory::submit! {
+                ::laravel::model::__RouteScope {
+                    child: ::core::any::TypeId::of::<#child>,
+                    parent: ::core::any::TypeId::of::<#parent>,
+                    parent_parameter: <#parent as ::laravel::routing::RouteModel>::PARAMETER,
+                    side: ::laravel::model::__Side::#side,
+                    field: #field,
+                    name: #name,
+                    filtered: #filtered,
+                    query: #model::#method,
+                }
+            }
+        };
 
-    /// Whether this relation scopes route bindings to its related model. Of the model's
-    /// `#[belongs_to]` relations to one model, only one does: the one named after that model, such
-    /// as `user` for `User`, or else the first.
-    fn scopes_bindings(&self, relations: &[Self]) -> bool {
-        if self.kind != Kind::BelongsTo {
-            return false;
-        }
-        let mut rivals = relations
-            .iter()
-            .filter(|other| other.kind == Kind::BelongsTo && other.related_name == self.related_name);
-        let parameter = snake_case(&self.related_name);
-        let scoping = rivals
-            .clone()
-            .find(|other| other.ident.unraw() == parameter)
-            .or_else(|| rivals.next());
-
-        scoping.is_some_and(|scoping| std::ptr::eq(scoping, self))
+        Ok(Some((method_tokens, registration)))
     }
 
     /// The related model's column that a `#[belongs_to]` relation's foreign key holds.
@@ -638,26 +1080,139 @@ impl Relation {
     }
 }
 
-/// The options of a relation attribute, such as `#[has_many(foreign_key = "author_id")]`.
-fn options(kind: Kind, attr: &syn::Attribute) -> syn::Result<Vec<(String, LitStr)>> {
-    let mut options: Vec<(String, LitStr)> = Vec::new();
-    if let Meta::Path(_) = attr.meta {
-        return Ok(options);
-    }
-    attr.parse_nested_meta(|meta| {
-        let option = meta.path.get_ident().map(ToString::to_string).unwrap_or_default();
-        if !kind.options().contains(&option.as_str()) {
-            let names: Vec<String> = kind.options().iter().map(|name| format!("`{name}`")).collect();
-            return Err(meta.error(format!("`#[{}]` takes {}", kind.attribute(), names.join(", "))));
-        }
-        if options.iter().any(|(existing, _)| *existing == option) {
-            return Err(meta.error(format!("`{option}` is given twice")));
-        }
-        options.push((option, meta.value()?.parse()?));
-        Ok(())
-    })?;
+/// A relation attribute's options, each with its value.
+type Options = Vec<(String, LitStr)>;
 
-    Ok(options)
+/// What a relation attribute holds: the paths it names first, such as `Comment::commentable` in
+/// `#[morph_many(Comment::commentable)]`, its options, such as `foreign_key = "author_id"`, its
+/// `latest_of_many`, `oldest_of_many`, or `of_many` option, and its `filter`.
+struct Attribute {
+    options: Options,
+    paths: Vec<syn::Path>,
+    of_many: Option<OfMany>,
+    filter: Option<syn::Expr>,
+}
+
+impl Attribute {
+    fn parse(kind: Kind, attr: &syn::Attribute) -> syn::Result<Self> {
+        let mut parsed = Self {
+            options: Vec::new(),
+            paths: Vec::new(),
+            of_many: None,
+            filter: None,
+        };
+        let missing = || {
+            let message = match kind {
+                Kind::MorphToMany | Kind::MorphedByMany => format!(
+                    "`#[{0}]` names the join row's `MorphKey` field, as in `#[{0}(Tagging::taggable)]`",
+                    kind.attribute()
+                ),
+                Kind::HasOneThrough => format!(
+                    "`#[{}]` names this model's relation to the intermediate model, then that model's relation to \
+                     the related one, as in `#[has_one_through(Mechanic::car, Car::owner)]`",
+                    kind.attribute()
+                ),
+                Kind::HasManyThrough => format!(
+                    "`#[{}]` names this model's relation to the intermediate models, then their relation to the \
+                     related ones, as in `#[has_many_through(Project::environments, Environment::deployments)]`",
+                    kind.attribute()
+                ),
+                _ => format!(
+                    "`#[{0}]` names the related model's `#[morph_to]` relation, as in `#[{0}(Comment::commentable)]`",
+                    kind.attribute()
+                ),
+            };
+            syn::Error::new_spanned(attr, message)
+        };
+        if let Meta::Path(_) = attr.meta {
+            if kind.paths() > 0 {
+                return Err(missing());
+            }
+            return Ok(parsed);
+        }
+        attr.parse_nested_meta(|meta| {
+            let option = meta.path.get_ident().map(ToString::to_string).unwrap_or_default();
+            let is_option = kind.options().contains(&option.as_str());
+            let leading = parsed.options.is_empty() && parsed.of_many.is_none() && parsed.filter.is_none();
+            if leading && parsed.paths.len() < kind.paths() && !is_option && !meta.input.peek(Token![=]) {
+                parsed.paths.push(syn::parse2(meta.path.to_token_stream())?);
+                return Ok(());
+            }
+            if kind.options().is_empty() {
+                return Err(meta.error(format!("`#[{}]` takes no options", kind.attribute())));
+            }
+            if !is_option {
+                let names: Vec<String> = kind.options().iter().map(|name| format!("`{name}`")).collect();
+                return Err(meta.error(format!("`#[{}]` takes {}", kind.attribute(), names.join(", "))));
+            }
+            if [LATEST, OLDEST, OF_MANY].contains(&option.as_str()) {
+                if parsed.of_many.is_some() {
+                    return Err(meta.error(format!(
+                        "`{LATEST}`, `{OLDEST}`, and `{OF_MANY}` each pick the row this relation holds; give one"
+                    )));
+                }
+                parsed.of_many = Some(of_many(&option, &meta)?);
+                return Ok(());
+            }
+            if option == FILTER {
+                if parsed.filter.is_some() {
+                    return Err(meta.error(format!(
+                        "`{FILTER}` is given twice; join the conditions with `&`, as in `filter = a & b`"
+                    )));
+                }
+                parsed.filter = Some(meta.value()?.parse()?);
+                return Ok(());
+            }
+            if parsed.options.iter().any(|(existing, _)| *existing == option) {
+                return Err(meta.error(format!("`{option}` is given twice")));
+            }
+            parsed.options.push((option, meta.value()?.parse()?));
+            Ok(())
+        })?;
+        if parsed.paths.len() < kind.paths() {
+            return Err(missing());
+        }
+
+        Ok(parsed)
+    }
+}
+
+/// A `latest_of_many` or `oldest_of_many` option, alone or with ` = Order::created_at`, or an
+/// `of_many(Order::price, max)` option.
+fn of_many(option: &str, meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<OfMany> {
+    if option != OF_MANY {
+        let column = if meta.input.peek(Token![=]) {
+            Some(meta.value()?.parse()?)
+        } else {
+            None
+        };
+        return Ok(OfMany {
+            max: option == LATEST,
+            column,
+        });
+    }
+    let usage = "`of_many` takes a column of the related model and `max` or `min`, as in `of_many(Order::price, max)`";
+    if !meta.input.peek(syn::token::Paren) {
+        return Err(meta.error(usage));
+    }
+    let content;
+    syn::parenthesized!(content in meta.input);
+    let column: syn::Path = content.parse()?;
+    content.parse::<Token![,]>()?;
+    let aggregate: Ident = content.parse()?;
+    let max = match aggregate.to_string().as_str() {
+        "max" => true,
+        "min" => false,
+        _ => return Err(syn::Error::new_spanned(aggregate, usage)),
+    };
+    if !content.is_empty() {
+        return Err(content.error(usage));
+    }
+
+    Ok(OfMany {
+        max,
+        column: Some(column),
+    })
 }
 
 /// Fail for `#[serde(rename)]`, which serde ignores on the flattened field that holds a relation.
@@ -682,14 +1237,22 @@ fn reject_rename(field: &Field, name: &str) -> syn::Result<()> {
 fn related(ty: &Type, kind: Kind) -> syn::Result<(TokenStream, String, bool)> {
     let wrong = || {
         let expected = match kind {
-            Kind::BelongsTo | Kind::HasOne => format!("`{0}<Model>` or `{0}<Option<Model>>`", kind.field_type()),
-            Kind::HasMany | Kind::BelongsToMany => format!("`{}<Model>`", kind.field_type()),
+            Kind::BelongsTo | Kind::HasOne | Kind::MorphOne | Kind::HasOneThrough => {
+                format!("`{0}<Model>` or `{0}<Option<Model>>`", kind.field_type())
+            }
+            Kind::MorphTo => format!("`{0}<MorphEnum>` or `{0}<Option<MorphEnum>>`", kind.field_type()),
+            Kind::HasMany | Kind::MorphMany | Kind::HasManyThrough => format!("`{}<Model>`", kind.field_type()),
+            Kind::BelongsToMany | Kind::MorphToMany | Kind::MorphedByMany => {
+                format!("`{0}<Model>` or `{0}<Model, JoinRow>`", kind.field_type())
+            }
         };
         syn::Error::new_spanned(ty, format!("a `#[{}]` field's type is {expected}", kind.attribute()))
     };
     let inner = syntax::type_argument(ty, kind.field_type()).ok_or_else(wrong)?;
     let (related, optional) = match syntax::option_inner(inner) {
-        Some(_) if matches!(kind, Kind::HasMany | Kind::BelongsToMany) => return Err(wrong()),
+        Some(_) if matches!(kind, Kind::HasMany | Kind::MorphMany | Kind::HasManyThrough) || kind.is_many_to_many() => {
+            return Err(wrong());
+        }
         Some(related) => (related, true),
         None => (inner, false),
     };
@@ -702,4 +1265,29 @@ fn related(ty: &Type, kind: Kind) -> syn::Result<(TokenStream, String, bool)> {
         .unwrap_or_default();
 
     Ok((related.to_token_stream(), name, optional))
+}
+
+/// The second type argument of a `#[belongs_to_many]` field's type, its join row.
+fn join_row(ty: &Type, kind: Kind) -> syn::Result<Option<TokenStream>> {
+    let Type::Path(path) = ty else { return Ok(None) };
+    let Some(segment) = path.path.segments.last() else {
+        return Ok(None);
+    };
+    let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+        return Ok(None);
+    };
+    let Some(argument) = arguments.args.iter().nth(1) else {
+        return Ok(None);
+    };
+    match (kind, argument) {
+        (kind, syn::GenericArgument::Type(join)) if kind.is_many_to_many() => Ok(Some(join.to_token_stream())),
+        _ => Err(syn::Error::new_spanned(
+            argument,
+            format!(
+                "only a many-to-many field takes a second type parameter, its join row; a `#[{}]` field's type is `{}<Model>`",
+                kind.attribute(),
+                kind.field_type()
+            ),
+        )),
+    }
 }

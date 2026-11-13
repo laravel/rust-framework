@@ -65,7 +65,6 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 
 #[model]
-#[derive(Clone, Debug, Serialize)]
 pub struct Post {
     pub id: i64,
     pub title: String,

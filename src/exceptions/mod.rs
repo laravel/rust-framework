@@ -13,10 +13,13 @@
 //! middleware. Headers returned alongside an error, such as
 //! `([(header::RETRY_AFTER, "60")], abort(429))`, stay on the response.
 //!
-//! A client error's message is the message of the error that set its status:
-//! the `abort` message, or the message of the error whose type has the status.
-//! [Context](crate::Error::context) is left out. A failure's message is
-//! "Server Error" outside debug mode.
+//! Responses follow Laravel Classic. A JSON client error's message is the
+//! message of the error that set its status: the `abort` message, or the
+//! message of the error whose type has the status.
+//! [Context](crate::Error::context) is left out. Outside debug mode, a
+//! failure's message is "Server Error", unless `abort_with` raised it. An
+//! error page shows the status's reason, such as "Not Found", and a `403`
+//! shows its message.
 //!
 //! An error view for the status, such as `errors/404`, takes precedence over
 //! one for its class, such as `errors/4xx`. When no view matches, or the view
@@ -504,8 +507,11 @@ impl ExceptionHandler {
         request: &Request,
     ) -> Response {
         let is_failure = status.is_server_error();
-        // Context is for developers, so a client error shows the message of the error that set its status...
+        // As in Laravel Classic, an error raised for the user shows its message, and any other failure
+        // doesn't. Context is for developers, so a client error shows the message of the error that set
+        // its status...
         let message = match (is_failure, cause) {
+            (true, _) if !self.debug && error.is_abort() => error.without_context().to_string(),
             (true, _) if !self.debug => "Server Error".to_owned(),
             (true, _) => error.to_string(),
             (false, Some(cause)) => cause.to_string(),
@@ -524,7 +530,7 @@ impl ExceptionHandler {
                 body["causes"] = error
                     .chain()
                     .skip(1)
-                    .map(|cause| Value::from(cause.to_string()))
+                    .map(|cause| Value::from(crate::error::message(cause)))
                     .collect();
             }
 
@@ -534,6 +540,13 @@ impl ExceptionHandler {
         if self.debug && is_failure {
             return (status, Html(page::debug(error, status, request))).into_response();
         }
+
+        // A page shows the status's reason, as Laravel Classic's error views do, and a `403` its message...
+        let message = if status == StatusCode::FORBIDDEN {
+            message
+        } else {
+            crate::error::reason(status).to_owned()
+        };
 
         if let Some(pages) = request.extension::<ErrorPages>() {
             return (pages.0)(status, &message);
@@ -564,7 +577,7 @@ fn origin(error: &Error) -> Option<(&str, u32)> {
 }
 
 pub(crate) fn log(error: &Error, console_rendered: bool) {
-    let causes: Vec<String> = error.chain().skip(1).map(ToString::to_string).collect();
+    let causes: Vec<String> = error.chain().skip(1).map(crate::error::message).collect();
     tracing::error!(
         error = %error,
         r#type = error.type_name(),

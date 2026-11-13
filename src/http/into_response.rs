@@ -68,6 +68,7 @@ pub trait IntoResponse: Sized {
     ///
     /// let response = Json(["ok"]).with_cookie(("theme", "dark"));
     /// ```
+    #[track_caller]
     fn with_cookie(self, cookie: impl Into<crate::cookie::Cookie>) -> Response {
         self.into_response().with_cookie(cookie)
     }
@@ -80,6 +81,7 @@ pub trait IntoResponse: Sized {
     ///
     /// let response = "Signed out".without_cookie("remember");
     /// ```
+    #[track_caller]
     fn without_cookie(self, cookie: impl Into<crate::cookie::Removal>) -> Response {
         self.into_response().without_cookie(cookie)
     }
@@ -141,7 +143,6 @@ macro_rules! from_axum {
 
 from_axum!(
     (),
-    Infallible,
     StatusCode,
     HeaderMap,
     http::response::Parts,
@@ -162,6 +163,12 @@ from_axum!(
 
 #[cfg(feature = "inertia")]
 from_axum!(::inertia::Response);
+
+impl IntoResponse for Infallible {
+    fn into_response(self) -> Response {
+        match self {}
+    }
+}
 
 impl<T: Serialize> IntoResponse for axum::Json<T> {
     fn into_response(self) -> Response {

@@ -268,6 +268,8 @@ pub async fn show(post: Post) -> String {
 }
 ```
 
+To find the post by another field, name it after a colon, as in `/blog/{post:slug}`. See [Customizing the key](models.md#customizing-the-key).
+
 To find a model outside a handler's arguments, such as in middleware, call `request.model` with the parameter's name:
 
 ```rust

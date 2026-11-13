@@ -37,9 +37,11 @@ pub(crate) mod url;
 pub use self::files::Routing;
 pub(crate) use self::handler::HandlerId;
 pub use self::handler::{__debug, Handler, RouteHandler};
+#[doc(hidden)]
+pub use self::model::__Parameter;
 pub(crate) use self::model::find as find_model;
 #[cfg(feature = "database")]
-pub(crate) use self::model::find_parent as find_parent_model;
+pub(crate) use self::model::find_at as find_model_at;
 pub use self::model::{Bound, RouteModel};
 pub use self::params::Params;
 pub(crate) use self::params::parse as parse_params;

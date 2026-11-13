@@ -181,7 +181,7 @@ enum Operand {
 impl Compiler<'_> {
     fn select(&mut self, query: &Select) -> Result<()> {
         if query.lock.is_some() && !query.unions.is_empty() {
-            return Err(crate::abort_with(500, "a query with a `union` can't lock rows"));
+            return Err(crate::error::fail("a query with a `union` can't lock rows"));
         }
         if query.unions.is_empty() {
             self.select_body(query)?;
@@ -913,8 +913,7 @@ impl Compiler<'_> {
 
     fn json_has_key(&mut self, expr: &Expr) -> Result<()> {
         let Some((last, parent)) = column_json_path(expr).split_last() else {
-            return Err(crate::abort_with(
-                500,
+            return Err(crate::error::fail(
                 "`json_has_key` needs a column with a JSON path, such as `col(\"options->theme\")`",
             ));
         };
@@ -959,7 +958,7 @@ impl Compiler<'_> {
     /// `match` is both: a score, which is true when it isn't zero.
     fn search(&mut self, search: &Search, relevance: bool) -> Result<()> {
         if search.columns.is_empty() {
-            return Err(crate::abort_with(500, "`db::search` needs at least one column"));
+            return Err(crate::error::fail("`db::search` needs at least one column"));
         }
         match self.driver {
             Driver::Postgres => {
@@ -1006,8 +1005,7 @@ impl Compiler<'_> {
                 self.sql.push(')');
             }
             Driver::Sqlite => {
-                return Err(crate::abort_with(
-                    500,
+                return Err(crate::error::fail(
                     "full-text search runs only on PostgreSQL and MySQL, not SQLite",
                 ));
             }
@@ -1237,8 +1235,7 @@ impl Compiler<'_> {
             match self.driver {
                 Driver::Postgres | Driver::Sqlite if rows.len() == 1 => self.sql.push_str(" default values"),
                 Driver::Postgres | Driver::Sqlite => {
-                    return Err(crate::abort_with(
-                        500,
+                    return Err(crate::error::fail(
                         "an insert of several rows needs at least one column",
                     ));
                 }
@@ -1277,10 +1274,10 @@ impl Compiler<'_> {
             }
             Conflict::Update { unique_by, updates } => {
                 if unique_by.is_empty() {
-                    return Err(crate::abort_with(500, "`upsert` needs at least one `unique_by` column"));
+                    return Err(crate::error::fail("`upsert` needs at least one `unique_by` column"));
                 }
                 if updates.0.is_empty() {
-                    return Err(crate::abort_with(500, "`upsert` needs at least one column to update"));
+                    return Err(crate::error::fail("`upsert` needs at least one column to update"));
                 }
                 match self.driver {
                     Driver::Postgres | Driver::Sqlite => {
@@ -1305,7 +1302,7 @@ impl Compiler<'_> {
                 self.identifier(column);
             }
             Returning::Row if self.driver.returns_inserted_rows() => self.sql.push_str(" returning *"),
-            Returning::Row => return Err(crate::abort_with(500, "MySQL can't return an inserted row")),
+            Returning::Row => return Err(crate::error::fail("MySQL can't return an inserted row")),
         }
 
         Ok(())
@@ -1323,7 +1320,7 @@ impl Compiler<'_> {
                         ..
                     }) => name,
                     ExprKind::Json(_) => return Err(json_insert()),
-                    _ => return Err(crate::abort_with(500, "`insert_using` columns must be column names")),
+                    _ => return Err(crate::error::fail("`insert_using` columns must be column names")),
                 };
                 self.separator(index, ", ");
                 self.identifier(name);
@@ -1337,7 +1334,7 @@ impl Compiler<'_> {
     fn update(&mut self, query: &Select, values: &Values) -> Result<()> {
         single_table("update", query)?;
         if values.0.is_empty() {
-            return Err(crate::abort_with(500, "`update` needs at least one column"));
+            return Err(crate::error::fail("`update` needs at least one column"));
         }
         self.sql.push_str("update ");
         self.table("update", &query.from, true)?;
@@ -1382,10 +1379,9 @@ impl Compiler<'_> {
             alias: table_alias,
         } = &source.0
         else {
-            return Err(crate::abort_with(
-                500,
-                format!("`{statement}` needs a table, not a subquery or raw SQL"),
-            ));
+            return Err(crate::error::fail(format!(
+                "`{statement}` needs a table, not a subquery or raw SQL"
+            )));
         };
         self.sql.push_str(&name.quoted(self.driver));
         if let Some(table_alias) = table_alias.as_ref().filter(|_| alias) {
@@ -1399,7 +1395,7 @@ impl Compiler<'_> {
     /// Copy raw SQL, writing this driver's placeholder for each captured value.
     fn raw(&mut self, raw: &Raw) -> Result<()> {
         if raw.empty_list {
-            return Err(crate::abort_with(500, "a `{...values}` list in `db::raw!` is empty"));
+            return Err(crate::error::fail("a `{...values}` list in `db::raw!` is empty"));
         }
         for part in &raw.parts {
             match part {
@@ -1442,11 +1438,11 @@ fn widened(value: Value<'static>) -> Value<'static> {
 fn assigned_name(column: &ColumnRef) -> Result<&str> {
     column
         .named()
-        .ok_or_else(|| crate::abort_with(500, "can't assign a value to `*`"))
+        .ok_or_else(|| crate::error::fail("can't assign a value to `*`"))
 }
 
 fn json_insert() -> crate::Error {
-    crate::abort_with(500, "insert columns can't have JSON paths")
+    crate::error::fail("insert columns can't have JSON paths")
 }
 
 /// The JSON path of an expression, empty unless it's a path into a JSON column.
@@ -1482,10 +1478,9 @@ fn json_key(key: &str) -> Result<&str> {
         return Ok(key);
     }
 
-    Err(crate::abort_with(
-        500,
-        format!("JSON path key `{key}` must contain only letters, digits, `_`, and `-`"),
-    ))
+    Err(crate::error::fail(format!(
+        "JSON path key `{key}` must contain only letters, digits, `_`, and `-`"
+    )))
 }
 
 /// The PostgreSQL text search configuration of a search or a full-text index, `english` unless one
@@ -1501,47 +1496,43 @@ pub(crate) fn sql_name(name: &str) -> Result<&str> {
         return Ok(name);
     }
 
-    Err(crate::abort_with(
-        500,
-        format!("`{name}` must contain only letters, digits, and `_`"),
-    ))
+    Err(crate::error::fail(format!(
+        "`{name}` must contain only letters, digits, and `_`"
+    )))
 }
 
 fn vectors_unsupported() -> crate::Error {
-    crate::abort_with(
-        500,
-        "vectors run only on PostgreSQL with pgvector and on MariaDB 11.7 or later",
-    )
+    crate::error::fail("vectors run only on PostgreSQL with pgvector and on MariaDB 11.7 or later")
 }
 
 fn search_mode_error(mode: &str, driver: &str) -> crate::Error {
-    crate::abort_with(500, format!("`{mode}` full-text search runs only on {driver}"))
+    crate::error::fail(format!("`{mode}` full-text search runs only on {driver}"))
 }
 
 /// Updates and deletes change one table's filtered rows, so they reject every clause that would
 /// choose other rows.
 fn single_table(statement: &str, query: &Select) -> Result<()> {
-    if query.joins.is_empty()
-        && query.having.is_empty()
-        && query.unions.is_empty()
-        && query.order_by.is_empty()
-        && query.limit.is_none()
-        && query.offset.is_none()
-    {
-        return Ok(());
+    let clause = [
+        (!query.joins.is_empty(), "a join"),
+        (!query.having.is_empty(), "`having`"),
+        (!query.unions.is_empty(), "`union`"),
+        (!query.order_by.is_empty(), "`order_by`"),
+        (query.limit.is_some(), "`limit`"),
+        (query.offset.is_some(), "`offset`"),
+    ]
+    .into_iter()
+    .find_map(|(used, clause)| used.then_some(clause));
+    match clause {
+        None => Ok(()),
+        Some(clause) => Err(crate::error::fail(format!(
+            "`{statement}` can't use {clause}; filter with a subquery instead"
+        ))),
     }
-
-    Err(crate::abort_with(
-        500,
-        format!(
-            "`{statement}` can't use joins, `having`, `union`, `order_by`, `limit`, or `offset`; filter with a subquery instead"
-        ),
-    ))
 }
 
 fn different_columns(index: usize) -> crate::Error {
-    crate::abort_with(
-        500,
-        format!("row {} of the insert has different columns than row 1", index + 1),
-    )
+    crate::error::fail(format!(
+        "row {} of the insert has different columns than row 1",
+        index + 1
+    ))
 }

@@ -18,7 +18,6 @@ use crate::queue_batches::create_batch_tables;
 use crate::support::TempDir;
 
 #[model]
-#[derive(Clone, Debug)]
 pub struct User {
     pub id: i64,
     pub name: String,
@@ -28,7 +27,6 @@ pub struct User {
 }
 
 #[model]
-#[derive(Clone, Debug)]
 pub struct Post {
     pub id: i64,
     pub user_id: i64,

@@ -35,7 +35,9 @@
 //! queue already accepted. The dispatcher evaluates the event's condition, channels, name, and
 //! payload once, and stores them in the delivery job, so every attempt publishes the same values.
 //! Credentials come from the worker's configuration. Delivery jobs allow three attempts, with
-//! one-second and five-second backoffs, and store the payload in queue storage. The `sync` queue
+//! one-second and five-second backoffs, and store the payload in queue storage. When Reverb
+//! refuses a broadcast with a `4xx` status other than `408`, `409`, or `429`, such as a `401` for
+//! a wrong secret, the job fails without another attempt. The `sync` queue
 //! connection publishes in the dispatching process. The `log` and `discard` connections follow
 //! the same queue and transaction rules, and issue no subscription grants.
 //!
@@ -194,13 +196,10 @@ impl Channel {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"_-=@,.;".contains(&byte))
         {
-            return Err(crate::abort_with(
-                500,
-                format!(
-                    "the broadcast channel `{prefix}{}` must contain ASCII letters, digits, or _ - = @ , . ;, up to 200 bytes including its prefix",
-                    name.escape_debug()
-                ),
-            ));
+            return Err(crate::error::fail(format!(
+                "the broadcast channel `{prefix}{}` must contain ASCII letters, digits, or _ - = @ , . ;, up to 200 bytes including its prefix",
+                name.escape_debug()
+            )));
         }
         Ok(Self { kind, name })
     }
@@ -468,20 +467,16 @@ impl Message {
     /// A message with a checked event name and an object payload, before a socket is excluded.
     fn new(name: String, channels: Vec<String>, payload: impl Serialize) -> Result<Self> {
         if name.is_empty() || name.len() > 200 || name.starts_with("pusher:") || name.chars().any(char::is_control) {
-            return Err(crate::abort_with(
-                500,
-                format!(
-                    "the broadcast event name `{}` must contain 1 to 200 bytes, no control characters, and can't start with `pusher:`",
-                    name.escape_debug()
-                ),
-            ));
+            return Err(crate::error::fail(format!(
+                "the broadcast event name `{}` must contain 1 to 200 bytes, no control characters, and can't start with `pusher:`",
+                name.escape_debug()
+            )));
         }
         let payload = serde_json::to_value(payload)?;
         if !payload.is_object() {
-            return Err(crate::abort_with(
-                500,
-                format!("a broadcast payload must be a JSON object, not `{payload}`"),
-            ));
+            return Err(crate::error::fail(format!(
+                "a broadcast payload must be a JSON object, not `{payload}`"
+            )));
         }
 
         Ok(Self {
@@ -510,14 +505,14 @@ impl Job for Delivery {
             .backoff([Duration::from_secs(1), Duration::from_secs(5)])
     }
 
-    async fn handle(self, _: &Attempt) -> Result<()> {
+    async fn handle(self, attempt: &Attempt) -> Result<()> {
         let config = crate::config();
         let connection = config
             .broadcasting
             .connection(&self.connection)
-            .map_err(|error| crate::abort_with(500, error))?;
+            .map_err(|error| crate::error::fail(error))?;
 
-        publish(connection, &self.message).await
+        delivery::settle(attempt, publish(connection, &self.message).await)
     }
 }
 
@@ -626,9 +621,7 @@ fn deliver(
         let context = Context::expect("broadcast dispatch");
         let config = &context.config().broadcasting;
         let name = options.connection.unwrap_or_else(|| config.default.clone());
-        let connection = config
-            .connection(&name)
-            .map_err(|error| crate::abort_with(500, error))?;
+        let connection = config.connection(&name).map_err(|error| crate::error::fail(error))?;
         let queue = (!now)
             .then(|| {
                 let placement = &options.placement;

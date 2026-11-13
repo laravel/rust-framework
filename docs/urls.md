@@ -76,7 +76,7 @@ url::route(users::show, [("account", "acme"), ("user", "42")])?; // "http://acme
 <a name="models-and-your-own-types"></a>
 ### Models and your own types
 
-You'll often link to a [model](models.md), so you may pass the model itself. It fills the parameter with its key, or with the field its `route_key` names. This API handler returns a post with a link to its comments:
+You'll often link to a [model](models.md), so you may pass the model itself. It fills the parameter with its key, with the field its `route_key` names, or with the field the placeholder names, such as the slug for `{post:slug}`. This API handler returns a post with a link to its comments:
 
 ```rust
 use laravel::prelude::*;

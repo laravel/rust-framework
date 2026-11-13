@@ -2,7 +2,8 @@ use minijinja::value::{Kwargs, Rest, ValueKind};
 use minijinja::{Error, ErrorKind, Value};
 
 use crate::context::Context;
-use crate::routing::url::Params;
+use crate::routing::url::{Param, Params};
+use crate::url::RouteParam;
 
 /// The URL of the route whose handler's path ends with `name`, as in
 /// `route("posts::show", post)`. Positional arguments fill the route's
@@ -30,20 +31,37 @@ pub(super) fn route(name: &str, parameters: Rest<Value>, named: Kwargs) -> Resul
     Ok(destination.url())
 }
 
-fn param(value: &Value) -> Result<String, Error> {
+fn param(value: &Value) -> Result<Param<'static>, Error> {
     match value.kind() {
-        ValueKind::String | ValueKind::Number => Ok(value.to_string()),
-        ValueKind::Map => match value.get_attr("id")? {
-            id if matches!(id.kind(), ValueKind::String | ValueKind::Number) => Ok(id.to_string()),
-            _ => Err(Error::new(
-                ErrorKind::InvalidOperation,
-                "a route parameter given a map uses its `id`, which this one doesn't have: \
-                 pass the value itself, such as `post.slug`",
-            )),
-        },
+        ValueKind::String | ValueKind::Number | ValueKind::Map => Ok(Box::new(TemplateParam(value.clone()))),
         kind => Err(Error::new(
             ErrorKind::InvalidOperation,
             format!("a route parameter must be a string, a number or a map with an `id`, not {kind}"),
         )),
+    }
+}
+
+/// A string, a number, or a map, such as a post, which fills a placeholder with its `id`, or
+/// with the field that the placeholder names, as `{post:slug}` does.
+struct TemplateParam(Value);
+
+impl RouteParam for TemplateParam {
+    fn to_route_param(&self) -> String {
+        self.__to_route_field(None).unwrap_or_default()
+    }
+
+    fn __to_route_field(&self, field: Option<&str>) -> Result<String, String> {
+        if self.0.kind() != ValueKind::Map {
+            return Ok(self.0.to_string());
+        }
+        match self.0.get_attr(field.unwrap_or("id")) {
+            Ok(value) if matches!(value.kind(), ValueKind::String | ValueKind::Number) => Ok(value.to_string()),
+            _ => Err(match field {
+                None => "a route parameter given a map uses its `id`, which this one doesn't have: \
+                         pass the value itself, such as `post.slug`"
+                    .to_owned(),
+                Some(field) => format!("the map has no `{field}` for `{{..:{field}}}` to fill the placeholder with"),
+            }),
+        }
     }
 }

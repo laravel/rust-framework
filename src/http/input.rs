@@ -1,7 +1,6 @@
 use std::fmt;
 use std::sync::Arc;
 
-use http::StatusCode;
 use serde_json::{Map, Value};
 
 use crate::error::Error;
@@ -55,10 +54,9 @@ fn fields(form: &[u8]) -> impl Iterator<Item = (String, String)> {
 }
 
 pub fn too_many_fields(max_fields: usize) -> Error {
-    crate::abort_with(
-        StatusCode::PAYLOAD_TOO_LARGE,
-        format!("The form has more than {max_fields} fields (`SERVER_MAX_INPUT_VARS`)."),
-    )
+    crate::http::middleware::limits::post_too_large(format!(
+        "the form has more than {max_fields} fields (`SERVER_MAX_INPUT_VARS`)"
+    ))
 }
 
 pub fn parse_pairs(pairs: impl IntoIterator<Item = (String, String)>) -> Map<String, Value> {

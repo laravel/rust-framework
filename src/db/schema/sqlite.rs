@@ -86,10 +86,10 @@ async fn rebuild(
         .scalar::<String>()
         .await?
     else {
-        return Err(crate::abort_with(
-            500,
-            format!("SQLite has no table named `{}`", rebuild.table),
-        ));
+        return Err(crate::error::fail(format!(
+            "SQLite has no table named `{}`",
+            rebuild.table
+        )));
     };
     let dependents: Vec<String> = tx
         .query(format!(
@@ -122,12 +122,8 @@ async fn rebuild(
     }
     refuse_cascades(tx, location, &master, schema, table).await?;
 
-    let definition = Definition::parse(&sql).ok_or_else(|| {
-        crate::abort_with(
-            500,
-            format!("can't read the definition of SQLite table `{}`", rebuild.table),
-        )
-    })?;
+    let definition = Definition::parse(&sql)
+        .ok_or_else(|| crate::error::fail(format!("can't read the definition of SQLite table `{}`", rebuild.table)))?;
     let temporary = format!("__temp__{table}");
     let create = definition.rebuilt(
         &rebuild,
@@ -299,15 +295,12 @@ async fn refuse_cascades(
             quote(Driver::Sqlite, &other)
         );
         if tx.query(sql).at(location).scalar::<i64>().await? == Some(1) {
-            return Err(crate::abort_with(
-                500,
-                format!(
-                    "SQLite can't rebuild table `{table}` inside a transaction while rows in `{other}` reference \
+            return Err(crate::error::fail(format!(
+                "SQLite can't rebuild table `{table}` inside a transaction while rows in `{other}` reference \
                      it: dropping the old table would run their foreign keys' `on delete` actions, and SQLite \
                      can't turn foreign keys off until the transaction ends. Make the change outside the \
                      transaction"
-                ),
-            ));
+            )));
         }
     }
 
@@ -333,16 +326,15 @@ async fn rename_index(
         .scalar::<Option<String>>()
         .await?;
     let Some(sql) = sql else {
-        return Err(crate::abort_with(500, format!("SQLite has no index named `{from}`")));
+        return Err(crate::error::fail(format!("SQLite has no index named `{from}`")));
     };
     let Some(sql) = sql else {
-        return Err(crate::abort_with(
-            500,
-            format!("SQLite can't rename index `{from}`, because a table constraint created it"),
-        ));
+        return Err(crate::error::fail(format!(
+            "SQLite can't rename index `{from}`, because a table constraint created it"
+        )));
     };
     let renamed = renamed_index(&sql, to)
-        .ok_or_else(|| crate::abort_with(500, format!("can't read the definition of SQLite index `{from}`")))?;
+        .ok_or_else(|| crate::error::fail(format!("can't read the definition of SQLite index `{from}`")))?;
     let drop = format!(
         "drop index {}.{}",
         quote(Driver::Sqlite, schema),
@@ -412,10 +404,10 @@ impl<'s> Definition<'s> {
                 .iter_mut()
                 .find(|column| leading_name(column).eq_ignore_ascii_case(name))
             else {
-                return Err(crate::abort_with(
-                    500,
-                    format!("table `{}` has no column `{name}` to change", rebuild.table),
-                ));
+                return Err(crate::error::fail(format!(
+                    "table `{}` has no column `{name}` to change",
+                    rebuild.table
+                )));
             };
             if has_primary_key(column) && !has_primary_key(definition) {
                 if rebuild.drop_primary {
@@ -436,13 +428,10 @@ impl<'s> Definition<'s> {
             let count = constraints.len();
             constraints.retain(|constraint| !is_primary_key(constraint));
             if constraints.len() == count {
-                return Err(crate::abort_with(
-                    500,
-                    format!(
-                        "table `{}` has no primary key that SQLite can drop; an auto-incrementing column keeps its key",
-                        rebuild.table
-                    ),
-                ));
+                return Err(crate::error::fail(format!(
+                    "table `{}` has no primary key that SQLite can drop; an auto-incrementing column keeps its key",
+                    rebuild.table
+                )));
             }
         }
         for name in &rebuild.dropped {
@@ -451,10 +440,10 @@ impl<'s> Definition<'s> {
                 !constraint_name(constraint).is_some_and(|other| other.eq_ignore_ascii_case(name))
             });
             if constraints.len() == count {
-                return Err(crate::abort_with(
-                    500,
-                    format!("table `{}` has no foreign key or check named `{name}`", rebuild.table),
-                ));
+                return Err(crate::error::fail(format!(
+                    "table `{}` has no foreign key or check named `{name}`",
+                    rebuild.table
+                )));
             }
         }
 

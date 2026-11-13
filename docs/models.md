@@ -5,6 +5,7 @@
     - [Table and column names](#table-and-column-names)
     - [Primary keys](#primary-keys)
     - [Timestamps](#timestamps)
+    - [Column types of your own](#column-types-of-your-own)
 - [Retrieving models](#retrieving-models)
     - [Filtering with typed columns](#filtering-with-typed-columns)
     - [Ordering results](#ordering-results)
@@ -16,14 +17,17 @@
     - [Creating related models together](#creating-related-models-together)
     - [Building a create in steps](#building-a-create-in-steps)
     - [Finding or creating models](#finding-or-creating-models)
-    - [Upserts](#upserts)
+    - [Inserting many rows](#inserting-many-rows)
+    - [Replicating models](#replicating-models)
 - [Updating models](#updating-models)
     - [Updating only the fields a request sends](#updating-only-the-fields-a-request-sends)
     - [Incrementing a column](#incrementing-a-column)
     - [Building an update in steps](#building-an-update-in-steps)
+    - [Updating many rows](#updating-many-rows)
     - [Reloading from the database](#reloading-from-the-database)
 - [Deleting models](#deleting-models)
 - [Route model binding](#route-model-binding)
+    - [Customizing the key](#customizing-the-key)
     - [Nested models](#nested-models)
 - [Hooks](#hooks)
 - [Events](#events)
@@ -46,7 +50,6 @@ use laravel::time::Timestamp;
 use crate::models::User;
 
 #[model]
-#[derive(Clone, Debug, Serialize)]
 pub struct Post {
     pub id: i64,
     pub user_id: i64,
@@ -90,9 +93,9 @@ pub async fn index() -> laravel::Result<inertia::Response> {
 <a name="declaring-models"></a>
 ## Declaring models
 
-`#[model]` goes on a struct with named fields. A field's type decides how its column is read and written. Besides the usual integers, floats, `bool`, and `String`, a field may be a `Json<T>`, a `#[derive(db::Enum)]` enum, a `PasswordHash`, a `RememberToken`, a `Decimal`, a `Uuid` or `Ulid`, or one of the `laravel::time` types, the same types that [`db::FromRow`](database.md) reads. Wrap a field in `Option` when its column is nullable.
+`#[model]` goes on a struct with named fields. A field's type decides how its column is read and written. Besides the usual integers, floats, `bool`, and `String`, a field may be a `Json<T>`, a `PasswordHash`, a `RememberToken`, an [`Encrypted<T>`](encryption.md#encrypting-model-columns), a `Decimal`, a `Uuid` or `Ulid`, or one of the `laravel::time` types, the same types that [`db::FromRow`](database.md) reads. It may also be a [type of your own](#column-types-of-your-own), such as an `Email` or a `Plan` enum. Wrap a field in `Option` when its column is nullable.
 
-A model that derives `Serialize` includes every column when you send it to a page or return it as JSON. Mark the columns that must stay on the server `#[serde(skip)]`, as the skeleton's `User` does for its password and remember token. A `PasswordHash` and a `RememberToken` don't implement `Serialize`, so the model doesn't compile until you skip them.
+`#[model]` derives `Clone`, `Debug`, and `Serialize` for the struct, so don't derive them yourself. A model includes every column when you send it to a page or return it as JSON. Mark the columns that must stay on the server `#[serde(skip)]`, as the skeleton's `User` does for its password and remember token. A `PasswordHash`, a `RememberToken`, and an `Encrypted<T>` don't implement `Serialize`, so the model doesn't compile until you skip them. Derive `Deserialize` only when you read a model back from JSON, such as from the [cache](cache.md).
 
 <a name="table-and-column-names"></a>
 ### Table and column names
@@ -112,7 +115,6 @@ use laravel::model::model;
 use laravel::str::Uuid;
 
 #[model(table = "people", connection = "directory", route_key = "slug")]
-#[derive(Clone, Debug)]
 pub struct Person {
     #[key]
     pub uuid: Uuid,
@@ -121,6 +123,17 @@ pub struct Person {
     pub admin: bool,
 }
 ```
+
+To read models from another connection for one query, call `connection` on the query. A model remembers the connection it was read from, so its updates, deletes, `fresh`, and `refresh` run there, and so do the queries, creates, and eager loads of its relationships, unless the related model names its own connection:
+
+```rust
+let mut user = User::query().connection("archive").find_or_fail(id).await?;
+
+update!(user { name: "Taylor" }).await?;
+let posts = user.posts().get().await?;
+```
+
+`#[model]` keeps the connection in a hidden field, so a struct literal of a model ends with another model, as in `User { name: "Taylor".into(), ..user.clone() }`, and takes that model's connection.
 
 `#[model]` adds functions and methods to the struct, such as `query`, `find`, `create`, `update`, and `delete`, so a field can't take one of their names. To keep a column named `query`, give the field another name and add `#[column("query")]`.
 
@@ -136,12 +149,137 @@ The key field's type decides where a new row's key comes from. Most tables use a
 | `Ulid` | `create` generates a ULID |
 | `String` | The create must set the key |
 
+A key may also be a [`db::Newtype`](#column-types-of-your-own) over one of these types, such as `CustomerId(i64)`, so a customer's key can't be passed where an order's is expected. New keys come from the same place as the wrapped type's keys. The newtype needs `Eq`, `Hash`, and `Display`, besides the derives every column type needs.
+
 <a name="timestamps"></a>
 ### Timestamps
 
 When a model has `created_at` and `updated_at` fields, `create` sets both, and every update sets `updated_at`, so you don't need to set them yourself. The fields may be `Timestamp` or `Option<Timestamp>`, to match the columns that [`table.timestamps()`](schema.md#column-types) creates. A create or an update that does set a timestamp keeps your value, which lets an import keep the original times.
 
 A model query's `update`, `increment`, and `decrement` set `updated_at` too. Its `insert` sets no timestamps, and neither does a [`db::table`](queries.md) query, so set them yourself there.
+
+<a name="column-types-of-your-own"></a>
+### Column types of your own
+
+Many columns hold a value that means more than its storage type. An email address is a string, but a function that sends mail shouldn't accept a customer's name, and a balance in cents shouldn't add to a count of votes. Give each of those values a small type of its own, and the compiler catches the mix-up. A model field can hold the type directly, so the model reads and writes the column for you.
+
+Derive one of three traits on the type, depending on how the column stores it:
+
+| Derive | For | The column holds |
+| --- | --- | --- |
+| `db::Newtype` | A struct with one field, such as `Email(String)` or `Cents(i64)` | The field's value, in a column of the field's type |
+| `db::Enum` | An enum without fields, such as `Plan` | The variant's Serde name as text, such as `pro` |
+| `db::Json` | A struct, or an enum with fields, such as `Address` | JSON |
+
+Each type also needs `Clone`, `Debug`, and `Serialize`, because the model derives them, and `Deserialize`, which reads it from a request or a JSON column. Here's a customer whose columns use all three:
+
+```rust
+// src/models/customer.rs
+use laravel::db;
+use laravel::model::model;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Newtype)]
+pub struct Email(pub String);
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, db::Newtype)]
+pub struct Cents(pub i64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, db::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Plan {
+    Free,
+    Pro,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Json)]
+pub struct Address {
+    pub city: String,
+    pub country: String,
+}
+
+#[model]
+pub struct Customer {
+    pub id: i64,
+    pub email: Email,
+    pub balance: Cents,
+    pub credit: Option<Cents>,
+    pub plan: Plan,
+    pub address: Address,
+}
+```
+
+Create each column with the [schema type](schema.md#column-types) that stores it: `string` for `email` and `plan`, `big_integer` for `balance` and `credit`, and `json` for `address`. A model sent to a page or returned as JSON holds each value as Serde writes it: `Email` as `"taylor@laravel.com"`, `Cents` as `1500`, `Plan` as `"pro"`, and `Address` as an object.
+
+[Typed columns](#filtering-with-typed-columns) compare only with values of the column's type, so `Customer::balance.ge(Cents(1000))` compiles and `Customer::balance.ge(1000)` doesn't. A newtype over a `String` also matches text with `like`, `starts_with`, `ends_with`, and `contains`:
+
+```rust
+use crate::models::{Cents, Customer, Plan};
+
+let customers = Customer::query()
+    .filter(Customer::email.ends_with("@laravel.com") & Customer::plan.eq(Plan::Pro))
+    .filter(Customer::balance.ge(Cents(1000)))
+    .order_by(Customer::balance.desc())
+    .get()
+    .await?;
+```
+
+`create!`, `update!`, [fill structs](#fill-structs), and [factories](factories.md) take the type's values too. In `create!`, a struct literal names a [related model to create](#creating-related-models-together), so wrap a struct value, such as an `Address`, in parentheses:
+
+```rust
+use laravel::model::{create, update};
+
+use crate::models::{Address, Cents, Customer, Email, Plan};
+
+let mut customer = create!(Customer {
+    email: Email("taylor@laravel.com".into()),
+    balance: Cents(0),
+    plan: Plan::Free,
+    address: (Address { city: "Little Rock".into(), country: "US".into() }),
+})
+.await?;
+
+update!(customer { balance: Cents(1500), plan: Plan::Pro }).await?;
+```
+
+When a newtype over a number implements `Add` and `Sub`, `update!` also takes `+=` and `-=` on its columns, which add and subtract in the database as they do for a number:
+
+```rust
+use std::ops::Add;
+
+impl Add for Cents {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self(self.0 + other.0)
+    }
+}
+
+update!(customer { balance += Cents(500) }).await?;
+```
+
+A newtype over a number also works with [`with_sum`, `with_max`, and their relatives](model-relationships.md#other-aggregate-functions). A sum reads as the field's sum would, so `customer.orders.sum(Order::total)` is an `i64`, and `max` and `min` read as the newtype, such as `Option<Cents>`.
+
+When a type accepts only some values, such as an `Email` that must contain an `@`, check the value in a `TryFrom` implementation and keep the field private, so other code can't skip the check. `#[serde(try_from = "String")]` sends a request's value through the same check:
+
+```rust
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Newtype)]
+#[serde(try_from = "String")]
+pub struct Email(String);
+
+impl TryFrom<String> for Email {
+    type Error = &'static str;
+
+    fn try_from(address: String) -> Result<Self, Self::Error> {
+        if address.contains('@') {
+            Ok(Self(address))
+        } else {
+            Err("expected an email address")
+        }
+    }
+}
+```
+
+A fill struct field of type `Email` then rejects `"taylor"` with "The email field is invalid.", and `#[validate(unique(Customer::email))]` works on the field as it does on a `String`. Loading a model builds the value without the check, because the database holds values your code already accepted.
 
 <a name="retrieving-models"></a>
 ## Retrieving models
@@ -158,7 +296,7 @@ let posts: Vec<Post> = Post::find_many([1, 2, 3]).await?;
 let post: Option<Post> = Post::first_where(Post::title.eq("Hello")).await?;
 ```
 
-`find` and its relatives look up rows by the model's key, whatever the key column is named. When no row has the key, `find_or_fail` fails with a `ModelNotFound` error. A handler that returns the error with `?` responds with a 404, so you don't need to check for `None` yourself.
+`find` and its relatives look up rows by the model's key, whatever the key column is named. When no row has the key, `find_or_fail` fails with a `ModelNotFound` error. A handler that returns the error with `?` responds with a 404, so you don't need to check for `None` yourself. A JSON response's message reads ``No query results for model `Post` with the key `1`.``, and an error page says "404 Not Found".
 
 For anything else, start with `Post::query()`. It's the [query builder](queries.md) on the model's table, so every clause from that guide works, and these methods return models:
 
@@ -189,7 +327,7 @@ let users = User::query().order_by(User::name).limit(10).get().await?;
 let posts = Post::query().filter(Post::user_id.is_in(users.keys())).get().await?;
 ```
 
-A model query always selects every column, because the model needs them all, so it has no `select`. To read only some columns, or to map rows into another type, start with [`db::table`](queries.md#retrieving-rows) instead.
+A model query always selects every column, because the model needs them all, so it has no `select` or `add_select`. To show values computed from related rows, such as each post's number of comments, use [`with_count` and its relatives](model-relationships.md#counting-related-rows). To read only some columns, or to map rows into another type, start with [`db::table`](queries.md#retrieving-rows) instead.
 
 <a name="filtering-with-typed-columns"></a>
 ### Filtering with typed columns
@@ -266,7 +404,6 @@ pub enum Priority {
 }
 
 #[model]
-#[derive(Clone, Debug, Serialize)]
 pub struct Ticket {
     pub id: i64,
     pub priority: Priority,
@@ -454,7 +591,7 @@ error[E0080]: evaluation panicked: can't create a `Post` without `user` (or `use
 <a name="creating-related-models-together"></a>
 ### Creating related models together
 
-A field set to a related model's struct literal creates that model too. `create!` creates a `#[belongs_to]` parent before the row, and `#[has_one]`, `#[has_many]`, and `#[belongs_to_many]` models after it:
+A field set to a related model's struct literal creates that model too. `create!` creates a `#[belongs_to]` parent before the row, and `#[has_one]`, `#[has_many]`, and `#[belongs_to_many]` models, and their [polymorphic](model-relationships.md#polymorphic-relationships) forms, after it:
 
 ```rust
 use laravel::model::create;
@@ -474,7 +611,7 @@ To create several rows of one model, list them. The list returns a `Vec` of the 
 let posts = create!([Post { title: "One", user: &user }, Post { title: "Two", user: &user }]).await?;
 ```
 
-Both forms insert every row in one transaction, so an error rolls back all of them. The created models hold the related models they wrote, so `post.user` above reads Abigail without a query.
+Both forms insert every row in one transaction, so an error rolls back all of them. The created models hold the related models they wrote, so `post.user` above reads Abigail without a query. A child also holds the parent it was created with, in its `#[belongs_to]` or `#[morph_to]` field.
 
 <a name="building-a-create-in-steps"></a>
 ### Building a create in steps
@@ -519,27 +656,88 @@ The second argument is a create, as above, or a fill struct. A new row also take
 
 Add a unique index on the condition's columns, such as `email`. Two requests may both look for the row before either inserts it. With the index, the second insert fails, and the second call uses the row the other request inserted. Without the index, you get two rows.
 
-<a name="upserts"></a>
-### Upserts
+<a name="inserting-many-rows"></a>
+### Inserting many rows
 
-When you import a batch of rows, such as users from another system, some of them may already exist. `upsert` inserts many rows in one statement, and updates the rows that already exist. Pass the rows, the columns that identify an existing row, and the columns to update. Pass columns of one type as an array, or columns of several types as a tuple, such as `(User::name, User::email_verified_at)`:
+When you import a batch of rows, such as users from another system, creating them one by one is slow, and you rarely need the models back. `insert` writes many rows in one statement and returns how many it inserted. Write each row with `row!`, which takes the same fields as `create!`, or pass a [fill struct](#fill-structs):
 
 ```rust
-use laravel::model::create;
+use laravel::model::row;
 
 use crate::models::User;
 
-let rows = [
-    create!(User { email: "taylor@laravel.com", name: "Taylor", password: "secret" }),
-    create!(User { email: "abigail@laravel.com", name: "Abigail", password: "secret" }),
-];
+let inserted = User::insert(row!([
+    User { email: "taylor@laravel.com", name: "Taylor", password: "secret" },
+    User { email: "abigail@laravel.com", name: "Abigail", password: "secret" },
+]))
+.await?;
+```
+
+`insert` sets both timestamps and hashes passwords, as `create!` does. `row!` checks the required columns at compile time, and a fill struct's row is checked before the statement runs.
+
+<a name="upserts"></a>
+Some of the rows may already exist. `upsert` inserts the rows in one statement, and updates the rows that already exist instead. Pass the rows, the columns that identify an existing row, and the columns to update. Pass columns of one type as an array, or columns of several types as a tuple, such as `(User::name, User::email_verified_at)`:
+
+```rust
+let rows = row!([
+    User { email: "taylor@laravel.com", name: "Taylor Otwell", password: "secret" },
+    User { email: "jess@laravel.com", name: "Jess", password: "secret" },
+]);
 
 let affected = User::upsert(rows, [User::email], [User::name]).await?;
 ```
 
-`upsert` inserts a user with a new email and sets both timestamps. For a user whose email exists, it updates only `name` and `updated_at` and keeps the rest of the row. The `email` column needs a unique index, as with the [query builder's `upsert`](queries.md#upserts).
+For a user whose email exists, `upsert` updates only `name` and `updated_at` and keeps the rest of the row. The `email` column needs a unique index, as with the [query builder's `upsert`](queries.md#upserts).
 
-`upsert` changes rows without reading them as models, so it runs no [hooks](#hooks) and dispatches no [events](#events). It can't create related models, so pass a parent that exists, such as `user: &user`.
+`insert` and `upsert` write rows without reading them back as models, so they run no [hooks](#hooks), dispatch no [events](#events), and can't create related models. They take `row!` instead of `create!` for that reason, and a related model's struct literal in `row!` doesn't compile. Pass a parent that exists, such as `user: &user`. Here's how the writes that create rows differ:
+
+| Write | Hooks and events | Statements | Returns |
+| --- | --- | --- | --- |
+| `create!(Post { .. })` | `creating` and `Created` | One insert, and the related models' | The `Post` |
+| `create!([..])` and a query's `create_many` | `creating` and `Created` for each row | One per row, in one transaction | A `Vec<Post>` |
+| `Post::insert(rows)` | None | One | How many rows it inserted |
+| `Post::upsert(rows, unique_by, updates)` | None | One | How many rows it inserted or updated. MySQL counts an updated row twice |
+
+All four set the timestamps, and an `upsert` that updates a row sets its `updated_at`.
+
+<a name="replicating-models"></a>
+### Replicating models
+
+Sometimes a new row shares most of its columns with a row you already have, such as a billing address that matches the shipping address. `replicate` copies a model's columns into a create. End `create!` with `..shipping.replicate()`, and set the columns that differ before it:
+
+```rust
+use laravel::model::create;
+
+use crate::models::Address;
+
+let shipping = create!(Address {
+    kind: "shipping",
+    line_1: "123 Example Street",
+    city: "Victorville",
+    state: "CA",
+    postcode: "90001",
+})
+.await?;
+
+let billing = create!(Address { kind: "billing", ..shipping.replicate() }).await?;
+```
+
+The new row gets its own key and timestamps, as any create does, and the fields before `..shipping.replicate()` replace the copied values. The new model holds none of the relationships that `shipping` loaded, since a relationship such as the address's orders still belongs to the original row. [Load them](model-relationships.md#loading-into-models-you-already-have) on the new model when you need them. A create builder takes the copy with `.fill(shipping.replicate())`.
+
+To leave columns out of the copy, list them with `except`, and the new row takes their database defaults or NULL. Pass columns of one type as an array, or columns of several types as a tuple. This handler duplicates a flight without the time it last flew or its last pilot:
+
+```rust
+use crate::models::Flight;
+
+pub async fn duplicate(flight: Flight) -> laravel::Result<Redirect> {
+    let copy = create!(Flight {
+        ..flight.replicate().except((Flight::last_flown_at, Flight::last_pilot_id))
+    })
+    .await?;
+
+    Ok(Redirect::route(flights::show, &copy))
+}
+```
 
 <a name="updating-models"></a>
 ## Updating models
@@ -568,7 +766,7 @@ pub async fn update(mut post: Post, Valid(input): Valid<EditPost>) -> laravel::R
 
 The fields work as they do in `create!`, and a `None` clears an `Option` column. A `#[belongs_to]` relationship takes the related model, so `update!(post { user: &other })` sets `user_id`. After the update, `post` holds the new values. When nothing changed, the update runs no query, no hook, and no event.
 
-To update many rows without loading them, use the query builder: `Post::query().filter(..).update(db::values! { .. })`.
+To change many rows at once, see [Updating many rows](#updating-many-rows).
 
 <a name="updating-only-the-fields-a-request-sends"></a>
 ### Updating only the fields a request sends
@@ -638,6 +836,50 @@ update.await?;
 
 An `Option` column's setter takes more than one kind of `Option`, so a `None` needs its type, as in `None::<Timestamp>`.
 
+<a name="updating-many-rows"></a>
+### Updating many rows
+
+Sometimes a change applies to every row that matches a query, such as publishing all of a user's drafts. Pass the query to `update!` in place of a model, and it updates the matching rows in one statement, without loading them:
+
+```rust
+use laravel::auth::Authenticated;
+use laravel::model::update;
+
+use crate::models::{Post, User};
+
+pub async fn publish_drafts(Authenticated(user): Authenticated<User>) -> laravel::Result<Redirect> {
+    let drafts = user.posts().filter(Post::published_at.is_null());
+    let published = update!(drafts { published_at: laravel::now() }).await?;
+
+    tracing::info!(published, "published the drafts");
+
+    Ok(Redirect::back())
+}
+```
+
+The update returns how many rows changed. The fields work as they do for one model, so a misspelled column or a value of the wrong type fails to compile, and `views += 1`, `..input`, and `user: &editor` all work. The update also sets `updated_at`, unless it sets the column itself.
+
+The rows never become models, so a query update runs no [hooks](#hooks) and dispatches no [events](#events). When a listener needs to hear about each change, load the models and update each one.
+
+A relationship's query works too, including a `#[belongs_to_many]` relationship's. `update!(post.tags() { featured: true })` updates only the post's tags. `Post::query().update()` returns a builder with a setter per column, as `post.update()` does, and `increment` and `decrement` start one.
+
+A few writes have no setter, such as changing one key of a JSON column or setting a column to a value that SQL computes. For those, pass `db::values!` to `update_values`. The filter, the model's table and connection, and `updated_at` work as they do in `update!`, but the compiler doesn't check the columns or values, so use it only when `update!` can't express the write. This one assumes `posts` has a JSON `options` column and an integer `score` column:
+
+```rust
+use laravel::db::{col, values};
+
+Post::query()
+    .filter(Post::votes.gt(100))
+    .update_values(values! { "options->theme": "dark", score: col("votes") * 2 })
+    .await?;
+```
+
+A model has `update_values` too. It updates the model's row, then reloads the model as [`refresh`](#reloading-from-the-database) does, so the model holds the values the database wrote:
+
+```rust
+post.update_values(values! { "options->theme": "dark" }).await?;
+```
+
 <a name="reloading-from-the-database"></a>
 ### Reloading from the database
 
@@ -664,7 +906,20 @@ When you have only the keys, such as the IDs of the posts a user checked in a li
 let deleted = Post::destroy([1, 2, 3]).await?;
 ```
 
-To delete many rows without loading them, use the query builder: `Post::query().filter(..).delete()`.
+To delete many rows without loading them, call `delete` on a query, such as `Post::query().filter(..).delete()`. It returns how many rows it deleted, and, like a [query update](#updating-many-rows), it runs no hooks and dispatches no events. A relationship's query works too. `post.tags().delete()` deletes the post's tags themselves, so to only unlink them, [`detach`](model-relationships.md#attaching-and-syncing-join-rows) them instead.
+
+The query's ordering and limit pick the rows, so you may prune a table in batches. This deletes the 1,000 oldest posts:
+
+```rust
+let deleted = Post::query().oldest(Post::created_at).limit(1000).delete().await?;
+```
+
+A [query update](#updating-many-rows) orders and limits the same way. This publishes the ten oldest drafts:
+
+```rust
+let drafts = Post::query().filter(Post::published_at.is_null()).oldest(Post::created_at).limit(10);
+update!(drafts { published_at: laravel::now() }).await?;
+```
 
 <a name="route-model-binding"></a>
 ## Route model binding
@@ -696,24 +951,88 @@ Ok(Redirect::route(posts::show, &post)) // "/posts/42", or "/posts/hello-world" 
 
 To bind two parameters of one model type, such as `/users/{user}/friends/{friend}`, take one as `user: User` and find the other with `request.model::<User>("friend").await?`.
 
+<a name="customizing-the-key"></a>
+### Customizing the key
+
+Sometimes one route finds a model by another field. A blog may link to its posts by slug while the admin pages keep using the key. Name the field after a colon in the route's parameter, and the handler still takes `post: Post`:
+
+```rust
+// src/routes/web.rs
+route.get("/blog/{post:slug}", blog::show);
+route.get("/admin/posts/{post}", admin::posts::show);
+```
+
+The field's type parses the parameter, as the key's type does, so a field must hold text, an integer, a UUID, or a ULID. A route that names a field the model doesn't have fails with a 500 that names the field.
+
+The placeholder decides what fills it when you build the URL, so the same post links to both routes:
+
+```rust
+url::route(blog::show, &post)?;         // "http://localhost/blog/hello-world"
+url::route(admin::posts::show, &post)?; // "http://localhost/admin/posts/42"
+```
+
+When every route should find the model by the same field, set `route_key` on the model instead, as [Table and column names](#table-and-column-names) shows.
+
 <a name="nested-models"></a>
 ### Nested models
 
-In a route such as `/users/{user}/posts/{post}`, the post binds only when it belongs to the user, through its [`#[belongs_to]` relationship](model-relationships.md#belongs-to). A request for another user's post gets a 404, the same as for a missing one:
+A route can nest one model under another, such as `/users/{user}/blog/{post:slug}`. When the child's parameter has a [custom key](#customizing-the-key), as `{post:slug}` does, the post binds only when it belongs to the user. A request for another user's post gets a 404, the same as for a missing one, so two users may each have a post called `hello-world`:
 
 ```rust
-route.get("/users/{user}/posts/{post}", posts::show);
+route.get("/users/{user}/blog/{post:slug}", blog::show);
 
 pub async fn show(user: User, post: Post) -> laravel::Result<inertia::Response> {
     inertia::render("Posts/Show", props! { user, post })
 }
 ```
 
-To bind any post on a nested route, call `without_scoped_bindings` on the route, or on a group before `group`:
+A child found by its key, as in `/users/{user}/posts/{post}`, binds on its own, so the route finds any post. To scope it to the user too, call `scope_bindings` on the route:
 
 ```rust
-route.get("/users/{user}/posts/{post}", posts::show).without_scoped_bindings();
+route.get("/users/{user}/posts/{post}", posts::show).scope_bindings();
 ```
+
+To scope every route of a group, call `scope_bindings` before `group`:
+
+```rust
+route.scope_bindings().group(|route| {
+    route.get("/users/{user}/posts/{post}", posts::show);
+    route.get("/teams/{team}/members/{user}", members::show);
+});
+```
+
+Laravel finds the post through a relationship between the two models. It looks first for the parent's [relationship](model-relationships.md) named after the child's parameter in the plural, such as `User::posts` for `{post}`. That relationship may be a `#[has_one]`, a `#[has_many]`, a `#[belongs_to_many]`, or a [through relationship](model-relationships.md#has-many-through). With `scope_bindings`, `/teams/{team}/members/{user}` binds only a member of the team, through the join table, and `/projects/{project}/deployments/{deployment}` binds only a deployment of one of the project's environments. When the parent has no relationship with that name, Laravel uses the child's `#[belongs_to]` relationship to the parent, or the only relationship between the two models. A relationship that picks [one of many](model-relationships.md#has-one-of-many) rows, such as `latest_order`, never scopes a binding. A [filtered relationship](model-relationships.md#filtered-relationships) holds some of the rows of an unfiltered one, so a team's `admins` doesn't get in the way of its `members`, and `/teams/{team}/members/{user}` still binds any member.
+
+The parent is the parameter before the child, and its parameter names its model, as `{user}` names a `User`. A parameter such as `{author}` names the model of the child's relationship with that name, so this route finds the post among its author's posts when `Post` has an `author` relationship:
+
+```rust
+use laravel::model::{BelongsTo, model};
+
+#[model]
+pub struct Post {
+    pub id: i64,
+    pub author_id: i64,
+    pub title: String,
+    #[belongs_to]
+    pub author: BelongsTo<User>,
+}
+```
+
+```rust
+route.get("/authors/{author}/posts/{post}", posts::show).scope_bindings();
+```
+
+The handler takes `post: Post`, and finds the author with `request.model::<User>("author").await?`.
+
+When two models have more than one relationship and none is named after the parameters, the request fails with a 500 that lists them, so name one of them after the parameters. When no relationship connects the two models, the child binds without a scope.
+
+To bind a child with a custom key on its own, call `without_scoped_bindings` on the route, or on a group before `group`. The route then finds any post with that slug:
+
+```rust
+route.get("/users/{user}/blog/{post:slug}", blog::show).without_scoped_bindings();
+```
+
+A route's own call wins over its group's, so one route in a `scope_bindings` group can call `without_scoped_bindings`, and the other way around.
 
 <a name="hooks"></a>
 ## Hooks
@@ -725,7 +1044,6 @@ use laravel::model::{Changes, Draft, Hooks, model};
 use laravel::str::Str;
 
 #[model(hooks)]
-#[derive(Clone)]
 pub struct Article {
     pub id: i64,
     pub title: String,
@@ -840,7 +1158,7 @@ model::without_events(async {
 <a name="which-writes-run-hooks-and-events"></a>
 ### Which writes run hooks and events
 
-Hooks and events run for writes of one model. Query writes and `upsert` change rows without reading them as models, so they run neither:
+Hooks and events run for writes of one model. Query writes, `insert`, and `upsert` change rows without reading them as models, so they run neither:
 
 | Write | Hooks | Event |
 | --- | --- | --- |
@@ -848,7 +1166,7 @@ Hooks and events run for writes of one model. Query writes and `upsert` change r
 | `first_or_create` and `update_or_create` | `creating` when they insert, `updating` when they update | `Created` when they insert, `Updated` when they change a row |
 | `update!`, `update`, `increment`, and `decrement` | `updating` | `Updated` |
 | `delete` and `destroy` | `deleting` | `Deleted` for each model |
-| `upsert`, and the query builder's `insert`, `update`, and `delete` | None | None |
+| `insert`, `upsert`, `update_values`, and `update!`, `update`, and `delete` on a query | None | None |
 
 <a name="testing"></a>
 ## Testing

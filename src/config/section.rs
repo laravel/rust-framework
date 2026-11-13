@@ -1,6 +1,5 @@
 use std::any::{TypeId, type_name};
 use std::fmt;
-use std::num::ParseIntError;
 use std::ops::Deref;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -9,7 +8,7 @@ use std::time::Duration;
 use axum::extract::FromRequestParts;
 use http::request::Parts;
 
-use crate::error::{Error, abort_with};
+use crate::error::Error;
 use crate::http::request::config_of;
 
 use super::{Config, Env};
@@ -75,7 +74,7 @@ impl<T: Send + Sync + 'static> Section<T> {
             .sections
             .shared()
             .map(Section)
-            .ok_or_else(|| abort_with(500, missing::<T>()))
+            .ok_or_else(|| crate::error::fail(missing::<T>()))
     }
 }
 
@@ -87,7 +86,8 @@ impl<T: Send + Sync + 'static> crate::container::__Dependency for Section<T> {
 
 pub(super) fn missing<T>() -> String {
     format!(
-        "the config section `{}` isn't set: add it in your config files with `config.set(..)`",
+        "the config section `{}` isn't set: derive `laravel::config::Section` for it, or set it with \
+         `config.set(..)` in `with_config`",
         type_name::<T>()
     )
 }
@@ -178,10 +178,10 @@ pub(super) fn discover(config: &mut Config, env: &Env, crate_name: &str) {
 pub struct __Seconds(pub Duration);
 
 impl FromStr for __Seconds {
-    type Err = ParseIntError;
+    type Err = String;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        value.parse().map(|seconds| Self(Duration::from_secs(seconds)))
+        whole(value, "seconds", 1).map(Self)
     }
 }
 
@@ -194,12 +194,20 @@ impl FromStr for __Minutes {
     type Err = String;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let minutes: u64 = value.parse().map_err(|error: ParseIntError| error.to_string())?;
-
-        u64::checked_mul(minutes, 60)
-            .map(|seconds| Self(Duration::from_secs(seconds)))
-            .ok_or_else(|| "it's too many minutes".to_owned())
+        whole(value, "minutes", 60).map(Self)
     }
+}
+
+/// A whole number of `unit`s, each `seconds` long.
+fn whole(value: &str, unit: &str, seconds: u64) -> Result<Duration, String> {
+    let count: u64 = value
+        .parse()
+        .map_err(|_| format!("it isn't a whole number of {unit}"))?;
+
+    count
+        .checked_mul(seconds)
+        .map(Duration::from_secs)
+        .ok_or_else(|| format!("it's too many {unit}"))
 }
 
 /// Splits a list given in one variable, as a `#[env(.., separator = ",")]` field reads it. It trims

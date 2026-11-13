@@ -11,7 +11,7 @@
 //! struct OrderShipped { order_id: u64 }
 //!
 //! impl Mailable for OrderShipped {
-//!     fn build(self) -> laravel::Result<Message> {
+//!     fn build(&self) -> laravel::Result<Message> {
 //!         Ok(Message::new()
 //!             .subject(format!("Order #{} has shipped", self.order_id))
 //!             .view(view("mail.order-shipped", data! { order_id => self.order_id })))
@@ -72,9 +72,10 @@ pub use self::attachment::Attachment;
 pub(crate) use self::drivers::Factories;
 pub use self::drivers::{Drivers, MailerDefinition};
 pub use self::email::{Email, SentMessage, TransportOption};
-pub use self::fake::{MailFake, QueuedEmail, fake};
+pub use self::fake::{MailFake, QueuedEmail, SentEmail, fake};
 pub use self::message::{Body, Mailable, Message};
 
+pub(crate) use self::fake::Built;
 pub use self::pending::{PendingMail, PendingQueue, PendingSend};
 pub(crate) use self::pending::{Rendered, queue_placement};
 pub use self::transport::Transport;
@@ -209,22 +210,23 @@ pub fn send_background<M: Mailable>(mailable: M) -> Result<()> {
 ///
 /// Panics outside an application context.
 #[track_caller]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "takes the mailable as `send` and `queue` do, so a preview reads like a send"
+)]
 pub fn render<M: Mailable>(mailable: M) -> Result<Email> {
     let context = Context::expect("laravel::mail::render()");
 
-    pending::render(&context, mailable, message::Envelope::default())
+    pending::render(&context, &mailable, message::Envelope::default())
 }
 
 /// Reject text that would break a header onto another line...
 fn check_line(value: &str, what: &str) -> Result<()> {
     if value.chars().any(|c| c.is_control() && c != '\t') {
-        return Err(crate::abort_with(
-            500,
-            format!(
-                "{what} `{}` can't contain line breaks or control characters",
-                value.escape_debug()
-            ),
-        ));
+        return Err(crate::error::fail(format!(
+            "{what} `{}` can't contain line breaks or control characters",
+            value.escape_debug()
+        )));
     }
 
     Ok(())
@@ -238,13 +240,10 @@ fn check_token(value: &str, what: &str) -> Result<()> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
     if !valid {
-        return Err(crate::abort_with(
-            500,
-            format!(
-                "{what} `{}` must be 1 to 256 ASCII letters, digits, `_`, or `-`",
-                value.escape_debug()
-            ),
-        ));
+        return Err(crate::error::fail(format!(
+            "{what} `{}` must be 1 to 256 ASCII letters, digits, `_`, or `-`",
+            value.escape_debug()
+        )));
     }
 
     Ok(())
@@ -284,7 +283,7 @@ impl MailManager {
     fn mailer(&self, name: &str) -> Result<&Mailer> {
         self.mailers
             .get(name)
-            .ok_or_else(|| crate::abort_with(500, format!("mailer `{name}` isn't defined")))
+            .ok_or_else(|| crate::error::fail(format!("mailer `{name}` isn't defined")))
     }
 }
 

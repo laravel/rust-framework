@@ -39,9 +39,9 @@
 //! # Running jobs
 //!
 //! Each job runs in a fresh application context that starts with the dispatching context's
-//! values. Values a job adds carry on to its `failed` hook, the callbacks it causes, and the next
-//! job in its chain. Its log lines carry a `job` span with its ID, name, connection, queue and
-//! attempt number.
+//! values. Values a job adds carry on to its error reports, its `failed` hook, the worker's
+//! [events] about it, the callbacks it causes, and the next job in its chain. Its log lines carry
+//! a `job` span with its ID, name, connection, queue and attempt number.
 //!
 //! Before each run, the worker fails a job for good, without running it, when its `retry_for`
 //! has passed, or when it has no `retry_for` and has already run `tries` times. A run that fails
@@ -401,7 +401,7 @@ impl QueueManager {
         self.config
             .connections
             .get(name)
-            .ok_or_else(|| crate::abort_with(500, format!("queue connection `{name}` isn't defined")))
+            .ok_or_else(|| crate::error::fail(format!("queue connection `{name}` isn't defined")))
     }
 
     /// Where a job goes: the chosen connection or the default one, and the chosen queue or the
@@ -495,13 +495,10 @@ impl QueueManager {
     async fn driver(&self, name: &str) -> Result<Arc<dyn ErasedDriver>> {
         let config = self.connection(name)?;
         if matches!(config, ConnectionConfig::Sync | ConnectionConfig::Discard) {
-            return Err(crate::abort_with(
-                500,
-                format!(
-                    "queue connection `{name}` uses the `{}` driver, which keeps no jobs to work",
-                    config.driver()
-                ),
-            ));
+            return Err(crate::error::fail(format!(
+                "queue connection `{name}` uses the `{}` driver, which keeps no jobs to work",
+                config.driver()
+            )));
         }
         let driver = self.created().get(name).cloned();
         let driver = driver.unwrap_or_else(|| {
@@ -543,7 +540,7 @@ impl QueueManager {
     fn database(&self) -> Result<Arc<crate::db::DatabaseManager>> {
         self.services
             .built::<crate::db::DatabaseManager>()
-            .ok_or_else(|| crate::abort_with(500, "the database queue needs the database manager"))
+            .ok_or_else(|| crate::error::fail("the database queue needs the database manager"))
     }
 
     #[cfg(feature = "database")]
@@ -560,8 +557,7 @@ impl QueueManager {
     #[cfg(not(feature = "database"))]
     pub(crate) fn failed(&self) -> Result<Option<std::convert::Infallible>> {
         match &self.config.failed {
-            FailedJobs::Database(_) => Err(crate::abort_with(
-                500,
+            FailedJobs::Database(_) => Err(crate::error::fail(
                 "failed jobs are kept in a database table, which needs a database driver feature: \
                  `database-sqlite`, `database-postgres` or `database-mysql`; to discard them, set \
                  `config.queue.failed` to `FailedJobs::Discard`",
@@ -581,46 +577,38 @@ async fn built_in(services: Container, definition: ConnectionDefinition) -> Resu
         ConnectionConfig::Database(config) => {
             let database = services
                 .built::<crate::db::DatabaseManager>()
-                .ok_or_else(|| crate::abort_with(500, "the database queue needs the database manager"))?;
+                .ok_or_else(|| crate::error::fail("the database queue needs the database manager"))?;
             Ok(Arc::new(database::Jobs::new(database, config)))
         }
         #[cfg(not(feature = "database"))]
-        ConnectionConfig::Database(_) => Err(crate::abort_with(
-            500,
+        ConnectionConfig::Database(_) => Err(crate::error::fail(
             "the database queue needs a database driver feature: `database-sqlite`, `database-postgres` or `database-mysql`",
         )),
         #[cfg(feature = "redis")]
         ConnectionConfig::Redis(config) => {
             let redis = services
                 .built::<crate::redis::RedisManager>()
-                .ok_or_else(|| crate::abort_with(500, "the Redis queue needs the Redis manager"))?;
+                .ok_or_else(|| crate::error::fail("the Redis queue needs the Redis manager"))?;
             Ok(Arc::new(redis::RedisDriver::new(redis, config)))
         }
         #[cfg(not(feature = "redis"))]
-        ConnectionConfig::Redis(_) => Err(crate::abort_with(
-            500,
-            "the `redis` queue driver needs the `redis` feature",
-        )),
+        ConnectionConfig::Redis(_) => Err(crate::error::fail("the `redis` queue driver needs the `redis` feature")),
         #[cfg(feature = "sqs")]
         ConnectionConfig::Sqs(config) => Ok(Arc::new(sqs::SqsDriver(Arc::new(sqs::Sqs::connect(config).await)))),
         #[cfg(feature = "sqs")]
         ConnectionConfig::Cloud(config) => Ok(Arc::new(cloud::CloudDriver::connect(config).await?)),
         #[cfg(not(feature = "sqs"))]
-        ConnectionConfig::Sqs(_) | ConnectionConfig::Cloud(_) => Err(crate::abort_with(
-            500,
-            format!(
-                "the `{}` queue driver needs the `sqs` feature",
-                definition.config().driver()
-            ),
-        )),
-        ConnectionConfig::Sync | ConnectionConfig::Discard | ConnectionConfig::Custom(_) => Err(crate::abort_with(
-            500,
-            format!(
+        ConnectionConfig::Sqs(_) | ConnectionConfig::Cloud(_) => Err(crate::error::fail(format!(
+            "the `{}` queue driver needs the `sqs` feature",
+            definition.config().driver()
+        ))),
+        ConnectionConfig::Sync | ConnectionConfig::Discard | ConnectionConfig::Custom(_) => {
+            Err(crate::error::fail(format!(
                 "queue connection `{}` uses the driver `{}`, which isn't registered",
                 definition.name(),
                 definition.config().driver()
-            ),
-        )),
+            )))
+        }
     }
 }
 

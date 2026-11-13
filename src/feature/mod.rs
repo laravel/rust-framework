@@ -315,8 +315,7 @@ mod sealed {
 
             let json = serde_json::to_value(value)?;
             if json == Json::Bool(false) {
-                return Err(crate::abort_with(
-                    500,
+                return Err(crate::error::fail(
                     "a rich feature value can't serialize to `false`, which is stored as inactive",
                 ));
             }

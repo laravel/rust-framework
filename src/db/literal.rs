@@ -108,11 +108,10 @@ pub(crate) fn escape(driver: Driver, literal: Literal<'_>) -> Result<sqlx::SqlSt
         Literal::Unsigned(value) => value.to_string(),
         Literal::Float(value) if value.is_finite() && value.is_sign_negative() => format!("({value})"),
         Literal::Float(value) if value.is_finite() => value.to_string(),
-        Literal::Float(_) => return Err(crate::abort_with(500, "can't escape a non-finite database literal")),
+        Literal::Float(_) => return Err(crate::error::fail("can't escape a non-finite database literal")),
         Literal::Text(value) => {
             if value.contains('\0') {
-                return Err(crate::abort_with(
-                    500,
+                return Err(crate::error::fail(
                     "can't escape NUL-containing text; bind or escape binary bytes",
                 ));
             }

@@ -119,7 +119,7 @@ if context::has("tenant") {
 }
 ```
 
-The values belong to the context, so they're gone when the request ends. A [queued job](queues.md) starts with the values of the code that dispatched it, so its log lines carry the same tenant as the request. [Adding context](logging.md#adding-context) in the logging guide shows how the values appear in each log format.
+The values belong to the context, so they're gone when the request ends. A [queued job](queues.md) starts with the values of the code that dispatched it, so its log lines carry the same tenant as the request. When the job fails, its error is reported with those values and the ones the job added. [Adding context](logging.md#adding-context) in the logging guide shows how the values appear in each log format.
 
 <a name="hidden-values"></a>
 ### Hidden values

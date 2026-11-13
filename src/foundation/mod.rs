@@ -180,7 +180,7 @@ impl Application {
 
         match self.shared.services.resolve().await.map(Inject::from) {
             Ok(service) => service,
-            Err(error) => panic!("{error}"),
+            Err(error) => panic!("{error:#}"),
         }
     }
 

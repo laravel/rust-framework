@@ -482,6 +482,10 @@ async fn error_renderers_of_the_application_see_the_error_metadata() {
     #[error("the payment failed")]
     struct PaymentFailed;
 
+    #[derive(Debug, thiserror::Error)]
+    #[error("the receipt is too large")]
+    struct ReceiptTooLarge;
+
     let (_root, builder) = configure("renderers", false);
     let app = with_error_metadata(builder)
         .with_head(|head, _| {
@@ -490,12 +494,17 @@ async fn error_renderers_of_the_application_see_the_error_metadata() {
         .with_exceptions(|exceptions, _| {
             exceptions
                 .status::<PaymentFailed>(402)
-                .render(|_: &PaymentFailed, _request, status| Some((status, page())));
+                .render(|_: &PaymentFailed, _request, status| Some((status, page())))
+                .status::<ReceiptTooLarge>(413)
+                .render(|_: &ReceiptTooLarge, _request, status| Some((status, page())));
         })
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
                 route.get("/checkout", || async {
                     Err::<(), _>(laravel::Error::from(PaymentFailed))
+                });
+                route.post("/receipts", || async {
+                    Err::<(), _>(laravel::Error::from(ReceiptTooLarge))
                 });
             });
         })
@@ -505,6 +514,10 @@ async fn error_renderers_of_the_application_see_the_error_metadata() {
         "<title>Payment Required · Laravel</title>\n",
         r#"<link rel="canonical" href="http://localhost/pricing">"#,
         "\n",
+        r#"<meta name="robots" content="noindex, follow">"#,
+    ));
+    app.post("/receipts").await.assert_status(413).assert_text(concat!(
+        "<title>Content Too Large · Laravel</title>\n",
         r#"<meta name="robots" content="noindex, follow">"#,
     ));
 }

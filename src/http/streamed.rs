@@ -104,6 +104,7 @@ impl Streamed {
 
     /// The response's content type, such as `text/markdown`, rather than `text/plain;
     /// charset=utf-8`. A content type that isn't a valid header value fails the response.
+    #[track_caller]
     pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
         self.headers.content_type(&content_type.into());
         self
@@ -243,10 +244,9 @@ impl JsonStream {
             .map(|(index, item)| {
                 let item = item.map_err(failed)?;
                 let json = serde_json::to_vec(&item).map_err(|error| {
-                    failed(crate::abort_with(
-                        500,
-                        format!("a streamed JSON item can't be serialized: {error}"),
-                    ))
+                    failed(crate::error::fail(format!(
+                        "a streamed JSON item can't be serialized: {error}"
+                    )))
                 })?;
 
                 let mut chunk = Vec::with_capacity(json.len() + 1);

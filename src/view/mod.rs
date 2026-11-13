@@ -505,7 +505,7 @@ impl ViewData {
     pub(crate) fn values(&self) -> Result<&Map<String, Value>> {
         self.error
             .as_ref()
-            .map_or_else(|| Ok(&self.values), |error| Err(crate::abort_with(500, &**error)))
+            .map_or_else(|| Ok(&self.values), |error| Err(crate::error::fail(&**error)))
     }
 }
 

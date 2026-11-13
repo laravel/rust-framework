@@ -44,13 +44,10 @@ impl PhoneNumber {
             && digits.bytes().all(|byte| byte.is_ascii_digit())
             && !digits.starts_with('0');
         if !valid {
-            return Err(crate::abort_with(
-                500,
-                format!(
-                    "phone number `{}` must be in E.164 form, such as `+15555550123`",
-                    self.0.escape_debug()
-                ),
-            ));
+            return Err(crate::error::fail(format!(
+                "phone number `{}` must be in E.164 form, such as `+15555550123`",
+                self.0.escape_debug()
+            )));
         }
 
         Ok(Self(number))
@@ -134,16 +131,16 @@ impl Message {
     pub(crate) fn render(self, to: &PhoneNumber, default_from: Option<&str>) -> Result<Sms> {
         let to = to.normalized()?;
         if self.text.is_empty() {
-            return Err(crate::abort_with(500, "the SMS has no text"));
+            return Err(crate::error::fail("the SMS has no text"));
         }
         let from = self.from.or_else(|| default_from.map(str::to_owned));
         if let Some(from) = &from
             && (from.is_empty() || from.chars().any(char::is_control))
         {
-            return Err(crate::abort_with(
-                500,
-                format!("SMS sender `{}` must be a number or a sender ID", from.escape_debug()),
-            ));
+            return Err(crate::error::fail(format!(
+                "SMS sender `{}` must be a number or a sender ID",
+                from.escape_debug()
+            )));
         }
 
         Ok(Sms {

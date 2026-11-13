@@ -7,13 +7,13 @@ use std::sync::{Arc, OnceLock, PoisonError, Weak};
 
 use futures_util::future::BoxFuture;
 
-use sqlx::pool::PoolConnection;
 use sqlx_core::transaction::TransactionManager;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::{Error, Result};
 
 use super::callbacks::{self, Frame};
+use super::pools::Lease;
 use super::query::Source;
 use super::routing::ActiveTransaction;
 use super::{Backend, Connection, Query, QueryInfo};
@@ -70,13 +70,13 @@ impl State {
                  connection was still in use, so it couldn't roll back; roll this transaction back and start again"
                 .to_owned(),
         };
-        Err(crate::abort_with(500, message).without_location())
+        Err(crate::error::fail(message).without_location())
     }
 }
 
 /// An earlier statement error with where it ran, for an error about its consequences.
 fn describe(error: &Error) -> String {
-    let message = error.chain().map(ToString::to_string).collect::<Vec<_>>().join(": ");
+    let message = format!("{error:#}");
     match error.location() {
         Some(location) => format!("at {location} failed: {message}"),
         None => format!("failed: {message}"),
@@ -116,7 +116,7 @@ where
     F: AsyncFnOnce(&mut Tx) -> Result<T> + Clone,
 {
     if attempts == 0 {
-        return Err(crate::abort_with(500, "transaction attempts must be positive"));
+        return Err(crate::error::fail("transaction attempts must be positive"));
     }
     for attempt in 1..=attempts {
         match run_once(begin(), callback.clone()).await {
@@ -586,12 +586,12 @@ impl<DB: Backend> SharedState<DB> {
                  by key"
             }
         };
-        Err(crate::abort_with(500, message))
+        Err(crate::error::fail(message))
     }
 }
 
 /// Share a pooled connection for a new root transaction.
-pub(super) fn share<DB: Backend>(connection: PoolConnection<DB>) -> Pinned<DB> {
+pub(super) fn share<DB: Backend>(connection: Lease<DB>) -> Pinned<DB> {
     let abandoned = Arc::<AtomicBool>::default();
     let shared: Arc<Shared<DB>> = Arc::new(SharedState {
         physical: Arc::new(Mutex::new(Physical {
@@ -645,8 +645,7 @@ impl<DB: Backend> Pinned<DB> {
     pub(super) async fn lock_for_cursor(&self) -> Result<Locked<DB>> {
         let locked = self.lock_usable().await?;
         if locked.physical.depth < self.depth {
-            return Err(crate::abort_with(
-                500,
+            return Err(crate::error::fail(
                 "the nested transaction this cursor was opened in has ended, which closed the cursor; read the \
                  cursor before the nested transaction finishes, or open it in the enclosing transaction",
             ));
@@ -658,14 +657,11 @@ impl<DB: Backend> Pinned<DB> {
         let mut locked = self.lock_any().await?;
         locked.state().ensure_usable()?;
         if let Some(failed) = self.failed.get() {
-            return Err(crate::abort_with(
-                500,
-                format!(
-                    "the database rejects further statements in this transaction until it rolls back to before \
+            return Err(crate::error::fail(format!(
+                "the database rejects further statements in this transaction until it rolls back to before \
                      the failure, such as by returning the error from a `db::transaction` closure. The query {}",
-                    describe(failed)
-                ),
-            )
+                describe(failed)
+            ))
             .without_location());
         }
         Ok(locked)
@@ -756,12 +752,11 @@ impl<DB: Backend> Locked<DB> {
     fn ensure_innermost(&self) -> Result<()> {
         match self.physical.depth.cmp(&self.pinned.depth) {
             std::cmp::Ordering::Equal => Ok(()),
-            std::cmp::Ordering::Greater => Err(crate::abort_with(
-                500,
+            std::cmp::Ordering::Greater => Err(crate::error::fail(
                 "a nested transaction on this connection is still open; finish it first, and don't run \
                  work in a transaction concurrently with a nested transaction, such as in `join!`",
             )),
-            std::cmp::Ordering::Less => Err(crate::abort_with(500, ENDED)),
+            std::cmp::Ordering::Less => Err(crate::error::fail(ENDED)),
         }
     }
 
@@ -830,6 +825,11 @@ impl<DB: Backend> Locked<DB> {
             match command {
                 Lifecycle::Begin => self.physical.depth += 1,
                 Lifecycle::Commit | Lifecycle::Rollback => self.physical.depth -= 1,
+            }
+            // The server confirmed the transaction ended, so the next query can reuse the connection
+            // as it is. A rollback that a dropped transaction only queued never reaches here.
+            if self.physical.depth == 0 {
+                self.physical.connection.mark_clean();
             }
         }
         result
@@ -918,7 +918,7 @@ impl<DB: Backend> Drop for Level<DB> {
 }
 
 pub(super) struct Physical<DB: Backend> {
-    connection: PoolConnection<DB>,
+    connection: Lease<DB>,
     state: State,
     /// The transaction levels open on the connection. Unlike the driver's depth, it changes as soon as
     /// a dropped level queues its rollback.

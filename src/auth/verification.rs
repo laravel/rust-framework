@@ -233,8 +233,7 @@ impl<U: MustVerifyEmail> EmailVerification<U> {
     /// sign the link with, or when the user's ID can't be serialized.
     pub fn url(&self, user: &U) -> Result<String> {
         let page = self.pages.verify_email.ok_or_else(|| {
-            crate::abort_with(
-                500,
+            crate::error::fail(
                 "verification links need a page to open: mark the handler that verifies emails \
                  `#[laravel::auth::page(verify_email)]`",
             )
@@ -307,7 +306,7 @@ pub struct VerificationEmail {
 }
 
 impl Mailable for VerificationEmail {
-    fn build(self) -> Result<Message> {
+    fn build(&self) -> Result<Message> {
         let minutes = LIFETIME.as_secs() / 60;
 
         Ok(Message::new()

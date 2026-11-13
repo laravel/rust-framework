@@ -7,11 +7,11 @@ use laravel::time::Timestamp;
 use serde_json::json;
 
 #[model]
-#[derive(Clone, Debug)]
 pub struct User {
     pub id: i64,
     pub name: String,
     pub email: String,
+    #[serde(skip)]
     pub password: PasswordHash,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -22,7 +22,6 @@ pub struct User {
 }
 
 #[model]
-#[derive(Clone, Debug)]
 pub struct Post {
     pub id: i64,
     pub user_id: i64,
@@ -41,7 +40,6 @@ pub struct Post {
 }
 
 #[model]
-#[derive(Clone, Debug)]
 pub struct Comment {
     pub id: i64,
     pub post_id: i64,
@@ -54,7 +52,6 @@ pub struct Comment {
 }
 
 #[model]
-#[derive(Clone, Debug)]
 pub struct Tag {
     pub id: i64,
     pub name: String,
@@ -405,6 +402,67 @@ async fn recycle_gives_every_factory_the_same_parent() -> laravel::Result<()> {
 }
 
 #[tokio::test]
+async fn recycle_works_before_or_after_a_creates_overrides() -> laravel::Result<()> {
+    app()
+        .scope(async || {
+            migrate().await?;
+            let taylor = User::factory().create().await?;
+
+            let before = create!(Comment::factory().recycle(&taylor) { body: "Before" }).await?;
+            let after = create!(Comment::factory() { body: "After" }).recycle(&taylor).await?;
+            assert_eq!(
+                [
+                    (before.user_id, before.post.user_id),
+                    (after.user_id, after.post.user_id)
+                ],
+                [(taylor.id, taylor.id), (taylor.id, taylor.id)],
+                "the comment's user and its post's user are recycled in either order"
+            );
+
+            let post = Post::factory().create().await?;
+            let shared = create!(Comment::factory().for_(Comment::post, Post::factory()) { body: "Shared" })
+                .recycle(&post)
+                .recycle(&taylor)
+                .await?;
+            assert_eq!(
+                (shared.post_id, shared.user_id),
+                (post.id, taylor.id),
+                "a recycled model replaces the parent of `for_`"
+            );
+
+            let children = create!(User::factory() { name: "Jess" })
+                .has(User::posts, Post::factory().count(2))
+                .recycle(&taylor)
+                .await?;
+            assert_eq!(children.posts.len(), 2);
+            assert_eq!(count("users").await?, 3, "Taylor, the first post's user, and Jess");
+            assert_eq!(count("posts").await?, 5);
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+#[should_panic(expected = "start the create from `Comment::factory()`")]
+async fn recycle_on_a_create_without_a_factory_names_the_fix() {
+    app()
+        .scope(async || {
+            migrate().await?;
+            let taylor = User::factory().create().await?;
+            let _ = create!(Comment {
+                body: "Hi",
+                post_id: 1,
+                user_id: 1
+            })
+            .recycle(&taylor);
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn recycle_replaces_the_parent_that_a_factory_given_to_for_would_create() -> laravel::Result<()> {
     app()
         .scope(async || {
@@ -490,12 +548,13 @@ async fn insert_writes_rows_in_bulk_without_reading_them_back() -> laravel::Resu
             let users = User::factory().count(2).create().await?;
             let posts = Post::factory().count(2).recycle(&users).create().await?;
 
-            Comment::factory()
+            let inserted = Comment::factory()
                 .count(500)
                 .recycle(&users)
                 .recycle(&posts)
                 .insert()
                 .await?;
+            assert_eq!(inserted, 500);
             User::factory().count(3).insert().await?;
             Post::factory().count(2).for_(Post::user, &users[0]).insert().await?;
             let author = users[1].id;

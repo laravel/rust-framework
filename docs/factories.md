@@ -32,7 +32,7 @@ let user = User::factory().create().await?;
 let posts = Post::factory().count(3).for_(Post::user, &user).create().await?;
 ```
 
-The new skeleton defines a factory for its `User` model, below the model:
+The skeleton defines a factory for its `User` model, below the model:
 
 ```rust
 // src/models/user.rs
@@ -40,10 +40,9 @@ use laravel::auth::{Authenticatable, RememberToken};
 use laravel::hash::PasswordHash;
 use laravel::model::{Faker, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
-use serde::Serialize;
 
 #[model]
-#[derive(Clone, Debug, Serialize, Authenticatable)]
+#[derive(Authenticatable)]
 pub struct User {
     pub id: i64,
     pub name: String,
@@ -124,6 +123,8 @@ impl PostFactory {
 
 The user is created with the post, in its transaction. When an override, [`for_`](#belongs-to), or [`has`](#has-one-and-has-many) gives the post its user, the definition's `User::factory()` never runs.
 
+A [`#[morph_to]`](model-relationships.md#polymorphic-relationships) relationship takes a factory the same way, so a comment's definition may set `commentable: Post::factory()`, and an override such as `create!(Comment::factory() { commentable: &video })` puts the comment on a video instead.
+
 <a name="factory-states"></a>
 ### Factory states
 
@@ -198,6 +199,12 @@ A setter on the create does the same, which reads well after a state:
 let abigail = User::factory().unverified().create().name("Abigail").await?;
 ```
 
+The create still takes [`has`](#has-one-and-has-many), so a row with columns of your own gets related models too:
+
+```rust
+let user = create!(User::factory() { name: "Taylor" }).has(User::posts, Post::factory().count(3)).await?;
+```
+
 To create several rows, each with values of its own, give `create!` a list:
 
 ```rust
@@ -234,7 +241,14 @@ let posts = Post::factory().count(3).for_(Post::user, User::factory().unverified
 
 The first call gives all three posts to `user`. The second creates one unverified user and gives it all three posts. In both, the definition's `user: User::factory()` doesn't run, so no other user is created.
 
-`Post::user` is the relationship's typed method, as in `with(Post::user)`. A relationship that isn't a `#[belongs_to]` of `Post` fails to compile, and so does a create such as `create!(User { .. })` in place of the model or factory. A create makes one user, while a factory makes a new one for each `create`. When a model has relationships of several kinds to one model, such as a category's `parent` and `children`, the compiler can't tell them apart, so passing `Category::children` to `for_` panics with the fix instead.
+`for_` also takes a [`#[morph_to]`](model-relationships.md#polymorphic-relationships) relationship and a model or factory of any type its enum lists, so every comment can go on one video:
+
+```rust
+let comments = Comment::factory().count(3).for_(Comment::commentable, &video).create().await?;
+let comments = Comment::factory().count(3).for_(Comment::commentable, Post::factory()).create().await?;
+```
+
+`Post::user` is the relationship's typed method, as in `with(Post::user)`. A relationship that isn't a `#[belongs_to]` or `#[morph_to]` of `Post` fails to compile, and so does a create such as `create!(User { .. })` in place of the model or factory. A create makes one user, while a factory makes a new one for each `create`. When a model has relationships of several kinds to one model, such as a category's `parent` and `children`, the compiler can't tell them apart, so passing `Category::children` to `for_` panics with the fix instead.
 
 <a name="has-one-and-has-many"></a>
 ### Has one and has many
@@ -247,7 +261,7 @@ let user = User::factory().has(User::posts, Post::factory().published().count(3)
 assert_eq!(user.posts.len(), 3);
 ```
 
-Each post's `user_id` is the new user's key. The models a factory creates come back holding the relationships it wrote, so `user.posts` reads the three posts without a `load` query, and each post's `user` reads the new user. `has` nests, and it works after `count`:
+Each post's `user_id` is the new user's key. The models a factory creates come back holding the relationships it wrote, so `user.posts` reads the three posts without a `load` query, and each post's `user` reads the new user. A child created through a `#[morph_one]` or `#[morph_many]` holds its parent in its `#[morph_to]` field the same way, so each comment of `Post::factory().has(Post::comments, ..)` reads its post from `commentable`. `has` nests, and it works after `count`:
 
 ```rust
 let users = User::factory()
@@ -277,7 +291,7 @@ let tags = Tag::factory().count(3).create().await?;
 let posts = Post::factory().count(5).has(Post::tags, &tags).create().await?;
 ```
 
-The second call attaches the same three tags to each of the five posts. To set columns on the join rows, pass a pair of the related models and the [values](queries.md), as [`attach`](model-relationships.md#attaching-and-syncing-join-rows) takes:
+The second call attaches the same three tags to each of the five posts, and the created posts hold their tags. Like [`attach`](model-relationships.md#attaching-and-syncing-join-rows), `has` takes the models alone or in an array, `Vec`, or slice, by value or by reference, such as `[&rust, &release]` or `vec![&rust]`. To set columns on the join rows, pass a pair of the related models and their [`db::values!`](queries.md#inserts), as [`attach`](model-relationships.md#attaching-and-syncing-join-rows) takes:
 
 ```rust
 use laravel::db;
@@ -294,6 +308,21 @@ let post = Post::factory()
     .await?;
 ```
 
+When the relationship has a [join row](model-relationships.md#reading-join-row-columns), such as `BelongsToMany<Role, Membership>`, pass its values with `joined!` instead:
+
+```rust
+use laravel::model::joined;
+
+let user = User::factory()
+    .has(User::roles, (Role::factory(), joined!(Membership { level: "owner" })))
+    .create()
+    .await?;
+```
+
+The factory doesn't read the join rows back, so call `load(User::roles)` before you read them.
+
+`has` works the same way through [`#[morph_to_many]` and `#[morphed_by_many]`](model-relationships.md#many-to-many-polymorphic-relationships) relationships, and writes the type column of each join row. A relationship declared with a join row, such as `MorphToMany<Tag, Tagging>`, doesn't hold the tags it created either, so call `load(Post::tags)` before you read them.
+
 <a name="recycling-models"></a>
 ### Recycling models
 
@@ -306,6 +335,12 @@ let comments = Comment::factory().count(3).recycle(&user).create().await?;
 ```
 
 Every comment and every post belong to `user`. `recycle` also reaches the factory that you pass to `for_`, so `Comment::factory().for_(Comment::post, Post::factory()).recycle(&user)` creates one post for `user`. It also takes a list, such as `&users`, and picks one of its models at random for each parent.
+
+`recycle` works on a create with overrides too, before or after the braces:
+
+```rust
+let comment = create!(Comment::factory() { body: "Thanks!" }).recycle(&user).await?;
+```
 
 <a name="after-creating-callbacks"></a>
 ## After creating callbacks

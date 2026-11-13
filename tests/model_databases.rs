@@ -2,8 +2,9 @@
 //! joins, grouped counts, and correlated subqueries, whose SQL differs by database.
 
 use laravel::config::database::ConnectionConfig;
-use laravel::db::{self, col};
-use laravel::model::{BelongsTo, BelongsToMany, HasMany, HasOne, Relation, create, model, update};
+use laravel::db::{self, Json, col};
+use laravel::model::{BelongsTo, BelongsToMany, HasMany, HasOne, ModelList, Relation, create, model, row, update};
+use laravel::numeric::Decimal;
 use laravel::str::Uuid;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
@@ -11,7 +12,6 @@ use laravel::validation::{Sometimes, Valid};
 use serde_json::json;
 
 #[model]
-#[derive(Clone, Debug)]
 pub struct Team {
     #[key]
     pub uuid: Uuid,
@@ -25,7 +25,6 @@ pub struct Team {
 }
 
 #[model]
-#[derive(Clone, Debug)]
 pub struct Member {
     pub id: i64,
     pub team_uuid: Uuid,
@@ -36,10 +35,18 @@ pub struct Member {
     pub updated_at: Timestamp,
     #[belongs_to(foreign_key = "team_uuid")]
     pub team: BelongsTo<Team>,
+    #[has_many]
+    pub charges: HasMany<Charge>,
 }
 
 #[model]
-#[derive(Clone, Debug)]
+pub struct Charge {
+    pub id: i64,
+    pub member_id: i64,
+    pub amount: Decimal,
+}
+
+#[model]
 pub struct Label {
     #[key]
     pub code: String,
@@ -47,7 +54,6 @@ pub struct Label {
 }
 
 #[model]
-#[derive(Clone, Debug)]
 pub struct Node {
     pub id: i64,
     pub parent_id: Option<i64>,
@@ -68,14 +74,21 @@ pub enum Priority {
 }
 
 #[model]
-#[derive(Clone, Debug)]
 pub struct Ticket {
     pub id: i64,
     pub priority: Priority,
 }
 
 #[model]
-#[derive(Clone, Debug)]
+pub struct Preference {
+    pub id: i64,
+    pub member_id: i64,
+    pub options: Json<serde_json::Value>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[model]
 pub struct Profile {
     pub id: i64,
     pub name: String,
@@ -140,6 +153,14 @@ async fn create_tables() -> laravel::Result<()> {
         .await?;
     connection
         .schema()
+        .create("charges", |table| {
+            table.id();
+            table.big_integer("member_id");
+            table.decimal("amount", 8, 2);
+        })
+        .await?;
+    connection
+        .schema()
         .create("labels", |table| {
             table.string("code").primary();
             table.string("name");
@@ -167,6 +188,15 @@ async fn create_tables() -> laravel::Result<()> {
         .create("tickets", |table| {
             table.id();
             table.string("priority");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("preferences", |table| {
+            table.id();
+            table.big_integer("member_id");
+            table.json("options");
+            table.timestamps();
         })
         .await?;
     connection
@@ -301,16 +331,16 @@ async fn contract(app: Application) -> laravel::Result<()> {
         assert_eq!(found.uuid, red.uuid);
         let green = Team::update_or_create(Team::name.eq("Green"), create!(Team { .. })).await?;
         Label::upsert(
-            [
-                create!(Label {
+            row!([
+                Label {
                     code: "rs",
                     name: "Rustlang"
-                }),
-                create!(Label {
+                },
+                Label {
                     code: "zig",
                     name: "Zig"
-                }),
-            ],
+                }
+            ]),
             [Label::code],
             [Label::name],
         )
@@ -347,6 +377,256 @@ async fn contract(app: Application) -> laravel::Result<()> {
             .pluck("id")
             .await?;
         assert_eq!(ids, [3, 1, 2, 4, 5]);
+
+        Ok(())
+    })
+    .await
+}
+
+/// Query updates and `doesnt_have_where`, whose SQL differs by database: MySQL can't update a
+/// table that a subquery reads, unless the subquery reads it through a derived table.
+async fn query_contract(app: Application) -> laravel::Result<()> {
+    app.travel_to("2026-11-12T09:00:00Z".parse::<Timestamp>().unwrap());
+    app.scope(async || {
+        create_tables().await?;
+        let red = create!(Team {
+            name: "Red",
+            members: [Member { name: "Ann" }, Member { name: "Bob" }],
+        })
+        .await?;
+        let blue = create!(Team {
+            name: "Blue",
+            members: [Member { name: "Cy" }],
+        })
+        .await?;
+        let rust = create!(Label {
+            code: "rs",
+            name: "Rust"
+        })
+        .await?;
+        let php = create!(Label {
+            code: "php",
+            name: "PHP"
+        })
+        .await?;
+        red.labels().attach([&rust, &php]).await?;
+        blue.labels().attach(&php).await?;
+        red.labels()
+            .update_join_row(&rust, db::values! { pinned: true })
+            .await?;
+
+        assert_eq!(update!(red.members() { points += 2 }).await?, 2);
+        let moved = update!(Member::query().filter(Member::name.eq("Ann")) { team: &blue, points -= 1 }).await?;
+        assert_eq!(moved, 1);
+        let members = Member::query().order_by(Member::id).get().await?;
+        let rows: Vec<(&str, bool, i64)> = members
+            .iter()
+            .map(|member| (member.name.as_str(), member.team_uuid == blue.uuid, member.points))
+            .collect();
+        assert_eq!(rows, [("Ann", true, 1), ("Bob", false, 2), ("Cy", true, 0)]);
+
+        let pinned = red.labels().query().filter(col("label_team.pinned").eq(true));
+        assert_eq!(update!(pinned { name: "Rustlang" }).await?, 1);
+        assert_eq!(update!(blue.labels() { name: "Hypertext" }).await?, 1);
+        let names = Label::query().order_by(Label::code).pluck(Label::name).await?;
+        assert_eq!(names, ["Hypertext", "Rustlang"], "only the team's labels change");
+
+        let root = create!(Node { name: "Root" }).await?;
+        let child = create!(root.children() { name: "Child" }).await?;
+        create!(child.children() { name: "Leaf" }).await?;
+        let parents = update!(Node::query().has(Node::children) { name: "Parent" }).await?;
+        assert_eq!(parents, 2, "a subquery of the updated table");
+        let leaves = Node::query()
+            .doesnt_have_where(Node::children, Node::name.eq("Leaf"))
+            .order_by(Node::id)
+            .pluck(Node::name)
+            .await?;
+        assert_eq!(
+            leaves,
+            ["Parent", "Leaf"],
+            "the root's child isn't a leaf, and a leaf has no children"
+        );
+
+        let without_php = Team::query()
+            .doesnt_have_where(Team::labels, Label::code.eq("php") & col("label_team.pinned").eq(false))
+            .pluck(Team::name)
+            .await?;
+        assert_eq!(
+            without_php,
+            Vec::<String>::new(),
+            "both teams have an unpinned php label"
+        );
+        let unpinned = Team::query()
+            .doesnt_have_where(Team::labels, col("label_team.pinned").eq(true))
+            .pluck(Team::name)
+            .await?;
+        assert_eq!(unpinned, ["Blue"]);
+        let quiet = Team::query()
+            .doesnt_have_where(Team::members, Member::points.gt(0))
+            .pluck(Team::name)
+            .await?;
+        assert_eq!(quiet, Vec::<String>::new());
+        let bob = Member::first_where(Member::name.eq("Bob")).await?.unwrap();
+        let options = |theme: &str| Json(json!({ "theme": theme, "size": 12 }));
+        for member in [&bob, &members[2]] {
+            create!(Preference {
+                member_id: member.id,
+                options: options("light")
+            })
+            .await?;
+        }
+        app.travel(laravel::time::ToSpan::minutes(5));
+        let themed = Preference::query()
+            .filter(Preference::member_id.eq(bob.id))
+            .update_values(db::values! { "options->theme": "dark" })
+            .await?;
+        assert_eq!(themed, 1);
+        let preferences = Preference::query().order_by(Preference::id).get().await?;
+        let stored: Vec<(&serde_json::Value, bool)> = preferences
+            .iter()
+            .map(|preference| (&preference.options.0, preference.updated_at > preference.created_at))
+            .collect();
+        assert_eq!(
+            stored,
+            [(&options("dark").0, true), (&options("light").0, false)],
+            "one key of one row's JSON changes, with its updated_at"
+        );
+        let scored = red
+            .members()
+            .update_values(db::values! { points: col("points") * 10 })
+            .await?;
+        assert_eq!(scored, 1);
+        assert_eq!(Member::find_or_fail(bob.id).await?.points, 20);
+        let relabelled = blue.labels().update_values(db::values! { name: col("code") }).await?;
+        assert_eq!(relabelled, 1, "through the join table");
+        let names = Label::query().order_by(Label::code).pluck(Label::name).await?;
+        assert_eq!(names, ["php", "Rustlang"]);
+
+        Member::query().update().points(0).await?;
+        assert_eq!(
+            Team::query()
+                .doesnt_have_where(Team::members, Member::points.gt(0))
+                .count()
+                .await?,
+            2
+        );
+        let newest = Member::query().latest(Member::id).limit(1).update().points(5).await?;
+        assert_eq!(newest, 1);
+        let older = Member::query().latest(Member::id).offset(1).limit(2).delete().await?;
+        assert_eq!(older, 2);
+        let members = Member::query().get().await?;
+        let rows: Vec<(&str, i64)> = members
+            .iter()
+            .map(|member| (member.name.as_str(), member.points))
+            .collect();
+        assert_eq!(
+            rows,
+            [("Cy", 5)],
+            "an ordered, limited update and delete change only the rows the query selects"
+        );
+
+        let leaves = Node::query().doesnt_have(Node::children).delete().await?;
+        assert_eq!(leaves, 1, "a delete with a subquery of the deleted table");
+        assert_eq!(Node::query().count().await?, 2);
+        assert_eq!(blue.labels().delete().await?, 1, "a delete through the join table");
+        let codes = Label::query().pluck(Label::code).await?;
+        assert_eq!(codes, ["rs"], "only the team's labels are deleted");
+
+        Ok(())
+    })
+    .await
+}
+
+/// Aggregates group by each database's key type, and read sums and averages that PostgreSQL and
+/// MySQL return as decimals, and timestamps.
+async fn aggregate_contract(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        create_tables().await?;
+        let red = create!(Team {
+            name: "Red",
+            members: [
+                Member { name: "Cy", points: 5 },
+                Member { name: "Ann", points: 3 },
+                Member { name: "Bob", points: 4 },
+            ],
+        })
+        .await?;
+        create!(Team {
+            name: "Blue",
+            members: [Member { name: "Dee", points: 0 }],
+        })
+        .await?;
+        create!(Team { name: "Green" }).await?;
+        let amount = |amount: &str| amount.parse::<Decimal>().unwrap();
+        let members = Member::query().order_by(Member::id).get().await?;
+        create!(members[0].charges() { amount: amount("12.50") }).await?;
+        create!(members[0].charges() { amount: amount("7.25") }).await?;
+        create!(members[3].charges() { amount: amount("1.00") }).await?;
+
+        let teams = Team::query()
+            .with_sum(Team::members, Member::points)
+            .with_avg(Team::members, Member::points)
+            .with_min(Team::members, Member::name)
+            .with_max(Team::members, Member::created_at)
+            .order_by(Team::name)
+            .get()
+            .await?;
+        let values: Vec<_> = teams
+            .iter()
+            .map(|team| {
+                (
+                    team.name.as_str(),
+                    team.members.sum(Member::points),
+                    team.members.avg(Member::points),
+                    team.members.min(Member::name),
+                    team.members.max(Member::created_at).is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            values,
+            [
+                ("Blue", 0, Some(0.0), Some("Dee".to_owned()), true),
+                ("Green", 0, None, None, false),
+                ("Red", 12, Some(4.0), Some("Ann".to_owned()), true),
+            ]
+        );
+        assert_eq!(teams[2].members.max(Member::created_at), Some(members[0].created_at));
+
+        let mut members = members;
+        members.load_sum(Member::charges, Charge::amount).await?;
+        members.load_avg(Member::charges, Charge::amount).await?;
+        let charges: Vec<(Decimal, Option<f64>)> = members
+            .iter()
+            .map(|member| (member.charges.sum(Charge::amount), member.charges.avg(Charge::amount)))
+            .collect();
+        assert_eq!(
+            charges,
+            [
+                (amount("19.75"), Some(9.875)),
+                (amount("0"), None),
+                (amount("0"), None),
+                (amount("1.00"), Some(1.0)),
+            ]
+        );
+
+        let crowded = Team::query()
+            .filter(Team::members.count().ge(2) | Team::name.eq("Green"))
+            .order_by(Team::members.count().desc())
+            .pluck(Team::name)
+            .await?;
+        assert_eq!(crowded, ["Red", "Green"]);
+        let scored = Team::query()
+            .filter(Team::members.count_where(Member::points.gt(3)).eq(2))
+            .pluck(Team::uuid)
+            .await?;
+        assert_eq!(scored, [red.uuid]);
+        let spenders = Member::query()
+            .has_where(Member::team, Team::members.count().ge(3))
+            .filter(Member::charges.count().ge(1))
+            .pluck(Member::name)
+            .await?;
+        assert_eq!(spenders, ["Cy"]);
 
         Ok(())
     })
@@ -471,31 +751,6 @@ async fn sometimes_contract(app: Application) -> laravel::Result<()> {
     Ok(())
 }
 
-/// A connection to a new, empty database named `name` on the server that `url` points at.
-#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
-async fn fresh_database(url: &str, name: &str) -> laravel::Result<ConnectionConfig> {
-    use laravel::config::database::Database;
-    use laravel::db::DatabaseManager;
-    use laravel::db::sqlx::AssertSqlSafe;
-
-    let (server, _) = url.rsplit_once('/').expect("the URL names a database");
-    let force = if url.starts_with("postgres") {
-        " WITH (FORCE)"
-    } else {
-        ""
-    };
-    let connection = DatabaseManager::new(&Database::default(), "/tmp").connect(ConnectionConfig::new(url))?;
-    for sql in [
-        format!("DROP DATABASE IF EXISTS {name}{force}"),
-        format!("CREATE DATABASE {name}"),
-    ] {
-        connection.query(AssertSqlSafe(sql)).statement().await?;
-    }
-    connection.close().await;
-
-    Ok(ConnectionConfig::new(format!("{server}/{name}")))
-}
-
 #[tokio::test]
 async fn models_write_and_load_relations_on_sqlite() -> laravel::Result<()> {
     let mut connection = ConnectionConfig::new("sqlite::memory:");
@@ -508,7 +763,7 @@ async fn models_write_and_load_relations_on_sqlite() -> laravel::Result<()> {
 #[tokio::test]
 #[ignore = "requires OMEGA_TEST_POSTGRES_URL pointing to a disposable database"]
 async fn models_write_and_load_relations_on_postgres() -> laravel::Result<()> {
-    let connection = fresh_database(&std::env::var("OMEGA_TEST_POSTGRES_URL")?, "omega_models").await?;
+    let connection = crate::support::fresh_database(&std::env::var("OMEGA_TEST_POSTGRES_URL")?, "omega_models").await?;
 
     contract(app(connection)).await
 }
@@ -517,7 +772,8 @@ async fn models_write_and_load_relations_on_postgres() -> laravel::Result<()> {
 #[tokio::test]
 #[ignore = "requires OMEGA_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
 async fn models_write_and_load_relations_on_mysql() -> laravel::Result<()> {
-    let connection = fresh_database(&crate::support::mysql_or_mariadb_url().await?, "omega_models").await?;
+    let connection =
+        crate::support::fresh_database(&crate::support::mysql_or_mariadb_url().await?, "omega_models").await?;
 
     contract(app(connection)).await
 }
@@ -534,7 +790,8 @@ async fn sometimes_fields_fill_only_what_the_request_sends_on_sqlite() -> larave
 #[tokio::test]
 #[ignore = "requires OMEGA_TEST_POSTGRES_URL pointing to a disposable database"]
 async fn sometimes_fields_fill_only_what_the_request_sends_on_postgres() -> laravel::Result<()> {
-    let connection = fresh_database(&std::env::var("OMEGA_TEST_POSTGRES_URL")?, "omega_model_sometimes").await?;
+    let connection =
+        crate::support::fresh_database(&std::env::var("OMEGA_TEST_POSTGRES_URL")?, "omega_model_sometimes").await?;
 
     sometimes_contract(app(connection)).await
 }
@@ -543,7 +800,65 @@ async fn sometimes_fields_fill_only_what_the_request_sends_on_postgres() -> lara
 #[tokio::test]
 #[ignore = "requires OMEGA_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
 async fn sometimes_fields_fill_only_what_the_request_sends_on_mysql() -> laravel::Result<()> {
-    let connection = fresh_database(&crate::support::mysql_or_mariadb_url().await?, "omega_model_sometimes").await?;
+    let connection =
+        crate::support::fresh_database(&crate::support::mysql_or_mariadb_url().await?, "omega_model_sometimes").await?;
 
     sometimes_contract(app(connection)).await
+}
+
+#[tokio::test]
+async fn query_updates_and_doesnt_have_where_on_sqlite() -> laravel::Result<()> {
+    let mut connection = ConnectionConfig::new("sqlite::memory:");
+    connection.max_connections = 1;
+
+    query_contract(app(connection)).await
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn query_updates_and_doesnt_have_where_on_postgres() -> laravel::Result<()> {
+    let connection =
+        crate::support::fresh_database(&std::env::var("OMEGA_TEST_POSTGRES_URL")?, "omega_model_queries").await?;
+
+    query_contract(app(connection)).await
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn query_updates_and_doesnt_have_where_on_mysql() -> laravel::Result<()> {
+    let connection =
+        crate::support::fresh_database(&crate::support::mysql_or_mariadb_url().await?, "omega_model_queries").await?;
+
+    query_contract(app(connection)).await
+}
+
+#[tokio::test]
+async fn aggregates_and_count_filters_on_sqlite() -> laravel::Result<()> {
+    let mut connection = ConnectionConfig::new("sqlite::memory:");
+    connection.max_connections = 1;
+
+    aggregate_contract(app(connection)).await
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn aggregates_and_count_filters_on_postgres() -> laravel::Result<()> {
+    let connection =
+        crate::support::fresh_database(&std::env::var("OMEGA_TEST_POSTGRES_URL")?, "omega_model_aggregates").await?;
+
+    aggregate_contract(app(connection)).await
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn aggregates_and_count_filters_on_mysql() -> laravel::Result<()> {
+    let connection =
+        crate::support::fresh_database(&crate::support::mysql_or_mariadb_url().await?, "omega_model_aggregates")
+            .await?;
+
+    aggregate_contract(app(connection)).await
 }

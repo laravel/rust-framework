@@ -6,7 +6,7 @@
 //!
 //! ```no_run
 //! # use laravel::model::model;
-//! # #[model] #[derive(Clone, serde::Serialize)] pub struct User { pub id: i64, pub name: String }
+//! # #[model] pub struct User { pub id: i64, pub name: String }
 //! # async fn example() -> laravel::Result<()> {
 //! use laravel::db;
 //!

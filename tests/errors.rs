@@ -123,12 +123,29 @@ fn app(debug: bool, reported: &Arc<Mutex<Vec<String>>>) -> Application {
                     });
                     "no recommendations today"
                 });
+                route.get("/upgrading", || async {
+                    Err::<(), _>(laravel::abort_with(503, "We're upgrading. Back in a minute."))
+                });
                 route.get("/names/{name}", |Params(name): Params<String>| async move {
-                    Err::<(), _>(laravel::abort_with(409, format!("The name {name} is taken.")))
+                    Err::<(), _>(laravel::abort_with(403, format!("The name {name} is taken.")))
                 });
                 route.get("/report-missing", || async {
                     laravel::report(laravel::abort(404));
                     "carried on"
+                });
+                route.get("/posts/deleted", || async {
+                    Err::<(), _>(laravel::abort_with(404, "That post was deleted."))
+                });
+                #[cfg(feature = "database")]
+                route.get("/posts/abc", || async {
+                    Err::<(), _>(laravel::Error::from(laravel::model::ModelNotFound {
+                        model: "Post",
+                        key: "abc".to_owned(),
+                    }))
+                });
+                #[cfg(feature = "database")]
+                route.get("/posts/sole", || async {
+                    Err::<(), _>(laravel::Error::from(laravel::db::RecordNotFound))
                 });
             });
         })
@@ -386,11 +403,32 @@ fn reporting_outside_the_application_logs_the_error() {
 }
 
 #[tokio::test]
+async fn failures_raised_with_abort_show_their_message_only_as_json() {
+    let app = quiet_app();
+
+    app.get("/upgrading")
+        .header("accept", "application/json")
+        .await
+        .assert_status(503)
+        .assert_json(json!({ "message": "We're upgrading. Back in a minute." }));
+    app.get("/upgrading")
+        .await
+        .assert_status(503)
+        .assert_see("Service Unavailable")
+        .assert_dont_see("upgrading");
+    app.get("/disk")
+        .header("accept", "application/json")
+        .await
+        .assert_server_error()
+        .assert_json(json!({ "message": "Server Error" }));
+}
+
+#[tokio::test]
 async fn messages_on_the_built_in_error_page_are_escaped() {
     quiet_app()
         .get("/names/%3Cscript%3Ealert(1)%3C%2Fscript%3E")
         .await
-        .assert_status(StatusCode::CONFLICT)
+        .assert_forbidden()
         .assert_see_html("The name &lt;script&gt;alert(1)&lt;/script&gt; is taken.")
         .assert_dont_see_html("<script>alert(1)");
 }
@@ -429,12 +467,14 @@ async fn only_failures_get_the_debug_page() {
     app.get("/disk")
         .await
         .assert_server_error()
-        .assert_see(type_name::<std::io::Error>());
+        .assert_see(type_name::<std::io::Error>())
+        .assert_see("Server Error")
+        .assert_dont_see("Internal Server Error");
     app.post("/users")
         .form([("name", "Taylor")])
         .await
         .assert_unprocessable()
-        .assert_see("The email field is required.")
+        .assert_see("Unprocessable Content")
         .assert_dont_see("Caused by");
 }
 
@@ -818,12 +858,49 @@ async fn client_errors_show_the_message_of_the_error_that_set_their_status(
     json.assert_status(status).assert_json(json!({ "message": message }));
     assert!(json.error().is_some_and(|error| error.to_string().contains(context)));
 
-    quiet_app()
+    let production = quiet_app();
+    production
+        .post(path)
+        .header("accept", "application/json")
+        .await
+        .assert_status(status)
+        .assert_json(json!({ "message": message }));
+    let reason = StatusCode::from_u16(status).unwrap().canonical_reason().unwrap();
+    production
         .post(path)
         .await
         .assert_status(status)
-        .assert_see(message)
+        .assert_see(reason)
         .assert_dont_see(context);
+}
+
+#[cfg(feature = "database")]
+#[rstest::rstest]
+#[case::model("/posts/abc", "No query results for model `Post` with the key `abc`.")]
+#[case::record("/posts/sole", "No query results.")]
+#[tokio::test]
+async fn missing_rows_give_their_message_as_json_and_a_not_found_page(#[case] path: &str, #[case] detail: &str) {
+    for app in [app(true, &Arc::default()), quiet_app()] {
+        app.get(path)
+            .header("accept", "application/json")
+            .await
+            .assert_not_found()
+            .assert_json(json!({ "message": detail }));
+        app.get(path)
+            .await
+            .assert_not_found()
+            .assert_see_html("<title>404 Not Found</title>")
+            .assert_dont_see(detail);
+    }
+
+    let production = quiet_app();
+
+    production
+        .get("/posts/deleted")
+        .header("accept", "application/json")
+        .await
+        .assert_not_found()
+        .assert_json(json!({ "message": "That post was deleted." }));
 }
 
 #[tokio::test]

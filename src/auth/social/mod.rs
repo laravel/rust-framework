@@ -273,10 +273,7 @@ impl PendingRedirect {
         let social = &context.config().social;
         let credentials = social.credentials(provider).ok_or_else(|| not_configured(provider))?;
         let session = context.session().ok_or_else(|| {
-            crate::abort_with(
-                500,
-                "social login needs a session: use it in routes of the `web` group, which start one",
-            )
+            crate::error::fail("social login needs a session: use it in routes of the `web` group, which start one")
         })?;
         let login = PendingLogin {
             state: crate::str::random(40),

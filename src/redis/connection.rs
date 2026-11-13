@@ -60,14 +60,13 @@ impl Connection {
     pub(super) fn new(name: &str, config: &ConnectionConfig) -> Result<Self> {
         crate::tls::install_crypto_provider();
 
-        let invalid = |error| crate::abort_with(500, format!("Redis connection `{name}` is invalid: {error}"));
+        let invalid = |error| crate::error::fail(format!("Redis connection `{name}` is invalid: {error}"));
         let target = match &config.source {
             Source::Url(url) => Target::Server(Server::new(url, config).map_err(invalid)?),
             Source::Cluster(_) if config.database.is_some_and(|database| database != 0) => {
-                return Err(crate::abort_with(
-                    500,
-                    format!("Redis connection `{name}` is a cluster, which only has database 0"),
-                ));
+                return Err(crate::error::fail(format!(
+                    "Redis connection `{name}` is a cluster, which only has database 0"
+                )));
             }
             Source::Cluster(nodes) => Target::Cluster(Cluster::new(nodes, config).map_err(invalid)?),
         };
@@ -284,13 +283,10 @@ impl Connection {
     fn server(&self, feature: &str) -> Result<&Server> {
         match &self.0.target {
             Target::Server(server) => Ok(server),
-            Target::Cluster(_) => Err(crate::abort_with(
-                500,
-                format!(
-                    "Redis connection `{}` is a cluster, which doesn't support {feature}",
-                    self.0.name
-                ),
-            )),
+            Target::Cluster(_) => Err(crate::error::fail(format!(
+                "Redis connection `{}` is a cluster, which doesn't support {feature}",
+                self.0.name
+            ))),
         }
     }
 }

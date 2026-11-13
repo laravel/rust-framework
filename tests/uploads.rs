@@ -256,21 +256,32 @@ async fn uploads_are_deleted_when_the_request_is_done() {
 
 #[tokio::test]
 async fn uploads_are_held_to_the_routes_upload_limit() {
-    app()
+    let response = app()
         .post("/small")
         .attach("avatar", Attachment::from_data(vec![0; 1000], "photo.png"))
-        .await
-        .assert_status(413);
+        .await;
+
+    response.assert_status(413).assert_see("Content Too Large");
+    assert!(response.error().is_some_and(|error| {
+        error.to_string()
+            == "the request body is larger than its 100-byte limit (`LimitUploads`): The POST data is too large."
+    }));
 }
 
 #[tokio::test]
 async fn text_fields_are_held_to_the_body_limit_and_files_to_the_upload_limit() {
     let app = app();
-    app.post("/notes")
+    let response = app
+        .post("/notes")
         .form([("note", "x".repeat(60)), ("title", "y".repeat(60))])
         .attach("photo", Attachment::from_data(vec![0; 5000], "photo.png"))
-        .await
-        .assert_status(413);
+        .await;
+    response.assert_status(413);
+    assert!(response.error().is_some_and(|error| {
+        error
+            .to_string()
+            .starts_with("the form's text fields are larger than their 100-byte limit (`LimitBody`)")
+    }));
     app.post("/notes")
         .form([("note", "x".repeat(60))])
         .attach("photo", Attachment::from_data(vec![0; 5000], "photo.png"))
@@ -388,19 +399,29 @@ async fn forms_may_upload_only_so_many_files_and_fields() {
         config.server.max_input_vars = 2;
     });
 
-    app.post("/gallery")
+    let response = app
+        .post("/gallery")
         .attach("photos[]", Attachment::from_data(PNG, "1.png"))
         .attach("photos[]", Attachment::from_data(PNG, "2.png"))
         .attach("photos[]", Attachment::from_data(PNG, "3.png"))
-        .await
-        .assert_status(413)
-        .assert_see("more than 2 files");
-    app.post("/gallery")
+        .await;
+    response.assert_status(413).assert_see("Content Too Large");
+    assert!(
+        response
+            .error()
+            .is_some_and(|error| error.to_string().contains("more than 2 files"))
+    );
+    let response = app
+        .post("/gallery")
         .form([("a", "1"), ("b", "2"), ("c", "3")])
         .attach("photos[]", Attachment::from_data(PNG, "1.png"))
-        .await
-        .assert_status(413)
-        .assert_see("more than 2 fields");
+        .await;
+    response.assert_status(413).assert_see("Content Too Large");
+    assert!(
+        response
+            .error()
+            .is_some_and(|error| error.to_string().contains("more than 2 fields"))
+    );
 }
 
 #[tokio::test]
@@ -408,11 +429,13 @@ async fn forms_without_files_may_send_only_so_many_fields_too() {
     let app = app_with(|config| config.server.max_input_vars = 2);
 
     app.post("/avatar").form([("a", "1"), ("b", "2")]).await.assert_ok();
-    app.post("/avatar")
-        .form([("a", "1"), ("b", "2"), ("c", "3")])
-        .await
-        .assert_status(413)
-        .assert_see("more than 2 fields");
+    let response = app.post("/avatar").form([("a", "1"), ("b", "2"), ("c", "3")]).await;
+    response.assert_status(413).assert_see("Content Too Large");
+    assert!(
+        response
+            .error()
+            .is_some_and(|error| error.to_string().contains("more than 2 fields"))
+    );
 }
 
 #[tokio::test]

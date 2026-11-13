@@ -3,23 +3,19 @@ use quote::{format_ident, quote, quote_spanned};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
-use syn::{Attribute, FnArg, Item, ItemFn, ItemImpl, LitStr, Meta, Pat, PatType, Token, Type};
+use syn::{Attribute, FnArg, ItemFn, ItemImpl, LitStr, Meta, Pat, PatType, Token, Type};
 
-use crate::syntax::{self, is_dependency, is_mut_reference_to, is_named, is_reference_to};
+use crate::syntax::{self, FnOrImpl, is_dependency, is_mut_reference_to, is_named, is_reference_to};
 
-pub(crate) fn expand(options: Options, item: Item) -> syn::Result<TokenStream> {
+pub(crate) fn expand(options: Options, item: FnOrImpl) -> syn::Result<TokenStream> {
     match item {
-        Item::Fn(function) => expand_function(options, function),
-        Item::Impl(implementation) if options.name.is_none() && options.rest.is_empty() => {
+        FnOrImpl::Fn(function) => expand_function(options, function),
+        FnOrImpl::Impl(implementation) if options.name.is_none() && options.rest.is_empty() => {
             expand_impl(implementation, options.long_running)
         }
-        Item::Impl(implementation) => Err(syn::Error::new_spanned(
+        FnOrImpl::Impl(implementation) => Err(syn::Error::new_spanned(
             implementation.impl_token,
             "`command` on an impl takes only `long_running`: name the command with clap's `#[command(name = ..)]` on its struct",
-        )),
-        item => Err(syn::Error::new_spanned(
-            item,
-            "`command` goes on an async function, or on the impl of a command struct",
         )),
     }
 }

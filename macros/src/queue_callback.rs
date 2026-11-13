@@ -1,10 +1,10 @@
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 use syn::parse::{Parse, ParseStream};
-use syn::{FnArg, Item, ItemFn, ItemImpl, Meta, Type};
+use syn::{FnArg, ItemFn, ItemImpl, Meta, Type};
 
 use crate::queue::{self, Provided};
-use crate::syntax::{self, is_dependency, is_reference_to};
+use crate::syntax::{self, FnOrImpl, is_dependency, is_reference_to};
 
 #[derive(Default)]
 pub(crate) struct Options {
@@ -28,14 +28,10 @@ impl Parse for Options {
     }
 }
 
-pub(crate) fn expand_item(options: Options, item: Item) -> syn::Result<TokenStream> {
+pub(crate) fn expand_item(options: Options, item: FnOrImpl) -> syn::Result<TokenStream> {
     match item {
-        Item::Impl(implementation) => expand(options, implementation),
-        Item::Fn(function) => expand_function(options, function),
-        item => Err(syn::Error::new_spanned(
-            item,
-            "`callback` goes on an async function or an inherent impl",
-        )),
+        FnOrImpl::Impl(implementation) => expand(options, implementation),
+        FnOrImpl::Fn(function) => expand_function(options, function),
     }
 }
 
@@ -347,7 +343,6 @@ mod tests {
             ("async fn finished(value: &mut Batch) {}", "captures must be owned"),
             ("async fn finished(a: &Batch, b: &Batch) {}", "at most one `&Batch`"),
             ("async fn finished(a: &Error, b: &Error) {}", "at most one `&Error`"),
-            ("struct Finished;", "async function or an inherent impl"),
         ] {
             let error = expand_item(Options::default(), syn::parse_str(input).unwrap()).unwrap_err();
             assert!(error.to_string().contains(expected), "{input}: {error}");

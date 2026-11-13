@@ -101,7 +101,7 @@ impl Worker {
             let duration = started.elapsed();
 
             payload
-                .in_context(async {
+                .in_context_with(context.as_ref(), async {
                     tracing::debug!(target: "laravel::queue", %outcome, duration_ms = duration.as_millis(), "Job processed");
                     emit(JobProcessed {
                         job: info(&payload, run.place),
@@ -222,7 +222,7 @@ impl Run<'_> {
                 let outcome = match self.payload.finish(&outcome, chain, batch, context.as_ref()).await {
                     Ok(()) => outcome,
                     Err(error) if matches!(outcome, Outcome::Failed { .. }) => {
-                        self.payload.report(error).await;
+                        self.payload.report(error, context.as_ref()).await;
                         outcome
                     }
                     Err(error) => Outcome::Failed { error, retry: true },
@@ -259,7 +259,9 @@ impl Run<'_> {
                     self.fail(error, context).await?
                 } else {
                     self.payload
-                        .in_context(async { Context::expect("a failed job").report_rendered(&error) })
+                        .in_context_with(context, async {
+                            Context::expect("a failed job").report_rendered(&error);
+                        })
                         .await;
                     let delay = backoff(&self.options.backoff, self.job.attempts());
                     self.worker.finish(self.job.release(delay).await?);
@@ -309,10 +311,10 @@ impl Run<'_> {
             .await
             .is_err()
         {
-            payload.report(JobTimedOut::new(self.timeout).into()).await;
+            payload.report(JobTimedOut::new(self.timeout).into(), context).await;
         }
         payload
-            .in_context(async {
+            .in_context_with(context, async {
                 emit(JobFailed {
                     job: info(payload, place),
                     error: error.clone(),
@@ -357,19 +359,16 @@ impl<T> Drop for AbortOnDrop<T> {
 async fn exhausted(job: &Reserved, payload: &Payload, options: &JobOptions, errors: Option<&Errors>) -> Option<Error> {
     let tries = options.tries.unwrap_or(DEFAULT_TRIES);
     if expired(payload, options) {
-        return Some(crate::abort_with(
-            500,
-            format!("`{}` has run past its `retry_for`", payload.job),
-        ));
+        return Some(crate::error::fail(format!(
+            "`{}` has run past its `retry_for`",
+            payload.job
+        )));
     }
     if options.retry_for.is_none() && job.attempts() > tries {
-        return Some(crate::abort_with(
-            500,
-            format!(
-                "`{}` has been attempted more than its {tries} `tries` allow",
-                payload.job
-            ),
-        ));
+        return Some(crate::error::fail(format!(
+            "`{}` has been attempted more than its {tries} `tries` allow",
+            payload.job
+        )));
     }
 
     let errors = errors?;
@@ -382,13 +381,10 @@ async fn exhausted(job: &Reserved, payload: &Payload, options: &JobOptions, erro
         "The worker running this job stopped before it finished, which counts as an error"
     );
     errors.exceeded().await.then(|| {
-        crate::abort_with(
-            500,
-            format!(
-                "`{}` stopped its worker, and that was the last of its {} `max_errors`",
-                payload.job, errors.max
-            ),
-        )
+        crate::error::fail(format!(
+            "`{}` stopped its worker, and that was the last of its {} `max_errors`",
+            payload.job, errors.max
+        ))
     })
 }
 

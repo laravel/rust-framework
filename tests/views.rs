@@ -317,7 +317,7 @@ async fn render_with_routes(root: &Path, view: View) -> laravel::Result<String> 
                 route.get("/posts", posts::index);
                 route.get("/posts/{post}", posts::show);
                 route.get("/posts/{post}/comments/{comment}", comments::show);
-                route.get("/admin/posts/{post}", admin::posts::show);
+                route.get("/admin/posts/{post:slug}", admin::posts::show);
             });
         })
         .create()
@@ -334,6 +334,7 @@ async fn views_link_to_routes_by_their_handlers_paths() {
             r#"{{ route("posts::index") }}
 {{ route("views::posts::show", post) }}
 {{ route("admin::posts::show", 3) }}
+{{ route("admin::posts::show", post) }}
 {{ route("comments::show", post, "a b") }}
 {{ route("posts::index", page=2, sort="new") }}
 {{ route("comments::show", post, comment=4) }}"#,
@@ -342,7 +343,10 @@ async fn views_link_to_routes_by_their_handlers_paths() {
 
     let html = render_with_routes(
         &root,
-        view("links", data! { post => data! { id => 1, title => "Hello" } }),
+        view(
+            "links",
+            data! { post => data! { id => 1, slug => "hello", title => "Hello" } },
+        ),
     )
     .await
     .unwrap();
@@ -353,6 +357,7 @@ async fn views_link_to_routes_by_their_handlers_paths() {
             "http://localhost/posts",
             "http://localhost/posts/1",
             "http://localhost/admin/posts/3",
+            "http://localhost/admin/posts/hello",
             "http://localhost/posts/1/comments/a%20b",
             "http://localhost/posts?page=2&amp;sort=new",
             "http://localhost/posts/1/comments/4",

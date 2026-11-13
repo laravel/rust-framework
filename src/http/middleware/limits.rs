@@ -3,8 +3,9 @@
 //!
 //! Each is a middleware value that can go anywhere middleware go: on every
 //! request, a group, or a single route. They don't run as middleware: routing
-//! reads them, and the one closest to the route wins, enforced around the
-//! route's handler.
+//! reads them, and the one closest to the route wins. A body's declared length
+//! is checked as soon as the request is routed, and the rest is enforced
+//! around the route's handler.
 
 use std::fmt;
 use std::time::Duration;
@@ -13,7 +14,7 @@ use axum::body::Body;
 use axum::extract::Request as HttpRequest;
 use axum::middleware::Next as HttpNext;
 use axum::response::{IntoResponse, Response as HttpResponse};
-use http::HeaderMap;
+use http::{HeaderMap, header};
 use http_body_util::Limited;
 use jiff::ZonedArithmetic;
 
@@ -25,9 +26,10 @@ use crate::time::ExactDuration;
 /// The most bytes a request body read into memory may have: JSON, a URL-encoded form, or a raw
 /// body.
 ///
-/// The default is 2 MB, because parsed JSON takes several times its size in memory. A larger body
-/// fails with `413 Payload Too Large`, whether input, an extractor such as `Json`, or middleware
-/// reads it.
+/// The default is 2 MB, because parsed JSON takes several times its size in memory. A body whose
+/// `Content-Length` is larger fails with `413 Content Too Large` before the route's middleware and
+/// handler run, whether or not they read it. A body sent without a length fails once input, an
+/// extractor such as `Json`, or middleware reads past the limit.
 ///
 /// Multipart forms, whose files stream to disk, are held to [`LimitUploads`] instead. Their text
 /// fields are read into memory, so together those fields are also held to `LimitBody`.
@@ -82,8 +84,9 @@ impl IntoMiddleware for LimitBody {
 
 /// The most bytes a multipart form may have, counting its files, which stream to disk.
 ///
-/// The default is 16 MB. A larger form fails with `413 Payload Too Large`. Like [`LimitBody`], the
-/// limit closest to the route wins.
+/// The default is 16 MB. A larger form fails with `413 Content Too Large`, before the route's
+/// middleware and handler run when its `Content-Length` says so. Like [`LimitBody`], the limit
+/// closest to the route wins.
 ///
 /// ```
 /// # use laravel::routing::Router;
@@ -191,6 +194,57 @@ pub(crate) fn max_in_memory(extensions: &http::Extensions) -> Option<usize> {
     closest(extensions, |limits| limits.body)
         .unwrap_or(LimitBody::DEFAULT)
         .0
+}
+
+/// The `413` for a body whose `Content-Length` is over its limit, checked once the request is
+/// routed. A body sent without a length is held to its limit as it's read instead.
+pub(crate) fn check_length(parts: &http::request::Parts) -> Result<(), Error> {
+    let length = parts
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok()?.parse::<usize>().ok());
+
+    match (max_body(&parts.extensions, &parts.headers), length) {
+        (Some(max), Some(length)) if length > max => Err(too_large(BodyKind::of(&parts.headers), max)),
+        _ => Ok(()),
+    }
+}
+
+/// The `413` for a body over its limit of `limit` bytes, naming the middleware that raises it.
+pub(crate) fn too_large(kind: BodyKind, limit: usize) -> Error {
+    let middleware = if kind == BodyKind::Multipart {
+        "LimitUploads"
+    } else {
+        "LimitBody"
+    };
+
+    post_too_large(format!(
+        "the request body is larger than its {} limit (`{middleware}`)",
+        size(limit)
+    ))
+}
+
+/// The `413` for a multipart form whose text fields are over the body limit of `limit` bytes.
+pub(crate) fn text_fields_too_large(limit: usize) -> Error {
+    post_too_large(format!(
+        "the form's text fields are larger than their {} limit (`LimitBody`)",
+        size(limit)
+    ))
+}
+
+/// A `413` with Laravel Classic's message for the user, and the limit it broke for developers.
+pub(crate) fn post_too_large(limit: String) -> Error {
+    crate::abort_with(413, "The POST data is too large.").context(limit)
+}
+
+fn size(bytes: usize) -> String {
+    const MEGABYTE: usize = 1024 * 1024;
+
+    if bytes >= MEGABYTE && bytes.is_multiple_of(MEGABYTE) {
+        format!("{} MB", bytes / MEGABYTE)
+    } else {
+        format!("{bytes}-byte")
+    }
 }
 
 /// The limits closest to a request's route, known once it's routed.

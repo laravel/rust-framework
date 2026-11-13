@@ -60,6 +60,16 @@ impl Local {
         }
     }
 
+    /// The error, with the operation and the file's full path, unless it's a [`NotFound`](super::NotFound),
+    /// which already names its path.
+    pub fn failed(&self, operation: &str, path: &str, error: crate::Error) -> crate::Error {
+        if error.is::<super::NotFound>() {
+            return error;
+        }
+
+        error.context(format!("can't {operation} `{}`", self.root.join(path).display()))
+    }
+
     fn lifetime(&self) -> Option<Arc<tempfile::TempDir>> {
         self.fake.as_ref().map(|fake| fake.directory.clone())
     }

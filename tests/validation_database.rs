@@ -56,14 +56,12 @@ impl UserProvider for Users {
 }
 
 #[model(route_key = "code")]
-#[derive(Clone, Debug)]
 struct Project {
     id: i64,
     code: String,
 }
 
 #[model(route_key = "slug")]
-#[derive(Clone, Debug)]
 struct Team {
     id: i64,
     name: Option<String>,
@@ -71,7 +69,6 @@ struct Team {
 }
 
 #[model]
-#[derive(Clone, Debug)]
 struct Label {
     id: i64,
     project_id: i64,
@@ -551,7 +548,6 @@ struct MissingTable {
 }
 
 #[model(connection = "directory")]
-#[derive(Clone, Debug)]
 struct Region {
     id: i64,
 }

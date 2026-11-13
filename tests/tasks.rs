@@ -287,10 +287,10 @@ fn invalid_ticks_stop_the_application_from_starting() {
     assert!(error.contains("interval must be longer than zero"), "{error}");
 
     let error = startup_error(|ticks| {
-        ticks.every(10.seconds(), || async {}).jitter(10.seconds());
+        ticks.every(90.seconds(), || async {}).jitter(90.seconds());
     });
     assert!(
-        error.contains("jitter of 10s must be shorter than its interval of 10s"),
+        error.contains("jitter of 1m 30s must be shorter than its interval of 1m 30s"),
         "{error}"
     );
 

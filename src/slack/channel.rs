@@ -112,10 +112,7 @@ impl Slack {
 async fn post_message(channel: String, token: Option<String>, message: &Message) -> Result<()> {
     let config = crate::config();
     let token = token.or_else(|| config.slack.bot_token.clone()).ok_or_else(|| {
-        crate::abort_with(
-            500,
-            "the Slack route has no bot token; set `SLACK_BOT_TOKEN` or give the route a token",
-        )
+        crate::error::fail("the Slack route has no bot token; set `SLACK_BOT_TOKEN` or give the route a token")
     })?;
     let mut body = message.to_json();
     body.insert("channel".into(), channel.into());
@@ -141,10 +138,9 @@ async fn post_message(channel: String, token: Option<String>, message: &Message)
     let reply: Reply = response.json()?;
     match reply.error.filter(|_| !reply.ok) {
         None => Ok(()),
-        Some(error) if transient(&error) => Err(crate::abort_with(
-            500,
-            format!("Slack couldn't post the message: {error}"),
-        )),
+        Some(error) if transient(&error) => {
+            Err(crate::error::fail(format!("Slack couldn't post the message: {error}")))
+        }
         Some(error) => Err(Error::new(500, Refused(format!("Slack refused the message: {error}")))),
     }
 }
@@ -158,7 +154,7 @@ async fn post_webhook(url: &str, message: &Message) -> Result<()> {
         .timeout(crate::config().slack.timeout)
         .send()
         .await
-        .map_err(|_| crate::abort_with(500, "couldn't send the message to Slack's webhook: no response arrived"))?;
+        .map_err(|_| crate::error::fail("couldn't send the message to Slack's webhook: no response arrived"))?;
     if response.successful() {
         return Ok(());
     }
@@ -171,7 +167,7 @@ async fn post_webhook(url: &str, message: &Message) -> Result<()> {
     Err(if crate::http::client::is_permanent_status(status) {
         Error::new(500, Refused(reason))
     } else {
-        crate::abort_with(500, reason)
+        crate::error::fail(reason)
     })
 }
 

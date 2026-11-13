@@ -1,7 +1,5 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use http::StatusCode;
-
 use super::handler::{HandlerId, RouteHandler};
 use super::table::Destination;
 use super::url::RouteParams;
@@ -114,16 +112,13 @@ fn sign_route(
         .iter()
         .find(|(name, _)| [SIGNATURE, EXPIRES].contains(&name.as_str()))
     {
-        return Err(crate::abort_with(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("`{name}` is reserved in signed URLs: give the parameter another name"),
-        ));
+        return Err(crate::error::fail(format!(
+            "`{name}` is reserved in signed URLs: give the parameter another name"
+        )));
     }
 
     if let Some(expires) = expires {
-        params
-            .named
-            .push((EXPIRES.to_owned(), unix_seconds(expires).to_string()));
+        params.named.push((EXPIRES.to_owned(), Box::new(unix_seconds(expires))));
     }
 
     let Destination { root, path } = context.routes().destination(handler, params, context.root())?;
@@ -136,10 +131,7 @@ pub(crate) fn sign_path(app: &App, root: &str, path: &str) -> Result<String> {
         .map_or((path, None), |(path, query)| (path, Some(query)));
 
     let key = signing_key(app).ok_or_else(|| {
-        crate::abort_with(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "URLs can't be signed without an `APP_KEY`: run `cargo run -- key:generate`",
-        )
+        crate::error::fail("URLs can't be signed without an `APP_KEY`: run `cargo run -- key:generate`")
     })?;
     let signature = hmac::sign(key, [payload(root, path, query)]);
 

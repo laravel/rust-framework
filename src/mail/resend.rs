@@ -94,10 +94,7 @@ impl ResendTransport {
 impl Transport for ResendTransport {
     async fn send(&self, email: &Email) -> Result<SentMessage> {
         if self.settings.key.is_empty() {
-            return Err(crate::abort_with(
-                500,
-                "the Resend mailer has no API key; set `RESEND_KEY`",
-            ));
+            return Err(crate::error::fail("the Resend mailer has no API key; set `RESEND_KEY`"));
         }
         let body = payload(email).await?;
 
@@ -189,8 +186,7 @@ async fn payload(email: &Email) -> Result<Value> {
 
     if let Some(template) = email.option::<Template>()? {
         if email.html().is_some() || email.text().is_some() {
-            return Err(crate::abort_with(
-                500,
+            return Err(crate::error::fail(
                 "a Resend template supplies the email's body, so the message can't set `html` or `text`",
             ));
         }

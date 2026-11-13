@@ -59,7 +59,7 @@ impl Attributes {
     /// or a quote. Names can't be escaped, so such a name could add attributes of its own.
     pub fn insert(&mut self, name: &str, value: impl Into<AttributeValue>) -> Result<()> {
         if !is_valid_name(name) {
-            return Err(crate::abort_with(500, format!("`{name}` isn't a valid attribute name")));
+            return Err(crate::error::fail(format!("`{name}` isn't a valid attribute name")));
         }
         let value = value.into();
         match self.position(name) {

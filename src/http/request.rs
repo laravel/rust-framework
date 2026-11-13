@@ -19,7 +19,7 @@ use super::upload::{self, Files, UploadedFile};
 use crate::config::Config;
 use crate::crypt::Encrypter;
 use crate::error::{Error, Result};
-use crate::http::middleware::TrustedClient;
+use crate::http::middleware::{TrustedClient, limits};
 use crate::routing::{CurrentRoute, Group, RouteHandler, signed};
 use crate::session::Session;
 use crate::str::Str;
@@ -270,7 +270,7 @@ impl Request {
     }
 
     pub(crate) fn max_body(&self) -> Option<usize> {
-        crate::http::middleware::limits::max_body(&self.parts.extensions, &self.parts.headers)
+        limits::max_body(&self.parts.extensions, &self.parts.headers)
     }
 
     /// Read the body and merge its JSON or form input into the query input, with body values
@@ -279,7 +279,7 @@ impl Request {
     ///
     /// # Errors
     ///
-    /// Fails with `413 Payload Too Large` when the body is over its
+    /// Fails with `413 Content Too Large` when the body is over its
     /// [`LimitBody`](crate::http::middleware::LimitBody), 2 MB unless one says
     /// otherwise. It also fails with `413` when a multipart form is over its
     /// [`LimitUploads`](crate::http::middleware::LimitUploads), 16 MB, when the form's
@@ -292,10 +292,7 @@ impl Request {
         if let Some(loaded) = &self.loaded {
             // Global middleware may have read the body under a larger limit than the route's...
             if loaded.length() > limit {
-                return Err(crate::abort_with(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "length limit exceeded",
-                ));
+                return Err(limits::too_large(self.body_kind(), limit));
             }
             return Ok(());
         }
@@ -306,8 +303,7 @@ impl Request {
         if kind == BodyKind::Multipart {
             let content_type = self.header(header::CONTENT_TYPE).unwrap_or_default().to_owned();
             let server = &config_of(&self.parts.extensions).server;
-            let text_limit =
-                crate::http::middleware::limits::max_in_memory(&self.parts.extensions).unwrap_or(usize::MAX);
+            let text_limit = limits::max_in_memory(&self.parts.extensions).unwrap_or(usize::MAX);
             let (body, files, length) = upload::read(body, &content_type, limit, text_limit, server).await?;
             self.merge_body_input(body);
             self.files = files;
@@ -317,7 +313,7 @@ impl Request {
 
         let bytes = axum::body::to_bytes(body, limit).await.map_err(|error| {
             if is_over_limit(&error) {
-                crate::abort_with(StatusCode::PAYLOAD_TOO_LARGE, error.to_string())
+                limits::too_large(kind, limit)
             } else {
                 Error::new(StatusCode::BAD_REQUEST, error)
             }
@@ -841,11 +837,7 @@ impl Request {
     pub fn route_as<T: DeserializeOwned>(&self, name: &str) -> Result<T> {
         let caller = std::panic::Location::caller();
         let route = self.current_route().ok_or_else(|| {
-            crate::abort_with(
-                500,
-                format!("can't read the `{name}` route parameter: no route has matched"),
-            )
-            .at(caller)
+            crate::error::fail(format!("can't read the `{name}` route parameter: no route has matched")).at(caller)
         })?;
         let param: Vec<(String, String)> = route.params().iter().filter(|(key, _)| key == name).cloned().collect();
 
@@ -955,8 +947,7 @@ impl Request {
                 ));
             }
             None => {
-                return Err(crate::abort_with(
-                    StatusCode::INTERNAL_SERVER_ERROR,
+                return Err(crate::error::fail(
                     "the body hasn't been read: call `load_input` first in a middleware",
                 ));
             }
@@ -1010,17 +1001,17 @@ impl Request {
         input::get(&self.input, path)
     }
 
-    /// Input flashed for this request after a previous form submission.
-    /// Reads dotted paths without consuming the value. Returns `None` when
-    /// the field was absent or this request has no session.
+    /// Input flashed for this request after a previous form submission, by dot-notation path.
+    /// Reading it doesn't consume it. `None` when the field was absent, its value isn't a `T`,
+    /// or this request has no session.
     ///
     /// ```
     /// # fn form(request: laravel::http::Request) {
-    /// let name = request.old("name");
-    /// let first_tag = request.old("tags.0");
+    /// let name: Option<String> = request.old("name");
+    /// let tags = request.old::<Vec<String>>("tags").unwrap_or_default();
     /// # }
     /// ```
-    pub fn old(&self, path: &str) -> Option<Value> {
+    pub fn old<T: DeserializeOwned>(&self, path: &str) -> Option<T> {
         self.extension::<Session>()?.old(path)
     }
 
@@ -1360,10 +1351,9 @@ fn object(value: impl Serialize) -> Result<Map<String, Value>> {
     match serde_json::to_value(value)? {
         Value::Object(object) => Ok(object),
         Value::Null => Ok(Map::new()),
-        other => Err(crate::abort_with(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("input must be a JSON object, not `{other}`"),
-        )),
+        other => Err(crate::error::fail(format!(
+            "input must be a JSON object, not `{other}`"
+        ))),
     }
 }
 
@@ -1449,11 +1439,11 @@ mod tests {
     #[test]
     fn old_input_reads_the_requests_session_without_context_or_consuming_values() {
         let mut request = Request::from_http(http::Request::get("/?name=Current").body(Body::empty()).unwrap());
-        assert_eq!(request.old("name"), None);
+        assert_eq!(request.old::<String>("name"), None);
 
         let session = Session::start("old-input-test".to_owned(), Map::new(), crate::session::Write::New).unwrap();
         request.extensions_mut().insert(session.clone());
-        assert_eq!(request.old("name"), None);
+        assert_eq!(request.old::<String>("name"), None);
         session.flash(
             "_old_input",
             serde_json::json!({
@@ -1464,13 +1454,14 @@ mod tests {
             }),
         );
 
-        assert_eq!(request.old("name"), Some(Value::from("Previous")));
-        assert_eq!(request.old("name"), Some(Value::from("Previous")));
+        assert_eq!(request.old("name"), Some("Previous".to_owned()));
+        assert_eq!(request.old("name"), Some("Previous".to_owned()));
         assert_eq!(request.input("name"), Some(&Value::from("Current")));
-        assert_eq!(request.old("users.7.name"), Some(Value::from("Sparse")));
-        assert_eq!(request.old("tags.0"), Some(Value::from("rust")));
+        assert_eq!(request.old("users.7.name"), Some("Sparse".to_owned()));
+        assert_eq!(request.old("tags"), Some(vec!["rust".to_owned()]));
+        assert_eq!(request.old::<u32>("name"), None);
         assert_eq!(request.old("blank"), Some(Value::Null));
-        assert_eq!(request.old("missing"), None);
+        assert_eq!(request.old::<Value>("missing"), None);
     }
 
     #[rstest]

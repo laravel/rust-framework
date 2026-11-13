@@ -48,6 +48,18 @@ impl Reject {
 }
 
 #[derive(Queueable)]
+struct Transcode;
+
+#[job(tries = 2)]
+impl Transcode {
+    async fn handle(self) -> laravel::Result<()> {
+        laravel::context::add("step", "transcoding");
+
+        Err(laravel::abort_with(500, "the codec is missing"))
+    }
+}
+
+#[derive(Queueable)]
 struct Poll;
 
 #[job(queue = "polls")]
@@ -147,6 +159,10 @@ impl Hold {
 #[derive(Default)]
 struct Seen(Records);
 
+/// The errors the application reported, each with the `step` context value it was reported with.
+#[derive(Clone, Default)]
+struct Reported(std::sync::Arc<Records>);
+
 const NOW: i64 = 1_800_000_000;
 
 async fn application(url: impl Into<String>) -> Application {
@@ -155,6 +171,7 @@ async fn application(url: impl Into<String>) -> Application {
 
 async fn application_with(url: impl Into<String>, configure: impl FnOnce(&mut Config) + 'static) -> Application {
     let url = url.into();
+    let reported = Reported::default();
     let app = Application::configure()
         .replace_env(Env::default())
         .with_config(move |config, _| {
@@ -166,11 +183,21 @@ async fn application_with(url: impl Into<String>, configure: impl FnOnce(&mut Co
                 .connections
                 .insert("primary".into(), ConnectionConfig::new(url));
         })
-        .with_services(|services| {
-            services.instance(Records::default());
-            services.instance(Seen::default());
-            services.instance(Meeting::default());
-            services.instance(Gate::default());
+        .with_services({
+            let reported = reported.clone();
+            move |services| {
+                services.instance(Records::default());
+                services.instance(Seen::default());
+                services.instance(Meeting::default());
+                services.instance(Gate::default());
+                services.instance(reported);
+            }
+        })
+        .with_exceptions(move |exceptions, _| {
+            exceptions.report_all(move |error| {
+                let step = laravel::context::get::<String>("step");
+                reported.0.push(format!("{error} with step {step:?}"));
+            });
         })
         .with_events(|events, _| {
             events.listen(|event: Event<JobProcessed>, seen: Inject<Seen>| async move {
@@ -275,6 +302,10 @@ async fn failed(app: &Application) -> Vec<FailedRow> {
 
 async fn records(app: &Application) -> Vec<String> {
     app.resolve::<Records>().await.all()
+}
+
+async fn reported(app: &Application) -> Vec<String> {
+    app.resolve::<Reported>().await.0.all()
 }
 
 async fn seen(app: &Application) -> Vec<String> {
@@ -589,6 +620,19 @@ mod sqlite {
         let failures = failed(&app).await;
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].error, "the job ran longer than its timeout of 100ms");
+    }
+
+    #[tokio::test]
+    async fn job_errors_are_reported_with_the_context_values_the_job_added() {
+        let (_directory, url) = sqlite("queue-reported-context");
+        let app = application(url).await;
+        dispatch(&app, Transcode).await;
+
+        work(&app, "").await.assert_successful();
+        assert_eq!(
+            reported(&app).await,
+            ["the codec is missing with step Some(\"transcoding\")"; 2]
+        );
     }
 
     #[tokio::test]

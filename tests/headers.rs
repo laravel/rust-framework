@@ -231,3 +231,27 @@ async fn response_types_carry_cookies_through_finishing_and_encryption() {
         assert_ne!(theme, "dark", "{path} must encrypt cookies");
     }
 }
+
+#[tokio::test]
+async fn invalid_headers_are_located_where_they_were_given() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| config.app.debug = true)
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.get("/name", || async { "plain".with_header("bad header", "1") });
+                route.get("/value", || async {
+                    Redirect::to("/").with_header("x-bad", "line\nbreak")
+                });
+                route.get("/content-type", || async {
+                    Streamed::new(futures_util::stream::empty::<&str>()).content_type("text/\n")
+                });
+            });
+        })
+        .create();
+
+    for path in ["/api/name", "/api/value", "/api/content-type"] {
+        let json = app.get(path).await.assert_server_error().json();
+        assert_eq!(json["file"], "tests/headers.rs", "{path}: {json}");
+    }
+}

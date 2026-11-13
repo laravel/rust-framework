@@ -189,20 +189,17 @@ impl RunningProcess {
         };
 
         if !is_signal(signal.number()) {
-            return Err(crate::abort_with(
-                500,
-                format!(
-                    "can't send signal {} to `{}`: it isn't a signal",
-                    signal.number(),
-                    self.command
-                ),
-            ));
+            return Err(crate::error::fail(format!(
+                "can't send signal {} to `{}`: it isn't a signal",
+                signal.number(),
+                self.command
+            )));
         }
 
         driver
             .controls
             .send(Control::Signal(signal))
-            .map_err(|_| crate::abort_with(500, format!("the process `{}` has already finished", self.command)))
+            .map_err(|_| crate::error::fail(format!("the process `{}` has already finished", self.command)))
     }
 
     /// Stop the process gracefully, and return its result.

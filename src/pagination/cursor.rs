@@ -297,7 +297,7 @@ where
         let per_page = per_page.max(1);
         let cursor = requested.as_deref().and_then(Cursor::decode);
         Box::pin(async move {
-            let orders = query::orders(&query).map_err(|message| crate::abort_with(500, message).at(location))?;
+            let orders = query::orders(&query).map_err(|message| crate::error::fail(message).at(location))?;
             // A cursor from another ordering can't place a row, so it reads as the first page...
             let cursor = cursor.filter(|cursor| orders.iter().all(|order| cursor.value(&order.key).is_some()));
             let requested = requested.filter(|_| cursor.is_some());
@@ -523,9 +523,9 @@ mod query {
             Some(alias) => format!(
                 "`cursor_paginate` reads `{column}` from each row, but the query selects it as `{alias}`, so order by `{alias}`"
             ),
-            None if query.model_table.is_some() => {
-                format!("`cursor_paginate` reads `{column}` from each row, so add it with `add_select`")
-            }
+            None if query.model_table.is_some() => format!(
+                "`cursor_paginate` reads `{column}` from each row, so order by a column of the model or name the table, such as `authors.{column}`"
+            ),
             None => format!("`cursor_paginate` reads `{column}` from each row, so select it"),
         }
     }
@@ -609,7 +609,7 @@ mod query {
                         "`cursor_paginate` can't order by `{}`, which is NULL in a row; order by columns that can't be NULL",
                         order.key
                     );
-                    return Err(crate::abort_with(500, message));
+                    return Err(crate::error::fail(message));
                 }
             }
         }
@@ -619,7 +619,7 @@ mod query {
 
     fn read(row: &AnyRow, order: &Ordered) -> crate::Result<crate::db::Value<'static>> {
         row.value(&order.column)
-            .map_err(|_| crate::abort_with(500, order.missing.clone()))
+            .map_err(|_| crate::error::fail(order.missing.clone()))
     }
 
     /// The cursor at `row`, pointing at the rows after it, or before it.

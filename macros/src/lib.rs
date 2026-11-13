@@ -6,12 +6,12 @@
 //! - `laravel::config::Section` and `#[laravel::config::section]`
 //! - `#[laravel::console::command]`
 //! - `#[laravel::container::singleton]` and `laravel::container::Service`
-//! - `laravel::db::{query!, raw!, migrations!, seeder, FromRow, Json, Enum}`
+//! - `laravel::db::{query!, raw!, migrations!, seeder, FromRow, Json, Enum, Newtype}`
 //! - `#[laravel::event::listener]` and `laravel::event::Event`
 //! - `#[laravel::feature::flag]`
 //! - `laravel::mail::Mailable`
-//! - `#[laravel::model::model]`, `#[laravel::model::factory]`, `laravel::model::Fill`, and
-//!   `laravel::model::{create!, update!}`
+//! - `#[laravel::model::model]`, `#[laravel::model::factory]`, `#[laravel::model::join_row]`,
+//!   `laravel::model::Fill`, and `laravel::model::{create!, update!}`
 //! - `#[laravel::notification]` and `#[laravel::notification::channel]`
 //! - `laravel::exceptions::Status`
 //! - `#[laravel::http::middleware]`
@@ -36,11 +36,13 @@ mod form;
 mod from_row;
 mod job;
 mod job_middleware;
+mod join_row;
 mod listener;
 mod mailable;
 mod middleware;
 mod migrations;
 mod model;
+mod morph;
 mod notification;
 mod once;
 mod policy;
@@ -75,13 +77,18 @@ fn expand<T: Parse>(
         .into()
 }
 
-/// Parse an attribute macro's arguments and the item it's on, then expand them.
+/// Parse an attribute macro's arguments and the item it's on, then expand them. An item of
+/// another kind fails with `placement`, which says where the attribute goes.
 fn attribute<A: Parse, T: Parse>(
     args: TokenStream,
     input: TokenStream,
+    placement: &str,
     expand_item: impl FnOnce(A, T) -> syn::Result<proc_macro2::TokenStream>,
 ) -> TokenStream {
-    expand(input, |item| expand_item(syn::parse(args)?, item))
+    syntax::item(input.into(), placement)
+        .and_then(|item| expand_item(syn::parse(args)?, item))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }
 
 /// The arguments of an attribute that takes none.
@@ -110,7 +117,12 @@ pub fn must_verify_email(input: TokenStream) -> TokenStream {
 
 #[proc_macro_attribute]
 pub fn auth_page(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, auth_page::expand)
+    attribute(
+        args,
+        input,
+        "`#[laravel::auth::page]` goes on the async handler of the page",
+        auth_page::expand,
+    )
 }
 
 #[proc_macro_derive(FromRow, attributes(db))]
@@ -120,12 +132,42 @@ pub fn from_row(input: TokenStream) -> TokenStream {
 
 #[proc_macro_attribute]
 pub fn model(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, model::expand)
+    attribute(
+        args,
+        input,
+        "`#[model]` goes on a struct with named fields, as in `#[model] pub struct Post { pub id: i64 }`",
+        model::expand,
+    )
 }
 
 #[proc_macro_attribute]
 pub fn factory(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, factory::expand)
+    attribute(
+        args,
+        input,
+        "`#[factory]` goes on a unit struct, as in `#[factory(User)] pub struct UserFactory;`",
+        factory::expand,
+    )
+}
+
+#[proc_macro_attribute]
+pub fn morph(args: TokenStream, input: TokenStream) -> TokenStream {
+    attribute(
+        args,
+        input,
+        "`#[morph]` goes on an enum of models, as in `#[morph] pub enum Commentable { Post(Post) }`",
+        |NoArguments, item| morph::expand(item),
+    )
+}
+
+#[proc_macro_attribute]
+pub fn join_row(args: TokenStream, input: TokenStream) -> TokenStream {
+    attribute(
+        args,
+        input,
+        "`#[join_row]` goes on a struct with a field per column of the join table",
+        join_row::expand,
+    )
 }
 
 #[proc_macro_derive(Fill, attributes(fill, fills))]
@@ -135,12 +177,22 @@ pub fn fill(input: TokenStream) -> TokenStream {
 
 #[proc_macro_attribute]
 pub fn form(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, form::expand)
+    attribute(
+        args,
+        input,
+        "`#[laravel::form]` goes on a struct with named fields",
+        form::expand,
+    )
 }
 
 #[proc_macro]
 pub fn create(input: TokenStream) -> TokenStream {
     expand(input, write::expand_create)
+}
+
+#[proc_macro]
+pub fn row(input: TokenStream) -> TokenStream {
+    expand(input, write::expand_row)
 }
 
 #[proc_macro]
@@ -156,6 +208,11 @@ pub fn json(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(Enum)]
 pub fn database_enum(input: TokenStream) -> TokenStream {
     expand(input, binding::expand_enum)
+}
+
+#[proc_macro_derive(Newtype)]
+pub fn newtype(input: TokenStream) -> TokenStream {
+    expand(input, binding::expand_newtype)
 }
 
 #[proc_macro]
@@ -180,22 +237,42 @@ pub fn validate(input: TokenStream) -> TokenStream {
 
 #[proc_macro_attribute]
 pub fn command(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, command::expand)
+    attribute(
+        args,
+        input,
+        "`#[command]` goes on an async function, or on the impl of a command struct",
+        command::expand,
+    )
 }
 
 #[proc_macro_attribute]
 pub fn seeder(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, seeder::expand)
+    attribute(
+        args,
+        input,
+        "`#[seeder]` goes on an async function, such as `async fn users() -> laravel::Result<()>`",
+        seeder::expand,
+    )
 }
 
 #[proc_macro_attribute]
 pub fn listener(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, listener::expand)
+    attribute(
+        args,
+        input,
+        "`#[listener]` goes on an async function, or with `queued` on the impl of a listener struct",
+        listener::expand,
+    )
 }
 
 #[proc_macro_attribute]
 pub fn flag(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, feature::expand)
+    attribute(
+        args,
+        input,
+        "`#[flag]` goes on the function that resolves a feature",
+        feature::expand,
+    )
 }
 
 #[proc_macro_derive(Event, attributes(event))]
@@ -225,19 +302,32 @@ pub fn resource(input: TokenStream) -> TokenStream {
 
 #[proc_macro_attribute]
 pub fn debug_handler(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, |NoArguments, function| debug_handler::expand(function))
+    attribute(
+        args,
+        input,
+        "`#[debug_handler]` goes on a handler function",
+        |NoArguments, function| debug_handler::expand(function),
+    )
 }
 
 #[proc_macro_attribute]
 pub fn notification(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, |NoArguments, implementation| {
-        notification::expand(implementation)
-    })
+    attribute(
+        args,
+        input,
+        "`#[notification]` goes on the impl of a notification struct",
+        |NoArguments, implementation| notification::expand(implementation),
+    )
 }
 
 #[proc_macro_attribute]
 pub fn notification_channel(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, notification::expand_channel)
+    attribute(
+        args,
+        input,
+        "`#[notification::channel]` goes on the impl of a channel struct",
+        notification::expand_channel,
+    )
 }
 
 #[proc_macro]
@@ -247,22 +337,42 @@ pub fn slack_markdown(input: TokenStream) -> TokenStream {
 
 #[proc_macro_attribute]
 pub fn slack_action(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, slack::expand_action)
+    attribute(
+        args,
+        input,
+        "`#[slack::action]` goes on the impl of an action struct",
+        slack::expand_action,
+    )
 }
 
 #[proc_macro_attribute]
 pub fn job(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, job::expand)
+    attribute(
+        args,
+        input,
+        "`#[job]` goes on the impl of a job struct, as in `#[job] impl SendWelcomeEmail { .. }`",
+        job::expand,
+    )
 }
 
 #[proc_macro_attribute]
 pub fn job_middleware(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, |NoArguments, function| job_middleware::expand(function))
+    attribute(
+        args,
+        input,
+        "`#[middleware]` goes on an async function",
+        |NoArguments, function| job_middleware::expand(function),
+    )
 }
 
 #[proc_macro_attribute]
 pub fn queue_callback(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, queue_callback::expand_item)
+    attribute(
+        args,
+        input,
+        "`#[callback]` goes on an async function or an inherent impl",
+        queue_callback::expand_item,
+    )
 }
 
 #[proc_macro_derive(Section, attributes(env, section))]
@@ -272,17 +382,32 @@ pub fn section(input: TokenStream) -> TokenStream {
 
 #[proc_macro_attribute]
 pub fn config_section(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, |NoArguments, function| section::expand_function(function))
+    attribute(
+        args,
+        input,
+        "`#[config::section]` goes on a function, such as `fn cache(env: &Env) -> Cache`",
+        |NoArguments, function| section::expand_function(function),
+    )
 }
 
 #[proc_macro_attribute]
 pub fn schedule_tasks(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, |NoArguments, function| schedule::expand(function))
+    attribute(
+        args,
+        input,
+        "`#[schedule::tasks]` goes on a function, such as `fn schedule(schedule: &mut Schedule)`",
+        |NoArguments, function| schedule::expand(function),
+    )
 }
 
 #[proc_macro_attribute]
 pub fn singleton(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, service::expand_singleton)
+    attribute(
+        args,
+        input,
+        "`#[singleton]` goes on an async function that returns the service",
+        service::expand_singleton,
+    )
 }
 
 #[proc_macro_derive(Service, attributes(service))]
@@ -292,24 +417,42 @@ pub fn service(input: TokenStream) -> TokenStream {
 
 #[proc_macro_attribute]
 pub fn middleware(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, |NoArguments, function| middleware::expand(function))
+    attribute(
+        args,
+        input,
+        "`#[middleware]` goes on an async function",
+        |NoArguments, function| middleware::expand(function),
+    )
 }
 
 #[proc_macro_attribute]
 pub fn policy(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, |NoArguments, implementation| {
-        policy::expand(implementation)
-    })
+    attribute(
+        args,
+        input,
+        "`#[policy]` goes on the impl of a policy struct, as in `#[policy] impl PostPolicy { .. }`",
+        |NoArguments, implementation| policy::expand(implementation),
+    )
 }
 
 #[proc_macro_attribute]
 pub fn once(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, |NoArguments, function| once::expand(function))
+    attribute(
+        args,
+        input,
+        "`#[laravel::once]` goes on a function",
+        |NoArguments, function| once::expand(function),
+    )
 }
 
 #[proc_macro_attribute]
 pub fn test(args: TokenStream, input: TokenStream) -> TokenStream {
-    attribute(args, input, testing::expand)
+    attribute(
+        args,
+        input,
+        "`#[laravel::test]` goes on a test function",
+        testing::expand,
+    )
 }
 
 #[proc_macro]

@@ -225,8 +225,7 @@ impl<'a> Schema<'a> {
         callback: impl AsyncFnOnce(&mut AnyTransaction<'_>) -> Result<T>,
     ) -> Result<T> {
         let On::Connection(any) = self.on else {
-            return Err(crate::abort_with(
-                500,
+            return Err(crate::error::fail(
                 "foreign key checks can't change on a transaction's schema; call \
                  `without_foreign_key_constraints` on the connection's schema, such as \
                  `db::default_connection()?.schema()`",
@@ -337,8 +336,7 @@ impl Change<'_> {
             .into_iter()
             .map(|step| match step {
                 Step::Sql(sql) => Ok(sql),
-                Step::Sqlite(_) => Err(crate::abort_with(
-                    500,
+                Step::Sqlite(_) => Err(crate::error::fail(
                     "SQLite makes this change from the table's current definition, so it has no SQL until it runs",
                 )
                 .at(self.location)),
@@ -480,10 +478,9 @@ async fn check_foreign_keys(tx: &mut AnyTransaction<'_>) -> Result<()> {
     };
     let table: String = violation.try_get("table")?;
     let parent: String = violation.try_get("parent")?;
-    Err(crate::abort_with(
-        500,
-        format!("the change leaves rows in `{table}` that reference missing rows in `{parent}`"),
-    ))
+    Err(crate::error::fail(format!(
+        "the change leaves rows in `{table}` that reference missing rows in `{parent}`"
+    )))
 }
 
 /// Run a SQLite change's steps in one transaction, so a failure leaves the tables as they were.

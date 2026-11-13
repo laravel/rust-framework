@@ -376,7 +376,7 @@ pub struct Field<'a> {
     /// The complete input, including fields outside the current list entry.
     pub input: &'a Map<String, Value>,
     /// The dotted path of the object declaring the rule, empty at the root.
-    pub scope: &'a str,
+    scope: &'a str,
     rules: &'a Rules,
     presentation: &'a Presentation,
     request: Option<&'a Request>,
@@ -466,10 +466,9 @@ impl<'a> Field<'a> {
     /// The request being validated, for rules that read the logged-in user or the route.
     fn request(&self, rule: &str) -> crate::Result<&'a Request> {
         self.request.ok_or_else(|| {
-            crate::abort_with(
-                500,
-                format!("the `{rule}` rule needs the request: validate with `Valid` or `request.validate()`"),
-            )
+            crate::error::fail(format!(
+                "the `{rule}` rule needs the request: validate with `Valid` or `request.validate()`"
+            ))
         })
     }
 }
@@ -892,10 +891,9 @@ impl Rules {
                 return Ok(());
             }
             if definition.has_item_settings() && definition.each().is_none() {
-                return Err(crate::abort_with(
-                    500,
-                    format!("the `{declared_name}` field has list entry settings but no `each` or `each_value` rules"),
-                ));
+                return Err(crate::error::fail(format!(
+                    "the `{declared_name}` field has list entry settings but no `each` or `each_value` rules"
+                )));
             }
 
             let (name, value) = definition

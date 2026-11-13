@@ -214,7 +214,7 @@ pub struct OrderShipped {
 }
 
 impl Mailable for OrderShipped {
-    fn build(self) -> laravel::Result<Message> {
+    fn build(&self) -> laravel::Result<Message> {
         let url = url::route(orders::show, [("order", self.order.id)])?;
 
         Ok(Message::new()
@@ -240,6 +240,8 @@ impl Mailable for OrderShipped {
 | `header` | A custom header, such as `List-Unsubscribe`. |
 | `tag` | A name and a value that the provider stores with the email, for filtering and webhooks. |
 | `with` | An option for one provider, such as a [Resend template](#transport-options). |
+
+`build` borrows the mailable, so the [mail fake](#testing) can keep it for your tests. Pass fields by reference, as in `.to(&self.user)` and `.text(&self.summary)`, and clone a field you hand to the message, as in `.attach(self.pdf.clone())`. Keep file contents in an `Attachment` field, which shares its bytes when cloned.
 
 `Message` is a mailable too, so an email that needs no struct of its own can be a message:
 
@@ -687,7 +689,7 @@ impl TransportOption for MessageStream {
 <a name="testing"></a>
 ## Testing
 
-When you test code that sends email, you want to know which email it sent and to whom, without reaching a provider. `mail::fake()` records email instead of sending it. The fake records the rendered email, so your assertions cover the views, and a template error fails the test:
+When you test code that sends email, you want to know which email it sent and to whom, without reaching a provider. `mail::fake()` records email instead of sending it. The fake keeps each mailable with the email it rendered, so your assertions can check the mailable's fields as well as the views, and a template error fails the test:
 
 ```rust
 use laravel::mail;
@@ -702,8 +704,8 @@ async fn shipping_an_order_emails_the_customer(app: Application) -> laravel::Res
 
     app.post(format!("/orders/{}/ship", order.id)).await.assert_redirect();
 
-    mail.assert_queued_where::<OrderShipped>(|email| {
-        email.has_to("taylor@laravel.com") && email.html().unwrap().contains("Track your order")
+    mail.assert_queued_where::<OrderShipped>(|queued| {
+        queued.mailable().order.id == order.id && queued.has_to("taylor@laravel.com")
     });
 
     Ok(())
@@ -719,12 +721,12 @@ async fn shipping_an_order_emails_the_customer(app: Application) -> laravel::Res
 | `assert_sent_times::<T>(count)`, `assert_queued_times::<T>(count)` | A mailable of type `T` was sent, or queued, exactly `count` times |
 | `assert_not_sent::<T>()` | No mailable of type `T` was sent or queued |
 | `assert_nothing_sent()` | No email was sent or queued |
-| `sent::<T>()`, `queued::<T>()` | Each sent, or queued, email of type `T`, in order |
+| `sent::<T>()`, `queued::<T>()` | Each sent, or queued, email of type `T` with its mailable, in order |
 
-The predicate receives the `Email`, with accessors such as `subject()`, `html()`, and `text()`, and `has_to`, `has_cc`, and `has_bcc` to check recipients. For a queued email, it can also check where the job would go, with `connection()`, `queue()`, and `delay()`:
+The predicate receives the email, with accessors such as `subject()`, `html()`, and `text()`, and `has_to`, `has_cc`, and `has_bcc` to check recipients. `mailable()` returns the mailable you sent, so you may compare its fields with your test's data. For a queued email, the predicate can also check where the job would go, with `connection()`, `queue()`, and `delay()`:
 
 ```rust
-mail.assert_queued_where::<OrderShipped>(|email| email.queue() == "mail" && email.delay() == 10.minutes());
+mail.assert_queued_where::<OrderShipped>(|queued| queued.queue() == "mail" && queued.delay() == 10.minutes());
 ```
 
 To test a mailable on its own, render it with `mail::render`, as in [Previewing mail](#previewing-mail), and check the `Email` it returns.
