@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [main]
+    branches: [1.x]
   pull_request:
 
 permissions:
@@ -71,7 +71,7 @@ jobs:
           workspaces: |
             omega-framework
             omega-framework/macros
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/1.x' }}
 
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --all-features -- -D warnings
@@ -124,7 +124,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: omega-framework
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/1.x' }}
 
       # Timezone validation reads the system database. Ubuntu keeps aliases such as US/Central,
       # which the validation tests accept, in a separate package.
