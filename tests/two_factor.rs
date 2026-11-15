@@ -328,11 +328,23 @@ async fn json_clients_are_told_to_send_a_code() -> laravel::Result<()> {
     let two_factor = credentials(&app).await;
     let app = with_taylor(Some(&two_factor)).await?;
 
-    app.post("/login")
+    let challenged = app
+        .post("/login")
         .json(json!({ "email": "taylor@laravel.com", "password": "secret-password" }))
+        .await;
+    challenged.assert_ok().assert_json(json!({ "two_factor": true }));
+
+    // The response's session holds the challenge, so the client sends the code next...
+    let logged_in = app
+        .post("/two-factor-challenge")
+        .with_cookies_from(&challenged)
+        .json(json!({ "code": code(&app, &two_factor).await }))
+        .await;
+    app.get("/dashboard")
+        .with_cookies_from(&logged_in)
         .await
         .assert_ok()
-        .assert_json(json!({ "two_factor": true }));
+        .assert_see("Hello, Taylor");
 
     Ok(())
 }
@@ -573,6 +585,34 @@ async fn users_turn_on_two_factor_with_a_code_from_the_secret_they_scanned() -> 
 }
 
 #[tokio::test]
+async fn logging_in_as_someone_else_forgets_a_pending_setup() -> laravel::Result<()> {
+    let app = with_taylor(None).await?;
+    app.scope(async || {
+        create!(User {
+            name: "Jess",
+            email: "jess@laravel.com",
+            password: "secret-password"
+        })
+        .await
+    })
+    .await?;
+
+    let taylor = log_in(&app, false).await;
+    let enabled = app.post("/settings/two-factor").with_cookies_from(&taylor).await;
+    let jess = app
+        .post("/login")
+        .with_cookies_from(&enabled)
+        .form(json!({ "email": "jess@laravel.com", "password": "secret-password" }))
+        .await;
+    jess.assert_redirect_to("/dashboard");
+
+    let settings = app.get("/settings/two-factor").with_cookies_from(&jess).await;
+    assert_eq!(settings.json()["secret"], Value::Null);
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn users_turn_off_two_factor_and_make_new_recovery_codes() -> laravel::Result<()> {
     let app = app();
     let two_factor = credentials(&app).await;
@@ -582,6 +622,11 @@ async fn users_turn_off_two_factor_and_make_new_recovery_codes() -> laravel::Res
     let phone = enter(&app, &log_in(&app, true).await, &code(&app, &two_factor).await).await;
     let phone_remember = phone.cookie("remember_web").expect("a remember cookie");
     app.get("/dashboard").with_cookies_from(&phone).await.assert_ok();
+
+    // Setting up again first needs turning it off...
+    let enabled = app.post("/settings/two-factor").with_cookies_from(&laptop).await;
+    let settings = app.get("/settings/two-factor").with_cookies_from(&enabled).await;
+    assert_eq!(settings.json()["secret"], Value::Null);
 
     let regenerated = app
         .post("/settings/two-factor/recovery-codes")

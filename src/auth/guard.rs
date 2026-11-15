@@ -792,7 +792,7 @@ impl<U: Authenticatable> Auth<U> {
     async fn log_in(&self, user: &U, remember: bool) -> Result<()> {
         let state = self.stateful("login")?;
         if state.two_factor.is_some_and(|credentials| credentials(user).is_some()) {
-            return self.challenge(state, user, remember).await;
+            return self.start_challenge(state, user, remember).await;
         }
 
         self.complete_login(state, user, remember).await
@@ -800,7 +800,7 @@ impl<U: Authenticatable> Auth<U> {
 
     /// Store a challenge for the user in a session with a new ID, which logs out whoever was
     /// logged in, then dispatch `TwoFactorChallenged` and fail with `TwoFactorRequired`.
-    async fn challenge(&self, state: &Stateful<U>, user: &U, remember: bool) -> Result<()> {
+    async fn start_challenge(&self, state: &Stateful<U>, user: &U, remember: bool) -> Result<()> {
         state.session.regenerate()?;
         state.session.forget(SESSION_KEY);
         state.session.put(
@@ -809,7 +809,7 @@ impl<U: Authenticatable> Auth<U> {
                 id: user.auth_id(),
                 fingerprint: fingerprint(state, user),
                 remember,
-                expires_at: unix_seconds() + CHALLENGE_SECONDS,
+                expires_at: super::two_factor::unix_seconds() + CHALLENGE_SECONDS,
             },
         );
         self.set_user(Loaded::Guest);
@@ -828,7 +828,7 @@ impl<U: Authenticatable> Auth<U> {
             return Ok(None);
         };
 
-        let user = if challenge.expires_at > unix_seconds() {
+        let user = if challenge.expires_at > super::two_factor::unix_seconds() {
             state.provider.find(&challenge.id).await?
         } else {
             None
@@ -861,6 +861,7 @@ impl<U: Authenticatable> Auth<U> {
         self.start_session(state, user)?;
         state.session.forget(CHALLENGE_KEY);
         state.session.forget(super::PASSWORD_CONFIRMED_AT);
+        state.session.forget(super::two_factor::SETUP);
 
         if remember {
             let token = match user.remember_token().filter(|token| !token.is_empty()) {
@@ -1112,11 +1113,4 @@ fn fingerprinted<U: Authenticatable>(state: &Stateful<U>, user: &U) -> Vec<u8> {
     }
 
     signed
-}
-
-/// The application clock's time, in seconds since the Unix epoch.
-fn unix_seconds() -> i64 {
-    crate::clock::system_now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX))
 }

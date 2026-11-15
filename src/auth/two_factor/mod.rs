@@ -128,10 +128,42 @@ pub trait TwoFactorAuthenticatable: Authenticatable + super::__private::DerivedT
 /// ```
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TwoFactorCredentials {
-    /// The secret, in Base32, as authenticator apps read it.
-    secret: String,
+    secret: Secret,
     recovery_codes: Vec<String>,
     enabled_at: Timestamp,
+}
+
+/// A secret in Base32, as authenticator apps read it. Credentials whose secret isn't Base32 don't
+/// load, so codes are never checked against a key that anyone could guess.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+struct Secret(String);
+
+impl Secret {
+    fn generate() -> Result<Self> {
+        Ok(Self(totp::base32(&random_bytes::<{ totp::SECRET_BYTES }>()?)))
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        totp::from_base32(&self.0).expect("a secret is Base32")
+    }
+}
+
+impl TryFrom<String> for Secret {
+    type Error = &'static str;
+
+    fn try_from(secret: String) -> std::result::Result<Self, Self::Error> {
+        match totp::from_base32(&secret) {
+            Some(bytes) if !bytes.is_empty() => Ok(Self(secret)),
+            _ => Err("a two-factor secret must be Base32"),
+        }
+    }
+}
+
+impl From<Secret> for String {
+    fn from(secret: Secret) -> Self {
+        secret.0
+    }
 }
 
 impl fmt::Debug for TwoFactorCredentials {
@@ -149,10 +181,10 @@ impl TwoFactorCredentials {
     ///
     /// Fails when the operating system can't provide random bytes.
     pub fn generate() -> Result<Self> {
-        Self::new(totp::base32(&random_bytes::<{ totp::SECRET_BYTES }>()?))
+        Self::new(Secret::generate()?)
     }
 
-    fn new(secret: String) -> Result<Self> {
+    fn new(secret: Secret) -> Result<Self> {
         Ok(Self {
             secret,
             recovery_codes: recovery_codes()?,
@@ -176,11 +208,7 @@ impl TwoFactorCredentials {
     /// The code an authenticator app shows now, for tests and seeders.
     #[must_use]
     pub fn current_code(&self) -> String {
-        totp::code(&self.secret_bytes(), totp::step_at(unix_seconds()))
-    }
-
-    fn secret_bytes(&self) -> Vec<u8> {
-        totp::from_base32(&self.secret).unwrap_or_default()
+        totp::code(&self.secret.bytes(), totp::step_at(unix_seconds()))
     }
 }
 
@@ -445,7 +473,7 @@ impl<U: TwoFactorAuthenticatable> TwoFactor<U> {
         let mut user = user;
         let mut remaining = None;
         let accepted = if totp::is_code(code) {
-            self.claim_code(&user, &credentials.secret_bytes(), code).await?
+            self.claim_code(&user, &credentials.secret.bytes(), code).await?
         } else {
             let code = code.to_lowercase();
             let index = recovery_code_index(&credentials, &code);
@@ -486,7 +514,8 @@ impl<U: TwoFactorAuthenticatable> TwoFactor<U> {
     /// it in the session, encrypted, until [`confirm`](Self::confirm) stores it.
     /// [`pending`](Self::pending) returns it, for the settings page to show as a QR code. A secret
     /// that's already pending stays, so a second click doesn't break the QR code the user just
-    /// scanned. The user keeps logging in with their password alone until they confirm.
+    /// scanned. The user keeps logging in with their password alone until they confirm. Does
+    /// nothing for a user who has two-factor authentication on already: they turn it off first.
     ///
     /// # Errors
     ///
@@ -497,15 +526,15 @@ impl<U: TwoFactorAuthenticatable> TwoFactor<U> {
         let Some(user) = self.auth.user().await? else {
             return Err(super::unauthenticated());
         };
-        if session.has(SETUP) {
+        if user.has_two_factor() || session.has(SETUP) {
             return Ok(());
         }
 
-        let secret = totp::base32(&random_bytes::<{ totp::SECRET_BYTES }>()?);
+        let secret = Secret::generate()?;
         session.put(
             SETUP,
             Setup {
-                secret: self.encrypter.encrypt_string(&secret)?,
+                secret: self.encrypter.encrypt_string(&secret.0)?,
                 account: user.two_factor_account().to_owned(),
             },
         );
@@ -547,16 +576,18 @@ impl<U: TwoFactorAuthenticatable> TwoFactor<U> {
         let Some(user) = self.auth.user().await? else {
             return Err(super::unauthenticated());
         };
-        let Some(pending) = self.pending()? else {
+        let secret = self
+            .pending()?
+            .and_then(|pending| Secret::try_from(pending.secret).ok());
+        let Some(secret) = secret else {
             return Err(InvalidInput::new().with("code", INVALID_CODE).into());
         };
-        let secret = totp::from_base32(&pending.secret).unwrap_or_default();
         let code = code.trim();
-        if !totp::is_code(code) || !self.claim_code(&user, &secret, code).await? {
+        if !totp::is_code(code) || !self.claim_code(&user, &secret.bytes(), code).await? {
             return Err(InvalidInput::new().with("code", INVALID_CODE).into());
         }
 
-        let credentials = TwoFactorCredentials::new(pending.secret)?;
+        let credentials = TwoFactorCredentials::new(secret)?;
         self.provider.update_two_factor(&user, Some(&credentials)).await?;
         self.session("confirm")?.forget(SETUP);
         let Some(user) = self.auth.refreshed("confirm", &user).await? else {
@@ -694,7 +725,7 @@ fn random_bytes<const N: usize>() -> Result<[u8; N]> {
 }
 
 /// The application clock's time, in seconds since the Unix epoch.
-fn unix_seconds() -> i64 {
+pub(super) fn unix_seconds() -> i64 {
     crate::clock::system_now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX))
@@ -739,7 +770,7 @@ mod tests {
     #[test]
     fn debug_output_hides_the_secret_and_codes() {
         let credentials = TwoFactorCredentials {
-            secret: "JBSWY3DPEHPK3PXP".to_owned(),
+            secret: Secret("JBSWY3DPEHPK3PXP".to_owned()),
             recovery_codes: vec!["a7k2m-9xq4p".to_owned()],
             enabled_at: Timestamp::UNIX_EPOCH,
         };
@@ -749,5 +780,20 @@ mod tests {
             !debug.contains("JBSWY3DPEHPK3PXP") && !debug.contains("a7k2m"),
             "{debug}"
         );
+    }
+
+    #[test]
+    fn credentials_whose_secret_isnt_base32_dont_load() {
+        let credentials = |secret: &str| {
+            serde_json::from_value::<TwoFactorCredentials>(serde_json::json!({
+                "secret": secret,
+                "recovery_codes": [],
+                "enabled_at": "2026-11-15T09:00:00Z",
+            }))
+        };
+
+        assert!(credentials("JBSWY3DPEHPK3PXP").is_ok());
+        assert!(credentials("not base32!").is_err());
+        assert!(credentials("").is_err());
     }
 }
