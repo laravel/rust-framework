@@ -3,15 +3,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use laravel::OrAbort;
+use laravel::auth::events;
 use laravel::auth::{
     self, Auth, Authenticatable, Authenticate, Authenticated, EmailVerification, EnsureEmailIsVerified,
-    MustVerifyEmail, Passwords, RedirectIfAuthenticated, RememberToken, RequestGuard, ResetPasswordEmail, UserProvider,
-    VerificationEmail,
+    MustVerifyEmail, Passwords, RedirectIfAuthenticated, RememberToken, RequestGuard, RequirePassword,
+    ResetPasswordEmail, UserProvider, VerificationEmail,
 };
 use laravel::axum::extract::FromRequestParts;
 use laravel::axum::http::request::Parts;
 use laravel::cache::{CacheManager, MemoryStore};
 use laravel::crypt::{Cipher, Encrypter};
+use laravel::event;
 use laravel::foundation::ApplicationBuilder;
 use laravel::hash::{self, Password, PasswordHash};
 use laravel::http::NoContent;
@@ -341,6 +343,51 @@ async fn update_password(auth: Auth<User>, Valid(form): Valid<UpdatePassword>) -
     Ok(Redirect::back())
 }
 
+#[derive(Deserialize, Validate)]
+struct LogoutOtherDevices {
+    #[validate(required)]
+    password: Password,
+}
+
+impl ValidatesRequest for LogoutOtherDevices {
+    async fn authorize(_: &laravel::http::Request) -> laravel::Result<bool> {
+        Ok(true)
+    }
+}
+
+async fn logout_other_devices(auth: Auth<User>, Valid(form): Valid<LogoutOtherDevices>) -> laravel::Result<Redirect> {
+    auth.logout_other_devices(&form.password).await?;
+
+    Ok(Redirect::back())
+}
+
+#[derive(Deserialize, Validate)]
+struct ConfirmPassword {
+    #[validate(required)]
+    password: Password,
+}
+
+impl ValidatesRequest for ConfirmPassword {
+    async fn authorize(_: &laravel::http::Request) -> laravel::Result<bool> {
+        Ok(true)
+    }
+}
+
+#[auth::page(confirm_password)]
+async fn show_confirm_password() -> &'static str {
+    "Confirm your password"
+}
+
+async fn confirm_password(auth: Auth<User>, Valid(form): Valid<ConfirmPassword>) -> laravel::Result<Redirect> {
+    auth.confirm_password(&form.password).await?;
+
+    Ok(Redirect::intended(dashboard, ()))
+}
+
+async fn security(user: Authenticated<User>) -> String {
+    format!("Security for {}", user.email)
+}
+
 async fn reset_to_a_default_password(auth: Auth<User>) -> laravel::Result<Redirect> {
     auth.update_password(&"default-password".into()).await?;
 
@@ -468,6 +515,17 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                     });
                 route.post("/logout", logout);
                 route.post("/password", update_password).middleware(Authenticate);
+                route
+                    .post("/logout-other-devices", logout_other_devices)
+                    .middleware(Authenticate);
+                route.middleware(Authenticate).group(|route| {
+                    route.get("/confirm-password", show_confirm_password);
+                    route.post("/confirm-password", confirm_password);
+                    route.get("/security", security).middleware(RequirePassword::default());
+                    route
+                        .get("/delete-account", security)
+                        .middleware(RequirePassword::within(15.minutes()));
+                });
                 route.post("/password/default", reset_to_a_default_password);
                 route.put("/teams/{team}", rename_team);
                 route.get("/projects/{project}/edit", edit_project);
@@ -1691,6 +1749,7 @@ async fn verification_pages_and_the_derive_need_each_other_to_serve_requests() {
                 route.get("/reset-password/{token}", show_reset_password);
                 route.get("/verify-email", verification_notice);
                 route.get(verify_route, verify_email);
+                route.get("/confirm-password", show_confirm_password);
             });
         }
     };
@@ -1751,4 +1810,358 @@ async fn verification_pages_and_the_derive_need_each_other_to_serve_requests() {
         ),
         "{problems}"
     );
+}
+
+#[tokio::test]
+async fn logging_in_and_out_dispatches_events() {
+    let (app, users) = with_taylor().await;
+    let taylor = users.get("taylor@example.com");
+
+    app.scope(async || {
+        let events = event::fake()
+            .only::<events::Login<User>>()
+            .only::<events::Logout<User>>();
+
+        let response = log_in(&app, "secret-password", true).await;
+        app.post("/logout")
+            .with_cookies_from(&response)
+            .await
+            .assert_redirect_to("/");
+
+        events.assert_dispatched_times::<events::Login<User>>(1);
+        events.assert_dispatched_where::<events::Login<User>>(|event| event.user.id == taylor.id && event.remember);
+        events.assert_dispatched_where::<events::Logout<User>>(|event| event.user.id == taylor.id);
+
+        // A guest who logs out logged nobody out...
+        app.post("/logout").await.assert_redirect_to("/");
+        events.assert_dispatched_times::<events::Logout<User>>(1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn failed_logins_dispatch_the_login_and_the_user_when_there_is_one() {
+    let (app, users) = with_taylor().await;
+    let taylor = users.get("taylor@example.com");
+
+    app.scope(async || {
+        let events = event::fake()
+            .only::<events::Failed<User>>()
+            .only::<events::Login<User>>();
+
+        log_in(&app, "wrong-password", false).await.assert_invalid(&["email"]);
+        app.post("/login")
+            .form(json!({ "email": "nobody@example.com", "password": "secret-password" }))
+            .await
+            .assert_invalid(&["email"]);
+
+        let failed = events.dispatched::<events::Failed<User>>();
+        assert_eq!(failed.len(), 2);
+        assert_eq!(failed[0].login, "taylor@example.com");
+        assert_eq!(failed[0].user.as_ref().map(|user| user.id), Some(taylor.id));
+        assert_eq!(failed[1].login, "nobody@example.com");
+        assert!(failed[1].user.is_none());
+        events.assert_not_dispatched::<events::Login<User>>();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_remember_cookie_that_logs_the_user_in_again_dispatches_a_login() {
+    let (app, _) = with_taylor().await;
+    let remember = log_in(&app, "secret-password", true)
+        .await
+        .cookie("remember_web")
+        .unwrap();
+
+    app.scope(async || {
+        let events = event::fake().only::<events::Login<User>>();
+
+        let response = app.get("/dashboard").cookie("remember_web", &remember).await;
+        response.assert_ok();
+        // The session it started keeps the user logged in without another login...
+        app.get("/dashboard").with_cookies_from(&response).await.assert_ok();
+
+        events.assert_dispatched_times::<events::Login<User>>(1);
+        events.assert_dispatched_where::<events::Login<User>>(|event| event.remember);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn five_failed_logins_a_minute_lock_the_login_out_from_that_address() {
+    let (app, _) = with_taylor().await;
+    app.freeze_time();
+
+    for _ in 0..5 {
+        log_in(&app, "wrong-password", false)
+            .await
+            .assert_invalid_messages(&[("email", "These credentials do not match our records.")]);
+    }
+
+    app.scope(async || {
+        let events = event::fake().only::<events::Lockout>().only::<events::Failed<User>>();
+
+        // Even the right password is refused, without being checked...
+        let locked = app
+            .post("/login")
+            .json(json!({ "email": "Taylor@Example.com", "password": "secret-password" }))
+            .await;
+        // Five a minute is one more every 12 seconds...
+        locked
+            .assert_status(429)
+            .assert_invalid_messages(&[("email", "Too many login attempts. Please try again in 12 seconds.")]);
+        events.assert_dispatched_where::<events::Lockout>(|event| {
+            event.login == "Taylor@Example.com" && event.ip == Some([127, 0, 0, 1].into())
+        });
+        events.assert_not_dispatched::<events::Failed<User>>();
+    })
+    .await;
+
+    // A browser goes back to the form with the error...
+    app.post("/login")
+        .header("referer", "http://localhost/login")
+        .form(json!({ "email": "taylor@example.com", "password": "secret-password" }))
+        .await
+        .assert_redirect_to("http://localhost/login")
+        .assert_invalid(&["email"]);
+
+    // Another address, and another login from this one, aren't locked out...
+    app.post("/login")
+        .with_ip([203, 0, 113, 7])
+        .form(json!({ "email": "taylor@example.com", "password": "secret-password" }))
+        .await
+        .assert_redirect_to("http://localhost/dashboard");
+    app.post("/login")
+        .form(json!({ "email": "nobody@example.com", "password": "secret-password" }))
+        .await
+        .assert_invalid_messages(&[("email", "These credentials do not match our records.")]);
+
+    app.travel(12.seconds());
+    log_in(&app, "secret-password", false)
+        .await
+        .assert_redirect_to("http://localhost/dashboard");
+}
+
+#[tokio::test]
+async fn a_successful_login_forgets_the_earlier_failures() {
+    let (app, _) = with_taylor().await;
+
+    for _ in 0..4 {
+        log_in(&app, "wrong-password", false).await.assert_invalid(&["email"]);
+    }
+    log_in(&app, "secret-password", false)
+        .await
+        .assert_redirect_to("http://localhost/dashboard");
+
+    for _ in 0..4 {
+        log_in(&app, "wrong-password", false)
+            .await
+            .assert_invalid_messages(&[("email", "These credentials do not match our records.")]);
+    }
+}
+
+#[tokio::test]
+async fn changing_a_password_dispatches_password_updated() {
+    let (app, _) = with_taylor().await;
+    let laptop = log_in(&app, "secret-password", false).await;
+
+    app.scope(async || {
+        let events = event::fake()
+            .only::<events::PasswordUpdated<User>>()
+            .only::<events::OtherDeviceLogout<User>>();
+
+        app.post("/password")
+            .with_cookies_from(&laptop)
+            .form(json!({ "current_password": "secret-password", "password": "new-password" }))
+            .await
+            .assert_session_missing("errors");
+
+        events.assert_dispatched_where::<events::PasswordUpdated<User>>(|event| {
+            event
+                .user
+                .password
+                .as_ref()
+                .is_some_and(|hash| hash.as_str().starts_with("$2y$"))
+        });
+        events.assert_not_dispatched::<events::OtherDeviceLogout<User>>();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn logging_out_other_devices_needs_the_current_password() {
+    let (app, users) = with_taylor().await;
+    let laptop = log_in(&app, "secret-password", true).await;
+    let phone = log_in(&app, "secret-password", false).await;
+    let before = users.get("taylor@example.com").password;
+
+    app.scope(async || {
+        let events = event::fake()
+            .only::<events::OtherDeviceLogout<User>>()
+            .only::<events::PasswordUpdated<User>>();
+
+        app.post("/logout-other-devices")
+            .with_cookies_from(&laptop)
+            .form(json!({ "password": "wrong-password" }))
+            .await
+            .assert_invalid_messages(&[("password", "The provided password is incorrect.")]);
+        assert_eq!(users.get("taylor@example.com").password, before);
+        app.get("/dashboard").with_cookies_from(&phone).await.assert_ok();
+
+        let response = app
+            .post("/logout-other-devices")
+            .with_cookies_from(&laptop)
+            .form(json!({ "password": "secret-password" }))
+            .await;
+        response.assert_session_missing("errors");
+
+        app.get("/dashboard").with_cookies_from(&response).await.assert_ok();
+        app.get("/dashboard")
+            .with_cookies_from(&phone)
+            .await
+            .assert_redirect_to("http://localhost/login");
+        events.assert_dispatched_times::<events::OtherDeviceLogout<User>>(1);
+        events.assert_not_dispatched::<events::PasswordUpdated<User>>();
+    })
+    .await;
+
+    // The password is the same, so it still logs in...
+    log_in(&app, "secret-password", false)
+        .await
+        .assert_redirect_to("http://localhost/dashboard");
+}
+
+#[tokio::test]
+async fn reset_links_and_resets_dispatch_events() {
+    let (app, users) = with_taylor().await;
+    let taylor = users.get("taylor@example.com");
+    let events = app
+        .scope(async || {
+            event::fake()
+                .only::<events::PasswordResetLinkSent<User>>()
+                .only::<events::PasswordReset<User>>()
+        })
+        .await;
+
+    reset_link(&app, "nobody@example.com").await;
+    events.assert_not_dispatched::<events::PasswordResetLinkSent<User>>();
+
+    let (token, email) = reset_link(&app, "taylor@example.com").await.expect("a link is sent");
+    events.assert_dispatched_where::<events::PasswordResetLinkSent<User>>(|event| event.user.id == taylor.id);
+    events.assert_not_dispatched::<events::PasswordReset<User>>();
+
+    reset(&app, "wrong-token", &email, "new-password").await;
+    events.assert_not_dispatched::<events::PasswordReset<User>>();
+
+    reset(&app, &token, &email, "new-password")
+        .await
+        .assert_redirect_to("http://localhost/login");
+    events.assert_dispatched_where::<events::PasswordReset<User>>(|event| {
+        event.user.password != taylor.password && event.user.id == taylor.id
+    });
+}
+
+#[tokio::test]
+async fn verifying_an_email_dispatches_verified_once() {
+    let (app, _) = with_taylor().await;
+    let session = log_in(&app, "secret-password", false).await;
+    let link = verification_link(&app, &session).await;
+    let events = app.scope(async || event::fake().only::<events::Verified<User>>()).await;
+
+    app.get(&link).with_cookies_from(&session).await.assert_redirect();
+    app.get(&link).with_cookies_from(&session).await.assert_redirect();
+
+    events.assert_dispatched_times::<events::Verified<User>>(1);
+    events.assert_dispatched_where::<events::Verified<User>>(|event| event.user.email_verified_at.is_some());
+}
+
+#[tokio::test]
+async fn sensitive_pages_ask_for_the_password_again_and_come_back() {
+    let (app, _) = with_taylor().await;
+    app.freeze_time();
+    app.get("/security").await.assert_redirect_to("http://localhost/login");
+    let session = log_in(&app, "secret-password", false).await;
+
+    let asked = app.get("/security?tab=devices").with_cookies_from(&session).await;
+    asked.assert_redirect_to("http://localhost/confirm-password");
+    app.get("/security")
+        .with_cookies_from(&session)
+        .header("accept", "application/json")
+        .await
+        .assert_status(423)
+        .assert_see("Password confirmation required.");
+
+    app.post("/confirm-password")
+        .with_cookies_from(&asked)
+        .form(json!({ "password": "wrong-password" }))
+        .await
+        .assert_invalid_messages(&[("password", "The provided password is incorrect.")]);
+    let confirmed = app
+        .post("/confirm-password")
+        .with_cookies_from(&asked)
+        .form(json!({ "password": "secret-password" }))
+        .await;
+    confirmed.assert_redirect_to("http://localhost/security?tab=devices");
+
+    app.get("/security")
+        .with_cookies_from(&confirmed)
+        .await
+        .assert_ok()
+        .assert_see("Security for taylor@example.com");
+    app.travel(15.minutes());
+    app.get("/delete-account")
+        .with_cookies_from(&confirmed)
+        .await
+        .assert_redirect_to("http://localhost/confirm-password");
+    app.get("/security").with_cookies_from(&confirmed).await.assert_ok();
+
+    // A visit keeps the session alive, and the confirmation lasts three hours from when it was made...
+    app.travel(100.minutes());
+    let visited = app.get("/security").with_cookies_from(&confirmed).await;
+    visited.assert_ok();
+    app.travel(66.minutes());
+    app.get("/security")
+        .with_cookies_from(&visited)
+        .await
+        .assert_redirect_to("http://localhost/confirm-password");
+}
+
+#[tokio::test]
+async fn logging_in_again_forgets_the_confirmed_password() {
+    let (app, _) = with_taylor().await;
+    let session = log_in(&app, "secret-password", false).await;
+    let confirmed = app
+        .post("/confirm-password")
+        .with_cookies_from(&session)
+        .form(json!({ "password": "secret-password" }))
+        .await;
+    app.get("/security").with_cookies_from(&confirmed).await.assert_ok();
+
+    let again = app
+        .post("/login")
+        .with_cookies_from(&confirmed)
+        .form(json!({ "email": "taylor@example.com", "password": "secret-password" }))
+        .await;
+
+    app.get("/security")
+        .with_cookies_from(&again)
+        .await
+        .assert_redirect_to("http://localhost/confirm-password");
+}
+
+#[tokio::test]
+async fn tests_may_send_requests_with_a_confirmed_password() {
+    let (app, users) = with_taylor().await;
+    let taylor = users.get("taylor@example.com");
+
+    app.get("/security")
+        .acting_as(&taylor)
+        .password_confirmed()
+        .await
+        .assert_ok();
+    app.get("/security")
+        .acting_as(&taylor)
+        .await
+        .assert_redirect_to("http://localhost/confirm-password");
 }

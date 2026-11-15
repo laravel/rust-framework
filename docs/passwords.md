@@ -120,6 +120,8 @@ Make the email field read-only, with `autocomplete="username"`, so a password ma
 
 `reset` checks the token, stores the new password, and returns the user. A token works once, for 60 minutes. When the token is wrong or has expired, `reset` returns a validation error, with "This password reset token is invalid." on the `email` field, so show that field's errors. Like [changing a password](authentication.md#changing-a-password), a reset logs the user out on every device.
 
+After a reset, Laravel dispatches a `PasswordReset<User>` [event](authentication.md#events), and after sending a link, a `PasswordResetLinkSent<User>`. Listen for `PasswordReset` to email the user that their password changed, so they hear about a reset they didn't ask for.
+
 <a name="logging-in-after-a-reset"></a>
 ### Logging the user in after a reset
 
@@ -142,6 +144,8 @@ pub async fn reset_password(
     Ok(Redirect::route(dashboard::show, ()))
 }
 ```
+
+A user with [two-factor authentication](two-factor-authentication.md) still enters a code: `login` sends them to your challenge page instead.
 
 <a name="checking-a-link"></a>
 ### Checking a link before showing the form

@@ -210,6 +210,56 @@ fn updated<M: Model>(stored: serde_json::Value, rows: &mut ModelRows) -> Result<
     Ok(model.map(|model| Updated { model, changes }))
 }
 
+/// Auth events whose user is a model, stored as `{"user": 42}` with their other fields as JSON,
+/// and restored by reading the user's row again.
+macro_rules! queueable_auth_events {
+    ($($event:ident { user: $user:ty $(, $extra:ident: $extra_type:ty)* };)*) => { $(
+        impl<M: Model> Queueable for crate::auth::events::$event<M> {
+            fn __store(&self, rows: &mut ModelRows) -> Result<serde_json::Value> {
+                Ok(json!({
+                    "user": Field::<$user>::new().store(&self.user, "user", rows)?,
+                    $(stringify!($extra): &self.$extra,)*
+                }))
+            }
+
+            fn __assemble(stored: serde_json::Value, rows: &ModelRows) -> Result<Self> {
+                queueable::__assemble(stored, Self::collect, rows)
+            }
+
+            async fn __restore(stored: serde_json::Value) -> Result<Self> {
+                queueable::__restore(stored, Self::collect).await
+            }
+        }
+
+        impl<M: Model> crate::auth::events::$event<M> {
+            fn collect(stored: serde_json::Value, rows: &mut ModelRows) -> Result<Pending<Self>> {
+                let mut fields = Fields::object(stored)?;
+                $(let $extra: $extra_type = parse(fields.take(stringify!($extra)), stringify!($extra))?;)*
+                let user = Field::<$user>::new().collect(fields.take("user"), "user", rows)?;
+
+                Ok(user.map(move |user| Self { user $(, $extra)* }))
+            }
+        }
+    )* };
+}
+
+queueable_auth_events! {
+    Login { user: M, remember: bool };
+    Logout { user: M };
+    Failed { user: Option<M>, login: String };
+    PasswordUpdated { user: M };
+    OtherDeviceLogout { user: M };
+    PasswordResetLinkSent { user: M };
+    PasswordReset { user: M };
+    Verified { user: M };
+    TwoFactorChallenged { user: M };
+    TwoFactorFailed { user: M };
+    TwoFactorEnabled { user: M };
+    TwoFactorDisabled { user: M };
+    RecoveryCodesGenerated { user: M };
+    RecoveryCodeUsed { user: M, remaining: usize };
+}
+
 /// The stored names of changed columns, each one of `M`'s columns.
 fn columns<M: Model>(stored: Vec<String>) -> Result<Vec<&'static str>> {
     stored

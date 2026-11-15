@@ -356,6 +356,22 @@ impl TestRequest {
         self
     }
 
+    /// Send the request as a user who just confirmed their password, so
+    /// [`RequirePassword`](crate::auth::RequirePassword) lets it through. Use it with
+    /// [`acting_as`](Self::acting_as), or with the cookies of a response that logged a user in.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test<U: laravel::auth::Authenticatable>(app: laravel::Application, user: U) {
+    /// app.get("/settings/two-factor").acting_as(&user).password_confirmed().await.assert_ok();
+    /// # }
+    /// ```
+    pub fn password_confirmed(self) -> Self {
+        let now = crate::clock::utc(crate::clock::system_now()).timestamp().as_second();
+
+        self.with_session(serde_json::json!({ crate::auth::PASSWORD_CONFIRMED_AT: now }))
+    }
+
     /// Send the request as a logged-in user, for the guard that authenticates the user's type.
     /// The session isn't involved, and [`Authenticate::via`](crate::auth::Authenticate::via)
     /// doesn't run its guard. Followed redirects act as the user too, even after a handler logs

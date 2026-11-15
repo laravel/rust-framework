@@ -8,12 +8,16 @@ use http::request::Parts;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
-use super::{Ability, Authenticatable, ErasedGuard, Provider, Registry, ResolveProvider, SESSION_KEY};
+use super::events::{Failed, Lockout, Login, Logout, OtherDeviceLogout, PasswordUpdated, TwoFactorChallenged};
+use super::two_factor::CredentialsOf;
+use super::{Ability, Authenticatable, CHALLENGE_KEY, ErasedGuard, Provider, Registry, ResolveProvider, SESSION_KEY};
 use crate::cookie::{Cookie, EncryptCookies, QueuedCookies, Removal};
 use crate::crypt::{Encrypter, hmac};
 use crate::error::{Error, Result};
+use crate::event::dispatch;
 use crate::hash::{self, MAX_PASSWORD_BYTES, Password, PasswordHash};
 use crate::http::Request;
+use crate::rate_limit::{self, Limit};
 use crate::session::Session;
 use crate::str::try_random;
 use crate::type_map::TypeMap;
@@ -28,6 +32,15 @@ const FAILED: &str = "These credentials do not match our records.";
 /// The session guard's remember cookie.
 const COOKIE: &str = "remember_web";
 
+/// How many failed logins [`Auth::validate`] allows for each login and IP address.
+const LOGIN_LIMIT: Limit = Limit::per_minute(5);
+
+/// The message a wrong password gives its field, when the user confirms it.
+const INCORRECT_PASSWORD: &str = "The provided password is incorrect.";
+
+/// How long a user has to enter their two-factor code after their password, in seconds.
+const CHALLENGE_SECONDS: i64 = 10 * 60;
+
 /// The session guard's provider, for its user type, and whether a user has verified their email,
 /// when the type derives `MustVerifyEmail`.
 pub(crate) struct Definition<U: Authenticatable> {
@@ -38,6 +51,8 @@ pub(crate) struct Definition<U: Authenticatable> {
     )]
     id_column: &'static str,
     verified: Option<fn(&dyn std::any::Any) -> bool>,
+    /// A user's two-factor credentials, when the type derives `TwoFactorAuthenticatable`.
+    two_factor: Option<CredentialsOf>,
 }
 
 impl<U: Authenticatable> Definition<U> {
@@ -45,11 +60,13 @@ impl<U: Authenticatable> Definition<U> {
         provider: ResolveProvider<U>,
         id_column: &'static str,
         verified: Option<fn(&dyn std::any::Any) -> bool>,
+        two_factor: Option<CredentialsOf>,
     ) -> Self {
         Self {
             provider,
             id_column,
             verified,
+            two_factor,
         }
     }
 }
@@ -65,6 +82,10 @@ impl<U: Authenticatable> ErasedGuard for Definition<U> {
 
     fn verifies_emails(&self) -> bool {
         self.verified.is_some()
+    }
+
+    fn challenges(&self) -> bool {
+        self.two_factor.is_some()
     }
 
     fn id_column(&self) -> &'static str {
@@ -189,6 +210,10 @@ struct Stateful<U: Authenticatable> {
     encrypter: Encrypter,
     cookies: Option<QueuedCookies>,
     remembered: Option<Remembered<U::Id>>,
+    /// The client's IP address, which failed logins are counted by.
+    ip: Option<std::net::IpAddr>,
+    /// A user's two-factor credentials, when the type derives `TwoFactorAuthenticatable`.
+    two_factor: Option<CredentialsOf>,
 }
 
 /// What a request knows about its user. A user's remember token is kept once this request knows
@@ -213,11 +238,29 @@ impl<U> Loaded<U> {
     }
 }
 
+/// Whether a remember cookie logged the request's user in, because their session had ended.
+#[derive(Clone, Copy)]
+enum Recalled {
+    Yes,
+    No,
+}
+
 /// The session's record of a logged-in user.
 #[derive(Serialize, Deserialize)]
 struct Stored<Id> {
     id: Id,
     fingerprint: String,
+}
+
+/// The session's record of a user who entered their password and has yet to enter a two-factor
+/// code.
+#[derive(Serialize, Deserialize)]
+struct Challenge<Id> {
+    id: Id,
+    fingerprint: String,
+    remember: bool,
+    /// When the challenge ends, in seconds since the Unix epoch.
+    expires_at: i64,
 }
 
 /// A remember cookie's value.
@@ -354,6 +397,8 @@ impl<U: Authenticatable> Auth<U> {
                     encrypter,
                     cookies: extensions.get::<QueuedCookies>().cloned(),
                     remembered,
+                    ip: crate::http::request::client_ip(extensions),
+                    two_factor: definition.two_factor,
                 })
             }
         };
@@ -384,9 +429,20 @@ impl<U: Authenticatable> Auth<U> {
         }
 
         let user = self.load().await?;
-        self.set_user(Loaded::of(user.clone()));
+        self.set_user(Loaded::of(user.clone().map(|(user, _)| user)));
 
-        Ok(user)
+        match user {
+            Some((user, Recalled::Yes)) => {
+                dispatch(Login {
+                    user: user.clone(),
+                    remember: true,
+                })
+                .await?;
+                Ok(Some(user))
+            }
+            Some((user, Recalled::No)) => Ok(Some(user)),
+            None => Ok(None),
+        }
     }
 
     /// The logged-in user's ID, or `None` for a guest.
@@ -431,27 +487,59 @@ impl<U: Authenticatable> Auth<U> {
 
     /// The user who logs in as `login` with this password, without logging them in. `None` when
     /// the provider doesn't find the user, the user has no password, or the password doesn't
-    /// match.
+    /// match, after dispatching [`Failed`](super::events::Failed).
     ///
     /// A failure takes as long whether or not the user exists. When the user's hash
     /// [needs rehashing](crate::hash::needs_rehash), it's replaced, and the user is found again
     /// with the new hash.
+    ///
+    /// It allows 5 failures a minute for each login and IP address, counted in the default cache
+    /// store. A match clears the count. Over the limit, it dispatches
+    /// [`Lockout`](super::events::Lockout) and fails without checking the password.
     ///
     /// Use it to decide yourself what a failed login does. [`attempt`](Self::attempt) also logs
     /// the user in.
     ///
     /// # Errors
     ///
-    /// Fails when the provider fails, or the new hash can't be made or stored. Fails with a `500`
-    /// when the request has no session guard for `U`, such as on a route without a session or one
-    /// whose user came from a [`RequestGuard`](super::RequestGuard).
+    /// Over the limit, fails like a failed validation with a `429` status, and "Too many login
+    /// attempts. Please try again in 42 seconds." on the user type's
+    /// [`LOGIN_FIELD`](Authenticatable::LOGIN_FIELD).
+    /// Fails when the provider, the cache, or a listener fails, or the new hash can't be made or
+    /// stored. Fails with a `500` when the request has no session guard for `U`, such as on a route
+    /// without a session or one whose user came from a [`RequestGuard`](super::RequestGuard).
     pub async fn validate(&self, login: &str, password: &Password) -> Result<Option<U>> {
-        let provider = &self.stateful("validate")?.provider;
+        let state = self.stateful("validate")?;
+        let key = login_key(login, state.ip);
+        if let Err(limited) = rate_limit::check(&key, LOGIN_LIMIT).await? {
+            dispatch(Lockout {
+                login: login.to_owned(),
+                ip: state.ip,
+            })
+            .await?;
+            let seconds = limited.retry_after().as_secs().max(1);
+            let message = format!("Too many login attempts. Please try again in {seconds} seconds.");
+
+            return Err(Error::new(429, InvalidInput::new().with(U::LOGIN_FIELD, message)));
+        }
+
+        let provider = &state.provider;
         let user = provider.find_for_login(login).await?;
         let matches = hash::check_login(password.as_str(), user.as_ref().and_then(U::auth_password)).await;
-        let Some(user) = user.filter(|_| matches) else {
-            return Ok(None);
+        let user = match user {
+            Some(user) if matches => user,
+            user => {
+                rate_limit::hit(&key, LOGIN_LIMIT).await?;
+                dispatch(Failed {
+                    login: login.to_owned(),
+                    user,
+                })
+                .await?;
+
+                return Ok(None);
+            }
         };
+        rate_limit::clear(&key, LOGIN_LIMIT).await?;
 
         if user.auth_password().is_some_and(hash::needs_rehash) && password.as_str().len() <= MAX_PASSWORD_BYTES {
             let rehashed = hash::make(password).await?;
@@ -515,20 +603,22 @@ impl<U: Authenticatable> Auth<U> {
 
     /// Log the user out: forget their remember cookie and give them a new remember token, which
     /// logs out their remember cookies on other devices too, then remove the session's data and
-    /// give it a new ID and CSRF token.
+    /// give it a new ID and CSRF token. Dispatches [`Logout`](super::events::Logout) when a user
+    /// was logged in.
     ///
     /// # Errors
     ///
-    /// Fails when the provider can't store the new remember token, or the session can't be
-    /// invalidated. Fails with a `500` when the request has no session guard for `U`, as
-    /// [`validate`](Self::validate) does.
+    /// Fails when the provider can't store the new remember token, the session can't be
+    /// invalidated, or a listener fails. Fails with a `500` when the request has no session guard
+    /// for `U`, as [`validate`](Self::validate) does.
     pub async fn logout(&self) -> Result<()> {
         let state = self.stateful("logout")?;
 
-        if let Some(user) = self.user().await? {
+        let user = self.user().await?;
+        if let Some(user) = &user {
             state
                 .provider
-                .update_remember_token(&user, &try_random(TOKEN_LENGTH)?)
+                .update_remember_token(user, &try_random(TOKEN_LENGTH)?)
                 .await?;
         }
 
@@ -543,6 +633,10 @@ impl<U: Authenticatable> Auth<U> {
         );
         // Drop the logged-out user after the lock, since the user type's `Drop` is application code...
         drop(replaced);
+
+        if let Some(user) = user {
+            dispatch(Logout { user }).await?;
+        }
 
         Ok(())
     }
@@ -577,21 +671,108 @@ impl<U: Authenticatable> Auth<U> {
     /// # Ok(()) }
     /// ```
     ///
+    /// Dispatches [`PasswordUpdated`](super::events::PasswordUpdated).
+    ///
     /// # Errors
     ///
     /// A guest gets what [`Authenticate`](super::Authenticate) gives them. Fails when the password
-    /// can't be hashed, such as one over [`MAX_PASSWORD_BYTES`], or the provider fails. Fails with a
-    /// `500` when the request has no session guard for `U`, as [`validate`](Self::validate) does.
+    /// can't be hashed, such as one over [`MAX_PASSWORD_BYTES`], or the provider or a listener
+    /// fails. Fails with a `500` when the request has no session guard for `U`, as
+    /// [`validate`](Self::validate) does.
     pub async fn update_password(&self, password: &Password) -> Result<()> {
-        let state = self.stateful("update_password")?;
+        if let Some(user) = self.store_password("update_password", password).await? {
+            dispatch(PasswordUpdated { user }).await?;
+        }
+
+        Ok(())
+    }
+
+    /// Log the user out on their other devices, and keep this one logged in, by hashing their
+    /// current password again. Every other session and remember cookie stops working, as after
+    /// [`update_password`](Self::update_password). Dispatches
+    /// [`OtherDeviceLogout`](super::events::OtherDeviceLogout).
+    ///
+    /// ```no_run
+    /// # use laravel::auth::{Auth, Authenticatable};
+    /// # async fn example<U: Authenticatable>(auth: Auth<U>, password: laravel::hash::Password) -> laravel::Result<()> {
+    /// auth.logout_other_devices(&password).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// When the password isn't the user's, fails like a failed validation, with "The provided
+    /// password is incorrect." on the `password` field, and changes nothing. Otherwise, fails as
+    /// [`update_password`](Self::update_password) does.
+    pub async fn logout_other_devices(&self, password: &Password) -> Result<()> {
+        if self.user().await?.is_none() {
+            return Err(super::unauthenticated());
+        }
+        if !self.check_password(password).await? {
+            return Err(InvalidInput::new().with("password", INCORRECT_PASSWORD).into());
+        }
+
+        if let Some(user) = self.store_password("logout_other_devices", password).await? {
+            dispatch(OtherDeviceLogout { user }).await?;
+        }
+
+        Ok(())
+    }
+
+    /// Record that the logged-in user just entered their password, so
+    /// [`RequirePassword`](super::RequirePassword) lets them through for the next three hours, or
+    /// the time it was given. Logging in again forgets the confirmation.
+    ///
+    /// ```no_run
+    /// # use laravel::auth::{Auth, Authenticatable};
+    /// # async fn example<U: Authenticatable>(auth: Auth<U>, password: laravel::hash::Password) -> laravel::Result<()> {
+    /// auth.confirm_password(&password).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// A guest gets what [`Authenticate`](super::Authenticate) gives them. When the password isn't
+    /// the user's, fails like a failed validation, with "The provided password is incorrect." on
+    /// the `password` field. Fails with a `500` when the request has no session guard for `U`, as
+    /// [`validate`](Self::validate) does.
+    pub async fn confirm_password(&self, password: &Password) -> Result<()> {
+        let state = self.stateful("confirm_password")?;
+        if self.user().await?.is_none() {
+            return Err(super::unauthenticated());
+        }
+        if !self.check_password(password).await? {
+            return Err(InvalidInput::new().with("password", INCORRECT_PASSWORD).into());
+        }
+
+        state
+            .session
+            .put(super::PASSWORD_CONFIRMED_AT, crate::now().timestamp().as_second());
+
+        Ok(())
+    }
+
+    /// Hash and store a new password for the logged-in user, and carry on in this session with the
+    /// new fingerprint. The user, as the provider finds them now, or `None` when it no longer does,
+    /// which logs them out.
+    async fn store_password(&self, method: &str, password: &Password) -> Result<Option<U>> {
+        let state = self.stateful(method)?;
         let Some(user) = self.user().await? else {
             return Err(super::unauthenticated());
         };
         let hash = hash::make(password).await?;
         state.provider.update_password(&user, &hash).await?;
 
+        self.refresh(state, &user).await
+    }
+
+    /// Find the user again after a change to their credentials, and store them in a session with a
+    /// new ID and fingerprint, which logs out their other sessions and remember cookies. A user the
+    /// provider no longer finds is logged out, and gets `None`.
+    async fn refresh(&self, state: &Stateful<U>, user: &U) -> Result<Option<U>> {
         let Some(user) = state.provider.find(&user.auth_id()).await? else {
-            return self.logout().await;
+            self.logout().await?;
+            return Ok(None);
         };
 
         self.start_session(state, &user)?;
@@ -601,14 +782,85 @@ impl<U: Authenticatable> Auth<U> {
         if let Some(token) = self.remember_token(state, &user) {
             self.queue_remember_cookie(state, &user, token)?;
         }
-        self.set_user(Loaded::User(Arc::new(user)));
+        self.set_user(Loaded::User(Arc::new(user.clone())));
 
-        Ok(())
+        Ok(Some(user))
     }
 
+    /// Log the user in, or, when they have two-factor authentication, store the half-finished
+    /// login in the session and fail with `TwoFactorRequired`.
     async fn log_in(&self, user: &U, remember: bool) -> Result<()> {
         let state = self.stateful("login")?;
+        if state.two_factor.is_some_and(|credentials| credentials(user).is_some()) {
+            return self.challenge(state, user, remember).await;
+        }
+
+        self.complete_login(state, user, remember).await
+    }
+
+    /// Store a challenge for the user in a session with a new ID, which logs out whoever was
+    /// logged in, then dispatch `TwoFactorChallenged` and fail with `TwoFactorRequired`.
+    async fn challenge(&self, state: &Stateful<U>, user: &U, remember: bool) -> Result<()> {
+        state.session.regenerate()?;
+        state.session.forget(SESSION_KEY);
+        state.session.put(
+            CHALLENGE_KEY,
+            Challenge {
+                id: user.auth_id(),
+                fingerprint: fingerprint(state, user),
+                remember,
+                expires_at: unix_seconds() + CHALLENGE_SECONDS,
+            },
+        );
+        self.set_user(Loaded::Guest);
+
+        dispatch(TwoFactorChallenged { user: user.clone() }).await?;
+
+        Err(super::two_factor::required())
+    }
+
+    /// The user of the session's live two-factor challenge, and whether to remember them. A
+    /// challenge that expired, or whose user changed their password or turned off two-factor
+    /// authentication since, is removed.
+    pub(super) async fn challenged(&self) -> Result<Option<(U, bool)>> {
+        let state = self.stateful("challenge")?;
+        let Some(challenge) = state.session.get::<Challenge<U::Id>>(CHALLENGE_KEY) else {
+            return Ok(None);
+        };
+
+        let user = if challenge.expires_at > unix_seconds() {
+            state.provider.find(&challenge.id).await?
+        } else {
+            None
+        };
+        let user = user.filter(|user| {
+            state.two_factor.is_some_and(|credentials| credentials(user).is_some())
+                && fingerprint_matches(state, user, &challenge.fingerprint)
+        });
+        if user.is_none() {
+            state.session.forget(CHALLENGE_KEY);
+        }
+
+        Ok(user.map(|user| (user, challenge.remember)))
+    }
+
+    /// Log in the user who passed the two-factor challenge.
+    pub(super) async fn finish_challenge(&self, user: &U, remember: bool) -> Result<()> {
+        let state = self.stateful("challenge")?;
+
+        self.complete_login(state, user, remember).await
+    }
+
+    /// Find the logged-in user again after a change to their two-factor credentials, as
+    /// [`refresh`](Self::refresh) does.
+    pub(super) async fn refreshed(&self, method: &str, user: &U) -> Result<Option<U>> {
+        self.refresh(self.stateful(method)?, user).await
+    }
+
+    async fn complete_login(&self, state: &Stateful<U>, user: &U, remember: bool) -> Result<()> {
         self.start_session(state, user)?;
+        state.session.forget(CHALLENGE_KEY);
+        state.session.forget(super::PASSWORD_CONFIRMED_AT);
 
         if remember {
             let token = match user.remember_token().filter(|token| !token.is_empty()) {
@@ -625,7 +877,11 @@ impl<U: Authenticatable> Auth<U> {
 
         self.set_user(Loaded::User(Arc::new(user.clone())));
 
-        Ok(())
+        dispatch(Login {
+            user: user.clone(),
+            remember,
+        })
+        .await
     }
 
     async fn attempt_login(&self, login: &str, password: &Password, remember: bool) -> Result<U> {
@@ -638,9 +894,9 @@ impl<U: Authenticatable> Auth<U> {
         Ok(user)
     }
 
-    /// The user from the session, or else from the remember cookie. A session or cookie whose
-    /// password fingerprint is stale logs nobody in, and is removed.
-    async fn load(&self) -> Result<Option<U>> {
+    /// The user from the session, or else from the remember cookie, and which one. A session or
+    /// cookie whose password fingerprint is stale logs nobody in, and is removed.
+    async fn load(&self) -> Result<Option<(U, Recalled)>> {
         let Some(state) = &self.0.session else {
             return Ok(None);
         };
@@ -649,7 +905,7 @@ impl<U: Authenticatable> Auth<U> {
             let user = state.provider.find(&stored.id).await?;
 
             if let Some(user) = user.filter(|user| fingerprint_matches(state, user, &stored.fingerprint)) {
-                return Ok(Some(user));
+                return Ok(Some((user, Recalled::No)));
             }
 
             state.session.invalidate()?;
@@ -671,7 +927,7 @@ impl<U: Authenticatable> Auth<U> {
             Some(user) => {
                 self.start_session(state, &user)?;
                 self.current().remember_token = Some(remembered.token.clone());
-                Ok(Some(user))
+                Ok(Some((user, Recalled::Yes)))
             }
             None => {
                 self.forget_remember_cookie(state);
@@ -686,7 +942,7 @@ impl<U: Authenticatable> Auth<U> {
             SESSION_KEY,
             Stored {
                 id: user.auth_id(),
-                fingerprint: fingerprint(user, state.encrypter.key()),
+                fingerprint: fingerprint(state, user),
             },
         );
 
@@ -715,7 +971,7 @@ impl<U: Authenticatable> Auth<U> {
         let value = serde_json::to_string(&Remembered {
             id: user.auth_id(),
             token: token.clone(),
-            fingerprint: fingerprint(user, state.encrypter.key()),
+            fingerprint: fingerprint(state, user),
         })?;
         cookies.queue(Cookie::new(COOKIE, value).forever());
         self.current().remember_token = Some(token);
@@ -825,15 +1081,42 @@ impl<'a, U: Authenticatable> IntoFuture for PendingAttempt<'a, U> {
     }
 }
 
-/// A keyed hash of the user's password hash, which changes whenever the password does.
-fn fingerprint<U: Authenticatable>(user: &U, key: &[u8]) -> String {
-    hmac::sign(key, [password_hash(user)])
+/// The rate limiter key that counts failed logins as `login` from `ip`.
+fn login_key(login: &str, ip: Option<std::net::IpAddr>) -> String {
+    let ip = ip.map(|ip| ip.to_string()).unwrap_or_default();
+
+    format!("login:{}|{ip}", login.to_lowercase())
+}
+
+/// A keyed hash of the user's password hash and the time they turned on two-factor
+/// authentication, which changes whenever either does.
+fn fingerprint<U: Authenticatable>(state: &Stateful<U>, user: &U) -> String {
+    hmac::sign(state.encrypter.key(), [fingerprinted(state, user)])
 }
 
 fn fingerprint_matches<U: Authenticatable>(state: &Stateful<U>, user: &U, fingerprint: &str) -> bool {
-    super::signed(&state.encrypter, password_hash(user), fingerprint)
+    super::signed(&state.encrypter, &fingerprinted(state, user), fingerprint)
 }
 
-fn password_hash<U: Authenticatable>(user: &U) -> &[u8] {
-    user.auth_password().map_or("", |hash| hash.as_str()).as_bytes()
+/// What the fingerprint signs: the password hash, followed by when the user turned on two-factor
+/// authentication, if they have. Users without it sign their hash alone, as before two-factor
+/// authentication existed, so their sessions survive the upgrade.
+fn fingerprinted<U: Authenticatable>(state: &Stateful<U>, user: &U) -> Vec<u8> {
+    let mut signed = user
+        .auth_password()
+        .map_or("", |hash| hash.as_str())
+        .as_bytes()
+        .to_vec();
+    if let Some(credentials) = state.two_factor.and_then(|credentials| credentials(user)) {
+        signed.extend_from_slice(format!("|two_factor:{}", credentials.enabled_at().as_second()).as_bytes());
+    }
+
+    signed
+}
+
+/// The application clock's time, in seconds since the Unix epoch.
+fn unix_seconds() -> i64 {
+    crate::clock::system_now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX))
 }

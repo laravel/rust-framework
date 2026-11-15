@@ -255,7 +255,8 @@ impl<U: MustVerifyEmail> EmailVerification<U> {
     ///
     /// It checks that the link is signed and hasn't expired, and that it was sent to the logged-in
     /// user at their current address. Then it stores the verification with the provider's
-    /// [`mark_email_as_verified`](super::UserProvider::mark_email_as_verified).
+    /// [`mark_email_as_verified`](super::UserProvider::mark_email_as_verified), and dispatches
+    /// [`Verified`](super::events::Verified).
     ///
     /// # Errors
     ///
@@ -263,7 +264,7 @@ impl<U: MustVerifyEmail> EmailVerification<U> {
     /// link once they log in. A link that was changed, never signed, or has expired fails with a
     /// `403` [`InvalidSignature`](crate::url::InvalidSignature). A link for another user, or for
     /// an address the user no longer has, fails with a `403` [`InvalidVerificationLink`]. Fails
-    /// when the provider fails.
+    /// when the provider or a listener fails.
     pub async fn verify(&self) -> Result<U> {
         let Some(user) = self.auth.user().await? else {
             return Err(super::unauthenticated());
@@ -286,10 +287,12 @@ impl<U: MustVerifyEmail> EmailVerification<U> {
         }
 
         self.provider.mark_email_as_verified(&user).await?;
-        match self.provider.find(&user.auth_id()).await? {
-            Some(user) => Ok(user),
-            None => Err(super::unauthenticated()),
-        }
+        let Some(user) = self.provider.find(&user.auth_id()).await? else {
+            return Err(super::unauthenticated());
+        };
+        crate::event::dispatch(super::events::Verified { user: user.clone() }).await?;
+
+        Ok(user)
     }
 }
 

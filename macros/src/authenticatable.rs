@@ -6,8 +6,9 @@ use syn::spanned::Spanned;
 use syn::token::Comma;
 use syn::{Data, DeriveInput, Field, Fields, Ident};
 
-/// The fields `Authenticatable` and `MustVerifyEmail` read, each found by `#[auth(..)]` or else by
-/// its name. Both derives share the attribute, so each accepts the other's roles.
+/// The fields `Authenticatable`, `MustVerifyEmail`, and `TwoFactorAuthenticatable` read, each found
+/// by `#[auth(..)]` or else by its name. The derives share the attribute, so each accepts the
+/// others' roles.
 #[derive(Clone, Copy, PartialEq)]
 enum Role {
     Id,
@@ -16,16 +17,18 @@ enum Role {
     Username,
     Email,
     EmailVerifiedAt,
+    TwoFactor,
 }
 
 impl Role {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Id,
         Self::Password,
         Self::RememberToken,
         Self::Username,
         Self::Email,
         Self::EmailVerifiedAt,
+        Self::TwoFactor,
     ];
 
     fn name(self) -> &'static str {
@@ -36,6 +39,7 @@ impl Role {
             Self::Username => "username",
             Self::Email => "email",
             Self::EmailVerifiedAt => "email_verified_at",
+            Self::TwoFactor => "two_factor",
         }
     }
 
@@ -48,6 +52,7 @@ impl Role {
             Self::Username => ("the user's username", "the username field"),
             Self::Email => ("the user's email address", "the address field"),
             Self::EmailVerifiedAt => ("when the user verified their email", "the field"),
+            Self::TwoFactor => ("the user's two-factor credentials", "the credentials field"),
         }
     }
 }
@@ -273,6 +278,76 @@ pub(crate) fn expand_must_verify_email(user: DeriveInput) -> syn::Result<TokenSt
     })
 }
 
+pub(crate) fn expand_two_factor(user: DeriveInput) -> syn::Result<TokenStream> {
+    let name = &user.ident;
+    let fields = UserFields::of(&user, "TwoFactorAuthenticatable")?;
+
+    let two_factor = fields.require(Role::TwoFactor)?;
+    // Authenticator apps name the account by the field the user logs in by...
+    let Some(account) = fields.marked(Role::Username).or_else(|| fields.find(Role::Email)) else {
+        return Err(syn::Error::new_spanned(
+            name,
+            "`TwoFactorAuthenticatable` needs the account's name for authenticator apps: add an `email` field, or \
+             mark the username field with `#[auth(username)]`",
+        ));
+    };
+    if !user.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &user.generics,
+            "`TwoFactorAuthenticatable` registers the user type with the session guard, so it can't be derived \
+             for a generic struct",
+        ));
+    }
+
+    let account = {
+        let field = field_name(account);
+        quote_spanned!(account.ty.span()=> ::core::convert::AsRef::<str>::as_ref(&self.#field))
+    };
+    let field = field_name(two_factor);
+    let span = two_factor.ty.span();
+    let credentials = quote_spanned!(span=>
+        ::laravel::auth::__private::TwoFactorField::credentials(&self.#field)
+    );
+    let registered = quote_spanned!(span=>
+        ::laravel::auth::__private::TwoFactorField::credentials(&__laravel_user.#field)
+    );
+    let set = quote_spanned!(span=>
+        ::laravel::auth::__private::TwoFactorField::set(&mut __laravel_user.#field, __laravel_credentials)
+    );
+
+    Ok(quote! {
+        #[automatically_derived]
+        impl ::laravel::auth::TwoFactorAuthenticatable for #name {
+            fn two_factor(&self) -> ::core::option::Option<&::laravel::auth::TwoFactorCredentials> {
+                #credentials
+            }
+
+            fn two_factor_account(&self) -> &str {
+                #account
+            }
+        }
+
+        #[automatically_derived]
+        impl ::laravel::auth::__private::DerivedTwoFactor for #name {}
+
+        ::laravel::__inventory::submit! {
+            ::laravel::auth::__TwoFactorUser {
+                user: ::core::any::TypeId::of::<#name>,
+                credentials: |__laravel_user| {
+                    let __laravel_user = <dyn ::core::any::Any>::downcast_ref::<#name>(__laravel_user)?;
+                    #registered
+                },
+                set: |__laravel_user, __laravel_credentials| {
+                    match <dyn ::core::any::Any>::downcast_mut::<#name>(__laravel_user) {
+                        ::core::option::Option::Some(__laravel_user) => #set,
+                        ::core::option::Option::None => ::core::result::Result::Ok(()),
+                    }
+                },
+            }
+        }
+    })
+}
+
 /// The roles a field's `#[auth(..)]` attributes give it.
 fn roles(field: &Field) -> syn::Result<Vec<Role>> {
     let mut roles = Vec::new();
@@ -280,7 +355,7 @@ fn roles(field: &Field) -> syn::Result<Vec<Role>> {
         attribute.parse_nested_meta(|meta| {
             let Some(role) = Role::ALL.into_iter().find(|role| meta.path.is_ident(role.name())) else {
                 return Err(meta.error(
-                    "expected `id`, `password`, `remember_token`, `username`, `email`, or `email_verified_at`",
+                    "expected `id`, `password`, `remember_token`, `username`, `email`, `email_verified_at`, or `two_factor`",
                 ));
             };
             roles.push(role);

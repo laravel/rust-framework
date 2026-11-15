@@ -200,45 +200,43 @@ pub async fn store(user: Authenticated<User>) -> laravel::Result<Redirect> {
 <a name="counting-only-some-attempts"></a>
 ### Counting only some attempts
 
-Sometimes only some outcomes should count, such as failed logins. To check the limit without counting an attempt, call `check`, then count it afterward with `hit`. `clear` forgets a key's attempts.
+Sometimes only some outcomes should count, such as wrong guesses. To check the limit without counting an attempt, call `check`, then count it afterward with `hit`. `clear` forgets a key's attempts. Laravel already counts failed logins this way, as [Authentication](authentication.md#throttling-logins) describes, so your login handler doesn't need to.
 
-This login handler allows 5 failed attempts a minute for each email address and IP address, and forgets the failures once the user logs in:
+Say your customers redeem gift cards by typing a code. This handler allows each user 5 wrong codes an hour, so nobody can guess codes until one works, and forgets the wrong guesses once a code works:
 
 ```rust
-use laravel::auth::Auth;
-use laravel::hash::Password;
+use laravel::auth::Authenticated;
+use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
-use laravel::validation::ValidRequest;
+use laravel::validation::{Valid, invalid};
 
-const LOGIN: Limit = Limit::per_minute(5);
+const GIFT_CARD_GUESSES: Limit = Limit::per_hour(5);
 
 #[laravel::form]
-#[validate(anyone)]
-pub struct Login {
-    #[validate(required, email)]
-    email: String,
+#[validate(authenticated)]
+pub struct RedeemGiftCard {
     #[validate(required)]
-    password: Password,
+    code: String,
 }
 
-pub async fn login(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Result<Redirect> {
-    let ip = login.request().ip().map(|ip| ip.to_string()).unwrap_or_default();
-    let key = format!("login:{}|{ip}", login.email.to_lowercase());
+pub async fn redeem(user: Authenticated<User>, Valid(form): Valid<RedeemGiftCard>) -> laravel::Result<Redirect> {
+    let key = format!("gift-cards:{}", user.id);
 
-    rate_limit::check(&key, LOGIN).await??;
+    rate_limit::check(&key, GIFT_CARD_GUESSES).await??;
 
-    if let Err(error) = auth.attempt(&login.email, &login.password).await {
-        rate_limit::hit(&key, LOGIN).await?;
-        return Err(error);
-    }
+    let Some(card) = GiftCard::first_where(GiftCard::code.eq(&form.code) & GiftCard::redeemed_at.is_null()).await? else {
+        rate_limit::hit(&key, GIFT_CARD_GUESSES).await?;
 
-    rate_limit::clear(&key, LOGIN).await?;
+        invalid!(code => "That gift card code isn't valid.");
+    };
 
-    Ok(Redirect::intended(dashboard::show, ()))
+    rate_limit::clear(&key, GIFT_CARD_GUESSES).await?;
+
+    // Add the card's balance to the user's account...
+
+    Ok(Redirect::back().with("status", format!("Added ${} to your balance.", card.amount)))
 }
 ```
-
-[`ValidRequest`](validation.md#reading-the-request-with-the-input) gives the handler the request as well as the validated `Login` form, so it can read the IP address.
 
 <a name="outside-a-request"></a>
 ### Outside a request

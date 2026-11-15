@@ -555,10 +555,7 @@ impl Request {
     /// a server listening on `::` sees it as IPv6, such as `::ffff:203.0.113.5`. `None` when the
     /// server doesn't know the peer, as for a request built by hand.
     pub fn ip(&self) -> Option<std::net::IpAddr> {
-        self.extension::<TrustedClient>().map(|client| client.0).or_else(|| {
-            self.extension::<ConnectInfo<SocketAddr>>()
-                .map(|info| info.0.ip().to_canonical())
-        })
+        client_ip(&self.parts.extensions)
     }
 
     /// A cookie's value, as the browser sent it. On routes in the `web` group, values are already
@@ -1311,6 +1308,15 @@ fn body_input(kind: BodyKind, bytes: &[u8], max_fields: usize) -> Result<Map<Str
         BodyKind::Form => input::parse_form_body(bytes, max_fields),
         _ => Ok(Map::new()),
     }
+}
+
+/// The client's IP address, as [`Request::ip`] reads it, for code that has only the request's parts.
+pub(crate) fn client_ip(extensions: &http::Extensions) -> Option<std::net::IpAddr> {
+    extensions.get::<TrustedClient>().map(|client| client.0).or_else(|| {
+        extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|info| info.0.ip().to_canonical())
+    })
 }
 
 pub(crate) fn is_over_limit(error: &(dyn StdError + 'static)) -> bool {

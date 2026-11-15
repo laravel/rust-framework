@@ -1,0 +1,654 @@
+//! Two-factor authentication through `model::Users`, with the credentials in an encrypted column.
+//! A test binary of its own, because the challenge page it marks is discovered per crate.
+
+use laravel::auth::{
+    self, Auth, Authenticatable, Authenticate, Authenticated, RememberToken, TwoFactor, TwoFactorAuthenticatable,
+    TwoFactorCredentials, events,
+};
+use laravel::config::database::ConnectionConfig;
+use laravel::crypt::Encrypted;
+use laravel::event;
+use laravel::hash::{Password, PasswordHash};
+use laravel::http::Json;
+use laravel::model::{self, create, model, update};
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
+use laravel::validation::{Valid, Validate, ValidatesRequest};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+#[model]
+#[derive(Authenticatable, TwoFactorAuthenticatable)]
+pub struct User {
+    pub id: i64,
+    pub name: String,
+    pub email: String,
+    #[serde(skip)]
+    pub password: PasswordHash,
+    #[serde(skip)]
+    pub remember_token: Option<RememberToken>,
+    #[serde(skip)]
+    pub two_factor: Option<Encrypted<TwoFactorCredentials>>,
+}
+
+#[derive(Deserialize, Validate)]
+struct Login {
+    #[validate(required)]
+    email: String,
+    #[validate(required)]
+    password: Password,
+    #[serde(default)]
+    remember: bool,
+}
+
+impl ValidatesRequest for Login {
+    async fn authorize(_: &Request) -> laravel::Result<bool> {
+        Ok(true)
+    }
+}
+
+#[derive(Deserialize, Validate)]
+struct Code {
+    #[validate(required)]
+    code: String,
+}
+
+impl ValidatesRequest for Code {
+    async fn authorize(_: &Request) -> laravel::Result<bool> {
+        Ok(true)
+    }
+}
+
+#[auth::page(login)]
+async fn show_login() -> &'static str {
+    "Log in"
+}
+
+async fn login(auth: Auth<User>, Valid(form): Valid<Login>) -> laravel::Result<Redirect> {
+    auth.attempt(&form.email, &form.password)
+        .remember(form.remember)
+        .await?;
+
+    Ok(Redirect::to("/dashboard"))
+}
+
+/// Logs Taylor in without a password, as a social login callback does.
+async fn login_without_password(auth: Auth<User>) -> laravel::Result<Redirect> {
+    let taylor = User::find_or_fail(1).await?;
+    auth.login(&taylor).await?;
+
+    Ok(Redirect::to("/dashboard"))
+}
+
+#[auth::page(two_factor_challenge)]
+async fn show_challenge(two_factor: TwoFactor<User>) -> laravel::Result<Response> {
+    Ok(match two_factor.challenged_user().await? {
+        Some(user) => format!("Enter a code, {}", user.name).into_response(),
+        None => Redirect::to("/login").into_response(),
+    })
+}
+
+async fn challenge(two_factor: TwoFactor<User>, Valid(form): Valid<Code>) -> laravel::Result<Redirect> {
+    two_factor.challenge(&form.code).await?;
+
+    Ok(Redirect::to("/dashboard"))
+}
+
+async fn dashboard(user: Authenticated<User>) -> String {
+    format!("Hello, {}", user.name)
+}
+
+async fn show_settings(user: Authenticated<User>, two_factor: TwoFactor<User>) -> laravel::Result<Json<Value>> {
+    let pending = two_factor.pending()?;
+
+    Ok(Json(json!({
+        "enabled": user.has_two_factor(),
+        "secret": pending.as_ref().map(|pending| pending.secret().to_owned()),
+        "otpauth_url": pending.as_ref().map(|pending| pending.otpauth_url()),
+        "recovery_codes": user.two_factor.as_ref().map(|two_factor| two_factor.recovery_codes().to_vec()),
+    })))
+}
+
+async fn enable(two_factor: TwoFactor<User>) -> laravel::Result<Redirect> {
+    two_factor.enable().await?;
+
+    Ok(Redirect::back())
+}
+
+async fn confirm(two_factor: TwoFactor<User>, Valid(form): Valid<Code>) -> laravel::Result<Redirect> {
+    two_factor.confirm(&form.code).await?;
+
+    Ok(Redirect::back())
+}
+
+async fn regenerate_recovery_codes(two_factor: TwoFactor<User>) -> laravel::Result<Redirect> {
+    two_factor.regenerate_recovery_codes().await?;
+
+    Ok(Redirect::back())
+}
+
+async fn disable(two_factor: TwoFactor<User>) -> laravel::Result<Redirect> {
+    two_factor.disable().await?;
+
+    Ok(Redirect::back())
+}
+
+fn configure() -> laravel::foundation::ApplicationBuilder {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            let mut connection = ConnectionConfig::new("sqlite::memory:");
+            connection.max_connections = 1;
+            config.database.default = "app".into();
+            config.database.add_connection("app", connection);
+            config.app.name = "Acme".into();
+        })
+        .with_auth(|auth, _| {
+            auth.session::<model::Users<User>>().discover(env!("CARGO_CRATE_NAME"));
+        })
+}
+
+fn app() -> Application {
+    configure()
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/login", show_login);
+                route.post("/login", login);
+                route.post("/login-without-password", login_without_password);
+                route.get("/two-factor-challenge", show_challenge);
+                route.post("/two-factor-challenge", challenge);
+                route.middleware(Authenticate).group(|route| {
+                    route.get("/dashboard", dashboard);
+                    route.get("/settings/two-factor", show_settings);
+                    route.post("/settings/two-factor", enable);
+                    route.post("/settings/two-factor/confirm", confirm);
+                    route.post("/settings/two-factor/recovery-codes", regenerate_recovery_codes);
+                    route.delete("/settings/two-factor", disable);
+                });
+            });
+        })
+        .create()
+}
+
+/// An application with Taylor's account, whose password is `secret-password`, at a frozen time.
+/// Taylor has two-factor authentication when `two_factor` is `Some`.
+async fn with_taylor(two_factor: Option<&TwoFactorCredentials>) -> laravel::Result<Application> {
+    let app = app();
+    app.travel_to("2026-11-15T09:00:00Z".parse::<Timestamp>().unwrap());
+    app.scope(async || {
+        laravel::db::default_connection()?
+            .schema()
+            .create("users", |table| {
+                table.id();
+                table.string("name");
+                table.string("email").unique();
+                table.string("password");
+                table.remember_token();
+                table.text("two_factor").nullable();
+            })
+            .await?;
+
+        create!(User {
+            name: "Taylor",
+            email: "taylor@laravel.com",
+            password: "secret-password",
+            two_factor: two_factor.cloned(),
+        })
+        .await
+    })
+    .await?;
+
+    Ok(app)
+}
+
+/// Credentials made at the application's frozen time.
+async fn credentials(app: &Application) -> TwoFactorCredentials {
+    app.scope(async || TwoFactorCredentials::generate()).await.unwrap()
+}
+
+/// The code Taylor's authenticator app shows at the application's time.
+async fn code(app: &Application, two_factor: &TwoFactorCredentials) -> String {
+    app.scope(async || two_factor.current_code()).await
+}
+
+/// The code an authenticator app shows now for a Base32 secret, as RFC 6238 computes it.
+fn authenticator_app(secret: &str) -> String {
+    use hmac::{Hmac, KeyInit, Mac};
+
+    const ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut key = Vec::new();
+    let (mut buffer, mut bits) = (0u32, 0);
+    for character in secret.chars() {
+        let value = u32::try_from(ALPHABET.find(character).expect("a Base32 character")).unwrap();
+        buffer = ((buffer << 5) | value) & 0xffff;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            key.push(u8::try_from((buffer >> bits) & 0xff).unwrap());
+        }
+    }
+
+    let step = laravel::now().timestamp().as_second() / 30;
+    let mut mac = Hmac::<sha1::Sha1>::new_from_slice(&key).unwrap();
+    mac.update(&step.to_be_bytes());
+    let hash = mac.finalize().into_bytes();
+    let offset = usize::from(hash[19] & 0x0f);
+    let number = u32::from_be_bytes(hash[offset..offset + 4].try_into().unwrap()) & 0x7fff_ffff;
+
+    format!("{:06}", number % 1_000_000)
+}
+
+async fn log_in(app: &Application, remember: bool) -> TestResponse {
+    app.post("/login")
+        .form(json!({ "email": "taylor@laravel.com", "password": "secret-password", "remember": remember }))
+        .await
+}
+
+async fn enter(app: &Application, session: &TestResponse, code: &str) -> TestResponse {
+    app.post("/two-factor-challenge")
+        .with_cookies_from(session)
+        .header("referer", "http://localhost/two-factor-challenge")
+        .form(json!({ "code": code }))
+        .await
+}
+
+async fn stored_taylor(app: &Application) -> User {
+    app.scope(async || User::find_or_fail(1).await).await.unwrap()
+}
+
+#[tokio::test]
+async fn users_with_two_factor_enter_a_code_after_their_password() -> laravel::Result<()> {
+    let app = app();
+    let two_factor = credentials(&app).await;
+    let app = with_taylor(Some(&two_factor)).await?;
+
+    app.scope(async || {
+        let events = event::fake()
+            .only::<events::Login<User>>()
+            .only::<events::TwoFactorChallenged<User>>();
+
+        let challenged = log_in(&app, false).await;
+        challenged.assert_redirect_to("http://localhost/two-factor-challenge");
+        events.assert_dispatched_times::<events::TwoFactorChallenged<User>>(1);
+        events.assert_not_dispatched::<events::Login<User>>();
+
+        // Between the two steps, the user is a guest...
+        app.get("/dashboard")
+            .with_cookies_from(&challenged)
+            .await
+            .assert_redirect_to("http://localhost/login");
+        app.get("/two-factor-challenge")
+            .with_cookies_from(&challenged)
+            .await
+            .assert_ok()
+            .assert_see("Enter a code, Taylor");
+        app.get("/two-factor-challenge").await.assert_redirect_to("/login");
+
+        let logged_in = enter(&app, &challenged, &code(&app, &two_factor).await).await;
+        logged_in.assert_redirect_to("/dashboard");
+        app.get("/dashboard")
+            .with_cookies_from(&logged_in)
+            .await
+            .assert_ok()
+            .assert_see("Hello, Taylor");
+        events.assert_dispatched_where::<events::Login<User>>(|event| event.user.id == 1 && !event.remember);
+        events.assert_dispatched_times::<events::Login<User>>(1);
+
+        // The challenge ends with the login...
+        app.get("/two-factor-challenge")
+            .with_cookies_from(&logged_in)
+            .await
+            .assert_redirect_to("/login");
+    })
+    .await;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn logging_in_without_a_password_challenges_too() -> laravel::Result<()> {
+    let app = app();
+    let two_factor = credentials(&app).await;
+    let app = with_taylor(Some(&two_factor)).await?;
+
+    let challenged = app.post("/login-without-password").await;
+    challenged.assert_redirect_to("http://localhost/two-factor-challenge");
+    app.get("/dashboard")
+        .with_cookies_from(&challenged)
+        .await
+        .assert_redirect_to("http://localhost/login");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn json_clients_are_told_to_send_a_code() -> laravel::Result<()> {
+    let app = app();
+    let two_factor = credentials(&app).await;
+    let app = with_taylor(Some(&two_factor)).await?;
+
+    app.post("/login")
+        .json(json!({ "email": "taylor@laravel.com", "password": "secret-password" }))
+        .await
+        .assert_ok()
+        .assert_json(json!({ "two_factor": true }));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn users_without_two_factor_log_in_with_their_password_alone() -> laravel::Result<()> {
+    let app = with_taylor(None).await?;
+
+    log_in(&app, false).await.assert_redirect_to("/dashboard");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_challenge_keeps_remember_me_as_the_login_form_chose_it() -> laravel::Result<()> {
+    let app = app();
+    let two_factor = credentials(&app).await;
+    let app = with_taylor(Some(&two_factor)).await?;
+
+    let challenged = log_in(&app, true).await;
+    assert!(
+        challenged.cookie("remember_web").is_none(),
+        "no remember cookie before the code"
+    );
+
+    let logged_in = enter(&app, &challenged, &code(&app, &two_factor).await).await;
+    let remember = logged_in.cookie("remember_web").expect("a remember cookie");
+    app.get("/dashboard")
+        .cookie("remember_web", &remember)
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn each_code_works_once() -> laravel::Result<()> {
+    let app = app();
+    let two_factor = credentials(&app).await;
+    let app = with_taylor(Some(&two_factor)).await?;
+    let used = code(&app, &two_factor).await;
+
+    enter(&app, &log_in(&app, false).await, &used)
+        .await
+        .assert_redirect_to("/dashboard");
+
+    // Someone who watched the code being typed can't use it again...
+    let second = log_in(&app, false).await;
+    enter(&app, &second, &used)
+        .await
+        .assert_redirect_to("http://localhost/two-factor-challenge")
+        .assert_invalid_messages(&[("code", "The provided two-factor authentication code was invalid.")]);
+
+    // The previous step's code still works within the drift window, but not the used one...
+    app.travel(30.seconds());
+    enter(&app, &second, &code(&app, &two_factor).await)
+        .await
+        .assert_redirect_to("/dashboard");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovery_codes_log_in_once_and_are_removed() -> laravel::Result<()> {
+    let app = app();
+    let two_factor = credentials(&app).await;
+    let app = with_taylor(Some(&two_factor)).await?;
+    let recovery = two_factor.recovery_codes()[3].clone();
+
+    app.scope(async || {
+        let events = event::fake().only::<events::RecoveryCodeUsed<User>>();
+
+        // Case and surrounding whitespace don't matter...
+        enter(
+            &app,
+            &log_in(&app, false).await,
+            &format!("  {}  ", recovery.to_uppercase()),
+        )
+        .await
+        .assert_redirect_to("/dashboard");
+
+        events.assert_dispatched_where::<events::RecoveryCodeUsed<User>>(|event| event.remaining == 7);
+    })
+    .await;
+
+    let stored = stored_taylor(&app).await;
+    let remaining = stored.two_factor.as_ref().expect("still on").recovery_codes();
+    assert_eq!(remaining.len(), 7);
+    assert!(!remaining.contains(&recovery));
+    assert_eq!(remaining[3], two_factor.recovery_codes()[4]);
+
+    enter(&app, &log_in(&app, false).await, &recovery)
+        .await
+        .assert_invalid(&["code"]);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn five_wrong_codes_a_minute_lock_the_challenge() -> laravel::Result<()> {
+    let app = app();
+    let two_factor = credentials(&app).await;
+    let app = with_taylor(Some(&two_factor)).await?;
+    let challenged = log_in(&app, false).await;
+
+    app.scope(async || {
+        let events = event::fake().only::<events::TwoFactorFailed<User>>();
+        for wrong in ["000000", "aaaaa-aaaaa", "111111", "222222", "333333"] {
+            enter(&app, &challenged, wrong)
+                .await
+                .assert_invalid_messages(&[("code", "The provided two-factor authentication code was invalid.")]);
+        }
+        events.assert_dispatched_times::<events::TwoFactorFailed<User>>(5);
+    })
+    .await;
+
+    // Over the limit, even the right code is refused, and a new login doesn't reset it...
+    let again = log_in(&app, false).await;
+    enter(&app, &again, &code(&app, &two_factor).await)
+        .await
+        .assert_redirect_to("http://localhost/two-factor-challenge")
+        .assert_invalid_messages(&[("code", "Too many attempts. Please try again in 12 seconds.")]);
+    app.post("/two-factor-challenge")
+        .with_cookies_from(&again)
+        .json(json!({ "code": "000000" }))
+        .await
+        .assert_status(429);
+
+    app.travel(12.seconds());
+    enter(&app, &again, &code(&app, &two_factor).await)
+        .await
+        .assert_redirect_to("/dashboard");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn challenges_end_after_ten_minutes_or_a_password_change() -> laravel::Result<()> {
+    let app = app();
+    let two_factor = credentials(&app).await;
+    let app = with_taylor(Some(&two_factor)).await?;
+
+    let expired = log_in(&app, false).await;
+    app.travel(10.minutes());
+    enter(&app, &expired, &code(&app, &two_factor).await)
+        .await
+        .assert_redirect_to("http://localhost/login");
+
+    let reset = log_in(&app, false).await;
+    app.scope(async || {
+        let mut taylor = User::find_or_fail(1).await?;
+        update!(taylor {
+            password: "new-password"
+        })
+        .await
+    })
+    .await?;
+    app.get("/two-factor-challenge")
+        .with_cookies_from(&reset)
+        .await
+        .assert_redirect_to("/login");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn users_turn_on_two_factor_with_a_code_from_the_secret_they_scanned() -> laravel::Result<()> {
+    let app = with_taylor(None).await?;
+    let laptop = log_in(&app, false).await;
+    let phone = log_in(&app, true).await;
+    let phone_remember = phone.cookie("remember_web").expect("a remember cookie");
+
+    let enabled = app.post("/settings/two-factor").with_cookies_from(&laptop).await;
+    enabled.assert_redirect();
+    let settings = app.get("/settings/two-factor").with_cookies_from(&enabled).await;
+    let secret = settings.json()["secret"].as_str().expect("a pending secret").to_owned();
+    assert_eq!(secret.len(), 32);
+    assert_eq!(
+        settings.json()["otpauth_url"],
+        format!("otpauth://totp/Acme:taylor%40laravel.com?secret={secret}&issuer=Acme")
+    );
+    assert_eq!(settings.json()["enabled"], false);
+
+    // Enabling again keeps the secret the user may have scanned already...
+    let again = app.post("/settings/two-factor").with_cookies_from(&enabled).await;
+    let settings = app.get("/settings/two-factor").with_cookies_from(&again).await;
+    assert_eq!(settings.json()["secret"], secret.as_str());
+
+    // Nothing is stored until the user confirms, so they log in with their password alone...
+    assert!(stored_taylor(&app).await.two_factor.is_none());
+    app.post("/settings/two-factor/confirm")
+        .with_cookies_from(&again)
+        .header("referer", "http://localhost/settings/two-factor")
+        .form(json!({ "code": "000000" }))
+        .await
+        .assert_invalid(&["code"]);
+
+    let confirmed = app
+        .scope(async || {
+            let events = event::fake()
+                .only::<events::TwoFactorEnabled<User>>()
+                .only::<events::RecoveryCodesGenerated<User>>();
+            let confirmed = app
+                .post("/settings/two-factor/confirm")
+                .with_cookies_from(&again)
+                .form(json!({ "code": authenticator_app(&secret) }))
+                .await;
+            events.assert_dispatched_times::<events::TwoFactorEnabled<User>>(1);
+            events.assert_dispatched_times::<events::RecoveryCodesGenerated<User>>(1);
+            confirmed
+        })
+        .await;
+    confirmed.assert_redirect().assert_session_missing("errors");
+
+    let stored = stored_taylor(&app).await;
+    let stored = stored.two_factor.as_ref().expect("two-factor authentication is on");
+    assert_eq!(stored.recovery_codes().len(), 8);
+    let app_code = app.scope(async || authenticator_app(&secret)).await;
+    assert_eq!(code(&app, stored).await, app_code);
+    let settings = app.get("/settings/two-factor").with_cookies_from(&confirmed).await;
+    assert_eq!(settings.json()["enabled"], true);
+    assert_eq!(settings.json()["secret"], Value::Null);
+
+    // Turning it on logs out the other devices, and keeps this one...
+    app.get("/dashboard")
+        .with_cookies_from(&phone)
+        .await
+        .assert_redirect_to("http://localhost/login");
+    app.get("/dashboard")
+        .cookie("remember_web", &phone_remember)
+        .await
+        .assert_redirect_to("http://localhost/login");
+    log_in(&app, false)
+        .await
+        .assert_redirect_to("http://localhost/two-factor-challenge");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn users_turn_off_two_factor_and_make_new_recovery_codes() -> laravel::Result<()> {
+    let app = app();
+    let two_factor = credentials(&app).await;
+    let app = with_taylor(Some(&two_factor)).await?;
+    let laptop = enter(&app, &log_in(&app, false).await, &code(&app, &two_factor).await).await;
+    app.travel(30.seconds());
+    let phone = enter(&app, &log_in(&app, true).await, &code(&app, &two_factor).await).await;
+    let phone_remember = phone.cookie("remember_web").expect("a remember cookie");
+    app.get("/dashboard").with_cookies_from(&phone).await.assert_ok();
+
+    let regenerated = app
+        .post("/settings/two-factor/recovery-codes")
+        .with_cookies_from(&laptop)
+        .await;
+    regenerated.assert_redirect();
+    let codes = stored_taylor(&app)
+        .await
+        .two_factor
+        .expect("still on")
+        .recovery_codes()
+        .to_vec();
+    assert_eq!(codes.len(), 8);
+    assert!(codes.iter().all(|code| !two_factor.recovery_codes().contains(code)));
+    // New recovery codes don't log anyone out...
+    app.get("/dashboard").with_cookies_from(&phone).await.assert_ok();
+
+    let disabled = app
+        .scope(async || {
+            let events = event::fake().only::<events::TwoFactorDisabled<User>>();
+            let disabled = app.delete("/settings/two-factor").with_cookies_from(&regenerated).await;
+            events.assert_dispatched_times::<events::TwoFactorDisabled<User>>(1);
+            disabled
+        })
+        .await;
+    disabled.assert_redirect();
+    assert!(stored_taylor(&app).await.two_factor.is_none());
+
+    app.get("/dashboard").with_cookies_from(&disabled).await.assert_ok();
+    app.get("/dashboard")
+        .with_cookies_from(&phone)
+        .await
+        .assert_redirect_to("http://localhost/login");
+    app.get("/dashboard")
+        .cookie("remember_web", &phone_remember)
+        .await
+        .assert_redirect_to("http://localhost/login");
+    log_in(&app, false).await.assert_redirect_to("/dashboard");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_derive_needs_a_challenge_page_to_serve_requests() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_auth(|auth, _| {
+            auth.session::<model::Users<User>>();
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/login", show_login);
+            });
+        })
+        .create();
+
+    let served = tokio::spawn(async move {
+        app.get("/login").await;
+    })
+    .await;
+    let problems = *served.unwrap_err().into_panic().downcast::<String>().unwrap();
+
+    assert!(
+        problems.contains(
+            "derives `TwoFactorAuthenticatable`, so logins need a page to enter codes on: mark the handler of a \
+             route such as `/two-factor-challenge` `#[laravel::auth::page(two_factor_challenge)]`"
+        ),
+        "{problems}"
+    );
+}

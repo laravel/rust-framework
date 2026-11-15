@@ -78,7 +78,7 @@ pub struct Encrypted<T> {
 
 impl<T: Encryptable> Encrypted<T> {
     /// Encrypt `value` with the application's current key.
-    fn new(value: T) -> crate::Result<Self> {
+    pub(crate) fn new(value: T) -> crate::Result<Self> {
         let payload = value.__encrypt(Context::expect("laravel::crypt::Encrypted").encrypter()?)?;
 
         Ok(Self {
@@ -216,6 +216,7 @@ encrypted_as_json! {
     ] BTreeMap<K, V>;
     [] serde_json::Value;
     [] crate::auth::social::Token;
+    [] crate::auth::TwoFactorCredentials;
 }
 
 impl<T> Nullable for Encrypted<T> {

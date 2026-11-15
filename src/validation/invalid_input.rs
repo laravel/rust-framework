@@ -24,7 +24,8 @@ const MAX_FAILED_FIELDS: usize = 1_000;
 /// ```
 ///
 /// A browser request with a session is redirected back with the errors and old input instead,
-/// whichever code created the `InvalidInput`. [`Request::parse`](crate::http::Request::parse)
+/// whichever code created the `InvalidInput`. Wrapped in an [`Error`] with a `429` status, as for
+/// a lockout after too many failed logins, it does the same with that status. [`Request::parse`](crate::http::Request::parse)
 /// returns one naming each field that doesn't fit the type, and
 /// [`Request::validate`](crate::http::Request::validate) adds the errors from declared rules.
 /// Serializing it writes only the messages by field.
@@ -153,7 +154,9 @@ pub(crate) fn render(error: &Error, request: &Request, status: StatusCode) -> Op
         let body = json!({ "message": error.to_string(), "errors": invalid });
         return Some((status, axum::Json(body)).into_response());
     }
-    if status != StatusCode::UNPROCESSABLE_ENTITY || request.session().is_err() {
+    // A lockout, such as too many failed logins, goes back to the form like a failed validation...
+    let redirects = matches!(status, StatusCode::UNPROCESSABLE_ENTITY | StatusCode::TOO_MANY_REQUESTS);
+    if !redirects || request.session().is_err() {
         return None;
     }
 

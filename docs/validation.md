@@ -361,27 +361,24 @@ For this common case, the attribute `unique(Team::name, ignore = route("team"))`
 `Valid<T>` and `Request` both read the request body, so a handler can't take both. When a handler needs the request too, take `ValidRequest<T>` as the last argument instead. It validates `T` the same way. You may read the input's fields through it, and `request()` returns the request:
 
 ```rust
-use laravel::auth::Auth;
+use laravel::auth::Authenticated;
+use laravel::model::create;
 use laravel::prelude::*;
 use laravel::validation::ValidRequest;
 
-pub async fn login(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Result<Redirect> {
-    let ip = login.request().ip();
+pub async fn store(user: Authenticated<User>, comment: ValidRequest<StoreComment>) -> laravel::Result<Redirect> {
+    let ip_address = comment.request().ip().map(|ip| ip.to_string());
 
-    // Count the attempt for this email address and IP address...
+    create!(Comment { user_id: user.id, body: &comment.body, ip_address }).await?;
 
-    auth.attempt(&login.email, &login.password).await?;
-
-    Ok(Redirect::route(dashboard::show, ()))
+    Ok(Redirect::back())
 }
 ```
-
-[Rate limiting](rate-limiting.md#counting-only-some-attempts) uses this to limit failed logins by email address and IP address.
 
 To take ownership of the input's fields, split it with `into_parts()`, which returns the input and the request:
 
 ```rust
-let (form, request) = login.into_parts();
+let (form, request) = comment.into_parts();
 ```
 
 <a name="validating-in-a-handler"></a>

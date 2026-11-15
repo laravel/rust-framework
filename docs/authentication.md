@@ -17,14 +17,16 @@
 - [Logging out](#logging-out)
     - [Logging out other devices](#logging-out-other-devices)
 - [Changing a password](#changing-a-password)
+- [Confirming the password](#confirming-the-password)
 - [Choosing who can log in](#writing-your-own-provider)
 - [Authenticating requests without a session](#request-guards)
+- [Events](#events)
 - [Testing](#testing)
 
 <a name="introduction"></a>
 ## Introduction
 
-Most web applications let their users log in, and keep some pages, such as a dashboard or account settings, for logged-in users. Laravel checks passwords, keeps users logged in with the [session](session.md) and a "remember me" cookie, [resets forgotten passwords](passwords.md), and [verifies email addresses](verification.md). Your application provides the pages and forms. To let users log in with Google, GitHub, or Microsoft, see [Social login](social-login.md).
+Most web applications let their users log in, and keep some pages, such as a dashboard or account settings, for logged-in users. Laravel checks passwords, keeps users logged in with the [session](session.md) and a "remember me" cookie, [resets forgotten passwords](passwords.md), and [verifies email addresses](verification.md). Your application provides the pages and forms. To let users log in with Google, GitHub, or Microsoft, see [Social login](social-login.md). To ask for a code from an authenticator app after the password, see [Two-factor authentication](two-factor-authentication.md).
 
 Laravel finds the user for each request with a guard and a provider. The guard reads who sent the request, and the provider loads that user, usually from your `users` table. The session guard reads the session, so it works on routes in the `web` group. For API clients that send a token instead, you write a [request guard](#request-guards).
 
@@ -126,6 +128,8 @@ The attribute doesn't change the handler, so you route it and link to it as usua
 | `#[laravel::auth::page(reset_password)]` | The form that sets a new password | The link in [password reset emails](passwords.md#sending-reset-links) |
 | `#[laravel::auth::page(verification_notice)]` | The page that asks the user to verify their email | [`EnsureEmailIsVerified`](verification.md#requiring-a-verified-email), for users who haven't |
 | `#[laravel::auth::page(verify_email)]` | The handler that verifies the email | The link in [verification emails](verification.md#sending-verification-links) |
+| `#[laravel::auth::page(confirm_password)]` | The form that asks for the password again | [`RequirePassword`](#confirming-the-password), for users who haven't entered it recently |
+| `#[laravel::auth::page(two_factor_challenge)]` | The form that asks for a two-factor code | [`attempt` and `login`](two-factor-authentication.md#logging-in-with-a-code), for users with two-factor authentication |
 
 Route every page you mark. If a marked handler has no route, or its route lacks a parameter that its links need, the application refuses to serve requests with an error that names the attribute. Console commands such as `migrate` still run.
 
@@ -169,8 +173,8 @@ On success, `attempt` gives the session a new ID, stores the user in it, and ret
 
 When you raise `BCRYPT_ROUNDS`, `attempt` also replaces the user's hash with one made with the new rounds, as [Hashing](hashing.md#determining-if-a-password-needs-to-be-rehashed) describes.
 
-> [!NOTE]
-> Throttle your login route, so an attacker can't try thousands of passwords a minute. [Rate limiting](rate-limiting.md#counting-only-some-attempts) shows a login handler that allows 5 failed attempts a minute.
+<a name="throttling-logins"></a>
+`attempt` also stops an attacker from trying thousands of passwords. It allows 5 failed logins a minute for each email address and IP address, counted in your [cache's](cache.md) default store, and a successful login clears the count. Over the limit, it refuses even the right password, and the browser goes back with "Too many login attempts. Please try again in 12 seconds." on the `email` field. A JSON client gets a `429`.
 
 <a name="remembering-users"></a>
 ### Remembering users
@@ -214,7 +218,7 @@ pub async fn sign_up(auth: Auth<User>, Valid(form): Valid<SignUp>) -> laravel::R
 <a name="handling-a-failed-login-yourself"></a>
 ### Handling a failed login yourself
 
-`attempt` calls `validate`, then `login`. To decide what a failed login does, call them yourself. `validate` returns the user whose email and password match, without logging them in, or `None`.
+`attempt` calls `validate`, then `login`. To decide what a failed login does, call them yourself. `validate` returns the user whose email and password match, without logging them in, or `None`. It counts failed logins against the [same limit](#throttling-logins) as `attempt`, so your handler is throttled too.
 
 Say your `users` table has a nullable `suspended_at` column. This handler, for the `Login` form [above](#attempting-a-login), logs failed attempts and tells suspended users why they can't log in:
 
@@ -355,7 +359,7 @@ Without Inertia, leave out the `Inertia` argument and the `clear_history` call.
 <a name="logging-out-other-devices"></a>
 ### Logging out other devices
 
-A user who stayed logged in on a shared computer may want to log out there from their own device. To log the user out on their other devices and keep this one logged in, ask for their password and pass it to `update_password`. Hashing the same password again gives a new hash, and when the hash changes, every other session and "remember me" cookie stops working:
+A user who stayed logged in on a shared computer may want to log out there from their own device. To log the user out on their other devices and keep this one logged in, ask for their password and pass it to `logout_other_devices`:
 
 ```rust
 use laravel::auth::Auth;
@@ -366,18 +370,18 @@ use laravel::validation::Valid;
 #[laravel::form]
 #[validate(authenticated)]
 pub struct LogoutOtherDevices {
-    #[validate(required, current_password)]
+    #[validate(required)]
     password: Password,
 }
 
 pub async fn logout_other_devices(auth: Auth<User>, Valid(form): Valid<LogoutOtherDevices>) -> laravel::Result<Redirect> {
-    auth.update_password(&form.password).await?;
+    auth.logout_other_devices(&form.password).await?;
 
     Ok(Redirect::back().with("status", "You're logged out on your other devices."))
 }
 ```
 
-The [`current_password`](validation.md#current-password) rule rejects the form when the field doesn't match the logged-in user's password.
+When the password is wrong, the form goes back with "The provided password is incorrect." on the `password` field. Otherwise, `logout_other_devices` hashes the password again. Every other session and "remember me" cookie stops working when the user's hash changes, so only this device stays logged in.
 
 <a name="passwords"></a>
 <a name="changing-a-password"></a>
@@ -410,6 +414,62 @@ pub async fn update(auth: Auth<User>, Valid(form): Valid<UpdatePassword>) -> lar
 Changing a password logs the user out of every other session and "remember me" cookie, including any an attacker is using. This happens whenever the stored hash changes, even when you store it another way, such as from a console command.
 
 Declare password fields as `laravel::hash::Password`, not `String`. A `Password` keeps the plain text out of your logs, and fails validation on the field when a password is too long to hash, as [Hashing](hashing.md#password-length) describes.
+
+<a name="confirming-the-password"></a>
+## Confirming the password
+
+Some pages are sensitive enough that a logged-in session isn't proof the owner is at the keyboard, such as the page that turns off [two-factor authentication](two-factor-authentication.md) or deletes the account. The `RequirePassword` middleware asks the user to enter their password again before they reach those pages, unless they did in the last three hours:
+
+```rust
+use laravel::auth::{Authenticate, RequirePassword};
+use laravel::http::middleware::Throttle;
+use laravel::rate_limit::Limit;
+
+route.middleware(Authenticate).group(|route| {
+    route.get("/confirm-password", password::show_confirm);
+
+    route
+        .post("/confirm-password", password::confirm)
+        .middleware(Throttle::new(Limit::per_minute(6)).bucket("confirm-password"));
+
+    route.middleware(RequirePassword::default()).group(|route| {
+        route.get("/settings/security", settings::security::show);
+        route.delete("/account", account::destroy);
+    });
+});
+```
+
+`RequirePassword` sends a user who hasn't confirmed their password to the page you mark with `#[laravel::auth::page(confirm_password)]`, and remembers where they were going. A request that expects JSON gets a `423`. The page's form posts the password to a handler that calls `confirm_password`:
+
+```rust
+use laravel::auth::Auth;
+use laravel::hash::Password;
+use laravel::inertia::{self, props};
+use laravel::prelude::*;
+use laravel::validation::Valid;
+
+#[laravel::form]
+#[validate(authenticated)]
+pub struct ConfirmPassword {
+    #[validate(required)]
+    password: Password,
+}
+
+#[laravel::auth::page(confirm_password)]
+pub async fn show_confirm() -> laravel::Result<inertia::Response> {
+    inertia::render("auth/ConfirmPassword", props! {})
+}
+
+pub async fn confirm(auth: Auth<User>, Valid(form): Valid<ConfirmPassword>) -> laravel::Result<Redirect> {
+    auth.confirm_password(&form.password).await?;
+
+    Ok(Redirect::intended(dashboard::show, ()))
+}
+```
+
+`confirm_password` checks the password and records the time in the session. When the password is wrong, the form goes back with "The provided password is incorrect." on the `password` field. The throttle on the `POST` route stops someone at an unlocked laptop from guessing the password.
+
+For a page that should ask more often, give the group a shorter window with `RequirePassword::within(15.minutes())`. Logging in again forgets the confirmation.
 
 <a name="writing-your-own-provider"></a>
 ## Choosing who can log in
@@ -530,6 +590,48 @@ pub async fn me(Authenticated(user): Authenticated<User>) -> Json<User> {
 
 A request guard needs no session, so it works on routes in the `api` group. Because there's no session there, `login`, `attempt`, `logout`, and `update_password` return a server error on those routes.
 
+<a name="events"></a>
+## Events
+
+Laravel dispatches an [event](events.md) when users log in, log out, and change their credentials. Listen for them to react without changing your handlers, such as to record when a user last logged in, write an audit log, or email the user when their password changes. Each event is generic over your user type, and holds the user in its `user` field:
+
+```rust
+use laravel::auth::events::Login;
+use laravel::event::{Event, listener};
+use laravel::model::update;
+
+use crate::models::User;
+
+#[listener]
+pub async fn record_login(event: Event<Login<User>>) -> laravel::Result<()> {
+    let mut user = event.user.clone();
+
+    update!(user { last_login_at: laravel::now() }).quietly().await
+}
+```
+
+These events live in `laravel::auth::events`:
+
+| Event | Dispatched when |
+| --- | --- |
+| `Login<User>` | A user logs in, including through a "remember me" cookie, whose event has `remember` set |
+| `Logout<User>` | A logged-in user logs out |
+| `Failed<User>` | A login fails. `login` holds what the user typed, and `user` the user it matched, if any |
+| `Lockout` | A login is refused for [too many failures](#throttling-logins). `login` holds what the user typed, and `ip` their address |
+| `PasswordUpdated<User>` | `update_password` changes the user's password |
+| `OtherDeviceLogout<User>` | `logout_other_devices` logs the user out elsewhere |
+| `PasswordResetLinkSent<User>` | A [password reset](passwords.md) link is sent |
+| `PasswordReset<User>` | A user resets their password |
+| `Verified<User>` | A user [verifies their email](verification.md) |
+| `TwoFactorChallenged<User>` | A user with [two-factor authentication](two-factor-authentication.md) enters the right password |
+| `TwoFactorFailed<User>` | A user enters a wrong two-factor code |
+| `TwoFactorEnabled<User>` | A user turns two-factor authentication on |
+| `TwoFactorDisabled<User>` | A user turns two-factor authentication off |
+| `RecoveryCodesGenerated<User>` | A user gets new recovery codes |
+| `RecoveryCodeUsed<User>` | A user logs in with a recovery code. `remaining` holds how many they have left |
+
+No event holds a password, a code, or a token. When your user is a model, the events that hold a user work with [queued listeners](events.md#queued-listeners), which store the user's key and load the user again. Run slow work, such as sending an email, in a queued listener. An error from a listener that isn't queued fails the request.
+
 <a name="testing"></a>
 ## Testing
 
@@ -579,3 +681,15 @@ async fn users_can_log_in(app: Application) -> laravel::Result<()> {
 ```
 
 `with_cookies_from` sends the response's cookies, and with them the session, on the next request.
+
+`acting_as` doesn't log the user in, so it dispatches no `Login` event. To test that logging in dispatches one, fake events with `event::fake()` and post to your login route, as [Testing events](events.md#testing-events) describes.
+
+For a route behind [`RequirePassword`](#confirming-the-password), add `password_confirmed` after `acting_as`, as though the user had just entered their password:
+
+```rust
+app.get("/settings/security")
+    .acting_as(&user)
+    .password_confirmed()
+    .await
+    .assert_ok();
+```

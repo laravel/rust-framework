@@ -50,6 +50,7 @@
 //! To authenticate requests by something other than the session, such as an API key, implement
 //! [`RequestGuard`] and protect routes with [`Authenticate::via`].
 
+pub mod events;
 mod guard;
 mod middleware;
 mod pages;
@@ -57,6 +58,7 @@ mod passwords;
 mod policy;
 mod remember_token;
 pub mod social;
+mod two_factor;
 mod verification;
 
 use std::any::{Any, type_name};
@@ -71,7 +73,9 @@ use serde::de::DeserializeOwned;
 use self::guard::ErasedRequestUser;
 pub use self::guard::{Auth, Authenticated, PendingAttempt, PendingLogin};
 pub(crate) use self::guard::{AuthCache, RequestUser};
-pub use self::middleware::{Authenticate, AuthenticateVia, EnsureEmailIsVerified, RedirectIfAuthenticated};
+pub use self::middleware::{
+    Authenticate, AuthenticateVia, EnsureEmailIsVerified, RedirectIfAuthenticated, RequirePassword,
+};
 pub(crate) use self::middleware::{redirect_guest, unauthenticated};
 pub(crate) use self::pages::Pages;
 #[doc(hidden)]
@@ -79,6 +83,14 @@ pub use self::pages::{__Page, __PageKind};
 pub use self::passwords::{Passwords, ResetPasswordEmail};
 pub use self::policy::{Ability, Access, Authorizable, Decision};
 pub use self::remember_token::RememberToken;
+#[doc(hidden)]
+pub use self::two_factor::__TwoFactorUser;
+pub(crate) use self::two_factor::render_required as render_two_factor_required;
+#[cfg(feature = "database")]
+pub(crate) use self::two_factor::set_credentials_of;
+pub use self::two_factor::{
+    PendingTwoFactor, TwoFactor, TwoFactorAuthenticatable, TwoFactorCredentials, TwoFactorRequired,
+};
 #[doc(hidden)]
 pub use self::verification::__VerifiedUser;
 #[cfg(feature = "database")]
@@ -96,6 +108,9 @@ pub use laravel_rust_macros::Authenticatable;
 /// Derives [`MustVerifyEmail`](trait@MustVerifyEmail) from a user's `email` and
 /// `email_verified_at` fields. The trait's docs describe the field types and `#[auth(..)]` markers.
 pub use laravel_rust_macros::MustVerifyEmail;
+/// Derives [`TwoFactorAuthenticatable`](trait@TwoFactorAuthenticatable) from a user's `two_factor`
+/// field. The trait's docs describe the field types and `#[auth(..)]` markers.
+pub use laravel_rust_macros::TwoFactorAuthenticatable;
 /// Turns an `impl` block's methods into a policy's abilities, which
 /// [`can`](Authorizable::can) and [`authorize`](Authorizable::authorize) check.
 ///
@@ -177,6 +192,10 @@ pub use laravel_rust_macros::policy;
 ///   who haven't verified their email. Without it, they get a `403`.
 /// - `#[laravel::auth::page(verify_email)]`: the handler that [`EmailVerification::send_link`]
 ///   links to, which verifies the email. Its route needs `{id}` and `{hash}` parameters.
+/// - `#[laravel::auth::page(confirm_password)]`: where [`RequirePassword`] sends users who haven't
+///   entered their password recently. Without it, they get a `423`.
+/// - `#[laravel::auth::page(two_factor_challenge)]`: where [`Auth::attempt`] and [`Auth::login`]
+///   send users with two-factor authentication to enter a code.
 ///
 /// ```
 /// #[laravel::auth::page(login)]
@@ -191,11 +210,19 @@ pub use laravel_rust_macros::policy;
 /// serve requests, including test requests, when no route uses a marked handler, when a page's
 /// route lacks a parameter its links fill, when a verification page is marked but the session
 /// guard's user type doesn't derive [`MustVerifyEmail`](trait@MustVerifyEmail), or when the type
-/// derives it without a `verify_email` page. Console commands still run.
+/// derives it without a `verify_email` page. The same goes for the `two_factor_challenge` page
+/// and [`TwoFactorAuthenticatable`](trait@TwoFactorAuthenticatable). Console commands still run.
 pub use laravel_rust_macros::auth_page as page;
 
 /// The session key of the page a guest tried to visit before logging in.
 pub(crate) const INTENDED: &str = "url.intended";
+
+/// The session key of when the logged-in user last confirmed their password, in seconds since the
+/// Unix epoch, as Laravel Classic names it.
+pub(crate) const PASSWORD_CONFIRMED_AT: &str = "auth.password_confirmed_at";
+
+/// The session key of a login that waits for a two-factor code.
+pub(crate) const CHALLENGE_KEY: &str = "_auth.challenge";
 
 /// Whether `signature` is the keyed hash of `value`, in hex, with the application's current key or
 /// a previous one.
@@ -463,6 +490,29 @@ pub trait UserProvider: Send + Sync + 'static {
         ))))
     }
 
+    /// Store the user's two-factor credentials, or remove them with `None`, for a user type that
+    /// derives [`TwoFactorAuthenticatable`](trait@TwoFactorAuthenticatable). [`TwoFactor`] calls it
+    /// when the user turns two-factor authentication on or off, uses a recovery code, or makes
+    /// new ones.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the change can't be stored. Unless you implement it, it fails with a server
+    /// error that names the provider and says to.
+    fn update_two_factor(
+        &self,
+        user: &Self::User,
+        two_factor: Option<&TwoFactorCredentials>,
+    ) -> impl Future<Output = Result<()>> + Send {
+        let _ = (user, two_factor);
+        std::future::ready(Err(crate::error::fail(format!(
+            "`{}` derives `TwoFactorAuthenticatable`, so its provider must store credentials: implement \
+                 `update_two_factor` in `impl UserProvider for {}`",
+            type_name::<Self::User>(),
+            type_name::<Self>(),
+        ))))
+    }
+
     /// The column that holds the users' IDs, for rules that skip the logged-in user's row.
     /// [`model::Users`](crate::model::Users) returns the model's key column.
     #[doc(hidden)]
@@ -572,6 +622,7 @@ impl AuthConfig {
             provider::<P>,
             P::__id_column(),
             verification::verified_of::<P::User>(),
+            two_factor::credentials_of::<P::User>(),
         )));
         self
     }
@@ -604,7 +655,9 @@ impl AuthConfig {
             return Err(self.marks.conflicts);
         }
         let verifies_emails = self.guard.as_ref().is_some_and(|guard| guard.verifies_emails());
-        let problems = self.marks.pages.check_verification(verifies_emails);
+        let challenges = self.guard.as_ref().is_some_and(|guard| guard.challenges());
+        let mut problems = self.marks.pages.check_verification(verifies_emails);
+        problems.extend(self.marks.pages.check_two_factor(challenges));
 
         let registry = Registry {
             guard: self.guard,
@@ -672,6 +725,9 @@ pub(crate) trait ErasedGuard: Any + Send + Sync {
 
     /// Whether the user type derives [`MustVerifyEmail`].
     fn verifies_emails(&self) -> bool;
+
+    /// Whether the user type derives [`TwoFactorAuthenticatable`].
+    fn challenges(&self) -> bool;
 
     /// The column that holds the users' IDs.
     #[cfg_attr(
@@ -794,6 +850,11 @@ pub(crate) trait Provider<U: Authenticatable>: Send + Sync {
     fn update_password<'a>(&'a self, user: &'a U, password: &'a PasswordHash) -> BoxFuture<'a, Result<()>>;
     fn update_remember_token<'a>(&'a self, user: &'a U, token: &'a str) -> BoxFuture<'a, Result<()>>;
     fn mark_email_as_verified<'a>(&'a self, user: &'a U) -> BoxFuture<'a, Result<()>>;
+    fn update_two_factor<'a>(
+        &'a self,
+        user: &'a U,
+        two_factor: Option<&'a TwoFactorCredentials>,
+    ) -> BoxFuture<'a, Result<()>>;
 }
 
 impl<P: UserProvider> Provider<P::User> for P {
@@ -815,6 +876,14 @@ impl<P: UserProvider> Provider<P::User> for P {
 
     fn mark_email_as_verified<'a>(&'a self, user: &'a P::User) -> BoxFuture<'a, Result<()>> {
         Box::pin(UserProvider::mark_email_as_verified(self, user))
+    }
+
+    fn update_two_factor<'a>(
+        &'a self,
+        user: &'a P::User,
+        two_factor: Option<&'a TwoFactorCredentials>,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(UserProvider::update_two_factor(self, user, two_factor))
     }
 }
 
@@ -903,6 +972,45 @@ pub mod __private {
     /// Implemented only by `#[derive(MustVerifyEmail)]`, which registers the user type with the
     /// session guard.
     pub trait DerivedMustVerifyEmail {}
+
+    /// Implemented only by `#[derive(TwoFactorAuthenticatable)]`, which registers the user type
+    /// with the session guard.
+    pub trait DerivedTwoFactor {}
+
+    /// The two-factor field types `#[derive(TwoFactorAuthenticatable)]` accepts.
+    #[diagnostic::on_unimplemented(
+        message = "`{Self}` can't be a `TwoFactorAuthenticatable` field",
+        label = "expected `Option<Encrypted<TwoFactorCredentials>>` or `Option<TwoFactorCredentials>`"
+    )]
+    pub trait TwoFactorField {
+        fn credentials(&self) -> Option<&super::TwoFactorCredentials>;
+
+        /// Replace the credentials, encrypting them for an `Encrypted` field.
+        fn set(&mut self, credentials: Option<super::TwoFactorCredentials>) -> crate::Result<()>;
+    }
+
+    impl TwoFactorField for Option<super::TwoFactorCredentials> {
+        fn credentials(&self) -> Option<&super::TwoFactorCredentials> {
+            self.as_ref()
+        }
+
+        fn set(&mut self, credentials: Option<super::TwoFactorCredentials>) -> crate::Result<()> {
+            *self = credentials;
+            Ok(())
+        }
+    }
+
+    #[cfg(feature = "database")]
+    impl TwoFactorField for Option<crate::crypt::Encrypted<super::TwoFactorCredentials>> {
+        fn credentials(&self) -> Option<&super::TwoFactorCredentials> {
+            self.as_deref()
+        }
+
+        fn set(&mut self, credentials: Option<super::TwoFactorCredentials>) -> crate::Result<()> {
+            *self = credentials.map(crate::crypt::Encrypted::new).transpose()?;
+            Ok(())
+        }
+    }
 
     /// The email verification field types `#[derive(MustVerifyEmail)]` accepts.
     #[diagnostic::on_unimplemented(

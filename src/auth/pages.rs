@@ -19,6 +19,11 @@ pub enum __PageKind {
     VerificationNotice,
     /// Where verification emails link to, with the user's ID and a hash of their email in its path.
     VerifyEmail,
+    /// Where [`RequirePassword`](super::RequirePassword) sends users to enter their password again.
+    ConfirmPassword,
+    /// Where [`Auth::login`](super::Auth::login) sends users with two-factor authentication to
+    /// enter a code.
+    TwoFactorChallenge,
 }
 
 impl __PageKind {
@@ -29,6 +34,8 @@ impl __PageKind {
             Self::Home => "#[laravel::auth::page(home)]",
             Self::VerificationNotice => "#[laravel::auth::page(verification_notice)]",
             Self::VerifyEmail => "#[laravel::auth::page(verify_email)]",
+            Self::ConfirmPassword => "#[laravel::auth::page(confirm_password)]",
+            Self::TwoFactorChallenge => "#[laravel::auth::page(two_factor_challenge)]",
         }
     }
 
@@ -37,7 +44,9 @@ impl __PageKind {
         match self {
             Self::ResetPassword => (&["token"], "/reset-password/{token}"),
             Self::VerifyEmail => (&["id", "hash"], "/verify-email/{id}/{hash}"),
-            Self::Login | Self::Home | Self::VerificationNotice => (&[], ""),
+            Self::Login | Self::Home | Self::VerificationNotice | Self::ConfirmPassword | Self::TwoFactorChallenge => {
+                (&[], "")
+            }
         }
     }
 }
@@ -67,6 +76,8 @@ pub(crate) struct Pages {
     pub(crate) home: Option<Page>,
     pub(crate) verification_notice: Option<Page>,
     pub(crate) verify_email: Option<Page>,
+    pub(crate) confirm_password: Option<Page>,
+    pub(crate) two_factor_challenge: Option<Page>,
 }
 
 impl Pages {
@@ -77,6 +88,8 @@ impl Pages {
             __PageKind::Home => &mut self.home,
             __PageKind::VerificationNotice => &mut self.verification_notice,
             __PageKind::VerifyEmail => &mut self.verify_email,
+            __PageKind::ConfirmPassword => &mut self.confirm_password,
+            __PageKind::TwoFactorChallenge => &mut self.two_factor_challenge,
         }
     }
 
@@ -87,6 +100,8 @@ impl Pages {
             (__PageKind::Home, self.home),
             (__PageKind::VerificationNotice, self.verification_notice),
             (__PageKind::VerifyEmail, self.verify_email),
+            (__PageKind::ConfirmPassword, self.confirm_password),
+            (__PageKind::TwoFactorChallenge, self.two_factor_challenge),
         ]
         .into_iter()
         .filter_map(|(kind, page)| Some((kind, page?)))
@@ -154,6 +169,30 @@ impl Pages {
             ))
         })
         .collect()
+    }
+}
+
+impl Pages {
+    /// The problems with the two-factor challenge page, given whether the session guard's user
+    /// type derives `TwoFactorAuthenticatable`: the derive without a page, or a page without the
+    /// derive.
+    pub(crate) fn check_two_factor(&self, challenges: bool) -> Option<String> {
+        match (challenges, self.two_factor_challenge) {
+            (true, None) => Some(
+                "the session guard's user type derives `TwoFactorAuthenticatable`, so logins need a page to \
+                 enter codes on: mark the handler of a route such as `/two-factor-challenge` \
+                 `#[laravel::auth::page(two_factor_challenge)]`"
+                    .to_owned(),
+            ),
+            (false, Some(page)) => Some(format!(
+                "`{}` is marked `{}` at {}, but the session guard's users don't have two-factor authentication: \
+                 derive `TwoFactorAuthenticatable` for the user type",
+                page.handler.name,
+                __PageKind::TwoFactorChallenge.attribute(),
+                page.location
+            )),
+            _ => None,
+        }
     }
 }
 

@@ -191,6 +191,9 @@ impl Default for Exceptions {
         exceptions.renderers.push(Arc::new(crate::auth::redirect_guest));
         exceptions
             .renderers
+            .push(Arc::new(crate::auth::render_two_factor_required));
+        exceptions
+            .renderers
             .push(Arc::new(crate::validation::invalid_input::render));
         exceptions.respond(|mut response, error, _request| {
             if let Some(limited) = error.downcast_ref::<TooManyAttempts>() {

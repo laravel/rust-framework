@@ -152,7 +152,7 @@ pub async fn verify(verification: EmailVerification<User>) -> laravel::Result<Re
 }
 ```
 
-`verify` checks that the link hasn't been changed or expired, and that it was sent to the logged-in user at their current address. Then it sets the user's `email_verified_at` to now, and returns the user. A user who opens the same link twice gets the same result.
+`verify` checks that the link hasn't been changed or expired, and that it was sent to the logged-in user at their current address. Then it sets the user's `email_verified_at` to now, and returns the user. A user who opens the same link twice gets the same result. The first time, Laravel also dispatches a `Verified<User>` [event](authentication.md#events), which you may listen for to send a welcome email.
 
 `verify` fails in these cases:
 

@@ -1,7 +1,7 @@
 //! Laravel for Rust's procedural macros. Use them through the `laravel` crate, which re-exports
 //! and documents them:
 //!
-//! - `#[laravel::auth::page]` and `laravel::auth::{Authenticatable, MustVerifyEmail, policy}`
+//! - `#[laravel::auth::page]` and `laravel::auth::{Authenticatable, MustVerifyEmail, TwoFactorAuthenticatable, policy}`
 //! - `laravel::embed!`, `#[laravel::form]`, `#[laravel::once]` and `#[laravel::test]`
 //! - `laravel::config::Section` and `#[laravel::config::section]`
 //! - `#[laravel::console::command]`
@@ -114,6 +114,11 @@ pub fn authenticatable(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(MustVerifyEmail, attributes(auth))]
 pub fn must_verify_email(input: TokenStream) -> TokenStream {
     expand(input, authenticatable::expand_must_verify_email)
+}
+
+#[proc_macro_derive(TwoFactorAuthenticatable, attributes(auth))]
+pub fn two_factor_authenticatable(input: TokenStream) -> TokenStream {
+    expand(input, authenticatable::expand_two_factor)
 }
 
 #[proc_macro_attribute]

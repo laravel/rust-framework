@@ -169,10 +169,12 @@ impl<U: Authenticatable> Passwords<U> {
     /// mail provider's time out of the response. Don't put the token in a job of your own,
     /// because the queue stores other jobs' payloads unencrypted.
     ///
+    /// Once `send` succeeds, it dispatches [`PasswordResetLinkSent`](super::events::PasswordResetLinkSent).
+    ///
     /// # Errors
     ///
-    /// Fails when the provider or the cache fails, or with `send`'s error. If `send` fails, this
-    /// method deletes the token, so the user can ask for a link again right away.
+    /// Fails when the provider, the cache, or a listener fails, or with `send`'s error. If `send`
+    /// fails, this method deletes the token, so the user can ask for a link again right away.
     pub async fn send_reset_link_with<F, Fut>(&self, email: &str, send: F) -> Result<()>
     where
         F: FnOnce(U, String) -> Fut + Send,
@@ -197,14 +199,14 @@ impl<U: Authenticatable> Passwords<U> {
         };
         self.cache.put(&key, entry, LIFETIME).await?;
 
-        if let Err(error) = send(user, token).await {
+        if let Err(error) = send(user.clone(), token).await {
             if let Err(forget) = self.cache.forget(&key).await {
                 tracing::warn!(error = %forget, "deleting the unsent password reset token failed");
             }
             return Err(error);
         }
 
-        Ok(())
+        crate::event::dispatch(super::events::PasswordResetLinkSent { user }).await
     }
 
     /// The user who logs in as `email`, if `token` is their live reset token and was sent for
@@ -236,8 +238,8 @@ impl<U: Authenticatable> Passwords<U> {
     /// out the user's sessions and remember cookies everywhere. With the `database` and `memory`
     /// session drivers, the user's stored sessions are deleted too.
     ///
-    /// It doesn't log the user in. To do that, pass the user it returns to
-    /// [`Auth::login`](super::Auth::login).
+    /// It dispatches [`PasswordReset`](super::events::PasswordReset). It doesn't log the user in.
+    /// To do that, pass the user it returns to [`Auth::login`](super::Auth::login).
     ///
     /// # Errors
     ///
@@ -245,8 +247,8 @@ impl<U: Authenticatable> Passwords<U> {
     /// token is invalid." on the `email` field, and leaves the token in place, so a wrong guess
     /// doesn't cancel the user's link. A browser form goes back with the error and its
     /// input, and a JSON client gets a `422`. Fails when the password can't be hashed, such as one
-    /// over [`MAX_PASSWORD_BYTES`](crate::hash::MAX_PASSWORD_BYTES), or the provider or the cache
-    /// fails. The token is deleted before the provider stores the hash, so if storing fails, the
+    /// over [`MAX_PASSWORD_BYTES`](crate::hash::MAX_PASSWORD_BYTES), or the provider, the cache, or
+    /// a listener fails. The token is deleted before the provider stores the hash, so if storing fails, the
     /// user needs a new link.
     pub async fn reset(&self, email: &str, token: &str, password: &Password) -> Result<U> {
         let Some(user) = self.validate(email, token).await? else {
@@ -265,6 +267,7 @@ impl<U: Authenticatable> Passwords<U> {
         if let Some(session) = &self.session {
             session.destroy_other_sessions(serde_json::to_value(user.auth_id())?);
         }
+        crate::event::dispatch(super::events::PasswordReset { user: user.clone() }).await?;
 
         Ok(user)
     }

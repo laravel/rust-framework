@@ -13,7 +13,7 @@ use super::update::save;
 use super::write::key_of;
 use crate::Result;
 use crate::auth::__private::DerivedAuthenticatable;
-use crate::auth::{Authenticatable, UserProvider};
+use crate::auth::{Authenticatable, TwoFactorCredentials, UserProvider};
 use crate::container::Container;
 use crate::db::{Builder, Source, col};
 use crate::hash::PasswordHash;
@@ -65,7 +65,8 @@ use crate::hash::PasswordHash;
 /// });
 /// ```
 ///
-/// A new password and an email verification update the model as `update!` does: they run the
+/// A new password, an email verification, and new two-factor credentials update the model as
+/// `update!` does: they run the
 /// `updating` hook, set `updated_at`, and dispatch [`Updated`](super::Updated). A new remember
 /// token is bookkeeping for the session guard, so it writes only its column, without a hook, an
 /// event, or a new `updated_at`.
@@ -146,6 +147,19 @@ where
         };
         let mut updated = user.clone();
         verify(&mut updated);
+
+        save(&mut updated, key_of(user), user.clone(), Vec::new(), Location::caller()).await
+    }
+
+    async fn update_two_factor(&self, user: &M, two_factor: Option<&TwoFactorCredentials>) -> Result<()> {
+        let Some(set) = crate::auth::set_credentials_of::<M>() else {
+            return Err(crate::error::fail(format!(
+                "`{}` doesn't derive `TwoFactorAuthenticatable`",
+                type_name::<M>()
+            )));
+        };
+        let mut updated = user.clone();
+        set(&mut updated, two_factor.cloned())?;
 
         save(&mut updated, key_of(user), user.clone(), Vec::new(), Location::caller()).await
     }
