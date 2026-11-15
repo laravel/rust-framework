@@ -415,6 +415,25 @@ async fn tokens_are_found_and_revoked_only_through_their_owner() -> laravel::Res
 }
 
 #[tokio::test]
+async fn created_tokens_hold_the_times_that_were_stored() -> laravel::Result<()> {
+    let (app, taylor, _) = with_users(configure()).await?;
+    app.travel_to("2026-11-15T09:00:00.750Z".parse::<Timestamp>().unwrap());
+
+    app.scope(async || {
+        let created = PersonalAccessToken::create(&taylor, "iPhone")
+            .expires_in(30.days())
+            .await?
+            .into_token();
+
+        assert_eq!(created.created_at, "2026-11-15T09:00:00Z".parse::<Timestamp>().unwrap());
+        assert_eq!(PersonalAccessToken::find(&taylor, created.id).await?, Some(created));
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn tokens_record_when_they_were_last_used_to_the_minute() -> laravel::Result<()> {
     let (app, taylor, _) = with_users(configure()).await?;
     let token = token_for(&app, &taylor, &["*"]).await?;

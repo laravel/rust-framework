@@ -160,11 +160,13 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
 pub async fn store(Authenticated(user): Authenticated<User>, Valid(form): Valid<NewToken>) -> laravel::Result<Redirect> {
     let token = PersonalAccessToken::create(&user, &form.name).await?;
 
-    Ok(Redirect::back().with("token", token.plain_text()))
+    inertia::flash("token", token.plain_text())?;
+
+    Ok(Redirect::back())
 }
 ```
 
-The new token reaches the page once, as [flash data](session.md#flash-data).
+The new token reaches the page once, in its [flash data](inertia.md#flash-data), so it doesn't come back when the user returns to the page through their browser history.
 
 <a name="token-abilities"></a>
 ### Token abilities
@@ -304,12 +306,15 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, Params(id): Param
 <a name="pruning-expired-tokens"></a>
 ## Pruning expired tokens
 
-Expired tokens stay in the table until you delete them. The `auth:prune-tokens` command deletes tokens that expired more than 24 hours ago, or `--hours` ago. [Schedule](scheduling.md) it in `src/app.rs`:
+Expired tokens stay in the table until you delete them. The `auth:prune-tokens` command deletes tokens that expired more than 24 hours ago, or `--hours` ago. [Schedule](scheduling.md) it in `src/console/mod.rs`:
 
 ```rust
-.with_schedule(|schedule, _| {
+use laravel::schedule::{self, Schedule};
+
+#[schedule::tasks]
+fn schedule(schedule: &mut Schedule) {
     schedule.command("auth:prune-tokens").daily();
-})
+}
 ```
 
 <a name="single-page-apps"></a>

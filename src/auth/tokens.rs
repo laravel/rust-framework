@@ -341,7 +341,12 @@ mod store {
         async fn store(self) -> Result<NewAccessToken> {
             let registry = crate::resolve::<Registry>().await?;
             let config = registry.tokens::<U>()?;
-            let now = crate::now();
+            // Whole seconds, as the table's timestamp columns store them...
+            let now = crate::now()
+                .with()
+                .subsec_nanosecond(0)
+                .build()
+                .expect("truncating a time to seconds stays in range");
             let expires_at = self
                 .expires_in
                 .map(|span| now.checked_add(span).map(|at| at.timestamp()))
@@ -440,7 +445,7 @@ mod store {
         else {
             return Ok(None);
         };
-        let now = crate::now().timestamp();
+        let now = crate::model::now();
         if !bool::from(hash(secret).as_bytes().ct_eq(stored.as_bytes()))
             || token.expires_at.is_some_and(|expires_at| expires_at <= now)
         {
