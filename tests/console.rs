@@ -446,6 +446,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "migrate",
         "serve",
         "zebra",
+        "auth",
+        "auth:prune-tokens",
         "cache",
         "cache:clear",
         "cache:prune",
@@ -495,6 +497,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
     expected.retain(|name| {
         cfg!(feature = "database")
             || ![
+                "auth",
+                "auth:prune-tokens",
                 "db",
                 "db:seed",
                 "make",

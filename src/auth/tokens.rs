@@ -411,7 +411,7 @@ mod store {
 
     /// The user and the token that a bearer token authenticates, or `None` when it doesn't
     /// authenticate anyone: a malformed, unknown, or expired token, or one whose user the provider
-    /// doesn't find.
+    /// doesn't find. Fails when the token's `user_id` isn't a `U::Id`.
     pub(crate) async fn authenticate<U: Authenticatable>(
         provider: &dyn Provider<U>,
         bearer: &str,
@@ -447,9 +447,13 @@ mod store {
             return Ok(None);
         }
 
-        let Ok(user_id) = serde_json::from_value::<U::Id>(user_id) else {
-            return Ok(None);
-        };
+        let user_id = serde_json::from_value::<U::Id>(user_id).map_err(|error| {
+            crate::error::fail(format!(
+                "the `user_id` of personal access token {id} isn't a `{}`: give the column the type of your users' \
+                 IDs ({error})",
+                std::any::type_name::<U::Id>()
+            ))
+        })?;
         let Some(user) = provider.find(&user_id).await? else {
             return Ok(None);
         };
@@ -473,16 +477,12 @@ mod store {
 
     impl FromRow for Record {
         fn from_row(row: &AnyRow) -> Result<Self> {
-            let abilities: Option<String> = row.try_get("abilities")?;
-            let abilities = match abilities {
-                Some(abilities) => serde_json::from_str::<Vec<String>>(&abilities)?.into_iter().collect(),
-                None => Abilities::Only(Default::default()),
-            };
+            let abilities: String = row.try_get("abilities")?;
 
             Ok(Self(PersonalAccessToken {
                 id: row.try_get("id")?,
                 name: row.try_get("name")?,
-                abilities,
+                abilities: serde_json::from_str::<Vec<String>>(&abilities)?.into_iter().collect(),
                 last_used_at: row.try_get("last_used_at")?,
                 expires_at: row.try_get("expires_at")?,
                 created_at: row.try_get("created_at")?,

@@ -2,7 +2,6 @@
 //! [`MiddlewareConfig::stateful_api`](crate::http::MiddlewareConfig::stateful_api) turns on.
 
 use std::any::TypeId;
-use std::sync::{Arc, Mutex, PoisonError};
 
 use http::header;
 use tower::ServiceExt;
@@ -23,7 +22,7 @@ pub(crate) struct StatefulApi {
 
 /// The rest of the `api` route's stack, for the end of [`StatefulApi::stack`] to run.
 #[derive(Clone)]
-struct Rest(Arc<Mutex<Option<Next>>>);
+struct Rest(axum::middleware::Next);
 
 impl StatefulApi {
     pub(crate) fn new(web: &MiddlewareGroup) -> Self {
@@ -33,13 +32,12 @@ impl StatefulApi {
             TypeId::of::<PreventRequestForgery>(),
         ]);
         let rest = axum::Router::new().fallback(|mut request: axum::extract::Request| async move {
-            let next = request
+            let Rest(next) = request
                 .extensions_mut()
                 .remove::<Rest>()
-                .and_then(|rest| rest.0.lock().unwrap_or_else(PoisonError::into_inner).take())
                 .expect("the stateful API middleware passes the rest of the stack");
 
-            next.run(Request::from_http(request)).await.into_http()
+            next.run(request).await
         });
 
         Self {
@@ -54,7 +52,7 @@ impl Middleware for StatefulApi {
             return Ok(next.run(request).await);
         }
 
-        request.extensions_mut().insert(Rest(Arc::new(Mutex::new(Some(next)))));
+        request.extensions_mut().insert(Rest(next.0));
         let response = match self.stack.clone().oneshot(request.into_http()).await {
             Ok(response) => response,
             Err(never) => match never {},

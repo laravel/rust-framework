@@ -207,7 +207,7 @@ Protect `api` routes with `Authenticate`, as you protect `web` routes. On a rout
 use laravel::auth::Authenticate;
 use laravel::prelude::*;
 
-use crate::http::handlers::users;
+use crate::http::handlers::{tokens, users};
 
 pub fn routes(route: &mut Router) {
     route.post("/tokens", tokens::store);

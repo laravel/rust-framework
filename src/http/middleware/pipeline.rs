@@ -90,7 +90,7 @@ impl __MiddlewareResult for Result<Response> {
 }
 
 /// The rest of the middleware stack and the route's handler, passed to [`Middleware::handle`].
-pub struct Next(axum::middleware::Next);
+pub struct Next(pub(super) axum::middleware::Next);
 
 impl Next {
     /// Pass the request to the rest of the stack, and return its response.

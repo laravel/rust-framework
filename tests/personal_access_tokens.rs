@@ -88,11 +88,16 @@ async fn can_cancel(auth: Auth<User>) -> laravel::Result<String> {
 }
 
 fn configure() -> ApplicationBuilder {
+    let mut connection = ConnectionConfig::new("sqlite::memory:");
+    connection.max_connections = 1;
+
+    configure_on(connection)
+}
+
+fn configure_on(connection: ConnectionConfig) -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_config(|config, _| {
-            let mut connection = ConnectionConfig::new("sqlite::memory:");
-            connection.max_connections = 1;
+        .with_config(move |config, _| {
             config.database.default = "app".into();
             config.database.add_connection("app", connection);
         })
@@ -187,6 +192,49 @@ async fn token_for(app: &Application, user: &User, abilities: &[&str]) -> larave
 
 async fn user(app: &Application, token: &str) -> TestResponse {
     app.get("/api/user").token(token).await
+}
+
+/// Issue a token on another database, whose `user_id` column has its own integer type, such as
+/// MySQL's unsigned `BIGINT`, and authenticate with it.
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+async fn tokens_authenticate_on(connection: ConnectionConfig) -> laravel::Result<()> {
+    let (app, taylor, abigail) = with_users(configure_on(connection)).await?;
+    let token = token_for(&app, &taylor, &["orders:read"]).await?;
+
+    user(&app, &token).await.assert_ok().assert_see("taylor@laravel.com");
+    app.get("/api/orders").token(&token).await.assert_ok();
+    app.post("/api/orders").token(&token).await.assert_forbidden();
+    let (mine, theirs) = app
+        .scope(async || {
+            Ok::<_, laravel::Error>((
+                PersonalAccessToken::of(&taylor).await?,
+                PersonalAccessToken::of(&abigail).await?,
+            ))
+        })
+        .await?;
+    assert_eq!(mine.len(), 1);
+    assert!(mine[0].last_used_at.is_some());
+    assert!(theirs.is_empty());
+
+    Ok(())
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn tokens_authenticate_on_postgres() -> laravel::Result<()> {
+    let url = std::env::var("OMEGA_TEST_POSTGRES_URL")?;
+
+    tokens_authenticate_on(crate::support::fresh_database(&url, "omega_personal_access_tokens").await?).await
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn tokens_authenticate_on_mysql() -> laravel::Result<()> {
+    let url = crate::support::mysql_or_mariadb_url().await?;
+
+    tokens_authenticate_on(crate::support::fresh_database(&url, "omega_personal_access_tokens").await?).await
 }
 
 #[tokio::test]
