@@ -889,10 +889,13 @@ async fn guests_that_a_request_guard_or_a_password_change_rejects_are_sent_to_lo
 }
 
 #[tokio::test]
-async fn guests_on_a_route_without_a_session_are_sent_to_log_in() {
+async fn guests_on_a_route_without_a_session_get_a_401_since_logging_in_cant_authenticate_it() {
     let (app, _) = with_taylor().await;
 
-    app.get("/status").await.assert_redirect_to("http://localhost/login");
+    app.get("/status")
+        .header("accept", "text/html")
+        .await
+        .assert_unauthorized();
 }
 
 #[tokio::test]

@@ -56,6 +56,7 @@
     - [Factories](factories.md)
 - ## Security
     - [Authentication](authentication.md)
+    - [API Authentication](api-authentication.md)
     - [Authorization](authorization.md)
     - [Email Verification](verification.md)
     - [Encryption](encryption.md)

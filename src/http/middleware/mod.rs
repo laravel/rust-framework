@@ -18,6 +18,7 @@ pub(super) mod pipeline;
 mod proxies;
 mod signature;
 mod spoofing;
+pub(crate) mod stateful;
 mod throttle;
 
 pub use self::cache::CacheHeaders;

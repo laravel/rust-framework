@@ -26,7 +26,7 @@
 
 Most web applications let their users log in, and keep some pages, such as a dashboard or account settings, for logged-in users. Laravel checks passwords, keeps users logged in with the [session](session.md) and a "remember me" cookie, [resets forgotten passwords](passwords.md), and [verifies email addresses](verification.md). Your application provides the pages and forms. To let users log in with Google, GitHub, or Microsoft, see [Social login](social-login.md).
 
-Laravel finds the user for each request with a guard and a provider. The guard reads who sent the request, and the provider loads that user, usually from your `users` table. The session guard reads the session, so it works on routes in the `web` group. For API clients that send a token instead, you write a [request guard](#request-guards).
+Laravel finds the user for each request with a guard and a provider. The guard reads who sent the request, and the provider loads that user, usually from your `users` table. The session guard reads the session, so it works on routes in the `web` group. For API clients, such as mobile apps, that send a token instead, turn on [personal access tokens](api-authentication.md).
 
 Once you know who the user is, [authorization](authorization.md) decides what they may do.
 
@@ -477,32 +477,33 @@ async fn mark_email_as_verified(&self, user: &User) -> laravel::Result<()> {
 <a name="request-guards"></a>
 ## Authenticating requests without a session
 
-An API client, such as a mobile app or another server, sends a token with each request instead of a session cookie. To authenticate those requests, implement `RequestGuard` for a [service](container.md). Its `user` method returns the user that the request's token belongs to, or `None`.
+An API client, such as a mobile app or a script, sends a token with each request instead of a session cookie. For tokens that belong to your users, use [personal access tokens](api-authentication.md), which Laravel issues, stores, and checks for you.
 
-Store a hash of each token, not the token itself, so a leaked database doesn't leak working tokens. Say your `users` table has an `api_token` column that holds the token's SHA-256 hash, which you compute with the [`sha2`](https://docs.rs/sha2) and [`hex`](https://docs.rs/hex) crates. Add them with `cargo add sha2 hex`. This guard, in `src/http/guards.rs`, reads the token from the `Authorization: Bearer` header:
+For other credentials, such as an API key that belongs to a team rather than a user, implement `RequestGuard` for a [service](container.md). Its `user` method returns the user that the request's credentials belong to, or `None`. This guard, in `src/http/guards.rs`, finds the team whose key the request sends in an `X-Team-Key` header, and returns the team's owner:
 
 ```rust
 use laravel::auth::RequestGuard;
 use laravel::container::Service;
 use laravel::prelude::*;
-use sha2::{Digest, Sha256};
 
-use crate::models::User;
+use crate::models::{Team, User};
 
 #[derive(Service)]
-pub struct ApiTokens;
+pub struct TeamKeys;
 
-impl RequestGuard for ApiTokens {
+impl RequestGuard for TeamKeys {
     type User = User;
 
     async fn user(&self, request: &Request) -> laravel::Result<Option<User>> {
-        let Some(token) = request.bearer_token() else {
+        let Some(key) = request.header("x-team-key") else {
             return Ok(None);
         };
 
-        let hash = hex::encode(Sha256::digest(token));
+        let Some(team) = Team::first_where(Team::api_key.eq(key)).await? else {
+            return Ok(None);
+        };
 
-        User::first_where(User::api_token.eq(hash)).await
+        User::find(team.owner_id).await
     }
 }
 ```
@@ -512,23 +513,12 @@ To protect routes with the guard, use `Authenticate::via`, which runs the guard 
 ```rust
 use laravel::auth::Authenticate;
 
-route.middleware(Authenticate::via::<ApiTokens>()).group(|route| {
-    route.get("/me", users::me);
+route.middleware(Authenticate::via::<TeamKeys>()).group(|route| {
+    route.get("/reports", reports::index);
 });
 ```
 
-If the guard returns `None`, the request gets what `Authenticate` gives a guest: a `401` for a request that expects JSON, or else a redirect to the login page. Otherwise, `Authenticated<User>`, `Auth<User>`, and `request.user()` return the guard's user in your handlers:
-
-```rust
-use laravel::auth::Authenticated;
-use laravel::prelude::*;
-
-pub async fn me(Authenticated(user): Authenticated<User>) -> Json<User> {
-    Json(user)
-}
-```
-
-A request guard needs no session, so it works on routes in the `api` group. Because there's no session there, `login`, `attempt`, `logout`, and `update_password` return a server error on those routes.
+If the guard returns `None`, the request gets a `401`. Otherwise, `Authenticated<User>`, `Auth<User>`, and `request.user()` return the guard's user in your handlers. A request guard needs no session, so it works on routes in the `api` group, where `login`, `attempt`, and `logout` return a server error.
 
 <a name="testing"></a>
 ## Testing
@@ -553,7 +543,7 @@ async fn the_dashboard_greets_the_user(app: Application) -> laravel::Result<()> 
 }
 ```
 
-`acting_as` works on routes that a [request guard](#request-guards) protects too, without running the guard.
+`acting_as` works on routes that a [request guard](#request-guards) or a [personal access token](api-authentication.md#testing) protects too, without running the guard or needing a token.
 
 To test logging in itself, create a user with a password, which `create!` hashes, and post to your login route:
 

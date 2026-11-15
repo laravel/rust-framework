@@ -177,6 +177,15 @@ impl MiddlewareGroup {
         self
     }
 
+    /// The group's middleware of these types, in the group's order.
+    pub(crate) fn only(&self, included: &[TypeId]) -> Self {
+        let mut group = self.clone();
+        group
+            .entries
+            .retain(|entry| entry.ids.iter().any(|id| included.contains(id)));
+        group
+    }
+
     pub(crate) fn without(&self, excluded: &[TypeId]) -> Self {
         let mut group = self.clone();
         group
@@ -433,6 +442,7 @@ pub struct MiddlewareConfig {
     pub(crate) web: MiddlewareGroup,
     pub(crate) api: MiddlewareGroup,
     pub(crate) proxies: TrustProxies,
+    pub(crate) stateful_api: bool,
 }
 
 impl Default for MiddlewareConfig {
@@ -450,6 +460,7 @@ impl Default for MiddlewareConfig {
                 .with(PreventRequestForgery::default()),
             api: MiddlewareGroup::new(),
             proxies: TrustProxies::default(),
+            stateful_api: false,
         }
     }
 }
@@ -554,6 +565,31 @@ impl MiddlewareConfig {
     /// Configure the `api` group, for stateless API routes.
     pub fn api(&mut self, configure: impl FnOnce(&mut MiddlewareGroup)) -> &mut Self {
         configure(&mut self.api);
+        self
+    }
+
+    /// Give `api` routes a session for requests from the application's own frontend, such as a
+    /// single-page app that logs in through the `web` group, so [`Auth`](crate::auth::Auth) finds
+    /// its user by the session cookie instead of a token.
+    ///
+    /// A request gets a session when it carries the session or remember cookie, has no
+    /// `Authorization` header, and its browser doesn't mark it `Sec-Fetch-Site: cross-site`. It then
+    /// runs the `web` group's [`EncryptCookies`], [`StartSession`], and [`PreventRequestForgery`],
+    /// as configured there, before the `api` group's middleware. Other requests run without a
+    /// session, and authenticate with a
+    /// [personal access token](crate::auth::PersonalAccessToken).
+    ///
+    /// ```
+    /// use laravel::http::MiddlewareConfig;
+    /// use laravel::http::middleware::PreventRequestForgery;
+    ///
+    /// fn configure(middleware: &mut MiddlewareConfig) {
+    ///     middleware.stateful_api();
+    ///     middleware.replace(PreventRequestForgery::new().allow_same_site());
+    /// }
+    /// ```
+    pub fn stateful_api(&mut self) -> &mut Self {
+        self.stateful_api = true;
         self
     }
 }

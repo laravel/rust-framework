@@ -47,8 +47,13 @@
 //! [`EmailVerification`] sends email verification links and verifies emails, and
 //! [`EnsureEmailIsVerified`] keeps users who haven't verified their email out of routes.
 //!
-//! To authenticate requests by something other than the session, such as an API key, implement
-//! [`RequestGuard`] and protect routes with [`Authenticate::via`].
+//! To authenticate API clients, such as mobile apps, turn on personal access tokens with
+//! [`AuthConfig::tokens`] and issue them with [`PersonalAccessToken::create`]. On a route without a
+//! session, `Auth` and [`Authenticate`] then read the request's bearer token, and
+//! [`CheckAbilities`] checks what the token may do.
+//!
+//! To authenticate requests by something other than the session guard's users, such as a team's
+//! API key, implement [`RequestGuard`] and protect routes with [`Authenticate::via`].
 
 mod guard;
 mod middleware;
@@ -57,6 +62,7 @@ mod passwords;
 mod policy;
 mod remember_token;
 pub mod social;
+mod tokens;
 mod verification;
 
 use std::any::{Any, type_name};
@@ -68,10 +74,12 @@ use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use self::guard::ErasedRequestUser;
+pub(crate) use self::guard::ErasedRequestUser;
 pub use self::guard::{Auth, Authenticated, PendingAttempt, PendingLogin};
-pub(crate) use self::guard::{AuthCache, RequestUser};
-pub use self::middleware::{Authenticate, AuthenticateVia, EnsureEmailIsVerified, RedirectIfAuthenticated};
+pub(crate) use self::guard::{AuthCache, COOKIE as REMEMBER_COOKIE, PresetAbilities, RequestUser};
+pub use self::middleware::{
+    Authenticate, AuthenticateVia, CheckAbilities, EnsureEmailIsVerified, RedirectIfAuthenticated,
+};
 pub(crate) use self::middleware::{redirect_guest, unauthenticated};
 pub(crate) use self::pages::Pages;
 #[doc(hidden)]
@@ -79,6 +87,11 @@ pub use self::pages::{__Page, __PageKind};
 pub use self::passwords::{Passwords, ResetPasswordEmail};
 pub use self::policy::{Ability, Access, Authorizable, Decision};
 pub use self::remember_token::RememberToken;
+#[cfg(feature = "database")]
+pub use self::tokens::PendingAccessToken;
+#[cfg(feature = "database")]
+pub(crate) use self::tokens::register_commands;
+pub use self::tokens::{Abilities, NewAccessToken, PersonalAccessToken, TokenConfig};
 #[doc(hidden)]
 pub use self::verification::__VerifiedUser;
 #[cfg(feature = "database")]
@@ -544,6 +557,7 @@ pub trait RequestGuard: Send + Sync + 'static {
 #[derive(Default)]
 pub struct AuthConfig {
     guard: Option<Arc<dyn ErasedGuard>>,
+    tokens: Option<TokenConfig>,
     marks: pages::Marks,
 }
 
@@ -576,6 +590,47 @@ impl AuthConfig {
         self
     }
 
+    /// Turn on personal access tokens for the session guard's users, and return their settings.
+    /// On a route without a session, such as one in the `api` group, [`Auth`] and
+    /// [`Authenticate`] then read the token in the request's `Authorization: Bearer` header.
+    /// Routes with a session keep using the session.
+    ///
+    /// Tokens live in the `personal_access_tokens` table of the default database connection,
+    /// which the application creates in a migration.
+    ///
+    /// ```no_run
+    /// # mod app {
+    /// # use laravel::auth::{Authenticatable, UserProvider};
+    /// # use laravel::hash::PasswordHash;
+    /// # #[derive(Clone)] pub struct User;
+    /// # impl Authenticatable for User {
+    /// #     type Id = u64;
+    /// #     fn auth_id(&self) -> u64 { 1 }
+    /// #     fn auth_password(&self) -> Option<&PasswordHash> { None }
+    /// #     fn remember_token(&self) -> Option<&str> { None }
+    /// # }
+    /// # pub struct Users;
+    /// # impl UserProvider for Users {
+    /// #     type User = User;
+    /// #     async fn find(&self, _: &u64) -> laravel::Result<Option<User>> { Ok(None) }
+    /// #     async fn find_for_login(&self, _: &str) -> laravel::Result<Option<User>> { Ok(None) }
+    /// #     async fn update_password(&self, _: &User, _: &PasswordHash) -> laravel::Result<()> { Ok(()) }
+    /// #     async fn update_remember_token(&self, _: &User, _: &str) -> laravel::Result<()> { Ok(()) }
+    /// # }
+    /// # }
+    /// # use app::*;
+    /// laravel::Application::configure().with_auth(|auth, _| {
+    ///     auth.session::<Users>();
+    ///     auth.tokens().prefix("acme_");
+    /// });
+    /// ```
+    ///
+    /// The application fails to start when it has tokens but no session guard.
+    #[cfg(feature = "database")]
+    pub fn tokens(&mut self) -> &mut TokenConfig {
+        self.tokens.get_or_insert_with(TokenConfig::default)
+    }
+
     /// Add the handlers that [`#[laravel::auth::page(..)]`](macro@page) marks in another crate,
     /// such as a package. Laravel adds the application's `app` crate itself. Adding a crate
     /// again does nothing.
@@ -599,7 +654,14 @@ impl AuthConfig {
 
     /// The registry and the problems with the verification pages, or the pages marked more than
     /// once.
-    pub(crate) fn finish(self) -> std::result::Result<(Registry, Vec<String>), Vec<String>> {
+    pub(crate) fn finish(mut self) -> std::result::Result<(Registry, Vec<String>), Vec<String>> {
+        if self.tokens.is_some() && self.guard.is_none() {
+            self.marks.conflicts.push(
+                "personal access tokens belong to the session guard's users: register the session guard, as in \
+                 `auth.session::<Users>()`, before `auth.tokens()`"
+                    .to_owned(),
+            );
+        }
         if !self.marks.conflicts.is_empty() {
             return Err(self.marks.conflicts);
         }
@@ -608,6 +670,7 @@ impl AuthConfig {
 
         let registry = Registry {
             guard: self.guard,
+            tokens: self.tokens,
             pages: self.marks.pages,
         };
 
@@ -619,6 +682,7 @@ impl fmt::Debug for AuthConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AuthConfig")
             .field("session", &self.guard.as_ref().map(|guard| guard.user_type()))
+            .field("tokens", &self.tokens)
             .field("pages", &self.marks.pages)
             .finish()
     }
@@ -627,6 +691,7 @@ impl fmt::Debug for AuthConfig {
 /// The session guard, if the application has one, and the marked pages, as the container holds them.
 pub(crate) struct Registry {
     guard: Option<Arc<dyn ErasedGuard>>,
+    tokens: Option<TokenConfig>,
     pub(crate) pages: Pages,
 }
 
@@ -654,6 +719,33 @@ impl Registry {
         })
     }
 
+    /// Whether a request without a session may authenticate with a personal access token.
+    fn has_tokens(&self) -> bool {
+        self.tokens.is_some()
+    }
+
+    /// The token settings, for code that issues or reads the tokens of `U`.
+    #[cfg_attr(
+        not(feature = "database"),
+        expect(dead_code, reason = "only the token store reads it")
+    )]
+    fn tokens<U: Authenticatable>(&self) -> Result<&TokenConfig> {
+        let Some(tokens) = &self.tokens else {
+            return Err(crate::error::fail(
+                "personal access tokens are off: turn them on with `auth.tokens()` in `with_auth`",
+            ));
+        };
+        if self.find::<U>().is_none() {
+            let guard = self.guard.as_ref().map_or("none", |guard| guard.user_type());
+            return Err(crate::error::fail(format!(
+                "personal access tokens belong to the session guard's users, `{guard}`, not `{}`",
+                type_name::<U>()
+            )));
+        }
+
+        Ok(tokens)
+    }
+
     fn guard(&self) -> Result<&Arc<dyn ErasedGuard>> {
         self.guard
             .as_ref()
@@ -679,6 +771,10 @@ pub(crate) trait ErasedGuard: Any + Send + Sync {
         expect(dead_code, reason = "only the `unique` rule reads it")
     )]
     fn id_column(&self) -> &'static str;
+
+    /// What the request's user may do, or `None` for a guest: every ability for the session's
+    /// user, and the token's abilities for a token's.
+    fn abilities<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Option<Abilities>>>;
 
     /// The ID of the request's user, as JSON, or `None` for a guest.
     fn user_id<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Option<serde_json::Value>>>;
@@ -718,21 +814,18 @@ pub(crate) async fn user_id(request: &Request) -> Result<Option<(serde_json::Val
 
 /// The request's user's type and ID, as JSON, for code that counts each user, or `None` for a guest.
 /// Users of different types with the same ID get different values.
-/// The user is the one a request guard authenticated, or else the session guard's. A request
-/// without either, such as one to an API route without a guard, is a guest's.
+/// The user is the one a request guard authenticated, or else the session guard's, by the session or
+/// a personal access token. A request without either, such as one to an API route without a guard
+/// while tokens are off, is a guest's.
 pub(crate) async fn request_user_id(request: &Request) -> Result<Option<String>> {
     if let Some(user) = request.extension::<ErasedRequestUser>() {
         return Ok(Some(format!("{}:{}", user.user_type, user.id)));
     }
-    if request.extension::<crate::session::Session>().is_none() {
+    let registry = services(&request.parts().extensions)?.resolve::<Registry>().await?;
+    if request.extension::<crate::session::Session>().is_none() && !registry.has_tokens() {
         return Ok(None);
     }
-    let Some(guard) = services(&request.parts().extensions)?
-        .resolve::<Registry>()
-        .await?
-        .guard
-        .clone()
-    else {
+    let Some(guard) = registry.guard.clone() else {
         return Ok(None);
     };
 

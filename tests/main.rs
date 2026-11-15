@@ -97,6 +97,8 @@ mod notifications;
 mod once_attribute;
 #[cfg(feature = "database-sqlite")]
 mod pagination;
+#[cfg(feature = "database-sqlite")]
+mod personal_access_tokens;
 #[cfg(all(feature = "database-sqlite", feature = "database-postgres"))]
 #[path = "fixtures/postgres_proxy.rs"]
 mod postgres_proxy;

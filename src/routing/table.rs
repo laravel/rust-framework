@@ -605,6 +605,11 @@ fn compile_host(
 fn middleware_for_group(middleware: &MiddlewareConfig, group: Option<Group>) -> MiddlewareGroup {
     match group {
         Some(Group::Web) => middleware.web.clone(),
+        Some(Group::Api) if middleware.stateful_api => {
+            let mut api = middleware.api.clone();
+            api.prepend(crate::http::middleware::stateful::StatefulApi::new(&middleware.web));
+            api
+        }
         Some(Group::Api) => middleware.api.clone(),
         None => MiddlewareGroup::new(),
     }

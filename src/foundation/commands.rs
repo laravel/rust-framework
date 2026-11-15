@@ -30,6 +30,8 @@ impl ServiceProvider for ConsoleServiceProvider {
         crate::db::migrations::register_commands(commands);
         #[cfg(feature = "database")]
         crate::db::seeders::register(commands);
+        #[cfg(feature = "database")]
+        crate::auth::register_commands(commands);
     }
 }
 

@@ -372,6 +372,44 @@ impl TestRequest {
         self
     }
 
+    /// Limit the [`acting_as`](Self::acting_as) user to these abilities, as a
+    /// [personal access token](crate::auth::PersonalAccessToken) with them would be, for
+    /// [`CheckAbilities`](crate::auth::CheckAbilities) and
+    /// [`Auth::token_can`](crate::auth::Auth::token_can). Without it, the user has every ability.
+    /// [`Auth::token`](crate::auth::Auth::token) still returns `None`, since no token exists.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test<U: laravel::auth::Authenticatable>(app: laravel::Application, user: U) {
+    /// app.post("/api/orders")
+    ///     .acting_as(&user)
+    ///     .with_abilities(["orders:read"])
+    ///     .await
+    ///     .assert_forbidden();
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when the request has no `acting_as` user.
+    #[track_caller]
+    pub fn with_abilities<I>(mut self, abilities: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: AsRef<str>,
+    {
+        assert!(
+            self.extensions.get::<crate::auth::ErasedRequestUser>().is_some(),
+            "`with_abilities` limits the `acting_as` user: call `acting_as(&user)` first"
+        );
+        let abilities = abilities
+            .into_iter()
+            .map(|ability| ability.as_ref().to_owned())
+            .collect();
+        self.extensions.insert(crate::auth::PresetAbilities(abilities));
+        self
+    }
+
     /// Send the request from a page of the application, as a browser's `Referer` header says,
     /// so [`Redirect::back`](crate::http::Redirect::back) returns there and
     /// [`assert_redirect_back`](super::TestResponse::assert_redirect_back) can check it. A path

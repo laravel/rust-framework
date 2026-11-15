@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use http::{Method, StatusCode};
 
-use super::{AuthCache, ErasedGuard, INTENDED, Registry, RequestGuard, RequestUser};
+use super::{
+    Abilities, AuthCache, ErasedGuard, ErasedRequestUser, INTENDED, PresetAbilities, Registry, RequestGuard,
+    RequestUser,
+};
 use crate::error::{Error, Result};
 use crate::http::{Middleware, Next};
 use crate::http::{Redirect, Request, Response};
@@ -42,7 +45,8 @@ impl Middleware for Authenticate {
 
 /// A guest where a logged-in user is needed. The exception handler sends a browser to the login
 /// page, remembering a `GET` request's page for [`Redirect::intended`]. A request that expects
-/// JSON, or an application without a login page, gets a `401`.
+/// JSON, a request to a route without a session, or an application without a login page, gets a
+/// `401`.
 #[derive(Debug, thiserror::Error)]
 #[error("Unauthenticated.")]
 struct Unauthenticated;
@@ -60,7 +64,8 @@ pub(crate) fn redirect_guest(
     _status: StatusCode,
 ) -> Option<axum::response::Response> {
     error.downcast_ref::<Unauthenticated>()?;
-    if request.expects_json() {
+    // Logging in on the login page wouldn't authenticate a request to a route without a session...
+    if request.expects_json() || request.extension::<crate::session::Session>().is_none() {
         return None;
     }
     let login = super::services(&request.parts().extensions)
@@ -75,9 +80,7 @@ pub(crate) fn redirect_guest(
     Some(crate::http::IntoResponse::into_response(redirect).into_http())
 }
 
-/// Remembers a `GET` request's page for [`Redirect::intended`]. A route without a session, such as
-/// one outside the `web` group that a [`RequestGuard`] protects, still redirects, to the default
-/// page after the login.
+/// Remembers a `GET` request's page for [`Redirect::intended`].
 fn remember_intended(request: &Request) {
     if *request.method() == Method::GET
         && let Ok(session) = request.session()
@@ -87,8 +90,8 @@ fn remember_intended(request: &Request) {
 }
 
 impl Authenticate {
-    /// Lets through only requests that a [`RequestGuard`] authenticates, such as by an API key.
-    /// Others get what [`Authenticate`] gives a guest. The middleware resolves the guard from the
+    /// Lets through only requests that a [`RequestGuard`] authenticates, such as by a team's API
+    /// key. Others get what [`Authenticate`] gives a guest. The middleware resolves the guard from the
     /// container, so register it as a service, such as by deriving `Service`. On these routes,
     /// [`Auth`](super::Auth) returns the user the guard found.
     ///
@@ -143,6 +146,95 @@ impl<G: RequestGuard> Middleware for AuthenticateVia<G> {
                 cache.forget::<G::User>();
             }
             RequestUser::insert(request.extensions_mut(), user);
+        }
+
+        Ok(next.run(request).await)
+    }
+}
+
+/// Middleware that lets through only requests whose user may use the abilities, such as a
+/// [personal access token](super::PersonalAccessToken) that has them.
+///
+/// The session's user has every ability, and so does a user that a [`RequestGuard`] or
+/// [`acting_as`](crate::testing::TestRequest::acting_as) set, unless the test limits them with
+/// [`with_abilities`](crate::testing::TestRequest::with_abilities). A guest gets what
+/// [`Authenticate`] gives them, and a user without the abilities gets a `403`.
+///
+/// ```no_run
+/// # use laravel::routing::Router;
+/// # async fn index() {}
+/// # async fn store() {}
+/// use laravel::auth::{Authenticate, CheckAbilities};
+///
+/// # fn routes(route: &mut Router) {
+/// route.middleware(Authenticate).group(|route| {
+///     route.get("/orders", index).middleware(CheckAbilities::all(["orders:read"]));
+///     route.post("/orders", store).middleware(CheckAbilities::any(["orders:create", "orders:admin"]));
+/// });
+/// # }
+/// ```
+#[derive(Debug, Clone)]
+pub struct CheckAbilities {
+    abilities: Arc<[String]>,
+    any: bool,
+}
+
+impl CheckAbilities {
+    /// Lets through requests whose user has every one of the abilities.
+    pub fn all<I>(abilities: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: AsRef<str>,
+    {
+        Self {
+            abilities: abilities
+                .into_iter()
+                .map(|ability| ability.as_ref().to_owned())
+                .collect(),
+            any: false,
+        }
+    }
+
+    /// Lets through requests whose user has at least one of the abilities.
+    pub fn any<I>(abilities: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: AsRef<str>,
+    {
+        Self {
+            any: true,
+            ..Self::all(abilities)
+        }
+    }
+
+    fn allows(&self, abilities: &Abilities) -> bool {
+        let mut checks = self.abilities.iter().map(|ability| abilities.allows(ability));
+
+        if self.any {
+            checks.any(|allowed| allowed)
+        } else {
+            checks.all(|allowed| allowed)
+        }
+    }
+}
+
+impl Middleware for CheckAbilities {
+    async fn handle(&self, request: Request, next: Next) -> Result<Response> {
+        let abilities = if request.extension::<ErasedRequestUser>().is_some() {
+            Some(
+                request
+                    .extension::<PresetAbilities>()
+                    .map_or(Abilities::All, |preset| preset.0.clone()),
+            )
+        } else {
+            registry(&request).await?.guard()?.abilities(&request).await?
+        };
+        let Some(abilities) = abilities else {
+            return Err(unauthenticated());
+        };
+
+        if !self.allows(&abilities) {
+            return Err(crate::abort_with(403, "Invalid ability provided."));
         }
 
         Ok(next.run(request).await)

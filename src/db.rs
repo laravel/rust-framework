@@ -93,6 +93,20 @@ pub use self::query::{Query, ResultSet};
 pub use self::seeders::{__Seeder, __seed, Seeders};
 pub use self::transaction::Transaction;
 pub use crate::__db_values as values;
+
+/// Bind a user's ID, as JSON, as the column type it most likely has: integers for a `BIGINT`, UUIDs for
+/// a PostgreSQL `UUID`, and other strings as text.
+pub(crate) fn user_id_value(user_id: &serde_json::Value) -> Value<'_> {
+    match user_id {
+        serde_json::Value::Number(id) if id.is_i64() => Value::BigInteger(id.as_i64()),
+        serde_json::Value::Number(id) if id.is_u64() => Value::UnsignedInteger(id.as_u64()),
+        serde_json::Value::String(id) => match uuid::Uuid::parse_str(id) {
+            Ok(uuid) => Value::Uuid(Some(uuid)),
+            Err(_) => Value::Text(Some(id.as_str().into())),
+        },
+        other => Value::Text(Some(other.to_string().into())),
+    }
+}
 /// Derive binding and decoding for a fieldless enum, stored as text.
 ///
 /// The enum must implement Serde's `Serialize` and `Deserialize`. Each variant's text is its Serde

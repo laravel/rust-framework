@@ -131,6 +131,8 @@ If your application spans several subdomains that post to each other, such as `d
 middleware.replace(PreventRequestForgery::new().allow_same_site());
 ```
 
+A single-page app on another subdomain that calls your API with the session cookie needs `allow_same_site` too. [API authentication](api-authentication.md#single-page-apps) covers the rest of its setup.
+
 <a name="testing"></a>
 ## Testing
 
