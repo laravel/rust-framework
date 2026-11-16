@@ -25,10 +25,10 @@ impl Message {
 
         match check.problems.as_slice() {
             [] => Ok(()),
-            problems => Err(crate::abort_with(
-                500,
-                format!("the Slack message can't be sent: {}", problems.join("; ")),
-            )),
+            problems => Err(crate::error::fail(format!(
+                "the Slack message can't be sent: {}",
+                problems.join("; ")
+            ))),
         }
     }
 }

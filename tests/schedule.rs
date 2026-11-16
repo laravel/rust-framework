@@ -1151,6 +1151,11 @@ async fn external_processes_use_base_path_merge_output_and_report_nonzero_exit_c
                     records.push("exit-7");
                 });
             schedule.exec("omega-missing-program").name("missing");
+            schedule
+                .exec("printf")
+                .args(["unwritten"])
+                .name("unwritable")
+                .send_output_to("logs/out.txt");
             schedule.call(|records: Inject<Records>| async move {
                 records.push("last");
             });
@@ -1159,7 +1164,13 @@ async fn external_processes_use_base_path_merge_output_and_report_nonzero_exit_c
     app.command("schedule:run")
         .await
         .assert_exit_code(1)
-        .assert_error_output_contains("status 7");
+        .assert_error_output_contains("status 7")
+        .assert_error_output_contains("missing failed  ")
+        .assert_error_output_contains("\nfailed to start `omega-missing-program`: ")
+        .assert_error_output_contains(&format!(
+            "\ncan't open the output file `{}`: ",
+            directory.path().join("logs/out.txt").display()
+        ));
     assert_eq!(
         std::fs::read_to_string(directory.path().join("out.txt")).unwrap(),
         "literal; $HOME:stderr:stdout"

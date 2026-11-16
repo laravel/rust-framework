@@ -7,7 +7,7 @@ use laravel::Application;
 use laravel::config::Env;
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::db::{
-    self, Connection, DatabaseManager, QueryInfo,
+    self, Connection, DatabaseManager, Driver, QueryError,
     sqlx::{self, Row, Sqlite},
 };
 
@@ -146,7 +146,7 @@ async fn captured_transaction_queries_preserve_the_transaction_and_evaluate_the_
 #[tokio::test]
 async fn captured_queries_expose_driver_placeholders_and_redacted_bindings_to_guards() -> laravel::Result<()> {
     macro_rules! check_driver {
-        ($driver:ty, $url:literal, $sql:literal) => {{
+        ($driver:ty, $url:literal, $dialect:expr, $sql:literal) => {{
             let connection = DatabaseManager::new(&Database::default(), "/tmp")
                 .connect(ConnectionConfig::new($url))?
                 .typed::<$driver>()?;
@@ -154,6 +154,7 @@ async fn captured_queries_expose_driver_placeholders_and_redacted_bindings_to_gu
             connection.before_executing({
                 let observed = Arc::clone(&observed);
                 move |info| {
+                    assert_eq!(info.driver, $dialect);
                     assert_eq!(info.sql, $sql);
                     assert_eq!(info.bindings.len(), 4);
                     assert!(info.bindings.iter().all(|binding| binding.value.is_none()));
@@ -172,15 +173,28 @@ async fn captured_queries_expose_driver_placeholders_and_redacted_bindings_to_gu
         }};
     }
 
-    check_driver!(Sqlite, "sqlite::memory:", "SELECT ? IN (?, ?), ?");
+    check_driver!(Sqlite, "sqlite::memory:", Driver::Sqlite, "SELECT ? IN (?, ?), ?");
     #[cfg(feature = "database-postgres")]
     check_driver!(
         sqlx::Postgres,
         "postgres://localhost/unused",
+        Driver::Postgres,
         "SELECT $1 IN ($2, $3), $4"
     );
     #[cfg(feature = "database-mysql")]
-    check_driver!(sqlx::MySql, "mysql://localhost/unused", "SELECT ? IN (?, ?), ?");
+    check_driver!(
+        sqlx::MySql,
+        "mysql://localhost/unused",
+        Driver::MySql,
+        "SELECT ? IN (?, ?), ?"
+    );
+    #[cfg(feature = "database-mysql")]
+    check_driver!(
+        sqlx::MySql,
+        "mariadb://localhost/unused",
+        Driver::MariaDb,
+        "SELECT ? IN (?, ?), ?"
+    );
 
     Ok(())
 }
@@ -234,9 +248,14 @@ async fn query_errors_preserve_native_classification_and_binding_privacy() -> la
     assert!(error.is::<sqlx::Error>());
     assert!(db::is_unique_violation(&error));
     assert!(!db::is_lost_connection(&error));
-    let info = error
-        .downcast_ref::<QueryInfo>()
-        .expect("query context remains inspectable");
+    assert_eq!(
+        error.to_string(),
+        "UNIQUE constraint failed: users.id (Connection: on-demand, Driver: SQLite, SQL: INSERT INTO users VALUES (?, ?))"
+    );
+    let info = &error
+        .downcast_ref::<QueryError>()
+        .expect("query context remains inspectable")
+        .query;
     assert_eq!(info.connection, "on-demand");
     assert_eq!(info.bindings.len(), 2);
     assert!(info.bindings.iter().all(|binding| binding.value.is_none()));
@@ -974,6 +993,80 @@ async fn mysql_treats_a_read_only_or_unavailable_server_as_a_lost_connection() -
     )
     .await;
     assert!(!db::is_lost_connection(&secure_file), "{secure_file}");
+    connection.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_MYSQL_URL pointing to a disposable database"]
+async fn mysql_reuses_a_connection_between_queries_and_transactions_without_pinging_it() -> laravel::Result<()> {
+    use sqlx::{MySql, Row};
+    let mut config = ConnectionConfig::new(std::env::var("OMEGA_TEST_MYSQL_URL")?);
+    config.max_connections = 1;
+    let connection = DatabaseManager::new(&Database::default(), "/tmp")
+        .connect(config)?
+        .typed::<MySql>()?;
+    // MySQL counts the pings each connection receives in `Com_admin_commands`.
+    let pings = async || -> laravel::Result<u64> {
+        let row = connection
+            .query("SHOW SESSION STATUS LIKE 'Com_admin_commands'")
+            .select_one()
+            .await?
+            .expect("MySQL reports the counter");
+        Ok(row.try_get::<String, _>(1)?.parse().expect("the counter is a number"))
+    };
+
+    let before = pings().await?;
+    connection
+        .transaction(async |tx| {
+            tx.query("SELECT 1").scalar::<i64>().await?;
+            Ok(())
+        })
+        .await?;
+    let after = pings().await?;
+    assert_eq!(
+        after - before,
+        0,
+        "queries and committed transactions reuse the connection as is"
+    );
+
+    // A dropped transaction only queues its rollback, so SQLx's ping on check-in sends it.
+    drop(connection.begin().await?);
+    assert_eq!(pings().await? - after, 1);
+    connection.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_MYSQL_URL pointing to a disposable database"]
+async fn mysql_does_not_reuse_a_connection_whose_query_was_cancelled() -> laravel::Result<()> {
+    use sqlx::MySql;
+    let mut config = ConnectionConfig::new(std::env::var("OMEGA_TEST_MYSQL_URL")?);
+    config.max_connections = 1;
+    let connection = DatabaseManager::new(&Database::default(), "/tmp")
+        .connect(config)?
+        .typed::<MySql>()?;
+    assert_eq!(connection.query("SELECT 1").scalar::<i64>().await?, Some(1));
+
+    for attempt in 0..20_i64 {
+        // Polled once, the query sends its prepare and stops before reading the response, which MySQL's
+        // driver doesn't track, so a connection reused as is would read it as the next query's reply.
+        tokio::select! {
+            biased;
+            _ = connection
+                .query(sqlx::AssertSqlSafe(format!("SELECT ? AS a, 'b' AS b, 'c' AS c, {attempt} AS d")))
+                .bind(attempt)
+                .select() => {}
+            () = std::future::ready(()) => {}
+        }
+
+        assert_eq!(
+            connection.query("SELECT ?").bind(attempt).scalar::<i64>().await?,
+            Some(attempt)
+        );
+    }
     connection.close().await;
     Ok(())
 }

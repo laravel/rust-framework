@@ -113,7 +113,7 @@ impl Sqs {
             .map_err(|error| failure("find the URL of", &name, &error))?;
         let url = output
             .queue_url
-            .ok_or_else(|| crate::abort_with(500, format!("SQS has no URL for the queue `{name}`")))?;
+            .ok_or_else(|| crate::error::fail(format!("SQS has no URL for the queue `{name}`")))?;
         self.urls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -167,7 +167,7 @@ impl Sqs {
                         .set_message_group_id(message.group)
                         .set_message_deduplication_id(message.deduplication_id)
                         .build()
-                        .map_err(|error| crate::abort_with(500, format!("a job couldn't be sent to SQS: {error}")))?,
+                        .map_err(|error| crate::error::fail(format!("a job couldn't be sent to SQS: {error}")))?,
                 );
             }
 
@@ -180,15 +180,12 @@ impl Sqs {
                 .await
                 .map_err(|error| failure("send jobs to", url, &error))?;
             if let Some(failed) = output.failed.first() {
-                return Err(crate::abort_with(
-                    500,
-                    format!(
-                        "SQS refused {} of the jobs sent to the queue `{url}`: {} {}",
-                        output.failed.len(),
-                        failed.code,
-                        failed.message.as_deref().unwrap_or_default()
-                    ),
-                ));
+                return Err(crate::error::fail(format!(
+                    "SQS refused {} of the jobs sent to the queue `{url}`: {} {}",
+                    output.failed.len(),
+                    failed.code,
+                    failed.message.as_deref().unwrap_or_default()
+                )));
             }
         }
 
@@ -205,12 +202,9 @@ impl Sqs {
         let fifo = is_fifo(url);
         let seconds = seconds(delay);
         if fifo && seconds > 0 {
-            return Err(crate::abort_with(
-                500,
-                format!(
-                    "the SQS FIFO queue `{url}` can't delay jobs, since a delayed job would hold up every job behind it in its group; dispatch delayed jobs to a standard queue"
-                ),
-            ));
+            return Err(crate::error::fail(format!(
+                "the SQS FIFO queue `{url}` can't delay jobs, since a delayed job would hold up every job behind it in its group; dispatch delayed jobs to a standard queue"
+            )));
         }
         envelope.available_at = if seconds > MAX_DELAY {
             unix_now().saturating_add(seconds)
@@ -274,12 +268,9 @@ impl Sqs {
             return encode(&envelope);
         }
         if self.overflow.is_none() {
-            return Err(crate::abort_with(
-                500,
-                format!(
-                    "the job is {size} bytes, more than an SQS message holds; enable the connection's overflow to keep large payloads in the cache"
-                ),
-            ));
+            return Err(crate::error::fail(format!(
+                "the job is {size} bytes, more than an SQS message holds; enable the connection's overflow to keep large payloads in the cache"
+            )));
         }
 
         let key = format!("{OVERFLOW_PREFIX}{}", crate::str::uuid7());
@@ -603,7 +594,7 @@ pub(crate) fn released_for(delay: Duration, held: Duration) -> i32 {
 
 fn encode(envelope: &Envelope) -> Result<String> {
     serde_json::to_string(envelope)
-        .map_err(|error| crate::abort_with(500, format!("a job couldn't be encoded for SQS: {error}")))
+        .map_err(|error| crate::error::fail(format!("a job couldn't be encoded for SQS: {error}")))
 }
 
 /// Whether SQS rejected a receipt because the message's reservation lapsed or it was deleted.
@@ -623,16 +614,13 @@ where
         error.code(),
         Some("AWS.SimpleQueueService.NonExistentQueue" | "QueueDoesNotExist")
     ) {
-        return crate::abort_with(500, format!("the SQS queue `{queue}` doesn't exist"));
+        return crate::error::fail(format!("the SQS queue `{queue}` doesn't exist"));
     }
 
-    crate::abort_with(
-        500,
-        format!(
-            "couldn't {action} the SQS queue `{queue}`: {}",
-            DisplayErrorContext(error)
-        ),
-    )
+    crate::error::fail(format!(
+        "couldn't {action} the SQS queue `{queue}`: {}",
+        DisplayErrorContext(error)
+    ))
 }
 
 fn seconds(delay: Duration) -> i64 {

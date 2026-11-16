@@ -82,13 +82,10 @@ impl EncodedCallback {
     pub(crate) async fn run(&self, point: Point<'_>) -> Result<()> {
         let called = match registry().get(self.callback.as_str()) {
             Some(registration) => registration.call(self.data.clone(), point),
-            None => Err(crate::abort_with(
-                500,
-                format!(
-                    "no callback named `{}` is registered: was it renamed, or removed, after it was dispatched?",
-                    self.callback
-                ),
-            )),
+            None => Err(crate::error::fail(format!(
+                "no callback named `{}` is registered: was it renamed, or removed, after it was dispatched?",
+                self.callback
+            ))),
         };
         match called {
             Ok(future) => panic::catch(future).await,
@@ -155,7 +152,7 @@ impl __CallbackRegistration {
             Point::Finally(batch) => ("finally", self.finally.map(|finally| finally(data, batch))),
         };
 
-        called.ok_or_else(|| crate::abort_with(500, format!("the callback `{}` has no `{method}` method", self.name)))
+        called.ok_or_else(|| crate::error::fail(format!("the callback `{}` has no `{method}` method", self.name)))
     }
 }
 

@@ -2,7 +2,7 @@
 //!
 //! Many users would rather sign in with an account they already have than make a new password.
 //! This module sends them to the provider and returns their verified profile, and the
-//! [social login guide](https://github.com/laravel/rust-framework/blob/main/docs/social-login.md)
+//! [social login guide](https://github.com/laravel/rust-framework/blob/1.x/docs/social-login.md)
 //! shows how to find or create the matching user.
 //!
 //! Set a provider's client ID and secret, as [`config::social`](crate::config::social) lists,
@@ -273,10 +273,7 @@ impl PendingRedirect {
         let social = &context.config().social;
         let credentials = social.credentials(provider).ok_or_else(|| not_configured(provider))?;
         let session = context.session().ok_or_else(|| {
-            crate::abort_with(
-                500,
-                "social login needs a session: use it in routes of the `web` group, which start one",
-            )
+            crate::error::fail("social login needs a session: use it in routes of the `web` group, which start one")
         })?;
         let login = PendingLogin {
             state: crate::str::random(40),

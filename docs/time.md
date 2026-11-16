@@ -1,4 +1,4 @@
-# Dates and time
+# Dates and Time
 
 - [Introduction](#introduction)
 - [The current time](#the-current-time)
@@ -26,7 +26,7 @@ You'll mostly use three of its types:
 | `Timestamp` | A moment without a timezone, for storing and comparing, like a Unix timestamp. |
 | `civil::Date` | A date on the calendar, without a time, such as a birthday. |
 
-The `Dates` trait in `laravel::time` adds helpers to all three, such as `is_past`, `plus`, `minus`, `diff_in_days`, and `format`. The [prelude](README.md#the-prelude) imports it.
+The `Dates` trait in `laravel::time` adds helpers to all three, such as `is_past`, `plus`, `minus`, `diff_in_days`, and `format`. The [prelude](prelude.md) imports it.
 
 <a name="the-current-time"></a>
 ## The current time

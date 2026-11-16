@@ -15,9 +15,9 @@
 //! }
 //! ```
 //!
-//! The [requests](https://github.com/laravel/rust-framework/blob/main/docs/requests.md),
-//! [responses](https://github.com/laravel/rust-framework/blob/main/docs/responses.md), and
-//! [middleware](https://github.com/laravel/rust-framework/blob/main/docs/middleware.md) guides
+//! The [requests](https://github.com/laravel/rust-framework/blob/1.x/docs/requests.md),
+//! [responses](https://github.com/laravel/rust-framework/blob/1.x/docs/responses.md), and
+//! [middleware](https://github.com/laravel/rust-framework/blob/1.x/docs/middleware.md) guides
 //! cover each in depth.
 
 pub mod client;

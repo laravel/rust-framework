@@ -133,13 +133,10 @@ pub(in crate::db) async fn refresh(
         manager.add_seeded(seeded);
         return Ok(());
     }
-    Err(crate::abort_with(
-        500,
-        format!(
-            "database connection `{}` couldn't claim its rebuilt test database",
-            entry.name
-        ),
-    ))
+    Err(crate::error::fail(format!(
+        "database connection `{}` couldn't claim its rebuilt test database",
+        entry.name
+    )))
 }
 
 /// A hash of the builds of the crates that registered migrations, which changes whenever one of
@@ -296,13 +293,10 @@ impl Database {
     fn of(entry: &Entry) -> Result<Self> {
         let source = entry.writer_source();
         let unnamed = || {
-            crate::abort_with(
-                500,
-                format!(
-                    "database connection `{}` doesn't name a database to test with",
-                    entry.name
-                ),
-            )
+            crate::error::fail(format!(
+                "database connection `{}` doesn't name a database to test with",
+                entry.name
+            ))
         };
         #[cfg(feature = "database-postgres")]
         if sqlx::Postgres::accepts(&source) {
@@ -348,7 +342,7 @@ impl Database {
             None => unit.to_owned(),
         };
         // A file name has no such limit.
-        let name = match self {
+        let name: Option<usize> = match self {
             #[cfg(feature = "database-postgres")]
             Self::Postgres(_, name) => Some(name.len()),
             #[cfg(feature = "database-mysql")]

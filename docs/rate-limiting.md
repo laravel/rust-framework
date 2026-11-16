@@ -1,4 +1,4 @@
-# Rate limiting
+# Rate Limiting
 
 - [Introduction](#introduction)
     - [Cache configuration](#cache-configuration)

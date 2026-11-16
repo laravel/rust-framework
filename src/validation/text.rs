@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::Field;
-use super::messages::Message;
+use super::messages::{Message, float_text};
 
 static ALPHA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[\pL\pM]+\z").expect("valid letter pattern"));
 static ALPHA_NUM: LazyLock<Regex> =
@@ -219,27 +219,6 @@ fn scalar_text(value: &Value) -> Option<Cow<'_, str>> {
         Value::Bool(b) => Some(Cow::Borrowed(if *b { "1" } else { "" })),
         Value::Null => Some(Cow::Borrowed("")),
         _ => None,
-    }
-}
-
-fn float_text(value: f64) -> String {
-    let formatted = format!("{value:.13e}");
-    let (mantissa, exponent) = formatted.split_once('e').expect("formatted float has an exponent");
-    let exponent: i32 = exponent.parse().expect("formatted exponent is an integer");
-    let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
-    if !(-4..14).contains(&exponent) {
-        let suffix = if mantissa.contains('.') { "" } else { ".0" };
-        return format!("{mantissa}{suffix}E{exponent:+}");
-    }
-    let sign = if value.is_sign_negative() { "-" } else { "" };
-    let digits = mantissa.trim_start_matches('-').replace('.', "");
-    let point = exponent + 1;
-    if point <= 0 {
-        format!("{sign}0.{}{digits}", "0".repeat((-point) as usize))
-    } else if point as usize >= digits.len() {
-        format!("{sign}{digits}{}", "0".repeat(point as usize - digits.len()))
-    } else {
-        format!("{sign}{}.{}", &digits[..point as usize], &digits[point as usize..])
     }
 }
 

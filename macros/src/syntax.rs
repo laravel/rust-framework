@@ -4,11 +4,45 @@ use std::fmt::Display;
 
 use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens, quote};
+use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, Expr, ExprLit, FnArg, GenericArgument, Ident, ImplItem, ImplItemFn, ItemFn, ItemImpl, Lit, LitStr,
+    Attribute, Expr, ExprLit, FnArg, GenericArgument, Ident, ImplItem, ImplItemFn, Item, ItemFn, ItemImpl, Lit, LitStr,
     PathArguments, ReturnType, Signature, Type, Visibility,
 };
+
+/// Parse the item an attribute is on. An item of another kind fails at its name with `placement`,
+/// which says where the attribute goes.
+pub(crate) fn item<T: Parse>(input: TokenStream, placement: &str) -> syn::Result<T> {
+    syn::parse2(input.clone()).map_err(|error| {
+        // An item that isn't an `Item` either uses syntax syn doesn't support, which its error names...
+        let span = match syn::parse2::<Item>(input) {
+            Ok(Item::Struct(item)) => item.ident.span(),
+            Ok(Item::Enum(item)) => item.ident.span(),
+            Ok(Item::Fn(item)) => item.sig.ident.span(),
+            Ok(Item::Impl(item)) => item.self_ty.span(),
+            Ok(_) => error.span(),
+            Err(_) => return error,
+        };
+        syn::Error::new(span, placement)
+    })
+}
+
+/// The function or impl that an attribute taking either is on.
+pub(crate) enum FnOrImpl {
+    Fn(ItemFn),
+    Impl(ItemImpl),
+}
+
+impl Parse for FnOrImpl {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        match input.parse()? {
+            Item::Fn(function) => Ok(Self::Fn(function)),
+            Item::Impl(implementation) => Ok(Self::Impl(implementation)),
+            item => Err(syn::Error::new_spanned(item, "expected a function or an impl")),
+        }
+    }
+}
 
 /// Fail with `message` at the signature unless the function is async, safe, not `const`, and has
 /// no ABI, generic parameters or variadic arguments.
@@ -212,4 +246,41 @@ pub(crate) fn columns(expansion: TokenStream, ident: &str) -> Vec<usize> {
             _ => Vec::new(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLACEMENT: &str = "`#[job]` goes on the impl of a job struct";
+
+    fn error_at<T: Parse>(input: &str) -> (String, usize) {
+        let Err(error) = item::<T>(input.parse().unwrap(), PLACEMENT) else {
+            panic!("`{input}` parsed");
+        };
+
+        (error.to_string(), error.span().start().column)
+    }
+
+    #[test]
+    fn an_item_of_another_kind_fails_at_its_name_with_the_placement() {
+        for (input, column) in [
+            ("pub struct SendEmail { to: String }", 11),
+            ("pub enum SendEmail { A }", 9),
+            ("pub fn send_email() {}", 7),
+        ] {
+            assert_eq!(error_at::<ItemImpl>(input), (PLACEMENT.to_owned(), column), "{input}");
+        }
+        assert_eq!(error_at::<ItemFn>("impl SendEmail {}"), (PLACEMENT.to_owned(), 5));
+        assert_eq!(error_at::<FnOrImpl>("struct SendEmail;").0, PLACEMENT);
+    }
+
+    #[test]
+    fn an_item_of_the_right_kind_parses() {
+        assert!(item::<ItemImpl>("impl SendEmail {}".parse().unwrap(), PLACEMENT).is_ok());
+        assert!(matches!(
+            item::<FnOrImpl>("async fn send() {}".parse().unwrap(), PLACEMENT),
+            Ok(FnOrImpl::Fn(_))
+        ));
+    }
 }

@@ -11,6 +11,7 @@ use crate::Result;
 use crate::container::{self, BoxedCall, Callback, CallbackResult, Requirement};
 use crate::context::{App, Context};
 use crate::exceptions::panic;
+use crate::time::ExactDuration;
 
 /// The ticks the application runs while it serves: callbacks that repeat
 /// at an interval in each server process, such as flushing counters
@@ -156,8 +157,9 @@ impl Tick {
         }
         if self.jitter >= self.interval {
             return Err(format!(
-                "its jitter of {:?} must be shorter than its interval of {:?}",
-                self.jitter, self.interval
+                "its jitter of {} must be shorter than its interval of {}",
+                ExactDuration::from(self.jitter),
+                ExactDuration::from(self.interval)
             ));
         }
         Ok(())

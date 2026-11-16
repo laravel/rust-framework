@@ -4,7 +4,7 @@
 //! This module provides [`Head`] for the title, description, canonical URL, robots rules, Open
 //! Graph and Twitter tags, icons, resource hints, alternates, feeds, custom tags, and JSON-LD,
 //! with [`merge`] and [`render`] for the current request. See the
-//! [head guide](https://github.com/laravel/rust-framework/blob/main/docs/head.md).
+//! [head guide](https://github.com/laravel/rust-framework/blob/1.x/docs/head.md).
 //!
 //! One type, [`Head`], describes every layer. The application sets defaults and error metadata
 //! with [`with_head`](crate::foundation::ApplicationBuilder::with_head), routes add their own with

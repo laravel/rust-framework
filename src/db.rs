@@ -4,7 +4,7 @@
 //! database configuration defines. [`query!`] binds the Rust values it captures as query parameters,
 //! [`table`] starts a [query builder](Builder), and [`transaction`] runs writes that must succeed or
 //! fail together. Each connection opens its pool on the first query, and a connection with read
-//! replicas sends reads to them. The [database guide](https://github.com/laravel/rust-framework/blob/main/docs/database.md)
+//! replicas sends reads to them. The [database guide](https://github.com/laravel/rust-framework/blob/1.x/docs/database.md)
 //! covers configuration and the common queries.
 //!
 //! ```no_run
@@ -75,13 +75,14 @@ pub use self::builder::{
 pub(crate) use self::builder::{ColumnName, ExprKind, On, Requalify, SourceKind, row_number};
 pub use self::callbacks::{AfterCommitError, after_commit};
 pub use self::connection::Connection;
-pub use self::diagnostics::{Binding, QueryInfo, is_lost_connection, is_unique_violation};
+pub use self::diagnostics::{Binding, QueryError, QueryInfo, is_lost_connection, is_unique_violation};
 pub use self::literal::Literal;
 pub use self::migrations::Migrations;
 #[doc(hidden)]
 pub use self::migrations::{Migration as __Migration, Step as __Step, StepFuture as __StepFuture};
 #[doc(hidden)]
 pub use self::neutral::__decode_enum;
+pub(crate) use self::neutral::read;
 pub(crate) use self::neutral::text_newtype;
 pub use self::neutral::{
     AnyConnection, AnyQuery, AnyQueryResult, AnyResultSet, AnyRow, AnyTransaction, ColumnIndex, Decode, Driver,
@@ -172,6 +173,45 @@ pub use laravel_rust_macros::FromRow;
 /// # Ok(()) }
 /// ```
 pub use laravel_rust_macros::Json;
+/// Derive binding and decoding for a struct with one field, such as `struct Email(String)`, which
+/// the database stores as the value of its field.
+///
+/// The field may be any type that binds and decodes, such as `String`, an integer, or a `Decimal`,
+/// so the struct reads and writes the column the field's type would. Wrap the struct in `Option`
+/// for a nullable column. A struct over a `String` also works with the `like`, `starts_with`,
+/// `ends_with`, and `contains` filters of a model's typed column. A struct that implements `Add`
+/// and `Sub` takes `+=` and `-=` in `update!`. A struct over a key type, such as `i64` or `Uuid`,
+/// that implements `Eq`, `Hash`, `Display`, and `Deserialize` is a model key, which comes from where
+/// its field's key would.
+///
+/// ```no_run
+/// # async fn example() -> laravel::Result<()> {
+/// use laravel::db;
+///
+/// #[derive(db::Newtype)]
+/// struct Email(String);
+///
+/// let email = Email("taylor@laravel.com".into());
+/// db::query!("INSERT INTO users (email) VALUES ({email})").insert().await?;
+///
+/// let user = db::query!("SELECT email FROM users LIMIT 1").select_one().await?;
+/// if let Some(user) = user {
+///     let email: Email = user.try_get("email")?;
+/// }
+/// # Ok(()) }
+/// ```
+///
+/// Decoding builds the struct from the stored value directly, so checks in the struct's own
+/// constructors don't run on a value the database already holds.
+///
+/// A struct with more than one field is a compile error. Derive [`Json`](macro@Json) to store one
+/// as JSON:
+///
+/// ```compile_fail
+/// #[derive(laravel::db::Newtype)]
+/// struct Money { cents: i64, currency: String }
+/// ```
+pub use laravel_rust_macros::Newtype;
 /// Compile a directory of migrations into the binary, returning [`Migrations`].
 ///
 /// The path is relative to the crate's `Cargo.toml`. Each `.rs` file in the directory, but not in
@@ -202,7 +242,7 @@ pub use laravel_rust_macros::Json;
 /// Editing a migration rebuilds the crate. Adding or removing one doesn't, because Cargo can't
 /// watch a directory for a macro. Have the crate's `build.rs` print
 /// `cargo::rerun-if-changed=database/migrations`, as the
-/// [migrations guide](https://github.com/laravel/rust-framework/blob/main/docs/migrations.md#rebuilding-after-adding-a-migration)
+/// [migrations guide](https://github.com/laravel/rust-framework/blob/1.x/docs/migrations.md#rebuilding-after-adding-a-migration)
 /// shows.
 pub use laravel_rust_macros::migrations;
 /// Build a raw SQL query that binds the values it captures, returning an [`AnyQuery`] or [`Query`].
@@ -464,7 +504,7 @@ impl Entry {
 impl Drop for Entry {
     fn drop(&mut self) {
         let pools = self.pools.get_mut().unwrap_or_else(PoisonError::into_inner);
-        pools.release(&self.lifecycle);
+        pools.retire();
     }
 }
 
@@ -655,10 +695,9 @@ impl DatabaseManager {
 
         match entry {
             Some(entry) => Ok(entry),
-            None => Err(crate::abort_with(
-                500,
-                format!("database connection `{name}` isn't defined"),
-            )),
+            None => Err(crate::error::fail(format!(
+                "database connection `{name}` isn't defined"
+            ))),
         }
     }
 
@@ -666,8 +705,7 @@ impl DatabaseManager {
     /// is `on-demand`.
     ///
     /// Creating it opens nothing. Keep the handle to reuse its pools, which close when the last
-    /// handle drops. A native pool taken with [`Connection::pool`] stays open until its own last
-    /// clone drops.
+    /// handle drops.
     ///
     /// # Errors
     ///
@@ -727,10 +765,8 @@ impl DatabaseManager {
     /// connections checked out of them are returned.
     ///
     /// Closing starts when you call this method, even if you drop the future. Open transactions may
-    /// finish, but no handle can acquire a connection afterward. Shutdown also closes native pools
-    /// taken from handles that still exist, and pools that [`disconnect`](Self::disconnect) or
-    /// [`purge`](Self::purge) replaced. A native pool that outlived every handle to its connection
-    /// stays open.
+    /// finish, but no handle can acquire a connection afterward. Shutdown also closes pools that
+    /// [`disconnect`](Self::disconnect) or [`purge`](Self::purge) replaced.
     ///
     /// The future waits for every checked-out connection, so don't await it while you hold one.
     /// When you call this yourself, bound the wait with a timeout.

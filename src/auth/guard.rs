@@ -335,8 +335,7 @@ impl<U: Authenticatable> Auth<U> {
             (_, definition, session) => {
                 let definition = definition.map_or_else(|| registry.definition::<U>(), Ok)?;
                 let session = session.cloned().ok_or_else(|| {
-                    crate::abort_with(
-                        500,
+                    crate::error::fail(
                         "can't authenticate the user: this route has no request guard and no session; add \
                          `Authenticate::via::<G>()` to the route, or move it to the `web` group",
                     )
@@ -710,10 +709,7 @@ impl<U: Authenticatable> Auth<U> {
 
     fn queue_remember_cookie(&self, state: &Stateful<U>, user: &U, token: String) -> Result<()> {
         let cookies = state.cookies.as_ref().ok_or_else(|| {
-            crate::abort_with(
-                500,
-                "remember cookies need the EncryptCookies middleware, as in the `web` group",
-            )
+            crate::error::fail("remember cookies need the EncryptCookies middleware, as in the `web` group")
         })?;
 
         let value = serde_json::to_string(&Remembered {
@@ -738,9 +734,7 @@ impl<U: Authenticatable> Auth<U> {
     /// The session guard's parts, for a method that needs them.
     fn stateful(&self, method: &str) -> Result<&Stateful<U>> {
         self.0.session.as_ref().ok_or_else(|| {
-            crate::abort_with(
-                500,
-                format!(
+            crate::error::fail(format!(
                     "`Auth::{method}` needs a session guard for `{}` and a session, but this request's user came from a request guard",
                     std::any::type_name::<U>()
                 ),

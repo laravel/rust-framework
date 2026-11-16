@@ -308,10 +308,10 @@ impl Lock {
 
     fn positive_ttl(&self, ttl: Duration) -> Result<Duration> {
         if ttl.is_zero() {
-            return Err(crate::abort_with(
-                500,
-                format!("the cache lock `{}` needs a duration longer than zero", self.name),
-            ));
+            return Err(crate::error::fail(format!(
+                "the cache lock `{}` needs a duration longer than zero",
+                self.name
+            )));
         }
 
         Ok(ttl)

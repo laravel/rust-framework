@@ -18,10 +18,9 @@ pub(super) fn register(app: &mut Registrar) -> Result<()> {
     let config = &app.config().session;
     let (connection, table) = (config.connection.clone(), config.table.clone());
     if !is_identifier_path(&table) {
-        return Err(crate::abort_with(
-            500,
-            format!("the session table `{table}` must be letters, digits and underscores, optionally schema-qualified"),
-        ));
+        return Err(crate::error::fail(format!(
+            "the session table `{table}` must be letters, digits and underscores, optionally schema-qualified"
+        )));
     }
 
     app.singleton(move |app| {

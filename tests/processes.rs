@@ -275,6 +275,11 @@ async fn fakes_can_time_out_or_fail_to_start() {
         assert_eq!(timed_out.result().output(), "frame=1\n");
         assert_eq!(timed_out.timeout(), 1.minutes());
         assert!(!timed_out.is_idle());
+        assert!(
+            timed_out
+                .to_string()
+                .starts_with("the command `ffmpeg -i in.mp4` exceeded its timeout of 1m and was killed")
+        );
 
         let error = process::run(["convert", "a.png"]).await.unwrap_err();
         assert!(error.is::<std::io::Error>());

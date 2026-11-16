@@ -25,7 +25,7 @@
 //! `laravel::sms` target. The [SMS guide] covers configuration, phone numbers, and testing with
 //! [`fake`].
 //!
-//! [SMS guide]: https://github.com/laravel/rust-framework/blob/main/docs/sms.md
+//! [SMS guide]: https://github.com/laravel/rust-framework/blob/1.x/docs/sms.md
 
 mod fake;
 mod message;

@@ -1,4 +1,4 @@
-# Feature flags
+# Feature Flags
 
 - [Introduction](#introduction)
 - [Configuration](#storage)

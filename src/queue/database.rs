@@ -319,7 +319,7 @@ fn failed_job((id, connection, queue, payload, error, failed_at): FailedRow) -> 
     Ok(FailedJob {
         id: id
             .parse()
-            .map_err(|error| crate::abort_with(500, format!("the failed job ID `{id}` isn't a job ID: {error}")))?,
+            .map_err(|error| crate::error::fail(format!("the failed job ID `{id}` isn't a job ID: {error}")))?,
         connection,
         queue,
         payload,

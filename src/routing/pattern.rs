@@ -8,6 +8,12 @@ pub(super) fn paths(uri: &str) -> Result<Vec<String>, String> {
     }
     for segment in uri.split('/') {
         validate_segment(segment)?;
+        if let Some(problem) = Segment::parse(segment)
+            .placeholder
+            .and_then(|placeholder| placeholder.field_problem())
+        {
+            return Err(problem);
+        }
     }
     if !uri.contains('?') {
         return Ok(vec![encode(uri)]);
@@ -131,9 +137,11 @@ impl<'a> Segment<'a> {
 }
 
 /// A placeholder between braces: `{name}`, the wildcard `{*name}` that spans
-/// segments, or the optional `{name?}`.
+/// segments, or the optional `{name?}`. `{post:slug}` names the field that
+/// route model binding finds the post by.
 pub(super) struct Placeholder<'a> {
     pub(super) name: &'a str,
+    pub(super) field: Option<&'a str>,
     pub(super) wildcard: bool,
     pub(super) optional: bool,
 }
@@ -145,13 +153,47 @@ impl<'a> Placeholder<'a> {
             .strip_suffix('?')
             .map_or((placeholder, false), |name| (name, true));
         let (name, wildcard) = name.strip_prefix('*').map_or((name, false), |name| (name, true));
+        let (name, field) = name
+            .split_once(':')
+            .map_or((name, None), |(name, field)| (name, Some(field)));
 
         Self {
             name,
+            field,
             wildcard,
             optional,
         }
     }
+
+    /// Why the placeholder's field can't name a model's field, if it can't.
+    fn field_problem(&self) -> Option<String> {
+        let field = self.field?;
+        if self.wildcard {
+            return Some(format!(
+                "`{{*{}:{field}}}` can't name a field: a wildcard parameter can't bind a model",
+                self.name
+            ));
+        }
+        let identifier = field.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+            && field.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+
+        (!identifier).then(|| {
+            format!(
+                "`{field}` in `{{{}:{field}}}` isn't a field name: name the field to find the model by, as in `{{post:slug}}`",
+                self.name
+            )
+        })
+    }
+}
+
+/// The fields that a URI's parameters name, as `{post:slug}` names `slug` for `post`.
+pub(super) fn fields(uri: &str) -> Vec<(String, String)> {
+    uri.split('/')
+        .filter_map(|segment| {
+            let placeholder = Segment::parse(segment).placeholder?;
+            Some((placeholder.name.to_owned(), placeholder.field?.to_owned()))
+        })
+        .collect()
 }
 
 impl fmt::Display for Placeholder<'_> {

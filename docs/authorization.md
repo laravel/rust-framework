@@ -219,7 +219,7 @@ pub async fn show(user: Authenticated<User>, post: Post) -> laravel::Result<iner
 
 `authorize` returns an error for a denial, so `?` ends the handler with the [denial's response](#denying-with-a-message). `can` returns whether the action is allowed, so you can decide what happens next yourself.
 
-The methods come from the `Authorizable` trait, which the [prelude](README.md#the-prelude) imports. Every type that implements `Authenticatable` implements it.
+The methods come from the `Authorizable` trait, which the [prelude](prelude.md) imports. Every type that implements `Authenticatable` implements it.
 
 <a name="checking-the-current-user"></a>
 ### Checking the current user

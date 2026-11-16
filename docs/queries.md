@@ -1,4 +1,4 @@
-# Database: query builder
+# Database: Query Builder
 
 - [Introduction](#introduction)
 - [Running queries](#running-queries)
@@ -31,7 +31,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Most of an application's database work is reading and writing rows: listing the newest posts, counting a user's orders, marking a batch of records as archived. The query builder lets you write those queries as Rust method calls and get typed rows back. Laravel writes the SQL for your connection's database, binds every value as a parameter, and runs it. The same query works on PostgreSQL, MySQL, MariaDB, and SQLite, and it uses the same connections, read replicas, and transactions as [raw queries](database.md#raw-queries). [Models](models.md) build on it, so everything on this page works on a model query too.
+Most of an application's database work is reading and writing rows: listing the newest posts, counting a user's orders, marking a batch of records as archived. The query builder lets you write those queries as Rust method calls and get typed rows back. Laravel writes the SQL for your connection's database, binds every value as a parameter, and runs it. The same query works on PostgreSQL, MySQL, MariaDB, and SQLite, and it uses the same connections, read replicas, and transactions as [raw queries](database.md#raw-queries). [Models](models.md) build on it, so the reads, updates, and deletes on this page work on a model query too.
 
 Start a query with `db::table`, add clauses, and finish with a method that runs it. This handler lists the ten most recent active users:
 
@@ -615,6 +615,8 @@ db::table("posts").select([db::raw!(AssertSqlSafe(format!("{function}(created_at
 <a name="inserts"></a>
 ## Inserts
 
+The inserts on this page take a `db::table` query. A model inserts its rows with [`create!`, `insert`, and `upsert`](models.md#creating-models), which check the columns and set the timestamps.
+
 `db::values!` describes a row, with one `column: value` pair per column. Use a string key for a name that isn't a Rust identifier:
 
 ```rust
@@ -706,7 +708,7 @@ db::table("users").filter(col("id").eq(1)).update(values! { "options->theme": "d
 
 `update_or_insert(attributes, values)` updates the rows that match `attributes`, or inserts a row when none match. It checks first and writes second, so two requests at the same moment can both insert. Use `upsert` when that matters.
 
-An update or delete can't have joins, a `having`, a union, an ordering, or a limit. Filter with a subquery instead, such as `col("id").is_in(db::table(..))`.
+An update or delete can't have joins, a `having`, a union, an ordering, or a limit. Filter with a subquery instead, such as `col("id").is_in(db::table(..))`. A [model query](models.md#deleting-models) writes that subquery for you, so it may join, order, and limit.
 
 <a name="deletes"></a>
 ## Deletes

@@ -1,4 +1,4 @@
-# Resetting passwords
+# Resetting Passwords
 
 - [Introduction](#introduction)
 - [Preparing your application](#preparing-your-application)

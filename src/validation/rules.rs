@@ -264,75 +264,6 @@ impl Rule {
         Self(Kind::Bail)
     }
 
-    /// Require a present, non-null, nonempty value. Zero and false pass.
-    ///
-    /// ```
-    /// use laravel::validation::{Rule, Rules};
-    /// let rules = Rules::new().field("name", [Rule::required(), Rule::string(), Rule::max_length(100)]);
-    /// ```
-    #[must_use]
-    pub const fn required() -> Self {
-        Self(Kind::Required)
-    }
-
-    /// Require a nonempty value if this field is submitted. Absence passes.
-    #[must_use]
-    pub const fn filled() -> Self {
-        Self(Kind::Filled)
-    }
-
-    /// Require this field to be submitted, including null or empty values.
-    #[must_use]
-    pub const fn present() -> Self {
-        Self(Kind::Present)
-    }
-
-    /// Require this field to be absent. Even a submitted null fails.
-    #[must_use]
-    pub const fn missing() -> Self {
-        Self(Kind::Missing)
-    }
-
-    /// Require an absent or empty value.
-    #[must_use]
-    pub const fn prohibited() -> Self {
-        Self(Kind::Prohibited)
-    }
-
-    /// Require `"yes"`, `"on"`, `"1"`, `1`, `true`, or `"true"`.
-    #[must_use]
-    pub const fn accepted() -> Self {
-        Self(Kind::Accepted)
-    }
-
-    /// Require `"no"`, `"off"`, `"0"`, `0`, `false`, or `"false"`.
-    #[must_use]
-    pub const fn declined() -> Self {
-        Self(Kind::Declined)
-    }
-
-    /// Require the same submitted value in `<name>_confirmation`, such as `password_confirmation`
-    /// for `password`. Values compare without converting types.
-    #[must_use]
-    pub const fn confirmed() -> Self {
-        Self(Kind::Confirmed)
-    }
-
-    /// Require the logged-in user's password, such as on a form that changes it. Guests fail.
-    ///
-    /// The rule checks the session guard's user, so it reads the request. Validate it with
-    /// [`Valid`](super::Valid), [`Request::validate`](crate::http::Request::validate), or
-    /// [`Request::validate_with`](crate::http::Request::validate_with).
-    ///
-    /// ```
-    /// use laravel::validation::{Rule, Rules};
-    /// let rules = Rules::new().field("current_password", [Rule::required(), Rule::current_password()]);
-    /// ```
-    #[must_use]
-    pub const fn current_password() -> Self {
-        Self(Kind::CurrentPassword)
-    }
-
     /// Require a string without converting numbers or booleans to text.
     #[must_use]
     pub const fn string() -> Self {
@@ -351,10 +282,33 @@ impl Rule {
         Self(Kind::MaxLength(max))
     }
 
-    /// Require a string containing only ASCII characters, including control characters.
+    /// Require a scalar whose text representation is one of these choices.
+    pub fn one_of(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Kind::OneOf(values.into_iter().map(Into::into).collect()))
+    }
+
+    /// Reject scalars whose text representation is one of these choices.
+    pub fn not_one_of(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Kind::NotOneOf(values.into_iter().map(Into::into).collect()))
+    }
+
+    /// Require the same submitted value in `<name>_confirmation`, such as `password_confirmation`
+    /// for `password`. Values compare without converting types.
     #[must_use]
-    pub const fn ascii() -> Self {
-        Self(Kind::Ascii)
+    pub const fn confirmed() -> Self {
+        Self(Kind::Confirmed)
+    }
+
+    /// Require the same submitted value as another field, compared without converting types, so
+    /// `1` and `"1"` differ. A missing field counts as null.
+    pub fn same(field: impl Into<String>) -> Self {
+        Self(Kind::Same(field.into()))
+    }
+
+    /// Require a different submitted value from another field. Passes when the other field is
+    /// missing.
+    pub fn different(field: impl Into<String>) -> Self {
+        Self(Kind::Different(field.into()))
     }
 
     /// Require a string containing only Unicode letters and combining marks.
@@ -363,16 +317,22 @@ impl Rule {
         Self(Kind::Alpha)
     }
 
+    /// Require a string or number made of Unicode letters, marks, or numbers.
+    #[must_use]
+    pub const fn alpha_num() -> Self {
+        Self(Kind::AlphaNum)
+    }
+
     /// Require a string or number made of Unicode letters, marks, numbers, dashes, or underscores.
     #[must_use]
     pub const fn alpha_dash() -> Self {
         Self(Kind::AlphaDash)
     }
 
-    /// Require a string or number made of Unicode letters, marks, or numbers.
+    /// Require a string containing only ASCII characters, including control characters.
     #[must_use]
-    pub const fn alpha_num() -> Self {
-        Self(Kind::AlphaNum)
+    pub const fn ascii() -> Self {
+        Self(Kind::Ascii)
     }
 
     /// Require a string that Unicode lowercasing leaves unchanged.
@@ -385,6 +345,26 @@ impl Rule {
     #[must_use]
     pub const fn uppercase() -> Self {
         Self(Kind::Uppercase)
+    }
+
+    /// Require one of these prefixes.
+    pub fn starts_with(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Kind::StartsWith(values.into_iter().map(Into::into).collect()))
+    }
+
+    /// Require one of these suffixes.
+    pub fn ends_with(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Kind::EndsWith(values.into_iter().map(Into::into).collect()))
+    }
+
+    /// Reject these prefixes.
+    pub fn doesnt_start_with(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Kind::DoesntStartWith(values.into_iter().map(Into::into).collect()))
+    }
+
+    /// Reject these suffixes.
+    pub fn doesnt_end_with(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Kind::DoesntEndWith(values.into_iter().map(Into::into).collect()))
     }
 
     /// Require exactly this many ASCII digits.
@@ -414,293 +394,6 @@ impl Rule {
     #[must_use]
     pub const fn max_digits(max: usize) -> Self {
         Self(Kind::MaxDigits(max))
-    }
-
-    /// Require a single email address, including international local parts and domains.
-    ///
-    /// Display names, comments, domain literals and control characters are rejected.
-    /// The local part permits 64 UTF-8 bytes. The full address permits 254 bytes
-    /// after the rule converts its domain to ASCII for checking. The rule doesn't change the input.
-    ///
-    /// ```
-    /// use laravel::validation::{Rule, Rules};
-    /// let rules = Rules::new().field("email", [Rule::required(), Rule::email()]);
-    /// ```
-    #[must_use]
-    pub const fn email() -> Self {
-        Self(Kind::Email)
-    }
-
-    /// Require a `#` followed by 3, 4, 6, or 8 hexadecimal digits.
-    #[must_use]
-    pub const fn hex_color() -> Self {
-        Self(Kind::HexColor)
-    }
-
-    /// Require an IPv4 or IPv6 address.
-    #[must_use]
-    pub const fn ip() -> Self {
-        Self(Kind::Ip)
-    }
-
-    /// Require an IPv4 address.
-    #[must_use]
-    pub const fn ipv4() -> Self {
-        Self(Kind::Ipv4)
-    }
-
-    /// Require an IPv6 address.
-    #[must_use]
-    pub const fn ipv6() -> Self {
-        Self(Kind::Ipv6)
-    }
-
-    /// Require a MAC address with colon, hyphen, or dotted group separators.
-    #[must_use]
-    pub const fn mac_address() -> Self {
-        Self(Kind::MacAddress)
-    }
-
-    /// Require valid JSON text, including scalar JSON such as `null` or `12`.
-    #[must_use]
-    pub const fn json() -> Self {
-        Self(Kind::Json)
-    }
-
-    /// Require a canonical ULID, case-insensitively.
-    #[must_use]
-    pub const fn ulid() -> Self {
-        Self(Kind::Ulid)
-    }
-
-    /// Require a string in canonical padded Base64 encoding.
-    #[must_use]
-    pub const fn base64() -> Self {
-        Self(Kind::Base64)
-    }
-
-    /// Require a canonical UUID of this version, from 1 through 8, or 0 for nil. `None` accepts any
-    /// version, including the nil and max UUIDs. Other version numbers fail validation without
-    /// panicking.
-    ///
-    /// ```
-    /// use laravel::validation::{Rule, Rules, Validate};
-    /// #[derive(serde::Deserialize, Validate)]
-    /// struct Account {
-    ///     #[validate(required, uuid = 7)]
-    ///     id: uuid::Uuid,
-    /// }
-    /// let rules = Rules::new()
-    ///     .field("id", [Rule::required(), Rule::uuid(7)])
-    ///     .field("parent_id", [Rule::uuid(None)]);
-    /// ```
-    #[must_use]
-    pub fn uuid(version: impl Into<Option<u8>>) -> Self {
-        Self(Kind::Uuid(version.into()))
-    }
-
-    /// Compile a Rust regex that must match submitted string or numeric text.
-    /// A match can occur anywhere in the text. Use anchors to require a whole-value match.
-    /// Retain or clone the rule to reuse the compiled pattern.
-    ///
-    /// ```
-    /// use laravel::validation::{Rule, Rules};
-    /// let rules = Rules::new().field("code", [Rule::regex(r"\A[A-Z]{3}-[0-9]{4}\z")?]);
-    /// # Ok::<(), laravel::validation::regex::Error>(())
-    /// ```
-    ///
-    /// Invalid derive patterns fail compilation:
-    ///
-    /// ```compile_fail
-    /// #[derive(laravel::validation::Validate)]
-    /// struct Input {
-    ///     #[validate(regex = "[")]
-    ///     code: String,
-    /// }
-    /// ```
-    ///
-    /// # Errors
-    /// Returns the regex compilation error for invalid or unsupported patterns.
-    pub fn regex(pattern: impl AsRef<str>) -> Result<Self, regex::Error> {
-        regex::Regex::new(pattern.as_ref()).map(Self::from)
-    }
-
-    /// Compile a Rust regex that must not match submitted string or numeric text.
-    /// Non-string, non-numeric values fail even when the pattern does not match.
-    ///
-    /// ```
-    /// use laravel::validation::Rule;
-    /// let rule = Rule::not_regex(r"(?i)admin|root")?;
-    /// # Ok::<(), laravel::validation::regex::Error>(())
-    /// ```
-    ///
-    /// # Errors
-    /// Returns the regex compilation error for invalid or unsupported patterns.
-    pub fn not_regex(pattern: impl AsRef<str>) -> Result<Self, regex::Error> {
-        regex::Regex::new(pattern.as_ref()).map(|pattern| Self(Kind::NotRegex(pattern)))
-    }
-
-    /// Require this field when another field matches a value.
-    ///
-    /// String values match exactly. Boolean and numeric expectations also
-    /// accept input that the request decoder can read as that scalar type, such as `"1"` for `1`.
-    /// The rule passes when the other field is missing. The other `_if` and `_unless` rules treat a
-    /// missing field as null.
-    ///
-    /// ```
-    /// # async fn example() -> laravel::Result<()> {
-    /// use laravel::validation::{Rule, Rules};
-    /// use serde_json::json;
-    /// let rules = Rules::new().nullable("address")
-    ///     .field("address", [Rule::required_if("delivery", "ship")]);
-    /// let input = serde_json::from_value(json!({"delivery":"ship"}))?;
-    /// assert!(rules.validate(&input).await.is_err());
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn required_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::RequiredIf {
-            field: field.into(),
-            value: value.into().0,
-        })
-    }
-
-    /// Require this field when any of the named fields contains a nonempty value.
-    pub fn required_with(fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::RequiredWith(fields.into_iter().map(Into::into).collect()))
-    }
-
-    /// Reject a nonempty value when another field matches a value.
-    /// Comparison follows [`Rule::required_if`].
-    pub fn prohibited_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::ProhibitedIf {
-            field: field.into(),
-            value: value.into().0,
-        })
-    }
-
-    /// Require acceptance when another field matches. Comparison follows [`Rule::required_if`].
-    pub fn accepted_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::AcceptedIf {
-            field: field.into(),
-            value: value.into().0,
-        })
-    }
-
-    /// Require decline when another field matches. Comparison follows [`Rule::required_if`].
-    pub fn declined_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::DeclinedIf {
-            field: field.into(),
-            value: value.into().0,
-        })
-    }
-
-    /// Require presence when another field matches. Comparison follows [`Rule::required_if`].
-    pub fn present_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::PresentIf {
-            field: field.into(),
-            value: value.into().0,
-        })
-    }
-
-    /// Require presence unless another field matches. Comparison follows [`Rule::required_if`].
-    pub fn present_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::PresentUnless {
-            field: field.into(),
-            value: value.into().0,
-        })
-    }
-
-    /// Require absence when another field matches. Comparison follows [`Rule::required_if`].
-    pub fn missing_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::MissingIf {
-            field: field.into(),
-            value: value.into().0,
-        })
-    }
-
-    /// Require absence unless another field matches. Comparison follows [`Rule::required_if`].
-    pub fn missing_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::MissingUnless {
-            field: field.into(),
-            value: value.into().0,
-        })
-    }
-
-    /// Require a nonempty value unless another field matches. Comparison follows [`Rule::required_if`].
-    pub fn required_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::RequiredUnless {
-            field: field.into(),
-            value: value.into().0,
-        })
-    }
-
-    /// Require an empty value unless another field matches. Comparison follows [`Rule::required_if`].
-    pub fn prohibited_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::ProhibitedUnless {
-            field: field.into(),
-            value: value.into().0,
-        })
-    }
-
-    /// Require a nonempty value when all referenced fields are nonempty.
-    pub fn required_with_all(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::RequiredWithAll(values.into_iter().map(Into::into).collect()))
-    }
-
-    /// Require a nonempty value when any referenced field is empty or absent.
-    pub fn required_without(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::RequiredWithout(values.into_iter().map(Into::into).collect()))
-    }
-
-    /// Require a nonempty value when all referenced fields are empty or absent.
-    pub fn required_without_all(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::RequiredWithoutAll(values.into_iter().map(Into::into).collect()))
-    }
-
-    /// Require presence when any referenced field is submitted.
-    pub fn present_with(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::PresentWith(values.into_iter().map(Into::into).collect()))
-    }
-
-    /// Require presence when all referenced fields are submitted.
-    pub fn present_with_all(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::PresentWithAll(values.into_iter().map(Into::into).collect()))
-    }
-
-    /// Require absence when any referenced field is submitted.
-    pub fn missing_with(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::MissingWith(values.into_iter().map(Into::into).collect()))
-    }
-
-    /// Require absence when all referenced fields are submitted.
-    pub fn missing_with_all(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::MissingWithAll(values.into_iter().map(Into::into).collect()))
-    }
-
-    /// Require referenced fields to be empty when this field is nonempty.
-    pub fn prohibits(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::Prohibits(values.into_iter().map(Into::into).collect()))
-    }
-
-    /// Require one of these prefixes.
-    pub fn starts_with(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::StartsWith(values.into_iter().map(Into::into).collect()))
-    }
-
-    /// Require one of these suffixes.
-    pub fn ends_with(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::EndsWith(values.into_iter().map(Into::into).collect()))
-    }
-
-    /// Reject these prefixes.
-    pub fn doesnt_start_with(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::DoesntStartWith(values.into_iter().map(Into::into).collect()))
-    }
-
-    /// Reject these suffixes.
-    pub fn doesnt_end_with(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::DoesntEndWith(values.into_iter().map(Into::into).collect()))
     }
 
     /// Require a number greater than or equal to the bound. The value may be a JSON number or a
@@ -739,52 +432,6 @@ impl Rule {
             min: min.into(),
             max: max.into(),
         })
-    }
-
-    /// Require exactly this many written decimal places in a numeric value.
-    ///
-    /// Numeric strings keep their trailing zeros, so `"1.50"` has two places. A leading sign is
-    /// allowed, and scientific notation fails. JSON numbers count the places of their decoded value.
-    /// The rule doesn't change the input.
-    ///
-    /// ```
-    /// use laravel::validation::{Rule, Rules, Validate};
-    /// #[derive(serde::Deserialize, Validate)]
-    /// struct Product {
-    ///     #[validate(required, decimal(2))]
-    ///     price: String,
-    /// }
-    /// let rules = Rules::new().field("price", [Rule::decimal(2)]);
-    /// ```
-    #[must_use]
-    pub const fn decimal(places: usize) -> Self {
-        Self(Kind::Decimal(places))
-    }
-
-    /// Require an inclusive range of written decimal places. Reversed ranges fail validation.
-    ///
-    /// Input handling follows [`Rule::decimal`].
-    ///
-    /// ```
-    /// use laravel::validation::{Rule, Rules};
-    /// let rules = Rules::new().field("measurement", [Rule::decimal_between(2, 4)]);
-    /// ```
-    #[must_use]
-    pub const fn decimal_between(min: usize, max: usize) -> Self {
-        Self(Kind::DecimalBetween(min, max))
-    }
-
-    /// Require an exact numeric multiple of this divisor, using decimal digits without floating-point division.
-    ///
-    /// Negative divisors are supported. Zero and nonfinite divisors fail without panicking.
-    /// Zero input is a multiple of every finite nonzero divisor.
-    ///
-    /// ```
-    /// use laravel::validation::{Rule, Rules};
-    /// let rules = Rules::new().field("price", [Rule::multiple_of(0.01)]);
-    /// ```
-    pub fn multiple_of(divisor: impl Into<Number>) -> Self {
-        Self(Kind::MultipleOf(divisor.into()))
     }
 
     /// Require a number greater than another submitted field.
@@ -837,6 +484,52 @@ impl Rule {
         Self(Kind::Lte(field.into()))
     }
 
+    /// Require exactly this many written decimal places in a numeric value.
+    ///
+    /// Numeric strings keep their trailing zeros, so `"1.50"` has two places. A leading sign is
+    /// allowed, and scientific notation fails. JSON numbers count the places of their decoded value.
+    /// The rule doesn't change the input.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules, Validate};
+    /// #[derive(serde::Deserialize, Validate)]
+    /// struct Product {
+    ///     #[validate(required, decimal(2))]
+    ///     price: String,
+    /// }
+    /// let rules = Rules::new().field("price", [Rule::decimal(2)]);
+    /// ```
+    #[must_use]
+    pub const fn decimal(places: usize) -> Self {
+        Self(Kind::Decimal(places))
+    }
+
+    /// Require an inclusive range of written decimal places. Reversed ranges fail validation.
+    ///
+    /// Input handling follows [`Rule::decimal`].
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("measurement", [Rule::decimal_between(2, 4)]);
+    /// ```
+    #[must_use]
+    pub const fn decimal_between(min: usize, max: usize) -> Self {
+        Self(Kind::DecimalBetween(min, max))
+    }
+
+    /// Require an exact numeric multiple of this divisor, using decimal digits without floating-point division.
+    ///
+    /// Negative divisors are supported. Zero and nonfinite divisors fail without panicking.
+    /// Zero input is a multiple of every finite nonzero divisor.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("price", [Rule::multiple_of(0.01)]);
+    /// ```
+    pub fn multiple_of(divisor: impl Into<Number>) -> Self {
+        Self(Kind::MultipleOf(divisor.into()))
+    }
+
     /// Require a real calendar date in `YYYY-MM-DD`, with a year from 0001 through 9999.
     ///
     /// The rule checks submitted text. Serde can then decode it into a Jiff date.
@@ -874,47 +567,6 @@ impl Rule {
         Self(Kind::DateTime)
     }
 
-    /// Require an IANA timezone name in Jiff's database. That's the system's database, or the bundled
-    /// copy when the system has none. The rule accepts aliases and `UTC`. Numeric offsets and POSIX
-    /// timezone expressions fail.
-    ///
-    /// ```
-    /// use laravel::validation::{Rule, Rules};
-    /// let rules = Rules::new().field("timezone", [Rule::required(), Rule::timezone()]);
-    /// ```
-    #[must_use]
-    pub const fn timezone() -> Self {
-        Self(Kind::Timezone)
-    }
-
-    /// Require a date or timestamp after another submitted field of the same kind.
-    ///
-    /// Both values must be calendar dates accepted by [`Rule::date`] or timestamps
-    /// accepted by [`Rule::datetime`]. Timestamps compare instants at nanosecond precision.
-    /// A calendar date compared with a timestamp fails. A value that's neither fails with the `date`
-    /// message. References are relative to the current object. Missing, null, or malformed
-    /// references fail the comparison. Arguments always name fields, never literal dates.
-    ///
-    /// ```
-    /// use laravel::validation::{Rule, Rules};
-    /// let rules = Rules::new().field("ends_on", [Rule::after("starts_on")]);
-    /// ```
-    pub fn after(field: impl Into<String>) -> Self {
-        Self(Kind::After(field.into()))
-    }
-
-    /// Require a date or timestamp equal to another submitted field of the same kind.
-    ///
-    /// References follow [`Rule::after`]. Missing, malformed or mixed-kind references fail.
-    ///
-    /// ```
-    /// use laravel::validation::{Rule, Rules};
-    /// let rules = Rules::new().field("confirmed_at", [Rule::date_equals("starts_at")]);
-    /// ```
-    pub fn date_equals(field: impl Into<String>) -> Self {
-        Self(Kind::DateEquals(field.into()))
-    }
-
     /// Require submitted text to match one of these Jiff strftime formats exactly.
     ///
     /// Each format must describe a complete calendar date or a civil time with an hour.
@@ -943,6 +595,35 @@ impl Rule {
             super::dates::formatted(format, &sample)?;
         }
         Ok(Self(Kind::DateFormat(formats)))
+    }
+
+    /// Require an IANA timezone name in Jiff's database. That's the system's database, or the bundled
+    /// copy when the system has none. The rule accepts aliases and `UTC`. Numeric offsets and POSIX
+    /// timezone expressions fail.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("timezone", [Rule::required(), Rule::timezone()]);
+    /// ```
+    #[must_use]
+    pub const fn timezone() -> Self {
+        Self(Kind::Timezone)
+    }
+
+    /// Require a date or timestamp after another submitted field of the same kind.
+    ///
+    /// Both values must be calendar dates accepted by [`Rule::date`] or timestamps
+    /// accepted by [`Rule::datetime`]. Timestamps compare instants at nanosecond precision.
+    /// A calendar date compared with a timestamp fails. A value that's neither fails with the `date`
+    /// message. References are relative to the current object. Missing, null, or malformed
+    /// references fail the comparison. Arguments always name fields, never literal dates.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("ends_on", [Rule::after("starts_on")]);
+    /// ```
+    pub fn after(field: impl Into<String>) -> Self {
+        Self(Kind::After(field.into()))
     }
 
     /// Require a date or timestamp on or after another submitted field of the same kind.
@@ -981,6 +662,33 @@ impl Rule {
         Self(Kind::BeforeOrEqual(field.into()))
     }
 
+    /// Require a date or timestamp equal to another submitted field of the same kind.
+    ///
+    /// References follow [`Rule::after`]. Missing, malformed or mixed-kind references fail.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("confirmed_at", [Rule::date_equals("starts_at")]);
+    /// ```
+    pub fn date_equals(field: impl Into<String>) -> Self {
+        Self(Kind::DateEquals(field.into()))
+    }
+
+    /// Require a single email address, including international local parts and domains.
+    ///
+    /// Display names, comments, domain literals and control characters are rejected.
+    /// The local part permits 64 UTF-8 bytes. The full address permits 254 bytes
+    /// after the rule converts its domain to ASCII for checking. The rule doesn't change the input.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("email", [Rule::required(), Rule::email()]);
+    /// ```
+    #[must_use]
+    pub const fn email() -> Self {
+        Self(Kind::Email)
+    }
+
     /// Require an absolute URL with one of the configured schemes and a host.
     ///
     /// Scheme comparisons are case-insensitive. An empty list accepts no URLs.
@@ -996,48 +704,315 @@ impl Rule {
         Self(Kind::UrlSchemes(schemes.into_iter().map(Into::into).collect()))
     }
 
-    /// Require at least this many entries in an array or object, or this many uploaded files. Other
-    /// values fail with the `array` message.
-    ///
-    /// ```
-    /// use laravel::validation::{Rule, Rules};
-    /// let rules = Rules::new().field("tags", [Rule::min_items(1), Rule::max_items(10)]);
-    /// ```
-    #[must_use]
-    pub const fn min_items(min: usize) -> Self {
-        Self(Kind::MinItems(min))
-    }
-
-    /// Allow at most this many entries in an array or object, or this many uploaded files. Other
-    /// values fail with the `array` message.
-    #[must_use]
-    pub const fn max_items(max: usize) -> Self {
-        Self(Kind::MaxItems(max))
-    }
-
-    /// Require a collection with consecutive keys starting at zero, in submitted order.
-    /// Arrays and empty objects pass. Numeric object keys must use canonical decimal text.
+    /// Require a canonical UUID of this version, from 1 through 8, or 0 for nil. `None` accepts any
+    /// version, including the nil and max UUIDs. Other version numbers fail validation without
+    /// panicking.
     ///
     /// ```
     /// use laravel::validation::{Rule, Rules, Validate};
     /// #[derive(serde::Deserialize, Validate)]
-    /// struct Tags {
-    ///     #[validate(list, each(required))]
-    ///     tags: Vec<String>,
+    /// struct Account {
+    ///     #[validate(required, uuid = 7)]
+    ///     id: uuid::Uuid,
     /// }
-    /// let rules = Rules::new().field("tags", [Rule::list()]).each_value("tags", [Rule::required()]);
+    /// let rules = Rules::new()
+    ///     .field("id", [Rule::required(), Rule::uuid(7)])
+    ///     .field("parent_id", [Rule::uuid(None)]);
     /// ```
     #[must_use]
-    pub const fn list() -> Self {
-        Self(Kind::List)
+    pub fn uuid(version: impl Into<Option<u8>>) -> Self {
+        Self(Kind::Uuid(version.into()))
     }
 
-    /// Require distinct values in a submitted array, or distinct values of an object. Comparison is
-    /// case-sensitive and keeps JSON types, so `1`, `1.0`, and `"1"` are all different. Other values
-    /// fail with the `array` message.
+    /// Require a canonical ULID, case-insensitively.
     #[must_use]
-    pub const fn distinct() -> Self {
-        Self(Kind::Distinct)
+    pub const fn ulid() -> Self {
+        Self(Kind::Ulid)
+    }
+
+    /// Require an IPv4 or IPv6 address.
+    #[must_use]
+    pub const fn ip() -> Self {
+        Self(Kind::Ip)
+    }
+
+    /// Require an IPv4 address.
+    #[must_use]
+    pub const fn ipv4() -> Self {
+        Self(Kind::Ipv4)
+    }
+
+    /// Require an IPv6 address.
+    #[must_use]
+    pub const fn ipv6() -> Self {
+        Self(Kind::Ipv6)
+    }
+
+    /// Require a MAC address with colon, hyphen, or dotted group separators.
+    #[must_use]
+    pub const fn mac_address() -> Self {
+        Self(Kind::MacAddress)
+    }
+
+    /// Require a `#` followed by 3, 4, 6, or 8 hexadecimal digits.
+    #[must_use]
+    pub const fn hex_color() -> Self {
+        Self(Kind::HexColor)
+    }
+
+    /// Require valid JSON text, including scalar JSON such as `null` or `12`.
+    #[must_use]
+    pub const fn json() -> Self {
+        Self(Kind::Json)
+    }
+
+    /// Require a string in canonical padded Base64 encoding.
+    #[must_use]
+    pub const fn base64() -> Self {
+        Self(Kind::Base64)
+    }
+
+    /// Compile a Rust regex that must match submitted string or numeric text.
+    /// A match can occur anywhere in the text. Use anchors to require a whole-value match.
+    /// Retain or clone the rule to reuse the compiled pattern.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("code", [Rule::regex(r"\A[A-Z]{3}-[0-9]{4}\z")?]);
+    /// # Ok::<(), laravel::validation::regex::Error>(())
+    /// ```
+    ///
+    /// Invalid derive patterns fail compilation:
+    ///
+    /// ```compile_fail
+    /// #[derive(laravel::validation::Validate)]
+    /// struct Input {
+    ///     #[validate(regex = "[")]
+    ///     code: String,
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns the regex compilation error for invalid or unsupported patterns.
+    pub fn regex(pattern: impl AsRef<str>) -> Result<Self, regex::Error> {
+        regex::Regex::new(pattern.as_ref()).map(Self::from)
+    }
+
+    /// Compile a Rust regex that must not match submitted string or numeric text.
+    /// Non-string, non-numeric values fail even when the pattern does not match.
+    ///
+    /// ```
+    /// use laravel::validation::Rule;
+    /// let rule = Rule::not_regex(r"(?i)admin|root")?;
+    /// # Ok::<(), laravel::validation::regex::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns the regex compilation error for invalid or unsupported patterns.
+    pub fn not_regex(pattern: impl AsRef<str>) -> Result<Self, regex::Error> {
+        regex::Regex::new(pattern.as_ref()).map(|pattern| Self(Kind::NotRegex(pattern)))
+    }
+
+    /// Require a present, non-null, nonempty value. Zero and false pass.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("name", [Rule::required(), Rule::string(), Rule::max_length(100)]);
+    /// ```
+    #[must_use]
+    pub const fn required() -> Self {
+        Self(Kind::Required)
+    }
+
+    /// Require a nonempty value if this field is submitted. Absence passes.
+    #[must_use]
+    pub const fn filled() -> Self {
+        Self(Kind::Filled)
+    }
+
+    /// Require this field to be submitted, including null or empty values.
+    #[must_use]
+    pub const fn present() -> Self {
+        Self(Kind::Present)
+    }
+
+    /// Require this field to be absent. Even a submitted null fails.
+    #[must_use]
+    pub const fn missing() -> Self {
+        Self(Kind::Missing)
+    }
+
+    /// Require an absent or empty value.
+    #[must_use]
+    pub const fn prohibited() -> Self {
+        Self(Kind::Prohibited)
+    }
+
+    /// Require `"yes"`, `"on"`, `"1"`, `1`, `true`, or `"true"`.
+    #[must_use]
+    pub const fn accepted() -> Self {
+        Self(Kind::Accepted)
+    }
+
+    /// Require `"no"`, `"off"`, `"0"`, `0`, `false`, or `"false"`.
+    #[must_use]
+    pub const fn declined() -> Self {
+        Self(Kind::Declined)
+    }
+
+    /// Require a value that no row of the model's table has in `column`, such as an email address
+    /// that no other user has. The rule queries the model's connection.
+    ///
+    /// The rule decodes the submitted value as the column's type and binds it, so form text like
+    /// `"42"` matches an integer column. In a derive attribute, the rule decodes the value as the
+    /// field's type instead, and a field whose type doesn't compare with the column's type doesn't
+    /// compile. If the value doesn't decode, the rule passes, and the field reports its type error. A value the database can't store, such as
+    /// a `u64` above `i64::MAX` on PostgreSQL, matches no row, so `unique` passes and `exists` fails
+    /// without a query. Text comparisons follow the column's collation.
+    ///
+    /// In a derive attribute, `unique(User::email, ignore = user)` calls
+    /// [`ignore_user`](super::Unique::ignore_user), and `unique(Team::name, ignore = route("team"))`
+    /// calls [`ignore_route`](super::Unique::ignore_route) for the column's model. `ignore = user("uuid")`
+    /// also calls [`ignore_column`](super::Unique::ignore_column).
+    ///
+    /// The constructor returns the [`Unique`](super::Unique) builder, so you can choose a row to
+    /// skip and filter the rows it checks. To list it with other rules, pass the rules as a tuple.
+    ///
+    /// ```no_run
+    /// # use laravel::model::model;
+    /// # #[model] pub struct User { pub id: i64, pub email: String }
+    /// use laravel::validation::{Rule, Rules};
+    ///
+    /// let rules = Rules::new().field(
+    ///     "email",
+    ///     (Rule::required(), Rule::email(), Rule::unique(User::email).ignore_user()),
+    /// );
+    /// ```
+    #[cfg(feature = "database")]
+    #[track_caller]
+    pub fn unique<M, C>(column: crate::model::Column<M, C>) -> super::Unique
+    where
+        M: crate::model::Model,
+        C: serde::de::DeserializeOwned + Into<crate::db::Value<'static>>,
+    {
+        super::Unique::new::<C>(M::META.table.to_owned(), column.name().to_owned(), M::META.connection)
+    }
+
+    /// [`Rule::unique`] for a field of type `T`, which `#[validate(unique(Model::column))]` writes, so
+    /// a field of another type than the column doesn't compile.
+    #[doc(hidden)]
+    #[cfg(feature = "database")]
+    #[track_caller]
+    pub fn __unique_field<T, M, C>(column: crate::model::Column<M, C>) -> super::Unique
+    where
+        M: crate::model::Model,
+        T: crate::model::ComparableTo<C> + serde::de::DeserializeOwned + Into<crate::db::Value<'static>>,
+    {
+        super::Unique::new::<T>(M::META.table.to_owned(), column.name().to_owned(), M::META.connection)
+    }
+
+    /// [`Rule::unique`] for a table without a model. Either name may include a schema, as in
+    /// `"app.users"`. The rule queries the default connection. `T` is the field's Rust type, which the
+    /// rule decodes the submitted value as. It isn't checked against the column's type. A table or
+    /// column name that isn't a plain identifier fails validation with a `500`.
+    ///
+    /// In a derive attribute without a column, as in `unique("posts")`, the column is the field's
+    /// Rust name. A serde rename changes only the input name. With a table name, `ignore` names the
+    /// route's model, as in `ignore = route::<Team>("team")`.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    ///
+    /// let rules = Rules::new().field("email", [Rule::unique_in::<String>("users", "email").ignore_user()]);
+    /// ```
+    #[cfg(feature = "database")]
+    #[track_caller]
+    pub fn unique_in<T>(table: impl Into<String>, column: impl Into<String>) -> super::Unique
+    where
+        T: serde::de::DeserializeOwned + Into<crate::db::Value<'static>>,
+    {
+        super::Unique::new::<T>(table.into(), column.into(), None)
+    }
+
+    /// Require a value that a row of the model's table has in `column`, such as the ID of a
+    /// category that exists. The rule queries the model's connection and decodes the value as the
+    /// column's type, as for [`Rule::unique`].
+    ///
+    /// The constructor returns the [`Exists`](super::Exists) builder, so you can filter the rows it
+    /// accepts. To list it with other rules, pass the rules as a tuple.
+    ///
+    /// ```no_run
+    /// # use laravel::model::model;
+    /// # #[model] pub struct Category { pub id: i64 }
+    /// use laravel::validation::{Rule, Rules};
+    ///
+    /// let rules = Rules::new().field("category_id", (Rule::required(), Rule::exists(Category::id)));
+    /// ```
+    ///
+    /// In a derive attribute, a field of another type than the column doesn't compile:
+    ///
+    /// ```compile_fail
+    /// # use laravel::model::model;
+    /// # #[model] pub struct Category { pub id: i64 }
+    /// #[derive(serde::Deserialize, laravel::validation::Validate)]
+    /// struct StorePost {
+    ///     #[validate(exists(Category::id))]
+    ///     category_id: String,
+    /// }
+    /// ```
+    #[cfg(feature = "database")]
+    #[track_caller]
+    pub fn exists<M, C>(column: crate::model::Column<M, C>) -> super::Exists
+    where
+        M: crate::model::Model,
+        C: serde::de::DeserializeOwned + Into<crate::db::Value<'static>>,
+    {
+        super::Exists::new::<C>(M::META.table.to_owned(), column.name().to_owned(), M::META.connection)
+    }
+
+    /// [`Rule::exists`] for a field of type `T`, which `#[validate(exists(Model::column))]` writes, so
+    /// a field of another type than the column doesn't compile.
+    #[doc(hidden)]
+    #[cfg(feature = "database")]
+    #[track_caller]
+    pub fn __exists_field<T, M, C>(column: crate::model::Column<M, C>) -> super::Exists
+    where
+        M: crate::model::Model,
+        T: crate::model::ComparableTo<C> + serde::de::DeserializeOwned + Into<crate::db::Value<'static>>,
+    {
+        super::Exists::new::<T>(M::META.table.to_owned(), column.name().to_owned(), M::META.connection)
+    }
+
+    /// [`Rule::exists`] for a table without a model. Either name may include a schema, as in
+    /// `"app.categories"`. The rule queries the default connection, as for [`Rule::unique_in`].
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    ///
+    /// let rules = Rules::new().field("category_id", [Rule::exists_in::<i64>("categories", "id")]);
+    /// ```
+    #[cfg(feature = "database")]
+    #[track_caller]
+    pub fn exists_in<T>(table: impl Into<String>, column: impl Into<String>) -> super::Exists
+    where
+        T: serde::de::DeserializeOwned + Into<crate::db::Value<'static>>,
+    {
+        super::Exists::new::<T>(table.into(), column.into(), None)
+    }
+
+    /// Require the logged-in user's password, such as on a form that changes it. Guests fail.
+    ///
+    /// The rule checks the session guard's user, so it reads the request. Validate it with
+    /// [`Valid`](super::Valid), [`Request::validate`](crate::http::Request::validate), or
+    /// [`Request::validate_with`](crate::http::Request::validate_with).
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("current_password", [Rule::required(), Rule::current_password()]);
+    /// ```
+    #[must_use]
+    pub const fn current_password() -> Self {
+        Self(Kind::CurrentPassword)
     }
 
     /// Require an uploaded file. The file rules check the request's files under the field's name,
@@ -1104,32 +1079,194 @@ impl Rule {
         Self(Kind::MaxKilobytes(max))
     }
 
-    /// Allow only these literal keys in a submitted object or array.
+    /// Require this field when another field matches a value.
     ///
-    /// Keys containing dots or asterisks are ordinary names, not paths or wildcards.
-    /// Array indices use canonical decimal strings. An empty allowlist accepts only
-    /// empty collections. Custom messages can use `:values` and `:unexpected`.
+    /// String values match exactly. Boolean and numeric expectations also
+    /// accept input that the request decoder can read as that scalar type, such as `"1"` for `1`.
+    /// The rule passes when the other field is missing. The other `_if` and `_unless` rules treat a
+    /// missing field as null.
     ///
     /// ```
+    /// # async fn example() -> laravel::Result<()> {
     /// use laravel::validation::{Rule, Rules};
-    /// let rules = Rules::new().field("preferences", [Rule::allowed_keys(["theme", "locale"])]);
+    /// use serde_json::json;
+    /// let rules = Rules::new().nullable("address")
+    ///     .field("address", [Rule::required_if("delivery", "ship")]);
+    /// let input = serde_json::from_value(json!({"delivery":"ship"}))?;
+    /// assert!(rules.validate(&input).await.is_err());
+    /// # Ok(())
+    /// # }
     /// ```
-    pub fn allowed_keys(keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::AllowedKeys(keys.into_iter().map(Into::into).collect()))
+    pub fn required_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self(Kind::RequiredIf {
+            field: field.into(),
+            value: value.into().0,
+        })
     }
 
-    /// Require these literal keys to exist in a submitted object or array.
-    ///
-    /// Null and blank values still count as present keys. Comparison follows
-    /// [`Rule::allowed_keys`]. An empty requirement list accepts any collection.
-    /// This ordinary rule skips missing fields. Use [`Rule::required`] to require the field.
+    /// Require a nonempty value unless another field matches. Comparison follows [`Rule::required_if`].
+    pub fn required_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self(Kind::RequiredUnless {
+            field: field.into(),
+            value: value.into().0,
+        })
+    }
+
+    /// Require this field when any of the named fields contains a nonempty value.
+    pub fn required_with(fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Kind::RequiredWith(fields.into_iter().map(Into::into).collect()))
+    }
+
+    /// Require a nonempty value when all referenced fields are nonempty.
+    pub fn required_with_all(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Kind::RequiredWithAll(values.into_iter().map(Into::into).collect()))
+    }
+
+    /// Require a nonempty value when any referenced field is empty or absent.
+    pub fn required_without(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Kind::RequiredWithout(values.into_iter().map(Into::into).collect()))
+    }
+
+    /// Require a nonempty value when all referenced fields are empty or absent.
+    pub fn required_without_all(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Kind::RequiredWithoutAll(values.into_iter().map(Into::into).collect()))
+    }
+
+    /// Require a nonempty value when another field is accepted.
+    pub fn required_if_accepted(field: impl Into<String>) -> Self {
+        Self(Kind::RequiredIfAccepted(field.into()))
+    }
+
+    /// Require a nonempty value when another field is declined.
+    pub fn required_if_declined(field: impl Into<String>) -> Self {
+        Self(Kind::RequiredIfDeclined(field.into()))
+    }
+
+    /// Reject a nonempty value when another field matches a value.
+    /// Comparison follows [`Rule::required_if`].
+    pub fn prohibited_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self(Kind::ProhibitedIf {
+            field: field.into(),
+            value: value.into().0,
+        })
+    }
+
+    /// Require an empty value unless another field matches. Comparison follows [`Rule::required_if`].
+    pub fn prohibited_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self(Kind::ProhibitedUnless {
+            field: field.into(),
+            value: value.into().0,
+        })
+    }
+
+    /// Require an empty value when another field is accepted.
+    pub fn prohibited_if_accepted(field: impl Into<String>) -> Self {
+        Self(Kind::ProhibitedIfAccepted(field.into()))
+    }
+
+    /// Require an empty value when another field is declined.
+    pub fn prohibited_if_declined(field: impl Into<String>) -> Self {
+        Self(Kind::ProhibitedIfDeclined(field.into()))
+    }
+
+    /// Require referenced fields to be empty when this field is nonempty.
+    pub fn prohibits(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Kind::Prohibits(values.into_iter().map(Into::into).collect()))
+    }
+
+    /// Require acceptance when another field matches. Comparison follows [`Rule::required_if`].
+    pub fn accepted_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self(Kind::AcceptedIf {
+            field: field.into(),
+            value: value.into().0,
+        })
+    }
+
+    /// Require decline when another field matches. Comparison follows [`Rule::required_if`].
+    pub fn declined_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self(Kind::DeclinedIf {
+            field: field.into(),
+            value: value.into().0,
+        })
+    }
+
+    /// Require presence when another field matches. Comparison follows [`Rule::required_if`].
+    pub fn present_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self(Kind::PresentIf {
+            field: field.into(),
+            value: value.into().0,
+        })
+    }
+
+    /// Require presence unless another field matches. Comparison follows [`Rule::required_if`].
+    pub fn present_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self(Kind::PresentUnless {
+            field: field.into(),
+            value: value.into().0,
+        })
+    }
+
+    /// Require presence when any referenced field is submitted.
+    pub fn present_with(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Kind::PresentWith(values.into_iter().map(Into::into).collect()))
+    }
+
+    /// Require presence when all referenced fields are submitted.
+    pub fn present_with_all(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Kind::PresentWithAll(values.into_iter().map(Into::into).collect()))
+    }
+
+    /// Require absence when another field matches. Comparison follows [`Rule::required_if`].
+    pub fn missing_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self(Kind::MissingIf {
+            field: field.into(),
+            value: value.into().0,
+        })
+    }
+
+    /// Require absence unless another field matches. Comparison follows [`Rule::required_if`].
+    pub fn missing_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self(Kind::MissingUnless {
+            field: field.into(),
+            value: value.into().0,
+        })
+    }
+
+    /// Require absence when any referenced field is submitted.
+    pub fn missing_with(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Kind::MissingWith(values.into_iter().map(Into::into).collect()))
+    }
+
+    /// Require absence when all referenced fields are submitted.
+    pub fn missing_with_all(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Kind::MissingWithAll(values.into_iter().map(Into::into).collect()))
+    }
+
+    /// Require at least this many entries in an array or object, or this many uploaded files. Other
+    /// values fail with the `array` message.
     ///
     /// ```
     /// use laravel::validation::{Rule, Rules};
-    /// let rules = Rules::new().field("preferences", [Rule::required(), Rule::required_keys(["theme"])]);
+    /// let rules = Rules::new().field("tags", [Rule::min_items(1), Rule::max_items(10)]);
     /// ```
-    pub fn required_keys(keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::RequiredKeys(keys.into_iter().map(Into::into).collect()))
+    #[must_use]
+    pub const fn min_items(min: usize) -> Self {
+        Self(Kind::MinItems(min))
+    }
+
+    /// Allow at most this many entries in an array or object, or this many uploaded files. Other
+    /// values fail with the `array` message.
+    #[must_use]
+    pub const fn max_items(max: usize) -> Self {
+        Self(Kind::MaxItems(max))
+    }
+
+    /// Require distinct values in a submitted array, or distinct values of an object. Comparison is
+    /// case-sensitive and keeps JSON types, so `1`, `1.0`, and `"1"` are all different. Other values
+    /// fail with the `array` message.
+    #[must_use]
+    pub const fn distinct() -> Self {
+        Self(Kind::Distinct)
     }
 
     /// Require every configured value to appear in a submitted collection.
@@ -1162,46 +1299,49 @@ impl Rule {
         ))
     }
 
-    /// Require a scalar whose text representation is one of these choices.
-    pub fn one_of(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::OneOf(values.into_iter().map(Into::into).collect()))
+    /// Require a collection with consecutive keys starting at zero, in submitted order.
+    /// Arrays and empty objects pass. Numeric object keys must use canonical decimal text.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules, Validate};
+    /// #[derive(serde::Deserialize, Validate)]
+    /// struct Tags {
+    ///     #[validate(list, each(required))]
+    ///     tags: Vec<String>,
+    /// }
+    /// let rules = Rules::new().field("tags", [Rule::list()]).each_value("tags", [Rule::required()]);
+    /// ```
+    #[must_use]
+    pub const fn list() -> Self {
+        Self(Kind::List)
     }
 
-    /// Reject scalars whose text representation is one of these choices.
-    pub fn not_one_of(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::NotOneOf(values.into_iter().map(Into::into).collect()))
+    /// Allow only these literal keys in a submitted object or array.
+    ///
+    /// Keys containing dots or asterisks are ordinary names, not paths or wildcards.
+    /// Array indices use canonical decimal strings. An empty allowlist accepts only
+    /// empty collections. Custom messages can use `:values` and `:unexpected`.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("preferences", [Rule::allowed_keys(["theme", "locale"])]);
+    /// ```
+    pub fn allowed_keys(keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Kind::AllowedKeys(keys.into_iter().map(Into::into).collect()))
     }
 
-    /// Require a nonempty value when another field is accepted.
-    pub fn required_if_accepted(field: impl Into<String>) -> Self {
-        Self(Kind::RequiredIfAccepted(field.into()))
-    }
-
-    /// Require a nonempty value when another field is declined.
-    pub fn required_if_declined(field: impl Into<String>) -> Self {
-        Self(Kind::RequiredIfDeclined(field.into()))
-    }
-
-    /// Require an empty value when another field is accepted.
-    pub fn prohibited_if_accepted(field: impl Into<String>) -> Self {
-        Self(Kind::ProhibitedIfAccepted(field.into()))
-    }
-
-    /// Require an empty value when another field is declined.
-    pub fn prohibited_if_declined(field: impl Into<String>) -> Self {
-        Self(Kind::ProhibitedIfDeclined(field.into()))
-    }
-
-    /// Require the same submitted value as another field, compared without converting types, so
-    /// `1` and `"1"` differ. A missing field counts as null.
-    pub fn same(field: impl Into<String>) -> Self {
-        Self(Kind::Same(field.into()))
-    }
-
-    /// Require a different submitted value from another field. Passes when the other field is
-    /// missing.
-    pub fn different(field: impl Into<String>) -> Self {
-        Self(Kind::Different(field.into()))
+    /// Require these literal keys to exist in a submitted object or array.
+    ///
+    /// Null and blank values still count as present keys. Comparison follows
+    /// [`Rule::allowed_keys`]. An empty requirement list accepts any collection.
+    /// This ordinary rule skips missing fields. Use [`Rule::required`] to require the field.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("preferences", [Rule::required(), Rule::required_keys(["theme"])]);
+    /// ```
+    pub fn required_keys(keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Kind::RequiredKeys(keys.into_iter().map(Into::into).collect()))
     }
 
     /// Wrap an application or package rule for use in a [`Rules`](super::Rules) builder.
@@ -1244,146 +1384,6 @@ impl Rule {
             rule: Arc::new(rule),
             name: Some(name),
         }))
-    }
-
-    /// Require a value that no row of the model's table has in `column`, such as an email address
-    /// that no other user has. The rule queries the model's connection.
-    ///
-    /// The rule decodes the submitted value as the column's type and binds it, so form text like
-    /// `"42"` matches an integer column. In a derive attribute, the rule decodes the value as the
-    /// field's type instead, and a field whose type doesn't compare with the column's type doesn't
-    /// compile. If the value doesn't decode, the rule passes, and the field reports its type error. A value the database can't store, such as
-    /// a `u64` above `i64::MAX` on PostgreSQL, matches no row, so `unique` passes and `exists` fails
-    /// without a query. Text comparisons follow the column's collation.
-    ///
-    /// In a derive attribute, `unique(User::email, ignore = user)` calls
-    /// [`ignore_user`](super::Unique::ignore_user), and `unique(Team::name, ignore = route("team"))`
-    /// calls [`ignore_route`](super::Unique::ignore_route) for the column's model. `ignore = user("uuid")`
-    /// also calls [`ignore_column`](super::Unique::ignore_column).
-    ///
-    /// The constructor returns the [`Unique`](super::Unique) builder, so you can choose a row to
-    /// skip and filter the rows it checks. To list it with other rules, pass the rules as a tuple.
-    ///
-    /// ```no_run
-    /// # use laravel::model::model;
-    /// # #[model] #[derive(Clone)] pub struct User { pub id: i64, pub email: String }
-    /// use laravel::validation::{Rule, Rules};
-    ///
-    /// let rules = Rules::new().field(
-    ///     "email",
-    ///     (Rule::required(), Rule::email(), Rule::unique(User::email).ignore_user()),
-    /// );
-    /// ```
-    #[cfg(feature = "database")]
-    #[track_caller]
-    pub fn unique<M, C>(column: crate::model::Column<M, C>) -> super::Unique
-    where
-        M: crate::model::Model,
-        C: serde::de::DeserializeOwned + Into<crate::db::Value<'static>>,
-    {
-        super::Unique::new::<C>(M::META.table.to_owned(), column.name().to_owned(), M::META.connection)
-    }
-
-    /// [`Rule::unique`] for a field of type `T`, which `#[validate(unique(Model::column))]` writes, so
-    /// a field of another type than the column doesn't compile.
-    #[doc(hidden)]
-    #[cfg(feature = "database")]
-    #[track_caller]
-    pub fn __unique_field<T, M, C>(column: crate::model::Column<M, C>) -> super::Unique
-    where
-        M: crate::model::Model,
-        T: crate::model::ComparableTo<C> + serde::de::DeserializeOwned + Into<crate::db::Value<'static>>,
-    {
-        super::Unique::new::<T>(M::META.table.to_owned(), column.name().to_owned(), M::META.connection)
-    }
-
-    /// [`Rule::unique`] for a table without a model. Either name may include a schema, as in
-    /// `"app.users"`. The rule queries the default connection. `T` is the field's Rust type, which the
-    /// rule decodes the submitted value as. It isn't checked against the column's type. A table or
-    /// column name that isn't a plain identifier fails validation with a `500`.
-    ///
-    /// In a derive attribute without a column, as in `unique("posts")`, the column is the field's
-    /// Rust name. A serde rename changes only the input name. With a table name, `ignore` names the
-    /// route's model, as in `ignore = route::<Team>("team")`.
-    ///
-    /// ```
-    /// use laravel::validation::{Rule, Rules};
-    ///
-    /// let rules = Rules::new().field("email", [Rule::unique_in::<String>("users", "email").ignore_user()]);
-    /// ```
-    #[cfg(feature = "database")]
-    #[track_caller]
-    pub fn unique_in<T>(table: impl Into<String>, column: impl Into<String>) -> super::Unique
-    where
-        T: serde::de::DeserializeOwned + Into<crate::db::Value<'static>>,
-    {
-        super::Unique::new::<T>(table.into(), column.into(), None)
-    }
-
-    /// Require a value that a row of the model's table has in `column`, such as the ID of a
-    /// category that exists. The rule queries the model's connection and decodes the value as the
-    /// column's type, as for [`Rule::unique`].
-    ///
-    /// The constructor returns the [`Exists`](super::Exists) builder, so you can filter the rows it
-    /// accepts. To list it with other rules, pass the rules as a tuple.
-    ///
-    /// ```no_run
-    /// # use laravel::model::model;
-    /// # #[model] #[derive(Clone)] pub struct Category { pub id: i64 }
-    /// use laravel::validation::{Rule, Rules};
-    ///
-    /// let rules = Rules::new().field("category_id", (Rule::required(), Rule::exists(Category::id)));
-    /// ```
-    ///
-    /// In a derive attribute, a field of another type than the column doesn't compile:
-    ///
-    /// ```compile_fail
-    /// # use laravel::model::model;
-    /// # #[model] #[derive(Clone)] pub struct Category { pub id: i64 }
-    /// #[derive(serde::Deserialize, laravel::validation::Validate)]
-    /// struct StorePost {
-    ///     #[validate(exists(Category::id))]
-    ///     category_id: String,
-    /// }
-    /// ```
-    #[cfg(feature = "database")]
-    #[track_caller]
-    pub fn exists<M, C>(column: crate::model::Column<M, C>) -> super::Exists
-    where
-        M: crate::model::Model,
-        C: serde::de::DeserializeOwned + Into<crate::db::Value<'static>>,
-    {
-        super::Exists::new::<C>(M::META.table.to_owned(), column.name().to_owned(), M::META.connection)
-    }
-
-    /// [`Rule::exists`] for a field of type `T`, which `#[validate(exists(Model::column))]` writes, so
-    /// a field of another type than the column doesn't compile.
-    #[doc(hidden)]
-    #[cfg(feature = "database")]
-    #[track_caller]
-    pub fn __exists_field<T, M, C>(column: crate::model::Column<M, C>) -> super::Exists
-    where
-        M: crate::model::Model,
-        T: crate::model::ComparableTo<C> + serde::de::DeserializeOwned + Into<crate::db::Value<'static>>,
-    {
-        super::Exists::new::<T>(M::META.table.to_owned(), column.name().to_owned(), M::META.connection)
-    }
-
-    /// [`Rule::exists`] for a table without a model. Either name may include a schema, as in
-    /// `"app.categories"`. The rule queries the default connection, as for [`Rule::unique_in`].
-    ///
-    /// ```
-    /// use laravel::validation::{Rule, Rules};
-    ///
-    /// let rules = Rules::new().field("category_id", [Rule::exists_in::<i64>("categories", "id")]);
-    /// ```
-    #[cfg(feature = "database")]
-    #[track_caller]
-    pub fn exists_in<T>(table: impl Into<String>, column: impl Into<String>) -> super::Exists
-    where
-        T: serde::de::DeserializeOwned + Into<crate::db::Value<'static>>,
-    {
-        super::Exists::new::<T>(table.into(), column.into(), None)
     }
 
     /// The type check the derive gives a `String` field without a `string` rule. It leaves null to

@@ -19,7 +19,7 @@
 //! # }
 //! ```
 //!
-//! See [Dates and time](https://github.com/laravel/rust-framework/blob/main/docs/time.md).
+//! See [Dates and time](https://github.com/laravel/rust-framework/blob/1.x/docs/time.md).
 
 pub use jiff::{
     Error, RoundMode, SignedDuration, SignedDurationRound, Span, SpanArithmetic, SpanCompare, SpanFieldwise,

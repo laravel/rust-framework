@@ -12,7 +12,7 @@ use super::lock::Lock;
 use super::store::ErasedStore;
 use crate::clock::exact_duration;
 use crate::context::Context;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::foundation::logging::duration_ms;
 
 const TARGET: &str = crate::foundation::logging::CACHE_TARGET;
@@ -118,7 +118,7 @@ impl Repository {
             return Ok(None);
         };
 
-        Ok(Some(serde_json::from_str(&value)?))
+        Ok(Some(self.decode(key, &value)?))
     }
 
     /// Whether a key has a value that hasn't expired.
@@ -160,7 +160,8 @@ impl Repository {
         self.read_many(&keys, |_| true)
             .await?
             .into_iter()
-            .map(|value| Ok(value.map(|value| serde_json::from_str(&value)).transpose()?))
+            .zip(&keys)
+            .map(|(value, key)| value.map(|value| self.decode(key, &value)).transpose())
             .collect()
     }
 
@@ -206,7 +207,7 @@ impl Repository {
             return Ok(());
         }
 
-        let value = serde_json::to_string(&value)?;
+        let value = self.encode(key, value)?;
 
         let started = Instant::now();
         let prefixed = self.key(key);
@@ -247,7 +248,7 @@ impl Repository {
         let ttl = exact_duration(ttl);
         let values = values
             .into_iter()
-            .map(|(key, value)| Ok((key.as_ref().to_owned(), serde_json::to_string(&value)?)))
+            .map(|(key, value)| Ok((key.as_ref().to_owned(), self.encode(key.as_ref(), value)?)))
             .collect::<Result<Vec<_>>>()?;
         if ttl.is_zero() {
             for (key, _) in &values {
@@ -298,7 +299,7 @@ impl Repository {
             return Ok(false);
         }
 
-        let value = serde_json::to_string(&value)?;
+        let value = self.encode(key, value)?;
 
         let started = Instant::now();
         let prefixed = self.key(key);
@@ -419,10 +420,7 @@ impl Repository {
     /// Panics outside an application context.
     pub async fn decrement(&self, key: &str, by: i64) -> Result<Option<i64>> {
         let Some(by) = by.checked_neg() else {
-            return Err(crate::abort_with(
-                500,
-                format!("decrementing `{key}` by {by} overflows"),
-            ));
+            return Err(crate::error::fail(format!("decrementing `{key}` by {by} overflows")));
         };
 
         self.increment(key, by).await
@@ -599,7 +597,7 @@ impl Repository {
         }
 
         let value = callback().await?;
-        self.put_flexible(key, serde_json::to_string(&value)?, stale).await?;
+        self.put_flexible(key, self.encode(key, &value)?, stale).await?;
 
         Ok(value)
     }
@@ -682,6 +680,24 @@ impl Repository {
 
     fn key(&self, key: &str) -> String {
         format!("{}{key}", self.prefix)
+    }
+
+    fn encode(&self, key: &str, value: impl Serialize) -> Result<String> {
+        serde_json::to_string(&value).map_err(|error| {
+            Error::from(error).context(format!(
+                "the value for `{key}` in cache store `{}` can't be cached",
+                self.name
+            ))
+        })
+    }
+
+    fn decode<T: DeserializeOwned>(&self, key: &str, value: &str) -> Result<T> {
+        serde_json::from_str(value).map_err(|error| {
+            Error::from(error).context(format!(
+                "the cached value of `{key}` in cache store `{}` can't be read",
+                self.name
+            ))
+        })
     }
 
     async fn read(&self, key: &str) -> Result<Option<String>> {
@@ -835,7 +851,7 @@ impl Repository {
                     return Ok(());
                 }
 
-                let value = serde_json::to_string(&callback().await?)?;
+                let value = repository.encode(&key, callback().await?)?;
                 repository.put_flexible(&key, value, stale).await
             })
             .await?;

@@ -56,7 +56,7 @@ Each method's second argument is the notifiable that receives the message, here 
 
 Laravel calls these methods once for each notifiable, in the code that sends the notification, even when you queue it. URLs, configuration, and [context values](context.md) come from that code. The methods can't be `async`, so load what they need before you send. A method that can fail, such as one that builds a route URL, may return a `laravel::Result` of its message instead. An error fails the send before any message goes out.
 
-Laravel builds every message before the send's `await` finishes, so a notification may borrow its data, as in `InvoicePaid<'a> { invoice: &'a Invoice }`.
+A notification owns its data, as a [mailable](mail.md#writing-mailables) does, so the [fake](#testing) can keep it for your tests. When you still need a value after sending, clone it into the notification, as in `InvoicePaid { invoice: invoice.clone() }`.
 
 <a name="mail-messages"></a>
 ### Mail messages
@@ -330,14 +330,15 @@ async fn paying_an_invoice_notifies_the_customer(app: Application) -> laravel::R
 
     app.post(format!("/invoices/{}/pay", invoice.id)).await.assert_redirect();
 
-    notifications.assert_sent_to::<InvoicePaid>(&user);
-    notifications.assert_sent_to_where::<InvoicePaid>(&user, |sent| sent.sms().is_none());
+    notifications.assert_sent_to_where::<InvoicePaid>(&user, |sent| {
+        sent.notification().invoice.id == invoice.id && sent.sms().is_none()
+    });
 
     Ok(())
 }
 ```
 
-The fake records one `SentNotification` for each notifiable and passes it to predicates. `mail()` returns the rendered email, `sms()` the text message, and `message::<Slack>()` or `message::<Discord>()` the message on that channel. Each returns `None` when the notifiable didn't receive the channel, as Taylor, with no phone number, didn't receive the text message above.
+The fake keeps each notification with the messages it built, one `SentNotification` for each notifiable, and passes it to predicates. `notification()` returns the notification you sent, so you may compare its fields with your test's data. `mail()` returns the rendered email, `mailable::<InvoicePaidEmail>()` the mailable that built it, `sms()` the text message, and `message::<Slack>()` or `message::<Discord>()` the message on that channel. Each of those returns `None` when the notifiable didn't receive the channel, as Taylor, with no phone number, didn't receive the text message above.
 
 If your handler also tells the customer's team, create the team in the test and check its Slack message:
 
@@ -365,7 +366,7 @@ The fake has these assertions:
 | `assert_sent_times::<T>(count)` | Notifications of type `T` reached exactly `count` notifiables |
 | `assert_not_sent::<T>()` | No notification of type `T` was sent or queued |
 | `assert_nothing_sent()` | No notification was sent or queued |
-| `sent::<T>()` | Each `SentNotification` of type `T`, in order |
+| `sent::<T>()` | Each `SentNotification` of type `T` with its notification, in order |
 
 The fake records sent and queued notifications alike. `SentNotification::queued()` tells them apart.
 

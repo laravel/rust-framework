@@ -6,8 +6,8 @@
 //! application or runs a console command, and [`create`](ApplicationBuilder::create) builds it
 //! for tests. [`ServiceProvider`] lets a package register services and routes of its own.
 //!
-//! See [Request lifecycle](https://github.com/laravel/rust-framework/blob/main/docs/lifecycle.md)
-//! and [Service providers](https://github.com/laravel/rust-framework/blob/main/docs/providers.md).
+//! See [Request lifecycle](https://github.com/laravel/rust-framework/blob/1.x/docs/lifecycle.md)
+//! and [Service providers](https://github.com/laravel/rust-framework/blob/1.x/docs/providers.md).
 
 mod boot;
 mod commands;
@@ -180,7 +180,7 @@ impl Application {
 
         match self.shared.services.resolve().await.map(Inject::from) {
             Ok(service) => service,
-            Err(error) => panic!("{error}"),
+            Err(error) => panic!("{error:#}"),
         }
     }
 

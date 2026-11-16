@@ -1,4 +1,4 @@
-# Database: migrations
+# Database: Migrations
 
 - [Introduction](#introduction)
 - [Generating migrations](#generating-migrations)

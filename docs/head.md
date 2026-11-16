@@ -1,4 +1,4 @@
-# Head metadata
+# Head Metadata
 
 - [Introduction](#introduction)
 - [Rendering the head](#rendering-the-head)

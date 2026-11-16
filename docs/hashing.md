@@ -79,7 +79,6 @@ use laravel::hash::PasswordHash;
 use laravel::model::model;
 
 #[model]
-#[derive(Clone, Debug, Serialize)]
 pub struct User {
     pub id: i64,
     pub name: String,

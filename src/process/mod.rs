@@ -3,7 +3,7 @@
 //! [`run`] runs a command and waits for its [`ProcessResult`]. [`Process`] sets options first,
 //! and [`Process::start`] returns a [`RunningProcess`] you can read from, signal, or stop while it
 //! runs. [`fake`] replaces processes in tests. The
-//! [processes guide](https://github.com/laravel/rust-framework/blob/main/docs/processes.md)
+//! [processes guide](https://github.com/laravel/rust-framework/blob/1.x/docs/processes.md)
 //! walks through each of these.
 //!
 //! Commands are lists of arguments, passed to the program without a shell, so input can't change
@@ -567,7 +567,7 @@ pub enum OutputKind {
 
 fn spawn(invocation: &Invocation) -> Result<tokio::process::Child> {
     if invocation.program.is_empty() {
-        return Err(crate::abort_with(500, "a process needs a program to run"));
+        return Err(crate::error::fail("a process needs a program to run"));
     }
 
     let mut command = if invocation.shell {

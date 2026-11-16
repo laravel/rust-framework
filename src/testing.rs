@@ -28,7 +28,7 @@
 //! # }
 //! ```
 //!
-//! The [testing guide](https://github.com/laravel/rust-framework/blob/main/docs/testing.md)
+//! The [testing guide](https://github.com/laravel/rust-framework/blob/1.x/docs/testing.md)
 //! covers configuration, database refreshing, and fakes.
 
 mod console;

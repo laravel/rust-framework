@@ -38,13 +38,10 @@ impl Make {
     async fn handle(self, console: &mut Console) -> Result<()> {
         let name = self.name.snake();
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(crate::abort_with(
-                500,
-                format!(
-                    "migration name `{}` can only have letters, digits and underscores",
-                    self.name
-                ),
-            ));
+            return Err(crate::error::fail(format!(
+                "migration name `{}` can only have letters, digits and underscores",
+                self.name
+            )));
         }
 
         let stub = match (self.table, self.create) {
@@ -310,14 +307,11 @@ async fn create_missing_database(
     };
     if !force {
         if console.no_interaction {
-            return Err(crate::abort_with(
-                500,
-                format!(
-                    "database `{}` doesn't exist on the `{}` connection; use `--force` to create it",
-                    missing.name,
-                    migrator.connection.name()
-                ),
-            ));
+            return Err(crate::error::fail(format!(
+                "database `{}` doesn't exist on the `{}` connection; use `--force` to create it",
+                missing.name,
+                migrator.connection.name()
+            )));
         }
         console.warn(format!(
             "The database `{}` doesn't exist on the `{}` connection.",

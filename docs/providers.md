@@ -1,4 +1,4 @@
-# Service providers
+# Service Providers
 
 - [Introduction](#introduction)
 - [Writing service providers](#writing-service-providers)

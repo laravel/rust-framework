@@ -6,6 +6,7 @@ use laravel::Application;
 use laravel::config::Env;
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, Driver};
+use laravel::model::model;
 use laravel::testing::{DatabaseAssertion, InteractsWithDatabase};
 use serde_json::json;
 
@@ -214,6 +215,39 @@ async fn assertions_read_the_named_connection(app: Application) -> laravel::Resu
         failure(app.assert_database_count("audits", 1))
             .await
             .starts_with("the `audits` table couldn't be read: ")
+    );
+
+    Ok(())
+}
+
+#[model]
+pub struct Audit {
+    pub id: i64,
+    pub event: String,
+}
+
+#[laravel::test(app = sqlite)]
+async fn model_assertions_read_the_connection_the_model_came_from(app: Application) -> laravel::Result<()> {
+    for connection in ["primary", "reporting"] {
+        db::connection(connection)?
+            .query("CREATE TABLE audits (id BIGINT NOT NULL, event TEXT NOT NULL)")
+            .statement()
+            .await?;
+    }
+    db::connection("reporting")?
+        .query("INSERT INTO audits VALUES (1, 'imported')")
+        .statement()
+        .await?;
+    let audit = Audit::query()
+        .connection("reporting")
+        .find(1)
+        .await?
+        .expect("the reporting connection has audit 1");
+
+    app.assert_model_exists(&audit).await;
+    assert_eq!(
+        failure(app.assert_model_missing(&audit)).await,
+        r#"expected the `audits` table on the `reporting` connection to have no row matching {"id":1}, but it has 1 row matching"#
     );
 
     Ok(())

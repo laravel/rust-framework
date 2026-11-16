@@ -4,7 +4,7 @@
 //! This module provides the [`Middleware`] trait for sharing props and configuring pages,
 //! [`render`], [`flash`], and [`location`] for handlers, prop helpers such as [`lazy`] and
 //! [`defer`], and live props with [`on`]. See the
-//! [Inertia guide](https://github.com/laravel/rust-framework/blob/main/docs/inertia.md).
+//! [Inertia guide](https://github.com/laravel/rust-framework/blob/1.x/docs/inertia.md).
 //!
 //! Add a `HandleInertiaRequests` middleware to the `web` group:
 //!
@@ -245,12 +245,8 @@ pub fn render(component: impl Into<String>, props: impl IntoProps) -> Result<Res
 pub fn flash(key: impl Into<String>, value: impl serde::Serialize) -> Result<()> {
     let inertia = current("laravel::inertia::flash()")?;
     let key = key.into();
-    let value = serde_json::to_value(value).map_err(|error| {
-        crate::abort_with(
-            500,
-            format!("the Inertia flash data `{key}` can't be serialized: {error}"),
-        )
-    })?;
+    let value = serde_json::to_value(value)
+        .map_err(|error| crate::error::fail(format!("the Inertia flash data `{key}` can't be serialized: {error}")))?;
 
     inertia.flash(key, value);
     Ok(())
@@ -310,13 +306,10 @@ pub fn on<E: Broadcast>(event: &E) -> Result<Vec<LiveListener>> {
     let channels = event.broadcast_on()?;
 
     if channels.is_empty() {
-        return Err(crate::abort_with(
-            500,
-            format!(
-                "the `{}` event broadcasts on no channels, so a live prop can't listen for it: return its channels from `broadcast_on`, or name one with `inertia::on_channel`",
-                type_name::<E>()
-            ),
-        ));
+        return Err(crate::error::fail(format!(
+            "the `{}` event broadcasts on no channels, so a live prop can't listen for it: return its channels from `broadcast_on`, or name one with `inertia::on_channel`",
+            type_name::<E>()
+        )));
     }
 
     let name = event.broadcast_as();
@@ -365,10 +358,9 @@ impl From<Channel> for LiveChannel {
 #[track_caller]
 fn current(helper: &str) -> Result<Inertia> {
     Context::expect(helper).inertia().ok_or_else(|| {
-        crate::abort_with(
-            http::StatusCode::INTERNAL_SERVER_ERROR,
-            format!("`{helper}` needs Inertia's middleware: use it in routes of the `web` group, which has it"),
-        )
+        crate::error::fail(format!(
+            "`{helper}` needs Inertia's middleware: use it in routes of the `web` group, which has it"
+        ))
     })
 }
 
@@ -397,6 +389,7 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
             .session(|parts| parts.extensions.get::<crate::session::Session>().cloned());
         let shared = middleware.share(&request).await?;
         let error_page = middleware.error_page().map(str::to_owned);
+        let session = request.extension::<crate::session::Session>().cloned();
 
         let handled = OnceLock::new();
         let handled = &handled;
@@ -455,6 +448,13 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
         }
 
         let mut response = crate::http::Response::from_http(response.unwrap_or_else(|never| match never {}));
+        // A version reload renders no page, so keep the flash data for the full page load that follows...
+        if response.status() == http::StatusCode::CONFLICT
+            && response.headers().contains_key(::inertia::header::VERSION)
+            && let Some(session) = &session
+        {
+            session.reflash();
+        }
         if let Some(flash) = flashed.get().cloned() {
             response.extensions_mut().insert(flash);
         }

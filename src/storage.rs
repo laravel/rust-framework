@@ -5,7 +5,7 @@
 //! default disk, which `FILESYSTEM_DISK` names, and [`disk`] picks another disk by name. A [`Disk`]
 //! reads and writes files, streams them to other disks, and serves them as
 //! [downloads](Disk::download) or through [URLs](Disk::url). The
-//! [file storage guide](https://github.com/laravel/rust-framework/blob/main/docs/filesystem.md)
+//! [file storage guide](https://github.com/laravel/rust-framework/blob/1.x/docs/filesystem.md)
 //! covers configuration, uploads, and testing.
 //!
 //! ```no_run

@@ -137,10 +137,12 @@ impl<'c> AnyQuery<'c> {
     }
 
     /// Map rows with [`FromRow`], reporting mapping errors at the query's call site instead of inside the mapping code.
-    fn row_mapper<T: FromRow>(&self) -> impl Fn(&AnyRow) -> Result<T> + Send + 'static {
+    pub(crate) fn row_mapper<T: FromRow>(&self) -> impl Fn(&AnyRow) -> Result<T> + Send + use<T> {
         let location = dispatch!(self, AnyQuery, query => Some(query.location()), _error => None);
+        let connection: Option<std::sync::Arc<str>> =
+            dispatch!(self, AnyQuery, query => Some(query.connection_name()), _error => None);
         move |row| {
-            T::from_row(row).map_err(|error| match location {
+            super::row::read(row, connection.as_ref()).map_err(|error| match location {
                 Some(location) => error.at(location),
                 None => error,
             })

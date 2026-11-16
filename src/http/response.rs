@@ -76,8 +76,8 @@ impl HeaderTarget for Response {
         self.0.headers_mut()
     }
 
-    fn fail(&mut self, failure: String) {
-        self.0 = crate::abort_with(500, failure).into_response();
+    fn fail(&mut self, failure: crate::Error) {
+        self.0 = failure.into_response();
     }
 }
 

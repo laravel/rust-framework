@@ -21,10 +21,8 @@ async fn initialization_runs_on_each_physical_connection_and_replacement() -> la
                 .initialize("INSERT INTO session_policy VALUES (42)"),
         )?
         .typed::<Sqlite>()?;
-    let pool = connection.pool().await?;
-    assert_eq!(pool.size(), 0);
-    let mut first = pool.acquire().await?;
-    let mut second = pool.acquire().await?;
+    let mut first = connection.acquire().await?;
+    let mut second = connection.acquire().await?;
     for lease in [&mut first, &mut second] {
         let row = sqlx::query("SELECT value FROM session_policy")
             .fetch_one(&mut **lease)
@@ -32,7 +30,7 @@ async fn initialization_runs_on_each_physical_connection_and_replacement() -> la
         assert_eq!(row.try_get::<i64, _>(0)?, 42);
     }
     first.close().await?;
-    let mut replacement = pool.acquire().await?;
+    let mut replacement = connection.acquire().await?;
     assert_eq!(
         sqlx::query("SELECT value FROM session_policy")
             .fetch_one(&mut *replacement)
@@ -49,9 +47,9 @@ async fn endpoint_url_replaces_native_options_but_keeps_initialization() -> lara
         .initialize("PRAGMA cache_size = 1234");
     config.write = Some(Endpoint::new("sqlite::memory:"));
     let connection = manager().connect(config)?.typed::<Sqlite>()?;
-    let pool = connection.pool().await?;
-    assert_eq!(pool.size(), 0);
-    let row = sqlx::query("PRAGMA cache_size").fetch_one(&pool).await?;
+    let row = sqlx::query("PRAGMA cache_size")
+        .fetch_one(&mut *connection.acquire().await?)
+        .await?;
     assert_eq!(row.try_get::<i64, _>(0)?, 1234);
     Ok(())
 }
@@ -86,9 +84,7 @@ async fn failed_initialization_never_leases_a_connection() -> laravel::Result<()
     let mut config = ConnectionConfig::new("sqlite::memory:").initialize("SELECT * FROM missing_session_table");
     config.acquire_timeout = Duration::from_millis(100).into();
     let connection = manager().connect(config)?.typed::<Sqlite>()?;
-    let pool = connection.pool().await?;
-    assert_eq!(pool.size(), 0);
-    assert!(pool.acquire().await.is_err());
+    assert!(connection.acquire().await.is_err());
     Ok(())
 }
 
@@ -184,7 +180,7 @@ async fn every_sqlx_url_scheme_selects_its_driver() -> laravel::Result<()> {
 
     app.scope(async || {
         assert_eq!(db::default_connection()?.driver(), Driver::MariaDb);
-        assert_eq!(db::default_connection_for::<MySql>()?.pool().await?.size(), 0);
+        db::default_connection_for::<MySql>()?;
         Ok(())
     })
     .await
@@ -199,7 +195,7 @@ fn database_url_replaces_the_default_connection_s_url_and_keeps_its_settings() {
     database
         .add_connection("primary", primary)
         .add_connection("reporting", ConnectionConfig::new("postgres://reporting/app"))
-        .apply_database_url(&env);
+        .apply_env(&env);
 
     let url = |name: &str| match &database.connections[name].source {
         Source::Url(url) => url.clone(),
@@ -208,4 +204,20 @@ fn database_url_replaces_the_default_connection_s_url_and_keeps_its_settings() {
     assert_eq!(url("primary"), "sqlite::memory:");
     assert_eq!(database.connections["primary"].max_connections, 20);
     assert_eq!(url("reporting"), "postgres://reporting/app");
+}
+
+#[test]
+fn db_max_connections_sizes_only_the_default_connection_s_pool() {
+    let env = Env::from_iter([("DB_CONNECTION", "primary"), ("DB_MAX_CONNECTIONS", "25")]);
+    let mut database = Database::from_env(&env);
+    database
+        .add_connection("primary", ConnectionConfig::new("postgres://primary/app"))
+        .add_connection("reporting", ConnectionConfig::new("postgres://reporting/app"))
+        .apply_env(&env);
+
+    assert_eq!(database.connections["primary"].max_connections, 25);
+    assert_eq!(database.connections["reporting"].max_connections, 10);
+
+    let env = Env::from_iter([("DATABASE_URL", "sqlite::memory:"), ("DB_MAX_CONNECTIONS", "3")]);
+    assert_eq!(Database::from_env(&env).connections["postgres"].max_connections, 3);
 }

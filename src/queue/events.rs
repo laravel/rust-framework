@@ -1,7 +1,8 @@
 //! Events the queue worker dispatches as it processes jobs. The `sync` connection and
 //! `dispatch_sync` don't dispatch them.
 //!
-//! Listeners run in the job's context, so they see the context values it was dispatched with:
+//! Listeners run in the job's context, so they see the context values it was dispatched with and
+//! the values it added as it ran:
 //!
 //! ```
 //! use laravel::Application;

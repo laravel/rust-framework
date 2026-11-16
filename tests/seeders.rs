@@ -18,7 +18,6 @@ use crate::migrations::users;
 use crate::support::TempDir;
 
 #[model]
-#[derive(Clone, Debug)]
 pub struct User {
     pub id: i64,
     pub email: String,

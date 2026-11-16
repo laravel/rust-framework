@@ -102,7 +102,7 @@ pub(crate) use serde_queueable;
 ///
 /// ```no_run
 /// # use laravel::model::{model, update};
-/// # #[model] #[derive(Clone)] pub struct User { pub id: i64, pub name: String, pub welcomed: bool }
+/// # #[model] pub struct User { pub id: i64, pub name: String, pub welcomed: bool }
 /// use laravel::queue::{Queueable, job};
 ///
 /// #[derive(Queueable)]
@@ -156,7 +156,7 @@ pub(crate) use serde_queueable;
 ///
 /// ```compile_fail
 /// # use laravel::model::model;
-/// # #[model] #[derive(Clone)] pub struct User { pub id: i64 }
+/// # #[model] pub struct User { pub id: i64 }
 /// #[derive(laravel::queue::Queueable)]
 /// pub struct SendWelcomeEmail {
 ///     #[serde(default)]
@@ -530,7 +530,7 @@ pub(crate) fn store<Q: Queueable>(kind: &str, name: &str, value: &Q, rows: &mut 
         .__store(rows)
         .map_err(|error| match error.downcast_ref::<Undecodable>() {
             Some(Undecodable(message)) => {
-                crate::abort_with(500, format!("the {kind} `{name}` couldn't be encoded: {message}"))
+                crate::error::fail(format!("the {kind} `{name}` couldn't be encoded: {message}"))
             }
             None => error,
         })

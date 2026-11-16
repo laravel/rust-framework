@@ -1,5 +1,4 @@
 use std::panic::Location;
-use std::sync::Arc;
 
 use http::{HeaderMap, HeaderName, HeaderValue, header};
 
@@ -14,15 +13,21 @@ where
     V: TryInto<HeaderValue>,
 {
     let Ok(name) = name.try_into() else {
-        target.fail(format!("a header name given at {} isn't valid", Location::caller()));
+        target.fail(invalid("a header name isn't valid".to_owned()));
         return;
     };
     let Ok(value) = value.try_into() else {
-        target.fail(format!("the `{name}` header's value isn't valid"));
+        target.fail(invalid(format!("the `{name}` header's value isn't valid")));
         return;
     };
 
     target.header_map().insert(name, value);
+}
+
+/// The `500` for a header that can't be sent, located where the header was given.
+#[track_caller]
+pub(crate) fn invalid(message: String) -> Error {
+    crate::error::fail(message).at(Location::caller())
 }
 
 /// Send `headers` in `target`, replacing any of the same names it has.
@@ -40,28 +45,25 @@ pub fn apply(target: &mut HeaderMap, headers: &HeaderMap) {
 #[derive(Debug, Clone, Default)]
 pub struct PendingHeaders {
     map: HeaderMap,
-    failure: Option<Arc<str>>,
+    failure: Option<Error>,
 }
 
 impl PendingHeaders {
+    #[track_caller]
     pub(crate) fn content_type(&mut self, content_type: &str) {
         match HeaderValue::from_str(content_type) {
             Ok(value) => {
                 self.map.insert(header::CONTENT_TYPE, value);
             }
-            Err(_) => self.fail(format!("the content type `{content_type}` isn't a valid header")),
+            Err(_) => self.fail(invalid(format!(
+                "the content type `{content_type}` isn't a valid header"
+            ))),
         }
     }
 
-    pub(crate) fn failure(&self) -> Option<Error> {
-        self.failure
-            .as_deref()
-            .map(|failure| crate::abort_with(500, failure.to_owned()))
-    }
-
     pub(crate) fn finish(&self, mut response: crate::http::Response) -> crate::http::Response {
-        if let Some(error) = self.failure() {
-            return crate::http::IntoResponse::into_response(error);
+        if let Some(error) = &self.failure {
+            return crate::http::IntoResponse::into_response(error.clone());
         }
         apply(response.headers_mut(), &self.map);
         response
@@ -74,8 +76,8 @@ pub trait HeaderTarget {
     /// The headers to send.
     fn header_map(&mut self) -> &mut HeaderMap;
 
-    /// Fail the response because a header's value couldn't be sent.
-    fn fail(&mut self, failure: String);
+    /// Fail the response because a header couldn't be sent.
+    fn fail(&mut self, failure: Error);
 }
 
 impl HeaderTarget for PendingHeaders {
@@ -83,8 +85,8 @@ impl HeaderTarget for PendingHeaders {
         &mut self.map
     }
 
-    fn fail(&mut self, failure: String) {
-        self.failure.get_or_insert_with(|| failure.into());
+    fn fail(&mut self, failure: Error) {
+        self.failure.get_or_insert(failure);
     }
 }
 
@@ -102,6 +104,7 @@ macro_rules! header_methods {
         /// let response = Response::new("Saved").with_cookie(("theme", "dark"));
         /// let redirect = Redirect::to("/").with_cookie(("theme", "dark"));
         /// ```
+        #[track_caller]
         pub fn with_cookie(mut self, cookie: impl Into<$crate::cookie::Cookie>) -> Self {
             $crate::cookie::attach(&mut self$(.$field)?, cookie.into());
             self
@@ -119,6 +122,7 @@ macro_rules! header_methods {
         ///     .without_cookie("remember")
         ///     .without_cookie(Cookie::new("tour", "").path("/admin"));
         /// ```
+        #[track_caller]
         pub fn without_cookie(mut self, cookie: impl Into<$crate::cookie::Removal>) -> Self {
             $crate::cookie::attach(&mut self$(.$field)?, cookie.into().0);
             self

@@ -39,7 +39,7 @@ Most of your application's queries will go through models and the query builder.
 <a name="configuration"></a>
 ## Configuration
 
-Database settings live in `src/config/database.rs`. The skeleton defines one connection, named `postgres`, and reads two environment variables. `DB_CONNECTION` names the default connection, and `DATABASE_URL` sets that connection's URL:
+Database settings live in `src/config/database.rs`. The skeleton defines one connection, named `postgres`. `DB_CONNECTION` names the default connection, and `DATABASE_URL` sets that connection's URL:
 
 ```ini
 DB_CONNECTION=postgres
@@ -81,7 +81,7 @@ The path is relative to your application's root directory. `mode=rwc` creates th
 <a name="defining-more-connections"></a>
 ### Defining more connections
 
-When your application talks to more than one database, such as a separate reporting database, give each one a named connection. Add them in `src/config/database.rs`, before the call to `apply_database_url`, so that `DATABASE_URL` still sets the default connection's URL:
+When your application talks to more than one database, such as a separate reporting database, give each one a named connection. Add them in `src/config/database.rs`, before the call to `apply_env`, so that `DATABASE_URL` and `DB_MAX_CONNECTIONS` still apply to the default connection:
 
 ```rust
 use laravel::config::database::{ConnectionConfig, Database};
@@ -97,13 +97,21 @@ fn database(env: &Env) -> Database {
     database
         .add_connection("postgres", ConnectionConfig::new("postgres://postgres@127.0.0.1/laravel"))
         .add_connection("reporting", reporting)
-        .apply_database_url(env);
+        .apply_env(env);
 
     database
 }
 ```
 
-Each connection keeps a pool of up to 5 open connections, which is fine for most applications. `ConnectionConfig` also has fields for the pool's timeouts. Laravel opens a connection the first time a query needs one, so a database that's down doesn't stop your application from booting, unless your own boot code queries it.
+Each connection keeps a pool of up to 10 open connections, which is fine for most applications. When a busy application waits on the database, you may raise the default connection's limit with `DB_MAX_CONNECTIONS`. Keep the total across every server below your database's own connection limit:
+
+```ini
+DB_MAX_CONNECTIONS=20
+```
+
+For other connections, set `max_connections` on their `ConnectionConfig`, as the `reporting` connection above does. A query waits up to 30 seconds for a connection before it fails. To return an error sooner when the database is busy or unreachable, call `acquire_timeout` on the `ConnectionConfig`, as in `.acquire_timeout(5.seconds())`. `idle_timeout` and `max_lifetime` take spans the same way, and set how long the pool keeps unused and old connections.
+
+Laravel opens a connection the first time a query needs one, so a database that's down doesn't stop your application from booting, unless your own boot code queries it.
 
 To run a query on a named connection, see [Using multiple connections](#driver-neutral-connections).
 
@@ -136,7 +144,7 @@ fn database(env: &Env) -> Database {
 }
 ```
 
-`ConnectionConfig::mysql`, `ConnectionConfig::mariadb`, and `ConnectionConfig::sqlite` work the same way. Leave out the call to `apply_database_url` here, or `DATABASE_URL` replaces these options with its URL.
+`ConnectionConfig::mysql`, `ConnectionConfig::mariadb`, and `ConnectionConfig::sqlite` work the same way. Leave out the call to `apply_env` here, or `DATABASE_URL` replaces these options with its URL. Without that call, `DB_MAX_CONNECTIONS` doesn't apply either, so set `max_connections` on the configuration instead.
 
 <a name="raw-queries"></a>
 ## Running queries
@@ -310,7 +318,7 @@ struct User {
 }
 ```
 
-To map a column into a type of your own, such as an `Email` newtype, implement `db::Decode` for it.
+To map a column into a struct of your own with one field, such as `struct Email(String)`, derive `db::Newtype` on it. The struct then binds and decodes as the value it wraps, so it works as a `FromRow` field and as a [model column](models.md#column-types-of-your-own). For any other conversion, implement `db::Decode` for the type.
 
 <a name="typed-and-bulk-returning-writes"></a>
 ### Returning inserted IDs and rows
@@ -487,7 +495,7 @@ while let Some(row) = cursor.try_next().await? {
 <a name="metadata-errors-and-escaping"></a>
 ### Handling errors
 
-Query errors are ordinary `laravel::Error` values, so `?` returns them from a handler as a `500` response. They carry the connection's name and the line of your code that built the query. To act on a specific failure, such as a duplicate email address, check the error with `db::is_unique_violation`:
+Query errors are ordinary `laravel::Error` values, so `?` returns them from a handler as a `500` response. Their message leads with the database's reason, followed by the connection, the driver, and the SQL, such as ``no such table: subscribers (Connection: primary, Driver: SQLite, SQL: INSERT INTO subscribers (email) VALUES (?))``. Bound values stay out of the message, and the error points at the line of your code that built the query. To act on a specific failure, such as a duplicate email address, check the error with `db::is_unique_violation`:
 
 ```rust
 use laravel::db;
@@ -755,9 +763,19 @@ let rows = connection
 let names = rows.iter().map(|row| row.try_get("name")).collect::<Result<Vec<String>, _>>()?;
 ```
 
-PostgreSQL numbers its placeholders `$1`, `$2`, and so on, while MySQL and SQLite use `?`. A connection for one driver also gives you SQLx's pool with `pool()`, for SQLx's own query functions. In a transaction that you begin on such a connection, run SQLx queries on `tx.native()` instead, so they join the transaction.
+PostgreSQL numbers its placeholders `$1`, `$2`, and so on, while MySQL and SQLite use `?`. For SQLx's own query functions, check out a native connection from the pool with `acquire`. It goes back to the pool when you drop it, so drop it as soon as you're done:
 
-Queries you run through SQLx's pool skip Laravel's query listeners and sticky reads. After writing through it on a sticky connection, call `connection.set_record_modification_state(true)`.
+```rust
+let mut native = connection.acquire().await?;
+
+let count: i64 = db::sqlx::query_scalar("SELECT count(*) FROM users")
+    .fetch_one(&mut *native)
+    .await?;
+```
+
+In a transaction that you begin on such a connection, run SQLx queries on `tx.native()` instead, so they join the transaction.
+
+Queries you run on a native connection skip Laravel's query listeners and sticky reads. After writing through one on a sticky connection, call `connection.set_record_modification_state(true)`.
 
 <a name="testing"></a>
 ## Testing

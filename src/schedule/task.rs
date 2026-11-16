@@ -564,7 +564,7 @@ impl Task {
                         || "the process exited with a signal".to_owned(),
                         |code| format!("the process exited with status {code}"),
                     );
-                    let error = crate::abort_with(500, message);
+                    let error = crate::error::fail(message);
                     Context::expect("scheduled process failure").report_rendered(&error);
                     result.error = Some(error);
                 }
@@ -643,7 +643,10 @@ impl Task {
             command.stdout(Stdio::null()).stderr(Stdio::null());
         }
 
-        Ok(command.status().await?.code())
+        let status = command.status().await.map_err(|error| {
+            crate::Error::from(error).context(format!("failed to start `{}`", self.command_line().unwrap_or_default()))
+        })?;
+        Ok(status.code())
     }
 }
 
@@ -684,7 +687,7 @@ pub(super) fn parse_time(value: &str) -> Result<Time, String> {
     Time::new(hour, minute, 0, 0).map_err(|error| error.to_string())
 }
 
-async fn output_file(path: &Path, mode: OutputMode) -> std::io::Result<tokio::fs::File> {
+async fn output_file(path: &Path, mode: OutputMode) -> Result<tokio::fs::File> {
     let append = matches!(mode, OutputMode::Append);
     tokio::fs::OpenOptions::new()
         .create(true)
@@ -693,4 +696,5 @@ async fn output_file(path: &Path, mode: OutputMode) -> std::io::Result<tokio::fs
         .truncate(!append)
         .open(path)
         .await
+        .map_err(|error| crate::Error::from(error).context(format!("can't open the output file `{}`", path.display())))
 }

@@ -1,4 +1,4 @@
-# Package development
+# Package Development
 
 - [Introduction](#introduction)
 - [Creating a package](#creating-a-package)

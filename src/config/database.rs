@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
+use jiff::ZonedArithmetic;
+
 use super::Env;
 use crate::time::ExactDuration;
 
@@ -12,7 +14,7 @@ use crate::time::ExactDuration;
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
 /// | `default` | `DB_CONNECTION` | `postgres` |
-/// | `connections` | `DATABASE_URL`, for the default connection | none |
+/// | `connections` | `DATABASE_URL` and `DB_MAX_CONNECTIONS`, for the default connection | none |
 ///
 /// Reading configuration opens no database.
 ///
@@ -51,13 +53,14 @@ impl Database {
     pub fn from_env(env: &Env) -> Self {
         let mut database = Self::default();
         database.default = env.get("DB_CONNECTION").unwrap_or(database.default);
-        database.apply_database_url(env);
+        database.apply_env(env);
 
         database
     }
 
-    /// Points the default connection at `DATABASE_URL`, when it's set, keeping the connection's other
-    /// settings. Without a default connection, `DATABASE_URL` defines one.
+    /// Points the default connection at `DATABASE_URL` and sizes its pool with `DB_MAX_CONNECTIONS`,
+    /// when they're set, keeping the connection's other settings. Without a default connection,
+    /// `DATABASE_URL` defines one.
     ///
     /// [`from_env`](Self::from_env) applies it to the connections it starts with. Apply it again
     /// after defining the default connection:
@@ -72,12 +75,12 @@ impl Database {
     ///
     ///     database
     ///         .add_connection("postgres", ConnectionConfig::new("postgres://postgres@127.0.0.1/laravel"))
-    ///         .apply_database_url(env);
+    ///         .apply_env(env);
     ///
     ///     database
     /// }
     /// ```
-    pub fn apply_database_url(&mut self, env: &Env) -> &mut Self {
+    pub fn apply_env(&mut self, env: &Env) -> &mut Self {
         if let Some(url) = env.get::<String>("DATABASE_URL") {
             match self.connections.get_mut(&self.default) {
                 Some(connection) => connection.source = Source::Url(url),
@@ -86,6 +89,11 @@ impl Database {
                     self.add_connection(name, ConnectionConfig::new(url));
                 }
             }
+        }
+        if let Some(max_connections) = env.get("DB_MAX_CONNECTIONS")
+            && let Some(connection) = self.connections.get_mut(&self.default)
+        {
+            connection.max_connections = max_connections;
         }
 
         self
@@ -122,7 +130,7 @@ pub struct ConnectionConfig {
     pub source: Source,
     /// Trusted SQL run on every new physical connection, added with [`initialize`](Self::initialize).
     pub init_sql: Vec<sqlx::SqlStr>,
-    /// The most physical connections each host's pool opens. Defaults to 5. Use 1 for in-memory SQLite.
+    /// The most physical connections each host's pool opens. Defaults to 10. Use 1 for in-memory SQLite.
     pub max_connections: u32,
     /// How long acquiring a connection from each host's pool may take, including opening it. Defaults to 30 seconds.
     pub acquire_timeout: ExactDuration,
@@ -215,7 +223,7 @@ impl ConnectionConfig {
         Self {
             source,
             init_sql: Vec::new(),
-            max_connections: 5,
+            max_connections: 10,
             acquire_timeout: ExactDuration::new(Duration::from_secs(30)),
             idle_timeout: Some(ExactDuration::new(Duration::from_secs(600))),
             max_lifetime: Some(ExactDuration::new(Duration::from_mins(30))),
@@ -240,6 +248,46 @@ impl ConnectionConfig {
     #[must_use]
     pub fn initialize(mut self, sql: impl sqlx::SqlSafeStr) -> Self {
         self.init_sql.push(sql.into_sql_str());
+
+        self
+    }
+
+    /// Sets how long acquiring a connection may take, including opening it, such as `5.seconds()`,
+    /// instead of 30 seconds.
+    ///
+    /// ```
+    /// use laravel::config::database::ConnectionConfig;
+    /// use laravel::time::ToSpan;
+    ///
+    /// let connection = ConnectionConfig::new("postgres://app@10.0.0.5/reporting")
+    ///     .acquire_timeout(5.seconds())
+    ///     .idle_timeout(5.minutes())
+    ///     .max_lifetime(60.minutes());
+    ///
+    /// assert_eq!(connection.acquire_timeout, 5.seconds());
+    /// assert_eq!(connection.idle_timeout, Some(5.minutes().into()));
+    /// ```
+    #[must_use]
+    pub fn acquire_timeout(mut self, timeout: impl Into<ZonedArithmetic>) -> Self {
+        self.acquire_timeout = crate::clock::exact_duration(timeout).into();
+
+        self
+    }
+
+    /// Sets how long an unused connection stays open, such as `5.minutes()`, instead of 10 minutes.
+    /// To keep unused connections open, set the `idle_timeout` field to `None`.
+    #[must_use]
+    pub fn idle_timeout(mut self, timeout: impl Into<ZonedArithmetic>) -> Self {
+        self.idle_timeout = Some(crate::clock::exact_duration(timeout).into());
+
+        self
+    }
+
+    /// Sets how long the pool uses a connection before replacing it, such as `60.minutes()`, instead
+    /// of 30 minutes. To keep connections until they fail, set the `max_lifetime` field to `None`.
+    #[must_use]
+    pub fn max_lifetime(mut self, lifetime: impl Into<ZonedArithmetic>) -> Self {
+        self.max_lifetime = Some(crate::clock::exact_duration(lifetime).into());
 
         self
     }

@@ -41,7 +41,7 @@ impl Member {
     pub fn new(id: impl Into<String>, info: impl Serialize) -> Result<Self> {
         let id = id.into();
         if id.is_empty() {
-            return Err(crate::abort_with(500, "a presence member requires a nonempty ID"));
+            return Err(crate::error::fail("a presence member requires a nonempty ID"));
         }
         Ok(Self {
             id,
@@ -264,7 +264,7 @@ impl Channels {
         let settings = match config
             .broadcasting
             .connection(connection)
-            .map_err(|error| crate::abort_with(500, error))?
+            .map_err(|error| crate::error::fail(error))?
         {
             ConnectionConfig::Reverb(settings) => settings,
             ConnectionConfig::Log | ConnectionConfig::Discard => return Err(crate::abort(403)),

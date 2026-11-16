@@ -46,6 +46,10 @@ use crate::http::{IntoMiddleware, MiddlewareGroup};
 /// valid URI and `/posts/{post}.html` isn't. Routing ignores a request's trailing slash, so
 /// `/users/` reaches the `/users` route.
 ///
+/// A parameter that binds a [model](crate::model) may name the field to find it by after a colon,
+/// as `/posts/{post:slug}` does. The parameter is still `post`, and a model fills it with its
+/// `slug` when you build the URL.
+///
 /// Optional parameters, such as `{page?}`, must be whole segments at the end of the URI. A route
 /// with optional parameters is one route for URL generation and `route:list`, so registering
 /// another route for one of its paths and the same method is an error.
@@ -71,7 +75,20 @@ struct Attributes {
     middleware: MiddlewareGroup,
     head: Head,
     excluded: Vec<TypeId>,
-    unscoped_bindings: bool,
+    scoped_bindings: ScopedBindings,
+}
+
+/// Which nested model bindings of a route must belong to the model of the parameter before them,
+/// as `/users/{user}/posts/{post:slug}` finds only the user's posts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ScopedBindings {
+    /// Only bindings with a custom key, such as `{post:slug}`.
+    #[default]
+    CustomKeys,
+    /// Every nested binding: [`Route::scope_bindings`].
+    All,
+    /// None, not even those with a custom key: [`Route::without_scoped_bindings`].
+    None,
 }
 
 impl Router {
@@ -328,8 +345,9 @@ impl Router {
     /// `404`.
     ///
     /// In a group with a prefix, the fallback handles the URIs under that prefix, so a fallback in
-    /// the API's routes handles `/api/...`. The longest matching prefix wins. A fallback accepts
-    /// the same methods as [`any`](Self::any).
+    /// the API's routes handles `/api/...`. The longest matching prefix wins. A later fallback for
+    /// the same domain and prefix replaces an earlier one, so the application's fallback takes the
+    /// place of a package's. A fallback accepts the same methods as [`any`](Self::any).
     ///
     /// Like other routes, a fallback can add or opt out of middleware. It has no URL of its own,
     /// so [`url::route`](crate::url::route) doesn't link to it.
@@ -403,6 +421,12 @@ impl Router {
         RouteGroup::new(self).without_middleware::<M>()
     }
 
+    /// Start a group of routes that scope every nested model binding to its parent.
+    /// See [`RouteGroup::scope_bindings`].
+    pub fn scope_bindings(&mut self) -> RouteGroup<'_> {
+        RouteGroup::new(self).scope_bindings()
+    }
+
     /// Start a group of routes that bind models without scoping them to their parents.
     /// See [`RouteGroup::without_scoped_bindings`].
     pub fn without_scoped_bindings(&mut self) -> RouteGroup<'_> {
@@ -414,6 +438,7 @@ impl Router {
     /// To add attributes, start the group with [`prefix`](Self::prefix),
     /// [`domain`](Self::domain), [`middleware`](Self::middleware),
     /// [`without_middleware`](Self::without_middleware),
+    /// [`scope_bindings`](Self::scope_bindings),
     /// [`without_scoped_bindings`](Self::without_scoped_bindings), or
     /// [`with_head`](Self::with_head) instead.
     pub fn group(&mut self, routes: impl FnOnce(&mut Self)) {
@@ -437,7 +462,7 @@ impl Router {
             middleware: self.attributes.middleware.clone(),
             head: self.attributes.head.clone(),
             excluded: self.attributes.excluded.clone(),
-            unscoped_bindings: self.attributes.unscoped_bindings,
+            scoped_bindings: self.attributes.scoped_bindings,
             target,
             problem: None,
             handler,
@@ -544,11 +569,19 @@ impl<'a> RouteGroup<'a> {
         self
     }
 
-    /// Bind each model of the group's routes by its own parameter alone, even when an earlier
-    /// parameter names a model it belongs to. See
-    /// [`Route::without_scoped_bindings`]. Nested groups inherit it.
+    /// Scope every nested model binding of the group's routes to its parent, as
+    /// [`Route::scope_bindings`] does. Nested groups and routes inherit it, unless they call
+    /// `without_scoped_bindings`.
+    pub fn scope_bindings(mut self) -> Self {
+        self.attributes.scoped_bindings = ScopedBindings::All;
+        self
+    }
+
+    /// Bind each model of the group's routes by its own parameter alone, even with a custom key,
+    /// as [`Route::without_scoped_bindings`] does. Nested groups and routes inherit it, unless
+    /// they call `scope_bindings`.
     pub fn without_scoped_bindings(mut self) -> Self {
-        self.attributes.unscoped_bindings = true;
+        self.attributes.scoped_bindings = ScopedBindings::None;
         self
     }
 
@@ -578,7 +611,7 @@ pub struct Route {
     pub(crate) middleware: MiddlewareGroup,
     pub(crate) head: Head,
     pub(crate) excluded: Vec<TypeId>,
-    pub(crate) unscoped_bindings: bool,
+    pub(crate) scoped_bindings: ScopedBindings,
     pub(crate) target: Target,
     pub(crate) problem: Option<String>,
     pub(crate) handler: MethodRouter,
@@ -663,20 +696,36 @@ impl Route {
         self
     }
 
-    /// Bind each model by its own parameter alone. By default, a model whose `#[belongs_to]`
-    /// relation names the model of an earlier parameter must belong to it, so
-    /// `/users/{user}/posts/{post}` finds only the user's posts.
+    /// Scope every nested model binding to the model of the parameter before it, through a
+    /// relationship between the two, so `/users/{user}/posts/{post}` finds only the user's posts.
+    /// By default, only a binding with a custom key, such as `{post:slug}`, is scoped.
     ///
     /// ```
     /// use laravel::routing::Router;
     ///
     /// # async fn show_post() -> &'static str { "" }
     /// fn routes(route: &mut Router) {
-    ///     route.get("/users/{user}/posts/{post}", show_post).without_scoped_bindings();
+    ///     route.get("/users/{user}/posts/{post}", show_post).scope_bindings();
+    /// }
+    /// ```
+    pub fn scope_bindings(&mut self) -> &mut Self {
+        self.scoped_bindings = ScopedBindings::All;
+        self
+    }
+
+    /// Bind each model by its own parameter alone, even one with a custom key, so
+    /// `/users/{user}/posts/{post:slug}` finds any post with that slug.
+    ///
+    /// ```
+    /// use laravel::routing::Router;
+    ///
+    /// # async fn show_post() -> &'static str { "" }
+    /// fn routes(route: &mut Router) {
+    ///     route.get("/users/{user}/posts/{post:slug}", show_post).without_scoped_bindings();
     /// }
     /// ```
     pub fn without_scoped_bindings(&mut self) -> &mut Self {
-        self.unscoped_bindings = true;
+        self.scoped_bindings = ScopedBindings::None;
         self
     }
 }

@@ -10,7 +10,7 @@ use std::panic::Location;
 use std::sync::Arc;
 
 use super::AnyConnection;
-use crate::model::{Entries, Loader, Timestamps};
+use crate::model::{Creates, Loader, Timestamps};
 
 pub use self::compile::Sql;
 pub(crate) use self::compile::{Fragment, Parameters, render, search_language, sql_name};
@@ -89,7 +89,7 @@ impl AnyConnection {
 /// [`db::table`](table) has no model, so it maps rows into the type each terminal method names.
 #[must_use = "a query does nothing until it runs"]
 pub struct Builder<M = ()> {
-    on: On,
+    pub(crate) on: On,
     pub(crate) select: Select,
     use_write_connection: bool,
     /// The application call site that queries report, when it isn't where the query runs.
@@ -97,7 +97,7 @@ pub struct Builder<M = ()> {
     /// The relations that a model query loads into the models it returns.
     pub(crate) eager: Vec<Arc<dyn Loader<M>>>,
     /// The columns that `create` through this query sets, such as a relation's foreign key.
-    pub(crate) creates: Entries<M>,
+    pub(crate) creates: Creates<M>,
     /// The model's timestamp columns, which `update` and `upsert` set when the values don't.
     pub(crate) timestamps: Timestamps,
     /// The table whose columns a model query returns, which its aggregates count distinct rows of.
@@ -236,10 +236,20 @@ impl Builder {
     /// `["id", "users.name as author"]`. A tuple mixes item types:
     /// `("user_id", col("votes").sum().alias("total"))`.
     ///
-    /// A model query has no `select`, because a model needs every column. Use
-    /// [`add_select`](Self::add_select) to select more.
+    /// A model query has no `select`, because a model needs every column.
     pub fn select(mut self, columns: impl IntoSelections) -> Self {
         self.select.columns = columns.into_selections();
+        self
+    }
+
+    /// Add columns to the selection.
+    ///
+    /// A model query has no `add_select`, because a model reads only its own columns. Its
+    /// relation fields hold what `with_count`, `with_sum`, and their
+    /// relatives compute, and a query that reads other values maps its rows into a
+    /// [`FromRow`](super::FromRow) type.
+    pub fn add_select(mut self, columns: impl IntoSelections) -> Self {
+        self.select.columns.extend(columns.into_selections());
         self
     }
 }
@@ -252,7 +262,7 @@ impl<M> Builder<M> {
             use_write_connection: false,
             called_at: None,
             eager: Vec::new(),
-            creates: Entries::default(),
+            creates: Creates::default(),
             timestamps: Timestamps::default(),
             model_table: None,
             model: PhantomData,
@@ -268,18 +278,23 @@ impl<M> Builder<M> {
             use_write_connection: self.use_write_connection,
             called_at: self.called_at,
             eager: Vec::new(),
-            creates: Entries::default(),
+            creates: Creates::default(),
             timestamps: Timestamps::default(),
             model_table: None,
             model: PhantomData,
         }
     }
 
+    /// A query of `from` on this query's connection, with none of this query's clauses.
+    pub(crate) fn reading(&self, from: impl Into<Source>) -> Self {
+        let mut query = self.clone();
+        query.select = Select::new(from.into());
+        query
+    }
+
     /// A query of this query's rows, as a subquery under `alias`, on the same connection.
     pub(crate) fn wrapped(&self, alias: &str) -> Self {
-        let mut outer = self.clone();
-        outer.select = Select::new(sub(self.clone(), alias));
-        outer
+        self.reading(sub(self.clone(), alias))
     }
 
     /// Where the queries this runs report that they were called.
@@ -294,13 +309,6 @@ impl<M> Builder<M> {
     /// Report `location` as the call site of the queries this runs, for queries that run after an `.await`.
     pub(crate) const fn called_at(mut self, location: &'static Location<'static>) -> Self {
         self.called_at = Some(location);
-        self
-    }
-
-    /// Add columns to the selection. On a model query, the model's columns stay selected, and
-    /// the added columns are extra values, such as a subquery under an alias.
-    pub fn add_select(mut self, columns: impl IntoSelections) -> Self {
-        self.select.columns.extend(columns.into_selections());
         self
     }
 
@@ -392,12 +400,12 @@ impl<M> Builder<M> {
     }
 
     /// Order by `column`, newest first: a name on a [`db::table`](super::table) query, or a column
-    /// of the query's model, such as `Post::created_at`. Calls add to the ordering, as
-    /// [`order_by`](Self::order_by) does.
+    /// of the query's model or of a join row, as [`OrderColumn`] describes, such as
+    /// `Post::created_at`. Calls add to the ordering, as [`order_by`](Self::order_by) does.
     ///
     /// ```no_run
     /// # use laravel::model::model;
-    /// # #[model] #[derive(Clone)] pub struct Post { pub id: i64, pub created_at: laravel::time::Timestamp }
+    /// # #[model] pub struct Post { pub id: i64, pub created_at: laravel::time::Timestamp }
     /// use laravel::db;
     ///
     /// let logins = db::table("logins").latest("created_at").limit(10);

@@ -25,7 +25,7 @@ pub(crate) fn expand(mailable: DeriveInput) -> syn::Result<TokenStream> {
         let span = field.ty.span();
         let role = Role::parse(field)?;
         if let Role::Attach = role {
-            attachments.push(quote_spanned!(span=> .attach(self.#ident)));
+            attachments.push(quote_spanned!(span=> .attach(::std::clone::Clone::clone(&self.#ident))));
             continue;
         }
 
@@ -56,7 +56,7 @@ pub(crate) fn expand(mailable: DeriveInput) -> syn::Result<TokenStream> {
             let fields = fields.iter().map(|field| &field.ident);
             quote! {{
                 #[allow(unused_variables)]
-                let Self { #(#fields),* } = &self;
+                let Self { #(#fields),* } = self;
                 ::std::format!(#subject)
             }}
         }
@@ -86,7 +86,7 @@ pub(crate) fn expand(mailable: DeriveInput) -> syn::Result<TokenStream> {
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics ::laravel::mail::Mailable for #name #type_generics #where_clause {
-            fn build(self) -> ::laravel::Result<::laravel::mail::Message> {
+            fn build(&self) -> ::laravel::Result<::laravel::mail::Message> {
                 let __laravel_message = ::laravel::mail::Message::new().subject(#subject) #(#recipients)*;
                 #body
                 ::std::result::Result::Ok(__laravel_message #(#attachments)*)

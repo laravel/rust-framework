@@ -49,7 +49,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     // that isn't `Clone` still fills by value...
     Ok(quote! {
         impl ::laravel::model::Fill<#model> for #name {
-            fn __fill(self, __laravel_values: &mut ::laravel::model::Assignments<#model>) {
+            fn __fill(self, __laravel_values: &mut <#model as ::laravel::model::FillTarget>::Values) {
                 #(#sets)*
             }
         }
@@ -58,7 +58,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         where
             #(for<'__laravel> #filled_types: ::core::clone::Clone,)*
         {
-            fn __fill_ref(&self, __laravel_values: &mut ::laravel::model::Assignments<#model>) {
+            fn __fill_ref(&self, __laravel_values: &mut <#model as ::laravel::model::FillTarget>::Values) {
                 #(#copies)*
             }
         }

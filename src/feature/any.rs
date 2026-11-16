@@ -106,15 +106,12 @@ impl AnyFlag {
             return Ok(());
         }
 
-        Err(crate::abort_with(
-            500,
-            format!(
-                "the `{}` flag is checked for `{}`, not `{}`",
-                flag.name,
-                (flag.scope_name)(),
-                std::any::type_name::<S>()
-            ),
-        ))
+        Err(crate::error::fail(format!(
+            "the `{}` flag is checked for `{}`, not `{}`",
+            flag.name,
+            (flag.scope_name)(),
+            std::any::type_name::<S>()
+        )))
     }
 }
 
@@ -224,13 +221,10 @@ impl<S: HasFeatures> __For<S> for AnyFlag {
 impl __Activate for AnyFlag {
     fn __active(self) -> Result<Json> {
         if self.is_rich() {
-            return Err(crate::abort_with(
-                500,
-                format!(
-                    "the `{}` flag has a rich value, so it activates with `activate_with`",
-                    self.name()
-                ),
-            ));
+            return Err(crate::error::fail(format!(
+                "the `{}` flag has a rich value, so it activates with `activate_with`",
+                self.name()
+            )));
         }
 
         Ok(Json::Bool(true))
@@ -242,13 +236,10 @@ impl<I: Into<Input<Json>>> __ActivateWith<I> for AnyFlag {
         let value = value.into().0;
 
         if !self.is_rich() && !self.is_external() {
-            return Err(crate::abort_with(
-                500,
-                format!(
-                    "the `{}` flag is a `bool`, so it activates with `activate`",
-                    self.name()
-                ),
-            ));
+            return Err(crate::error::fail(format!(
+                "the `{}` flag is a `bool`, so it activates with `activate`",
+                self.name()
+            )));
         }
         if value == Json::Bool(false) {
             return Err(crate::abort_with(

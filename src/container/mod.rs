@@ -54,7 +54,7 @@
 //! }
 //! ```
 //!
-//! See the [service container guide](https://github.com/laravel/rust-framework/blob/main/docs/container.md).
+//! See the [service container guide](https://github.com/laravel/rust-framework/blob/1.x/docs/container.md).
 
 mod callback;
 mod lazy;
@@ -80,7 +80,6 @@ use std::panic::Location;
 use std::sync::Arc;
 
 use axum::extract::FromRequestParts;
-use http::StatusCode;
 use http::request::Parts;
 
 use crate::context::Context;
@@ -219,7 +218,7 @@ impl<T: ?Sized + Send + Sync + 'static> __Injectable for Inject<T> {
         async move {
             inject(&context)
                 .await
-                .map_err(|error| error.for_boot(format!("injecting `{owner}` failed")))
+                .map_err(|error| error.context(format!("injecting `{owner}` failed")))
         }
     }
 
@@ -241,10 +240,6 @@ mod sealed {
     pub trait Injectable {}
     impl<T: ?Sized + Send + Sync + 'static> Injectable for super::Inject<T> {}
     impl<T: Send + Sync + 'static> Injectable for crate::config::Section<T> {}
-}
-
-pub(crate) fn boot_error(message: impl Into<String>) -> Error {
-    crate::abort_with(StatusCode::INTERNAL_SERVER_ERROR, message)
 }
 
 /// Resolves a service from the container, from anywhere the application runs.
@@ -408,7 +403,7 @@ pub(crate) fn built<T: ?Sized + Send + Sync + 'static>(helper: &str) -> Inject<T
 }
 
 pub(crate) fn unregistered(name: &str, needed_by: &str) -> Error {
-    boot_error(format!(
+    crate::error::fail(format!(
         "there's no `{name}` service{needed_by}: register it with a `#[singleton]` function, `app.singleton(..)` \
          or `app.instance(..)` (use `#[singleton(as = ..)]`, `app.singleton_as(..)` or `app.instance_as(..)` for \
          trait objects)"

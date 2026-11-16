@@ -10,7 +10,7 @@ use tracing::Instrument;
 
 use super::logging::REQUEST_TARGET;
 use crate::context::{App, Context, InContext, RequestState};
-use crate::exceptions::{RecordReports, ResponseBoundary};
+use crate::exceptions::ResponseBoundary;
 use crate::http::RequestId;
 use crate::http::middleware::TrustProxies;
 use crate::http::request::root;
@@ -88,21 +88,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
         let _ = recorded.set(root.clone());
     }
 
-    let referer = request
-        .headers()
-        .get(header::REFERER)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-    let socket = request
-        .headers()
-        .get("x-socket-id")
-        .map(|value| value.to_str().unwrap_or_default().to_owned());
-    let query = request.uri().query().unwrap_or_default().to_owned();
-    let state = RequestState::new(root, path.clone(), query, referer)
-        .recording_reports(request.extensions().get::<RecordReports>().cloned())
-        .with_broadcast_socket(socket)
-        .inertia_visit(request.headers().contains_key("x-inertia"));
-    let context = Context::new(Arc::clone(&kernel.app), Some(state));
+    let context = Context::new(Arc::clone(&kernel.app), Some(RequestState::new(&request, root)));
 
     let is_health_check =
         (method == Method::GET || method == Method::HEAD) && kernel.health.as_deref() == Some(path.as_str());

@@ -1,4 +1,4 @@
-# File storage
+# File Storage
 
 - [Introduction](#introduction)
 - [Configuration](#configuration)

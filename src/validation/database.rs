@@ -153,7 +153,7 @@ impl Unique {
     ///
     /// ```no_run
     /// # use laravel::model::model;
-    /// # #[model(route_key = "slug")] #[derive(Clone)] pub struct Team { pub id: i64, pub slug: String }
+    /// # #[model(route_key = "slug")] pub struct Team { pub id: i64, pub slug: String }
     /// use laravel::validation::Rule;
     ///
     /// let rule = Rule::unique_in::<String>("teams", "name").ignore_route::<Team>("team");
@@ -330,10 +330,9 @@ impl Lookup {
         let ignore_column = ignored.as_ref().map(|(column, _)| *column);
         for identifier in [self.table.as_str(), &self.column].into_iter().chain(ignore_column) {
             if !is_identifier_path(identifier) {
-                return Err(crate::abort_with(
-                    500,
-                    format!("`{identifier}` isn't a table or column name for a database validation rule"),
-                ));
+                return Err(crate::error::fail(format!(
+                    "`{identifier}` isn't a table or column name for a database validation rule"
+                )));
             }
         }
 
@@ -397,8 +396,7 @@ fn id_text(id: &Value) -> crate::Result<String> {
     match id {
         Value::String(id) => Ok(id.clone()),
         Value::Number(id) => Ok(id.to_string()),
-        _ => Err(crate::abort_with(
-            500,
+        _ => Err(crate::error::fail(
             "the `unique` rule ignores the user's row by ID, so the ID must serialize as a number or string",
         )),
     }

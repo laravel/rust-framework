@@ -363,7 +363,7 @@ impl<'a> Schema<'a> {
         let mut on = self.on;
         Box::pin(async move {
             if on.driver() != Driver::Postgres {
-                return Err(crate::abort_with(500, "only PostgreSQL has user-defined types").at(location));
+                return Err(crate::error::fail("only PostgreSQL has user-defined types").at(location));
             }
             let rows = on
                 .query(
@@ -676,7 +676,7 @@ fn foreign_key(row: &AnyRow) -> Result<ForeignKey> {
     let action = |column: &str| -> Result<ReferentialAction> {
         let action: String = row.try_get(column)?;
         ReferentialAction::parse(&action)
-            .ok_or_else(|| crate::abort_with(500, format!("unknown foreign key action `{action}`")))
+            .ok_or_else(|| crate::error::fail(format!("unknown foreign key action `{action}`")))
     };
     Ok(ForeignKey {
         name: row.try_get("name")?,

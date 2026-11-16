@@ -1,7 +1,7 @@
-use std::any::{TypeId, type_name};
+use std::any::{Any, type_name};
 use std::fmt;
 use std::ops::Deref;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::{Email, MailManager, Mailable};
@@ -19,12 +19,12 @@ use crate::time::ExactDuration;
 ///
 /// mail::to("taylor@laravel.com").send(Message::new().subject("Welcome")).await?;
 ///
-/// mail.assert_sent_where::<Message>(|email| email.has_to("taylor@laravel.com") && email.subject() == "Welcome");
+/// mail.assert_sent_where::<Message>(|sent| sent.has_to("taylor@laravel.com") && sent.subject() == "Welcome");
 /// # Ok(()) }
 /// ```
 ///
-/// The fake records the rendered [`Email`], so views render and fields are checked as they are
-/// for real email. `send` and `send_background` count as sent, and `queue` counts as queued. Queued
+/// The fake records the rendered [`Email`] with the mailable that built it, so views render and
+/// fields are checked as they are for real email, and a test can read the mailable's own fields. `send` and `send_background` count as sent, and `queue` counts as queued. Queued
 /// email is recorded when the current database transaction commits, and background email when it
 /// would start sending. A faked `send` returns a [`SentMessage`](super::SentMessage) without a
 /// provider ID. Dropping the handle restores the enclosing fake. Every request and scope in the
@@ -49,22 +49,34 @@ pub struct MailFake {
 }
 
 impl MailFake {
-    /// The email sent with `send` or `send_background` from mailables of this type, in order.
-    pub fn sent<M: Mailable>(&self) -> Vec<Email> {
+    /// The email sent with `send` or `send_background` from mailables of this type, in order,
+    /// each with its mailable.
+    pub fn sent<M: Mailable>(&self) -> Vec<SentEmail<M>> {
         self.records::<M>()
-            .filter_map(|delivery| match delivery {
-                Delivery::Sent(email) => Some(email),
-                Delivery::Queued(_) => None,
+            .filter_map(|(mailable, email, delivery)| match delivery {
+                Delivery::Sent => Some(SentEmail { mailable, email }),
+                Delivery::Queued { .. } => None,
             })
             .collect()
     }
 
-    /// The email queued from mailables of this type, in order, with where each went.
-    pub fn queued<M: Mailable>(&self) -> Vec<QueuedEmail> {
+    /// The email queued from mailables of this type, in order, each with its mailable and where
+    /// it went.
+    pub fn queued<M: Mailable>(&self) -> Vec<QueuedEmail<M>> {
         self.records::<M>()
-            .filter_map(|delivery| match delivery {
-                Delivery::Queued(queued) => Some(queued),
-                Delivery::Sent(_) => None,
+            .filter_map(|(mailable, email, delivery)| match delivery {
+                Delivery::Queued {
+                    connection,
+                    queue,
+                    delay,
+                } => Some(QueuedEmail {
+                    mailable,
+                    email,
+                    connection,
+                    queue,
+                    delay,
+                }),
+                Delivery::Sent => None,
             })
             .collect()
     }
@@ -79,13 +91,15 @@ impl MailFake {
         self.assert_sent_where::<M>(|_| true)
     }
 
-    /// Assert a sent mailable of this type matches the predicate.
+    /// Assert a sent mailable of this type matches the predicate. The predicate reads the email,
+    /// and the mailable through [`mailable`](SentEmail::mailable), as in
+    /// `|sent| sent.mailable().order_id == 42 && sent.has_to("taylor@laravel.com")`.
     ///
     /// # Panics
     ///
     /// Panics when no sent email of this type matches, listing what the fake recorded.
     #[track_caller]
-    pub fn assert_sent_where<M: Mailable>(&self, predicate: impl Fn(&Email) -> bool) -> &Self {
+    pub fn assert_sent_where<M: Mailable>(&self, predicate: impl Fn(&SentEmail<M>) -> bool) -> &Self {
         assert!(
             self.sent::<M>().iter().any(predicate),
             "no matching `{}` was sent; recorded email: {:?}",
@@ -115,14 +129,15 @@ impl MailFake {
         self.assert_queued_where::<M>(|_| true)
     }
 
-    /// Assert a queued mailable of this type matches the predicate. The predicate reads the email
-    /// and where it went, as in `|email| email.has_to("taylor@laravel.com") && email.queue() == "mail"`.
+    /// Assert a queued mailable of this type matches the predicate. The predicate reads the email,
+    /// its mailable, and where it went, as in
+    /// `|queued| queued.mailable().order_id == 42 && queued.queue() == "mail"`.
     ///
     /// # Panics
     ///
     /// Panics when no queued email of this type matches, listing what the fake recorded.
     #[track_caller]
-    pub fn assert_queued_where<M: Mailable>(&self, predicate: impl Fn(&QueuedEmail) -> bool) -> &Self {
+    pub fn assert_queued_where<M: Mailable>(&self, predicate: impl Fn(&QueuedEmail<M>) -> bool) -> &Self {
         assert!(
             self.queued::<M>().iter().any(predicate),
             "no matching `{}` was queued; recorded email: {:?}",
@@ -164,13 +179,15 @@ impl MailFake {
         self
     }
 
-    fn records<M: Mailable>(&self) -> std::vec::IntoIter<Delivery> {
-        let matching: Vec<Delivery> = self
+    fn records<M: Mailable>(&self) -> std::vec::IntoIter<(Arc<M>, Email, Delivery)> {
+        let matching: Vec<(Arc<M>, Email, Delivery)> = self
             .recording
             .records()
             .iter()
-            .filter(|record| record.mailable == TypeId::of::<M>())
-            .map(|record| record.delivery.clone())
+            .filter_map(|record| {
+                let mailable = Arc::clone(&record.mailable.value).downcast::<M>().ok()?;
+                Some((mailable, record.email.clone(), record.delivery.clone()))
+            })
             .collect();
 
         matching.into_iter()
@@ -193,17 +210,17 @@ impl MailFake {
             .records()
             .iter()
             .map(|record| {
-                let (delivery, email) = match &record.delivery {
-                    Delivery::Sent(email) => ("sent", email),
-                    Delivery::Queued(queued) => ("queued", &queued.email),
+                let delivery = match record.delivery {
+                    Delivery::Sent => "sent",
+                    Delivery::Queued { .. } => "queued",
                 };
-                let to: Vec<String> = email.to().iter().map(ToString::to_string).collect();
+                let to: Vec<String> = record.email.to().iter().map(ToString::to_string).collect();
                 format!(
                     "{} {delivery} via `{}` to [{}]: {:?}",
-                    record.mailable_name,
+                    record.mailable.name,
                     record.mailer,
                     to.join(", "),
-                    email.subject(),
+                    record.email.subject(),
                 )
             })
             .collect()
@@ -218,24 +235,56 @@ impl fmt::Debug for MailFake {
     }
 }
 
-/// A queued email that [`MailFake`] recorded, with the queue connection, queue, and delay its
-/// delivery job would have used. It dereferences to the [`Email`].
-#[derive(Debug, Clone)]
-pub struct QueuedEmail {
+/// A sent email that [`MailFake`] recorded, with the mailable that built it. It dereferences to
+/// the [`Email`].
+#[derive(Debug)]
+pub struct SentEmail<M> {
+    mailable: Arc<M>,
+    email: Email,
+}
+
+impl<M> SentEmail<M> {
+    /// The mailable that built the email, as it was when sent.
+    #[must_use]
+    pub fn mailable(&self) -> &M {
+        &self.mailable
+    }
+}
+
+impl<M> Clone for SentEmail<M> {
+    fn clone(&self) -> Self {
+        Self {
+            mailable: Arc::clone(&self.mailable),
+            email: self.email.clone(),
+        }
+    }
+}
+
+impl<M> Deref for SentEmail<M> {
+    type Target = Email;
+
+    fn deref(&self) -> &Email {
+        &self.email
+    }
+}
+
+/// A queued email that [`MailFake`] recorded, with the mailable that built it and the queue
+/// connection, queue, and delay its delivery job would have used. It dereferences to the
+/// [`Email`].
+#[derive(Debug)]
+pub struct QueuedEmail<M> {
+    mailable: Arc<M>,
     email: Email,
     connection: String,
     queue: String,
     delay: Duration,
 }
 
-impl QueuedEmail {
-    pub(super) const fn new(email: Email, connection: String, queue: String, delay: Duration) -> Self {
-        Self {
-            email,
-            connection,
-            queue,
-            delay,
-        }
+impl<M> QueuedEmail<M> {
+    /// The mailable that built the email, as it was when queued.
+    #[must_use]
+    pub fn mailable(&self) -> &M {
+        &self.mailable
     }
 
     /// The queue connection, such as `redis`: `on_connection`, `MAIL_QUEUE_CONNECTION`, or the
@@ -259,7 +308,19 @@ impl QueuedEmail {
     }
 }
 
-impl Deref for QueuedEmail {
+impl<M> Clone for QueuedEmail<M> {
+    fn clone(&self) -> Self {
+        Self {
+            mailable: Arc::clone(&self.mailable),
+            email: self.email.clone(),
+            connection: self.connection.clone(),
+            queue: self.queue.clone(),
+            delay: self.delay,
+        }
+    }
+}
+
+impl<M> Deref for QueuedEmail<M> {
     type Target = Email;
 
     fn deref(&self) -> &Email {
@@ -267,10 +328,15 @@ impl Deref for QueuedEmail {
     }
 }
 
+/// How the fake recorded an email: sent, or queued with its delivery job's placement.
 #[derive(Debug, Clone)]
 pub(super) enum Delivery {
-    Sent(Email),
-    Queued(QueuedEmail),
+    Sent,
+    Queued {
+        connection: String,
+        queue: String,
+        delay: Duration,
+    },
 }
 
 pub(crate) type Fakes = FakeStack<Recording>;
@@ -280,34 +346,47 @@ pub(crate) struct Recording(Mutex<Vec<Record>>);
 
 #[derive(Debug)]
 struct Record {
-    mailable: TypeId,
-    mailable_name: &'static str,
+    mailable: Built,
     mailer: String,
+    email: Email,
     delivery: Delivery,
 }
 
-/// A mailable's type, which the fake files each email under.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Kind {
-    id: TypeId,
+/// The mailable that built an email, kept so the fake can hand it to assertions.
+#[derive(Clone)]
+pub(crate) struct Built {
+    value: Arc<dyn Any + Send + Sync>,
     name: &'static str,
 }
 
-impl Kind {
-    pub(crate) fn of<M: Mailable>() -> Self {
+impl Built {
+    pub(crate) fn new<M: Mailable>(mailable: M) -> Self {
         Self {
-            id: TypeId::of::<M>(),
+            value: Arc::new(mailable),
             name: type_name::<M>(),
         }
     }
 }
 
+impl Built {
+    /// The mailable, when it's an `M`.
+    pub(crate) fn downcast_ref<M: Mailable>(&self) -> Option<&M> {
+        self.value.downcast_ref()
+    }
+}
+
+impl fmt::Debug for Built {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
 impl Recording {
-    pub(super) fn record(&self, kind: Kind, mailer: String, delivery: Delivery) {
+    pub(super) fn record(&self, mailable: Built, mailer: String, email: Email, delivery: Delivery) {
         let record = Record {
-            mailable: kind.id,
-            mailable_name: kind.name,
+            mailable,
             mailer,
+            email,
             delivery,
         };
         self.records().push(record);

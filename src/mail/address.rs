@@ -76,13 +76,10 @@ impl Address {
 
     pub(super) fn check(&self, role: &str) -> Result<()> {
         if !crate::validation::valid_email(&self.email) {
-            return Err(crate::abort_with(
-                500,
-                format!(
-                    "the {role} address `{}` isn't a valid email address",
-                    self.email.escape_debug()
-                ),
-            ));
+            return Err(crate::error::fail(format!(
+                "the {role} address `{}` isn't a valid email address",
+                self.email.escape_debug()
+            )));
         }
         if let Some(name) = &self.name {
             super::check_line(name, &format!("the {role} display name"))?;

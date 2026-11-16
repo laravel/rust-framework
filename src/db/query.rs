@@ -9,7 +9,6 @@ use futures_util::TryStreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use sqlx::error::BoxDynError;
-use sqlx::pool::PoolConnection;
 use sqlx::{
     Arguments, AssertSqlSafe, Column, ColumnIndex, Decode, Either, Encode, Execute, Executor, Row, Type, ValueRef,
 };
@@ -17,6 +16,7 @@ use tracing::Instrument;
 
 use crate::Result;
 
+use super::pools::Lease;
 use super::routing::RoutingState;
 use super::transaction::{Holder, Locked, Pinned};
 use super::{Backend, Binding, Connection, Driver, Entry, QueryInfo};
@@ -33,7 +33,7 @@ pub(super) enum Source<'c, DB: Backend> {
 }
 
 enum Session<DB: Backend> {
-    Pooled(PoolConnection<DB>),
+    Pooled(Lease<DB>),
     Transaction(Locked<DB>),
 }
 
@@ -58,9 +58,13 @@ impl<DB: Backend> Session<DB> {
          ),
     ) -> Result<T> {
         match self {
-            Self::Pooled(connection) => execute(connection, query)
-                .await
-                .map_err(|error| pooled_error::<DB>(info, error)),
+            Self::Pooled(connection) => {
+                let result = execute(connection, query).await;
+                if finished(result.as_ref().err()) {
+                    connection.mark_clean();
+                }
+                result.map_err(|error| pooled_error::<DB>(info, error))
+            }
             Self::Transaction(locked) => locked.run(info, move |connection| execute(connection, query)).await,
         }
     }
@@ -101,7 +105,7 @@ impl<DB: Backend> Source<'_, DB> {
                 let physical = if read {
                     connection.acquire_read(state.as_deref(), force_write).await?
                 } else {
-                    connection.acquire().await?
+                    connection.lease().await?
                 };
                 Ok((Session::Pooled(physical), state))
             }
@@ -209,6 +213,11 @@ impl<'c, DB: Backend> Query<'c, DB> {
         self.location
     }
 
+    /// The name of the connection the query runs on.
+    pub(crate) fn connection_name(&self) -> Arc<str> {
+        self.source.entry().name.as_str().into()
+    }
+
     /// Bind `value` to the next placeholder, and show its `Debug` output to query listeners and in
     /// errors. Never use this for passwords, tokens, or other secrets.
     pub fn bind_visible<'t, T: Encode<'t, DB> + Type<DB> + std::fmt::Debug>(self, value: T) -> Self {
@@ -238,7 +247,7 @@ impl<'c, DB: Backend> Query<'c, DB> {
         let entry = self.source.entry();
         let mut info = QueryInfo {
             connection: entry.name.clone(),
-            driver: DB::NAME,
+            driver: entry.driver::<DB>(),
             sql: self.sql.as_str().to_owned(),
             bindings: self.bindings.clone(),
             read,
@@ -369,8 +378,7 @@ where
             .await?
             .map(|row| {
                 if row.columns().len() != 1 {
-                    return Err(crate::abort_with(
-                        500,
+                    return Err(crate::error::fail(
                         "a scalar database query must return exactly one column",
                     ));
                 }
@@ -420,8 +428,7 @@ where
     /// fails.
     pub async fn unprepared(self) -> Result<DB::QueryResult> {
         if !self.bindings.is_empty() {
-            return Err(crate::abort_with(
-                500,
+            return Err(crate::error::fail(
                 "unprepared database statements don't accept bindings",
             ));
         }
@@ -581,8 +588,7 @@ where
             .await?
             .map(|row| {
                 if row.columns().len() != 1 {
-                    return Err(crate::abort_with(
-                        500,
+                    return Err(crate::error::fail(
                         "an insert returning ID must return exactly one column",
                     ));
                 }
@@ -838,7 +844,7 @@ where
                 Session::Pooled(_) => None,
             };
             let (connection, mut state) = match &mut session {
-                Session::Pooled(connection) => (&mut **connection, None),
+                Session::Pooled(connection) => (&mut ***connection, None),
                 Session::Transaction(locked) => {
                     let (connection, state) = locked.statement(info.location);
                     (connection, Some(state))
@@ -870,6 +876,11 @@ where
                 state.answered();
             }
 
+            if let Session::Pooled(connection) = &mut session
+                && finished(error.as_ref())
+            {
+                connection.mark_clean();
+            }
             if let Some(error) = error {
                 info.elapsed = started.elapsed().into();
                 match &mut session {
@@ -889,6 +900,18 @@ where
                 None => futures_util::Stream::poll_next(stream.as_mut(), cx),
             }
         }))
+    }
+}
+
+/// Whether a statement ran to completion, leaving nothing unread on its connection: it succeeded, or
+/// the server answered with an error that doesn't mean the connection is gone. A cancelled statement
+/// never reaches here, and client-side failures, such as I/O, protocol, and decoding errors, may
+/// leave a response half read.
+fn finished(error: Option<&sqlx::Error>) -> bool {
+    match error {
+        None => true,
+        Some(sqlx::Error::Database(error)) => !super::diagnostics::is_lost_database_error(error.as_ref()),
+        Some(_) => false,
     }
 }
 

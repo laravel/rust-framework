@@ -141,6 +141,13 @@ pub fn vendor_asset(namespace: &str, path: &str) -> String {
 pub trait RouteParam {
     /// The value as it appears in the URL, before encoding.
     fn to_route_param(&self) -> String;
+
+    /// The value for a placeholder, which may name a field, as `{post:slug}` does: that field of
+    /// a model, or else the value itself. An error explains why the value can't fill it.
+    #[doc(hidden)]
+    fn __to_route_field(&self, _field: Option<&str>) -> std::result::Result<String, String> {
+        Ok(self.to_route_param())
+    }
 }
 
 macro_rules! display_route_param {
@@ -162,6 +169,10 @@ impl<T: RouteParam + ?Sized> RouteParam for &T {
     fn to_route_param(&self) -> String {
         (**self).to_route_param()
     }
+
+    fn __to_route_field(&self, field: Option<&str>) -> std::result::Result<String, String> {
+        (**self).__to_route_field(field)
+    }
 }
 
 /// `None` leaves out an optional parameter, as an empty value does.
@@ -169,17 +180,47 @@ impl<T: RouteParam> RouteParam for Option<T> {
     fn to_route_param(&self) -> String {
         self.as_ref().map(T::to_route_param).unwrap_or_default()
     }
+
+    fn __to_route_field(&self, field: Option<&str>) -> std::result::Result<String, String> {
+        self.as_ref()
+            .map_or_else(|| Ok(String::new()), |value| value.__to_route_field(field))
+    }
 }
+
+/// A route parameter's value, kept until the route's placeholder says which of a model's fields
+/// fills it, as `{post:slug}` does.
+pub(crate) type Param<'a> = Box<dyn RouteParam + 'a>;
 
 /// Route parameters by position and by name, built from a [`RouteParams`] value.
-#[derive(Debug, Default)]
-pub struct Params {
-    pub(crate) positional: Vec<String>,
-    pub(crate) named: Vec<(String, String)>,
+#[derive(Default)]
+pub struct Params<'a> {
+    pub(crate) positional: Vec<Param<'a>>,
+    pub(crate) named: Vec<(String, Param<'a>)>,
 }
 
-impl Params {
-    pub(super) fn take(&mut self, name: &str) -> Option<String> {
+impl std::fmt::Debug for Params<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let named: Vec<_> = self
+            .named
+            .iter()
+            .map(|(name, value)| (name, value.to_route_param()))
+            .collect();
+        f.debug_struct("Params")
+            .field(
+                "positional",
+                &self
+                    .positional
+                    .iter()
+                    .map(|value| value.to_route_param())
+                    .collect::<Vec<_>>(),
+            )
+            .field("named", &named)
+            .finish()
+    }
+}
+
+impl<'a> Params<'a> {
+    pub(super) fn take(&mut self, name: &str) -> Option<Param<'a>> {
         match self.named.iter().position(|(key, _)| key == name) {
             Some(index) => Some(self.named.remove(index).1),
             None if !self.positional.is_empty() => Some(self.positional.remove(0)),
@@ -192,19 +233,24 @@ impl Params {
 /// them in order, or an array or vector of `(name, value)` pairs.
 pub trait RouteParams {
     #[doc(hidden)]
-    fn into_params(self) -> Params;
+    fn into_params<'a>(self) -> Params<'a>
+    where
+        Self: 'a;
 }
 
 impl RouteParams for () {
-    fn into_params(self) -> Params {
+    fn into_params<'a>(self) -> Params<'a> {
         Params::default()
     }
 }
 
 impl<T: RouteParam> RouteParams for T {
-    fn into_params(self) -> Params {
+    fn into_params<'a>(self) -> Params<'a>
+    where
+        Self: 'a,
+    {
         Params {
-            positional: vec![self.to_route_param()],
+            positional: vec![Box::new(self)],
             named: Vec::new(),
         }
     }
@@ -214,9 +260,9 @@ macro_rules! tuple_route_params {
     ($($name:ident),+) => {
         impl<$($name: RouteParam),+> RouteParams for ($($name,)+) {
             #[expect(non_snake_case, reason = "the bindings reuse the type parameters' names")]
-            fn into_params(self) -> Params {
+            fn into_params<'a>(self) -> Params<'a> where Self: 'a {
                 let ($($name,)+) = self;
-                Params { positional: vec![$($name.to_route_param()),+], named: Vec::new() }
+                Params { positional: vec![$(Box::new($name)),+], named: Vec::new() }
             }
         }
     };
@@ -227,41 +273,56 @@ tuple_route_params!(A, B, C);
 tuple_route_params!(A, B, C, D);
 
 impl<K: AsRef<str>, V: RouteParam, const N: usize> RouteParams for [(K, V); N] {
-    fn into_params(self) -> Params {
+    fn into_params<'a>(self) -> Params<'a>
+    where
+        Self: 'a,
+    {
         named(self)
     }
 }
 
 impl<K: AsRef<str>, V: RouteParam> RouteParams for Vec<(K, V)> {
-    fn into_params(self) -> Params {
+    fn into_params<'a>(self) -> Params<'a>
+    where
+        Self: 'a,
+    {
         named(self)
     }
 }
 
 impl<K: AsRef<str>, V: RouteParam, const N: usize> RouteParams for &[(K, V); N] {
-    fn into_params(self) -> Params {
+    fn into_params<'a>(self) -> Params<'a>
+    where
+        Self: 'a,
+    {
         self.as_slice().into_params()
     }
 }
 
 impl<K: AsRef<str>, V: RouteParam> RouteParams for &Vec<(K, V)> {
-    fn into_params(self) -> Params {
+    fn into_params<'a>(self) -> Params<'a>
+    where
+        Self: 'a,
+    {
         self.as_slice().into_params()
     }
 }
 
 impl<K: AsRef<str>, V: RouteParam> RouteParams for &[(K, V)] {
-    fn into_params(self) -> Params {
+    fn into_params<'a>(self) -> Params<'a>
+    where
+        Self: 'a,
+    {
         named(self.iter().map(|(key, value)| (key, value)))
     }
 }
 
-fn named<K: AsRef<str>, V: RouteParam>(pairs: impl IntoIterator<Item = (K, V)>) -> Params {
+fn named<'a, K: AsRef<str>, V: RouteParam + 'a>(pairs: impl IntoIterator<Item = (K, V)>) -> Params<'a> {
     Params {
         positional: Vec::new(),
         named: pairs
             .into_iter()
-            .map(|(key, value)| (key.as_ref().to_owned(), value.to_route_param()))
+            .map(|(key, value)| (key.as_ref().to_owned(), Box::new(value) as Param<'a>))
             .collect(),
     }
 }

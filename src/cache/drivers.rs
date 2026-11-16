@@ -86,13 +86,10 @@ impl Drivers {
             if let StoreConfig::Custom(store) = store
                 && !self.factories.contains_key(&store.driver.to_ascii_lowercase())
             {
-                return Err(crate::abort_with(
-                    500,
-                    format!(
-                        "cache store `{name}` uses driver `{}`, which isn't registered",
-                        store.driver
-                    ),
-                ));
+                return Err(crate::error::fail(format!(
+                    "cache store `{name}` uses driver `{}`, which isn't registered",
+                    store.driver
+                )));
             }
         }
 
@@ -112,25 +109,20 @@ fn check_failovers(stores: &BTreeMap<String, StoreConfig>) -> Result<()> {
             return Ok(());
         };
         if path.contains(&name) {
-            return Err(crate::abort_with(
-                500,
-                format!("cache store `{name}` fails over to itself"),
-            ));
+            return Err(crate::error::fail(format!("cache store `{name}` fails over to itself")));
         }
         if failover.stores.is_empty() {
-            return Err(crate::abort_with(
-                500,
-                format!("failover cache store `{name}` has no stores"),
-            ));
+            return Err(crate::error::fail(format!(
+                "failover cache store `{name}` has no stores"
+            )));
         }
 
         path.push(name);
         for store in &failover.stores {
             if !stores.contains_key(store) {
-                return Err(crate::abort_with(
-                    500,
-                    format!("failover cache store `{name}` uses store `{store}`, which isn't defined"),
-                ));
+                return Err(crate::error::fail(format!(
+                    "failover cache store `{name}` uses store `{store}`, which isn't defined"
+                )));
             }
             visit(store, stores, path)?;
         }

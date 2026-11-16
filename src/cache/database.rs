@@ -27,12 +27,9 @@ impl DatabaseStore {
     pub(super) fn new(database: Arc<DatabaseManager>, config: &DatabaseStoreConfig) -> Result<Arc<Self>> {
         for table in [&config.table, &config.lock_table] {
             if !crate::db::identifier::is_identifier_path(table) {
-                return Err(crate::abort_with(
-                    500,
-                    format!(
-                        "the cache table `{table}` must be letters, digits and underscores, optionally schema-qualified"
-                    ),
-                ));
+                return Err(crate::error::fail(format!(
+                    "the cache table `{table}` must be letters, digits and underscores, optionally schema-qualified"
+                )));
             }
         }
 

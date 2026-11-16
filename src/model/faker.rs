@@ -21,7 +21,7 @@ use crate::time::{Timestamp, ZonedArithmetic};
 /// ```no_run
 /// # use laravel::model::{Faker, IntoCreate, create, factory, model};
 /// # use laravel::time::Timestamp;
-/// # #[model] #[derive(Clone)] pub struct User { pub id: i64, pub name: String, pub email: String, pub bio: Option<String>, pub joined_at: Timestamp }
+/// # #[model] pub struct User { pub id: i64, pub name: String, pub email: String, pub bio: Option<String>, pub joined_at: Timestamp }
 /// #[factory(User)]
 /// pub struct UserFactory;
 ///

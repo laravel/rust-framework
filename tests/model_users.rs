@@ -22,13 +22,15 @@ use serde::Deserialize;
 use serde_json::json;
 
 #[model]
-#[derive(Clone, Debug, Authenticatable, MustVerifyEmail)]
+#[derive(Authenticatable, MustVerifyEmail)]
 pub struct User {
     pub id: i64,
     pub name: String,
     pub email: String,
     pub email_verified_at: Option<Timestamp>,
+    #[serde(skip)]
     pub password: PasswordHash,
+    #[serde(skip)]
     pub remember_token: Option<RememberToken>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -342,14 +344,16 @@ async fn opening_a_verification_link_marks_the_model_verified() -> laravel::Resu
 }
 
 #[model(table = "members")]
-#[derive(Clone, Debug, Authenticatable)]
+#[derive(Authenticatable)]
 pub struct Member {
     pub id: i64,
     #[auth(username)]
     #[column("user_name")]
     pub username: String,
     pub email: String,
+    #[serde(skip)]
     pub password: PasswordHash,
+    #[serde(skip)]
     pub remember_token: Option<RememberToken>,
 }
 
@@ -531,12 +535,14 @@ async fn remember_tokens_stored_with_update_log_users_back_in() -> laravel::Resu
 }
 
 #[model(table = "accounts")]
-#[derive(Clone, Debug, Authenticatable)]
+#[derive(Authenticatable)]
 pub struct Account {
     #[column("account_id")]
     pub id: i64,
     pub email: String,
+    #[serde(skip)]
     pub password: PasswordHash,
+    #[serde(skip)]
     pub remember_token: Option<RememberToken>,
 }
 

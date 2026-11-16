@@ -1,4 +1,4 @@
-# Directory structure
+# Directory Structure
 
 - [Introduction](#introduction)
 - [The root directory](#the-root-directory)

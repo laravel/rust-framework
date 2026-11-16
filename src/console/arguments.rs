@@ -3,6 +3,8 @@
 
 use std::ffi::OsString;
 
+use clap::error::{ContextKind, ContextValue};
+
 use super::{Console, Verbosity};
 
 /// The global options every command accepts, as long and short names.
@@ -31,15 +33,23 @@ pub(super) fn global_options() -> [clap::Arg; 3] {
 }
 
 pub(super) fn render_parse_error(
-    error: &clap::Error,
+    mut error: clap::Error,
     definition: &clap::Command,
-    arguments: impl IntoIterator<Item = OsString>,
+    bin_name: &str,
+    arguments: &[OsString],
     console: &mut Console,
 ) -> u8 {
     let code = error.exit_code() as u8;
+    let mut built = definition.clone().bin_name(bin_name);
+    built.build();
+    let command = invoked(&mut built, arguments);
 
     if error.use_stderr() {
-        console.argument_error(error);
+        // Clap's usage lists only the arguments parsed so far, and a derived command's arguments as one required group...
+        if error.get(ContextKind::Usage).is_some() {
+            error.insert(ContextKind::Usage, ContextValue::StyledStr(command.render_usage()));
+        }
+        console.argument_error(&error);
 
         return code;
     }
@@ -49,16 +59,6 @@ pub(super) fn render_parse_error(
         console.set_verbosity(Verbosity::from_matches(&matches));
 
         if error.kind() == clap::error::ErrorKind::DisplayHelp {
-            let mut definition = definition.clone().bin_name(parser.get_bin_name().unwrap_or("app"));
-            definition.build();
-            let mut command = &mut definition;
-            let mut current = &matches;
-            while let Some((name, child)) = current.subcommand() {
-                command = command
-                    .find_subcommand_mut(name)
-                    .expect("a parsed subcommand is registered");
-                current = child;
-            }
             let help = if matches.subcommand().is_some() {
                 command.render_long_help()
             } else {
@@ -73,6 +73,33 @@ pub(super) fn render_parse_error(
     console.help(&error.render());
 
     code
+}
+
+/// `-q` before a command and `-v` after it, or the reverse, which clap's per-command conflict check misses.
+pub(super) fn quiet_with_verbose(root: &clap::Command) -> clap::Error {
+    let mut error = clap::Error::new(clap::error::ErrorKind::ArgumentConflict).with_cmd(root);
+    error.insert(ContextKind::InvalidArg, ContextValue::String("--quiet".to_owned()));
+    error.insert(ContextKind::PriorArg, ContextValue::String("--verbose".to_owned()));
+    error.insert(
+        ContextKind::Usage,
+        ContextValue::StyledStr(clap::builder::StyledStr::new()),
+    );
+    error
+}
+
+/// The command the arguments run: the deepest subcommand they name.
+fn invoked<'a>(mut command: &'a mut clap::Command, arguments: &[OsString]) -> &'a mut clap::Command {
+    for argument in arguments.iter().skip(1) {
+        let Some(name) = argument.to_str() else {
+            continue;
+        };
+        if command.find_subcommand(name).is_some() {
+            command = command
+                .find_subcommand_mut(name)
+                .expect("the subcommand was just found");
+        }
+    }
+    command
 }
 
 pub(super) fn validate_global_options(command: &clap::Command) -> Result<(), String> {

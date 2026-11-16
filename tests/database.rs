@@ -106,8 +106,11 @@ async fn raw_queries_bind_values_and_return_rows_counts_and_insert_ids() -> lara
         .await
         .unwrap_err();
     assert!(error.is::<sqlx::Error>());
-    let report = format!("{error:#}");
-    assert_eq!(report.matches("no such table: missing_table").count(), 1, "{report}");
+    assert_eq!(
+        error.to_string(),
+        "no such table: missing_table (Connection: primary, Driver: SQLite, SQL: SELECT * FROM missing_table)"
+    );
+    assert_eq!(format!("{error:#}"), error.to_string());
     Ok(())
 }
 
@@ -138,10 +141,12 @@ async fn named_connections_are_isolated_and_concurrent_lookups_share_a_pool() ->
     let manager = app.resolve::<DatabaseManager>().await;
     let primary = manager.default_connection()?.typed::<Sqlite>()?;
     let another = manager.connection("primary")?.typed::<Sqlite>()?;
-    let (first, second) = tokio::join!(primary.pool(), another.pool());
-    let physical = first?.acquire().await?;
-    assert!(second?.try_acquire().is_none());
-    drop(physical);
+    // Each pool holds one in-memory database, so `another` sees the table only through the same pool.
+    let (first, second) = tokio::join!(
+        primary.query("SELECT 1").scalar::<i64>(),
+        another.query("SELECT 1").scalar::<i64>()
+    );
+    assert_eq!((first?, second?), (Some(1), Some(1)));
     primary
         .query("CREATE TABLE records (value INTEGER)")
         .statement()
@@ -292,7 +297,6 @@ async fn cli_boot_and_pool_lookup_do_not_touch_the_database_and_sqlite_uses_the_
     let manager = app.resolve::<DatabaseManager>().await;
     let connection = manager.default_connection()?.typed::<Sqlite>()?;
     manager.connection("unused")?.typed::<Sqlite>()?.close().await;
-    assert_eq!(connection.pool().await?.size(), 0);
     tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     assert!(!path.exists());
     connection
@@ -363,17 +367,17 @@ async fn read_write_application(sticky: bool) -> laravel::Result<(Application, t
         .create();
     let connection = default_connection(&app).await?;
     sqlx::raw_sql("CREATE TABLE records (id INTEGER PRIMARY KEY, value INTEGER); INSERT INTO records VALUES (1, 41)")
-        .execute(&connection.pool().await?)
+        .execute(&mut *connection.acquire().await?)
         .await?;
-    app.scope(async || {
-        sqlx::raw_sql(
-            "CREATE TABLE records (id INTEGER PRIMARY KEY, value INTEGER); INSERT INTO records VALUES (1, 7)",
-        )
-        .execute(&connection.read_pool().await?)
+    let reader = app
+        .resolve::<DatabaseManager>()
+        .await
+        .connect(ConnectionConfig::new("sqlite://reader.sqlite?mode=rwc"))?
+        .typed::<Sqlite>()?;
+    sqlx::raw_sql("CREATE TABLE records (id INTEGER PRIMARY KEY, value INTEGER); INSERT INTO records VALUES (1, 7)")
+        .execute(&mut *reader.acquire().await?)
         .await?;
-        Ok::<_, laravel::Error>(())
-    })
-    .await?;
+    reader.close().await;
     Ok((app, directory))
 }
 
@@ -762,22 +766,16 @@ async fn disconnect_refreshes_both_pools_without_invalidating_active_transaction
     app.scope(async || {
         let manager = db::manager();
         let connection = db::default_connection_for::<Sqlite>()?;
-        let reader = connection.read_pool().await?;
-        let writer = connection.pool().await?;
         let mut transaction = connection.begin().await?;
         manager.disconnect("primary");
-        assert!(reader.is_closed());
-        assert!(writer.is_closed());
         transaction
             .query("UPDATE records SET value = 61 WHERE id = 1")
             .update()
             .await?;
         transaction.commit().await?;
-        assert_eq!(connection.pool().await?.size(), 0);
         assert_eq!(value(&connection).await?, 61);
         manager.disconnect("primary");
         assert!(connection.has_modified_records());
-        assert_eq!(connection.pool().await?.size(), 0);
         assert_eq!(value(&connection).await?, 61);
         connection.use_write_connection_when_reading(true);
         manager.purge("primary");
@@ -789,7 +787,6 @@ async fn disconnect_refreshes_both_pools_without_invalidating_active_transaction
         assert!(db::default_connection_for::<Sqlite>().is_err());
         assert_eq!(value(&fresh).await?, 61);
         let on_demand = manager.connect(memory())?.typed::<Sqlite>()?;
-        assert_eq!(on_demand.pool().await?.size(), 0);
         assert_eq!(
             on_demand
                 .query("SELECT 73 AS value")
@@ -824,10 +821,7 @@ async fn configured_reader_failures_do_not_fall_back_to_the_writer_and_unused_si
     app.command("route:list --json").await.assert_successful();
     app.scope(async || {
         let connection = db::default_connection_for::<Sqlite>()?;
-        assert_eq!(connection.pool().await?.size(), 0);
-        assert_eq!(connection.read_pool().await?.size(), 0);
         assert!(connection.query("SELECT 1").select().await.is_err());
-        assert_eq!(connection.pool().await?.size(), 0);
         assert_eq!(
             connection
                 .query("SELECT 23 AS value")
@@ -842,7 +836,7 @@ async fn configured_reader_failures_do_not_fall_back_to_the_writer_and_unused_si
         config.read = Some(Endpoint::new("postgres://unused:secret@localhost/app"));
         db::manager().add_connection("wrong-reader", config);
         let wrong_reader = db::connection_for::<Sqlite>("wrong-reader")?;
-        assert!(wrong_reader.read_pool().await.is_err());
+        assert!(wrong_reader.query("SELECT 1").select().await.is_err());
         assert!(
             wrong_reader
                 .query("SELECT 1")

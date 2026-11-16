@@ -865,10 +865,14 @@ async fn same_origin_writes_are_allowed() {
 
 #[tokio::test]
 async fn cross_site_writes_without_the_csrf_token_are_rejected() {
-    cross_site(&app(Driver::Memory))
+    let app = app(Driver::Memory);
+
+    cross_site(&app).await.assert_status(419).assert_see("Page Expired");
+    cross_site(&app)
+        .header("accept", "application/json")
         .await
         .assert_status(419)
-        .assert_see("CSRF token mismatch.");
+        .assert_json(serde_json::json!({ "message": "CSRF token mismatch." }));
 }
 
 #[tokio::test]
@@ -919,22 +923,20 @@ async fn the_token_field_comes_before_the_headers() {
 
 #[tokio::test]
 async fn raw_bodies_are_left_for_the_route_to_read() {
-    let app = app(Driver::Memory);
-    let page = app.get("/token").await;
+    let status = post_endless_body("/stream", "application/octet-stream").await;
 
-    app.post("/stream")
-        .header("sec-fetch-site", "cross-site")
-        .with_cookies_from(&page)
-        .header("x-csrf-token", page.text())
-        .json(json!({ "chunk": "over the route's ten-byte limit" }))
-        .header("content-type", "application/octet-stream")
-        .await
-        .assert_ok()
-        .assert_see("streamed");
+    assert_eq!(status, 200);
 }
 
 #[tokio::test]
 async fn bodies_without_a_limit_are_left_for_the_route_to_read() {
+    let status = post_endless_body("/unlimited", "application/json").await;
+
+    assert_eq!(status, 200);
+}
+
+/// Post a body that never ends, which a middleware that reads it would wait on forever.
+async fn post_endless_body(uri: &str, content_type: &str) -> http::StatusCode {
     use futures_util::StreamExt;
     use tower::ServiceExt;
 
@@ -948,10 +950,10 @@ async fn bodies_without_a_limit_are_left_for_the_route_to_read() {
         .collect();
     let endless = futures_util::stream::once(async { Ok::<_, std::io::Error>(axum::body::Bytes::from("{")) })
         .chain(futures_util::stream::pending());
-    let mut request = http::Request::post("/unlimited")
+    let mut request = http::Request::post(uri)
         .header("host", "localhost")
         .header("sec-fetch-site", "cross-site")
-        .header("content-type", "application/json")
+        .header("content-type", content_type)
         .header("cookie", cookies.join("; "))
         .header("x-csrf-token", page.text())
         .body(axum::body::Body::from_stream(endless))
@@ -963,12 +965,11 @@ async fn bodies_without_a_limit_are_left_for_the_route_to_read() {
             0,
         ))));
 
-    let response = tokio::time::timeout(Duration::from_secs(5), app.into_router().oneshot(request))
+    tokio::time::timeout(Duration::from_secs(5), app.into_router().oneshot(request))
         .await
         .expect("the middleware shouldn't wait for the body")
-        .unwrap();
-
-    assert_eq!(response.status(), 200);
+        .unwrap()
+        .status()
 }
 
 #[tokio::test]

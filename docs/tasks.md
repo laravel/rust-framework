@@ -1,4 +1,4 @@
-# Concurrency and tasks
+# Concurrency and Tasks
 
 - [Introduction](#introduction)
 - [Running operations concurrently](#concurrent-operations)

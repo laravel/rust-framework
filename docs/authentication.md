@@ -47,7 +47,7 @@ use laravel::model::model;
 use laravel::time::Timestamp;
 
 #[model]
-#[derive(Clone, Debug, Serialize, Authenticatable)]
+#[derive(Authenticatable)]
 pub struct User {
     pub id: i64,
     pub name: String,

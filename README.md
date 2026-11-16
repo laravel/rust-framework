@@ -40,7 +40,7 @@ async fn users_can_be_created(app: Application) {
 
 ## Documentation
 
-The [documentation](docs/README.md) covers the framework, from [installation](docs/installation.md) and [routing](docs/routing.md) to [service providers](docs/providers.md), [sessions](docs/session.md), [Inertia](docs/inertia.md) and [testing](docs/testing.md).
+The [documentation](docs/installation.md) covers the framework, from [installation](docs/installation.md) and [routing](docs/routing.md) to [service providers](docs/providers.md), [sessions](docs/session.md), [Inertia](docs/inertia.md) and [testing](docs/testing.md).
 
 ## Development
 

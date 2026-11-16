@@ -757,13 +757,16 @@ async fn provider_failure_prevents_listeners_but_listener_failure_does_not_retra
         })
         .create();
     app.scope(async || {
-        let http = client::fake().with("*", client::sequence().push(503).push(200));
+        let http = client::fake().with("*", client::sequence().push(503).push(401).push(200));
         assert!(Updated { id: 1 }.dispatch().await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let refused = Updated { id: 1 }.dispatch().await.unwrap_err();
+        assert_eq!(refused.to_string(), "Reverb refused the broadcast with HTTP 401");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert!(Updated { id: 2 }.dispatch().await.is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        http.assert_sent_count(2);
-        let published: Value = serde_json::from_slice(http.sent()[1].body()).unwrap();
+        http.assert_sent_count(3);
+        let published: Value = serde_json::from_slice(http.sent()[2].body()).unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(published["data"].as_str().unwrap()).unwrap(),
             json!({"id": 2})

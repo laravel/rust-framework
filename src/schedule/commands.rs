@@ -396,13 +396,10 @@ struct JsonListing<'a> {
 impl<'a> JsonListing<'a> {
     fn new(task: &'a Task, now: Timestamp, has_mutex: bool) -> Result<Self> {
         let next = task.next_run(now).ok_or_else(|| {
-            crate::abort_with(
-                500,
-                format!(
-                    "scheduled task `{}` has no occurrence within four years",
-                    task.description
-                ),
-            )
+            crate::error::fail(format!(
+                "scheduled task `{}` has no occurrence within four years",
+                task.description
+            ))
         })?;
         Ok(Self {
             expression: task.fields.join(" "),

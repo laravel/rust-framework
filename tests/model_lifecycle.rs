@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use laravel::config::database::ConnectionConfig;
 use laravel::container::Inject;
-use laravel::db::{self, Condition, Value, col};
+use laravel::db::{self, Condition, Value};
 use laravel::event::{Event, listener};
 use laravel::model::{
     self, BelongsTo, Changes, Created, Deleted, Draft, Fill, HasMany, Hooks, Updated, create, model, update,
@@ -13,7 +13,6 @@ use laravel::time::Timestamp;
 use laravel::validation::Sometimes;
 
 #[model(hooks)]
-#[derive(Clone, Debug)]
 pub struct User {
     pub id: i64,
     pub name: String,
@@ -79,7 +78,6 @@ pub struct Invite {
 }
 
 #[model(hooks)]
-#[derive(Clone, Debug)]
 pub struct Article {
     pub id: i64,
     pub user_id: i64,
@@ -139,14 +137,13 @@ fn slug(author: i64, title: &str) -> laravel::Result<String> {
 }
 
 #[model]
-#[derive(Clone, Debug)]
 pub struct Member {
     pub id: i64,
     pub name: String,
 }
 
 #[model(hooks)]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(PartialEq)]
 pub struct Subscriber {
     pub id: i64,
     pub name: String,
@@ -175,7 +172,6 @@ pub enum Status {
 }
 
 #[model]
-#[derive(Clone, Debug)]
 pub struct Task {
     pub id: i64,
     pub title: String,
@@ -533,14 +529,9 @@ async fn query_writes_dispatch_no_events() -> laravel::Result<()> {
 
     app.scope(async || {
         create_tables().await?;
-        User::query()
-            .insert(db::values! { name: "Taylor", email: "taylor@laravel.com", kind: "member" })
-            .await?;
+        User::insert([new_user("Taylor")]).await?;
         User::upsert([new_user("Abigail"), new_user("Taylor")], [User::email], [User::name]).await?;
-        User::query()
-            .filter(User::name.eq("Taylor"))
-            .update(db::values! { votes: col("votes") + 1 })
-            .await?;
+        update!(User::query().filter(User::name.eq("Taylor")) { votes += 1 }).await?;
         User::query().filter(User::name.eq("Abigail")).delete().await?;
 
         assert_eq!(User::query().count().await?, 1);
@@ -853,10 +844,7 @@ async fn local_scopes_combine_in_filters_and_relation_filters() -> laravel::Resu
             let mut input = new_user(name);
             input.kind = kind.into();
             let user = create!(User { ..input }).await?;
-            User::query()
-                .filter(User::id.eq(user.id))
-                .update(db::values! { votes: votes })
-                .await?;
+            update!(User::query().filter(User::id.eq(user.id)) { votes }).await?;
             create!(user.articles() { ..new_article(name) }).await?;
         }
 

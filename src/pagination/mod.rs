@@ -6,7 +6,7 @@
 //!
 //! ```no_run
 //! # use laravel::model::model;
-//! # #[model] #[derive(Clone, serde::Serialize)] pub struct User { pub id: i64, pub name: String }
+//! # #[model] pub struct User { pub id: i64, pub name: String }
 //! # async fn example() -> laravel::Result<()> {
 //! use laravel::db;
 //!
@@ -17,7 +17,7 @@
 //!
 //! A paginator reads its page from the current request's `page` query parameter, or its cursor
 //! from `cursor`, and serializes with its items under `data`, beside its page numbers and links.
-//! The [pagination guide](https://github.com/laravel/rust-framework/blob/main/docs/pagination.md)
+//! The [pagination guide](https://github.com/laravel/rust-framework/blob/1.x/docs/pagination.md)
 //! covers rendering the links and paginating for Inertia.
 
 use std::borrow::Cow;

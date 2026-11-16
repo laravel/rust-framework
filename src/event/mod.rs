@@ -4,7 +4,7 @@
 //! receipt and write the audit log without the order code knowing about either. This module
 //! provides the [`Event`](derive@Event) derive, the [`#[listener]`](macro@listener) attribute, the
 //! [`Dispatcher`] that holds listeners, and [`dispatch`] and [`dispatch_background`]. The
-//! [events guide](https://github.com/laravel/rust-framework/blob/main/docs/events.md) walks
+//! [events guide](https://github.com/laravel/rust-framework/blob/1.x/docs/events.md) walks
 //! through them.
 //!
 //! Applications discover tagged listeners in the `app` crate automatically. Register other

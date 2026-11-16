@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::Result;
 
-use super::{Backend, Connection, DatabaseManager, Entry};
+use super::{Backend, Connection, DatabaseManager, Driver, Entry};
 use crate::time::ExactDuration;
 
 /// One bound value as a query listener sees it: its Rust type, and its value only when the query
@@ -17,17 +17,15 @@ pub struct Binding {
     pub value: Option<String>,
 }
 
-/// What a query listener receives about a query that ran.
-///
-/// A failed query's error carries it too, so [`Error::downcast_ref`](crate::Error::downcast_ref)
-/// finds the query's SQL and location.
+/// What a query listener receives about a query that ran. A failed query's [`QueryError`] carries
+/// it too.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct QueryInfo {
     /// The name of the connection the query ran on.
     pub connection: String,
-    /// `SQLx`'s name for the backend, such as `PostgreSQL`.
-    pub driver: &'static str,
+    /// The connection's SQL dialect, which tells MariaDB from MySQL.
+    pub driver: Driver,
     /// The SQL as sent, with placeholders and without bound values.
     pub sql: String,
     /// The bound values, in placeholder order.
@@ -46,7 +44,16 @@ pub struct QueryInfo {
 impl QueryInfo {
     /// The query's error, located where the application built the query.
     pub(super) fn error(&self, error: sqlx::Error) -> crate::Error {
-        self.locate(anyhow::Error::new(error).context(self.clone()).into())
+        let reason = match error.as_database_error() {
+            Some(database) => database.message().to_owned(),
+            None => error.to_string(),
+        };
+        let context = QueryError {
+            reason,
+            query: self.clone(),
+        };
+
+        self.locate(anyhow::Error::new(error).context(context).into())
     }
 
     /// Points `error` at the application's query while keeping its trace for the debug page's application frame.
@@ -59,18 +66,54 @@ impl QueryInfo {
     }
 }
 
-impl std::fmt::Display for QueryInfo {
+/// A failed query: the database's reason, and the query that failed. Its message leads with the
+/// reason, followed by the connection, the driver, and the SQL with its placeholders:
+///
+/// ```text
+/// no such table: posts (Connection: primary, Driver: SQLite, SQL: SELECT * FROM posts)
+/// ```
+///
+/// A failed query's error is still a [`sqlx::Error`](super::sqlx::Error) for
+/// [`Error::is`](crate::Error::is), and [`Error::downcast_ref`](crate::Error::downcast_ref) finds
+/// this context:
+///
+/// ```no_run
+/// # async fn example() -> laravel::Result<()> {
+/// use laravel::db::{self, QueryError};
+///
+/// let error = db::query!("SELECT * FROM posts").select().await.unwrap_err();
+///
+/// if let Some(failed) = error.downcast_ref::<QueryError>() {
+///     tracing::warn!(connection = %failed.query.connection, sql = %failed.query.sql, "{error}");
+/// }
+/// # Ok(()) }
+/// ```
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct QueryError {
+    reason: String,
+    /// The query that failed.
+    pub query: QueryInfo,
+}
+
+impl std::fmt::Display for QueryError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let QueryInfo {
+            connection,
+            driver,
+            sql,
+            ..
+        } = &self.query;
+
         write!(
             formatter,
-            "database query on `{}` ({}): {}",
-            self.connection, self.driver, self.sql
+            "{} (Connection: {connection}, Driver: {driver}, SQL: {sql})",
+            self.reason
         )
     }
 }
 
-/// Query errors carry it as context, which [`Error::downcast_ref`](crate::Error::downcast_ref) finds.
-impl std::error::Error for QueryInfo {}
+impl std::error::Error for QueryError {}
 
 type Listener = Arc<dyn Fn(&QueryInfo) + Send + Sync>;
 type Before = Arc<dyn Fn(&QueryInfo) -> Result<()> + Send + Sync>;
@@ -241,23 +284,26 @@ pub fn is_lost_connection(error: &crate::Error) -> bool {
                 | std::io::ErrorKind::BrokenPipe
                 | std::io::ErrorKind::NotConnected
         ),
-        Some(sqlx::Error::Database(error)) => {
-            is_lost_mysql_connection(error.as_ref())
-                || error.code().is_some_and(|code| {
-                    code.starts_with("08")
-                        || matches!(
-                            code.as_ref(),
-                            // A read-only server, a shutdown, and PostgreSQL's idle timeouts, which end
-                            // the session...
-                            "25006" | "25P03" | "57P01" | "57P02" | "57P03" | "57P05"
-                        )
-                })
-                || LOST_CONNECTION_MESSAGES
-                    .iter()
-                    .any(|message| error.message().contains(message))
-        }
+        Some(sqlx::Error::Database(error)) => is_lost_database_error(error.as_ref()),
         _ => false,
     }
+}
+
+/// Whether the server's error means the connection broke or reached a server that can't serve it.
+pub(super) fn is_lost_database_error(error: &dyn sqlx::error::DatabaseError) -> bool {
+    is_lost_mysql_connection(error)
+        || error.code().is_some_and(|code| {
+            code.starts_with("08")
+                || matches!(
+                    code.as_ref(),
+                    // A read-only server, a shutdown, and PostgreSQL's idle timeouts, which end
+                    // the session...
+                    "25006" | "25P03" | "57P01" | "57P02" | "57P03" | "57P05"
+                )
+        })
+        || LOST_CONNECTION_MESSAGES
+            .iter()
+            .any(|message| error.message().contains(message))
 }
 
 #[cfg(feature = "database-mysql")]

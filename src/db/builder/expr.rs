@@ -480,7 +480,7 @@ impl Requalify<'_> {
         }
     }
 
-    fn condition(&self, condition: &mut Condition) {
+    pub(crate) fn condition(&self, condition: &mut Condition) {
         match &mut condition.0 {
             ConditionKind::All(conditions) | ConditionKind::Any(conditions) => {
                 conditions.iter_mut().for_each(|condition| self.condition(condition));
@@ -627,6 +627,31 @@ impl Expr {
     /// Whether this is a plain value, such as `0` or `"draft"`, rather than a column or SQL.
     pub(crate) const fn is_value(&self) -> bool {
         matches!(self.0, ExprKind::Value(_))
+    }
+
+    /// Whether this runs a subquery.
+    pub(crate) fn has_subquery(&self) -> bool {
+        match &self.0 {
+            ExprKind::Subquery(_) => true,
+            ExprKind::Binary(left, _, right) | ExprKind::CosineDistance(left, right) => {
+                left.has_subquery() || right.has_subquery()
+            }
+            ExprKind::Function(_, expr) | ExprKind::Aggregate(_, expr) | ExprKind::JsonLength(expr) => {
+                expr.has_subquery()
+            }
+            ExprKind::Condition(condition) => condition.has_subquery(),
+            ExprKind::Sequence(conditions) => conditions.iter().any(Condition::has_subquery),
+            ExprKind::Column(_)
+            | ExprKind::Json(_)
+            | ExprKind::Value(_)
+            | ExprKind::Excluded(_)
+            | ExprKind::Relevance(_)
+            | ExprKind::Null
+            | ExprKind::Vector(_)
+            | ExprKind::Random
+            | ExprKind::RowNumber(..)
+            | ExprKind::Raw(_) => false,
+        }
     }
 
     /// `=`. Comparing with a NULL value, such as `None::<i64>`, matches rows where this is NULL.
@@ -1002,6 +1027,27 @@ pub(crate) enum List {
 }
 
 impl Condition {
+    /// Whether the condition runs a subquery, such as a relation's `exists`.
+    pub(crate) fn has_subquery(&self) -> bool {
+        match &self.0 {
+            ConditionKind::Exists(_) | ConditionKind::In(_, List::Subquery(_)) => true,
+            ConditionKind::All(conditions) | ConditionKind::Any(conditions) => {
+                conditions.iter().any(Self::has_subquery)
+            }
+            ConditionKind::Not(condition) | ConditionKind::Typed(condition, _) => condition.has_subquery(),
+            ConditionKind::Compare(left, _, right)
+            | ConditionKind::Distinct(left, right)
+            | ConditionKind::Like(left, right, _) => left.has_subquery() || right.has_subquery(),
+            ConditionKind::In(expr, List::Items(items)) => expr.has_subquery() || items.iter().any(Expr::has_subquery),
+            ConditionKind::Between(expr, low, high) => expr.has_subquery() || low.has_subquery() || high.has_subquery(),
+            ConditionKind::Null(expr)
+            | ConditionKind::JsonContains(expr, _)
+            | ConditionKind::JsonHasKey(expr)
+            | ConditionKind::Expr(expr) => expr.has_subquery(),
+            ConditionKind::Search(_) => false,
+        }
+    }
+
     /// The `column = value` comparisons that this condition ANDs together at its top level, as each
     /// column's qualifiers and name with its value. `column is null` counts as `column = null`,
     /// because `eq(None)` builds it.
@@ -1331,7 +1377,7 @@ impl IntoColumn for Raw {
 ///
 /// ```no_run
 /// # use laravel::model::model;
-/// # #[model] #[derive(Clone)] pub struct Issue { pub id: i64, pub status: String }
+/// # #[model] pub struct Issue { pub id: i64, pub status: String }
 /// let issues = Issue::query().in_order_of(Issue::status, ["open", "closed"]);
 /// ```
 ///
@@ -1339,7 +1385,7 @@ impl IntoColumn for Raw {
 ///
 /// ```compile_fail
 /// # use laravel::model::model;
-/// # #[model] #[derive(Clone)] pub struct Issue { pub id: i64, pub status: String }
+/// # #[model] pub struct Issue { pub id: i64, pub status: String }
 /// let issues = Issue::query().in_order_of(Issue::id, ["open", "closed"]);
 /// ```
 #[diagnostic::on_unimplemented(
@@ -1366,11 +1412,12 @@ untyped_in_order_of_columns!(&str, String, &String, Expr, Raw);
 
 /// The column [`latest`](Builder::latest) and [`oldest`](Builder::oldest) order by: a name on a
 /// [`db::table`](super::table) query, or a column of the query's model on a model query, such as
-/// `Post::created_at`.
+/// `Post::created_at`. The query of a `#[belongs_to_many]` relation's related models also takes a
+/// column of its [`JoinRow`](crate::model::JoinRow), such as `Membership::created_at`.
 ///
 /// ```no_run
 /// # use laravel::model::model;
-/// # #[model] #[derive(Clone)] pub struct Post { pub id: i64, pub created_at: laravel::time::Timestamp }
+/// # #[model] pub struct Post { pub id: i64, pub created_at: laravel::time::Timestamp }
 /// use laravel::db;
 ///
 /// let events = db::table("events").latest("created_at");
@@ -1381,12 +1428,12 @@ untyped_in_order_of_columns!(&str, String, &String, Expr, Raw);
 ///
 /// ```compile_fail
 /// # use laravel::model::model;
-/// # #[model] #[derive(Clone)] pub struct Post { pub id: i64, pub created_at: laravel::time::Timestamp }
+/// # #[model] pub struct Post { pub id: i64, pub created_at: laravel::time::Timestamp }
 /// let posts = Post::query().latest("created_at");
 /// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't order this query by recency",
-    label = "expected a column of the query's model, or a column name on a `db::table` query",
+    label = "expected a column of the query's model or of a join row, or a column name on a `db::table` query",
     note = "on a model query, pass the model's column, such as `Post::created_at`"
 )]
 pub trait OrderColumn<M> {

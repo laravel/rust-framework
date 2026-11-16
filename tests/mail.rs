@@ -27,7 +27,7 @@ struct OrderShipped {
 }
 
 impl Mailable for OrderShipped {
-    fn build(self) -> laravel::Result<Message> {
+    fn build(&self) -> laravel::Result<Message> {
         Ok(Message::new()
             .subject(format!("Order #{} has shipped", self.order_id))
             .html(view("mail.shipped", data! { order_id => self.order_id }))
@@ -38,7 +38,7 @@ impl Mailable for OrderShipped {
 struct Welcome;
 
 impl Mailable for Welcome {
-    fn build(self) -> laravel::Result<Message> {
+    fn build(&self) -> laravel::Result<Message> {
         Ok(Message::new().to("admin@example.com").subject("Welcome").text("Hi"))
     }
 }
@@ -133,10 +133,20 @@ async fn the_fake_records_rendered_email_with_merged_recipients_and_the_configur
             .await
             .unwrap();
         mail::queue(Welcome).await.unwrap();
+        mail::to("ops@acme.test")
+            .send_background(OrderShipped { order_id: 7 })
+            .unwrap();
 
         assert_eq!(sent, SentMessage::default());
-        mail.assert_sent_times::<OrderShipped>(1)
+        mail.assert_sent_times::<OrderShipped>(2)
             .assert_queued_times::<Welcome>(1);
+        mail.assert_sent_where::<OrderShipped>(|sent| sent.mailable().order_id == 7 && sent.has_to("ops@acme.test"));
+        let shipped: Vec<_> = mail
+            .sent::<OrderShipped>()
+            .iter()
+            .map(|sent| sent.mailable().order_id)
+            .collect();
+        assert_eq!(shipped, [42, 7]);
         mail.assert_sent_where::<OrderShipped>(|email| {
             email.has_to("TAYLOR@laravel.com")
                 && email.has_cc("support@acme.test")
@@ -201,6 +211,10 @@ async fn derived_mailables_pass_their_fields_to_the_view_named_after_the_struct(
         );
         assert_eq!(queued.text(), Some("Hi Taylor <Otwell>, order #42 totals 9.5."));
         assert_eq!(queued.attachments()[0].file_name(), "receipt.pdf");
+        assert_eq!(
+            (queued.mailable().order.id, queued.mailable().customer.email.as_str()),
+            (42, "taylor@laravel.com")
+        );
         mail.assert_sent_where::<OrderConfirmed>(|email| {
             email.has_to("taylor@laravel.com") && email.has_to("ops@acme.test") && email.attachments().len() == 1
         });

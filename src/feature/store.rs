@@ -458,10 +458,9 @@ impl FeatureStore for DatabaseStore {
             }
         }
 
-        Err(crate::abort_with(
-            500,
-            format!("can't store the `{feature}` feature's value for `{scope}`: another process keeps deleting it"),
-        ))
+        Err(crate::error::fail(format!(
+            "can't store the `{feature}` feature's value for `{scope}`: another process keeps deleting it"
+        )))
     }
 
     async fn set(&self, feature: &str, scope: &ScopeKey, value: &str) -> Result<()> {

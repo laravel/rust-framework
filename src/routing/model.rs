@@ -56,15 +56,40 @@ pub trait RouteModel: Clone + Send + Sync + 'static {
     /// Fails when the record can't be looked up, such as when the database is down.
     fn find(key: Self::Key) -> impl Future<Output = Result<Option<Self>>> + Send;
 
-    /// The record with this key among those that the route's earlier parameters, `parents`, own.
-    /// `#[model]` narrows it by the model's `#[belongs_to]` relations.
+    /// The record that `param` names, among those that `parents`, the parameters before it, own.
+    /// By default, it parses the key and calls [`find`](Self::find). `#[model]` narrows it by the
+    /// model's relationships, and finds it by the field the route names, as `{post:slug}` does.
     #[doc(hidden)]
-    fn __find_in_route(
-        key: Self::Key,
-        _parents: &[(String, String)],
-    ) -> impl Future<Output = Result<Option<Self>>> + Send {
-        Self::find(key)
+    fn __find_in_route<'a>(
+        param: &'a __Parameter,
+        _parents: &'a [__Parameter],
+    ) -> impl Future<Output = Result<Option<Self>>> + Send + 'a {
+        let key = match &param.field {
+            Some(field) => Err(crate::error::fail(format!(
+                "can't find a `{}` by `{field}`: only a `#[model]` is found by the field a route names, as in `{{post:slug}}`",
+                type_name::<Self>()
+            ))),
+            None => parse::<Self::Key>(&[(param.name.clone(), param.value.clone())], |error| {
+                format!(
+                    "the `{}` route parameter doesn't fit `{}`: {error}",
+                    param.name,
+                    type_name::<Self::Key>()
+                )
+            }),
+        };
+
+        async move { Self::find(key?).await }
     }
+}
+
+/// A route parameter, and the field that route model binding finds its record by when the
+/// route names one, as `{post:slug}` names `slug`.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct __Parameter {
+    pub name: String,
+    pub value: String,
+    pub field: Option<String>,
 }
 
 /// A handler argument holding the record that the route's [`RouteModel::PARAMETER`] names. It
@@ -99,58 +124,39 @@ impl<T> DerefMut for Bound<T> {
 
 /// The `T` that the route parameter `name` holds the key of, found once per request.
 pub(crate) async fn find<T: RouteModel>(parts: &Parts, name: &str) -> Result<T> {
-    let route = parts.extensions.get::<CurrentRoute>().ok_or_else(|| {
-        crate::abort_with(
-            500,
-            format!("can't find a `{}`: no route has matched", type_name::<T>()),
-        )
-    })?;
-    let params = route.params();
-    let Some(index) = params.iter().position(|(key, _)| key == name) else {
-        return Err(crate::abort_with(
-            500,
-            format!(
-                "can't find a `{}`: the route has no `{name}` parameter; to find it by another parameter, \
+    let route = parts
+        .extensions
+        .get::<CurrentRoute>()
+        .ok_or_else(|| crate::error::fail(format!("can't find a `{}`: no route has matched", type_name::<T>())))?;
+    let params: Vec<__Parameter> = route
+        .params()
+        .iter()
+        .map(|(name, value)| __Parameter {
+            name: name.clone(),
+            value: value.clone(),
+            field: route.field(name).map(str::to_owned),
+        })
+        .collect();
+    let Some(index) = params.iter().position(|param| param.name == name) else {
+        return Err(crate::error::fail(format!(
+            "can't find a `{}`: the route has no `{name}` parameter; to find it by another parameter, \
                  call `request.model(\"...\")`",
-                type_name::<T>()
-            ),
-        ));
+            type_name::<T>()
+        )));
     };
-    let parents = if route.scopes_bindings() { &params[..index] } else { &[] };
+    let parents = if route.scopes_binding(&params[index]) {
+        &params[..index]
+    } else {
+        &[]
+    };
 
     find_at(&params[index], parents).await
 }
 
-/// The `P` that one of `parents` names by its [`RouteModel::PARAMETER`], or `None` when none does.
-///
-/// It's boxed because the parent may be scoped by its own parents, which can be models of the
-/// child's type.
-#[cfg(feature = "database")]
-pub(crate) fn find_parent<P: RouteModel>(
-    parents: &[(String, String)],
-) -> futures_util::future::BoxFuture<'_, Result<Option<P>>> {
-    Box::pin(async move {
-        let Some(index) = parents.iter().position(|(name, _)| name == P::PARAMETER) else {
-            return Ok(None);
-        };
-
-        find_at(&parents[index], &parents[..index]).await.map(Some)
-    })
-}
-
-/// The `T` that `param` holds the key of, among the records that `parents`, the parameters before
-/// it, own.
-async fn find_at<T: RouteModel>(param: &(String, String), parents: &[(String, String)]) -> Result<T> {
-    let (name, value) = param.clone();
-    let found = crate::once_for((name, value, parents.to_vec()), |(name, value, parents)| async move {
-        let key: T::Key = parse(&[(name.clone(), value)], |error| {
-            format!(
-                "the `{name}` route parameter doesn't fit `{}`: {error}",
-                type_name::<T::Key>()
-            )
-        })?;
-
-        T::__find_in_route(key, &parents).await
+/// The `T` that `param` names, among the records that `parents`, the parameters before it, own.
+pub(crate) async fn find_at<T: RouteModel>(param: &__Parameter, parents: &[__Parameter]) -> Result<T> {
+    let found = crate::once_for((param.clone(), parents.to_vec()), |(param, parents)| async move {
+        T::__find_in_route(&param, &parents).await
     })
     .await?;
 

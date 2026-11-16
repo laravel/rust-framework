@@ -474,7 +474,7 @@ The `url` function generates a full URL to a path in your application:
 <a href="{{ route("posts::show", post) }}">{{ post.title }}</a>
 ```
 
-Arguments fill the route's `{placeholders}` in order, as with [`laravel::url::route`](urls.md#route-parameters). A map, such as a post, fills a placeholder with its `id`. To use another field, pass it yourself, such as `post.slug`. Keyword arguments fill placeholders by name, or go into the query string:
+Arguments fill the route's `{placeholders}` in order, as with [`laravel::url::route`](urls.md#route-parameters). A map, such as a post, fills a placeholder with its `id`, or with the field the placeholder names, such as `slug` for `{post:slug}`. To use another field, pass it yourself, such as `post.slug`. Keyword arguments fill placeholders by name, or go into the query string:
 
 ```html
 {{ route("posts::index") }}                       {# http://localhost/posts #}

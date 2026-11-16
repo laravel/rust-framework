@@ -76,6 +76,7 @@ impl File {
     /// one its extension suggests. Use it for a file stored without an
     /// extension, or under a random name. A content type that isn't a valid
     /// header value fails the response.
+    #[track_caller]
     pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
         self.headers.content_type(&content_type.into());
         self

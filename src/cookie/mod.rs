@@ -5,7 +5,7 @@
 //! [`Response::with_cookie`](crate::http::Response::with_cookie), as a `("name", "value")` pair
 //! or a [`Cookie`] with attributes. On routes in the `web` group, [`EncryptCookies`] encrypts
 //! every cookie you send and decrypts the ones the browser sends back. See the
-//! [cookies guide](https://github.com/laravel/rust-framework/blob/main/docs/cookies.md).
+//! [cookies guide](https://github.com/laravel/rust-framework/blob/1.x/docs/cookies.md).
 //!
 //! ```no_run
 //! use laravel::http::{Request, Response};
@@ -161,10 +161,7 @@ impl EncryptCookies {
             cookie.set_value(encrypt_value(cookie.name(), cookie.value(), encrypter)?);
 
             let encrypted = to_header(&cookie).ok_or_else(|| {
-                crate::abort_with(
-                    http::StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("the encrypted `{}` cookie isn't a valid header", cookie.name()),
-                )
+                crate::error::fail(format!("the encrypted `{}` cookie isn't a valid header", cookie.name()))
             })?;
 
             headers.append(header::SET_COOKIE, encrypted);
@@ -192,6 +189,7 @@ impl Middleware for EncryptCookies {
     }
 }
 
+#[track_caller]
 pub(crate) fn attach(target: &mut impl crate::http::response_headers::HeaderTarget, cookie: Cookie) {
     let mut cookie = ::cookie::Cookie::from(cookie);
     let context = crate::context::Context::current();
@@ -203,7 +201,10 @@ pub(crate) fn attach(target: &mut impl crate::http::response_headers::HeaderTarg
     apply_defaults(&mut cookie, &config);
 
     let Some(value) = to_header(&cookie) else {
-        target.fail(format!("the `{}` cookie isn't a valid header", cookie.name()));
+        target.fail(crate::http::response_headers::invalid(format!(
+            "the `{}` cookie isn't a valid header",
+            cookie.name()
+        )));
         return;
     };
 

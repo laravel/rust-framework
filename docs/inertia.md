@@ -14,6 +14,7 @@
     - [Redirects](#redirects)
 - [Error pages](#error-pages)
     - [Rendering an error as a page](#rendering-an-error-as-a-page)
+    - [Expired pages](#expired-pages)
 - [History encryption](#history-encryption)
 - [Live props](#live-props)
     - [Set up the client](#set-up-the-client)
@@ -342,7 +343,7 @@ impl inertia::Middleware for HandleInertiaRequests {
 }
 ```
 
-The `Error` component receives `status` and `message` props, along with your shared props. Read shared props as optional there, because a shared prop that fails is left out of the error page. Requests that expect JSON still get JSON, and failures in [debug mode](errors.md#debug-mode) still show the debug page.
+The `Error` component receives `status` and `message` props, along with your shared props. The message is the one an [error page](errors.md#error-pages) shows. Read shared props as optional there, because a shared prop that fails is left out of the error page. Requests that expect JSON still get JSON, and failures in [debug mode](errors.md#debug-mode) still show the debug page.
 
 On routes that run the middleware, the error page replaces your [error views](errors.md#error-pages). A URL that matches no route doesn't run the middleware. That's why the skeleton's web routes end with a fallback route, `route.fallback(async || laravel::abort(404))`, so "not found" pages render as the error page too.
 
@@ -377,6 +378,44 @@ Application::configure()
 ```
 
 `request.inertia()` is `None` on routes without Inertia's middleware, so `?` leaves those errors to the default rendering.
+
+<a name="expired-pages"></a>
+### Expired pages
+
+A request that fails [CSRF protection](csrf.md#how-laravel-protects-your-application) gets a `419 Page Expired`. Modern browsers on HTTPS pass its origin check, but a browser that doesn't, such as one on plain HTTP, gets a `419` when the user's session expires while a form is open. CSRF protection runs before your Inertia middleware, so the response is the built-in error page rather than your `Error` component, and Inertia's client shows it in a modal over the form. A better experience sends the user back to the form with a message. Add a [responder](errors.md#adjusting-every-error-response) in `src/app.rs`:
+
+```rust
+use laravel::prelude::*;
+
+Application::configure()
+    .with_exceptions(|exceptions, _| {
+        exceptions.respond(|response, _error, request| {
+            if response.status() == 419 && request.header("X-Inertia").is_some() {
+                return Redirect::back()
+                    .status(303)
+                    .with("notice", "The page expired. Please try again.")
+                    .into_response();
+            }
+
+            response
+        });
+    })
+```
+
+Keep both the `X-Inertia` check and the `303`:
+
+- The `X-Inertia` header limits the redirect to Inertia visits. A JSON client still gets the `419` with its message, and a form that another site submits still gets the error page, not a redirect back to that site.
+- The `303` makes the browser follow the redirect with a `GET`. Laravel turns a `302` into a `303` after a `PUT`, `PATCH`, or `DELETE` request in the Inertia middleware, which hasn't run yet. With a `302`, the browser repeats a `PATCH` against the previous page, and loops when the form's page is also its URL.
+
+The message is [session flash data](session.md#flash-data), not Inertia flash data, because `inertia::flash` needs the Inertia middleware too. Share it from your middleware's `share` method so the page can show it. Don't name it `status` or `message`, because your `Error` component receives shared props along with its own:
+
+```rust
+async fn share(&self, request: &Request) -> laravel::Result<Props> {
+    Ok(props! {
+        notice => request.session()?.get::<String>("notice"),
+    })
+}
+```
 
 <a name="history-encryption"></a>
 ## History encryption

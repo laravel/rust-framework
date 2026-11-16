@@ -18,7 +18,7 @@
 //! # Ok(()) }
 //! ```
 //!
-//! The [Redis guide](https://github.com/laravel/rust-framework/blob/main/docs/redis.md) covers
+//! The [Redis guide](https://github.com/laravel/rust-framework/blob/1.x/docs/redis.md) covers
 //! configuration, clusters, pipelines, scripts, and pub/sub.
 
 mod connection;
@@ -96,7 +96,7 @@ impl RedisManager {
         let config = registry
             .definitions
             .get(name)
-            .ok_or_else(|| crate::abort_with(500, format!("Redis connection `{name}` isn't defined")))?;
+            .ok_or_else(|| crate::error::fail(format!("Redis connection `{name}` isn't defined")))?;
         let connection = Connection::new(name, config)?;
         registry.connections.insert(name.to_owned(), connection.clone());
 

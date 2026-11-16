@@ -63,7 +63,7 @@ impl Store {
 
         let members = batch.member_ids();
         let options = serde_json::to_string(&batch.options)
-            .map_err(|error| crate::abort_with(500, format!("the batch couldn't be encoded: {error}")))?;
+            .map_err(|error| crate::error::fail(format!("the batch couldn't be encoded: {error}")))?;
         let now = unix_now();
         let total = count(members.len());
         self.connection
@@ -105,7 +105,7 @@ impl Store {
                     })
                     .await?;
                 if updated == 0 {
-                    return Err(crate::abort_with(500, format!("the batch `{id}` doesn't exist")));
+                    return Err(crate::error::fail(format!("the batch `{id}` doesn't exist")));
                 }
                 self.insert_members(&id, members).await?;
 
@@ -260,7 +260,7 @@ impl Store {
         jobs.iter()
             .map(|job| {
                 job.parse().map_err(|error| {
-                    crate::abort_with(500, format!("the batch `{id}` has an invalid job ID `{job}`: {error}"))
+                    crate::error::fail(format!("the batch `{id}` has an invalid job ID `{job}`: {error}"))
                 })
             })
             .collect()
@@ -327,7 +327,7 @@ fn batch(
     let unsigned = |value: i64| u64::try_from(value).unwrap_or(0);
     let time = |seconds: i64| {
         Timestamp::from_second(seconds)
-            .map_err(|error| crate::abort_with(500, format!("the batch `{id}` has an invalid time: {error}")))
+            .map_err(|error| crate::error::fail(format!("the batch `{id}` has an invalid time: {error}")))
     };
 
     Ok(Batch::new(
@@ -342,7 +342,7 @@ fn batch(
 
 fn decode_options(options: &str) -> Result<Options> {
     serde_json::from_str(options)
-        .map_err(|error| crate::abort_with(500, format!("a batch's options couldn't be read: {error}")))
+        .map_err(|error| crate::error::fail(format!("a batch's options couldn't be read: {error}")))
 }
 
 fn count(len: usize) -> i64 {

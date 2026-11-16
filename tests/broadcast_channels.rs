@@ -493,20 +493,17 @@ mod models {
     use laravel::event::Event;
     use laravel::model::{BelongsTo, create, model};
     use laravel::testing::MakesHttpRequests;
-    use serde::Serialize;
     use serde_json::json;
 
     use super::{configure, signature};
 
     #[model(route_key = "slug")]
-    #[derive(Clone, Debug, Serialize)]
     pub struct Team {
         pub id: i64,
         pub slug: String,
     }
 
     #[model]
-    #[derive(Clone, Debug, Serialize)]
     pub struct Order {
         pub id: i64,
         pub team_id: i64,

@@ -38,7 +38,6 @@ impl Application {
     /// the process exits. `run` cuts the work off at that deadline, or on Ctrl+C
     /// or `SIGTERM`. The command's exit code is kept either way. The process
     /// exits without waiting for blocking work still running a second after that.
-    #[must_use]
     pub fn run(self) -> ExitCode {
         let mut arguments = std::env::args_os();
         let program = arguments.next().unwrap_or_else(|| OsString::from("app"));
@@ -65,7 +64,8 @@ impl Application {
             Err(LoggingError::AlreadyInstalled) => None,
             Err(error) => {
                 let error: &(dyn std::error::Error + 'static) = &error;
-                Console::terminal().error(chain(std::iter::successors(Some(error), |cause| cause.source())));
+                let causes = std::iter::successors(Some(error), |cause| cause.source());
+                Console::terminal().error(clean(&crate::error::join_causes(causes)));
                 return ExitCode::FAILURE;
             }
         };
@@ -154,7 +154,7 @@ impl Application {
         }
 
         self.shared.exceptions.report_for_console(error);
-        console.error(chain(error.chain()));
+        console.error(clean(&format!("{error:#}")));
         1
     }
 
@@ -220,7 +220,7 @@ impl Application {
 
         let deadline = async {
             if stopped.await.is_ok() {
-                console.info(format!("Stopping. Waiting up to {grace:?} for requests in progress."));
+                console.info(format!("Stopping. Waiting up to {grace} for requests in progress."));
                 tokio::time::sleep(*grace).await;
             } else {
                 std::future::pending::<()>().await;
@@ -239,7 +239,7 @@ impl Application {
                 result
             } => result,
             () = deadline => {
-                console.warn(format!("Stopped with work still in progress after {grace:?}."));
+                console.warn(format!("Stopped with work still in progress after {grace}."));
 
                 // Connections outlive the server future, so cut off requests before allowing connections to close...
                 self.shared.shutdown.cut_off();
@@ -278,13 +278,13 @@ async fn finish(shared: &App, interrupted: impl Future<Output = ()>) {
     }
     shared.shutdown.begin();
 
-    let grace = *shared.config.server.shutdown_timeout;
-    let mut deadline = tokio::time::Instant::now() + grace;
+    let grace = shared.config.server.shutdown_timeout;
+    let mut deadline = tokio::time::Instant::now() + *grace;
     let finished = tokio::select! {
         biased;
         () = shared.shutdown.background_finished() => true,
         () = tokio::time::sleep_until(deadline) => {
-            tracing::warn!(target: super::logging::COMMAND_TARGET, "Cutting off background work still in progress after {grace:?}");
+            tracing::warn!(target: super::logging::COMMAND_TARGET, "Cutting off background work still in progress after {grace}");
             false
         }
         () = interrupted => {
@@ -310,9 +310,9 @@ fn default_to_serve(arguments: &mut Vec<OsString>) {
         .iter()
         .position(|argument| !crate::console::is_global_option(argument));
     if input.is_none_or(|index| {
-        arguments[index]
-            .to_str()
-            .is_some_and(|argument| argument.starts_with('-') && !matches!(argument, "-h" | "--help"))
+        arguments[index].to_str().is_some_and(|argument| {
+            argument.starts_with('-') && !matches!(argument, "-h" | "--help" | "-V" | "--version")
+        })
     }) {
         arguments.insert(input.unwrap_or(arguments.len()), OsString::from("serve"));
     }
@@ -351,23 +351,6 @@ pub async fn shutdown_signal() {
         () = interrupt => {}
         () = terminate => {}
     }
-}
-
-/// The error and its causes, joined with `: `. A cause that ends the message already, as a
-/// wrapper that repeats its source's text does, is printed once.
-fn chain<'a>(causes: impl Iterator<Item = &'a (dyn std::error::Error + 'static)>) -> String {
-    let mut message = String::new();
-    for cause in causes {
-        let cause = cause.to_string();
-        if message.ends_with(&cause) {
-            continue;
-        }
-        if !message.is_empty() {
-            message.push_str(": ");
-        }
-        message.push_str(&cause);
-    }
-    clean(&message)
 }
 
 #[cfg(test)]
@@ -720,7 +703,7 @@ mod tests {
                 .create();
             let manager = app.resolve::<DatabaseManager>().await;
             let connection = manager.default_connection()?.typed::<Sqlite>()?;
-            let pool = connection.pool().await?;
+            let pool = connection.native_pool().await?;
             let lease = if held_lease { Some(pool.acquire().await?) } else { None };
             let entered = Arc::new(Notify::new());
             let release = Arc::new(Notify::new());
@@ -823,7 +806,7 @@ mod tests {
             .await
             .default_connection()?
             .typed::<Sqlite>()?
-            .pool()
+            .native_pool()
             .await?;
 
         let finishing = run_and_finish(&app, "work", std::future::pending());
@@ -991,7 +974,7 @@ mod tests {
                         .every(20.milliseconds(), |ticked: Inject<Ticked>| async move {
                             crate::context::add("job", "count");
                             ticked.0.fetch_add(1, Ordering::SeqCst);
-                            Err::<(), _>(crate::abort_with(500, "tick error"))
+                            Err::<(), _>(crate::error::fail("tick error"))
                         })
                         .immediately();
                     ticks

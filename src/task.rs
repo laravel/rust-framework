@@ -4,7 +4,7 @@
 //! analytics doesn't need to wait for the write. A task started with Tokio directly loses the
 //! application context, so `resolve`, `config` and `once` panic inside it. The functions here
 //! carry the context and tracing span into the task. The
-//! [concurrency guide](https://github.com/laravel/rust-framework/blob/main/docs/tasks.md) walks
+//! [concurrency guide](https://github.com/laravel/rust-framework/blob/1.x/docs/tasks.md) walks
 //! through them.
 //!
 //! Use [`join!`] or [`try_join!`] for concurrent work within the calling task, [`select!`] to wait
@@ -223,7 +223,7 @@ pub(crate) fn admit(
     work: &str,
 ) -> Result<(Handle, Background)> {
     let runtime = Handle::try_current()
-        .map_err(|error| crate::abort_with(500, format!("{work} can't run without a Tokio runtime: {error}")))?;
+        .map_err(|error| crate::error::fail(format!("{work} can't run without a Tokio runtime: {error}")))?;
     let admitted = admission(context).ok_or_else(|| {
         crate::abort_with(
             503,

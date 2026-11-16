@@ -21,9 +21,40 @@ pub(crate) fn expand_json(input: DeriveInput) -> TokenStream {
             }
         }
     };
+    // An `Encrypted` column of the type encrypts its JSON. The bounds are higher-ranked for the
+    // same reason as `decode`'s.
+    let (implementation, types, constraints) = input.generics.split_for_impl();
+    let predicates = constraints.into_iter().flat_map(|clause| clause.predicates.iter());
+    let encryptable = quote! {
+        impl #implementation ::laravel::crypt::Encryptable for #name #types
+        where
+            #(#predicates,)*
+            for<'__encrypt> #name #types: ::laravel::db::__Serialize
+                + ::laravel::db::__DeserializeOwned
+                + ::core::clone::Clone
+                + ::core::marker::Send
+                + ::core::marker::Sync
+                + 'static,
+        {
+            fn __encrypt(&self, encrypter: &::laravel::crypt::Encrypter) -> ::laravel::Result<::std::string::String> {
+                ::laravel::crypt::__encrypt_json(self, encrypter)
+            }
+
+            fn __decrypt(
+                payload: &str,
+                encrypter: &::laravel::crypt::Encrypter,
+            ) -> ::laravel::Result<(Self, bool)> {
+                ::laravel::crypt::__decrypt_json(payload, encrypter)
+            }
+
+            fn __same(&self, other: &Self) -> bool {
+                ::laravel::crypt::__same_json(self, other)
+            }
+        }
+    };
     let binding = binding(name, input.generics, format_ident!("json"), format_ident!("Json"));
 
-    quote!(#binding #decode)
+    quote!(#binding #decode #encryptable)
 }
 
 pub(crate) fn expand_enum(input: DeriveInput) -> syn::Result<TokenStream> {
@@ -54,6 +85,140 @@ pub(crate) fn expand_enum(input: DeriveInput) -> syn::Result<TokenStream> {
     let binding = binding(&name, input.generics, format_ident!("__enum"), format_ident!("Text"));
 
     Ok(quote!(#binding #decode))
+}
+
+pub(crate) fn expand_newtype(input: DeriveInput) -> syn::Result<TokenStream> {
+    let name = &input.ident;
+    if !input.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &input.generics,
+            "`db::Newtype` doesn't support generic types",
+        ));
+    }
+    let field = match &input.data {
+        Data::Struct(data) if data.fields.len() == 1 => data.fields.iter().next(),
+        _ => None,
+    };
+    let Some(field) = field else {
+        return Err(syn::Error::new_spanned(
+            name,
+            "`db::Newtype` requires a struct with one field, such as `struct Email(String);`",
+        ));
+    };
+    let inner = &field.ty;
+    let (member, construct) = match &field.ident {
+        Some(ident) => (
+            quote!(#ident),
+            quote!(|__laravel_value| Self { #ident: __laravel_value }),
+        ),
+        None => (quote!(0), quote!(Self)),
+    };
+
+    // The bounds that depend on the application's types are higher-ranked, so an impl whose bound
+    // doesn't hold is left out instead of failing to compile on a trivially false bound: a newtype
+    // over a number has no `like`, one over text has no `with_sum`, one without `Add` has no `+=`,
+    // and one without `Display` isn't a key.
+    Ok(quote! {
+        impl ::laravel::db::Nullable for #name {
+            fn null() -> ::laravel::db::Value<'static> {
+                <#inner as ::laravel::db::Nullable>::null()
+            }
+        }
+        impl ::core::convert::From<#name> for ::laravel::db::Value<'_> {
+            fn from(__laravel_value: #name) -> Self {
+                <Self as ::core::convert::From<#inner>>::from(__laravel_value.#member)
+            }
+        }
+        impl<'__laravel> ::core::convert::From<&'__laravel #name> for ::laravel::db::Value<'__laravel> {
+            fn from(__laravel_value: &'__laravel #name) -> Self {
+                <Self as ::core::convert::From<&'__laravel #inner>>::from(&__laravel_value.#member)
+            }
+        }
+        impl<'__laravel> ::core::convert::From<&&'__laravel #name> for ::laravel::db::Value<'__laravel> {
+            fn from(__laravel_value: &&'__laravel #name) -> Self {
+                <Self as ::core::convert::From<&'__laravel #name>>::from(*__laravel_value)
+            }
+        }
+        impl ::laravel::db::Decode for #name {
+            fn decode(__laravel_row: &::laravel::db::AnyRow, __laravel_index: usize) -> ::laravel::Result<Self> {
+                <#inner as ::laravel::db::Decode>::decode(__laravel_row, __laravel_index).map(#construct)
+            }
+        }
+        impl ::laravel::model::__Text for #name where for<'__laravel> #inner: ::laravel::model::__Text {}
+        impl ::laravel::model::Numeric for #name where for<'__laravel> #inner: ::laravel::model::Numeric {
+            type Sum = <#inner as ::laravel::model::Numeric>::Sum;
+        }
+        impl ::laravel::model::Ordered for #name
+        where
+            for<'__laravel> #inner: ::laravel::model::Ordered,
+            for<'__laravel> #name: ::laravel::db::__Serialize
+                + ::laravel::db::__DeserializeOwned
+                + ::core::marker::Send,
+        {
+            type Value = #name;
+        }
+        impl ::laravel::model::UpdateValue<#name> for ::laravel::model::Increment<#name>
+        where
+            for<'__laravel> #name: ::core::ops::Add<Output = #name>
+                + ::core::clone::Clone
+                + ::core::marker::Send
+                + ::core::marker::Sync
+                + 'static,
+        {
+            fn __update<__M: ::laravel::model::Model, __U: ::laravel::model::Updates<__M>>(
+                self,
+                column: ::laravel::model::Column<__M, #name>,
+                update: __U,
+            ) -> __U {
+                update.__increment(column, self.0)
+            }
+        }
+        impl ::laravel::model::UpdateValue<#name> for ::laravel::model::Decrement<#name>
+        where
+            for<'__laravel> #name: ::core::ops::Sub<Output = #name>
+                + ::core::clone::Clone
+                + ::core::marker::Send
+                + ::core::marker::Sync
+                + 'static,
+        {
+            fn __update<__M: ::laravel::model::Model, __U: ::laravel::model::Updates<__M>>(
+                self,
+                column: ::laravel::model::Column<__M, #name>,
+                update: __U,
+            ) -> __U {
+                update.__decrement(column, self.0)
+            }
+        }
+        impl ::laravel::url::RouteParam for #name where for<'__laravel> #inner: ::laravel::url::RouteParam {
+            fn to_route_param(&self) -> ::std::string::String {
+                ::laravel::url::RouteParam::to_route_param(&self.#member)
+            }
+        }
+        impl ::laravel::model::ModelKey for #name
+        where
+            for<'__laravel> #inner: ::laravel::model::ModelKey,
+            for<'__laravel> #name: ::core::clone::Clone
+                + ::core::cmp::Eq
+                + ::core::hash::Hash
+                + ::core::fmt::Debug
+                + ::core::fmt::Display
+                + ::laravel::db::__Serialize
+                + ::laravel::db::__DeserializeOwned
+                + ::core::marker::Send
+                + ::core::marker::Sync
+                + 'static,
+        {
+            fn source() -> ::laravel::model::KeySource<Self> {
+                match <#inner as ::laravel::model::ModelKey>::source() {
+                    ::laravel::model::KeySource::Database => ::laravel::model::KeySource::Database,
+                    ::laravel::model::KeySource::Generated(__laravel_key) => {
+                        ::laravel::model::KeySource::Generated((#construct)(__laravel_key))
+                    }
+                    ::laravel::model::KeySource::Input => ::laravel::model::KeySource::Input,
+                }
+            }
+        }
+    })
 }
 
 /// The impls `query!` needs to bind the type by value or through references, encoding it with the

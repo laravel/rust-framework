@@ -1,4 +1,4 @@
-# Task scheduling
+# Task Scheduling
 
 - [Introduction](#introduction)
 - [Defining schedules](#defining-schedules)

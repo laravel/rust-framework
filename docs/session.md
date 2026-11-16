@@ -93,7 +93,7 @@ The driver uses your default [Redis connection](redis.md#configuration), or the 
 <a name="interacting-with-the-session"></a>
 ## Interacting with the session
 
-To use the session, take a `Session` argument in your handler. `Session` is in the [prelude](README.md#the-prelude):
+To use the session, take a `Session` argument in your handler. `Session` is in the [prelude](prelude.md):
 
 ```rust
 use laravel::prelude::*;

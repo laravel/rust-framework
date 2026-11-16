@@ -225,3 +225,33 @@ async fn aws_urls_follow_the_bucket_addressing_style() {
         "https://s3.eu-west-1.amazonaws.com/my.reports/a%20b.pdf"
     );
 }
+
+#[tokio::test]
+async fn backend_errors_name_the_operation_and_the_object() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut disk = S3Disk::new("reports", "us-east-1");
+    disk.endpoint = Some("http://127.0.0.1:9".into());
+    disk.path_style = true;
+    disk.credentials = Some(S3Credentials {
+        access_key: "storage-test".into(),
+        secret_key: "storage-test-secret".into(),
+        session_token: None,
+    });
+    let mut config = Filesystems::default();
+    config.add_disk("unreachable", disk);
+    let root = tempfile::tempdir().unwrap();
+    let disk = StorageManager::new(&config, root.path()).disk("unreachable").unwrap();
+
+    let errors = [
+        ("write", disk.put("q3/summary.txt", "x").await.unwrap_err()),
+        ("read", disk.get("q3/summary.txt").await.unwrap_err()),
+    ];
+
+    for (operation, error) in errors {
+        let message = format!("{error:#}");
+        assert!(
+            message.starts_with(&format!("can't {operation} `s3://reports/q3/summary.txt`: ")),
+            "{message}"
+        );
+    }
+}

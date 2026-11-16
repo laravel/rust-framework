@@ -5,7 +5,7 @@
 //! [`hit`], and [`clear`] split that into steps, for counting only some attempts. Counts live in
 //! the default cache store. To limit requests to a route, use the
 //! [`Throttle`](crate::http::middleware::Throttle) middleware. See the
-//! [rate limiting guide](https://github.com/laravel/rust-framework/blob/main/docs/rate-limiting.md).
+//! [rate limiting guide](https://github.com/laravel/rust-framework/blob/1.x/docs/rate-limiting.md).
 //!
 //! ```no_run
 //! use laravel::rate_limit::{self, Limit};
@@ -380,10 +380,10 @@ impl Bucket {
     }
 
     fn contended(&self) -> crate::Error {
-        crate::abort_with(
-            500,
-            format!("the rate limit `{}` kept changing while it was counted", self.key),
-        )
+        crate::error::fail(format!(
+            "the rate limit `{}` kept changing while it was counted",
+            self.key
+        ))
     }
 }
 

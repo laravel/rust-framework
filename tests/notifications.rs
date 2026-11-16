@@ -295,6 +295,24 @@ async fn each_notifiable_receives_the_channels_its_notification_picks() {
                 })
                 .assert_not_sent_to::<InvoicePaid>(&team[3]);
             notifications.assert_not_sent::<Deployed>();
+
+            let invoices: Vec<(u64, Option<u64>)> = notifications
+                .sent::<InvoicePaid>()
+                .iter()
+                .map(|sent| {
+                    let email = sent.mailable::<InvoicePaidEmail>();
+                    (sent.notification().invoice_id, email.map(|email| email.invoice_id))
+                })
+                .collect();
+            assert_eq!(invoices, [(42, Some(42)), (42, Some(42)), (42, None), (43, Some(43))]);
+            notifications.assert_sent_to_where::<InvoicePaid>(&team[0], |sent| {
+                sent.notification().invoice_id == 43 && sent.sms().is_none()
+            });
+            assert!(
+                notifications.sent::<InvoicePaid>()[0]
+                    .mailable::<mail::Message>()
+                    .is_none()
+            );
         })
         .await;
 }
@@ -401,7 +419,17 @@ async fn the_notification_fake_records_queued_notifications_instead_of_the_mail_
             let user = User::new("Taylor", Some("taylor@laravel.com"), None);
 
             notification::to(&user).queue(Deployed).await.unwrap();
+            notification::to(&user)
+                .queue(InvoicePaid {
+                    invoice_id: 44,
+                    amount: 10,
+                })
+                .await
+                .unwrap();
 
+            notifications.assert_sent_to_where::<InvoicePaid>(&user, |sent| {
+                sent.queued() && sent.notification().invoice_id == 44
+            });
             notifications
                 .assert_sent_times::<Deployed>(1)
                 .assert_sent_where::<Deployed>(|sent| sent.queued() && sent.mail().is_some() && sent.sms().is_none());

@@ -3,7 +3,7 @@
 //!
 //! This module provides the request's [`Session`], its flash data, CSRF helpers, and the
 //! [`SessionStore`] trait for drivers of your own. See the
-//! [session guide](https://github.com/laravel/rust-framework/blob/main/docs/session.md).
+//! [session guide](https://github.com/laravel/rust-framework/blob/1.x/docs/session.md).
 //!
 //! The `web` middleware group starts a session for every request with [`StartSession`]. Take
 //! it as a handler argument:
@@ -96,10 +96,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Session {
 }
 
 pub(crate) fn missing() -> Error {
-    crate::abort_with(
-        http::StatusCode::INTERNAL_SERVER_ERROR,
-        "there's no session: only routes in the `web` group have one, started by StartSession",
-    )
+    crate::error::fail("there's no session: only routes in the `web` group have one, started by StartSession")
 }
 
 #[derive(Debug)]
@@ -157,20 +154,20 @@ impl Session {
     }
 
     /// The input flashed by a previous form submission, such as one that failed validation, at
-    /// a dot-notation path, or `None` when the field wasn't submitted. Reading it doesn't
-    /// consume it.
+    /// a dot-notation path, or `None` when the field wasn't submitted or its value isn't a `T`.
+    /// Reading it doesn't consume it.
     ///
     /// ```
     /// # fn form(session: &laravel::session::Session) {
-    /// let email = session.old("email");
-    /// let city = session.old("address.city");
+    /// let email: Option<String> = session.old("email");
+    /// let tags = session.old::<Vec<String>>("tags").unwrap_or_default();
     /// # }
     /// ```
     #[must_use]
-    pub fn old(&self, path: &str) -> Option<Value> {
+    pub fn old<T: DeserializeOwned>(&self, path: &str) -> Option<T> {
         let input = self.get::<Map<String, Value>>("_old_input")?;
 
-        crate::http::input::get(&input, path).cloned()
+        T::deserialize(crate::http::input::get(&input, path)?).ok()
     }
 
     /// Whether the session has a non-null value for the key.
@@ -496,10 +493,7 @@ fn child<'a>(value: &'a mut Value, segment: &str) -> &'a mut Value {
 pub fn csrf_token() -> Result<String> {
     let context = crate::context::Context::expect("laravel::session::csrf_token()");
     context.session().map(|session| session.token()).ok_or_else(|| {
-        crate::abort_with(
-            http::StatusCode::INTERNAL_SERVER_ERROR,
-            "`csrf_token()` needs a session: use it in routes of the `web` group, which start one",
-        )
+        crate::error::fail("`csrf_token()` needs a session: use it in routes of the `web` group, which start one")
     })
 }
 
@@ -844,9 +838,9 @@ mod tests {
             serde_json::json!({ "address": { "city": "Little Rock" } }),
         );
 
-        assert_eq!(session.old("address.city"), Some(Value::from("Little Rock")));
-        assert_eq!(session.old("address.city"), Some(Value::from("Little Rock")));
-        assert_eq!(session.old("email"), None);
+        assert_eq!(session.old("address.city"), Some("Little Rock".to_owned()));
+        assert_eq!(session.old("address.city"), Some("Little Rock".to_owned()));
+        assert_eq!(session.old::<String>("email"), None);
     }
 
     #[test]

@@ -14,13 +14,13 @@ use super::expr::{
 use super::{Builder, Select};
 use crate::Result;
 use crate::db::sqlx::AssertSqlSafe;
-use crate::db::{AnyConnection, AnyQuery, AnyRow, Decode, Driver, FromRow};
+use crate::db::{AnyConnection, AnyQuery, AnyRow, Decode, Driver, FromRow, read};
 use crate::pagination::{CursorPaginator, Paginate, Paginator, SimplePaginator};
 
 /// The error when no row matched a query that needed one, such as [`Builder::sole`]. It responds
 /// with a 404.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, crate::exceptions::Status)]
-#[error("no record matches the query")]
+#[error("No query results.")]
 #[status(404)]
 pub struct RecordNotFound;
 
@@ -145,11 +145,12 @@ impl Builder {
     #[track_caller]
     pub fn cursor_paginate<T: FromRow + Send + 'static>(&self, per_page: u64) -> Paginate<CursorPaginator<T>> {
         let query = self.clone().called_at(self.call_site());
+        let connection = self.connection_name();
         crate::pagination::cursor_paginate(
             query,
             per_page,
             |page| Box::pin(page.into_query().select()),
-            |rows| Box::pin(async move { rows.iter().map(T::from_row).collect() }),
+            move |rows| Box::pin(async move { rows.iter().map(|row| read(row, connection.as_ref())).collect() }),
         )
     }
 
@@ -374,7 +375,7 @@ impl<M> Builder<M> {
 
     #[track_caller]
     fn failed(&self, message: String) -> AnyQuery<'static> {
-        AnyQuery::Failed(crate::abort_with(500, message).at(Location::caller()))
+        AnyQuery::Failed(crate::error::fail(message).at(Location::caller()))
     }
 }
 
@@ -427,10 +428,10 @@ impl Builder {
         Box::pin(async_stream::try_stream! {
             let execution = execution?;
             if query.order_by.is_empty() {
-                Err(crate::abort_with(500, "`chunk` needs an `order_by`, so pages don't overlap").at(location))?;
+                Err(crate::error::fail("`chunk` needs an `order_by`, so pages don't overlap").at(location))?;
             }
             if size == 0 {
-                Err(crate::abort_with(500, "`chunk` needs a size of at least 1").at(location))?;
+                Err(crate::error::fail("`chunk` needs a size of at least 1").at(location))?;
             }
             let mut offset = query.offset.unwrap_or(0);
             let mut remaining = query.limit;
@@ -504,14 +505,15 @@ impl Builder {
         let location = Location::caller();
         Box::pin(async_stream::try_stream! {
             let execution = execution?;
+            let connection: Arc<str> = execution.connection.name().into();
             if size == 0 {
-                Err(crate::abort_with(500, "`chunk_by_id` needs a size of at least 1").at(location))?;
+                Err(crate::error::fail("`chunk_by_id` needs a size of at least 1").at(location))?;
             }
             if !query.unions.is_empty() {
-                Err(crate::abort_with(500, "`chunk_by_id` can't filter a `union`; filter each query").at(location))?;
+                Err(crate::error::fail("`chunk_by_id` can't filter a `union`; filter each query").at(location))?;
             }
             let Some(key) = key else {
-                Err(crate::abort_with(500, "the `chunk_by_id` key must be a column name, such as `\"id\"`").at(location))?;
+                Err(crate::error::fail("the `chunk_by_id` key must be a column name, such as `\"id\"`").at(location))?;
                 return;
             };
             let mut after: Option<i64> = None;
@@ -537,7 +539,7 @@ impl Builder {
                 after = Some(last.try_get::<i64>(key.as_str()).map_err(|error| error.at(location))?);
                 let rows = rows
                     .iter()
-                    .map(|row| T::from_row(row).map_err(|error| error.at(location)))
+                    .map(|row| read(row, Some(&connection)).map_err(|error| error.at(location)))
                     .collect::<Result<Vec<_>>>()?;
                 yield rows;
                 if !complete {
@@ -584,7 +586,9 @@ impl Builder {
     }
 }
 
-impl<M> Builder<M> {
+/// Writes of plain rows, which only `db::table` queries take. A model writes rows with its own
+/// typed functions, such as `Post::insert` and `Post::upsert`.
+impl Builder {
     /// Insert one row, or several rows from an array or a `Vec`, and return the number of rows
     /// inserted. Inserting no rows runs no query.
     ///
@@ -602,7 +606,7 @@ impl<M> Builder<M> {
     /// # Errors
     /// Fails when rows have different columns, or on query errors.
     #[track_caller]
-    pub fn insert<R: IntoRows>(&self, rows: R) -> impl Future<Output = Result<u64>> + use<M, R> {
+    pub fn insert<R: IntoRows>(&self, rows: R) -> impl Future<Output = Result<u64>> + use<R> {
         self.insert_rows(&rows.into_rows(), Conflict::Fail)
     }
 
@@ -612,7 +616,7 @@ impl<M> Builder<M> {
     /// # Errors
     /// Fails when rows have different columns, or on query errors.
     #[track_caller]
-    pub fn insert_or_ignore<R: IntoRows>(&self, rows: R) -> impl Future<Output = Result<u64>> + use<M, R> {
+    pub fn insert_or_ignore<R: IntoRows>(&self, rows: R) -> impl Future<Output = Result<u64>> + use<R> {
         self.insert_rows(&rows.into_rows(), Conflict::Ignore)
     }
 
@@ -642,20 +646,11 @@ impl<M> Builder<M> {
     /// version 8.0.19 or later. PostgreSQL and SQLite need a unique index on exactly the `unique_by`
     /// columns.
     ///
-    /// A model query also sets the model's timestamps on each row and `updated_at` on each updated
-    /// row, unless the rows or `updates` set them. With empty `updates`, it updates only
-    /// `updated_at`.
-    ///
     /// # Errors
-    /// Fails when `unique_by` is empty, when `updates` is empty and the query sets no `updated_at`,
-    /// when rows have different columns, or on query errors.
+    /// Fails when `unique_by` or `updates` is empty, when rows have different columns, or on query
+    /// errors.
     #[track_caller]
-    pub fn upsert<R, K, U>(
-        &self,
-        rows: R,
-        unique_by: K,
-        updates: U,
-    ) -> impl Future<Output = Result<u64>> + use<M, R, K, U>
+    pub fn upsert<R, K, U>(&self, rows: R, unique_by: K, updates: U) -> impl Future<Output = Result<u64>> + use<R, K, U>
     where
         R: IntoRows,
         K: IntoIterator<Item: IntoColumn>,
@@ -676,7 +671,7 @@ impl<M> Builder<M> {
     }
 
     #[track_caller]
-    fn insert_rows(&self, rows: &[Values], conflict: Conflict<'_>) -> impl Future<Output = Result<u64>> + use<M> {
+    fn insert_rows(&self, rows: &[Values], conflict: Conflict<'_>) -> impl Future<Output = Result<u64>> + use<> {
         let query = if rows.is_empty() {
             None
         } else {
@@ -715,7 +710,7 @@ impl<M> Builder<M> {
         clippy::needless_pass_by_value,
         reason = "callers build the query inline, as for `union`"
     )]
-    pub fn insert_using<K, N>(&self, columns: K, query: Builder<N>) -> impl Future<Output = Result<u64>> + use<M, K, N>
+    pub fn insert_using<K, N>(&self, columns: K, query: Builder<N>) -> impl Future<Output = Result<u64>> + use<K, N>
     where
         K: IntoIterator<Item: IntoColumn>,
     {
@@ -747,7 +742,7 @@ impl<M> Builder<M> {
         clippy::needless_pass_by_value,
         reason = "callers pass `values!` without a reference"
     )]
-    pub fn insert_get_id(&self, row: Values, column: &str) -> impl Future<Output = Result<i64>> + use<M> {
+    pub fn insert_get_id(&self, row: Values, column: &str) -> impl Future<Output = Result<i64>> + use<> {
         let location = Location::caller();
         let query = self.prepare(Statement::Insert {
             table: &self.select.from,
@@ -760,76 +755,8 @@ impl<M> Builder<M> {
             query
                 .insert_returning_id()
                 .await?
-                .ok_or_else(|| crate::abort_with(500, missing).at(location))
+                .ok_or_else(|| crate::error::fail(missing).at(location))
         }
-    }
-
-    /// Insert one row and return it as the database stored it, with its defaults and generated key.
-    /// Only a driver that [returns inserted rows](Driver::returns_inserted_rows) can.
-    #[track_caller]
-    pub(crate) fn insert_returning<T: FromRow>(&self, row: &Values) -> impl Future<Output = Result<T>> + use<M, T> {
-        let location = Location::caller();
-        let query = self.prepare(Statement::Insert {
-            table: &self.select.from,
-            rows: std::slice::from_ref(row),
-            conflict: Conflict::Fail,
-            returning: Returning::Row,
-        });
-        async move {
-            let row = query
-                .insert_returning()
-                .await?
-                .ok_or_else(|| crate::abort_with(500, "the insert returned no row").at(location))?;
-            T::from_row(&row)
-        }
-    }
-
-    /// Update matching rows and return how many changed. Values are expressions, so
-    /// `col("votes") + 1` increments, and a JSON path key sets one key of a JSON column. A model
-    /// query also sets the model's `updated_at`, unless `values` sets it.
-    ///
-    /// ```no_run
-    /// # async fn example() -> laravel::Result<()> {
-    /// use laravel::db::{self, col, values};
-    ///
-    /// db::table("users")
-    ///     .filter(col("id").eq(1))
-    ///     .update(values! { votes: col("votes") + 1, "options->theme": "dark" })
-    ///     .await?;
-    /// # Ok(()) }
-    /// ```
-    ///
-    /// # Errors
-    /// Fails when `values` is empty, when the query has joins, a `having`, a union, an ordering, a
-    /// limit, or an offset, or on query errors.
-    #[track_caller]
-    pub fn update(&self, mut values: Values) -> impl Future<Output = Result<u64>> + use<M> {
-        self.timestamps.updating(&mut values);
-        let query = self.prepare(Statement::Update {
-            query: &self.select,
-            values: &values,
-        });
-        async move { query.update().await }
-    }
-
-    /// Add `amount` to a column of matching rows, and return how many changed. A model query also
-    /// sets the model's `updated_at`.
-    ///
-    /// # Errors
-    /// Fails like [`Self::update`].
-    #[track_caller]
-    pub fn increment<A: IntoExpr>(&self, column: &str, amount: A) -> impl Future<Output = Result<u64>> + use<M, A> {
-        self.update(Values::new().set(column, col(column) + amount))
-    }
-
-    /// Subtract `amount` from a column of matching rows, and return how many changed. A model query
-    /// also sets the model's `updated_at`.
-    ///
-    /// # Errors
-    /// Fails like [`Self::update`].
-    #[track_caller]
-    pub fn decrement<A: IntoExpr>(&self, column: &str, amount: A) -> impl Future<Output = Result<u64>> + use<M, A> {
-        self.update(Values::new().set(column, col(column) - amount))
     }
 
     /// Update the rows that match `attributes` with `values`, or insert `attributes` and `values`
@@ -849,7 +776,7 @@ impl<M> Builder<M> {
     /// # Errors
     /// Fails like [`Self::update`] and [`Self::insert`].
     #[track_caller]
-    pub fn update_or_insert(&self, attributes: Values, values: Values) -> impl Future<Output = Result<()>> + use<M> {
+    pub fn update_or_insert(&self, attributes: Values, values: Values) -> impl Future<Output = Result<()>> + use<> {
         let execution = self.execution();
         let mut matching = self.select.clone();
         matching.filter.extend(attributes.conditions());
@@ -883,14 +810,45 @@ impl<M> Builder<M> {
             Ok(())
         }
     }
+}
+
+impl<M> Builder<M> {
+    /// Insert one row and return it as the database stored it, with its defaults and generated key.
+    /// Only a driver that [returns inserted rows](Driver::returns_inserted_rows) can.
+    #[track_caller]
+    pub(crate) fn insert_returning<T: FromRow>(&self, row: &Values) -> impl Future<Output = Result<T>> + use<M, T> {
+        let location = Location::caller();
+        let query = self.prepare(Statement::Insert {
+            table: &self.select.from,
+            rows: std::slice::from_ref(row),
+            conflict: Conflict::Fail,
+            returning: Returning::Row,
+        });
+        let read = query.row_mapper::<T>();
+        async move {
+            let row = query
+                .insert_returning()
+                .await?
+                .ok_or_else(|| crate::error::fail("the insert returned no row").at(location))?;
+            read(&row)
+        }
+    }
+
+    /// Update matching rows with `values`, and a model query's `updated_at` unless `values` sets
+    /// it, and return how many changed.
+    #[track_caller]
+    pub(crate) fn update_rows(&self, mut values: Values) -> impl Future<Output = Result<u64>> + use<M> {
+        self.timestamps.updating(&mut values);
+        let query = self.prepare(Statement::Update {
+            query: &self.select,
+            values: &values,
+        });
+        async move { query.update().await }
+    }
 
     /// Delete matching rows and return how many were deleted.
-    ///
-    /// # Errors
-    /// Fails when the query has joins, a `having`, a union, an ordering, a limit, or an offset, or on
-    /// query errors.
     #[track_caller]
-    pub fn delete(&self) -> impl Future<Output = Result<u64>> + use<M> {
+    pub(crate) fn delete_rows(&self) -> impl Future<Output = Result<u64>> + use<M> {
         let query = self.prepare(Statement::Delete(&self.select));
         async move { query.delete().await }
     }
@@ -972,6 +930,11 @@ impl<M> Builder<M> {
     #[track_caller]
     pub fn into_query(self) -> AnyQuery<'static> {
         self.prepare(Statement::Select(&self.select))
+    }
+
+    /// The name of the connection the query runs on, when it resolves, for the models it reads.
+    pub(crate) fn connection_name(&self) -> Option<Arc<str>> {
+        self.on.connection().ok().map(|connection| connection.name().into())
     }
 
     /// Resolve the connection now, so the default connection and scoped overrides at the call site apply.
@@ -1104,5 +1067,59 @@ impl IntoUpdates for Vec<&str> {
 impl IntoUpdates for Values {
     fn into_updates(self) -> Values {
         self
+    }
+}
+
+/// Writes that name columns by string. A model query takes typed columns instead, through its own
+/// `update`, `increment`, and `decrement`, and string-keyed values through `update_values`.
+impl Builder {
+    /// Update matching rows and return how many changed. Values are expressions, so
+    /// `col("votes") + 1` increments, and a JSON path key sets one key of a JSON column.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// use laravel::db::{self, col, values};
+    ///
+    /// db::table("users")
+    ///     .filter(col("id").eq(1))
+    ///     .update(values! { votes: col("votes") + 1, "options->theme": "dark" })
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Fails when `values` is empty, when the query has joins, a `having`, a union, an ordering, a
+    /// limit, or an offset, or on query errors.
+    #[track_caller]
+    pub fn update(&self, values: Values) -> impl Future<Output = Result<u64>> + use<> {
+        self.update_rows(values)
+    }
+
+    /// Add `amount` to a column of matching rows, and return how many changed.
+    ///
+    /// # Errors
+    /// Fails like [`Self::update`].
+    #[track_caller]
+    pub fn increment<A: IntoExpr>(&self, column: &str, amount: A) -> impl Future<Output = Result<u64>> + use<A> {
+        self.update(Values::new().set(column, col(column) + amount))
+    }
+
+    /// Subtract `amount` from a column of matching rows, and return how many changed.
+    ///
+    /// # Errors
+    /// Fails like [`Self::update`].
+    #[track_caller]
+    pub fn decrement<A: IntoExpr>(&self, column: &str, amount: A) -> impl Future<Output = Result<u64>> + use<A> {
+        self.update(Values::new().set(column, col(column) - amount))
+    }
+
+    /// Delete matching rows and return how many were deleted.
+    ///
+    /// # Errors
+    /// Fails when the query has joins, a `having`, a union, an ordering, a limit, or an offset, or on
+    /// query errors.
+    #[track_caller]
+    pub fn delete(&self) -> impl Future<Output = Result<u64>> + use<> {
+        self.delete_rows()
     }
 }

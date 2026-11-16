@@ -1,7 +1,7 @@
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
-use syn::parse::{Parse, ParseStream};
+use syn::parse::{Parse, ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{Attribute, Field, Fields, Ident, ItemStruct, LitStr, Meta, Path, Token};
@@ -9,12 +9,14 @@ use syn::{Attribute, Field, Fields, Ident, ItemStruct, LitStr, Meta, Path, Token
 use crate::relation::{Marker, Relation, Rename, Serde};
 use crate::syntax;
 
-/// `#[model(table = "..", connection = "..", route_key = "..", hooks)]`.
+/// `#[model(table = "..", connection = "..", route_key = "..", morph = "..", hooks)]`.
 #[derive(Default)]
 pub(crate) struct Options {
     table: Option<LitStr>,
     connection: Option<LitStr>,
     route_key: Option<LitStr>,
+    /// The name that a polymorphic relation's type column stores for the model.
+    morph: Option<LitStr>,
     /// The application implements `Hooks` for the model.
     hooks: bool,
 }
@@ -35,7 +37,7 @@ impl Parse for Options {
                 option => {
                     return Err(syn::Error::new_spanned(
                         option,
-                        "expected an option such as `table = \"people\"`: `table`, `connection`, `route_key` or `hooks`",
+                        "expected an option such as `table = \"people\"`: `table`, `connection`, `route_key`, `morph` or `hooks`",
                     ));
                 }
             };
@@ -44,10 +46,11 @@ impl Parse for Options {
                 "table" => &mut options.table,
                 "connection" => &mut options.connection,
                 "route_key" => &mut options.route_key,
+                "morph" => &mut options.morph,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         &option.path,
-                        "`#[model]` takes `table`, `connection`, `route_key` and `hooks`",
+                        "`#[model]` takes `table`, `connection`, `route_key`, `morph` and `hooks`",
                     ));
                 }
             };
@@ -75,6 +78,7 @@ const GENERATED: &[&str] = &[
     "destroy",
     "first_or_create",
     "update_or_create",
+    "insert",
     "upsert",
     "update",
     "increment",
@@ -84,7 +88,14 @@ const GENERATED: &[&str] = &[
     "refresh",
     "load",
     "load_missing",
+    "load_count",
+    "load_exists",
+    "load_sum",
+    "load_max",
+    "load_min",
+    "load_avg",
     "without_relations",
+    "replicate",
     "delete_quietly",
     "fill",
     "quietly",
@@ -98,9 +109,11 @@ pub(crate) struct Column {
     pub(crate) name: LitStr,
     /// Whether the field's type is an `Option`.
     pub(crate) optional: bool,
-    is_key: bool,
+    pub(crate) is_key: bool,
     /// Whether the field is marked `#[default]`, so the database has a value for it.
-    default: bool,
+    pub(crate) default: bool,
+    /// Whether the field's type is an `Encrypted`, or an `Option` of one.
+    pub(crate) encrypted: bool,
 }
 
 pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<TokenStream> {
@@ -126,6 +139,11 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             None => columns.push(Column::of(field)?),
         }
     }
+    fields.named.push(Field::parse_named.parse2(quote! {
+        #[doc(hidden)]
+        #[serde(skip)]
+        pub __connection: ::laravel::model::__Connection
+    })?);
     let key = key(&columns, &item.ident)?;
 
     let name = &item.ident;
@@ -135,6 +153,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     let table = options
         .table
         .unwrap_or_else(|| LitStr::new(&plural(&snake), name.span()));
+    let morph = options.morph.unwrap_or_else(|| LitStr::new(&snake, name.span()));
     let connection = match &options.connection {
         Some(connection) => quote!(::core::option::Option::Some(#connection)),
         None => quote!(::core::option::Option::None),
@@ -169,10 +188,15 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     });
     let created_at = stamp(&columns, "created_at");
     let updated_at = stamp(&columns, "updated_at");
+    let encrypted = columns
+        .iter()
+        .filter(|column| column.encrypted)
+        .map(|column| &column.ident);
     let decoded = columns
         .iter()
         .map(|Column { ident, ty, name, .. }| quote_spanned!(ty.span()=> #ident: __laravel_row.try_get::<#ty>(#name)?))
-        .chain(relations.iter().map(|relation| relation.unloaded(name)));
+        .chain(relations.iter().map(|relation| relation.unloaded(name)))
+        .chain([quote!(__connection: ::core::default::Default::default())]);
     let mut definitions = Vec::new();
     let mut methods = Vec::new();
     let mut lookups = Vec::new();
@@ -181,7 +205,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     let mut create_setters = Vec::new();
     let mut update_setters = Vec::new();
     for relation in &relations {
-        let (definition, method, lookup) = relation.expand(name, &columns, key)?;
+        let (definition, method, lookup) = relation.expand(name, &columns, key, &relations)?;
         definitions.push(definition);
         methods.push(method);
         methods.push(relation.serde(name));
@@ -217,10 +241,18 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             }
         });
     }
-    let required = required(&columns, &relations, key, options.hooks);
+    let required = required(&columns, &relations, key);
+    // A `creating` hook may set the columns that a create leaves out, so `create!` checks none.
+    let create_required = if options.hooks {
+        quote!(::core::option::Option::None)
+    } else {
+        quote!(::core::option::Option::Some(Self::__ROW_REQUIRED))
+    };
     let builders = builders(name, vis, &create_setters, &update_setters);
     let create_builder = format_ident!("{name}Create");
+    let row = format_ident!("{name}Row");
     let update_builder = format_ident!("{name}Update");
+    let mass_update_builder = format_ident!("{name}MassUpdate");
     let lookup = (!relations.is_empty()).then(|| {
         quote! {
             fn __relation(
@@ -246,6 +278,11 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
 
     let relation_idents: Vec<&Ident> = relations.iter().map(Relation::ident).collect();
     let column_idents: Vec<&Ident> = columns.iter().map(|column| &column.ident).collect();
+    let (replicated, replicated_names): (Vec<&Ident>, Vec<&LitStr>) = columns
+        .iter()
+        .filter(|column| column.ident != key.ident && column.ident != "created_at" && column.ident != "updated_at")
+        .map(|column| (&column.ident, &column.name))
+        .unzip();
     let unloaded: Vec<TokenStream> = relations.iter().map(|relation| relation.unloaded(name)).collect();
     let loaded_flags: Vec<Ident> = relation_idents
         .iter()
@@ -255,24 +292,33 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     let future = quote!(impl ::core::future::Future);
     let send = quote!(::core::marker::Send);
 
-    let mut scopes = Vec::new();
+    let mut route_scopes = Vec::new();
     for relation in &relations {
-        scopes.extend(relation.route_scope(&columns, &relations)?);
-    }
-    let find_in_route = (!scopes.is_empty()).then(|| {
-        quote! {
-            fn __find_in_route(
-                __laravel_key: #route_key_ty,
-                __laravel_parents: &[(::std::string::String, ::std::string::String)],
-            ) -> #future<Output = #result<::core::option::Option<Self>>> + #send {
-                async move {
-                    let __laravel_query = ::laravel::model::__route_key_query::<Self>(__laravel_key);
-                    #(#scopes)*
-                    __laravel_query.first().await
-                }
-            }
+        methods.push(relation.hop());
+        if let Some((method, registration)) = relation.route_scope(name, &columns)? {
+            methods.push(method);
+            route_scopes.push(registration);
         }
-    });
+    }
+    let route_field = quote!(::laravel::model::__route_field);
+    let field_names: Vec<String> = columns.iter().map(|column| column.ident.unraw().to_string()).collect();
+    let field_conditions = columns
+        .iter()
+        .zip(&field_names)
+        .map(|(Column { ident, ty, .. }, field)| {
+            quote_spanned! {ty.span()=>
+                ::core::option::Option::Some(#field) => (&#route_field::Field(Self::#ident)).condition(#field, __laravel_param),
+            }
+        });
+    let route_key_field = route_key_ident.unraw().to_string();
+    let field_params = columns
+        .iter()
+        .zip(&field_names)
+        .map(|(Column { ident, ty, .. }, field)| {
+            quote_spanned! {ty.span()=>
+                #field => (&#route_field::Field(Self::#ident)).param(#field, self),
+            }
+        });
     let constants = columns.iter().map(|Column { ident, ty, name, .. }| {
         let lint = ident.unraw().to_string().chars().any(char::is_lowercase).then(
             || quote!(#[expect(non_upper_case_globals, reason = "a column's constant is named after its field")]),
@@ -283,6 +329,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             #lint
             #vis const #ident: ::laravel::model::Column<Self, #ty> =
                 ::laravel::model::Column::__new(
+                    #table,
                     #name,
                     |__laravel_model| &__laravel_model.#ident,
                     |__laravel_model| &mut __laravel_model.#ident,
@@ -290,34 +337,67 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         }
     });
 
+    let derives = derives();
+
     Ok(quote! {
+        #derives
         #item
 
         #(#definitions)*
 
         #builders
 
+        impl ::laravel::model::FillTarget for #name {
+            type Values = ::laravel::model::Assignments<Self>;
+        }
+
+        impl ::laravel::model::__Related for #name {}
+
         impl ::laravel::model::Model for #name {
             type Key = #key_ty;
             type Create = #create_builder;
+            type MassUpdate = #mass_update_builder;
 
             const META: ::laravel::model::Meta<Self> = ::laravel::model::Meta {
                 name: #name_text,
                 table: #table,
+                morph: #morph,
                 connection: #connection,
                 key: Self::#key_ident,
                 route_key: #route_key_name,
                 columns: &[#(#fields_meta),*],
                 created_at: #created_at,
                 updated_at: #updated_at,
+                keep_ciphertexts: |__laravel_model, __laravel_before| {
+                    #(::laravel::crypt::__KeepCiphertext::__keep(
+                        &mut __laravel_model.#encrypted,
+                        &__laravel_before.#encrypted,
+                    );)*
+                },
             };
 
             #lookup
 
             #inverse
 
+            fn __connection(&self) -> &::laravel::model::__Connection {
+                &self.__connection
+            }
+
             fn __without_relations(&self) -> Self {
                 Self::without_relations(self)
+            }
+
+            fn __replicate(
+                &self,
+                __laravel_values: &mut ::laravel::model::Assignments<Self>,
+                __laravel_except: &[&str],
+            ) {
+                #(
+                    if !__laravel_except.contains(&#replicated_names) {
+                        __laravel_values.__set(Self::#replicated, ::core::clone::Clone::clone(&self.#replicated));
+                    }
+                )*
             }
         }
 
@@ -325,25 +405,25 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
 
         #(#markers)*
 
-        impl ::laravel::model::IntoKeys<#name> for #name {
+        impl<__LaravelValues> ::laravel::model::IntoKeys<#name, __LaravelValues> for #name {
             fn __push_keys(self, __laravel_keys: &mut ::laravel::model::JoinRows<#name>) {
                 __laravel_keys.push(::core::clone::Clone::clone(&self.#key_ident));
             }
         }
 
-        impl ::laravel::model::IntoKeys<#name> for &#name {
+        impl<__LaravelValues> ::laravel::model::IntoKeys<#name, __LaravelValues> for &#name {
             fn __push_keys(self, __laravel_keys: &mut ::laravel::model::JoinRows<#name>) {
                 __laravel_keys.push(::core::clone::Clone::clone(&self.#key_ident));
             }
         }
 
-        impl ::laravel::model::IntoKeys<#name> for #key_ty {
+        impl<__LaravelValues> ::laravel::model::IntoKeys<#name, __LaravelValues> for #key_ty {
             fn __push_keys(self, __laravel_keys: &mut ::laravel::model::JoinRows<#name>) {
                 __laravel_keys.push(self);
             }
         }
 
-        impl ::laravel::model::IntoKeys<#name> for &#key_ty {
+        impl<__LaravelValues> ::laravel::model::IntoKeys<#name, __LaravelValues> for &#key_ty {
             fn __push_keys(self, __laravel_keys: &mut ::laravel::model::JoinRows<#name>) {
                 __laravel_keys.push(::core::clone::Clone::clone(self));
             }
@@ -353,13 +433,19 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             fn from_row(__laravel_row: &::laravel::db::AnyRow) -> #result<Self> {
                 ::core::result::Result::Ok(Self { #(#decoded),* })
             }
+
+            fn __read_from(&mut self, __laravel_connection: &::std::sync::Arc<str>) {
+                self.__connection = ::laravel::model::__Connection::__read_from(__laravel_connection);
+            }
         }
 
         impl #name {
             #(#constants)*
 
             #[doc(hidden)]
-            #vis const __REQUIRED: ::core::option::Option<&'static [(&'static str, &'static [&'static str])]> = #required;
+            #vis const __REQUIRED: ::core::option::Option<&'static [(&'static str, &'static [&'static str])]> = #create_required;
+            #[doc(hidden)]
+            #vis const __ROW_REQUIRED: &'static [(&'static str, &'static [&'static str])] = #required;
 
             #(#methods)*
 
@@ -413,6 +499,11 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 #create_builder(::laravel::model::CreateBuilder::new())
             }
 
+            #[doc(hidden)]
+            #vis fn __row(create: #create_builder) -> #row {
+                #row(create.0)
+            }
+
             /// Find the models whose keys are in `keys`, then delete each one as `delete` does, with
             /// its `deleting` hook and `Deleted` event. Returns how many rows were deleted.
             #[track_caller]
@@ -450,12 +541,21 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 ::laravel::model::__update_or_create(condition, values)
             }
 
-            /// Insert `rows`, and update the `updates` columns of rows that conflict on the
-            /// `unique_by` columns instead. Returns the number of affected rows, and MySQL counts an
-            /// updated row twice. It runs no hooks and dispatches no events. A row that creates a
-            /// related model fails before any query runs.
+            /// Insert `rows` in one statement, each a `row!` or a `Fill` struct, with both
+            /// timestamps, and return how many were inserted. It runs no hooks, dispatches no
+            /// events, and doesn't read the rows back. Inserting no rows runs no query.
             #[track_caller]
-            #vis fn upsert<V: ::laravel::model::IntoCreate<Self>>(
+            #vis fn insert<V: ::laravel::model::IntoRow<Self>>(
+                rows: impl ::core::iter::IntoIterator<Item = V>,
+            ) -> #future<Output = #result<u64>> + #send {
+                ::laravel::model::__insert(rows)
+            }
+
+            /// Insert `rows` in one statement, as `insert` does, and update the `updates` columns
+            /// and `updated_at` of the rows that conflict on the `unique_by` columns instead.
+            /// Returns the number of affected rows, and MySQL counts an updated row twice.
+            #[track_caller]
+            #vis fn upsert<V: ::laravel::model::IntoRow<Self>>(
                 rows: impl ::core::iter::IntoIterator<Item = V>,
                 unique_by: impl ::laravel::model::Columns<Self>,
                 updates: impl ::laravel::model::Columns<Self>,
@@ -529,13 +629,35 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 }
             }
 
+            /// Update the model's row with `values`, as a query's `update_values` does, then
+            /// reload the model as `refresh` does. It runs no hooks and dispatches no events.
+            #[track_caller]
+            #vis fn update_values(
+                &mut self,
+                values: ::laravel::db::Values,
+            ) -> #future<Output = #result<()>> + #send + '_ {
+                let __laravel_write = ::laravel::model::__update_values(self, values);
+                let __laravel_refresh = self.refresh();
+                async move {
+                    __laravel_write.await?;
+                    __laravel_refresh.await
+                }
+            }
+
             /// A copy of the model with its columns, and no relationships loaded or counted.
             #[must_use]
             #vis fn without_relations(&self) -> Self {
                 Self {
                     #(#column_idents: ::core::clone::Clone::clone(&self.#column_idents),)*
                     #(#unloaded,)*
+                    __connection: ::core::clone::Clone::clone(&self.__connection),
                 }
+            }
+
+            /// The model's columns for a new row, without its key and timestamps, as in
+            /// `create!(Post { title: "Copy", ..post.replicate() })`.
+            #vis fn replicate(&self) -> ::laravel::model::Replica<'_, Self> {
+                ::laravel::model::Replica::__new(self)
             }
 
             /// Load `relations` into this model: one relation, or a tuple of them.
@@ -556,11 +678,104 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>> {
                 ::laravel::model::ModelList::load_missing(::core::slice::from_mut(self), relations)
             }
+
+            /// Count the related rows of `relations` for this model, as `with_count` does.
+            #[track_caller]
+            #vis fn load_count(
+                &mut self,
+                relations: impl ::laravel::model::IntoCount<Self>,
+            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>> {
+                ::laravel::model::ModelList::load_count(::core::slice::from_mut(self), relations)
+            }
+
+            /// Check whether this model has related rows of `relations`, as `with_exists` does.
+            #[track_caller]
+            #vis fn load_exists(
+                &mut self,
+                relations: impl ::laravel::model::IntoCount<Self>,
+            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>> {
+                ::laravel::model::ModelList::load_exists(::core::slice::from_mut(self), relations)
+            }
+
+            /// Add up `column` over this model's related rows, as `with_sum` does.
+            #[track_caller]
+            #vis fn load_sum<__LaravelRelation, __LaravelTable, __LaravelValue>(
+                &mut self,
+                relation: __LaravelRelation,
+                column: ::laravel::model::Column<__LaravelTable, __LaravelValue>,
+            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>>
+            where
+                __LaravelRelation: ::laravel::model::IntoAggregate<Self>,
+                __LaravelTable: ::laravel::model::QueryTable<__LaravelRelation::Related>,
+                __LaravelValue: ::laravel::model::Numeric,
+            {
+                ::laravel::model::ModelList::load_sum(::core::slice::from_mut(self), relation, column)
+            }
+
+            /// Pick the largest value of `column` among this model's related rows, as `with_max` does.
+            #[track_caller]
+            #vis fn load_max<__LaravelRelation, __LaravelTable, __LaravelValue>(
+                &mut self,
+                relation: __LaravelRelation,
+                column: ::laravel::model::Column<__LaravelTable, __LaravelValue>,
+            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>>
+            where
+                __LaravelRelation: ::laravel::model::IntoAggregate<Self>,
+                __LaravelTable: ::laravel::model::QueryTable<__LaravelRelation::Related>,
+                __LaravelValue: ::laravel::model::Ordered,
+            {
+                ::laravel::model::ModelList::load_max(::core::slice::from_mut(self), relation, column)
+            }
+
+            /// Pick the smallest value of `column` among this model's related rows, as `with_min` does.
+            #[track_caller]
+            #vis fn load_min<__LaravelRelation, __LaravelTable, __LaravelValue>(
+                &mut self,
+                relation: __LaravelRelation,
+                column: ::laravel::model::Column<__LaravelTable, __LaravelValue>,
+            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>>
+            where
+                __LaravelRelation: ::laravel::model::IntoAggregate<Self>,
+                __LaravelTable: ::laravel::model::QueryTable<__LaravelRelation::Related>,
+                __LaravelValue: ::laravel::model::Ordered,
+            {
+                ::laravel::model::ModelList::load_min(::core::slice::from_mut(self), relation, column)
+            }
+
+            /// Average `column` over this model's related rows, as `with_avg` does.
+            #[track_caller]
+            #vis fn load_avg<__LaravelRelation, __LaravelTable, __LaravelValue>(
+                &mut self,
+                relation: __LaravelRelation,
+                column: ::laravel::model::Column<__LaravelTable, __LaravelValue>,
+            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>>
+            where
+                __LaravelRelation: ::laravel::model::IntoAggregate<Self>,
+                __LaravelTable: ::laravel::model::QueryTable<__LaravelRelation::Related>,
+                __LaravelValue: ::laravel::model::Numeric,
+            {
+                ::laravel::model::ModelList::load_avg(::core::slice::from_mut(self), relation, column)
+            }
         }
 
         impl ::laravel::url::RouteParam for #name {
             fn to_route_param(&self) -> ::std::string::String {
                 ::laravel::url::RouteParam::to_route_param(&self.#route_key_ident)
+            }
+
+            fn __to_route_field(
+                &self,
+                __laravel_field: ::core::option::Option<&str>,
+            ) -> ::core::result::Result<::std::string::String, ::std::string::String> {
+                use #route_field::{Routable as _, Unroutable as _};
+
+                let ::core::option::Option::Some(__laravel_field) = __laravel_field else {
+                    return ::core::result::Result::Ok(::laravel::url::RouteParam::to_route_param(self));
+                };
+                match __laravel_field {
+                    #(#field_params)*
+                    _ => ::core::result::Result::Err(#route_field::unknown::<Self>(__laravel_field)),
+                }
             }
         }
 
@@ -572,8 +787,28 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 ::laravel::model::__find_by_route_key(__laravel_key)
             }
 
-            #find_in_route
+            fn __find_in_route<'a>(
+                __laravel_param: &'a ::laravel::routing::__Parameter,
+                __laravel_parents: &'a [::laravel::routing::__Parameter],
+            ) -> #future<Output = #result<::core::option::Option<Self>>> + #send + 'a {
+                use #route_field::{Routable as _, Unroutable as _};
+
+                let __laravel_condition = match __laravel_param.field.as_deref() {
+                    ::core::option::Option::None => {
+                        (&#route_field::Field(Self::#route_key_ident)).condition(#route_key_field, __laravel_param)
+                    }
+                    #(#field_conditions)*
+                    ::core::option::Option::Some(__laravel_field) => ::core::result::Result::Err(::laravel::abort_with(
+                        500,
+                        #route_field::unknown::<Self>(__laravel_field),
+                    )),
+                };
+
+                ::laravel::model::__find_in_route::<Self>(__laravel_condition, __laravel_param, __laravel_parents)
+            }
         }
+
+        #(#route_scopes)*
 
         impl<S: #send + ::core::marker::Sync> ::laravel::axum::extract::FromRequestParts<S> for #name {
             type Rejection = ::laravel::Error;
@@ -590,7 +825,8 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
 
 impl Column {
     /// Read and remove the field's `#[key]`, `#[column("..")]`, and `#[default]` attributes.
-    fn of(field: &mut Field) -> syn::Result<Self> {
+    pub(crate) fn of(field: &mut Field) -> syn::Result<Self> {
+        reject_serialized_secret(field)?;
         let ident = field.ident.clone().expect("named fields have names");
         let mut is_key = false;
         let mut default = false;
@@ -620,6 +856,7 @@ impl Column {
             name: name.unwrap_or_else(|| LitStr::new(&field_name, ident.span())),
             ty: field.ty.to_token_stream(),
             optional: syntax::option_inner(&field.ty).is_some(),
+            encrypted: secret(&field.ty).is_some_and(|secret| secret == "Encrypted"),
             ident,
             is_key,
             default,
@@ -640,10 +877,7 @@ impl Column {
 /// For `create!`'s compile-time check, each required column with the fields that set it: its own,
 /// and a `#[belongs_to]` relation's. `None` for a model with `hooks`, whose `creating` hook can set
 /// columns, and the key unless it's a `String`, which the database or Rust doesn't generate.
-fn required(columns: &[Column], relations: &[Relation], key: &Column, hooks: bool) -> TokenStream {
-    if hooks {
-        return quote!(::core::option::Option::None);
-    }
+fn required(columns: &[Column], relations: &[Relation], key: &Column) -> TokenStream {
     let required = columns
         .iter()
         .filter(|column| column.required(key) || (column.ident == key.ident && column.ty.to_string() == "String"))
@@ -654,23 +888,25 @@ fn required(columns: &[Column], relations: &[Relation], key: &Column, hooks: boo
             quote!((#name, &[#field, #(#setters),*]))
         });
 
-    quote!(::core::option::Option::Some(&[#(#required),*]))
+    quote!(&[#(#required),*])
 }
 
-/// The names of the `#[belongs_to]` relations that set `column`.
+/// The names of the `#[belongs_to]` and `#[morph_to]` relations that set `column`.
 fn setters(column: &Column, columns: &[Column], relations: &[Relation]) -> Vec<String> {
     relations
         .iter()
         .filter(|relation| {
             relation
-                .sets_column(columns)
-                .is_some_and(|set| set.ident == column.ident)
+                .sets_columns(columns)
+                .iter()
+                .any(|set| set.ident == column.ident)
         })
         .map(|relation| relation.ident().unraw().to_string())
         .collect()
 }
 
-/// The model's create and update builders, such as `PostCreate` and `PostUpdate`.
+/// The model's create and update builders and its row, such as `PostCreate`, `PostRow`,
+/// `PostUpdate`, and `PostMassUpdate`.
 fn builders(
     name: &Ident,
     vis: &syn::Visibility,
@@ -679,13 +915,22 @@ fn builders(
 ) -> TokenStream {
     let create = format_ident!("{name}Create");
     let update = format_ident!("{name}Update");
+    let mass_update = format_ident!("{name}MassUpdate");
     let create_doc = format!(
         "A create of a `{name}`, which `{name}::create()` and `create!` return, with a setter per column. Await it \
          to insert the row and return the model."
     );
+    let row = format_ident!("{name}Row");
+    let row_doc = format!(
+        "A row of a `{name}`, which `row!` returns, for `{name}::insert` and `{name}::upsert`, which run no hooks."
+    );
     let update_doc = format!(
         "An update of a `{name}`, which `update` and `update!` return, with a setter per column. Await it to write \
          the columns that changed."
+    );
+    let mass_update_doc = format!(
+        "An update of every row that a `{name}` query matches, which the query's `update` and `update!` return, \
+         with a setter per column. Await it to write the rows and return how many changed."
     );
     let model = quote!(::laravel::model);
     let result = quote!(::laravel::Result);
@@ -706,6 +951,30 @@ fn builders(
             /// Create without dispatching model events. Hooks still run.
             #vis fn quietly(self) -> Self {
                 Self(self.0.quietly())
+            }
+
+            /// Create `children` with the row, through `relation`, as a factory's `has` does.
+            ///
+            /// # Panics
+            /// Panics as `Factory::has` does.
+            #[track_caller]
+            #vis fn has<R, Q, C>(self, relation: R, children: C) -> Self
+            where
+                R: ::core::ops::Fn(&#name) -> Q + ::core::marker::Copy + ::core::marker::Send + ::core::marker::Sync + 'static,
+                Q: #model::ChildrenQuery<#name>,
+                C: #model::IntoChildren<#name, Q>,
+            {
+                Self(self.0.has(relation, children))
+            }
+
+            /// Use `models` for each parent of their type that the create's factories would
+            /// create, as a factory's `recycle` does.
+            ///
+            /// # Panics
+            /// Panics when the create doesn't come from a factory.
+            #[track_caller]
+            #vis fn recycle<__N: #model::Model>(self, models: impl #model::IntoModels<__N>) -> Self {
+                Self(self.0.recycle(models))
             }
         }
 
@@ -745,9 +1014,37 @@ fn builders(
             }
         }
 
+        #[doc = #row_doc]
+        #[must_use = "a row does nothing until `insert` or `upsert` takes it"]
+        #vis struct #row(#model::CreateBuilder<#name>);
+
+        impl #model::IntoRow<#name> for #row {
+            fn __into_row(
+                self,
+                _location: &'static ::core::panic::Location<'static>,
+            ) -> #model::CreateBuilder<#name> {
+                self.0
+            }
+        }
+
+        impl ::core::fmt::Debug for #row {
+            fn fmt(&self, __laravel_formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                ::core::fmt::Debug::fmt(&self.0, __laravel_formatter)
+            }
+        }
+
         impl #model::IntoParent<#name> for #create {
             fn __parent(self) -> #model::Parent<#name> {
                 #model::Parent::__create(self.0)
+            }
+        }
+
+        impl<__E> #model::IntoMorphParent<__E> for #create
+        where
+            __E: #model::Morph + #model::Variant<#name> + ::core::convert::From<#name>,
+        {
+            fn __morph_parent(self) -> #model::MorphParent<__E> {
+                #model::MorphParent::__of(#model::Parent::__create(self.0))
             }
         }
 
@@ -803,6 +1100,56 @@ fn builders(
                 ::core::fmt::Debug::fmt(&self.0, __laravel_formatter)
             }
         }
+
+        #[doc = #mass_update_doc]
+        #[must_use = "an update does nothing until it's awaited"]
+        #vis struct #mass_update(#model::MassUpdateBuilder<#name>);
+
+        impl #mass_update {
+            #(#update_setters)*
+
+            /// Set the columns that `input` fills. A later setter replaces its values.
+            #vis fn fill(self, input: impl #model::Fill<#name>) -> Self {
+                Self(self.0.fill(input))
+            }
+
+            /// Add `amount` to `column`, as `column = column + amount`, unless a setter sets it.
+            #vis fn increment<T>(self, column: #model::Column<#name, T>, amount: T) -> Self
+            where
+                T: ::core::ops::Add<Output = T> + ::laravel::db::IntoExpr,
+            {
+                Self(self.0.increment(column, amount))
+            }
+
+            /// Subtract `amount` from `column`, as `column = column - amount`, unless a setter sets it.
+            #vis fn decrement<T>(self, column: #model::Column<#name, T>, amount: T) -> Self
+            where
+                T: ::core::ops::Sub<Output = T> + ::laravel::db::IntoExpr,
+            {
+                Self(self.0.decrement(column, amount))
+            }
+        }
+
+        impl ::core::convert::From<#model::MassUpdateBuilder<#name>> for #mass_update {
+            fn from(__laravel_update: #model::MassUpdateBuilder<#name>) -> Self {
+                Self(__laravel_update)
+            }
+        }
+
+        impl ::core::future::IntoFuture for #mass_update {
+            type Output = #result<u64>;
+            type IntoFuture = <#model::MassUpdateBuilder<#name> as ::core::future::IntoFuture>::IntoFuture;
+
+            fn into_future(self) -> Self::IntoFuture {
+                ::core::future::IntoFuture::into_future(self.0)
+            }
+        }
+
+        impl ::core::fmt::Debug for #mass_update {
+            fn fmt(&self, __laravel_formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                ::core::fmt::Debug::fmt(&self.0, __laravel_formatter)
+            }
+        }
     }
 }
 
@@ -823,17 +1170,95 @@ fn check_name(field: &Field) -> syn::Result<()> {
     Ok(())
 }
 
-/// Which of serde's `Serialize` and `Deserialize` the struct derives, and the `rename_all` rule
-/// that serde applies to its fields for each.
-fn derives_serde(attrs: &[Attribute]) -> syn::Result<Serde> {
-    let (mut serialize, mut deserialize) = (false, false);
+/// The `PasswordHash`, `RememberToken`, or `Encrypted` that a field's type names, alone or in an
+/// `Option`.
+fn secret(ty: &syn::Type) -> Option<&Ident> {
+    let ty = syntax::option_inner(ty).unwrap_or(ty);
+    let syn::Type::Path(path) = ty else {
+        return None;
+    };
+
+    path.path.segments.last().map(|segment| &segment.ident).filter(|ident| {
+        ["PasswordHash", "RememberToken", "Encrypted"]
+            .iter()
+            .any(|name| ident == name)
+    })
+}
+
+/// Fail for a `PasswordHash`, `RememberToken`, or `Encrypted` field that the struct's `Serialize`
+/// would write. None of them implements `Serialize`, and serde's own error suggests deriving it.
+fn reject_serialized_secret(field: &Field) -> syn::Result<()> {
+    let Some(secret) = secret(&field.ty) else {
+        return Ok(());
+    };
+    let skipped = field
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("serde"))
+        .any(|attr| {
+            attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                .is_ok_and(|metas| {
+                    metas
+                        .iter()
+                        .any(|meta| meta.path().is_ident("skip") || meta.path().is_ident("skip_serializing"))
+                })
+        });
+    if skipped {
+        return Ok(());
+    }
+
+    let ident = field.ident.as_ref().expect("named fields have names").unraw();
+    let message = if secret == "Encrypted" {
+        format!(
+            "`{ident}` is encrypted, so its value stays on the server: mark the field `#[serde(skip)]`, and send \
+             the value yourself where a page needs it"
+        )
+    } else {
+        format!("`{ident}` holds a `{secret}`, which never leaves the server: mark the field `#[serde(skip)]`")
+    };
+
+    Err(syn::Error::new_spanned(&field.ty, message))
+}
+
+/// The derives that `#[model]` and `#[join_row]` add to their struct, with the serde crate that
+/// `Serialize` and an application's own `Deserialize` read through `::laravel`.
+pub(crate) fn derives() -> TokenStream {
+    quote! {
+        #[derive(::core::clone::Clone, ::core::fmt::Debug, ::laravel::model::__serde::Serialize)]
+        #[serde(crate = "::laravel::model::__serde")]
+    }
+}
+
+/// Whether the struct derives serde's `Deserialize`, which stays the application's choice. Fail
+/// for a derive that `attribute` adds itself, which would conflict with its own.
+pub(crate) fn derives_deserialize(attrs: &[Attribute], attribute: &str) -> syn::Result<bool> {
+    let mut deserialize = false;
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("derive")) {
         let derives = attr.parse_args_with(Punctuated::<Path, Token![,]>::parse_terminated)?;
-        for segment in derives.iter().filter_map(|derive| derive.segments.last()) {
-            serialize |= segment.ident == "Serialize";
+        for derive in &derives {
+            let Some(segment) = derive.segments.last() else {
+                continue;
+            };
+            if ["Clone", "Debug", "Serialize"]
+                .iter()
+                .any(|derived| segment.ident == derived)
+            {
+                return Err(syn::Error::new_spanned(
+                    derive,
+                    format!("`#[{attribute}]` derives `{}` itself; remove it", segment.ident),
+                ));
+            }
             deserialize |= segment.ident == "Deserialize";
         }
     }
+
+    Ok(deserialize)
+}
+
+/// Whether the model derives `Deserialize`, and the `rename_all` rule that serde applies to its
+/// fields for `Serialize` and `Deserialize`.
+fn derives_serde(attrs: &[Attribute]) -> syn::Result<Serde> {
+    let deserialize = derives_deserialize(attrs, "model")?;
     let (mut serialize_rule, mut deserialize_rule) = (Rename::None, Rename::None);
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
         attr.parse_nested_meta(|meta| {
@@ -863,7 +1288,7 @@ fn derives_serde(attrs: &[Attribute]) -> syn::Result<Serde> {
     }
 
     Ok(Serde {
-        serialize: serialize.then_some(serialize_rule),
+        serialize: serialize_rule,
         deserialize: deserialize.then_some(deserialize_rule),
     })
 }
@@ -966,11 +1391,36 @@ mod tests {
                 "expected attribute arguments",
             ),
             ("", "struct User { #[key = 1] id: i64 }", "unexpected token"),
+            (
+                "",
+                "#[derive(Deserialize, Clone)] struct User { id: i64 }",
+                "`#[model]` derives `Clone` itself; remove it",
+            ),
+            (
+                "",
+                "#[derive(PartialEq)] #[derive(serde::Serialize)] struct User { id: i64 }",
+                "`#[model]` derives `Serialize` itself; remove it",
+            ),
+            (
+                "",
+                "struct User { id: i64, password: PasswordHash }",
+                "`password` holds a `PasswordHash`, which never leaves the server: mark the field `#[serde(skip)]`",
+            ),
+            (
+                "",
+                "struct User { id: i64, remember_token: Option<auth::RememberToken> }",
+                "`remember_token` holds a `RememberToken`",
+            ),
+            (
+                "",
+                "struct User { id: i64, github_token: Option<crypt::Encrypted<String>> }",
+                "`github_token` is encrypted, so its value stays on the server: mark the field `#[serde(skip)]`",
+            ),
             ("table = 1", "struct User { id: i64 }", "`table` is a string"),
             (
                 "tables = \"users\"",
                 "struct User { id: i64 }",
-                "takes `table`, `connection`, `route_key` and `hooks`",
+                "takes `table`, `connection`, `route_key`, `morph` and `hooks`",
             ),
             (
                 "table = \"a\", table = \"b\"",
@@ -981,7 +1431,7 @@ mod tests {
             (
                 "hooks = true",
                 "struct User { id: i64 }",
-                "takes `table`, `connection`, `route_key` and `hooks`",
+                "takes `table`, `connection`, `route_key`, `morph` and `hooks`",
             ),
             (
                 "route_key = \"slug\"",
@@ -1045,10 +1495,52 @@ mod tests {
             ),
             (
                 "",
+                "struct User { id: i64, #[belongs_to_many(table = \"role_user\")] roles: BelongsToMany<Role, Membership> }",
+                "`roles` reads its join table from `#[join_row(table)]` on its join row; remove `table`",
+            ),
+            (
+                "",
+                "struct User { id: i64, #[has_many] posts: HasMany<Post, Membership> }",
+                "only a many-to-many field takes a second type parameter",
+            ),
+            (
+                "",
                 "struct User { id: i64, #[has_many] #[serde(default, rename(serialize = \"articles\"))] posts: HasMany<Post> }",
                 "a relation serializes as the entries `posts` and `posts_count` of the model's map, so \
                  `#[serde(rename)]` can't rename it: rename the field, or the model's keys with \
                  `#[serde(rename_all = \"..\")]`",
+            ),
+            (
+                "",
+                "struct Project { id: i64, #[has_many_through(Project::environments)] deployments: HasManyThrough<Deployment> }",
+                "then their relation to the related ones",
+            ),
+            (
+                "",
+                "struct Project { id: i64, #[has_many_through(Environment::project, Environment::deployments)] deployments: HasManyThrough<Deployment> }",
+                "names one of `Project`'s relations first, as in `Project::project`",
+            ),
+            (
+                "",
+                "struct Project { id: i64, team_id: i64, #[belongs_to] team: BelongsTo<Team>, \
+                 #[has_many_through(Project::team, Team::members)] members: HasManyThrough<User> }",
+                "reaches the intermediate model through a `#[has_one]`, `#[has_many]`, `#[morph_one]`, or \
+                 `#[morph_many]` relation of `Project` without `of_many`, and `team` isn't one",
+            ),
+            (
+                "",
+                "struct User { id: i64, #[has_many(latest_of_many)] orders: HasMany<Order> }",
+                "`#[has_many]` takes `foreign_key`, `local_key`",
+            ),
+            (
+                "",
+                "struct User { id: i64, #[has_one(latest_of_many, oldest_of_many)] order: HasOne<Order> }",
+                "`latest_of_many`, `oldest_of_many`, and `of_many` each pick the row this relation holds; give one",
+            ),
+            (
+                "",
+                "struct User { id: i64, #[has_one(of_many(Order::price, sum))] order: HasOne<Order> }",
+                "`of_many` takes a column of the related model and `max` or `min`, as in `of_many(Order::price, max)`",
             ),
         ] {
             let error = syn::parse_str::<Options>(options)

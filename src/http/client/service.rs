@@ -2,20 +2,19 @@ use std::fmt;
 use std::panic::Location;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
+use http::Method;
 use http::header::{self, HeaderValue};
-use http::{Method, StatusCode};
 use jiff::ZonedArithmetic;
 use tracing::Instrument;
 
 use super::body::Outgoing;
 use super::error::redact;
-use super::fake::{Answer, Fakes, Recording};
 use super::request::SentBody;
-use super::retry::{Retry, RetryWhen};
-use super::stream::{Body, StreamedResponse, within};
+use super::sending::Prepared;
+use super::stream::StreamedResponse;
 use super::{Error, InvalidRequest, PendingRequest, Request, Response};
 use crate::clock::exact_duration;
 use crate::container::Registrar;
@@ -25,8 +24,6 @@ use crate::foundation::ServiceProvider;
 type BeforeSending = Arc<dyn Fn(PendingRequest) -> PendingRequest + Send + Sync>;
 type AfterResponse = Arc<dyn Fn(&Response) + Send + Sync>;
 pub(super) type ConfigureTransport = Arc<dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync>;
-
-const ERROR_BODY_LIMIT: usize = 8 * 1024;
 
 /// An HTTP client: the defaults its outgoing requests start from, hooks that see each one,
 /// and the connections they share. Use the application's client through the module helpers,
@@ -68,7 +65,7 @@ pub struct Client {
     connect_timeout: Duration,
     user_agent: Result<HeaderValue, InvalidRequest>,
     before_sending: Vec<BeforeSending>,
-    after_response: Vec<AfterResponse>,
+    pub(super) after_response: Vec<AfterResponse>,
     configure_transport: Vec<ConfigureTransport>,
     transport: Arc<OnceLock<Result<reqwest::Client, InvalidRequest>>>,
 }
@@ -276,6 +273,7 @@ impl Client {
             otel.status_code = tracing::field::Empty,
             http.request.method = %method,
             http.response.status_code = tracing::field::Empty,
+            http.request.resend_count = tracing::field::Empty,
             url.full = %redact(url),
             server.address = url.host_str(),
             server.port = url.port_or_known_default().map(i64::from),
@@ -283,8 +281,8 @@ impl Client {
         #[cfg(feature = "opentelemetry")]
         crate::foundation::opentelemetry::propagate(&span, &mut request.head.headers);
 
-        let outcome = self
-            .attempts(&request, context.http_client_fakes())
+        let outcome = request
+            .send(self, context.http_client_fakes())
             .instrument(span.clone())
             .await;
         if outcome.as_ref().map_or(true, StreamedResponse::failed) {
@@ -318,6 +316,7 @@ impl Client {
             },
             body,
             timeout: pending.timeout.unwrap_or(self.timeout),
+            total_timeout: pending.total_timeout,
             streaming,
             ensure_successful: pending.ensure_successful,
             retry: pending.retry,
@@ -327,102 +326,7 @@ impl Client {
         })
     }
 
-    async fn attempts(&self, request: &Prepared, fakes: &Fakes) -> Result<StreamedResponse, Error> {
-        let mut attempt = 1;
-        loop {
-            let (outcome, faked) = self.attempt(request, fakes.active().as_deref()).await;
-
-            if let (Some(retry), Err(error @ (Error::Connection(_) | Error::Status(_)))) = (request.retry, &outcome)
-                && attempt < retry.times
-                && request.retry_when.as_ref().is_none_or(|when| when(error, attempt))
-            {
-                if !faked {
-                    tokio::time::sleep(retry.backoff.delay(attempt)).await;
-                }
-                attempt += 1;
-                continue;
-            }
-
-            return outcome;
-        }
-    }
-
-    /// Send one attempt, and say whether a fake answered it rather than the network.
-    async fn attempt(&self, request: &Prepared, fake: Option<&Recording>) -> (Result<StreamedResponse, Error>, bool) {
-        let started = Instant::now();
-        let (outcome, faked, sent) = match fake {
-            None => (self.dispatch(request).await, false, None),
-            Some(recording) => {
-                let sent = match request.body.snapshot(request.head.clone()).await {
-                    Ok(sent) => sent,
-                    Err(error) => return (Err(error), true),
-                };
-                let (outcome, faked) = match recording.answer(&sent) {
-                    Answer::Faked(outcome) => (outcome.map(StreamedResponse::from), true),
-                    Answer::Allowed => (self.dispatch(request).await, false),
-                    Answer::Stray(error) => return (Err(error), true),
-                };
-                (outcome, faked, Some((recording, sent)))
-            }
-        };
-        let outcome = match outcome {
-            Ok(response) if request.streaming && request.rejects(&response) => Ok(diagnostic(response).await),
-            outcome => outcome,
-        };
-        if let Some((recording, sent)) = sent {
-            recording.record(&sent, outcome.as_ref().ok().map(StreamedResponse::so_far));
-        }
-        log(&request.head, outcome.as_ref().map(|response| response.status), started);
-
-        if let Ok(response) = &outcome
-            && !self.after_response.is_empty()
-        {
-            let response = response.so_far();
-            for hook in &self.after_response {
-                hook(&response);
-            }
-        }
-
-        let outcome = match outcome {
-            Ok(response) if request.rejects(&response) => Err(Error::Status(Box::new(response.so_far()))),
-            outcome => outcome,
-        };
-
-        (outcome, faked)
-    }
-
-    async fn dispatch(&self, request: &Prepared) -> Result<StreamedResponse, Error> {
-        let (url, timeout) = (&request.head.url, request.timeout);
-        let transport = self
-            .transport(request)
-            .map_err(|invalid| Error::Invalid(invalid.clone()))?;
-
-        let builder = transport
-            .request(request.head.method.clone(), url.clone())
-            .headers(request.head.headers.clone());
-        let builder = request.body.apply(&request.head, builder).await?;
-
-        // A stream's body is handed over unread, and its timeout limits each wait for more...
-        within(timeout, url, async {
-            let response = builder.send().await?;
-            let (status, headers, url) = (response.status(), response.headers().clone(), response.url().clone());
-            let body = if request.streaming {
-                Body::Network(response, timeout)
-            } else {
-                Body::Read(response.bytes().await?)
-            };
-
-            Ok(StreamedResponse {
-                status,
-                headers,
-                url,
-                body,
-            })
-        })
-        .await
-    }
-
-    fn transport<'a>(&'a self, request: &'a Prepared) -> Result<&'a reqwest::Client, &'a InvalidRequest> {
+    pub(super) fn transport<'a>(&'a self, request: &'a Prepared) -> Result<&'a reqwest::Client, &'a InvalidRequest> {
         let cache = if request.configure_transport.is_empty() {
             &*self.transport
         } else {
@@ -478,71 +382,6 @@ impl fmt::Debug for Client {
             .field("before_sending", &self.before_sending.len())
             .field("after_response", &self.after_response.len())
             .finish_non_exhaustive()
-    }
-}
-
-struct Prepared {
-    head: Request,
-    body: Outgoing,
-    timeout: Duration,
-    streaming: bool,
-    ensure_successful: bool,
-    retry: Option<Retry>,
-    retry_when: Option<RetryWhen>,
-    configure_transport: Vec<ConfigureTransport>,
-    transport: OnceLock<Result<reqwest::Client, InvalidRequest>>,
-}
-
-impl Prepared {
-    fn rejects(&self, response: &StreamedResponse) -> bool {
-        self.ensure_successful && !response.successful()
-    }
-}
-
-/// Read enough of a rejected streamed response's body to explain the failure.
-async fn diagnostic(mut response: StreamedResponse) -> StreamedResponse {
-    response.body = match response.body {
-        Body::Read(mut body) => {
-            body.truncate(ERROR_BODY_LIMIT);
-            Body::Read(body)
-        }
-        Body::Network(mut network, idle) => {
-            let mut body = BytesMut::new();
-            // A diagnostic body mustn't hide a known status, or grow without a bound...
-            let _ = within(idle, &response.url, async {
-                while body.len() < ERROR_BODY_LIMIT {
-                    let Some(chunk) = network.chunk().await? else {
-                        break;
-                    };
-                    let length = chunk.len().min(ERROR_BODY_LIMIT - body.len());
-                    body.extend_from_slice(&chunk[..length]);
-                }
-                Ok(())
-            })
-            .await;
-            Body::Read(body.freeze())
-        }
-    };
-
-    response
-}
-
-fn log(request: &Request, outcome: Result<StatusCode, &Error>, started: Instant) {
-    let elapsed = started.elapsed();
-    let duration_ms = crate::foundation::logging::duration_ms(elapsed);
-    let (method, url) = (&request.method, redact(&request.url));
-
-    match outcome {
-        Ok(status) => {
-            let status = status.as_u16();
-            let span = tracing::Span::current();
-            span.record("status", status);
-            span.record("http.response.status_code", i64::from(status));
-            tracing::debug!(target: "laravel::http::client", status, duration_ms, "{method} {url} {status} {elapsed:.1?}");
-        }
-        Err(error) => {
-            tracing::debug!(target: "laravel::http::client", %error, duration_ms, "{method} {url} failed {elapsed:.1?}");
-        }
     }
 }
 

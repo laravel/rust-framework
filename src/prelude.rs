@@ -30,7 +30,7 @@ pub use crate::feature::HasFeatures;
 pub use crate::foundation::Application;
 pub use crate::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode};
 #[cfg(feature = "database")]
-pub use crate::model::{ModelList as _, Relation as _};
+pub use crate::model::{ModelList as _, MorphRelation as _, Relation as _};
 pub use crate::routing::{Params, Router};
 pub use crate::session::Session;
 pub use crate::str::Str;

@@ -170,13 +170,10 @@ impl Attempt {
     /// [`fail`](Self::fail) with the error.
     pub fn add_to_batch<Kind>(&self, jobs: impl IntoBatchJobs<Kind>) {
         if self.batch.is_none() {
-            self.fail(crate::abort_with(
-                500,
-                format!(
-                    "the job `{}` added jobs to its batch, but it isn't one of a batch's jobs",
-                    self.name
-                ),
-            ));
+            self.fail(crate::error::fail(format!(
+                "the job `{}` added jobs to its batch, but it isn't one of a batch's jobs",
+                self.name
+            )));
             return;
         }
 

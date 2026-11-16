@@ -1,4 +1,4 @@
-# Request lifecycle
+# Request Lifecycle
 
 - [Introduction](#introduction)
 - [Starting up](#starting-up)

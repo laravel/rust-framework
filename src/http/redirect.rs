@@ -226,11 +226,8 @@ impl IntoResponse for Redirect {
                 }
                 response
             }
-            Err(_) => crate::abort_with(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("can't redirect to `{target}`: it isn't a valid header value"),
-            )
-            .into_response(),
+            Err(_) => crate::error::fail(format!("can't redirect to `{target}`: it isn't a valid header value"))
+                .into_response(),
         }
     }
 }

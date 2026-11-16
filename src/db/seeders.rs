@@ -109,7 +109,7 @@ impl Seeders {
                     format!("seeder `{name}` isn't defined; the seeders are {}", names.join(", "))
                 }
             };
-            crate::abort_with(500, message)
+            crate::error::fail(message)
         })
     }
 }
@@ -200,8 +200,7 @@ pub(crate) async fn run(
 /// test never seeds a development database, or when the seeder fails.
 pub(crate) async fn seed_test(manager: &DatabaseManager, seeder: BoxFuture<'static, Result<()>>) -> Result<()> {
     let Some(seeded) = manager.seeded() else {
-        return Err(crate::abort_with(
-            500,
+        return Err(crate::error::fail(
             "seeding a test needs `refresh_database`, so it can't write to your development database",
         ));
     };

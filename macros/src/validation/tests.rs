@@ -324,31 +324,43 @@ fn misuse_names_the_expected_syntax_or_the_intended_rule() {
     for (attribute, expected) in [
         (
             quote!(#[validate(requird)]),
-            "unknown validation rule `requird`; did you mean `required`?",
+            "validation rule `requird` doesn't exist; did you mean `required`?",
         ),
         (
             quote!(#[validate(emial)]),
-            "unknown validation rule `emial`; did you mean `email`?",
+            "validation rule `emial` doesn't exist; did you mean `email`?",
         ),
         (
             quote!(#[validate(max_lenght)]),
-            "unknown validation rule `max_lenght`; did you mean `max_length`?",
+            "validation rule `max_lenght` doesn't exist; did you mean `max_length`?",
         ),
         (
             quote!(#[validate(min)]),
-            "unknown validation rule `min`; use `min_length`, `min_items` or `min_value`",
+            "validation rule `min` doesn't exist; use `min_length`, `min_items` or `min_value`",
+        ),
+        (
+            quote!(#[validate(length = 40)]),
+            "validation rule `length` doesn't exist",
+        ),
+        (
+            quote!(#[validate(max_lenght = 40)]),
+            "validation rule `max_lenght` doesn't exist; did you mean `max_length`?",
+        ),
+        (
+            quote!(#[validate(size = "large")]),
+            "validation rule `size` doesn't exist",
         ),
         (
             quote!(#[validate(in("a"))]),
-            "unknown validation rule `in`; use `one_of`",
+            "validation rule `in` doesn't exist; use `one_of`",
         ),
         (
             quote!(#[validate(nullable)]),
-            "unknown validation rule `nullable`; declare the field as `Option<T>`",
+            "validation rule `nullable` doesn't exist; declare the field as `Option<T>`",
         ),
         (
             quote!(#[validate(sometimes)]),
-            "unknown validation rule `sometimes`; declare the field as `Sometimes<T>`",
+            "validation rule `sometimes` doesn't exist; declare the field as `Sometimes<T>`",
         ),
         (
             quote!(#[validate(unique)]),
@@ -382,10 +394,7 @@ fn misuse_names_the_expected_syntax_or_the_intended_rule() {
             quote!(#[validate(unique("users", 5))]),
             "expected `unique(Model::column)`, `unique(\"table\")`, or `unique(\"table\", \"column\")`, and optionally `ignore = user`, `ignore = user(\"column\")`, `ignore = route::<Model>(\"parameter\")`, or `filter = col(\"active\").eq(true)`",
         ),
-        (
-            quote!(#[validate(foo)]),
-            "unknown validation rule `foo`; custom rules are types or expressions, such as `Slug` or `Slug::new()`",
-        ),
+        (quote!(#[validate(foo)]), "validation rule `foo` doesn't exist"),
         (
             quote!(#[validate(Slug::RULE = 3)]),
             "custom rules must be Rust expressions, such as `Slug::new()`",

@@ -1,4 +1,4 @@
-# Service container
+# Service Container
 
 - [Introduction](#introduction)
 - [Registering services](#registering-services)

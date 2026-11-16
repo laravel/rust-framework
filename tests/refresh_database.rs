@@ -196,7 +196,6 @@ async fn application_transactions_commit_into_the_tests_transaction_and_run_afte
 }
 
 #[model]
-#[derive(Clone, Debug)]
 pub struct User {
     pub id: i64,
     pub email: String,

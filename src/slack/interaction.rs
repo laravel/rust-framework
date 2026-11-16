@@ -138,7 +138,7 @@ impl Interaction {
         let url = self
             .response_url
             .as_deref()
-            .ok_or_else(|| crate::abort_with(500, "this Slack interaction has no response URL to reply to"))?;
+            .ok_or_else(|| crate::error::fail("this Slack interaction has no response URL to reply to"))?;
         // The URL is a secret, so neither error holds the HTTP client's error, which names it...
         let response = CLIENT
             .post(url)
@@ -146,16 +146,13 @@ impl Interaction {
             .timeout(crate::config().slack.timeout)
             .send()
             .await
-            .map_err(|_| crate::abort_with(500, "couldn't send the reply to Slack: no response arrived"))?;
+            .map_err(|_| crate::error::fail("couldn't send the reply to Slack: no response arrived"))?;
         if !response.successful() {
-            return Err(crate::abort_with(
-                500,
-                format!(
-                    "Slack refused the reply with HTTP {}: {}",
-                    response.status().as_u16(),
-                    response.text()
-                ),
-            ));
+            return Err(crate::error::fail(format!(
+                "Slack refused the reply with HTTP {}: {}",
+                response.status().as_u16(),
+                response.text()
+            )));
         }
 
         Ok(())
@@ -214,12 +211,7 @@ pub async fn interactions(headers: HeaderMap, body: Bytes) -> Result<StatusCode>
         .signing_secret
         .as_deref()
         .filter(|secret| !secret.is_empty())
-        .ok_or_else(|| {
-            crate::abort_with(
-                500,
-                "Slack interactions need a signing secret; set `SLACK_SIGNING_SECRET`",
-            )
-        })?;
+        .ok_or_else(|| crate::error::fail("Slack interactions need a signing secret; set `SLACK_SIGNING_SECRET`"))?;
     verify(secret, &headers, &body)?;
 
     #[derive(Deserialize)]

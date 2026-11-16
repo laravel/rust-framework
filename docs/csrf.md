@@ -1,4 +1,4 @@
-# CSRF protection
+# CSRF Protection
 
 - [Introduction](#introduction)
 - [How Laravel protects your application](#how-laravel-protects-your-application)
@@ -37,6 +37,8 @@ The `PreventRequestForgery` middleware in the `web` group checks each request in
 2. Otherwise, the request must carry the CSRF token from the user's [session](session.md). The middleware rejects a request without a valid token with a `419` response.
 
 Another site can't read your user's token, so it can't forge a request that carries it. The token changes each time the user logs in or out.
+
+In an Inertia application, you may send users back to the form with a message instead of showing the `419` page, as [Expired pages](inertia.md#expired-pages) describes.
 
 <a name="sending-the-token"></a>
 ## Sending the token

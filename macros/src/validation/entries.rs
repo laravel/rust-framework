@@ -105,15 +105,16 @@ impl Entry {
                 }
                 input.call(syn::Ident::parse_any)?;
                 input.parse::<Token![=]>()?;
-                return Ok(Self::NamedCustom(ident, input.parse()?));
+                let rule: Expr = input.parse()?;
+                // A literal is never a custom rule, so `length = 40` meant a built-in rule.
+                if matches!(rule, Expr::Lit(_)) {
+                    return Err(unknown_rule(&ident));
+                }
+                return Ok(Self::NamedCustom(ident, rule));
             }
-            if let Some(alternative) = rule_alternative(&name)
-                && (name == "in" || !lookahead.peek(syn::token::Paren))
-            {
-                return Err(syn::Error::new(
-                    ident.span(),
-                    format!("unknown validation rule `{name}`; {alternative}"),
-                ));
+            // `in` is a keyword, so it can't start a custom rule's expression.
+            if name == "in" {
+                return Err(unknown_rule(&ident));
             }
         }
         let expression: Expr = input.parse()?;
@@ -202,15 +203,23 @@ fn unknown_rule_name(expression: &Expr) -> Option<&syn::Ident> {
     (path.qself.is_none() && ident.to_string().starts_with(|c: char| c.is_ascii_lowercase())).then_some(ident)
 }
 
+/// The error for a rule name that's neither a built-in rule nor a field setting.
 fn unknown_rule(ident: &syn::Ident) -> syn::Error {
     let name = ident.to_string();
-    let help = match closest(&name, BUILTINS.iter().map(|rule| rule.name).chain(FIELD_SETTINGS)) {
-        Some(candidate) => format!("did you mean `{candidate}`?"),
-        None => "custom rules are types or expressions, such as `Slug` or `Slug::new()`".to_owned(),
+    // A two-letter name, such as `in`, is one edit from unrelated rules, such as `ip`...
+    let candidates = BUILTINS.iter().map(|rule| rule.name).chain(FIELD_SETTINGS);
+    let help = match (
+        rule_alternative(&name),
+        closest(&name, candidates).filter(|_| name.len() > 2),
+    ) {
+        (Some(alternative), _) => format!("; {alternative}"),
+        (None, Some(candidate)) => format!("; did you mean `{candidate}`?"),
+        (None, None) => String::new(),
     };
-    syn::Error::new(ident.span(), format!("unknown validation rule `{name}`; {help}"))
+    syn::Error::new(ident.span(), format!("validation rule `{name}` doesn't exist{help}"))
 }
 
+/// What to write instead of a rule from other validation libraries that has no built-in here.
 fn rule_alternative(name: &str) -> Option<&'static str> {
     Some(match name {
         "min" => "use `min_length`, `min_items` or `min_value`",

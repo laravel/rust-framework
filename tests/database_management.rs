@@ -105,59 +105,46 @@ async fn defaults_restore_and_concurrent_branches_are_isolated() -> laravel::Res
 }
 
 #[tokio::test]
-async fn shutdown_closes_all_generations_and_native_handles_without_opening_unused_definitions() -> laravel::Result<()>
-{
+async fn shutdown_closes_all_generations_without_opening_unused_definitions() -> laravel::Result<()> {
     let app = application();
     let manager = app.resolve::<DatabaseManager>().await;
     let original = manager.default_connection()?.typed::<Sqlite>()?;
-    let retired = original.pool().await?;
-    let lease = retired.acquire().await?;
+    let lease = original.acquire().await?;
     original.disconnect();
-    let replacement = original.pool().await?;
-    manager.purge("primary");
-    let purged = manager.default_connection()?.typed::<Sqlite>()?.pool().await?;
-    manager.remove_connection("primary");
-    let native = manager
-        .connect(ConnectionConfig::new("sqlite::memory:"))?
-        .typed::<Sqlite>()?
-        .pool()
-        .await?;
+    assert_eq!(original.query("SELECT 1").scalar::<i64>().await?, Some(1));
     let mut transaction = manager.connection("reporting")?.begin().await?;
-    let reporting = manager.connection("reporting")?.typed::<Sqlite>()?.pool().await?;
+    let reporting = manager.connection("reporting")?.typed::<Sqlite>()?;
     let mut split = ConnectionConfig::new("sqlite::memory:");
     split.read = Some(laravel::config::database::Endpoint {
         url: Some("sqlite::memory:".into()),
         ..Default::default()
     });
     manager.add_connection("split", split);
-    let reader = app
-        .scope(async || manager.connection("split")?.typed::<Sqlite>()?.read_pool().await)
-        .await?;
+    let split = manager.connection("split")?.typed::<Sqlite>()?;
+    app.scope(async || split.query("SELECT 1").select().await).await?;
     manager.add_connection("unused", ConnectionConfig::new("not a database URL"));
 
     let mut closing = Box::pin(manager.shutdown());
-    for pool in [&retired, &replacement, &reporting, &reader] {
-        assert!(pool.is_closed());
-        assert!(matches!(pool.acquire().await, Err(db::sqlx::Error::PoolClosed)));
-    }
-    for pool in [purged, native] {
-        assert!(!pool.is_closed());
-        pool.close().await;
-    }
     assert!(
         closing.as_mut().now_or_never().is_none(),
         "outstanding leases delay completion"
     );
     drop(closing);
+    assert!(
+        app.scope(async || split.query("SELECT 1").select().await)
+            .await
+            .is_err()
+    );
     original.disconnect();
     manager.disconnect("reporting");
     manager.add_connection("late", ConnectionConfig::new("sqlite::memory:"));
     for connection in [
         original,
-        manager.connection("reporting")?.typed::<Sqlite>()?,
+        reporting,
+        split,
         manager.connection("late")?.typed::<Sqlite>()?,
     ] {
-        assert!(connection.pool().await.unwrap_err().is::<db::sqlx::Error>());
+        assert!(connection.acquire().await.unwrap_err().is::<db::sqlx::Error>());
     }
 
     assert_eq!(transaction.query("SELECT 42").scalar::<i64>().await?, Some(42));
@@ -169,7 +156,6 @@ async fn shutdown_closes_all_generations_and_native_handles_without_opening_unus
     );
     drop(lease);
     tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap();
-    assert!(retired.size() == 0 && reporting.size() == 0);
     manager.shutdown().await;
     Ok(())
 }
@@ -275,7 +261,7 @@ async fn queries_join_a_transaction_after_its_connection_is_replaced_or_purged()
 }
 
 #[tokio::test]
-async fn dropped_one_off_connections_close_their_pools_unless_a_native_clone_remains() -> laravel::Result<()> {
+async fn dropped_one_off_connections_close_their_pools_once_native_connections_return() -> laravel::Result<()> {
     let directory = tempfile::tempdir()?;
     let app = application();
     let manager = app.resolve::<DatabaseManager>().await;
@@ -285,16 +271,16 @@ async fn dropped_one_off_connections_close_their_pools_unless_a_native_clone_rem
     assert_closed(&wal).await;
 
     let (native, wal) = wal_database(&directory, "native");
-    let pool = manager.connect(native)?.typed::<Sqlite>()?.pool().await?;
+    let mut lease = manager.connect(native)?.typed::<Sqlite>()?.acquire().await?;
     db::sqlx::query("CREATE TABLE marker (id INTEGER)")
-        .execute(&pool)
+        .execute(&mut *lease)
         .await?;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(!pool.is_closed() && wal.exists());
+    assert!(wal.exists());
     db::sqlx::query("INSERT INTO marker (id) VALUES (1)")
-        .execute(&pool)
+        .execute(&mut *lease)
         .await?;
-    drop(pool);
+    drop(lease);
     assert_closed(&wal).await;
     Ok(())
 }

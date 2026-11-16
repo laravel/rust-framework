@@ -18,7 +18,7 @@
 //! Spawn it with [`task::spawn`](crate::task::spawn), or wrap its future in
 //! [`Context::scope`].
 //!
-//! See the [context guide](https://github.com/laravel/rust-framework/blob/main/docs/context.md).
+//! See the [context guide](https://github.com/laravel/rust-framework/blob/1.x/docs/context.md).
 
 mod body;
 mod once;
@@ -114,10 +114,13 @@ pub(crate) struct App {
 
 pub(crate) struct RequestState {
     root: String,
+    /// The request's path, without its query or a trailing slash.
     path: String,
+    /// The request's query, still percent-encoded and without its `?`.
     query: String,
     referer: Option<String>,
     broadcast_socket: Option<String>,
+    /// Whether the request has the `X-Inertia` header.
     inertia_visit: bool,
     session: Mutex<Option<Session>>,
     #[cfg(feature = "inertia")]
@@ -128,40 +131,29 @@ pub(crate) struct RequestState {
 }
 
 impl RequestState {
-    /// The path is the request's, without its query or a trailing slash. The query is the
-    /// request's, still percent-encoded and without its `?`.
-    pub(crate) fn new(root: String, path: String, query: String, referer: Option<String>) -> Self {
+    /// The state of a request, once the kernel has trimmed its path's trailing slash.
+    pub(crate) fn new(request: &axum::extract::Request, root: String) -> Self {
+        let headers = request.headers();
+
         Self {
             root,
-            path,
-            query,
-            referer,
-            broadcast_socket: None,
-            inertia_visit: false,
+            path: request.uri().path().to_owned(),
+            query: request.uri().query().unwrap_or_default().to_owned(),
+            referer: headers
+                .get(http::header::REFERER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned),
+            broadcast_socket: headers
+                .get("x-socket-id")
+                .map(|value| value.to_str().unwrap_or_default().to_owned()),
+            inertia_visit: headers.contains_key("x-inertia"),
             session: Mutex::default(),
             #[cfg(feature = "inertia")]
             inertia: Mutex::default(),
             input: Mutex::default(),
             head: Mutex::default(),
-            reports: None,
+            reports: request.extensions().get::<RecordReports>().cloned(),
         }
-    }
-
-    pub(crate) fn recording_reports(mut self, reports: Option<RecordReports>) -> Self {
-        self.reports = reports;
-
-        self
-    }
-
-    pub(crate) fn with_broadcast_socket(mut self, socket: Option<String>) -> Self {
-        self.broadcast_socket = socket;
-        self
-    }
-
-    /// Marks the request as an Inertia visit, one with the `X-Inertia` header.
-    pub(crate) fn inertia_visit(mut self, visit: bool) -> Self {
-        self.inertia_visit = visit;
-        self
     }
 }
 

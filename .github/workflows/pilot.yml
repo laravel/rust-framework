@@ -2,7 +2,7 @@ name: Pilot
 
 on:
   push:
-    branches: [main]
+    branches: [1.x]
 
 permissions:
   contents: read

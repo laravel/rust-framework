@@ -255,3 +255,28 @@ async fn counters_that_arent_integers_are_errors_a_failover_store_returns() -> l
     })
     .await
 }
+
+#[tokio::test]
+async fn failures_name_the_redis_connection_that_failed() -> laravel::Result<()> {
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("CACHE_STORE", "redis")]))
+        .with_config(|config, _| {
+            config
+                .redis
+                .add_connection("cache", ConnectionConfig::new("redis://127.0.0.1:1"))
+                .add_connection("default", ConnectionConfig::new("redis://127.0.0.1:1"));
+        })
+        .create();
+
+    app.scope(async || {
+        let lock = laravel::cache::lock("reports", MINUTE)?;
+        let (read, locked) = tokio::join!(laravel::cache::get::<String>("name"), lock.acquire());
+
+        let read = read.unwrap_err().to_string();
+        assert!(read.starts_with("Redis connection `cache` failed: "), "{read}");
+        let locked = locked.unwrap_err().to_string();
+        assert!(locked.starts_with("Redis connection `default` failed: "), "{locked}");
+        Ok(())
+    })
+    .await
+}
