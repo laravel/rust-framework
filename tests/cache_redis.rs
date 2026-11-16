@@ -139,8 +139,8 @@ async fn values_contract(app: &Application, prefix: &str) -> laravel::Result<()>
     let too_many = laravel::rate_limit::check("imports", limit).await?.unwrap_err();
     let wait = *too_many.retry_after();
     assert!(
-        wait > Duration::from_secs(19) && wait <= Duration::from_secs(20),
-        "one attempt back every 20 seconds: {wait:?}"
+        wait > Duration::from_secs(59) && wait <= Duration::from_secs(60),
+        "each attempt back a minute after it was made: {wait:?}"
     );
 
     Ok(())

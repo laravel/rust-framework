@@ -7,7 +7,7 @@ use http::HeaderValue;
 use crate::error::Result;
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
-use crate::rate_limit::{Bucket, Limit, Quota};
+use crate::rate_limit::{Bucket, Limit, Quota, Taken};
 
 /// Limits how many requests each client may make, such as 60 a minute.
 ///
@@ -127,19 +127,19 @@ impl Middleware for Throttle {
     async fn handle(&self, request: Request, next: Next) -> Result<Response> {
         let key = self.key(&request).await?;
 
-        let mut counted: Vec<Bucket> = Vec::with_capacity(self.limits.len());
+        let mut counted: Vec<Taken> = Vec::with_capacity(self.limits.len());
         let mut fewest: Option<Quota> = None;
         for &limit in &self.limits {
             match Bucket::new(&key, limit).attempt().await? {
-                Ok((quota, bucket)) => {
-                    counted.push(bucket);
+                Ok((quota, taken)) => {
+                    counted.push(taken);
                     if fewest.is_none_or(|fewest| quota.remaining() < fewest.remaining()) {
                         fewest = Some(quota);
                     }
                 }
                 Err(too_many) => {
-                    for bucket in &counted {
-                        bucket.give_back().await?;
+                    for taken in &counted {
+                        taken.give_back().await?;
                     }
                     return Err(too_many.into());
                 }

@@ -44,7 +44,7 @@ Limit::per(100, 5.minutes());
 const LOGIN: Limit = Limit::per_minute(5);
 ```
 
-A client may use all of a limit's attempts at once, then gets them back one at a time. A client that makes 60 requests to a `per_minute(60)` route in a few seconds may make its next request about a second later, and one more each second after that.
+A client may make at most a limit's attempts within any span of its length. A client may use all of them at once, then gets each one back a span after it made it. Laravel groups the attempts of each sixtieth of the span, and counts them from the latest one in the group. This assumes that the clocks of your servers agree: a server whose clock is ahead makes the attempts of a key count longer, by as much as its clock is ahead. A client that makes 60 requests to a `per_minute(60)` route within one second may make its next request a minute after the last of them.
 
 <a name="throttling-routes"></a>
 ## Throttling routes
@@ -269,7 +269,7 @@ impl SendNewsletter {
 }
 ```
 
-A job that releases itself often needs a `retry_for` rather than a number of tries, as [Queues](queues.md#limiting-errors) describes.
+The jobs that the limit refuses come back when the oldest attempts of the last second stop counting, so they run in bursts of up to 14, not one at a time. A job that releases itself often needs a `retry_for` rather than a number of tries, as [Queues](queues.md#limiting-errors) describes.
 
 <a name="testing"></a>
 ## Testing

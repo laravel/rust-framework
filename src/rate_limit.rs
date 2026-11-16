@@ -15,11 +15,12 @@
 //! # Ok(()) }
 //! ```
 //!
-//! A limit allows its attempts all at once, then gives them back one at a time: a limit of 60 a
-//! minute allows a burst of 60, then one more each second. Over time, a key averages the limit,
-//! but within one span it may use the burst and the attempts it gets back meanwhile, almost twice
-//! the limit. A key that uses up `Limit::per_hour(1)` gets its next attempt exactly an hour later.
-//! An attempt over the limit doesn't count, so retrying doesn't make the wait longer.
+//! A limit allows at most its attempts within any span of its length, as a sliding window does: a
+//! key may use all 60 attempts of a limit of 60 a minute at once, then gets each one back a minute
+//! after it was made. A key that uses up `Limit::per_hour(1)` gets its next attempt exactly an hour
+//! later. Attempts close together may count up to a sixtieth of the span longer, and up to the
+//! skew longer when a server's clock is ahead of the others. An attempt over
+//! the limit doesn't count, so retrying doesn't make the wait longer.
 //!
 //! A key may be any string. The same key with different limits has separate counts.
 //!
@@ -216,7 +217,7 @@ impl TooManyAttempts {
 ///
 /// Panics outside an application context.
 pub async fn attempt(key: &str, limit: Limit) -> Result<Result<Quota, TooManyAttempts>> {
-    Bucket::new(key, limit).take(Take::IfAllowed).await
+    Ok(Bucket::new(key, limit).take(Take::IfAllowed).await?.0)
 }
 
 /// Say whether an attempt for the key would be within the limit, without counting one.
@@ -232,7 +233,7 @@ pub async fn attempt(key: &str, limit: Limit) -> Result<Result<Quota, TooManyAtt
 ///
 /// Panics outside an application context.
 pub async fn check(key: &str, limit: Limit) -> Result<Result<Quota, TooManyAttempts>> {
-    Bucket::new(key, limit).take(Take::Never).await
+    Ok(Bucket::new(key, limit).take(Take::Never).await?.0)
 }
 
 /// Count an attempt for the key, whether or not it's within the limit.
@@ -270,13 +271,23 @@ pub async fn clear(key: &str, limit: Limit) -> Result<()> {
 /// How many times to read and swap a bucket before giving up, when other attempts keep changing it.
 const TRIES: u32 = 100;
 
-/// A key's bucket for a limit, which holds up to `max` attempts and gets one back every
-/// `span / max`. The cache keeps the time at which the bucket will be full again, in nanoseconds
-/// since the Unix epoch, as the generic cell rate algorithm (GCRA) does. A key without a value
-/// has a full bucket.
+/// How many slots a bucket splits its span into. More slots wait less past the span after a burst,
+/// and make each bucket's cached value longer.
+const SLOTS: u64 = 60;
+
+/// A key's bucket for a limit, which allows up to `max` attempts within any span of the limit's
+/// length. The cache keeps the attempts of the last span in [`Slot`]s, as a sliding window does. A
+/// key without a value has no attempts.
 pub(crate) struct Bucket {
     key: String,
     rate: Rate,
+}
+
+/// An attempt that [`Bucket::attempt`] took, which [`give_back`](Self::give_back) can return.
+pub(crate) struct Taken {
+    bucket: Bucket,
+    /// When the attempt counted, in nanoseconds since the Unix epoch.
+    at: u64,
 }
 
 /// Whether reading a bucket takes an attempt from it.
@@ -295,49 +306,52 @@ impl Bucket {
         let hash = Sha256::digest(key.as_bytes());
 
         Self {
-            key: format!("rate_limit:{}:{}/{}", hex::encode(&hash[..16]), limit.max, limit.millis),
+            key: format!(
+                "rate_limit_window:{}:{}/{}",
+                hex::encode(&hash[..16]),
+                limit.max,
+                limit.millis
+            ),
             rate: Rate::of(limit),
         }
     }
 
-    /// Take an attempt from the bucket when it's within the limit, and return the bucket, so the
-    /// caller can [give the attempt back](Self::give_back).
-    pub(crate) async fn attempt(self) -> Result<Result<(Quota, Self), TooManyAttempts>> {
-        Ok(self.take(Take::IfAllowed).await?.map(|quota| (quota, self)))
+    /// Take an attempt from the bucket when it's within the limit, and return it, so the caller
+    /// can [give it back](Taken::give_back).
+    pub(crate) async fn attempt(self) -> Result<Result<(Quota, Taken), TooManyAttempts>> {
+        let (decision, at) = self.take(Take::IfAllowed).await?;
+
+        Ok(decision.map(|quota| {
+            let at = at.expect("an attempt within the limit is taken");
+
+            (quota, Taken { bucket: self, at })
+        }))
     }
 
-    async fn take(&self, take: Take) -> Result<Result<Quota, TooManyAttempts>> {
+    async fn take(&self, take: Take) -> Result<(Result<Quota, TooManyAttempts>, Option<u64>)> {
         let cache = cache::manager().default_store()?;
 
         for lost in 0..TRIES {
             let now = now();
-            let stored = cache.get::<u64>(&self.key).await?;
-            let decision = self.rate.decide(stored, now);
+            let stored = cache.get::<Vec<Slot>>(&self.key).await?;
+            let window = self.rate.window(stored.as_deref().unwrap_or_default(), now);
+            let decision = self.rate.decide(&window, now);
             let taken = match take {
                 Take::IfAllowed => decision.is_ok(),
                 Take::Never => false,
                 Take::Always => true,
             };
             if !taken {
-                return Ok(decision
-                    .map(|_| self.rate.quota(stored, now))
-                    .map_err(|wait| self.too_many(wait)));
+                let quota = self.rate.quota(&window);
+
+                return Ok((decision.map(|()| quota).map_err(|wait| self.too_many(wait)), None));
             }
 
-            let full_at = self.rate.after_taking(stored, now);
-            let current = stored.map(|stored| stored.to_string());
-            if cache
-                .compare_and_swap(
-                    &self.key,
-                    current.as_deref(),
-                    full_at.to_string(),
-                    lifetime(full_at, now),
-                )
-                .await?
-            {
-                return Ok(decision
-                    .map(|_| self.rate.quota(Some(full_at), now))
-                    .map_err(|wait| self.too_many(wait)));
+            let (window, at) = self.rate.after_taking(window, now);
+            if self.swap(&cache, stored.as_deref(), &window, now).await? {
+                let quota = self.rate.quota(&window);
+
+                return Ok((decision.map(|()| quota).map_err(|wait| self.too_many(wait)), Some(at)));
             }
             back_off(lost).await;
         }
@@ -345,31 +359,25 @@ impl Bucket {
         Err(self.contended())
     }
 
-    /// Give back an attempt that [`attempt`](Self::attempt) took.
-    pub(crate) async fn give_back(&self) -> Result<()> {
-        let cache = cache::manager().default_store()?;
+    /// Store `window` in place of `stored`, unless another attempt changed the bucket meanwhile.
+    async fn swap(
+        &self,
+        cache: &cache::Repository,
+        stored: Option<&[Slot]>,
+        window: &[Slot],
+        now: u64,
+    ) -> Result<bool> {
+        let current = stored.map(serde_json::to_string).transpose()?;
+        let expiry = window.last().map_or(now, |newest| self.rate.expiry(newest));
 
-        for lost in 0..TRIES {
-            let now = now();
-            let Some(stored) = cache.get::<u64>(&self.key).await? else {
-                return Ok(());
-            };
-            let full_at = stored.saturating_sub(self.rate.interval).max(now);
-            if cache
-                .compare_and_swap(
-                    &self.key,
-                    Some(&stored.to_string()),
-                    full_at.to_string(),
-                    lifetime(full_at, now),
-                )
-                .await?
-            {
-                return Ok(());
-            }
-            back_off(lost).await;
-        }
-
-        Err(self.contended())
+        cache
+            .compare_and_swap(
+                &self.key,
+                current.as_deref(),
+                serde_json::to_string(window)?,
+                lifetime(expiry, now),
+            )
+            .await
     }
 
     fn too_many(&self, wait: u64) -> TooManyAttempts {
@@ -387,14 +395,59 @@ impl Bucket {
     }
 }
 
+impl Taken {
+    /// Give the attempt back, so it doesn't count.
+    pub(crate) async fn give_back(&self) -> Result<()> {
+        let bucket = &self.bucket;
+        let cache = cache::manager().default_store()?;
+
+        for lost in 0..TRIES {
+            let now = now();
+            let Some(stored) = cache.get::<Vec<Slot>>(&bucket.key).await? else {
+                return Ok(());
+            };
+            let window = bucket.rate.window(&stored, now);
+            let given_back = bucket.rate.after_giving_back(window, self.at);
+            if bucket.swap(&cache, Some(&stored), &given_back, now).await? {
+                return Ok(());
+            }
+            back_off(lost).await;
+        }
+
+        Err(bucket.contended())
+    }
+}
+
+/// The attempts of one slot of a bucket: how many it holds, and the time of the latest one, in
+/// nanoseconds since the Unix epoch. Each attempt counts until a span after its slot's latest
+/// attempt, so no attempt counts for less than a span. The cache stores a slot as a pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "(u32, u64)", into = "(u32, u64)")]
+struct Slot {
+    attempts: u32,
+    latest: u64,
+}
+
+impl From<(u32, u64)> for Slot {
+    fn from((attempts, latest): (u32, u64)) -> Self {
+        Self { attempts, latest }
+    }
+}
+
+impl From<Slot> for (u32, u64) {
+    fn from(slot: Slot) -> Self {
+        (slot.attempts, slot.latest)
+    }
+}
+
 /// A limit's rate, in nanoseconds.
 #[derive(Debug, Clone, Copy)]
 struct Rate {
     max: u32,
-    /// How long the bucket takes to get one attempt back.
-    interval: u64,
-    /// How long an empty bucket takes to fill.
+    /// How long the limit counts each attempt.
     span: u64,
+    /// How long one slot of the bucket lasts.
+    slot: u64,
 }
 
 impl Rate {
@@ -403,37 +456,95 @@ impl Rate {
 
         Self {
             max: limit.max,
-            interval: (span / u64::from(limit.max)).max(1),
             span,
+            slot: (span / SLOTS).max(1),
         }
     }
 
-    /// When the bucket is full again, if it's taken from now.
-    fn after_taking(self, stored: Option<u64>, now: u64) -> u64 {
-        stored.unwrap_or(0).max(now).saturating_add(self.interval)
+    /// The slots of `stored` that still count at `now`, oldest first.
+    fn window(self, stored: &[Slot], now: u64) -> Vec<Slot> {
+        stored
+            .iter()
+            .copied()
+            .filter(|slot| slot.attempts > 0 && self.expiry(slot) > now)
+            .collect()
+    }
+
+    /// When the attempts of a slot stop counting.
+    fn expiry(self, slot: &Slot) -> u64 {
+        slot.latest.saturating_add(self.span)
+    }
+
+    /// The slot that holds the attempts at `time`.
+    fn index(self, time: u64) -> u64 {
+        time / self.slot
+    }
+
+    /// The window with one more attempt at `now`, and the time the attempt counts at. An attempt never
+    /// lands before the newest slot's latest attempt, so the slots stay oldest first even when
+    /// the clocks of two servers differ.
+    fn after_taking(self, mut window: Vec<Slot>, now: u64) -> (Vec<Slot>, u64) {
+        let at = window.last().map_or(now, |newest| newest.latest.max(now));
+        match window.last_mut() {
+            Some(newest) if self.index(newest.latest) == self.index(at) => {
+                newest.attempts = newest.attempts.saturating_add(1);
+                newest.latest = at;
+            }
+            _ => window.push(Slot {
+                attempts: 1,
+                latest: at,
+            }),
+        }
+
+        (window, at)
+    }
+
+    /// The window without the attempt taken `at`. Its slot keeps its latest attempt, because a
+    /// different attempt may have counted at the same time, so the slot's other attempts may count
+    /// up to a slot longer.
+    fn after_giving_back(self, mut window: Vec<Slot>, at: u64) -> Vec<Slot> {
+        let Some(position) = window.iter().position(|slot| self.index(slot.latest) == self.index(at)) else {
+            return window;
+        };
+
+        let slot = &mut window[position];
+        slot.attempts = slot.attempts.saturating_sub(1);
+        if slot.attempts == 0 {
+            window.remove(position);
+        }
+
+        window
     }
 
     /// Whether an attempt now is within the limit, or else how many nanoseconds until one is.
-    fn decide(self, stored: Option<u64>, now: u64) -> std::result::Result<(), u64> {
-        let full_at = self.after_taking(stored, now);
-        let latest = now.saturating_add(self.span);
-
-        if full_at <= latest {
-            Ok(())
-        } else {
-            Err(full_at - latest)
+    fn decide(self, window: &[Slot], now: u64) -> std::result::Result<(), u64> {
+        let mut counted = Self::attempts(window);
+        if counted < u64::from(self.max) {
+            return Ok(());
         }
+
+        for slot in window {
+            counted -= u64::from(slot.attempts);
+            if counted < u64::from(self.max) {
+                return Err(self.expiry(slot) - now);
+            }
+        }
+
+        unreachable!("a window over the limit holds an attempt")
     }
 
-    /// The attempts left in a bucket that's full again at `stored`.
-    fn quota(self, stored: Option<u64>, now: u64) -> Quota {
-        let used = stored.unwrap_or(0).saturating_sub(now);
-        let left = self.span.saturating_sub(used) / self.interval;
+    /// The attempts left in a window.
+    fn quota(self, window: &[Slot]) -> Quota {
+        let left = u64::from(self.max).saturating_sub(Self::attempts(window));
 
         Quota {
             limit: self.max,
-            remaining: u32::try_from(left).unwrap_or(u32::MAX).min(self.max),
+            remaining: u32::try_from(left).unwrap_or(u32::MAX),
         }
+    }
+
+    fn attempts(window: &[Slot]) -> u64 {
+        window.iter().map(|slot| u64::from(slot.attempts)).sum()
     }
 }
 
@@ -457,10 +568,10 @@ async fn back_off(lost: u32) {
     tokio::time::sleep(Duration::from_millis(u64::from_le_bytes(bytes) % longest)).await;
 }
 
-/// How long the cache keeps a bucket: until it's full again, when it's no different from a bucket
-/// without a value.
-fn lifetime(full_at: u64, now: u64) -> Duration {
-    Duration::from_nanos(full_at.saturating_sub(now)).max(Duration::from_millis(1))
+/// How long the cache keeps a bucket: until its newest attempt stops counting, when it's no
+/// different from a bucket without a value.
+fn lifetime(expiry: u64, now: u64) -> Duration {
+    Duration::from_nanos(expiry.saturating_sub(now)).max(Duration::from_millis(1))
 }
 
 #[cfg(test)]
@@ -469,43 +580,84 @@ mod tests {
 
     const SECOND: u64 = 1_000_000_000;
 
-    /// Take attempts at `now` until one is over the limit, and return the stored time and the wait.
-    fn burst(rate: Rate, mut stored: Option<u64>, now: u64) -> (usize, Option<u64>, u64) {
+    /// Take an attempt at `now` when it's within the limit, and return the new window or the wait.
+    fn take(rate: Rate, window: &[Slot], now: u64) -> std::result::Result<Vec<Slot>, u64> {
+        let window = rate.window(window, now);
+        rate.decide(&window, now)?;
+
+        Ok(rate.after_taking(window, now).0)
+    }
+
+    /// Take attempts at `now` until one is over the limit, and return the window and the wait.
+    fn burst(rate: Rate, mut window: Vec<Slot>, now: u64) -> (usize, Vec<Slot>, u64) {
         let mut allowed = 0;
         loop {
-            match rate.decide(stored, now) {
-                Ok(()) => {
-                    stored = Some(rate.after_taking(stored, now));
+            match take(rate, &window, now) {
+                Ok(taken) => {
+                    window = taken;
                     allowed += 1;
                 }
-                Err(wait) => return (allowed, stored, wait),
+                Err(wait) => return (allowed, window, wait),
             }
         }
     }
 
     #[test]
-    fn a_full_bucket_allows_a_burst_of_the_limit_then_one_attempt_each_interval() {
+    fn a_burst_of_the_limit_waits_a_whole_span() {
         let rate = Rate::of(Limit::per_minute(60));
 
-        let (allowed, stored, wait) = burst(rate, None, 0);
-        assert_eq!((allowed, wait), (60, SECOND));
-        assert_eq!(rate.quota(stored, 0).remaining, 0);
+        let (allowed, window, wait) = burst(rate, Vec::new(), 0);
+        assert_eq!((allowed, wait), (60, 60 * SECOND));
+        assert_eq!(rate.quota(&window).remaining, 0);
 
-        let (allowed, stored, wait) = burst(rate, stored, SECOND);
-        assert_eq!((allowed, wait), (1, SECOND));
+        let (allowed, window, _) = burst(rate, window, 59 * SECOND);
+        assert_eq!(allowed, 0);
 
-        // A quiet minute fills the bucket again...
-        assert_eq!(rate.quota(stored, 62 * SECOND).remaining, 60);
+        let (allowed, _, _) = burst(rate, window, 60 * SECOND);
+        assert_eq!(allowed, 60);
+    }
+
+    #[test]
+    fn no_span_holds_more_than_the_limit() {
+        let rate = Rate::of(Limit::per_minute(5));
+        let mut window = Vec::new();
+        let mut taken_at = Vec::new();
+
+        for second in 0..300 {
+            if let Ok(taken) = take(rate, &window, second * SECOND) {
+                window = taken;
+                taken_at.push(second);
+            }
+        }
+
+        for (i, first) in taken_at.iter().enumerate() {
+            let within = taken_at[i..].iter().filter(|at| **at < first + 60).count();
+            assert!(within <= 5, "{within} attempts in the minute after {first}s");
+        }
+        assert_eq!(taken_at.len(), 25);
+    }
+
+    #[test]
+    fn a_sixth_attempt_within_a_minute_waits_for_the_first() {
+        let rate = Rate::of(Limit::per_minute(5));
+        let mut window = Vec::new();
+        for second in [0, 5, 10, 15, 20] {
+            window = take(rate, &window, second * SECOND).expect("within the limit");
+        }
+
+        assert_eq!(take(rate, &window, 33 * SECOND), Err(27 * SECOND));
+        assert_eq!(take(rate, &window, 59 * SECOND), Err(SECOND));
+        assert!(take(rate, &window, 60 * SECOND).is_ok());
     }
 
     #[test]
     fn a_limit_of_one_waits_exactly_its_span() {
         let rate = Rate::of(Limit::per_hour(1));
 
-        let (allowed, stored, wait) = burst(rate, None, 0);
+        let (allowed, window, wait) = burst(rate, Vec::new(), 0);
         assert_eq!((allowed, wait), (1, 3_600 * SECOND));
-        assert!(rate.decide(stored, 3_600 * SECOND - 1).is_err());
-        assert!(rate.decide(stored, 3_600 * SECOND).is_ok());
+        assert!(take(rate, &window, 3_600 * SECOND - 1).is_err());
+        assert!(take(rate, &window, 3_600 * SECOND).is_ok());
     }
 
     #[test]
@@ -513,7 +665,127 @@ mod tests {
         for max in [3, 7, 1_000] {
             let rate = Rate::of(Limit::per_second(max));
 
-            assert_eq!(burst(rate, None, 0).0, max as usize, "per_second({max})");
+            assert_eq!(burst(rate, Vec::new(), 0).0, max as usize, "per_second({max})");
         }
+    }
+
+    #[test]
+    fn an_attempt_from_a_clock_behind_counts_at_the_newest_attempt() {
+        let rate = Rate::of(Limit::per_second(14));
+        let window = take(rate, &[], 10 * SECOND).expect("within the limit");
+
+        let behind = take(rate, &window, 10 * SECOND - 20_000_000).expect("within the limit");
+        assert_eq!(
+            behind,
+            vec![Slot {
+                attempts: 2,
+                latest: 10 * SECOND
+            }]
+        );
+    }
+
+    #[test]
+    fn giving_back_keeps_the_latest_attempt_of_its_slot() {
+        let rate = Rate::of(Limit::per_hour(100));
+        let (window, _) = rate.after_taking(Vec::new(), 0);
+        let (window, at) = rate.after_taking(window, 50 * SECOND);
+
+        let given_back = rate.after_giving_back(window, at);
+        assert_eq!(
+            given_back,
+            vec![Slot {
+                attempts: 1,
+                latest: 50 * SECOND
+            }]
+        );
+    }
+
+    #[test]
+    fn giving_back_never_shortens_an_attempt_at_the_same_time() {
+        let rate = Rate::of(Limit::per_minute(2));
+        let (window, _) = rate.after_taking(Vec::new(), 0);
+        let (window, at) = rate.after_taking(window, 500_000_000);
+        let (window, _) = rate.after_taking(window, 500_000_000 - 1_000);
+
+        let window = rate.after_giving_back(window, at);
+        assert_eq!(
+            window,
+            vec![Slot {
+                attempts: 2,
+                latest: 500_000_000
+            }]
+        );
+        assert!(take(rate, &window, 60 * SECOND).is_err());
+        assert!(take(rate, &window, 60 * SECOND + 500_000_000).is_ok());
+    }
+
+    #[test]
+    fn attempts_within_one_slot_never_exceed_the_limit_and_wait_at_most_a_slot_past_the_span() {
+        let rate = Rate::of(Limit::per_minute(5));
+        let step = 250_000_000;
+        let mut window = Vec::new();
+        let mut taken_at = Vec::new();
+
+        for i in 0..2_400 {
+            let now = i * step;
+            match take(rate, &window, now) {
+                Ok(taken) => {
+                    window = taken;
+                    taken_at.push(now);
+                }
+                Err(wait) => {
+                    let oldest = taken_at[taken_at.len() - 5];
+                    assert!(now + wait <= oldest + 60 * SECOND + rate.slot, "waits past a slot");
+                }
+            }
+        }
+
+        for (i, first) in taken_at.iter().enumerate() {
+            let within = taken_at[i..].iter().filter(|at| **at < first + 60 * SECOND).count();
+            assert!(within <= 5, "{within} attempts in the minute after {first}ns");
+        }
+        assert!(taken_at.len() >= 45, "{} attempts in 10 minutes", taken_at.len());
+    }
+
+    #[test]
+    fn hits_far_over_the_limit_wait_for_the_attempt_that_brings_the_count_under_it() {
+        let rate = Rate::of(Limit::per_minute(3));
+        let mut window = Vec::new();
+        for second in 0..10 {
+            window = rate
+                .after_taking(rate.window(&window, second * SECOND), second * SECOND)
+                .0;
+        }
+
+        assert_eq!(
+            rate.decide(&rate.window(&window, 10 * SECOND), 10 * SECOND),
+            Err(57 * SECOND)
+        );
+        assert!(take(rate, &window, 67 * SECOND).is_ok());
+    }
+
+    #[test]
+    fn giving_back_the_only_attempt_of_a_slot_removes_the_slot() {
+        let rate = Rate::of(Limit::per_minute(2));
+        let (window, _) = rate.after_taking(Vec::new(), 0);
+        let (window, at) = rate.after_taking(window, 30 * SECOND);
+
+        let given_back = rate.after_giving_back(window, at);
+        assert_eq!(given_back, vec![Slot { attempts: 1, latest: 0 }]);
+    }
+
+    #[test]
+    fn a_slot_without_attempts_doesnt_count() {
+        let rate = Rate::of(Limit::per_minute(2));
+        let stored = [Slot { attempts: 0, latest: 0 }];
+
+        assert!(rate.window(&stored, SECOND).is_empty());
+    }
+
+    #[test]
+    fn the_cache_stores_each_slot_as_a_pair() {
+        let window = [Slot { attempts: 3, latest: 7 }];
+
+        assert_eq!(serde_json::to_string(&window).unwrap(), "[[3,7]]");
     }
 }

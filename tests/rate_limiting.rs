@@ -216,10 +216,10 @@ async fn requests_over_the_limit_are_rejected_until_attempts_become_available() 
         .assert_header("x-ratelimit-limit", "3")
         .assert_header("x-ratelimit-remaining", "0")
         .assert_error::<TooManyAttempts>();
-    // Three a minute gives one attempt back every 20 seconds...
+    // Three a minute gives each attempt back a minute after it was made...
     let wait = retry_after(&rejected);
-    assert_eq!(wait, 20);
-    rejected.assert_header("x-ratelimit-reset", "1793188820");
+    assert_eq!(wait, 60);
+    rejected.assert_header("x-ratelimit-reset", "1793188860");
     assert_eq!(handled(&app).await, 3, "the rejected request didn't reach the handler");
 
     // Rejected requests don't count, so retrying doesn't make the wait longer...
@@ -229,12 +229,11 @@ async fn requests_over_the_limit_are_rejected_until_attempts_become_available() 
     app.get("/three")
         .await
         .assert_ok()
-        .assert_header("x-ratelimit-remaining", "0");
-    app.get("/three").await.assert_status(429);
+        .assert_header("x-ratelimit-remaining", "2");
 }
 
 #[tokio::test]
-async fn attempts_become_available_one_at_a_time_rather_than_all_at_once() {
+async fn no_minute_allows_more_than_the_limit() {
     let app = app();
 
     for _ in 0..10 {
@@ -242,15 +241,15 @@ async fn attempts_become_available_one_at_a_time_rather_than_all_at_once() {
     }
     app.get("/ten").await.assert_status(429);
 
-    // Two windows later, every attempt is available again; in between, they come back gradually...
-    let mut allowed = 0;
-    for _ in 0..120 {
+    // Each attempt comes back a whole minute after it was made, not gradually within it...
+    let mut allowed_at = Vec::new();
+    for second in 1..120 {
         app.travel(1.second());
         if app.get("/ten").await.status() == 200 {
-            allowed += 1;
+            allowed_at.push(second);
         }
     }
-    assert_eq!(allowed, 20, "one attempt every 6 seconds, not bursts of 10");
+    assert_eq!(allowed_at, (60..70).collect::<Vec<_>>());
 }
 
 #[tokio::test]
@@ -528,7 +527,7 @@ async fn check_hit_and_clear_count_only_the_attempts_the_caller_chooses() -> lar
         }
         let too_many = rate_limit::check("login:taylor", limit).await?.unwrap_err();
         assert_eq!(too_many.limit(), 3);
-        assert_eq!(too_many.retry_after().as_secs(), 20);
+        assert_eq!(too_many.retry_after().as_secs(), 60);
         assert!(rate_limit::check("login:other", limit).await?.is_ok());
 
         rate_limit::clear("login:taylor", limit).await?;
