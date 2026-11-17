@@ -18,8 +18,7 @@
 //! A limit allows at most its attempts within any span of its length, as a sliding window does: a
 //! key may use all 60 attempts of a limit of 60 a minute at once, then gets each one back a minute
 //! after it was made. A key that uses up `Limit::per_hour(1)` gets its next attempt exactly an hour
-//! later. Attempts close together may count up to a sixtieth of the span longer, and up to the
-//! skew longer when a server's clock is ahead of the others. An attempt over
+//! later. Attempts close together may count up to a sixtieth of the span longer. An attempt over
 //! the limit doesn't count, so retrying doesn't make the wait longer.
 //!
 //! A key may be any string. The same key with different limits has separate counts.
