@@ -134,7 +134,8 @@ pub struct NewAccessToken {
 }
 
 impl NewAccessToken {
-    /// The token that the client sends, as `{id}|{secret}`.
+    /// The token that the client sends: the [prefix](TokenConfig::prefix), 40 random letters and
+    /// digits, and their CRC-32 in hex, such as `acme_` followed by 48 characters.
     #[must_use]
     pub fn plain_text(&self) -> &str {
         &self.plain_text
@@ -174,7 +175,6 @@ mod store {
     use futures_util::future::BoxFuture;
     use jiff::{SignedDuration, ZonedArithmetic};
     use sha2::{Digest, Sha256};
-    use subtle::ConstantTimeEq;
 
     use super::{Abilities, NewAccessToken, PersonalAccessToken};
     use crate::auth::{Authenticatable, Provider, Registry};
@@ -371,7 +371,7 @@ mod store {
                 .await?;
 
             Ok(NewAccessToken {
-                plain_text: format!("{id}|{secret}"),
+                plain_text: secret,
                 token: PersonalAccessToken {
                     id,
                     name: self.name,
@@ -414,48 +414,33 @@ mod store {
         !crc
     }
 
-    /// The user and the token that a bearer token authenticates, or `None` when it doesn't
-    /// authenticate anyone: a malformed, unknown, or expired token, or one whose user the provider
+    /// The user and the token that a bearer token authenticates, found by the token's SHA-256, or
+    /// `None` when it doesn't authenticate anyone: an unknown or expired token, or one whose user the provider
     /// doesn't find. Fails when the token's `user_id` isn't a `U::Id`.
     pub(crate) async fn authenticate<U: Authenticatable>(
         provider: &dyn Provider<U>,
         bearer: &str,
     ) -> Result<Option<(U, PersonalAccessToken)>> {
-        let Some((id, secret)) = bearer.split_once('|') else {
-            return Ok(None);
-        };
-        if secret.is_empty() || id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Ok(None);
-        }
-        let Ok(id) = id.parse::<i64>() else {
-            return Ok(None);
-        };
-
-        let mut columns = vec!["user_id", "token"];
+        let mut columns = vec!["user_id"];
         columns.extend(COLUMNS);
-        let Some(Credential {
-            user_id,
-            hash: stored,
-            mut token,
-        }) = tokens()
+        let Some(Credential { user_id, mut token }) = tokens()
             .select(columns)
-            .filter(col("id").eq(id))
+            .filter(col("token").eq(hash(bearer)))
             .first::<Credential>()
             .await?
         else {
             return Ok(None);
         };
         let now = crate::model::now();
-        if !bool::from(hash(secret).as_bytes().ct_eq(stored.as_bytes()))
-            || token.expires_at.is_some_and(|expires_at| expires_at <= now)
-        {
+        if token.expires_at.is_some_and(|expires_at| expires_at <= now) {
             return Ok(None);
         }
 
         let user_id = serde_json::from_value::<U::Id>(user_id).map_err(|error| {
             crate::error::fail(format!(
-                "the `user_id` of personal access token {id} isn't a `{}`: give the column the type of your users' \
+                "the `user_id` of personal access token {} isn't a `{}`: give the column the type of your users' \
                  IDs ({error})",
+                token.id,
                 std::any::type_name::<U::Id>()
             ))
         })?;
@@ -465,7 +450,7 @@ mod store {
 
         if token.last_used_at.is_none_or(|used| used + LAST_USED_RESOLUTION <= now) {
             match tokens()
-                .filter(col("id").eq(id))
+                .filter(col("id").eq(token.id))
                 .update(values! { last_used_at: now })
                 .await
             {
@@ -495,10 +480,9 @@ mod store {
         }
     }
 
-    /// A token's row, with its owner and hash.
+    /// A token's row, with its owner.
     struct Credential {
         user_id: serde_json::Value,
-        hash: String,
         token: PersonalAccessToken,
     }
 
@@ -506,7 +490,6 @@ mod store {
         fn from_row(row: &AnyRow) -> Result<Self> {
             Ok(Self {
                 user_id: user_id(row)?,
-                hash: row.try_get("token")?,
                 token: Record::from_row(row)?.0,
             })
         }

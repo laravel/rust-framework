@@ -250,13 +250,15 @@ async fn mobile_apps_exchange_credentials_for_a_token_and_revoke_it_to_log_out()
         .json(json!({ "email": "taylor@laravel.com", "password": "secret-password" }))
         .await;
     let token = response.assert_ok().json()["token"].as_str().unwrap().to_owned();
-    assert!(token.starts_with("1|acme_"), "{token}");
+    assert!(
+        token.starts_with("acme_") && token.len() == "acme_".len() + 48,
+        "{token}"
+    );
 
     user(&app, &token).await.assert_ok().assert_see("taylor@laravel.com");
     app.get("/api/user").await.assert_unauthorized();
-    user(&app, "1|acme_wrong").await.assert_unauthorized();
-    user(&app, "acme_no_id").await.assert_unauthorized();
-    user(&app, &token.replacen("1|", "2|", 1)).await.assert_unauthorized();
+    user(&app, "acme_wrong").await.assert_unauthorized();
+    user(&app, &token[..token.len() - 1]).await.assert_unauthorized();
 
     app.delete("/api/tokens/current")
         .token(&token)
@@ -268,7 +270,7 @@ async fn mobile_apps_exchange_credentials_for_a_token_and_revoke_it_to_log_out()
 }
 
 #[tokio::test]
-async fn tokens_store_only_the_sha256_of_their_secret() -> laravel::Result<()> {
+async fn tokens_store_only_their_sha256() -> laravel::Result<()> {
     let (app, taylor, _) = with_users(configure()).await?;
     let token = token_for(&app, &taylor, &["*"]).await?;
 
@@ -280,9 +282,7 @@ async fn tokens_store_only_the_sha256_of_their_secret() -> laravel::Result<()> {
                 .await
         })
         .await?;
-    let (_, secret) = token.split_once('|').unwrap();
-
-    assert_eq!(stored, [(hex::encode(Sha256::digest(secret)), r#"["*"]"#.to_owned())]);
+    assert_eq!(stored, [(hex::encode(Sha256::digest(&token)), r#"["*"]"#.to_owned())]);
 
     Ok(())
 }
