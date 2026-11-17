@@ -239,7 +239,7 @@ async fn tokens_authenticate_on_mysql() -> laravel::Result<()> {
 
 #[tokio::test]
 async fn mobile_apps_exchange_credentials_for_a_token_and_revoke_it_to_log_out() -> laravel::Result<()> {
-    let (app, _, _) = with_users(configure()).await?;
+    let (app, taylor, _) = with_users(configure()).await?;
 
     app.post("/api/tokens")
         .json(json!({ "email": "taylor@laravel.com", "password": "wrong-password" }))
@@ -251,14 +251,15 @@ async fn mobile_apps_exchange_credentials_for_a_token_and_revoke_it_to_log_out()
         .await;
     let token = response.assert_ok().json()["token"].as_str().unwrap().to_owned();
     assert!(
-        token.starts_with("acme_00000000001") && token.len() == "acme_".len() + 59,
+        token.starts_with("acme_") && !token.starts_with("acme_000") && token.len() == "acme_".len() + 59,
         "{token}"
     );
 
     user(&app, &token).await.assert_ok().assert_see("taylor@laravel.com");
     app.get("/api/user").await.assert_unauthorized();
     user(&app, "acme_wrong").await.assert_unauthorized();
-    user(&app, &token.replacen("acme_00000000001", "acme_00000000002", 1))
+    let another = token_for(&app, &taylor, &["*"]).await?;
+    user(&app, &format!("{}{}", &another[..16], &token[16..]))
         .await
         .assert_unauthorized();
     user(&app, &token[..token.len() - 1]).await.assert_unauthorized();

@@ -398,7 +398,7 @@ mod store {
     /// strings that start with the prefix.
     fn plain_text(prefix: &str, id: i64, entropy: &str) -> String {
         let mut digits = [b'0'; ID_LENGTH];
-        let mut rest = u64::try_from(id).expect("the database gives tokens positive IDs");
+        let mut rest = scramble(u64::try_from(id).expect("the database gives tokens positive IDs"));
         for digit in digits.iter_mut().rev() {
             *digit = BASE62[usize::try_from(rest % 62).expect("a base62 digit fits in a usize")];
             rest /= 62;
@@ -417,12 +417,33 @@ mod store {
             return None;
         }
         let (digits, rest) = token.split_at(ID_LENGTH);
-        let id = digits.bytes().try_fold(0_u64, |id, digit| {
+        let scrambled = digits.bytes().try_fold(0_u64, |id, digit| {
             let value = BASE62.iter().position(|candidate| *candidate == digit)?;
             id.checked_mul(62)?.checked_add(u64::try_from(value).ok()?)
         })?;
 
-        Some((i64::try_from(id).ok()?, &rest[..ENTROPY]))
+        Some((i64::try_from(unscramble(scrambled)).ok()?, &rest[..ENTROPY]))
+    }
+
+    /// Spread token IDs over every `u64`, so that a token's ID digits look as random as the rest of
+    /// it, with MurmurHash3's 64-bit finalizer. It hides the ID only from a glance: anyone may run
+    /// [`unscramble`].
+    const fn scramble(mut id: u64) -> u64 {
+        id ^= id >> 33;
+        id = id.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+        id ^= id >> 33;
+        id = id.wrapping_mul(0xC4CE_B9FE_1A85_EC53);
+        id ^ (id >> 33)
+    }
+
+    /// The ID that [`scramble`] turned into `scrambled`. Each step undoes one of its steps, in
+    /// reverse: a shift of 33 or more undoes itself, and each multiplier has an inverse modulo 2⁶⁴.
+    const fn unscramble(mut scrambled: u64) -> u64 {
+        scrambled ^= scrambled >> 33;
+        scrambled = scrambled.wrapping_mul(0x9CB4_B2F8_1293_37DB);
+        scrambled ^= scrambled >> 33;
+        scrambled = scrambled.wrapping_mul(0x4F74_430C_22A5_4005);
+        scrambled ^ (scrambled >> 33)
     }
 
     /// The SHA-256 of a token's random letters and digits, in hex, as the `token` column holds it.
@@ -600,7 +621,7 @@ mod store {
         fn tokens_are_the_prefix_the_id_the_random_characters_and_their_checksum() {
             let entropy = "a".repeat(ENTROPY);
             let token = plain_text("acme_", 125, &entropy);
-            let body = format!("00000000021{entropy}");
+            let body = format!("Bb82ggNLSzL{entropy}");
 
             assert_eq!(token, format!("acme_{body}{:08x}", crc32(body.as_bytes())));
             assert_eq!(parse(&token), Some((125, entropy.as_str())));
