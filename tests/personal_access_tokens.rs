@@ -251,13 +251,16 @@ async fn mobile_apps_exchange_credentials_for_a_token_and_revoke_it_to_log_out()
         .await;
     let token = response.assert_ok().json()["token"].as_str().unwrap().to_owned();
     assert!(
-        token.starts_with("acme_") && token.len() == "acme_".len() + 48,
+        token.starts_with("acme_00000000001") && token.len() == "acme_".len() + 59,
         "{token}"
     );
 
     user(&app, &token).await.assert_ok().assert_see("taylor@laravel.com");
     app.get("/api/user").await.assert_unauthorized();
     user(&app, "acme_wrong").await.assert_unauthorized();
+    user(&app, &token.replacen("acme_00000000001", "acme_00000000002", 1))
+        .await
+        .assert_unauthorized();
     user(&app, &token[..token.len() - 1]).await.assert_unauthorized();
 
     app.delete("/api/tokens/current")
@@ -282,7 +285,9 @@ async fn tokens_store_only_their_sha256() -> laravel::Result<()> {
                 .await
         })
         .await?;
-    assert_eq!(stored, [(hex::encode(Sha256::digest(&token)), r#"["*"]"#.to_owned())]);
+    let entropy = &token["acme_".len() + 11..token.len() - 8];
+
+    assert_eq!(stored, [(hex::encode(Sha256::digest(entropy)), r#"["*"]"#.to_owned())]);
 
     Ok(())
 }

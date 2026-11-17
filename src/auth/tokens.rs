@@ -134,8 +134,8 @@ pub struct NewAccessToken {
 }
 
 impl NewAccessToken {
-    /// The token that the client sends: the [prefix](TokenConfig::prefix), 40 random letters and
-    /// digits, and their CRC-32 in hex, such as `acme_` followed by 48 characters.
+    /// The token that the client sends: the [prefix](TokenConfig::prefix), then 59 letters and
+    /// digits that hold the token's ID, 40 random characters, and a CRC-32 checksum.
     #[must_use]
     pub fn plain_text(&self) -> &str {
         &self.plain_text
@@ -175,6 +175,7 @@ mod store {
     use futures_util::future::BoxFuture;
     use jiff::{SignedDuration, ZonedArithmetic};
     use sha2::{Digest, Sha256};
+    use subtle::ConstantTimeEq;
 
     use super::{Abilities, NewAccessToken, PersonalAccessToken};
     use crate::auth::{Authenticatable, Provider, Registry};
@@ -190,8 +191,16 @@ mod store {
     /// The columns of a [`PersonalAccessToken`].
     const COLUMNS: [&str; 6] = ["id", "name", "abilities", "last_used_at", "expires_at", "created_at"];
 
-    /// How many random letters and digits a token has, before its checksum.
+    /// How many base62 digits hold a token's ID: enough for every positive `BIGINT`.
+    const ID_LENGTH: usize = 11;
+
+    /// How many random letters and digits a token has, after its ID.
     const ENTROPY: usize = 40;
+
+    /// How many hex digits hold the CRC-32 that ends a token.
+    const CHECKSUM: usize = 8;
+
+    const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
     /// How old `last_used_at` may get before a request updates it, so a busy client doesn't write
     /// on every request.
@@ -355,13 +364,13 @@ mod store {
             let created_at = now.timestamp();
             let user_id = serde_json::to_value(self.user.auth_id())?;
 
-            let secret = secret(&config.prefix)?;
+            let entropy = try_random(ENTROPY)?;
             let id = tokens()
                 .insert_get_id(
                     values! {
                         user_id: db::user_id_value(&user_id),
                         name: self.name.as_str(),
-                        token: hash(&secret),
+                        token: hash(&entropy),
                         abilities: serde_json::to_string(&self.abilities)?,
                         expires_at: expires_at,
                         created_at: created_at,
@@ -371,7 +380,7 @@ mod store {
                 .await?;
 
             Ok(NewAccessToken {
-                plain_text: secret,
+                plain_text: plain_text(&config.prefix, id, &entropy),
                 token: PersonalAccessToken {
                     id,
                     name: self.name,
@@ -384,15 +393,39 @@ mod store {
         }
     }
 
-    /// A new token's secret: the prefix, random letters and digits, and their CRC-32 in hex, which
-    /// lets secret scanners rule out random strings that start with the prefix.
-    fn secret(prefix: &str) -> Result<String> {
-        let entropy = try_random(ENTROPY)?;
+    /// The token a client sends: the prefix, the ID in base62, the random letters and digits, and
+    /// the CRC-32 of the ID and those letters in hex, which lets secret scanners rule out random
+    /// strings that start with the prefix.
+    fn plain_text(prefix: &str, id: i64, entropy: &str) -> String {
+        let mut digits = [b'0'; ID_LENGTH];
+        let mut rest = u64::try_from(id).expect("the database gives tokens positive IDs");
+        for digit in digits.iter_mut().rev() {
+            *digit = BASE62[usize::try_from(rest % 62).expect("a base62 digit fits in a usize")];
+            rest /= 62;
+        }
+        let body = format!("{}{entropy}", String::from_utf8_lossy(&digits));
 
-        Ok(format!("{prefix}{entropy}{:08x}", crc32(entropy.as_bytes())))
+        format!("{prefix}{body}{:08x}", crc32(body.as_bytes()))
     }
 
-    /// The SHA-256 of a token's secret, in hex, as the `token` column holds it.
+    /// The ID and the random letters and digits of a token, read from its end so that tokens keep
+    /// working when the prefix changes, or `None` when it isn't a token's shape.
+    fn parse(bearer: &str) -> Option<(i64, &str)> {
+        let start = bearer.len().checked_sub(ID_LENGTH + ENTROPY + CHECKSUM)?;
+        let token = bearer.get(start..)?;
+        if !token.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let (digits, rest) = token.split_at(ID_LENGTH);
+        let id = digits.bytes().try_fold(0_u64, |id, digit| {
+            let value = BASE62.iter().position(|candidate| *candidate == digit)?;
+            id.checked_mul(62)?.checked_add(u64::try_from(value).ok()?)
+        })?;
+
+        Some((i64::try_from(id).ok()?, &rest[..ENTROPY]))
+    }
+
+    /// The SHA-256 of a token's random letters and digits, in hex, as the `token` column holds it.
     fn hash(secret: &str) -> String {
         hex::encode(Sha256::digest(secret.as_bytes()))
     }
@@ -414,25 +447,35 @@ mod store {
         !crc
     }
 
-    /// The user and the token that a bearer token authenticates, found by the token's SHA-256, or
-    /// `None` when it doesn't authenticate anyone: an unknown or expired token, or one whose user the provider
-    /// doesn't find. Fails when the token's `user_id` isn't a `U::Id`.
+    /// The user and the token that a bearer token authenticates, found by the ID in the token, or
+    /// `None` when it doesn't authenticate anyone: a malformed, unknown, or expired token, or one
+    /// whose user the provider doesn't find. Fails when the token's `user_id` isn't a `U::Id`.
     pub(crate) async fn authenticate<U: Authenticatable>(
         provider: &dyn Provider<U>,
         bearer: &str,
     ) -> Result<Option<(U, PersonalAccessToken)>> {
-        let mut columns = vec!["user_id"];
+        let Some((id, entropy)) = parse(bearer) else {
+            return Ok(None);
+        };
+
+        let mut columns = vec!["user_id", "token"];
         columns.extend(COLUMNS);
-        let Some(Credential { user_id, mut token }) = tokens()
+        let Some(Credential {
+            user_id,
+            hash: stored,
+            mut token,
+        }) = tokens()
             .select(columns)
-            .filter(col("token").eq(hash(bearer)))
+            .filter(col("id").eq(id))
             .first::<Credential>()
             .await?
         else {
             return Ok(None);
         };
         let now = crate::model::now();
-        if token.expires_at.is_some_and(|expires_at| expires_at <= now) {
+        if !bool::from(hash(entropy).as_bytes().ct_eq(stored.as_bytes()))
+            || token.expires_at.is_some_and(|expires_at| expires_at <= now)
+        {
             return Ok(None);
         }
 
@@ -480,9 +523,10 @@ mod store {
         }
     }
 
-    /// A token's row, with its owner.
+    /// A token's row, with its owner and hash.
     struct Credential {
         user_id: serde_json::Value,
+        hash: String,
         token: PersonalAccessToken,
     }
 
@@ -490,6 +534,7 @@ mod store {
         fn from_row(row: &AnyRow) -> Result<Self> {
             Ok(Self {
                 user_id: user_id(row)?,
+                hash: row.try_get("token")?,
                 token: Record::from_row(row)?.0,
             })
         }
@@ -552,13 +597,24 @@ mod store {
         }
 
         #[test]
-        fn secrets_are_the_prefix_random_characters_and_their_checksum() {
-            let secret = secret("acme_").unwrap();
-            let (entropy, checksum) = secret["acme_".len()..].split_at(ENTROPY);
+        fn tokens_are_the_prefix_the_id_the_random_characters_and_their_checksum() {
+            let entropy = "a".repeat(ENTROPY);
+            let token = plain_text("acme_", 125, &entropy);
+            let body = format!("00000000021{entropy}");
 
-            assert!(secret.starts_with("acme_"));
-            assert!(entropy.bytes().all(|byte| byte.is_ascii_alphanumeric()));
-            assert_eq!(checksum, format!("{:08x}", crc32(entropy.as_bytes())));
+            assert_eq!(token, format!("acme_{body}{:08x}", crc32(body.as_bytes())));
+            assert_eq!(parse(&token), Some((125, entropy.as_str())));
+        }
+
+        #[test]
+        fn every_positive_id_fits_and_reads_back() {
+            let entropy = "Z".repeat(ENTROPY);
+            for id in [1, 61, 62, i64::MAX] {
+                assert_eq!(parse(&plain_text("", id, &entropy)), Some((id, entropy.as_str())));
+            }
+            let past_the_largest = format!("zzzzzzzzzzz{entropy}00000000");
+            assert_eq!(parse(&past_the_largest), None);
+            assert_eq!(parse(&format!("_{}", &past_the_largest[1..])), None);
         }
     }
 }

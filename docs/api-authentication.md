@@ -49,7 +49,7 @@ Application::configure()
     })
 ```
 
-The prefix is optional. A token is the prefix followed by 48 random letters and digits, such as `acme_7hT2…`, so secret scanners, such as GitHub's, can recognize a token that someone commits by accident.
+The prefix is optional. Every token starts with it, followed by 59 letters and digits, such as `acme_00000000001hT2…`, so secret scanners, such as GitHub's, can recognize a token that someone commits by accident. Changing the prefix later doesn't affect tokens you've already issued.
 
 <a name="the-tokens-table"></a>
 ### The tokens table
