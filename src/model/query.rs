@@ -169,8 +169,16 @@ impl<M: Model> Builder<M> {
     pub fn get(&self) -> impl Future<Output = Result<Vec<M>>> + Send + use<M> {
         let location = self.call_site();
         let loaders = self.eager.clone();
-        let rows = self.model_rows().get::<M>();
-        async move { loaded(loaders, rows.await?, location).await }
+        let rows = self.model_rows().rows();
+        async move {
+            let (rows, reader) = rows.await?;
+            let mut models = Vec::with_capacity(rows.len());
+            for row in &rows {
+                models.push(reader.read(row)?);
+            }
+
+            loaded(loaders, models, location).await
+        }
     }
 
     /// Count the matching models, then fetch the requested page of `per_page` models, with the query's
@@ -264,9 +272,12 @@ impl<M: Model> Builder<M> {
     pub fn first(&self) -> impl Future<Output = Result<Option<M>>> + Send + use<M> {
         let location = self.call_site();
         let loaders = self.eager.clone();
-        let row = self.model_rows().first::<M>();
+        let row = self.model_rows().first_row();
         async move {
-            let mut model = row.await?;
+            let mut model: Option<M> = match row.await? {
+                Some((row, reader)) => Some(reader.read(&row)?),
+                None => None,
+            };
             load_all(&loaders, model.as_mut_slice(), location).await?;
             Ok(model)
         }
