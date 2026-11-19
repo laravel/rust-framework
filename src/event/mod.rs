@@ -209,6 +209,19 @@ impl<T: fmt::Debug> fmt::Debug for Event<T> {
 }
 
 type Payload = Arc<dyn Any + Send + Sync>;
+
+/// An event's type, so dispatch compiles once instead of once per event type.
+#[derive(Clone, Copy)]
+struct Kind {
+    id: TypeId,
+    name: &'static str,
+}
+
+impl Kind {
+    fn of<E: 'static>() -> Self {
+        Self { id: TypeId::of::<E>(), name: type_name::<E>() }
+    }
+}
 type Call = Box<dyn Fn(Payload) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 
 struct Registered {
@@ -342,18 +355,18 @@ impl Dispatcher {
         )
     }
 
-    async fn run<E: Send + Sync + 'static>(&self, event: E, options: crate::broadcast::Options) -> Result<()> {
-        match self.fakes.intercept(event) {
+    async fn run(&self, kind: Kind, event: Payload, options: crate::broadcast::Options) -> Result<()> {
+        match self.fakes.intercept(kind, event) {
             Ok(()) => Ok(()),
             Err(event) => {
-                crate::broadcast::dispatch::<E>(&event, options).await?;
-                self.run_listeners::<E>(Arc::new(event), |_| true).await
+                crate::broadcast::dispatch(kind.id, kind.name, event.as_ref(), options).await?;
+                self.run_listeners(kind.id, event, |_| true).await
             }
         }
     }
 
-    async fn run_listeners<E: 'static>(&self, event: Payload, selected: fn(&Registered) -> bool) -> Result<()> {
-        let Some(listeners) = self.listeners.get(&TypeId::of::<E>()) else {
+    async fn run_listeners(&self, id: TypeId, event: Payload, selected: fn(&Registered) -> bool) -> Result<()> {
+        let Some(listeners) = self.listeners.get(&id) else {
             return Ok(());
         };
         for listener in listeners.iter().filter(|listener| selected(listener)) {
@@ -415,40 +428,46 @@ pub(crate) fn dispatch_with<E: Send + Sync + 'static>(
     event: E,
     options: crate::broadcast::Options,
 ) -> impl Future<Output = Result<()>> + Send {
-    // Resolve on first poll so `event::dispatch(...)` created outside a scope works when awaited in one...
-    let caller = std::panic::Location::caller();
-    async move {
-        let context = Context::expect_for("laravel::event::dispatch()", caller);
-        let dispatcher = Dispatcher::of(context.services());
+    dispatch_erased(Kind::of::<E>(), Arc::new(event), options, std::panic::Location::caller())
+}
 
-        #[cfg(feature = "database")]
-        if crate::db::callbacks::current().is_some() && !runs_at_dispatch::<E>() {
-            return hold(dispatcher, event, options).await;
-        }
+// Resolves on first poll so `event::dispatch(...)` created outside a scope works when awaited in one...
+async fn dispatch_erased(
+    kind: Kind,
+    event: Payload,
+    options: crate::broadcast::Options,
+    caller: &'static std::panic::Location<'static>,
+) -> Result<()> {
+    let context = Context::expect_for("laravel::event::dispatch()", caller);
+    let dispatcher = Dispatcher::of(context.services());
 
-        dispatcher.run(event, options).await
+    #[cfg(feature = "database")]
+    if crate::db::callbacks::current().is_some() && !runs_at_dispatch(kind.id) {
+        return hold(dispatcher, kind, event, options).await;
     }
+
+    dispatcher.run(kind, event, options).await
 }
 
 #[cfg(feature = "database")]
-async fn hold<E: Send + Sync + 'static>(
+async fn hold(
     dispatcher: Inject<Dispatcher>,
-    event: E,
+    kind: Kind,
+    event: Payload,
     options: crate::broadcast::Options,
 ) -> Result<()> {
     // A fake records the event at the commit, so a rolled-back event isn't recorded...
-    if dispatcher.fakes.records::<E>() {
-        return crate::db::after_commit(move || async move { dispatcher.run(event, options).await }).await;
+    if dispatcher.fakes.records(kind.id) {
+        return crate::db::after_commit(move || async move { dispatcher.run(kind, event, options).await }).await;
     }
 
-    let event: Payload = Arc::new(event);
     dispatcher
-        .run_listeners::<E>(Arc::clone(&event), |listener| listener.at_dispatch)
+        .run_listeners(kind.id, Arc::clone(&event), |listener| listener.at_dispatch)
         .await?;
     crate::db::after_commit(move || async move {
-        crate::broadcast::dispatch::<E>(event.as_ref(), options).await?;
+        crate::broadcast::dispatch(kind.id, kind.name, event.as_ref(), options).await?;
         dispatcher
-            .run_listeners::<E>(event, |listener| !listener.at_dispatch)
+            .run_listeners(kind.id, event, |listener| !listener.at_dispatch)
             .await
     })
     .await
@@ -506,14 +525,15 @@ fn spawn<E: Send + Sync + 'static>(
     admission: fn(&Context) -> Option<crate::foundation::Background>,
 ) -> Result<()> {
     let (runtime, work) = crate::task::admit(&context, admission, "background event dispatch")?;
-    let event: Payload = match dispatcher.fakes.intercept(event) {
+    let kind = Kind::of::<E>();
+    let event: Payload = match dispatcher.fakes.intercept(kind, Arc::new(event)) {
         Ok(()) => return Ok(()),
-        Err(event) => Arc::new(event),
+        Err(event) => event,
     };
 
     crate::task::run_background(context, &runtime, work, async move {
-        crate::broadcast::dispatch::<E>(event.as_ref(), crate::broadcast::Options::default()).await?;
-        dispatcher.run_listeners::<E>(event, |_| true).await
+        crate::broadcast::dispatch(kind.id, kind.name, event.as_ref(), crate::broadcast::Options::default()).await?;
+        dispatcher.run_listeners(kind.id, event, |_| true).await
     });
 
     Ok(())
@@ -578,7 +598,7 @@ pub struct __AtDispatch {
 inventory::collect!(__AtDispatch);
 
 #[cfg(feature = "database")]
-fn runs_at_dispatch<E: 'static>() -> bool {
+fn runs_at_dispatch(id: TypeId) -> bool {
     static EVENTS: std::sync::LazyLock<HashSet<TypeId>> = std::sync::LazyLock::new(|| {
         inventory::iter::<__AtDispatch>
             .into_iter()
@@ -586,7 +606,7 @@ fn runs_at_dispatch<E: 'static>() -> bool {
             .collect()
     });
 
-    EVENTS.contains(&TypeId::of::<E>())
+    EVENTS.contains(&id)
 }
 
 #[doc(hidden)]

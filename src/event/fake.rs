@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::{Dispatcher, Event, Payload};
+use super::{Dispatcher, Event, Kind, Payload};
 use crate::context::Context;
 use crate::testing::{FakeGuard, FakeStack};
 
@@ -249,22 +249,22 @@ impl fmt::Debug for EventFake {
 pub(super) type Fakes = FakeStack<Recording>;
 
 impl Fakes {
-    pub(super) fn intercept<E: Send + Sync + 'static>(&self, event: E) -> Result<(), E> {
+    pub(super) fn intercept(&self, kind: Kind, event: Payload) -> Result<(), Payload> {
         let Some(recording) = self.active() else {
             return Err(event);
         };
         let mut state = recording.state();
-        if !state.records::<E>() {
+        if !state.records(kind.id) {
             return Err(event);
         }
 
-        state.events.push((type_name::<E>(), Arc::new(event)));
+        state.events.push((kind.name, event));
         Ok(())
     }
 
     #[cfg(feature = "database")]
-    pub(super) fn records<E: 'static>(&self) -> bool {
-        self.active().is_some_and(|recording| recording.state().records::<E>())
+    pub(super) fn records(&self, id: TypeId) -> bool {
+        self.active().is_some_and(|recording| recording.state().records(id))
     }
 }
 
@@ -285,9 +285,7 @@ struct State {
 }
 
 impl State {
-    fn records<E: 'static>(&self) -> bool {
-        let event = TypeId::of::<E>();
-
+    fn records(&self, event: TypeId) -> bool {
         !self.except.contains(&event) && self.only.as_ref().is_none_or(|types| types.contains(&event))
     }
 }

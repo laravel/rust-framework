@@ -589,24 +589,29 @@ fn prepare<E: Broadcast>(event: &(dyn Any + Send + Sync)) -> Result<Option<Messa
     Message::new(event.broadcast_as().to_owned(), channels, payload).map(Some)
 }
 
-fn registration<E: 'static>() -> Option<&'static __Registration> {
+fn registration(id: TypeId) -> Option<&'static __Registration> {
     static REGISTRY: LazyLock<HashMap<TypeId, &'static __Registration>> = LazyLock::new(|| {
         inventory::iter::<__Registration>
             .into_iter()
             .map(|entry| ((entry.type_id)(), entry))
             .collect()
     });
-    REGISTRY.get(&TypeId::of::<E>()).copied()
+    REGISTRY.get(&id).copied()
 }
 
-pub(crate) async fn dispatch<E: 'static>(event: &(dyn Any + Send + Sync), options: Options) -> Result<()> {
-    let Some(registration) = registration::<E>() else {
+pub(crate) async fn dispatch(
+    id: TypeId,
+    name: &'static str,
+    event: &(dyn Any + Send + Sync),
+    options: Options,
+) -> Result<()> {
+    let Some(registration) = registration(id) else {
         return Ok(());
     };
     let Some(message) = (registration.prepare)(event)? else {
         return Ok(());
     };
-    let event = (TypeId::of::<E>(), std::any::type_name::<E>());
+    let event = (id, name);
     deliver(message, options, registration.now, Some(event)).await
 }
 
