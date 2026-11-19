@@ -24,7 +24,8 @@ use crate::routing::{CurrentRoute, Group, RouteHandler, signed};
 use crate::session::Session;
 use crate::str::Str;
 use crate::url::InvalidSignature;
-use crate::validation::PASSWORD_FIELDS;
+use crate::validation::messages::Message;
+use crate::validation::{InvalidInput, PASSWORD_FIELDS};
 
 static DEFAULT_CONFIG: LazyLock<Arc<Config>> = LazyLock::new(Arc::default);
 
@@ -1272,21 +1273,23 @@ impl Request {
                 .validate_input(input, Some(self))
                 .await
                 .map_err(ValidationError::Failed)?;
-            let decoded = self.files.decode(input, |input| {
-                let decode = |input: &Map<String, Value>| {
-                    super::typed::deserialize_input_with::<T>(input, &|path, message| {
-                        validation.decoding_message(path, message)
-                    })
-                };
-                if T::lenient() {
-                    validation.without_failed_fields(&rules, input, decode)
-                } else {
-                    let decoded = decode(input);
-                    validation.finish(decoded)
-                }
-            });
+            let decoded = std::cell::Cell::new(None);
+            decode_validated(
+                &self.files,
+                input,
+                &rules,
+                validation,
+                T::lenient(),
+                &|input, message| {
+                    decoded.set(Some(super::typed::deserialize_input_with::<T>(input, message)?));
+                    Ok(())
+                },
+            )
+            .map_err(|errors| ValidationError::Invalid(errors.for_form(T::form())))?;
 
-            decoded.map_err(|errors| ValidationError::Invalid(errors.for_form(T::form())))
+            Ok(decoded
+                .into_inner()
+                .unwrap_or_else(|| unreachable!("input that decodes sets the decoded value")))
         }
     }
 
@@ -1308,6 +1311,35 @@ impl Request {
         super::typed::deserialize_input(&self.input)
             .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
     }
+}
+
+/// The message for a value at a path that doesn't decode.
+type DecodingMessage<'a> = dyn Fn(&[String], &Message) -> String + 'a;
+
+/// Decodes input into a value that the caller keeps, given the message for a value that doesn't decode.
+type Decode<'a> = dyn Fn(&Map<String, Value>, &DecodingMessage<'_>) -> Result<(), InvalidInput> + 'a;
+
+/// Decode validated `input` with `decode`, which takes the input and the message for a value that
+/// doesn't decode. A lenient decode leaves out each field that failed. It names no type to decode
+/// into, so it compiles once for every validated type.
+fn decode_validated(
+    files: &Files,
+    input: &Map<String, Value>,
+    rules: &crate::validation::Rules,
+    validation: crate::validation::Validation,
+    lenient: bool,
+    decode: &Decode<'_>,
+) -> Result<(), InvalidInput> {
+    files.decode(input, |input| {
+        let decode =
+            |input: &Map<String, Value>| decode(input, &|path, message| validation.decoding_message(path, message));
+        if lenient {
+            validation.without_failed_fields(rules, input, decode)
+        } else {
+            let decoded = decode(input);
+            validation.finish(decoded)
+        }
+    })
 }
 
 impl<S: Send + Sync> FromRequest<S> for Request {
