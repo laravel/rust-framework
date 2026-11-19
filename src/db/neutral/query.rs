@@ -7,6 +7,25 @@ use super::super::{Query, sqlx};
 use super::row::FromRow;
 use super::{AnyRow, Decode, Value, temporal};
 
+/// Maps a query's rows with [`FromRow`], and reports mapping errors at the query's call site.
+///
+/// It doesn't name the type the rows map into, so the code that fetches the rows compiles once
+/// instead of once per type.
+#[derive(Clone, Debug)]
+pub(crate) struct RowReader {
+    location: Option<&'static std::panic::Location<'static>>,
+    connection: Option<std::sync::Arc<str>>,
+}
+
+impl RowReader {
+    pub(crate) fn read<T: FromRow>(&self, row: &AnyRow) -> Result<T> {
+        super::row::read(row, self.connection.as_ref()).map_err(|error| match self.location {
+            Some(location) => error.at(location),
+            None => error,
+        })
+    }
+}
+
 macro_rules! bind_unsigned {
     ($query:expr, $method:ident, $value:expr, MySql $(, $sql:expr)?) => {
         $query.$method($($sql,)? $value)
@@ -138,14 +157,15 @@ impl<'c> AnyQuery<'c> {
 
     /// Map rows with [`FromRow`], reporting mapping errors at the query's call site instead of inside the mapping code.
     pub(crate) fn row_mapper<T: FromRow>(&self) -> impl Fn(&AnyRow) -> Result<T> + Send + use<T> {
-        let location = dispatch!(self, AnyQuery, query => Some(query.location()), _error => None);
-        let connection: Option<std::sync::Arc<str>> =
-            dispatch!(self, AnyQuery, query => Some(query.connection_name()), _error => None);
-        move |row| {
-            super::row::read(row, connection.as_ref()).map_err(|error| match location {
-                Some(location) => error.at(location),
-                None => error,
-            })
+        let reader = self.row_reader();
+        move |row| reader.read(row)
+    }
+
+    /// What maps this query's rows, for code that fetches rows without naming their type.
+    pub(crate) fn row_reader(&self) -> RowReader {
+        RowReader {
+            location: dispatch!(self, AnyQuery, query => Some(query.location()), _error => None),
+            connection: dispatch!(self, AnyQuery, query => Some(query.connection_name()), _error => None),
         }
     }
 

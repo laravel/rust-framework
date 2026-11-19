@@ -82,12 +82,12 @@ pub use self::migrations::Migrations;
 pub use self::migrations::{Migration as __Migration, Step as __Step, StepFuture as __StepFuture};
 #[doc(hidden)]
 pub use self::neutral::__decode_enum;
-pub(crate) use self::neutral::read;
 pub(crate) use self::neutral::text_newtype;
 pub use self::neutral::{
     AnyConnection, AnyQuery, AnyQueryResult, AnyResultSet, AnyRow, AnyTransaction, ColumnIndex, Decode, Driver,
     EncodedJson, FromRow, JsonElement, Nullable, Value,
 };
+pub(crate) use self::neutral::{RowReader, read};
 pub use self::query::{Query, ResultSet};
 #[doc(hidden)]
 pub use self::seeders::{__Seeder, __seed, Seeders};

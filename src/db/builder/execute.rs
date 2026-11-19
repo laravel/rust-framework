@@ -14,7 +14,7 @@ use super::expr::{
 use super::{Builder, Select};
 use crate::Result;
 use crate::db::sqlx::AssertSqlSafe;
-use crate::db::{AnyConnection, AnyQuery, AnyRow, Decode, Driver, FromRow, read};
+use crate::db::{AnyConnection, AnyQuery, AnyRow, Decode, Driver, FromRow, RowReader, read};
 use crate::pagination::{CursorPaginator, Paginate, Paginator, SimplePaginator};
 
 /// The error when no row matched a query that needed one, such as [`Builder::sole`]. It responds
@@ -816,7 +816,7 @@ impl<M> Builder<M> {
     /// Insert one row and return it as the database stored it, with its defaults and generated key.
     /// Only a driver that [returns inserted rows](Driver::returns_inserted_rows) can.
     #[track_caller]
-    pub(crate) fn insert_returning<T: FromRow>(&self, row: &Values) -> impl Future<Output = Result<T>> + use<M, T> {
+    pub(crate) fn insert_returning(&self, row: &Values) -> impl Future<Output = Result<(AnyRow, RowReader)>> + use<M> {
         let location = Location::caller();
         let query = self.prepare(Statement::Insert {
             table: &self.select.from,
@@ -824,14 +824,22 @@ impl<M> Builder<M> {
             conflict: Conflict::Fail,
             returning: Returning::Row,
         });
-        let read = query.row_mapper::<T>();
+        let reader = query.row_reader();
         async move {
             let row = query
                 .insert_returning()
                 .await?
                 .ok_or_else(|| crate::error::fail("the insert returned no row").at(location))?;
-            read(&row)
+            Ok((row, reader))
         }
+    }
+
+    /// Run the query and return its first row, with what maps it.
+    #[track_caller]
+    pub(crate) fn first_row(&self) -> impl Future<Output = Result<Option<(AnyRow, RowReader)>>> + use<M> {
+        let query = self.prepare(Statement::Select(&self.limited(1)));
+        let reader = query.row_reader();
+        async move { Ok(query.select_one().await?.map(|row| (row, reader))) }
     }
 
     /// Update matching rows with `values`, and a model query's `updated_at` unless `values` sets

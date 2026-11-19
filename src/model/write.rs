@@ -375,7 +375,7 @@ impl<M: Model> Assignments<M> {
         creates_row: bool,
     ) {
         let name = column.__name();
-        self.forget(|replaced| replaced == name);
+        self.forget(&|replaced| replaced == name);
         self.pending.push(Value {
             column: name,
             creates_row,
@@ -387,7 +387,7 @@ impl<M: Model> Assignments<M> {
     }
 
     /// Drop the values of the columns that `replaced` names, unresolved.
-    pub(super) fn forget(&mut self, replaced: impl Fn(&str) -> bool) {
+    pub(super) fn forget(&mut self, replaced: &dyn Fn(&str) -> bool) {
         self.pending.retain(|value| !replaced(value.column));
     }
 

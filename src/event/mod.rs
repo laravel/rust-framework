@@ -219,7 +219,10 @@ struct Kind {
 
 impl Kind {
     fn of<E: 'static>() -> Self {
-        Self { id: TypeId::of::<E>(), name: type_name::<E>() }
+        Self {
+            id: TypeId::of::<E>(),
+            name: type_name::<E>(),
+        }
     }
 }
 type Call = Box<dyn Fn(Payload) -> BoxFuture<'static, Result<()>> + Send + Sync>;
@@ -423,12 +426,30 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
     dispatch_with(event, crate::broadcast::Options::default())
 }
 
+/// [`dispatch`] as a future whose type doesn't name the event, so the code that awaits it compiles
+/// once for every event type.
+#[track_caller]
+pub(crate) fn dispatch_boxed<E: Send + Sync + 'static>(event: E) -> BoxFuture<'static, Result<()>> {
+    let options = crate::broadcast::Options::default();
+    Box::pin(dispatch_erased(
+        Kind::of::<E>(),
+        Arc::new(event),
+        options,
+        std::panic::Location::caller(),
+    ))
+}
+
 #[track_caller]
 pub(crate) fn dispatch_with<E: Send + Sync + 'static>(
     event: E,
     options: crate::broadcast::Options,
 ) -> impl Future<Output = Result<()>> + Send {
-    dispatch_erased(Kind::of::<E>(), Arc::new(event), options, std::panic::Location::caller())
+    dispatch_erased(
+        Kind::of::<E>(),
+        Arc::new(event),
+        options,
+        std::panic::Location::caller(),
+    )
 }
 
 // Resolves on first poll so `event::dispatch(...)` created outside a scope works when awaited in one...

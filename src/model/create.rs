@@ -8,13 +8,13 @@ use super::factory::Scope;
 use super::lifecycle::{Created, Creates, Draft, Entries, fire};
 use super::loaded::Slot;
 use super::morph::{IntoMorphParent, Morph, MorphField, MorphParent, MorphSlot};
-use super::query::{__query, key_is, on};
+use super::query::{__query, on};
 use super::relation::{Relation, RelationQuery};
 use super::update::UpdateBuilder;
 use super::write::{Assignments, Columns, FillValue};
 use super::{Column, ColumnsOf, Field, Fill, ForeignKey, KeySource, Model, ModelKey, Timestamps};
 use crate::Result;
-use crate::db::{AnyConnection, Builder, IntoExpr, On, Values};
+use crate::db::{AnyConnection, AnyRow, Builder, Expr, IntoExpr, On, RowReader, Values};
 use futures_util::future::BoxFuture;
 
 /// The values of a row to insert, and what to do around the insert. `#[model]` wraps it in the
@@ -426,7 +426,7 @@ async fn draft<M: Model>(
     let creates = creates.columns(location)?;
     // The relation's values replace these, so they don't resolve, such as a parent that a
     // factory would create...
-    values.forget(|column| creates.has(column));
+    values.forget(&|column| creates.has(column));
     let mut draft = Draft::default();
     draft.merge(attributes);
     for value in values.resolve().await? {
@@ -448,9 +448,25 @@ impl<M: Model> IntoFuture for CreateBuilder<M> {
 
         Box::pin(async move {
             let connection = self.connection()?;
-            connection.transaction(async move |_| self.run().await).await
+            let mut created = None;
+            in_transaction(
+                connection,
+                Box::pin(async {
+                    created = Some(self.run().await?);
+                    Ok(())
+                }),
+            )
+            .await?;
+
+            Ok(created.expect("the transaction ran the create"))
         })
     }
+}
+
+/// Run `work` in a transaction on `connection`. It names no model, so it compiles once for every
+/// model.
+async fn in_transaction(connection: AnyConnection, work: BoxFuture<'_, Result<()>>) -> Result<()> {
+    connection.transaction(async move |_| work.await).await
 }
 
 impl<M: Model> std::fmt::Debug for CreateBuilder<M> {
@@ -751,34 +767,49 @@ async fn insert<M: Model>(
     location: &'static Location<'static>,
 ) -> Result<M> {
     let values = row(&draft, left_out, location)?;
-    let key = M::META.key.name();
-    let returns_inserted_rows = on.connection()?.driver().returns_inserted_rows();
     let mut query = __query::<M>().called_at(location);
     query.on = on;
-    let model = if returns_inserted_rows {
-        query.insert_returning::<M>(&values).await?
-    } else {
-        let table = query.retyped::<()>();
-        let inserted = match values.get(key).cloned() {
-            Some(inserted) => {
-                table.insert(values).await?;
-                inserted
-            }
-            None => table.insert_get_id(values, key).await?.into_expr(),
-        };
-        query
-            .use_write_connection()
-            .filter(key_is::<M>(inserted))
-            .first()
-            .await?
-            .ok_or_else(|| {
-                let message = format!("can't read the new `{}` back by its key", M::META.name);
-                crate::error::fail(message).at(location)
-            })?
-    };
+    let (row, reader) = insert_row(
+        query.model_rows(),
+        values,
+        M::META.key.name(),
+        M::META.key.expr(),
+        M::META.name,
+        location,
+    )
+    .await?;
+    let model: M = reader.read(&row)?;
     fire(Created { model: model.clone() }).await?;
 
     Ok(model)
+}
+
+/// Insert `values` through `rows`, the query of a model's rows, and read the new row back by `key`,
+/// the model's key column, which is named `name`. It names no model, so it compiles once for every model.
+async fn insert_row(
+    rows: Builder,
+    values: Values,
+    name: &'static str,
+    key: Expr,
+    model: &'static str,
+    location: &'static Location<'static>,
+) -> Result<(AnyRow, RowReader)> {
+    if rows.on.connection()?.driver().returns_inserted_rows() {
+        return rows.insert_returning(&values).await;
+    }
+
+    let inserted = match values.get(name).cloned() {
+        Some(inserted) => {
+            rows.insert(values).await?;
+            inserted
+        }
+        None => rows.insert_get_id(values, name).await?.into_expr(),
+    };
+    rows.use_write_connection()
+        .filter(key.eq(inserted))
+        .first_row()
+        .await?
+        .ok_or_else(|| crate::error::fail(format!("can't read the new `{model}` back by its key")).at(location))
 }
 
 /// The row that inserts `draft`, with the timestamps and a generated key.
