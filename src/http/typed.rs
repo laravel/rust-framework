@@ -58,6 +58,23 @@ fn read<T: DeserializeOwned>(
     path: &[String],
     format: &dyn Fn(&[String], &Message) -> String,
 ) -> Result<T, InvalidInput> {
+    let mut value = None;
+    read_with(slot, path, format, &mut |input| {
+        value = Some(T::deserialize(input)?);
+        Ok(())
+    })?;
+
+    Ok(value.unwrap_or_else(|| unreachable!("a reading that succeeds deserialized the value")))
+}
+
+/// Read the input with `deserialize` until a reading succeeds or a failure can't be worked around.
+/// It names no type to read, so it compiles once for every type.
+fn read_with<'a>(
+    slot: Slot<'a>,
+    path: &[String],
+    format: &dyn Fn(&[String], &Message) -> String,
+    deserialize: &mut dyn for<'s> FnMut(Input<'a, 's>) -> Result<(), Failure>,
+) -> Result<(), InvalidInput> {
     let mut failed: IndexMap<Vec<String>, Failed> = IndexMap::new();
     let values_read = Cell::new(0);
 
@@ -75,10 +92,10 @@ fn read<T: DeserializeOwned>(
             state: &state,
         };
 
-        let failure = match T::deserialize(input) {
-            Ok(value) => {
+        let failure = match deserialize(input) {
+            Ok(()) => {
                 let errors = state.errors.into_inner();
-                return if errors.is_empty() { Ok(value) } else { Err(errors) };
+                return if errors.is_empty() { Ok(()) } else { Err(errors) };
             }
             Err(failure) => failure,
         };

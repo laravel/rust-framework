@@ -70,7 +70,7 @@ pub async fn __find_in_route<M: Model>(
 ) -> Result<Option<M>> {
     let condition = condition?;
     let query = match parents.split_last() {
-        Some((parent, grandparents)) => match scope::<M>(param, parent)? {
+        Some((parent, grandparents)) => match scope(TypeId::of::<M>(), param, parent)? {
             Some(scope) => *(scope.query)(parent, grandparents)
                 .await?
                 .downcast::<Builder<M>>()
@@ -97,10 +97,10 @@ pub async fn __find_in_route<M: Model>(
 ///
 /// Fails with a `500` when several relationships connect the two and none of them is named after
 /// the parameters.
-fn scope<M: Model>(param: &__Parameter, parent: &__Parameter) -> Result<Option<&'static __RouteScope>> {
+fn scope(child: TypeId, param: &__Parameter, parent: &__Parameter) -> Result<Option<&'static __RouteScope>> {
     let scopes: Vec<&__RouteScope> = inventory::iter::<__RouteScope>
         .into_iter()
-        .filter(|scope| (scope.child)() == TypeId::of::<M>())
+        .filter(|scope| (scope.child)() == child)
         .collect();
     let named: Vec<TypeId> = scopes
         .iter()
