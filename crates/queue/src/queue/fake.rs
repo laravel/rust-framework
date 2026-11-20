@@ -14,7 +14,7 @@ use super::payload::Payload;
 use super::queueable::ModelRows;
 use super::{Job, JobId, QueueManager, Queueable};
 use crate::context::Context;
-use crate::testing::{FakeGuard, FakeStack};
+use crate::testing::fake_stack::{FakeGuard, FakeStack};
 use crate::time::ExactDuration;
 
 /// Record this application's dispatched jobs without pushing or running them.
@@ -441,7 +441,8 @@ impl<J> Pushed<J> {
 pub struct JobList(Vec<Link>);
 
 impl JobList {
-    pub(crate) const fn new(jobs: Vec<Link>) -> Self {
+    #[doc(hidden)]
+    pub const fn new(jobs: Vec<Link>) -> Self {
         Self(jobs)
     }
 
@@ -688,7 +689,8 @@ fn dispatched<Q: Queueable>(dispatched: &Dispatched, data: Value, kind: &str) ->
 
 /// The application's active fakes.
 #[derive(Debug, Default)]
-pub(super) struct Fakes(FakeStack<Recording>);
+#[doc(hidden)]
+pub struct Fakes(FakeStack<Recording>);
 
 impl std::ops::Deref for Fakes {
     type Target = FakeStack<Recording>;
@@ -750,7 +752,8 @@ impl Fakes {
 }
 
 #[derive(Default)]
-pub(super) struct Recording(Mutex<State>);
+#[doc(hidden)]
+pub struct Recording(Mutex<State>);
 
 impl Recording {
     fn state(&self) -> MutexGuard<'_, State> {

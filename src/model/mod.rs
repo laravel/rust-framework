@@ -33,7 +33,6 @@
 //! [relationships guide](https://github.com/laravel/rust-framework/blob/1.x/docs/model-relationships.md)
 //! covers relations.
 
-mod queued;
 mod route;
 mod users;
 
@@ -41,9 +40,9 @@ mod users;
 pub use laravel_database::model::*;
 
 #[doc(hidden)]
-pub use self::queued::__RowIsGone;
-#[doc(hidden)]
 pub use self::route::{
     __RouteScope, __Side, __bind, __find_by_route_key, __find_in_route, __route_field, __scope_owned, __scope_through,
 };
 pub use self::users::Users;
+#[doc(hidden)]
+pub use crate::queue::models::__RowIsGone;

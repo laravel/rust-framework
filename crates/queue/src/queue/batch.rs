@@ -1,5 +1,6 @@
 #[cfg(feature = "database")]
-pub(crate) mod store;
+#[doc(hidden)]
+pub mod store;
 
 use std::fmt;
 use std::future::IntoFuture;
@@ -30,7 +31,8 @@ use self::unsupported::Store;
 pub struct BatchId(uuid::Uuid);
 
 impl BatchId {
-    pub(crate) fn generate() -> Self {
+    #[doc(hidden)]
+    pub fn generate() -> Self {
         Self(crate::str::uuid7())
     }
 
@@ -325,9 +327,12 @@ pub(crate) struct Reached {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct BatchChanges {
-    pub(crate) added: Vec<Chain>,
-    pub(crate) cancel: bool,
+#[doc(hidden)]
+pub struct BatchChanges {
+    #[doc(hidden)]
+    pub added: Vec<Chain>,
+    #[doc(hidden)]
+    pub cancel: bool,
     pub(crate) chained: Vec<uuid::Uuid>,
 }
 
@@ -568,7 +573,8 @@ pub struct Batch {
 }
 
 impl Batch {
-    pub(crate) fn new(
+    #[doc(hidden)]
+    pub fn new(
         id: BatchId,
         name: Option<String>,
         (total_jobs, pending_jobs, failed_jobs): (u64, u64, u64),

@@ -1,35 +1,4 @@
-//! Events: typed values that listeners react to, with injected services.
-//!
-//! When a customer places an order, the order code can dispatch one event, and listeners send the
-//! receipt and write the audit log without the order code knowing about either. This module
-//! provides the [`Event`](derive@Event) derive, the [`#[listener]`](macro@listener) attribute, the
-//! [`Dispatcher`] that holds listeners, and [`dispatch`] and [`dispatch_background`]. The
-//! [events guide](https://github.com/laravel/rust-framework/blob/1.x/docs/events.md) walks
-//! through them.
-//!
-//! Applications discover tagged listeners in the `app` crate automatically. Register other
-//! listeners with
-//! [`ApplicationBuilder::with_events`](crate::foundation::ApplicationBuilder::with_events).
-//! Dispatching awaits listeners in registration order and returns the first failure. Inside a
-//! database transaction, listeners wait for it to commit, unless the event is marked
-//! [`#[event(at_dispatch)]`](derive@Event) or the listener is registered with
-//! [`Dispatcher::listen_at_dispatch`].
-//!
-//! ```
-//! use laravel::{Application, event::Event};
-//!
-//! #[derive(Event)]
-//! struct OrderPlaced { id: u64 }
-//! async fn record_order(event: Event<OrderPlaced>) { assert_eq!(event.id, 42); }
-//!
-//! let app = Application::configure()
-//!     .replace_env(laravel::config::Env::default())
-//!     .with_events(|events, _| { events.listen(record_order); })
-//!     .create();
-//! laravel::testing::__run(async {
-//!     app.scope(async || OrderPlaced { id: 42 }.dispatch().await).await.unwrap();
-//! });
-//! ```
+//! `laravel::event`, which the `laravel-rust` package documents.
 
 mod fake;
 mod queued;
@@ -187,7 +156,7 @@ pub use laravel_rust_macros::Event;
 /// struct OrderPlaced { id: u64 }
 /// async fn record(event: Event<OrderPlaced>) { let _id = event.id; }
 /// ```
-pub struct Event<T>(pub(crate) Arc<T>);
+pub struct Event<T>(pub Arc<T>);
 
 impl<T> Deref for Event<T> {
     type Target = T;
@@ -428,7 +397,8 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
 
 /// Dispatch an event whose type the caller erased. The models dispatch theirs this way, because
 /// they sit below the dispatcher.
-pub(crate) fn dispatch_erased_event(
+#[doc(hidden)]
+pub fn dispatch_erased_event(
     id: TypeId,
     name: &'static str,
     event: Payload,
@@ -546,7 +516,7 @@ fn spawn<E: Send + Sync + 'static>(
     context: Context,
     dispatcher: Inject<Dispatcher>,
     event: E,
-    admission: fn(&Context) -> Option<crate::foundation::Background>,
+    admission: fn(&Context) -> Option<crate::foundation::shutdown::Background>,
 ) -> Result<()> {
     let (runtime, work) = crate::task::admit(&context, admission, "background event dispatch")?;
     let kind = Kind::of::<E>();

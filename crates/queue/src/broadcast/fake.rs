@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::Broadcast;
 use crate::context::Context;
-use crate::testing::{FakeGuard, FakeStack};
+use crate::testing::fake_stack::{FakeGuard, FakeStack};
 
 /// A broadcast that a [`BroadcastFake`] recorded.
 #[derive(Debug, Clone)]
@@ -184,10 +184,12 @@ impl fmt::Debug for BroadcastFake {
     }
 }
 
-pub(crate) type Fakes = FakeStack<Recording>;
+#[doc(hidden)]
+pub type Fakes = FakeStack<Recording>;
 
 #[derive(Debug, Default)]
-pub(crate) struct Recording(Mutex<Vec<(Option<TypeId>, Broadcasted)>>);
+#[doc(hidden)]
+pub struct Recording(Mutex<Vec<(Option<TypeId>, Broadcasted)>>);
 
 impl Recording {
     pub(super) fn record(&self, event_type: Option<TypeId>, record: Broadcasted) {

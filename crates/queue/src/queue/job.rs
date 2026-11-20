@@ -224,7 +224,7 @@ impl FromStr for JobId {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("the ID isn't a UUID")]
-pub struct ParseIdError(#[source] pub(crate) uuid::Error);
+pub struct ParseIdError(#[source] pub uuid::Error);
 
 /// A job ran longer than its `timeout`, and was stopped.
 ///
@@ -410,7 +410,8 @@ pub(crate) fn check_names() -> Result<(), String> {
     )
 }
 
-pub(crate) fn duplicate_names<'a>(
+#[doc(hidden)]
+pub fn duplicate_names<'a>(
     kind: &str,
     rename: &str,
     types: impl Iterator<Item = (&'a str, &'a str)>,

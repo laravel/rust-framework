@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{Dispatcher, Event, Kind, Payload};
 use crate::context::Context;
-use crate::testing::{FakeGuard, FakeStack};
+use crate::testing::fake_stack::{FakeGuard, FakeStack};
 
 /// Record this application's events without broadcasting them or running their listeners.
 ///
@@ -248,7 +248,8 @@ impl fmt::Debug for EventFake {
 
 /// The application's active fakes.
 #[derive(Debug, Default)]
-pub(super) struct Fakes(FakeStack<Recording>);
+#[doc(hidden)]
+pub struct Fakes(FakeStack<Recording>);
 
 impl std::ops::Deref for Fakes {
     type Target = FakeStack<Recording>;
@@ -279,7 +280,8 @@ impl Fakes {
 }
 
 #[derive(Default)]
-pub(super) struct Recording(Mutex<State>);
+#[doc(hidden)]
+pub struct Recording(Mutex<State>);
 
 impl Recording {
     fn state(&self) -> MutexGuard<'_, State> {

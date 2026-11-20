@@ -959,7 +959,7 @@ fn register(
         .register(&registrar.services)
         .map_err(|error| StartupError::Cache(error.to_string()))?;
     let queue_drivers = std::mem::take(&mut registrar.queue)
-        .register(&registrar)
+        .register(&registrar.services)
         .map_err(StartupError::Queue)?;
     crate::queue::validate(&config.queue).map_err(StartupError::Queue)?;
     let workflow_drivers = std::mem::take(&mut registrar.workflow)

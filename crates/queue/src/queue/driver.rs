@@ -9,7 +9,7 @@ use jiff::Timestamp;
 
 use crate::config::DriverSettings;
 use crate::config::queue::{ConnectionConfig, CustomConnection};
-use crate::container::{Container, Registrar};
+use crate::container::{Bindings, Container};
 use crate::{Error, Result};
 
 /// How often a worker renews the reservation of a job it's running.
@@ -268,7 +268,8 @@ pub enum Failed {
     Lost,
 }
 
-pub(crate) trait ErasedDriver: Send + Sync {
+#[doc(hidden)]
+pub trait ErasedDriver: Send + Sync {
     fn push<'a>(&'a self, queue: &'a str, payload: String, delay: Duration) -> BoxFuture<'a, Result<()>>;
     fn reserve<'a>(&'a self, queues: &'a [String]) -> BoxFuture<'a, Result<Option<Arc<dyn ErasedJob>>>>;
     fn clear<'a>(&'a self, queue: &'a str) -> BoxFuture<'a, Result<u64>>;
@@ -301,7 +302,8 @@ impl<D: Driver> ErasedDriver for D {
     }
 }
 
-pub(crate) trait ErasedJob: Send + Sync {
+#[doc(hidden)]
+pub trait ErasedJob: Send + Sync {
     fn queue(&self) -> &str;
     fn payload(&self) -> &str;
     fn attempts(&self) -> u32;
@@ -344,7 +346,8 @@ impl<J: ReservedJob> ErasedJob for J {
 pub(crate) type Factory =
     Arc<dyn Fn(Container, ConnectionDefinition) -> BoxFuture<'static, Result<Arc<dyn ErasedDriver>>> + Send + Sync>;
 
-pub(crate) struct Factories(pub(super) HashMap<String, Factory>);
+#[doc(hidden)]
+pub struct Factories(pub(super) HashMap<String, Factory>);
 
 /// Queue driver factories, configured before the application boots.
 ///
@@ -426,7 +429,8 @@ impl Drivers {
         self
     }
 
-    pub(crate) fn register(self, app: &Registrar) -> Result<Factories, String> {
+    #[doc(hidden)]
+    pub fn register(self, app: &Bindings) -> Result<Factories, String> {
         for (name, connection) in &app.config().queue.connections {
             if let ConnectionConfig::Custom(connection) = connection
                 && !self.factories.contains_key(&connection.driver.to_ascii_lowercase())

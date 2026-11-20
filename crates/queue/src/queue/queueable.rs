@@ -72,7 +72,9 @@ pub async fn __restore<T>(stored: Value, collect: Collect<T>) -> Result<T> {
 }
 
 /// Implement [`Queueable`] for a framework job stored as JSON, with no model fields.
-macro_rules! serde_queueable {
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __serde_queueable {
     ($ty:ty $(, $param:ident: $bound:path)?) => {
         impl$(<$param: $bound>)? $crate::queue::Queueable for $ty
         where
@@ -96,7 +98,8 @@ macro_rules! serde_queueable {
     };
 }
 
-pub(crate) use serde_queueable;
+#[doc(hidden)]
+pub use crate::__serde_queueable as serde_queueable;
 
 /// Implement [`Queueable`], so the queue can store the struct with its model fields as keys.
 ///
@@ -516,7 +519,8 @@ impl MissingModels {
 
 /// The error restoring the value of the job, listener or callback named `name` failed with:
 /// `MissingModels` and query errors pass through, and a payload that doesn't decode names it.
-pub(crate) fn restore_error(kind: &str, name: &str, error: crate::Error) -> crate::Error {
+#[doc(hidden)]
+pub fn restore_error(kind: &str, name: &str, error: crate::Error) -> crate::Error {
     match error.downcast_ref::<Undecodable>() {
         Some(Undecodable(message)) => Undecodable(format!("the {kind} `{name}` couldn't be decoded: {message}")).into(),
         None => error,
@@ -525,7 +529,8 @@ pub(crate) fn restore_error(kind: &str, name: &str, error: crate::Error) -> crat
 
 /// Encode `value` for a payload, naming the job, listener or callback when it fails, and record
 /// its models in `rows`.
-pub(crate) fn store<Q: Queueable>(kind: &str, name: &str, value: &Q, rows: &mut ModelRows) -> Result<Value> {
+#[doc(hidden)]
+pub fn store<Q: Queueable>(kind: &str, name: &str, value: &Q, rows: &mut ModelRows) -> Result<Value> {
     value
         .__store(rows)
         .map_err(|error| match error.downcast_ref::<Undecodable>() {

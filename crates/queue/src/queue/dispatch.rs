@@ -110,7 +110,8 @@ impl<J: Job> PendingDispatch<J> {
 
     /// Show the job as `name` in `queue:work` and `queue:failed`, for a framework job that
     /// delivers something else, such as an email or a workflow's advance.
-    pub(crate) fn display_name(mut self, name: impl Into<String>) -> Self {
+    #[doc(hidden)]
+    pub fn display_name(mut self, name: impl Into<String>) -> Self {
         self.display_name = Some(name.into());
         self
     }

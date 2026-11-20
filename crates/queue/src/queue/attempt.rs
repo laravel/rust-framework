@@ -135,7 +135,8 @@ impl Attempt {
     /// workflow advance records its run's failure: the worker shows the failure and deletes the
     /// job, without retrying it, keeping it as a failed job, running its `failed` hook, or
     /// reporting the error again. The job's chain ends, and its batch counts it as failed.
-    pub(crate) fn fail_settled(&self, error: Error) {
+    #[doc(hidden)]
+    pub fn fail_settled(&self, error: Error) {
         self.request(Requested::Settle(error));
     }
 

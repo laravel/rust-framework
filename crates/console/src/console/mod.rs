@@ -475,12 +475,7 @@ impl Commands {
     }
 
     #[doc(hidden)]
-    pub async fn run(
-        &self,
-        program: OsString,
-        arguments: Vec<OsString>,
-        console: &mut Console,
-    ) -> Result<u8> {
+    pub async fn run(&self, program: OsString, arguments: Vec<OsString>, console: &mut Console) -> Result<u8> {
         let definition = self.definition();
         let mut root = arguments::with_local_verbosity(definition.clone());
         let input: Vec<_> = std::iter::once(program).chain(arguments).collect();

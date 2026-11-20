@@ -325,7 +325,6 @@ fn default_to_serve(arguments: &mut Vec<OsString>) {
 
 const CLOSING: std::time::Duration = std::time::Duration::from_secs(1);
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

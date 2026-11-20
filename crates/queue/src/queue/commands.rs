@@ -23,7 +23,8 @@ use crate::context::Context;
 use crate::foundation::telemetry::untraced;
 use crate::{Error, Result};
 
-pub(crate) fn register(commands: &mut Commands) {
+#[doc(hidden)]
+pub fn register(commands: &mut Commands) {
     commands.add::<Work>().add::<Clear>();
     control::register(commands);
     #[cfg(feature = "database")]

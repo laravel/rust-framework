@@ -48,7 +48,8 @@ pub trait Finally: Callback {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct EncodedCallback {
+#[doc(hidden)]
+pub struct EncodedCallback {
     pub(crate) callback: String,
     pub(crate) data: Value,
     #[serde(skip)]
@@ -60,7 +61,8 @@ impl EncodedCallback {
         clippy::needless_pass_by_value,
         reason = "a chain or batch takes the callback, and only its payload outlives it"
     )]
-    pub(crate) fn new<C: Callback>(callback: C) -> Result<Self> {
+    #[doc(hidden)]
+    pub fn new<C: Callback>(callback: C) -> Result<Self> {
         let mut rows = ModelRows::new();
         let data = super::queueable::store("callback", C::NAME, &callback, &mut rows)?;
 
@@ -79,7 +81,8 @@ impl EncodedCallback {
 
     /// Decode and call the callback at `point`, as [`call`](Self::call) does, without reporting
     /// its error.
-    pub(crate) async fn run(&self, point: Point<'_>) -> Result<()> {
+    #[doc(hidden)]
+    pub async fn run(&self, point: Point<'_>) -> Result<()> {
         let called = match registry().get(self.callback.as_str()) {
             Some(registration) => registration.call(self.data.clone(), point),
             None => Err(crate::error::fail(format!(
@@ -95,7 +98,8 @@ impl EncodedCallback {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Point<'a> {
+#[doc(hidden)]
+pub enum Point<'a> {
     Then(&'a Batch),
     Catch(Option<&'a Batch>, &'a Error),
     Finally(&'a Batch),

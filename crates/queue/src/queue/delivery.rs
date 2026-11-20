@@ -12,15 +12,20 @@ use crate::{Error, Result};
 /// Where a delivery job goes and how long it waits, as `on_connection`, `on_queue`, and `delay`
 /// set them. A sender's own defaults, such as `MAIL_QUEUE`, fill in what they leave out.
 #[derive(Debug, Default)]
-pub(crate) struct Placement {
-    pub(crate) connection: Option<String>,
-    pub(crate) queue: Option<String>,
-    pub(crate) delay: Option<Moment>,
+#[doc(hidden)]
+pub struct Placement {
+    #[doc(hidden)]
+    pub connection: Option<String>,
+    #[doc(hidden)]
+    pub queue: Option<String>,
+    #[doc(hidden)]
+    pub delay: Option<Moment>,
 }
 
 impl Placement {
     /// The connection and queue: these, then the given defaults, then the queue's own defaults.
-    pub(crate) fn resolve(
+    #[doc(hidden)]
+    pub fn resolve(
         &self,
         services: &crate::container::Services,
         connection: Option<&str>,
@@ -34,7 +39,8 @@ impl Placement {
 }
 
 /// A delivery job's options: three tries, 10 seconds and then a minute apart.
-pub(crate) fn options() -> JobOptions {
+#[doc(hidden)]
+pub fn options() -> JobOptions {
     JobOptions::new()
         .tries(3)
         .backoff([Duration::from_secs(10), Duration::from_secs(60)])
@@ -42,7 +48,8 @@ pub(crate) fn options() -> JobOptions {
 
 /// End a delivery attempt. An error that [`refused`] picks out fails the job for good, and any
 /// other error retries it.
-pub(crate) fn settle<T>(attempt: &Attempt, delivered: Result<T>) -> Result<()> {
+#[doc(hidden)]
+pub fn settle<T>(attempt: &Attempt, delivered: Result<T>) -> Result<()> {
     match delivered {
         Ok(_) => Ok(()),
         Err(error) if refused(&error) => {
@@ -68,7 +75,8 @@ pub(crate) fn refused(error: &Error) -> bool {
 /// email over the size limit or Slack's `channel_not_found`. A queued delivery fails without
 /// another attempt.
 #[derive(Debug)]
-pub(crate) struct Refused(pub(crate) String);
+#[doc(hidden)]
+pub struct Refused(pub String);
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -79,7 +87,8 @@ impl fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 /// Push a delivery job to `connection` and `queue`, after `delay`, shown as what it delivers.
-pub(crate) async fn dispatch<J: Job>(
+#[doc(hidden)]
+pub async fn dispatch<J: Job>(
     job: J,
     display_name: Option<&str>,
     connection: String,
@@ -99,7 +108,8 @@ pub(crate) async fn dispatch<J: Job>(
 
 /// Record a faked delivery when a real one would reach the queue: once the active transaction
 /// commits.
-pub(crate) async fn record<F, Fut>(record: F) -> Result<()>
+#[doc(hidden)]
+pub async fn record<F, Fut>(record: F) -> Result<()>
 where
     F: FnOnce() -> Fut + Send + 'static,
     Fut: Future<Output = Result<()>> + Send + 'static,

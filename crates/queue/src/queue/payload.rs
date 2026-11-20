@@ -19,7 +19,8 @@ use crate::{Error, Result};
 const VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Payload {
+#[doc(hidden)]
+pub struct Payload {
     pub(crate) version: u32,
     pub(crate) id: JobId,
     pub(crate) job: String,
@@ -38,11 +39,13 @@ pub(crate) struct Payload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) deduplication_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) debounce_id: Option<String>,
+    #[doc(hidden)]
+    pub debounce_id: Option<String>,
     #[serde(default, skip_serializing_if = "Chain::is_empty")]
     pub(crate) chain: Chain,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) batch: Option<BatchId>,
+    #[doc(hidden)]
+    pub batch: Option<BatchId>,
     /// The W3C Trace Context fields of the span that pushed the job, which its runs continue.
     #[cfg(feature = "opentelemetry")]
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
@@ -53,11 +56,16 @@ pub(crate) struct Payload {
 }
 
 #[derive(Debug)]
-pub(crate) struct Ran {
-    pub(crate) outcome: Outcome,
-    pub(crate) chain: Chain,
-    pub(crate) batch: BatchChanges,
-    pub(crate) context: Option<ContextValues>,
+#[doc(hidden)]
+pub struct Ran {
+    #[doc(hidden)]
+    pub outcome: Outcome,
+    #[doc(hidden)]
+    pub chain: Chain,
+    #[doc(hidden)]
+    pub batch: BatchChanges,
+    #[doc(hidden)]
+    pub context: Option<ContextValues>,
 }
 
 pub(crate) type ContextValues = (Map<String, Value>, Map<String, Value>);
@@ -72,20 +80,26 @@ impl Ran {
         }
     }
 
-    pub(crate) fn failed(error: Error) -> Self {
+    #[doc(hidden)]
+    pub fn failed(error: Error) -> Self {
         Self::ended(Outcome::Failed { error, retry: false })
     }
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Place<'a> {
-    pub(crate) connection: &'a str,
-    pub(crate) queue: &'a str,
-    pub(crate) number: u32,
+#[doc(hidden)]
+pub struct Place<'a> {
+    #[doc(hidden)]
+    pub connection: &'a str,
+    #[doc(hidden)]
+    pub queue: &'a str,
+    #[doc(hidden)]
+    pub number: u32,
 }
 
 impl Payload {
-    pub(crate) fn new(job: EncodedJob, values: &Values) -> Self {
+    #[doc(hidden)]
+    pub fn new(job: EncodedJob, values: &Values) -> Self {
         Self {
             version: VERSION,
             id: job.id,
@@ -128,7 +142,8 @@ impl Payload {
         }
     }
 
-    pub(crate) async fn run(&self, place: Place<'_>) -> Ran {
+    #[doc(hidden)]
+    pub async fn run(&self, place: Place<'_>) -> Ran {
         if self.version != VERSION {
             return Ran::failed(crate::error::fail(format!(
                 "the job `{}` was queued in payload format {}, which this application can't read",
@@ -259,7 +274,8 @@ impl Payload {
         .await
     }
 
-    pub(crate) fn span(&self, place: Place<'_>) -> tracing::Span {
+    #[doc(hidden)]
+    pub fn span(&self, place: Place<'_>) -> tracing::Span {
         let manager = Context::current().map(|context| super::QueueManager::of(context.services()));
         tracing::info_span!(
             target: "laravel::queue",
@@ -358,7 +374,8 @@ fn is_unrestorable(error: &Error) -> bool {
 }
 
 #[derive(Debug)]
-pub(crate) enum Outcome {
+#[doc(hidden)]
+pub enum Outcome {
     Succeeded,
     Released(Duration),
     /// The job deleted itself, and its chain continues.

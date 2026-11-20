@@ -6,12 +6,12 @@ use std::collections::{HashMap, HashSet};
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
-use super::{__Models, __query, Changes, Created, Deleted, Model, Updated};
-use crate::Result;
-use crate::queue::__queueable::{
+use super::__queueable::{
     self as queueable, __undecodable, DefaultKind, Field, Fields, Group, ModelField, ModelKind, ModelRows, Pending,
 };
-use crate::queue::{MissingModels, Queueable};
+use super::{MissingModels, Queueable};
+use crate::Result;
+use crate::model::{__Models, __query, Changes, Created, Deleted, Model, Updated};
 
 /// The keys of model `M` that a restore needs, and the rows it read for them. A `required` key
 /// belongs to a bare or `Option` field, so its missing row fails the restore. A key only `Vec`
