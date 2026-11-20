@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use super::{Application, LoggingError};
+use super::{Application, LoggingError, shutdown_signal};
 use crate::config::dotenv;
 use crate::console::Console;
 use crate::console::markup::clean;
@@ -113,10 +113,11 @@ impl Application {
                 let result = panic::catch(async {
                     self.boot().await?;
                     default_to_serve(&mut arguments);
+                    let _ = context.local::<CommandApplication>().0.set(self.clone());
                     let code = self
                         .shared
                         .part::<crate::console::Commands>()
-                        .run(self, program, arguments, console)
+                        .run(program, arguments, console)
                         .await?;
                     console.ensure_written()?;
                     Ok(code)
@@ -324,38 +325,6 @@ fn default_to_serve(arguments: &mut Vec<OsString>) {
 
 const CLOSING: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Wait for Ctrl+C, or for `SIGTERM` on platforms with signals.
-pub async fn shutdown_signal() {
-    #[cfg(unix)]
-    let interrupt = async {
-        if let Ok(interrupt) = crate::console::signals::Listener::new(crate::console::Signal::Interrupt) {
-            let _ = interrupt.receive().await;
-        }
-    };
-
-    #[cfg(not(unix))]
-    let interrupt = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-
-    #[cfg(unix)]
-    let terminate = async {
-        match crate::console::signals::Listener::new(crate::console::Signal::Terminate) {
-            Ok(terminate) => {
-                let _ = terminate.receive().await;
-            }
-            Err(_) => std::future::pending().await,
-        }
-    };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        () = interrupt => {}
-        () = terminate => {}
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -1114,5 +1083,29 @@ mod tests {
             let expected: &[&str] = if complete { &["held", "final"] } else { &[] };
             assert_eq!(*events.lock().unwrap(), expected);
         }
+    }
+}
+
+/// The application a command runs in, for a command that takes `&Application`.
+#[derive(Default)]
+struct CommandApplication(std::sync::OnceLock<Application>);
+
+impl Application {
+    /// The application of the running command, which `#[command]` passes to a handler that takes
+    /// `&Application`.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a console command.
+    #[doc(hidden)]
+    #[must_use]
+    #[track_caller]
+    pub fn __of_command() -> Self {
+        Context::expect("a command's `&Application` argument")
+            .local::<CommandApplication>()
+            .0
+            .get()
+            .cloned()
+            .expect("a command takes `&Application` only when the application runs it")
     }
 }

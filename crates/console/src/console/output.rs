@@ -21,10 +21,13 @@ pub struct Console {
     output: Output,
     /// A test's scripted prompt answers, on a captured console.
     pub(super) script: Option<Script>,
-    pub(crate) no_interaction: bool,
+    #[doc(hidden)]
+    pub no_interaction: bool,
     verbosity: Verbosity,
-    pub(crate) questions: Vec<String>,
-    pub(crate) signals: super::signals::ScriptedSignals,
+    #[doc(hidden)]
+    pub questions: Vec<String>,
+    #[doc(hidden)]
+    pub signals: super::signals::ScriptedSignals,
     pub(super) traps: super::signals::Callbacks,
     closed: Closed,
     failure: Option<io::Error>,
@@ -69,10 +72,12 @@ enum Output {
 
 #[derive(Debug, thiserror::Error)]
 #[error("the console's output was closed")]
-pub(crate) struct OutputClosed;
+#[doc(hidden)]
+pub struct OutputClosed;
 
 impl OutputClosed {
-    pub(crate) fn is(error: &crate::Error) -> bool {
+    #[doc(hidden)]
+    pub fn is(error: &crate::Error) -> bool {
         error
             .downcast_ref::<io::Error>()
             .and_then(io::Error::get_ref)
@@ -109,12 +114,14 @@ impl Console {
         }
     }
 
-    pub(crate) fn terminal() -> Self {
+    #[doc(hidden)]
+    pub fn terminal() -> Self {
         super::theme::install();
         Self::new(Output::Terminal)
     }
 
-    pub(crate) fn captured() -> Self {
+    #[doc(hidden)]
+    pub fn captured() -> Self {
         Self::new(Output::Captured {
             stdout: Vec::new(),
             stderr: Vec::new(),
@@ -126,11 +133,13 @@ impl Console {
         Self::new(Output::ClosedStdout { stderr: Vec::new() })
     }
 
-    pub(crate) const fn is_captured(&self) -> bool {
+    #[doc(hidden)]
+    pub const fn is_captured(&self) -> bool {
         !matches!(self.output, Output::Terminal)
     }
 
-    pub(crate) fn into_output(self) -> (String, String) {
+    #[doc(hidden)]
+    pub fn into_output(self) -> (String, String) {
         match self.output {
             Output::Captured { stdout, stderr } => (
                 String::from_utf8_lossy(&stdout).into_owned(),
@@ -270,7 +279,8 @@ impl Console {
         self.line(super::markup::render(message.as_ref(), self.stdout_colors()));
     }
 
-    pub(crate) fn help(&mut self, help: &super::clap::builder::StyledStr) {
+    #[doc(hidden)]
+    pub fn help(&mut self, help: &super::clap::builder::StyledStr) {
         let message = if self.stdout_colors() != Colors::Plain {
             help.ansi().to_string()
         } else {
@@ -341,7 +351,8 @@ impl Console {
         self.message(Status::Error, message.as_ref());
     }
 
-    pub(crate) fn argument_error(&mut self, error: &clap::Error) {
+    #[doc(hidden)]
+    pub fn argument_error(&mut self, error: &clap::Error) {
         self.error(super::arguments::parser_error(error));
     }
 
@@ -407,7 +418,8 @@ impl Console {
     }
 
     /// The colors stdout supports, for help and listings.
-    pub(crate) fn stdout_colors(&self) -> Colors {
+    #[doc(hidden)]
+    pub fn stdout_colors(&self) -> Colors {
         if self.is_captured() {
             Colors::Plain
         } else {
@@ -429,7 +441,8 @@ impl Console {
     }
 
     /// `text` muted for a styled stderr, such as a duration after a message.
-    pub(crate) fn muted(&self, text: &str) -> String {
+    #[doc(hidden)]
+    pub fn muted(&self, text: &str) -> String {
         Tone::Muted.paint(text, self.stderr_colors())
     }
 
@@ -532,7 +545,8 @@ impl Console {
         self.line(table.to_string());
     }
 
-    pub(crate) fn listing(&mut self, headers: Vec<&str>, rows: impl IntoIterator<Item = Vec<Cell>>) {
+    #[doc(hidden)]
+    pub fn listing(&mut self, headers: Vec<&str>, rows: impl IntoIterator<Item = Vec<Cell>>) {
         let muted = Tone::Muted.table(self.stdout_colors());
         let mut table = Table::new();
         table

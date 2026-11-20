@@ -2499,6 +2499,7 @@ dependencies = [
  "inventory",
  "ipnet",
  "jiff 1.0.0",
+ "laravel-rust-console",
  "laravel-rust-core",
  "laravel-rust-database",
  "laravel-rust-http",
@@ -2547,6 +2548,28 @@ dependencies = [
  "ulid",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "laravel-rust-console"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "cliclack",
+ "comfy-table",
+ "console",
+ "futures-util",
+ "hex",
+ "http",
+ "indexmap",
+ "inventory",
+ "laravel-rust-core",
+ "laravel-rust-macros",
+ "log",
+ "signal-hook",
+ "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

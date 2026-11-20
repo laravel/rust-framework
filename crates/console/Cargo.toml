@@ -1,0 +1,41 @@
+[package]
+name = "laravel-rust-console"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Internal crate of Laravel for Rust: the console: commands, output, prompts, and signals. Depend on `laravel-rust` instead"
+license = "MIT"
+repository = "https://github.com/laravel/rust-framework"
+publish = ["pilot"]
+
+# Every crate of the framework is the `laravel` library, so type names, log targets, and the paths in compiler errors
+# read `laravel::…` wherever the code lives.
+[lib]
+name = "laravel"
+doc = false
+doctest = false
+
+[features]
+
+[dependencies]
+laravel_core = { package = "laravel-rust-core", path = "../core", version = "0.1.0", registry = "pilot", default-features = false }
+clap = { version = "4.5", features = ["derive", "wrap_help"] }
+cliclack = "0.5"
+comfy-table = { version = "7.2", default-features = false, features = ["tty"] }
+console = "0.16"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+hex = "0.4"
+http = "1"
+indexmap = { version = "2", features = ["serde"] }
+inventory = "0.3"
+log = "0.4"
+laravel-rust-macros = { path = "../../macros", version = "0.1.0", registry = "pilot" }
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+signal-hook = { version = "0.3.18", default-features = false }
+
+[lints.rust]
+missing_debug_implementations = "warn"

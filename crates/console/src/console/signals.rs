@@ -45,7 +45,8 @@ pub enum Signal {
 
 impl Signal {
     #[cfg(unix)]
-    pub(crate) const fn number(self) -> i32 {
+    #[doc(hidden)]
+    pub const fn number(self) -> i32 {
         use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2};
         match self {
             Self::Interrupt => SIGINT,
@@ -201,14 +202,17 @@ fn finished() -> io::Error {
 type Received = io::Result<(Signal, Listener)>;
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ScriptedSignals(Arc<Mutex<VecDeque<Signal>>>);
+#[doc(hidden)]
+pub struct ScriptedSignals(Arc<Mutex<VecDeque<Signal>>>);
 
 impl ScriptedSignals {
-    pub(crate) fn expect(&self, signals: Vec<Signal>) {
+    #[doc(hidden)]
+    pub fn expect(&self, signals: Vec<Signal>) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = signals.into_iter().map(Signal::canonical).collect();
     }
 
-    pub(crate) fn unmet(&self) -> Option<String> {
+    #[doc(hidden)]
+    pub fn unmet(&self) -> Option<String> {
         let remaining = self.0.lock().unwrap_or_else(PoisonError::into_inner).clone();
 
         (!remaining.is_empty()).then(|| format!("the command didn't trap these scripted signals: {remaining:?}"))
@@ -497,13 +501,14 @@ impl Console {
             if captured {
                 std::future::pending::<()>().await;
             } else {
-                crate::foundation::shutdown_signal().await;
+                shutdown_signal().await;
             }
         }
     }
 }
 
-pub(crate) fn trap_stop(console: &Console) -> std::io::Result<tokio::sync::watch::Receiver<bool>> {
+#[doc(hidden)]
+pub fn trap_stop(console: &Console) -> std::io::Result<tokio::sync::watch::Receiver<bool>> {
     let mut signals = vec![Signal::Interrupt];
     #[cfg(unix)]
     signals.push(Signal::Terminate);
@@ -672,5 +677,38 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+/// Wait for Ctrl+C, or for `SIGTERM` on platforms with signals.
+pub async fn shutdown_signal() {
+    #[cfg(unix)]
+    let interrupt = async {
+        if let Ok(interrupt) = Listener::new(Signal::Interrupt) {
+            let _ = interrupt.receive().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let interrupt = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match Listener::new(Signal::Terminate) {
+            Ok(terminate) => {
+                let _ = terminate.receive().await;
+            }
+            Err(_) => std::future::pending().await,
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = interrupt => {}
+        () = terminate => {}
     }
 }

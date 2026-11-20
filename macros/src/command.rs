@@ -64,7 +64,6 @@ fn expand_impl(implementation: ItemImpl, long_running: bool) -> syn::Result<Toke
 
             async fn handle(
                 self,
-                __laravel_application: &::laravel::Application,
                 __laravel_console: &mut ::laravel::console::Console,
             ) -> ::laravel::Result<u8> {
                 #(#resolve)*
@@ -256,8 +255,7 @@ fn expand_function(options: Options, mut function: ItemFn) -> syn::Result<TokenS
 
                 async fn handle(
                     self,
-                    __laravel_application: &::laravel::Application,
-                    __laravel_console: &mut ::laravel::console::Console,
+                        __laravel_console: &mut ::laravel::console::Console,
                 ) -> ::laravel::Result<u8> {
                     let __laravel_arguments = self;
                     #(#resolve)*
@@ -311,7 +309,7 @@ fn provided(argument: &PatType, passed: &mut Vec<&'static str>) -> syn::Result<O
     let (name, binding) = if is_mut_reference_to(&argument.ty, "Console") {
         ("&mut Console", quote!(__laravel_console))
     } else if is_reference_to(&argument.ty, "Application") {
-        ("&Application", quote!(__laravel_application))
+        ("&Application", quote!(&::laravel::Application::__of_command()))
     } else if is_reference_to(&argument.ty, "Console") || is_named(&argument.ty, "Console") {
         return Err(syn::Error::new_spanned(
             &argument.ty,

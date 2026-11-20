@@ -473,7 +473,8 @@ struct State {
     sent: Vec<(Request, Option<Response>)>,
 }
 
-pub(super) enum Answer {
+#[doc(hidden)]
+pub enum Answer {
     Faked(Result<Response, Error>),
     Allowed,
     Stray(Error),

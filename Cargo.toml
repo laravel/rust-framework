@@ -75,6 +75,7 @@ ses = ["dep:aws-config", "dep:aws-sdk-sesv2", "dep:aws-smithy-http-client"]
 opentelemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "laravel_core/opentelemetry", "laravel_http/opentelemetry"]
 
 [dependencies]
+laravel_console = { package = "laravel-rust-console", path = "crates/console", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_database = { package = "laravel-rust-database", path = "crates/database", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_http = { package = "laravel-rust-http", path = "crates/http", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_core = { package = "laravel-rust-core", path = "crates/core", version = "0.1.0", registry = "pilot", default-features = false }

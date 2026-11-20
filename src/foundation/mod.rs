@@ -13,7 +13,7 @@ mod boot;
 mod commands;
 mod console;
 mod inspiring;
-pub(crate) use console::shutdown_signal;
+pub(crate) use crate::console::signals::shutdown_signal;
 mod kernel;
 pub(crate) mod logging;
 #[cfg(feature = "opentelemetry")]

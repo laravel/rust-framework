@@ -10,7 +10,8 @@ use super::Console;
 
 mod menu;
 
-pub(crate) use menu::ChoiceAnswer;
+#[doc(hidden)]
+pub use menu::ChoiceAnswer;
 pub use menu::{Choice, ChoicePrompt, MultiselectPrompt};
 
 /// Why a prompt returned no answer.
@@ -639,7 +640,8 @@ impl Input<bool> for Confirmation {
     }
 }
 
-pub(crate) enum Answer {
+#[doc(hidden)]
+pub enum Answer {
     Text(String),
     Secret(String),
     Confirmation(bool),
@@ -680,9 +682,10 @@ pub(crate) enum ExpectedKind {
     Multiselect,
 }
 
-pub(crate) struct ExpectedPrompt {
-    pub(crate) question: String,
-    pub(crate) answer: Answer,
+#[doc(hidden)]
+pub struct ExpectedPrompt {
+    pub question: String,
+    pub answer: Answer,
 }
 
 impl fmt::Debug for ExpectedPrompt {
@@ -806,7 +809,8 @@ impl Console {
         MultiselectPrompt::new(self, question.into(), choices)
     }
 
-    pub(crate) fn expect_prompts(&mut self, expected: Vec<ExpectedPrompt>) {
+    #[doc(hidden)]
+    pub fn expect_prompts(&mut self, expected: Vec<ExpectedPrompt>) {
         if !expected.is_empty() {
             self.script = Some(Script {
                 expected: expected.into(),
@@ -815,7 +819,8 @@ impl Console {
         }
     }
 
-    pub(crate) fn unmet_prompts(&self) -> Vec<String> {
+    #[doc(hidden)]
+    pub fn unmet_prompts(&self) -> Vec<String> {
         let Some(Script { expected, failures }) = &self.script else {
             return Vec::new();
         };
