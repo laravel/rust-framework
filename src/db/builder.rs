@@ -285,6 +285,14 @@ impl<M> Builder<M> {
         }
     }
 
+    /// This query without its model's type, eager loads, and relation columns, for a write that
+    /// maps no rows. The code that runs it compiles once instead of once per model.
+    pub(crate) fn untyped(&self) -> Builder {
+        let mut query = self.retyped::<()>();
+        query.timestamps = self.timestamps;
+        query
+    }
+
     /// A query of `from` on this query's connection, with none of this query's clauses.
     pub(crate) fn reading(&self, from: impl Into<Source>) -> Self {
         let mut query = self.clone();

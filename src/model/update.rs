@@ -1,15 +1,16 @@
 //! Updating models: the builders that `#[model]` wraps, for one model and for the rows a query
 //! matches, and the write of a model's changed columns.
 
+use std::any::Any;
 use std::ops::{Add, Sub};
 use std::panic::Location;
 
-use super::lifecycle::{Changes, Draft, Updated, fire};
+use super::lifecycle::{Change, Changes, ColumnValues, Updated, fire};
 use super::loaded::Slot;
 use super::morph::{IntoMorph, MorphField, MorphSlot};
 use super::query::{key_is, query_of};
-use super::write::{Assignments, FillValue, key_of};
-use super::{Column, ColumnsOf, Fill, ForeignKey, Model};
+use super::write::{Assignments, FillValue, Pending, key_of};
+use super::{Column, ColumnsOf, Fill, ForeignKey, Model, Timestamp};
 use crate::Result;
 use crate::db::{Builder, Condition, Expr, IntoExpr, Value, Values, col};
 use futures_util::future::BoxFuture;
@@ -40,15 +41,16 @@ pub struct UpdateBuilder<'a, M: Model> {
     model: &'a mut M,
     values: Assignments<M>,
     /// The columns to add to or subtract from in the database, after the values are set.
-    arithmetic: Vec<(&'static str, ApplyArithmetic<M>)>,
+    arithmetic: Vec<(&'static str, ApplyArithmetic)>,
     /// The `#[belongs_to]` relations to hold the models that the update refers to.
     parents: Vec<SetParent<M>>,
     quietly: bool,
     location: &'static Location<'static>,
 }
 
-/// Apply an addition or a subtraction to the model's field and to the column's expression so far.
-type ApplyArithmetic<M> = Box<dyn FnOnce(&mut M, Expr) -> Arithmetic + Send>;
+/// Apply an addition or a subtraction to the field of the model, which is the update's, and to
+/// the column's expression so far.
+type ApplyArithmetic = Box<dyn FnOnce(&mut (dyn Any + Send), Expr) -> Arithmetic + Send>;
 
 type SetParent<M> = Box<dyn FnOnce(&mut M) -> Result<()> + Send>;
 
@@ -160,7 +162,8 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
     where
         T: IntoExpr + Clone + Send + Sync + 'static,
     {
-        let step = Box::new(move |model: &mut M, current: Expr| {
+        let step = Box::new(move |model: &mut (dyn Any + Send), current: Expr| {
+            let model: &mut M = model.downcast_mut().expect("an update changes its own model");
             let field = column.__get_mut(model);
             *field = apply(field.clone(), amount.clone());
             let value = M::META
@@ -223,23 +226,11 @@ impl<'a, M: Model> IntoFuture for UpdateBuilder<'a, M> {
         let updated = async move {
             let key = key_of(model);
             let before = model.clone();
-            let mut set = Vec::new();
-            for value in values.resolve().await? {
-                set.push(value.column());
-                value.apply(model);
-            }
+            let set = set_values(model, values.pending).await?;
             for parent in parents {
                 parent(model)?;
             }
-            let mut applied: Vec<Arithmetic> = Vec::new();
-            for (column, apply) in arithmetic {
-                let current = match applied.iter().position(|earlier| earlier.column == column) {
-                    Some(earlier) => applied.remove(earlier).expr,
-                    None => col(column),
-                };
-                applied.push(apply(model, current));
-            }
-            applied.retain(|arithmetic| !set.contains(&arithmetic.column));
+            let applied = apply_arithmetic(model, arithmetic, &set);
 
             save(model, key, before, applied, location).await
         };
@@ -249,6 +240,38 @@ impl<'a, M: Model> IntoFuture for UpdateBuilder<'a, M> {
             Box::pin(updated)
         }
     }
+}
+
+/// Resolve `values` and set them on `model`, which is their model, and return the columns they
+/// set. It names no model, so it compiles once for every model.
+async fn set_values(model: &mut (dyn Any + Send), values: Pending) -> Result<Vec<&'static str>> {
+    let mut set = Vec::new();
+    for value in values.resolve().await? {
+        set.push(value.column());
+        value.apply(model);
+    }
+
+    Ok(set)
+}
+
+/// Apply each addition and subtraction to `model`, and return one per column that `set` doesn't
+/// name, with the column's whole expression.
+fn apply_arithmetic(
+    model: &mut (dyn Any + Send),
+    arithmetic: Vec<(&'static str, ApplyArithmetic)>,
+    set: &[&'static str],
+) -> Vec<Arithmetic> {
+    let mut applied: Vec<Arithmetic> = Vec::new();
+    for (column, apply) in arithmetic {
+        let current = match applied.iter().position(|earlier| earlier.column == column) {
+            Some(earlier) => applied.remove(earlier).expr,
+            None => col(column),
+        };
+        applied.push(apply(model, current));
+    }
+    applied.retain(|arithmetic| !set.contains(&arithmetic.column));
+
+    applied
 }
 
 impl<M: Model> std::fmt::Debug for UpdateBuilder<'_, M> {
@@ -373,24 +396,33 @@ impl<M: Model> IntoFuture for MassUpdateBuilder<M> {
             values,
             arithmetic,
         } = self;
-        let query = single_table(query);
-        Box::pin(async move {
-            let mut draft = Draft::default();
-            for value in values.resolve().await? {
-                value.put(&mut draft);
-            }
-            let mut values = draft.values();
-            for (column, apply, amount) in arithmetic {
-                let current = values.get(column).cloned().unwrap_or_else(|| col(column));
-                values = values.set(column, apply(current, amount));
-            }
-            if values.0.is_empty() {
-                return Ok(0);
-            }
+        let query = single_table(query.untyped(), M::META.table, M::META.key.name());
 
-            query.update_rows(values).await
-        })
+        Box::pin(update_matching(query, values.pending, arithmetic))
     }
+}
+
+/// Update the rows that `query` matches with `values`, then `arithmetic`. It names no model, so
+/// it compiles once for every model.
+async fn update_matching(
+    query: Builder,
+    values: Pending,
+    arithmetic: Vec<(&'static str, Operator, Expr)>,
+) -> Result<u64> {
+    let mut draft = ColumnValues::default();
+    for value in values.resolve().await? {
+        value.put(&mut draft);
+    }
+    let mut values = draft.values();
+    for (column, apply, amount) in arithmetic {
+        let current = values.get(column).cloned().unwrap_or_else(|| col(column));
+        values = values.set(column, apply(current, amount));
+    }
+    if values.0.is_empty() {
+        return Ok(0);
+    }
+
+    query.update_rows(values).await
 }
 
 impl<M: Model> std::fmt::Debug for MassUpdateBuilder<M> {
@@ -409,8 +441,8 @@ impl<M: Model> std::fmt::Debug for MassUpdateBuilder<M> {
 /// as to the join table of a `#[belongs_to_many]` relation's query, an ordering, a limit, and an
 /// offset move into the subquery. The subquery reads the keys through a derived table, since MySQL
 /// can't update a table that a subquery reads directly, as a self-relation's `has` does, and
-/// rejects a `LIMIT` directly inside `IN`.
-fn single_table<M: Model>(query: Builder<M>) -> Builder<M> {
+/// rejects a `LIMIT` directly inside `IN`. `table` is the model's table and `key` its key column.
+fn single_table(query: Builder, table: &'static str, key: &str) -> Builder {
     let select = &query.select;
     let filters_its_table = select.joins.is_empty()
         && !select.filter.iter().any(Condition::has_subquery)
@@ -420,11 +452,11 @@ fn single_table<M: Model>(query: Builder<M>) -> Builder<M> {
     if filters_its_table {
         return query;
     }
-    let key = format!("{}.{}", M::META.table, M::META.key.name());
-    let mut keys = query.retyped::<()>();
+    let key = format!("{table}.{key}");
+    let mut keys = query.clone();
     keys.select.columns = vec![col(key.as_str()).alias("laravel_key")];
     let keys = keys.wrapped("laravel_keys").select(["laravel_key"]);
-    query.reading(M::META.table).filter(col(key).is_in(keys))
+    query.reading(table).filter(col(key).is_in(keys))
 }
 
 /// Write the columns whose values differ from `before`, after the `updating` hook, with
@@ -456,7 +488,27 @@ pub(super) async fn save<M: Model>(
             (stamp.name, now)
         });
     let changes = changes.to(model.clone());
-    let mut values = changes.values();
+    let values = written(changes.iter().as_slice(), stamp, arithmetic);
+    query_of(model)
+        .called_at(location)
+        .untyped()
+        .filter(key_is::<M>(key))
+        .update_rows(values)
+        .await?;
+
+    fire(Updated {
+        model: model.clone(),
+        changes,
+    })
+    .await
+}
+
+/// The values that write `changes`, with `stamp`, the `updated_at` column and its time. A column
+/// of `arithmetic` is written as its expression, unless a hook changed the column's value.
+fn written(changes: &[Change], stamp: Option<(&'static str, Timestamp)>, arithmetic: Vec<Arithmetic>) -> Values {
+    let mut values = changes.iter().fold(Values::new(), |values, change| {
+        values.set(change.column, change.new.clone())
+    });
     if let Some((column, now)) = stamp {
         values = values.set(column, now);
     }
@@ -468,17 +520,8 @@ pub(super) async fn save<M: Model>(
             values = values.set(arithmetic.column, arithmetic.expr);
         }
     }
-    query_of(model)
-        .called_at(location)
-        .filter(key_is::<M>(key))
-        .update_rows(values)
-        .await?;
 
-    fire(Updated {
-        model: model.clone(),
-        changes,
-    })
-    .await
+    values
 }
 
 /// Update `model`'s row with `values`, as a query's `update_values` does.
@@ -541,7 +584,11 @@ impl<M: Model> Builder<M> {
     /// Fails like [`update`](Self::update), and when the database rejects a column or a value.
     #[track_caller]
     pub fn update_values(&self, values: Values) -> impl Future<Output = Result<u64>> + use<M> {
-        let query = single_table(self.clone().called_at(self.call_site()));
+        let query = single_table(
+            self.untyped().called_at(self.call_site()),
+            M::META.table,
+            M::META.key.name(),
+        );
         async move {
             if values.0.is_empty() {
                 return Ok(0);
@@ -569,7 +616,12 @@ impl<M: Model> Builder<M> {
     /// Fails when the query has a `having` or a union, or on query errors.
     #[track_caller]
     pub fn delete(&self) -> impl Future<Output = Result<u64>> + use<M> {
-        single_table(self.clone().called_at(self.call_site())).delete_rows()
+        single_table(
+            self.untyped().called_at(self.call_site()),
+            M::META.table,
+            M::META.key.name(),
+        )
+        .delete_rows()
     }
 
     /// Start an update that adds `amount` to `column` of every row the query matches, as

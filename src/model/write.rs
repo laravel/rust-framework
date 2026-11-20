@@ -1,12 +1,13 @@
 //! Writing models: the values that creates and updates set, `delete`, and the functions that find
 //! or create a row.
 
+use std::any::Any;
 use std::borrow::{Borrow, Cow};
 use std::marker::PhantomData;
 use std::panic::Location;
 
 use super::create::{CreateBuilder, IntoCreate, IntoRow, PASS_PARENTS};
-use super::lifecycle::{Deleted, Draft, Entries, fire};
+use super::lifecycle::{ColumnValues, Deleted, Draft, Entries, fire};
 use super::query::{__query, key_is, query_of, table_of};
 use super::update::Updates;
 use super::{Column, ColumnsOf, Model};
@@ -294,11 +295,53 @@ macro_rules! arithmetic_values {
 arithmetic_values!(i16, i32, i64, u16, u32, u64, f32, f64, Decimal);
 
 /// A column's value, before it resolves.
-struct Value<M> {
+struct Value {
     column: &'static str,
     /// Whether resolving the value creates a row, such as a `#[belongs_to]` parent.
     creates_row: bool,
-    value: BoxFuture<'static, Result<Box<dyn Assign<M>>>>,
+    value: BoxFuture<'static, Result<Box<dyn Assign>>>,
+}
+
+/// The values of [`Assignments`] without their model's type, so the code that resolves them
+/// compiles once instead of once per model.
+#[derive(Default)]
+pub(super) struct Pending(Vec<Value>);
+
+impl Pending {
+    /// Drop the values of the columns that `replaced` names, unresolved.
+    pub(super) fn forget(&mut self, replaced: &dyn Fn(&str) -> bool) {
+        self.0.retain(|value| !replaced(value.column));
+    }
+
+    /// Whether resolving a value creates a row, other than the values of the columns that
+    /// `replaced` names.
+    fn creates_rows(&self, replaced: &dyn Fn(&str) -> bool) -> bool {
+        self.0.iter().any(|value| value.creates_row && !replaced(value.column))
+    }
+
+    /// Resolve each value, in order.
+    pub(super) async fn resolve(self) -> Result<Vec<Box<dyn Assign>>> {
+        let mut resolved = Vec::with_capacity(self.0.len());
+        for value in self.0 {
+            resolved.push(value.value.await?);
+        }
+
+        Ok(resolved)
+    }
+
+    /// Values that `resolve` already resolved.
+    pub(super) fn resolved(values: Vec<Box<dyn Assign>>) -> Self {
+        Self(
+            values
+                .into_iter()
+                .map(|value| Value {
+                    column: value.column(),
+                    creates_row: false,
+                    value: Box::pin(async { Ok(value) }),
+                })
+                .collect(),
+        )
+    }
 }
 
 /// The column values that a create or an update sets, in the order the code set them. A later
@@ -307,21 +350,25 @@ struct Value<M> {
 pub struct Assignments<M> {
     /// Each column's value, which resolves when the write runs. A value that a later one replaces
     /// is dropped unresolved, so it creates no parent and hashes no password.
-    pending: Vec<Value<M>>,
+    pub(super) pending: Pending,
+    model: PhantomData<fn() -> M>,
     /// The columns of the [`Sometimes`] fields that the request left out, which a create names when
     /// it lacks a required column.
     pub(super) left_out: Vec<&'static str>,
 }
 
-/// A column's value, ready to insert into a draft or set on a model.
-pub(super) trait Assign<M>: Send {
+/// A column's value, ready to insert into a draft or set on a model. It doesn't name the model,
+/// so the code that holds and moves values compiles once instead of once per model.
+pub(super) trait Assign: Send {
     fn column(&self) -> &'static str;
 
-    fn duplicate(&self) -> Box<dyn Assign<M>>;
+    fn duplicate(&self) -> Box<dyn Assign>;
 
-    fn put(self: Box<Self>, draft: &mut Draft<M>);
+    /// Insert the value into the columns of its model's draft.
+    fn put(self: Box<Self>, draft: &mut ColumnValues);
 
-    fn apply(self: Box<Self>, model: &mut M);
+    /// Set the value on `model`, which is the value's model.
+    fn apply(self: Box<Self>, model: &mut (dyn Any + Send));
 }
 
 struct Assigned<M, C: ColumnsOf<M>> {
@@ -329,23 +376,26 @@ struct Assigned<M, C: ColumnsOf<M>> {
     value: C::Value,
 }
 
-impl<M: 'static, C: ColumnsOf<M>> Assign<M> for Assigned<M, C> {
+impl<M: 'static, C: ColumnsOf<M>> Assign for Assigned<M, C> {
     fn column(&self) -> &'static str {
         self.columns.__name()
     }
 
-    fn duplicate(&self) -> Box<dyn Assign<M>> {
+    fn duplicate(&self) -> Box<dyn Assign> {
         Box::new(Self {
             columns: self.columns,
             value: self.value.clone(),
         })
     }
 
-    fn put(self: Box<Self>, draft: &mut Draft<M>) {
-        self.columns.__put(self.value, draft);
+    fn put(self: Box<Self>, draft: &mut ColumnValues) {
+        let mut typed = Draft::of(std::mem::take(draft));
+        self.columns.__put(self.value, &mut typed);
+        *draft = typed.into_columns();
     }
 
-    fn apply(self: Box<Self>, model: &mut M) {
+    fn apply(self: Box<Self>, model: &mut (dyn Any + Send)) {
+        let model = model.downcast_mut().expect("a value is set on its own model");
         self.columns.__apply(self.value, model);
     }
 }
@@ -375,52 +425,29 @@ impl<M: Model> Assignments<M> {
         creates_row: bool,
     ) {
         let name = column.__name();
-        self.forget(&|replaced| replaced == name);
-        self.pending.push(Value {
+        self.pending.forget(&|replaced| replaced == name);
+        self.pending.0.push(Value {
             column: name,
             creates_row,
             value: Box::pin(async move {
                 let value = value.await?;
-                Ok(Box::new(Assigned { columns: column, value }) as Box<dyn Assign<M>>)
+                Ok(Box::new(Assigned { columns: column, value }) as Box<dyn Assign>)
             }),
         });
     }
 
-    /// Drop the values of the columns that `replaced` names, unresolved.
-    pub(super) fn forget(&mut self, replaced: &dyn Fn(&str) -> bool) {
-        self.pending.retain(|value| !replaced(value.column));
-    }
-
     /// Whether resolving a value creates a row, other than the values of the columns that
     /// `replaced` names.
-    pub(super) fn creates_rows(&self, replaced: impl Fn(&str) -> bool) -> bool {
-        self.pending
-            .iter()
-            .any(|value| value.creates_row && !replaced(value.column))
+    pub(super) fn creates_rows(&self, replaced: &dyn Fn(&str) -> bool) -> bool {
+        self.pending.creates_rows(replaced)
     }
 
-    /// Resolve each value, in order.
-    pub(super) async fn resolve(self) -> Result<Vec<Box<dyn Assign<M>>>> {
-        let mut resolved = Vec::with_capacity(self.pending.len());
-        for value in self.pending {
-            resolved.push(value.value.await?);
-        }
-
-        Ok(resolved)
-    }
-
-    /// Values that `resolve` already resolved.
-    pub(super) fn resolved(values: Vec<Box<dyn Assign<M>>>) -> Self {
+    /// Values that [`Pending::resolve`] already resolved.
+    pub(super) fn resolved(values: Vec<Box<dyn Assign>>) -> Self {
         Self {
-            pending: values
-                .into_iter()
-                .map(|value| Value {
-                    column: value.column(),
-                    creates_row: false,
-                    value: Box::pin(async { Ok(value) }),
-                })
-                .collect(),
+            pending: Pending::resolved(values),
             left_out: Vec::new(),
+            model: PhantomData,
         }
     }
 }
@@ -428,8 +455,9 @@ impl<M: Model> Assignments<M> {
 impl<M> Default for Assignments<M> {
     fn default() -> Self {
         Self {
-            pending: Vec::new(),
+            pending: Pending::default(),
             left_out: Vec::new(),
+            model: PhantomData,
         }
     }
 }
@@ -438,7 +466,7 @@ impl<M> std::fmt::Debug for Assignments<M> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Assignments")
-            .field("values", &self.pending.len())
+            .field("values", &self.pending.0.len())
             .finish()
     }
 }

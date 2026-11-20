@@ -98,14 +98,22 @@ pub trait Hooks: Sized + Send + Sync + 'static {
 pub struct Draft<M>(Entries<M>);
 
 /// Values for columns, by name, such as the foreign key that `create` through a relation sets.
-pub(crate) struct Entries<M>(Vec<Entry<M>>);
+pub(crate) struct Entries<M> {
+    columns: ColumnValues,
+    model: PhantomData<fn() -> M>,
+}
 
-struct Entry<M> {
+/// [`Entries`] without their model's type, so the code that reads and merges them compiles once
+/// instead of once per model.
+#[derive(Clone, Default)]
+pub(crate) struct ColumnValues(Vec<Entry>);
+
+#[derive(Clone)]
+struct Entry {
     column: &'static str,
     /// The Rust value, which `Draft::get` reads, or `()` when only the expression is known.
     value: Arc<dyn Any + Send + Sync>,
     expr: Expr,
-    model: PhantomData<fn() -> M>,
 }
 
 impl<M> Draft<M> {
@@ -114,7 +122,9 @@ impl<M> Draft<M> {
     /// `User::email.eq(email)`, and not when `col(..)` or `db::raw!` did.
     #[must_use]
     pub fn get<T: 'static>(&self, column: Column<M, T>) -> Option<&T> {
-        self.0.find(column.name()).and_then(|entry| entry.value.downcast_ref())
+        let entry = self.0.columns.find(column.name())?;
+
+        entry.value.downcast_ref()
     }
 
     /// Insert `value` into `column`, replacing a value the draft already has.
@@ -125,55 +135,72 @@ impl<M> Draft<M> {
         self.0.put(column.name(), value);
     }
 
-    pub(crate) fn values(&self) -> Values {
-        self.0.0.iter().fold(Values::new(), |values, entry| {
-            values.set(entry.column, entry.expr.clone())
-        })
+    pub(crate) fn of(columns: ColumnValues) -> Self {
+        Self(Entries::of(columns))
     }
 
-    /// Set each column of `entries`, replacing a column the draft already has.
-    pub(crate) fn merge(&mut self, entries: Entries<M>) {
-        self.0.extend(entries);
+    pub(crate) fn into_columns(self) -> ColumnValues {
+        self.0.columns
     }
 }
 
 impl<M> Entries<M> {
-    pub(crate) fn put<T: IntoExpr + Clone + Send + Sync + 'static>(&mut self, column: &'static str, value: T) {
-        self.insert(Entry {
-            column,
-            expr: value.clone().into_expr(),
-            value: Arc::new(value),
+    pub(crate) fn of(columns: ColumnValues) -> Self {
+        Self {
+            columns,
             model: PhantomData,
-        });
+        }
+    }
+
+    pub(crate) fn into_columns(self) -> ColumnValues {
+        self.columns
+    }
+
+    pub(crate) fn put<T: IntoExpr + Clone + Send + Sync + 'static>(&mut self, column: &'static str, value: T) {
+        let expr = value.clone().into_expr();
+        self.columns.put(column, expr, Some(Arc::new(value)));
     }
 
     /// Set `column` to `expr`, with `value`, its Rust value, when it's known.
     pub(crate) fn put_expr(&mut self, column: &'static str, expr: Expr, value: Option<Arc<dyn Any + Send + Sync>>) {
+        self.columns.put(column, expr, value);
+    }
+}
+
+impl ColumnValues {
+    /// The values to write, by column.
+    pub(crate) fn values(&self) -> Values {
+        self.0.iter().fold(Values::new(), |values, entry| {
+            values.set(entry.column, entry.expr.clone())
+        })
+    }
+
+    /// Set `column` to `expr`, with `value`, its Rust value, when it's known.
+    fn put(&mut self, column: &'static str, expr: Expr, value: Option<Arc<dyn Any + Send + Sync>>) {
         self.insert(Entry {
             column,
             value: value.unwrap_or_else(|| Arc::new(())),
             expr,
-            model: PhantomData,
         });
     }
 
-    /// Set each column of `entries`, replacing a column these entries already have.
-    pub(crate) fn extend(&mut self, entries: Self) {
-        for entry in entries.0 {
+    /// Set each column of `columns`, replacing a column these already have.
+    pub(crate) fn extend(&mut self, columns: Self) {
+        for entry in columns.0 {
             self.insert(entry);
         }
     }
 
-    /// Whether these entries set `column`.
+    /// Whether these set `column`.
     pub(crate) fn has(&self, column: &str) -> bool {
         self.find(column).is_some()
     }
 
-    fn find(&self, column: &str) -> Option<&Entry<M>> {
+    fn find(&self, column: &str) -> Option<&Entry> {
         self.0.iter().find(|entry| entry.column == column)
     }
 
-    fn insert(&mut self, entry: Entry<M>) {
+    fn insert(&mut self, entry: Entry) {
         match self.0.iter_mut().find(|existing| existing.column == entry.column) {
             Some(existing) => *existing = entry,
             None => self.0.push(entry),
@@ -183,8 +210,15 @@ impl<M> Entries<M> {
 
 /// What a create through a query sets: the columns of the relation the query belongs to, such as
 /// its foreign key, or nothing, because the query is a through relation's, which only reads.
-pub(crate) enum Creates<M> {
-    Sets(Entries<M>),
+pub(crate) struct Creates<M> {
+    columns: CreatedColumns,
+    model: PhantomData<fn() -> M>,
+}
+
+/// [`Creates`] without its model's type.
+#[derive(Clone)]
+pub(crate) enum CreatedColumns {
+    Sets(ColumnValues),
     /// The query of `relation`, a `#[has_many_through]` or `#[has_one_through]` relation, whose
     /// rows a create through `create_through`, the intermediate model's relation, sets up.
     ReadOnly {
@@ -194,13 +228,48 @@ pub(crate) enum Creates<M> {
 }
 
 impl<M> Creates<M> {
+    /// The columns of `entries`.
+    pub(crate) fn sets(entries: Entries<M>) -> Self {
+        Self::of(CreatedColumns::Sets(entries.columns))
+    }
+
+    /// Nothing, for the query of `relation`, which only reads.
+    pub(crate) const fn read_only(relation: &'static str, create_through: &'static str) -> Self {
+        Self::of(CreatedColumns::ReadOnly {
+            relation,
+            create_through,
+        })
+    }
+
+    const fn of(columns: CreatedColumns) -> Self {
+        Self {
+            columns,
+            model: PhantomData,
+        }
+    }
+
     /// Add what `other` sets, replacing a column these already set. A through relation's query
     /// can't create, whatever else it sets.
     pub(crate) fn extend(&mut self, other: Self) {
+        self.columns.extend(other.columns);
+    }
+
+    /// Whether a create through the query sets `column`.
+    pub(crate) fn has(&self, column: &str) -> bool {
+        self.columns.has(column)
+    }
+
+    pub(crate) fn into_columns(self) -> CreatedColumns {
+        self.columns
+    }
+}
+
+impl CreatedColumns {
+    fn extend(&mut self, other: Self) {
         match other {
             Self::Sets(other) => {
-                if let Self::Sets(entries) = self {
-                    entries.extend(other);
+                if let Self::Sets(columns) = self {
+                    columns.extend(other);
                 }
             }
             read_only @ Self::ReadOnly { .. } => *self = read_only,
@@ -209,16 +278,16 @@ impl<M> Creates<M> {
 
     /// Whether a create through the query sets `column`.
     pub(crate) fn has(&self, column: &str) -> bool {
-        matches!(self, Self::Sets(entries) if entries.has(column))
+        matches!(self, Self::Sets(columns) if columns.has(column))
     }
 
     /// The columns to set.
     ///
     /// # Errors
     /// Fails for a through relation's query, naming the relation that creates its rows.
-    pub(crate) fn columns(self, location: &'static Location<'static>) -> crate::Result<Entries<M>> {
+    pub(crate) fn columns(self, location: &'static Location<'static>) -> crate::Result<ColumnValues> {
         match self {
-            Self::Sets(entries) => Ok(entries),
+            Self::Sets(columns) => Ok(columns),
             Self::ReadOnly {
                 relation,
                 create_through,
@@ -232,30 +301,21 @@ impl<M> Creates<M> {
 
 impl<M> Default for Creates<M> {
     fn default() -> Self {
-        Self::Sets(Entries::default())
+        Self::of(CreatedColumns::Sets(ColumnValues::default()))
     }
 }
 
 impl<M> Clone for Creates<M> {
     fn clone(&self) -> Self {
-        match self {
-            Self::Sets(entries) => Self::Sets(entries.clone()),
-            Self::ReadOnly {
-                relation,
-                create_through,
-            } => Self::ReadOnly {
-                relation,
-                create_through,
-            },
-        }
+        Self::of(self.columns.clone())
     }
 }
 
 impl<M> fmt::Debug for Creates<M> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Sets(entries) => entries.fmt(formatter),
-            Self::ReadOnly { relation, .. } => formatter.debug_tuple("ReadOnly").field(relation).finish(),
+        match &self.columns {
+            CreatedColumns::Sets(columns) => columns.fmt(formatter),
+            CreatedColumns::ReadOnly { relation, .. } => formatter.debug_tuple("ReadOnly").field(relation).finish(),
         }
     }
 }
@@ -268,33 +328,29 @@ impl<M> Default for Draft<M> {
 
 impl<M> Default for Entries<M> {
     fn default() -> Self {
-        Self(Vec::new())
+        Self::of(ColumnValues::default())
     }
 }
 
 impl<M> Clone for Entries<M> {
     fn clone(&self) -> Self {
-        Self(
-            self.0
-                .iter()
-                .map(|entry| Entry {
-                    column: entry.column,
-                    value: Arc::clone(&entry.value),
-                    expr: entry.expr.clone(),
-                    model: PhantomData,
-                })
-                .collect(),
-        )
+        Self::of(self.columns.clone())
     }
 }
 
 impl<M> fmt::Debug for Draft<M> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
+        self.0.columns.fmt(formatter)
     }
 }
 
 impl<M> fmt::Debug for Entries<M> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.columns.fmt(formatter)
+    }
+}
+
+impl fmt::Debug for ColumnValues {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_list()

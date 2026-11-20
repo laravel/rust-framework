@@ -5,14 +5,14 @@ use std::panic::Location;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::factory::Scope;
-use super::lifecycle::{Created, Creates, Draft, Entries, fire};
+use super::lifecycle::{ColumnValues, Created, CreatedColumns, Creates, Draft, Entries, fire};
 use super::loaded::Slot;
 use super::morph::{IntoMorphParent, Morph, MorphField, MorphParent, MorphSlot};
 use super::query::{__query, on};
 use super::relation::{Relation, RelationQuery};
 use super::update::UpdateBuilder;
-use super::write::{Assignments, Columns, FillValue};
-use super::{Column, ColumnsOf, Field, Fill, ForeignKey, KeySource, Model, ModelKey, Timestamps};
+use super::write::{Assignments, Columns, FillValue, Pending};
+use super::{Column, ColumnsOf, Fill, ForeignKey, KeySource, Model, ModelKey, Timestamps};
 use crate::Result;
 use crate::db::{AnyConnection, AnyRow, Builder, Expr, IntoExpr, On, RowReader, Values};
 use futures_util::future::BoxFuture;
@@ -313,7 +313,7 @@ impl<M: Model> CreateBuilder<M> {
 
     /// Whether the create writes more than its row, so it runs in a transaction.
     fn writes_related(&self) -> bool {
-        self.values.creates_rows(|column| self.creates.has(column))
+        self.values.creates_rows(&|column| self.creates.has(column))
             || !self.after.is_empty()
             || !self.created.is_empty()
     }
@@ -337,7 +337,7 @@ impl<M: Model> CreateBuilder<M> {
         }
         let mut values = std::mem::take(&mut self.values);
         let left_out = std::mem::take(&mut values.left_out);
-        let values = values.resolve().await?;
+        let values = values.pending.resolve().await?;
         let mut update = Self::at(self.location);
         update.values = Assignments::resolved(values.iter().map(|value| value.duplicate()).collect());
         update.quietly = self.quietly;
@@ -371,16 +371,22 @@ impl<M: Model> CreateBuilder<M> {
             return Err(crate::error::fail(message).at(self.location));
         }
         self.reject_related(writer, fix)?;
-        let left_out = self.values.left_out.clone();
-        let draft = draft(self.attributes, self.values, self.creates, self.location).await?;
-        row(&draft, &left_out, self.location)
+        let Assignments { pending, left_out, .. } = self.values;
+        let columns = draft(
+            self.attributes.into_columns(),
+            pending,
+            self.creates.into_columns(),
+            self.location,
+        )
+        .await?;
+        row(&columns, &left_out, &Shape::of::<M>(), self.location)
     }
 
     /// Insert the row, then run what comes after, without a transaction of its own.
     pub(super) fn run(self) -> BoxFuture<'static, Result<M>> {
         let Self {
             attributes,
-            mut values,
+            values,
             creates,
             after,
             holds,
@@ -392,10 +398,11 @@ impl<M: Model> CreateBuilder<M> {
             location,
         } = self;
         let created = async move {
-            let left_out = std::mem::take(&mut values.left_out);
-            let mut draft = draft(attributes, values, creates, location).await?;
+            let Assignments { pending, left_out, .. } = values;
+            let columns = draft(attributes.into_columns(), pending, creates.into_columns(), location).await?;
+            let mut draft = Draft::of(columns);
             M::creating(&mut draft).await?;
-            let mut model = insert(draft, &left_out, on, location).await?;
+            let mut model = insert(draft, left_out, on, location).await?;
             for after in after {
                 after(&model).await?;
             }
@@ -416,23 +423,23 @@ impl<M: Model> CreateBuilder<M> {
     }
 }
 
-/// The columns to insert: `attributes`, replaced by `values`, replaced by `creates`.
-async fn draft<M: Model>(
-    attributes: Entries<M>,
-    mut values: Assignments<M>,
-    creates: Creates<M>,
+/// The columns to insert: `attributes`, replaced by `values`, replaced by `creates`. It names no
+/// model, so it compiles once for every model.
+async fn draft(
+    attributes: ColumnValues,
+    mut values: Pending,
+    creates: CreatedColumns,
     location: &'static Location<'static>,
-) -> Result<Draft<M>> {
+) -> Result<ColumnValues> {
     let creates = creates.columns(location)?;
     // The relation's values replace these, so they don't resolve, such as a parent that a
     // factory would create...
     values.forget(&|column| creates.has(column));
-    let mut draft = Draft::default();
-    draft.merge(attributes);
+    let mut draft = attributes;
     for value in values.resolve().await? {
         value.put(&mut draft);
     }
-    draft.merge(creates);
+    draft.extend(creates);
 
     Ok(draft)
 }
@@ -762,19 +769,17 @@ impl<M: Model> Builder<M> {
 /// [`Sometimes`](crate::validation::Sometimes) field the request left out, one of `left_out`, says so.
 async fn insert<M: Model>(
     draft: Draft<M>,
-    left_out: &[&'static str],
+    left_out: Vec<&'static str>,
     on: On,
     location: &'static Location<'static>,
 ) -> Result<M> {
-    let values = row(&draft, left_out, location)?;
     let mut query = __query::<M>().called_at(location);
     query.on = on;
     let (row, reader) = insert_row(
         query.model_rows(),
-        values,
-        M::META.key.name(),
-        M::META.key.expr(),
-        M::META.name,
+        draft.into_columns(),
+        left_out,
+        Shape::of::<M>(),
         location,
     )
     .await?;
@@ -784,16 +789,58 @@ async fn insert<M: Model>(
     Ok(model)
 }
 
-/// Insert `values` through `rows`, the query of a model's rows, and read the new row back by `key`,
-/// the model's key column, which is named `name`. It names no model, so it compiles once for every model.
+/// What an insert needs to know about a model, as values, so the code that inserts compiles once
+/// instead of once per model.
+struct Shape {
+    /// The model's name, for error messages.
+    model: &'static str,
+    /// The key column's name.
+    key: &'static str,
+    /// The key column, qualified by its table.
+    key_column: fn() -> Expr,
+    timestamps: Timestamps,
+    /// A key that the application generates, such as a new UUID, when the model has one.
+    generated_key: fn() -> Option<Expr>,
+    /// The required columns that a row's values leave out.
+    missing: fn(&Values) -> Vec<Required>,
+}
+
+/// A column that a create must set.
+struct Required {
+    name: &'static str,
+    /// Whether the column itself is required, rather than being a key that the create must give.
+    required: bool,
+    /// The `#[belongs_to]` relations that set the column.
+    relations: &'static [&'static str],
+}
+
+impl Shape {
+    fn of<M: Model>() -> Self {
+        Self {
+            model: M::META.name,
+            key: M::META.key.name(),
+            key_column: || M::META.key.expr(),
+            timestamps: Timestamps::of::<M>(),
+            generated_key: || match M::Key::source() {
+                KeySource::Generated(generated) => Some(generated.into_expr()),
+                KeySource::Database | KeySource::Input => None,
+            },
+            missing: missing_columns::<M>,
+        }
+    }
+}
+
+/// Insert the row of `columns` through `rows`, the query of a model's rows, and read the new row
+/// back by its key. It names no model, so it compiles once for every model.
 async fn insert_row(
     rows: Builder,
-    values: Values,
-    name: &'static str,
-    key: Expr,
-    model: &'static str,
+    columns: ColumnValues,
+    left_out: Vec<&'static str>,
+    shape: Shape,
     location: &'static Location<'static>,
 ) -> Result<(AnyRow, RowReader)> {
+    let values = row(&columns, &left_out, &shape, location)?;
+    let (name, model) = (shape.key, shape.model);
     if rows.on.connection()?.driver().returns_inserted_rows() {
         return rows.insert_returning(&values).await;
     }
@@ -806,47 +853,58 @@ async fn insert_row(
         None => rows.insert_get_id(values, name).await?.into_expr(),
     };
     rows.use_write_connection()
-        .filter(key.eq(inserted))
+        .filter((shape.key_column)().eq(inserted))
         .first_row()
         .await?
         .ok_or_else(|| crate::error::fail(format!("can't read the new `{model}` back by its key")).at(location))
 }
 
 /// The row that inserts `draft`, with the timestamps and a generated key.
-fn row<M: Model>(draft: &Draft<M>, left_out: &[&'static str], location: &'static Location<'static>) -> Result<Values> {
-    let mut values = draft.values();
-    Timestamps::of::<M>().inserting(std::slice::from_mut(&mut values));
-    let key = M::META.key.name();
-    let missing = missing_columns::<M>(&values);
+fn row(
+    columns: &ColumnValues,
+    left_out: &[&'static str],
+    shape: &Shape,
+    location: &'static Location<'static>,
+) -> Result<Values> {
+    let mut values = columns.values();
+    shape.timestamps.inserting(std::slice::from_mut(&mut values));
+    let missing = (shape.missing)(&values);
     if !missing.is_empty() {
-        return Err(crate::error::fail(missing_message(&missing, left_out)).at(location));
+        return Err(crate::error::fail(missing_message(shape.model, &missing, left_out)).at(location));
     }
-    if values.get(key).is_none()
-        && let KeySource::Generated(generated) = M::Key::source()
+    if values.get(shape.key).is_none()
+        && let Some(generated) = (shape.generated_key)()
     {
-        values = values.set(key, generated);
+        values = values.set(shape.key, generated);
     }
 
     Ok(values)
 }
 
 /// The required columns that `values` leaves out, and the key when the values must give it.
-fn missing_columns<M: Model>(values: &Values) -> Vec<&'static Field<M>> {
+fn missing_columns<M: Model>(values: &Values) -> Vec<Required> {
     let key = M::META.key.name();
     let key_required = matches!(M::Key::source(), KeySource::Input);
-    M::META
-        .columns
-        .iter()
-        .filter(|field| field.required || (key_required && field.name == key))
-        .filter(|field| values.get(field.name).is_none())
-        .collect()
+    let mut missing = Vec::new();
+    for field in M::META.columns {
+        let needed = field.required || (key_required && field.name == key);
+        if needed && values.get(field.name).is_none() {
+            missing.push(Required {
+                name: field.name,
+                required: field.required,
+                relations: field.relations,
+            });
+        }
+    }
+
+    missing
 }
 
 /// The error for a create without the `missing` columns. It names each as `column`, or as
 /// `relation` (or `column`) for a column that a `#[belongs_to]` relation sets, and names the
 /// required ones whose [`Sometimes`](crate::validation::Sometimes) field the request left out,
 /// one of `left_out`.
-fn missing_message<M: Model>(missing: &[&Field<M>], left_out: &[&str]) -> String {
+fn missing_message(model: &str, missing: &[Required], left_out: &[&str]) -> String {
     let columns: Vec<String> = missing
         .iter()
         .map(|field| match field.relations {
@@ -854,7 +912,7 @@ fn missing_message<M: Model>(missing: &[&Field<M>], left_out: &[&str]) -> String
             relations => format!("`{}` (or `{}`)", relations.join("` or `"), field.name),
         })
         .collect();
-    let message = format!("can't create a `{}` without {}", M::META.name, listed(&columns));
+    let message = format!("can't create a `{model}` without {}", listed(&columns));
     let left_out: Vec<String> = left_out
         .iter()
         .filter(|column| missing.iter().any(|field| field.required && field.name == **column))

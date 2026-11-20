@@ -1921,10 +1921,7 @@ where
     fn query(&self, parent: &P) -> Builder<N> {
         let mut query = self.related(parent.__connection().relate(__query::<N>()));
         if let Kind::Through(through) = &self.kind {
-            query.creates = Creates::ReadOnly {
-                relation: self.name,
-                create_through: through.second.name(),
-            };
+            query.creates = Creates::read_only(self.name, through.second.name());
         }
         let Some(key) = (self.parent_key)(parent) else {
             return query.filter(Condition::never());
@@ -1936,7 +1933,7 @@ where
                 (morph.fill)(&mut creates, morph.name);
             }
         }
-        query.creates.extend(Creates::Sets(creates));
+        query.creates.extend(Creates::sets(creates));
 
         query.filter(self.through_column().eq(key.clone()))
     }
