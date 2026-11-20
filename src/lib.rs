@@ -115,6 +115,8 @@ pub mod workflow;
 pub use axum;
 #[doc(inline)]
 pub use laravel_core::*;
+#[doc(inline)]
+pub use laravel_database::*;
 /// Embed a directory's files in the binary, relative to the crate's
 /// `Cargo.toml`, as an [`Embedded`](embed::Embedded): `laravel::embed!("resources/views")`.
 pub use laravel_rust_macros::embed;

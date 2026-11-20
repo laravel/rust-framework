@@ -1,53 +1,24 @@
-//! Database connections, raw SQL, and transactions.
-//!
-//! Most handlers read or write a few rows. This module runs that SQL on the connections your
-//! database configuration defines. [`query!`] binds the Rust values it captures as query parameters,
-//! [`table`] starts a [query builder](Builder), and [`transaction`] runs writes that must succeed or
-//! fail together. Each connection opens its pool on the first query, and a connection with read
-//! replicas sends reads to them. The [database guide](https://github.com/laravel/rust-framework/blob/1.x/docs/database.md)
-//! covers configuration and the common queries.
-//!
-//! ```no_run
-//! # async fn example() -> laravel::Result<()> {
-//! use laravel::db;
-//!
-//! let active = true;
-//! let users = db::query!("SELECT id, name FROM users WHERE active = {active}")
-//!     .select()
-//!     .await?;
-//!
-//! for user in users {
-//!     let name: String = user.try_get("name")?;
-//! }
-//!
-//! db::transaction(async |tx| {
-//!     db::query!(tx, "UPDATE accounts SET balance = balance - 25 WHERE id = 1").update().await?;
-//!     db::query!(tx, "UPDATE accounts SET balance = balance + 25 WHERE id = 2").update().await?;
-//!     Ok(())
-//! })
-//! .await?;
-//! # Ok(()) }
-//! ```
-//!
-//! [`default_connection`] and [`connection`] return an [`AnyConnection`], which works with every
-//! enabled driver. [`connection_for`] returns a [`Connection`] for one `SQLx` backend, for code that
-//! needs the native driver.
+//! Database connections and the query builder. `laravel::db` in the `laravel-rust` package documents them.
 
 mod backend;
 mod builder;
-pub(crate) use laravel_core::db::callbacks;
+#[doc(hidden)]
+pub use laravel_core::db::callbacks;
 mod connection;
 pub(crate) use laravel_core::db::defaults;
 mod diagnostics;
-pub(crate) mod identifier;
+#[doc(hidden)]
+pub mod identifier;
 mod literal;
-pub(crate) mod migrations;
+#[doc(hidden)]
+pub mod migrations;
 mod neutral;
 mod pools;
 mod query;
 pub(crate) use laravel_core::db::routing;
 pub mod schema;
-pub(crate) mod seeders;
+#[doc(hidden)]
+pub mod seeders;
 mod transaction;
 
 use std::collections::BTreeMap;
@@ -58,8 +29,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::Result;
 use crate::config::database::{ConnectionConfig, Database as DatabaseConfig};
-use crate::container::{Inject, Registrar};
-use crate::foundation::ServiceProvider;
+use crate::container::Inject;
 
 use self::diagnostics::Diagnostics;
 use self::migrations::refresh::Refresh;
@@ -1137,25 +1107,4 @@ pub fn listen(callback: impl Fn(&QueryInfo) + Send + Sync + 'static) {
 /// Panics outside an application context.
 pub async fn using_connection<F: Future>(name: impl Into<String>, future: F) -> F::Output {
     manager().using_connection(name, future).await
-}
-
-pub(crate) struct DatabaseServiceProvider;
-
-impl ServiceProvider for DatabaseServiceProvider {
-    fn register(&self, app: &mut Registrar) {
-        app.instance(DatabaseManager::new(
-            &app.config().database,
-            &app.config().app.base_path,
-        ));
-    }
-
-    async fn boot(&self, app: &crate::container::Container) -> Result<()> {
-        if app.built::<migrations::refresh::RefreshDatabase>().is_none() {
-            return Ok(());
-        }
-        let manager = app.resolve::<DatabaseManager>().await?;
-        let migrations = app.resolve::<Migrations>().await?;
-        let seed = app.built::<seeders::SeedOnce>().map(|seed| seed.0);
-        migrations::refresh::refresh(&manager, &migrations, seed).await
-    }
 }

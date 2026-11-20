@@ -144,6 +144,21 @@ pub struct Token {
     pub scopes: Vec<String>,
 }
 
+#[cfg(feature = "database")]
+impl crate::crypt::Encryptable for Token {
+    fn __encrypt(&self, encrypter: &crate::crypt::Encrypter) -> crate::Result<String> {
+        crate::crypt::__encrypt_json(self, encrypter)
+    }
+
+    fn __decrypt(payload: &str, encrypter: &crate::crypt::Encrypter) -> crate::Result<(Self, bool)> {
+        crate::crypt::__decrypt_json(payload, encrypter)
+    }
+
+    fn __same(&self, other: &Self) -> bool {
+        crate::crypt::__same_json(self, other)
+    }
+}
+
 impl fmt::Debug for Token {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Token")

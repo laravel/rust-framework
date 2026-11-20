@@ -1,0 +1,54 @@
+[package]
+name = "laravel-rust-database"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Internal crate of Laravel for Rust: database connections, the query builder, models, and pagination. Depend on `laravel-rust` instead"
+license = "MIT"
+repository = "https://github.com/laravel/rust-framework"
+publish = ["pilot"]
+
+# Every crate of the framework is the `laravel` library, so type names, log targets, and the paths in compiler errors
+# read `laravel::…` wherever the code lives.
+[lib]
+doc = false
+doctest = false
+
+[features]
+inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia"]
+database = ["dep:sqlx", "dep:sqlx-core", "dep:chrono", "dep:fake", "laravel_core/database"]
+database-sqlite = ["database", "sqlx/sqlite", "laravel_core/database-sqlite"]
+database-postgres = ["database", "sqlx/postgres", "laravel_core/database-postgres"]
+database-mysql = ["database", "sqlx/mysql", "laravel_core/database-mysql"]
+
+[dependencies]
+inertia-laravel-rust = { path = "../../../inertia-laravel-rust", version = "0.1.0", registry = "pilot", default-features = false, optional = true }
+laravel_core = { package = "laravel-rust-core", path = "../core", version = "0.1.0", registry = "pilot", default-features = false }
+laravel-rust-macros = { path = "../../macros", version = "0.1.0", registry = "pilot" }
+anyhow = "1"
+async-stream = { version = "0.3" }
+base64 = "0.23"
+bigdecimal = { version = "0.4", default-features = false, features = ["std", "serde"] }
+chrono = { version = "0.4", optional = true, default-features = false, features = ["std"] }
+fake = { version = "5.1", optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.4"
+hex = "0.4"
+http = "1"
+inventory = "0.3"
+jiff = { version = "1.0.0", features = ["serde", "tzdb-bundle-always"] }
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+serde_urlencoded = "0.7"
+sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "chrono", "bigdecimal", "uuid", "json"] }
+sqlx-core = { version = "0.9", optional = true, default-features = false }
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+url = "2"
+ulid = { version = "1", default-features = false, features = ["std", "serde"] }
+uuid = { version = "1", default-features = false, features = ["std", "serde"] }
+
+[lints.rust]
+missing_debug_implementations = "warn"

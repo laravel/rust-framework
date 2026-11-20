@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
-use super::{__query, Changes, Created, Deleted, Model, Updated};
+use super::{__Models, __query, Changes, Created, Deleted, Model, Updated};
 use crate::Result;
 use crate::queue::__queueable::{
     self as queueable, __undecodable, DefaultKind, Field, Fields, Group, ModelField, ModelKind, ModelRows, Pending,
@@ -29,15 +29,6 @@ impl<M: Model> Default for Rows<M> {
             optional: Vec::new(),
             found: HashMap::new(),
         }
-    }
-}
-
-impl<M: Model> Rows<M> {
-    fn get(&self, key: &M::Key) -> M {
-        self.found
-            .get(key)
-            .cloned()
-            .expect("the rows hold every key a model field decoded")
     }
 }
 
@@ -87,64 +78,26 @@ fn record<'a, M: Model>(rows: &mut ModelRows, models: impl IntoIterator<Item = &
     }
 }
 
-fn require<M: Model>(rows: &mut ModelRows, keys: impl IntoIterator<Item = M::Key>) {
-    rows.group::<Rows<M>>().required.extend(keys);
-}
-
-impl<M: Model> ModelField<M> for Field<M> {
-    fn store(&self, model: &M, name: &str, rows: &mut ModelRows) -> Result<serde_json::Value> {
-        record(rows, [model]);
-        key(model, name)
+impl<T: __Models> ModelField<T> for Field<T> {
+    fn store(&self, value: &T, name: &str, rows: &mut ModelRows) -> Result<serde_json::Value> {
+        record(rows, value.models());
+        value.store(|model| key(model, name))
     }
 
-    fn collect(&self, stored: Option<serde_json::Value>, name: &str, rows: &mut ModelRows) -> Result<Pending<M>> {
-        let key: M::Key = parse(stored, name)?;
-        require::<M>(rows, [key.clone()]);
-
-        Ok(Pending::models(move |rows| rows.loaded::<Rows<M>>().get(&key)))
-    }
-}
-
-impl<M: Model> ModelField<Option<M>> for Field<Option<M>> {
-    fn store(&self, model: &Option<M>, name: &str, rows: &mut ModelRows) -> Result<serde_json::Value> {
-        record(rows, model);
-        model
-            .as_ref()
-            .map_or(Ok(serde_json::Value::Null), |model| key(model, name))
-    }
-
-    fn collect(
-        &self,
-        stored: Option<serde_json::Value>,
-        name: &str,
-        rows: &mut ModelRows,
-    ) -> Result<Pending<Option<M>>> {
-        let key: Option<M::Key> = parse(Some(stored.unwrap_or_default()), name)?;
-        require::<M>(rows, key.clone());
+    fn collect(&self, stored: Option<serde_json::Value>, name: &str, rows: &mut ModelRows) -> Result<Pending<T>> {
+        let stored = match T::OPTIONAL {
+            true => Some(stored.unwrap_or_default()),
+            false => stored,
+        };
+        let keys: T::Keys = parse(stored, name)?;
+        let group = rows.group::<Rows<T::Model>>();
+        match T::REQUIRED {
+            true => group.required.extend(T::keys(&keys)),
+            false => group.optional.extend(T::keys(&keys)),
+        }
 
         Ok(Pending::models(move |rows| {
-            key.map(|key| rows.loaded::<Rows<M>>().get(&key))
-        }))
-    }
-}
-
-impl<M: Model> ModelField<Vec<M>> for Field<Vec<M>> {
-    fn store(&self, models: &Vec<M>, name: &str, rows: &mut ModelRows) -> Result<serde_json::Value> {
-        record(rows, models);
-        models
-            .iter()
-            .map(|model| key(model, name))
-            .collect::<Result<_>>()
-            .map(serde_json::Value::Array)
-    }
-
-    fn collect(&self, stored: Option<serde_json::Value>, name: &str, rows: &mut ModelRows) -> Result<Pending<Vec<M>>> {
-        let keys: Vec<M::Key> = parse(stored, name)?;
-        rows.group::<Rows<M>>().optional.extend(keys.clone());
-
-        Ok(Pending::models(move |rows| {
-            let rows = rows.loaded::<Rows<M>>();
-            keys.iter().filter_map(|key| rows.found.get(key).cloned()).collect()
+            T::restore(keys, &rows.loaded::<Rows<T::Model>>().found)
         }))
     }
 }

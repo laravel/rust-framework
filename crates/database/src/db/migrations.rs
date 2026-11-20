@@ -19,11 +19,12 @@
 //! }
 //! ```
 
-pub(in crate::db) mod commands;
-mod database;
+#[doc(hidden)]
+pub mod database;
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 mod missing_database;
-pub(crate) mod refresh;
+#[doc(hidden)]
+pub mod refresh;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -33,8 +34,6 @@ use std::pin::Pin;
 use self::missing_database::MissingDatabase;
 use super::{AnyConnection, AnyTransaction};
 use crate::Result;
-
-pub(crate) use commands::register as register_commands;
 
 /// The migrations an application runs, in name order.
 ///
@@ -87,7 +86,8 @@ impl Migrations {
         }
     }
 
-    pub(crate) fn validate(&self) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn validate(&self) -> Result<(), String> {
         let mut names = BTreeSet::new();
         let duplicates: BTreeSet<_> = self
             .migrations
@@ -106,7 +106,8 @@ impl Migrations {
         }
     }
 
-    fn by_name(&self) -> BTreeMap<&'static str, &Migration> {
+    #[doc(hidden)]
+    pub fn by_name(&self) -> BTreeMap<&'static str, &Migration> {
         self.migrations
             .iter()
             .map(|migration| (migration.name, migration))
@@ -144,15 +145,21 @@ pub enum Step {
 }
 
 /// A row of the `migrations` table.
-struct Ran {
-    name: String,
-    batch: i64,
+#[doc(hidden)]
+pub struct Ran {
+    #[doc(hidden)]
+    pub name: String,
+    #[doc(hidden)]
+    pub batch: i64,
 }
 
 /// Runs migrations on one connection and records them in its `migrations` table.
-struct Migrator<'m> {
-    connection: AnyConnection,
-    migrations: &'m Migrations,
+#[doc(hidden)]
+pub struct Migrator<'m> {
+    #[doc(hidden)]
+    pub connection: AnyConnection,
+    #[doc(hidden)]
+    pub migrations: &'m Migrations,
 }
 
 impl<'m> Migrator<'m> {
@@ -177,7 +184,8 @@ impl<'m> Migrator<'m> {
 
     /// The connection's database, when it doesn't exist, as on a new machine.
     #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
-    async fn missing_database(&self) -> Result<Option<MissingDatabase>> {
+    #[doc(hidden)]
+    pub async fn missing_database(&self) -> Result<Option<MissingDatabase>> {
         let Err(error) = self.table_exists().await else {
             return Ok(None);
         };
@@ -189,7 +197,8 @@ impl<'m> Migrator<'m> {
 
     /// Run the pending migrations in one batch, after the latest, calling `starting` with each
     /// one's name before it runs. Returns how many ran.
-    async fn migrate(&self, mut starting: impl FnMut(&str)) -> Result<usize> {
+    #[doc(hidden)]
+    pub async fn migrate(&self, mut starting: impl FnMut(&str)) -> Result<usize> {
         self.create_table().await?;
         let ran = self.ran().await?;
         let pending = self.pending(&ran);
@@ -202,7 +211,8 @@ impl<'m> Migrator<'m> {
     }
 
     /// The recorded migrations, oldest first. Without a `migrations` table, nothing has run.
-    async fn ran(&self) -> Result<Vec<Ran>> {
+    #[doc(hidden)]
+    pub async fn ran(&self) -> Result<Vec<Ran>> {
         if !self.table_exists().await? {
             return Ok(Vec::new());
         }

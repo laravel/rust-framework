@@ -2,3 +2,4 @@
 
 pub mod status;
 pub mod url;
+pub use ::http::StatusCode;

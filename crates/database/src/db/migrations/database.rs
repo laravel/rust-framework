@@ -8,7 +8,8 @@ use crate::db::{AnyConnection, Driver};
 
 /// Drop every view and table in the connection's database, including those no migration created.
 /// Foreign keys between the tables don't stop the drop.
-pub(super) async fn drop_all(connection: &AnyConnection) -> Result<()> {
+#[doc(hidden)]
+pub async fn drop_all(connection: &AnyConnection) -> Result<()> {
     let (views, tables) = objects(connection).await?;
     let mut statements = Vec::new();
     if !views.is_empty() {

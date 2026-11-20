@@ -89,7 +89,8 @@ impl AnyConnection {
 /// [`db::table`](table) has no model, so it maps rows into the type each terminal method names.
 #[must_use = "a query does nothing until it runs"]
 pub struct Builder<M = ()> {
-    pub(crate) on: On,
+    #[doc(hidden)]
+    pub on: On,
     pub(crate) select: Select,
     use_write_connection: bool,
     /// The application call site that queries report, when it isn't where the query runs.
@@ -130,7 +131,8 @@ impl<M> fmt::Debug for Builder<M> {
 
 /// Where a query runs.
 #[derive(Clone, Debug)]
-pub(crate) enum On {
+#[doc(hidden)]
+pub enum On {
     /// Resolve the default connection when the query runs.
     Default,
     /// Resolve the named connection when the query runs.
@@ -255,7 +257,8 @@ impl Builder {
 }
 
 impl<M> Builder<M> {
-    pub(crate) fn new(on: On, from: Source) -> Self {
+    #[doc(hidden)]
+    pub fn new(on: On, from: Source) -> Self {
         Self {
             on,
             select: Select::new(from),

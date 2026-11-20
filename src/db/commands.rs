@@ -5,14 +5,16 @@ use std::io::Write;
 use comfy_table::Cell;
 use regex::Regex;
 
-use super::database::drop_all;
-use super::{Migrations, Migrator};
+use super::Migrations;
+use super::migrations::Migrator;
+use super::migrations::database::drop_all;
+use super::seed;
 use crate::Result;
 use crate::console::theme::Tone;
 use crate::console::{Commands, Console, clap};
 use crate::container::Inject;
 use crate::db::DatabaseManager;
-use crate::db::seeders::{self, Seeders};
+use crate::db::seeders::Seeders;
 use crate::str::Str;
 
 pub(crate) fn register(commands: &mut Commands) {
@@ -157,7 +159,7 @@ impl Migrate {
             }
             migrate(&migrator, console).await?;
             if let Some(seeder) = seeder {
-                seeders::seed(seeder, console).await?;
+                seed::seed(seeder, console).await?;
             }
             Ok(0)
         })
@@ -202,7 +204,7 @@ impl Fresh {
             drop_all(&migrator.connection).await?;
             migrate(&migrator, console).await?;
             if let Some(seeder) = seeder {
-                seeders::seed(seeder, console).await?;
+                seed::seed(seeder, console).await?;
             }
             Ok(0)
         })
@@ -223,7 +225,7 @@ struct SeedAfter {
 
 impl SeedAfter {
     /// The seeder to run, looked up before anything connects, so a misspelled name fails first.
-    fn seeder(&self, seeders: &Seeders) -> Result<Option<&'static seeders::__Seeder>> {
+    fn seeder(&self, seeders: &Seeders) -> Result<Option<&'static super::__Seeder>> {
         match (self.seed, self.seeder.as_deref()) {
             (false, None) => Ok(None),
             (_, name) => seeders.find(name).map(Some),

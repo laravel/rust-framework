@@ -744,6 +744,7 @@ async fn values_of<M: Model>(rows: Vec<CreateBuilder<M>>, writer: &str) -> Resul
     Ok(values)
 }
 
-pub(super) fn key_of<M: Model>(model: &M) -> M::Key {
+#[doc(hidden)]
+pub fn key_of<M: Model>(model: &M) -> M::Key {
     M::META.key.get(model).clone()
 }

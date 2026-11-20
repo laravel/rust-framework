@@ -46,7 +46,8 @@ impl __Connection {
     }
 
     /// The name of the connection the model was read from, if it was read from a named one.
-    pub(crate) fn name(&self) -> Option<&str> {
+    #[doc(hidden)]
+    pub fn name(&self) -> Option<&str> {
         self.0.as_deref()
     }
 
@@ -108,7 +109,8 @@ pub(crate) fn table_of<M: Model>() -> Builder {
 }
 
 /// A query of `M` on the connection `model` was read from, for the model's own writes and reloads.
-pub(crate) fn query_of<M: Model>(model: &M) -> Builder<M> {
+#[doc(hidden)]
+pub fn query_of<M: Model>(model: &M) -> Builder<M> {
     let mut query = __query::<M>();
     if let Some(name) = &model.__connection().0 {
         query.on = On::Named(name.to_string());
@@ -147,7 +149,8 @@ fn select_joined_orders<M: Model>(query: &mut Builder<M>) {
 }
 
 /// The condition that matches the row with `key`.
-pub(crate) fn key_is<M: Model>(key: impl IntoExpr) -> Condition {
+#[doc(hidden)]
+pub fn key_is<M: Model>(key: impl IntoExpr) -> Condition {
     M::META.key.expr().eq(key)
 }
 

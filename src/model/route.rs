@@ -5,7 +5,7 @@ use std::any::{Any, TypeId};
 use axum::http::request::Parts;
 use futures_util::future::BoxFuture;
 
-use super::query::__query;
+use super::__query;
 use super::{AnyRelation, Column, Model};
 use crate::Result;
 use crate::db::{Builder, Condition, IntoExpr, col};

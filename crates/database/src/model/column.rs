@@ -109,7 +109,8 @@ impl<M, T> Column<M, T> {
     }
 
     /// The model's value of this column.
-    pub(crate) fn get<'a>(&self, model: &'a M) -> &'a T {
+    #[doc(hidden)]
+    pub fn get<'a>(&self, model: &'a M) -> &'a T {
         (self.get)(model)
     }
 

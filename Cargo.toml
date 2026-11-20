@@ -54,17 +54,17 @@ default = ["inertia", "minijinja"]
 ## S3-compatible object storage, with the AWS default credential chain.
 s3 = ["dep:aws-sdk-s3", "dep:aws-config", "dep:aws-smithy-http-client"]
 ## First-party Inertia support: `laravel::inertia`.
-inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia"]
+inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia", "laravel_database/inertia"]
 ## The built-in view engine: MiniJinja, for `.html` views in Jinja's syntax.
 minijinja = ["dep:minijinja"]
 ## Named, lazy database connections: `laravel::db`. Enable it through a driver feature below.
-database = ["dep:sqlx", "dep:sqlx-core", "dep:chrono", "dep:fake", "laravel_core/database"]
+database = ["dep:sqlx", "dep:sqlx-core", "dep:chrono", "dep:fake", "laravel_core/database", "laravel_database/database"]
 ## SQLite database connections.
-database-sqlite = ["database", "sqlx/sqlite", "laravel_core/database-sqlite"]
+database-sqlite = ["database", "sqlx/sqlite", "laravel_core/database-sqlite", "laravel_database/database-sqlite"]
 ## PostgreSQL database connections.
-database-postgres = ["database", "sqlx/postgres", "laravel_core/database-postgres"]
+database-postgres = ["database", "sqlx/postgres", "laravel_core/database-postgres", "laravel_database/database-postgres"]
 ## MySQL and MariaDB database connections.
-database-mysql = ["database", "sqlx/mysql", "laravel_core/database-mysql"]
+database-mysql = ["database", "sqlx/mysql", "laravel_core/database-mysql", "laravel_database/database-mysql"]
 ## Named, lazy Redis connections: `laravel::redis`, and the `redis` cache store, session driver and queue driver.
 redis = ["dep:redis", "laravel_core/redis"]
 ## Queue connections on Amazon SQS and Laravel Cloud's managed queues: the `sqs` and `cloud` queue drivers.
@@ -75,6 +75,7 @@ ses = ["dep:aws-config", "dep:aws-sdk-sesv2", "dep:aws-smithy-http-client"]
 opentelemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "laravel_core/opentelemetry"]
 
 [dependencies]
+laravel_database = { package = "laravel-rust-database", path = "crates/database", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_core = { package = "laravel-rust-core", path = "crates/core", version = "0.1.0", registry = "pilot", default-features = false }
 aes = "0.9"
 aes-gcm = "0.11"

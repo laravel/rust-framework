@@ -33,7 +33,8 @@ use crate::db::{AnyConnection, Backend, DatabaseManager, Entry};
 /// database when the application boots.
 ///
 /// [`ApplicationBuilder::refresh_database`]: crate::foundation::ApplicationBuilder::refresh_database
-pub(crate) struct RefreshDatabase;
+#[doc(hidden)]
+pub struct RefreshDatabase;
 
 /// The connection a test refreshes, and the slot it borrowed. An in-memory database has no slot.
 pub(in crate::db) struct Refresh {
@@ -85,11 +86,8 @@ impl Refresh {
 /// Refresh the default connection's database for a test: borrow a slot, switch every connection
 /// to the test's pools, and claim the slot, rebuilding it first when it needs that. With a
 /// `seed_once` seeder, the slots are the seeder's own, and a rebuild seeds them.
-pub(in crate::db) async fn refresh(
-    manager: &DatabaseManager,
-    migrations: &Migrations,
-    seed: Option<&__Seeder>,
-) -> Result<()> {
+#[doc(hidden)]
+pub async fn refresh(manager: &DatabaseManager, migrations: &Migrations, seed: Option<&__Seeder>) -> Result<()> {
     let name = manager.default_connection_name();
     let entry = manager.entry(&name)?;
     let slot = Slot::lease(&entry, migrations.unit_tests, seed.map(|seed| seed.name))?;

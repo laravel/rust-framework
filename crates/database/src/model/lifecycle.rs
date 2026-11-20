@@ -348,7 +348,8 @@ pub struct Change {
 
 impl<M: Model> Changes<M> {
     /// The columns whose values in `after` differ from `before`.
-    pub(crate) fn between(before: M, after: M) -> Self {
+    #[doc(hidden)]
+    pub fn between(before: M, after: M) -> Self {
         let changes = M::META
             .columns
             .iter()
@@ -366,7 +367,8 @@ impl<M: Model> Changes<M> {
     }
 
     /// The changed columns a queued `Updated` event stored.
-    pub(super) const fn columns_only(columns: Vec<&'static str>) -> Self {
+    #[doc(hidden)]
+    pub const fn columns_only(columns: Vec<&'static str>) -> Self {
         Self(Recorded::Columns(columns))
     }
 
@@ -466,7 +468,8 @@ impl<M> Changes<M> {
         }
     }
 
-    pub(crate) fn values(&self) -> Values {
+    #[doc(hidden)]
+    pub fn values(&self) -> Values {
         self.iter().fold(Values::new(), |values, change| {
             values.set(change.column, change.new.clone())
         })

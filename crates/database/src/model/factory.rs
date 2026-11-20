@@ -32,7 +32,8 @@ use crate::hash::PasswordHash;
 /// What factories keep for one application: the values that `unique()` gave out, and the hashes
 /// of the passwords that definitions set.
 #[derive(Debug, Default)]
-pub(crate) struct Factories {
+#[doc(hidden)]
+pub struct Factories {
     pub(crate) unique: Arc<UniqueValues>,
     passwords: Mutex<HashMap<String, Arc<OnceCell<PasswordHash>>>>,
 }

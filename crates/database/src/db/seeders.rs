@@ -10,14 +10,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::UnboundedSender;
 
 use super::DatabaseManager;
-use super::migrations::commands::{confirmed, on_database};
 use crate::Result;
-use crate::console::theme::elapsed;
-use crate::console::{Commands, Console, clap};
-use crate::container::Inject;
 
 /// A seeder, registered by [`#[seeder]`](crate::db::seeder) for discovery.
 #[doc(hidden)]
@@ -75,7 +71,8 @@ impl Seeders {
     }
 
     /// Fails when two seeders share a name, or more than one is the default.
-    pub(crate) fn validate(&self) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn validate(&self) -> Result<(), String> {
         if let Some(conflict) = self.conflicts.first() {
             return Err(conflict.clone());
         }
@@ -95,7 +92,8 @@ impl Seeders {
     }
 
     /// The seeder named `name`, or the default seeder without one.
-    pub(crate) fn find(&self, name: Option<&str>) -> Result<&'static __Seeder> {
+    #[doc(hidden)]
+    pub fn find(&self, name: Option<&str>) -> Result<&'static __Seeder> {
         let found = match name {
             Some(name) => self.seeders.get(name),
             None => self.seeders.values().find(|seeder| seeder.default),
@@ -126,10 +124,14 @@ struct Run {
 }
 
 /// A seeder that finished, for the console to show.
-pub(crate) struct Finished {
-    name: &'static str,
-    duration: Duration,
-    failed: bool,
+#[doc(hidden)]
+pub struct Finished {
+    #[doc(hidden)]
+    pub name: &'static str,
+    #[doc(hidden)]
+    pub duration: Duration,
+    #[doc(hidden)]
+    pub failed: bool,
 }
 
 /// Run a seeder's body once per run, muting model events if it asked to. Outside a run, such as when
@@ -175,7 +177,8 @@ pub async fn __seed(name: &'static str, without_events: bool, body: impl Future<
 ///
 /// The seeder's future is boxed, because seeders' futures are large in debug builds, and a run nests
 /// inside the boot, command, and test futures, which a test thread's 2 MiB stack can't hold.
-pub(crate) async fn run(
+#[doc(hidden)]
+pub async fn run(
     seeder: BoxFuture<'static, Result<()>>,
     ran: BTreeSet<String>,
     finished: Option<UnboundedSender<Finished>>,
@@ -198,7 +201,8 @@ pub(crate) async fn run(
 ///
 /// Fails without [`refresh_database`](crate::foundation::ApplicationBuilder::refresh_database), so a
 /// test never seeds a development database, or when the seeder fails.
-pub(crate) async fn seed_test(manager: &DatabaseManager, seeder: BoxFuture<'static, Result<()>>) -> Result<()> {
+#[doc(hidden)]
+pub async fn seed_test(manager: &DatabaseManager, seeder: BoxFuture<'static, Result<()>>) -> Result<()> {
     let Some(seeded) = manager.seeded() else {
         return Err(crate::error::fail(
             "seeding a test needs `refresh_database`, so it can't write to your development database",
@@ -209,7 +213,8 @@ pub(crate) async fn seed_test(manager: &DatabaseManager, seeder: BoxFuture<'stat
 }
 
 /// The registration of a [`#[seeder]`](crate::db::seeder) function, found by its type.
-pub(crate) fn registered<S>(_: &S) -> Option<&'static __Seeder> {
+#[doc(hidden)]
+pub fn registered<S>(_: &S) -> Option<&'static __Seeder> {
     let path = std::any::type_name::<S>();
     inventory::iter::<__Seeder>
         .into_iter()
@@ -218,64 +223,5 @@ pub(crate) fn registered<S>(_: &S) -> Option<&'static __Seeder> {
 
 /// The seeder that seeds each test database once, set by
 /// [`ApplicationBuilder::seed_once`](crate::foundation::ApplicationBuilder::seed_once).
-pub(crate) struct SeedOnce(pub(crate) &'static __Seeder);
-
-pub(crate) fn register(commands: &mut Commands) {
-    commands.add::<Seed>();
-}
-
-/// Seed the database.
-#[derive(clap::Parser)]
-#[command(name = "db:seed")]
-struct Seed {
-    /// The seeder to run, instead of the default.
-    seeder: Option<String>,
-    /// The database connection to use.
-    #[arg(long, value_name = "CONNECTION")]
-    database: Option<String>,
-    /// Run without asking for confirmation in production.
-    #[arg(long)]
-    force: bool,
-}
-
-#[crate::console::command]
-impl Seed {
-    async fn handle(
-        self,
-        manager: Inject<DatabaseManager>,
-        seeders: Inject<Seeders>,
-        console: &mut Console,
-    ) -> Result<u8> {
-        let seeder = seeders.find(self.seeder.as_deref())?;
-        if let Some(database) = &self.database {
-            manager.connection(database)?;
-        }
-        if !confirmed(self.force, console).await? {
-            return Ok(1);
-        }
-
-        on_database(&manager, self.database, seed(seeder, console))
-            .await
-            .map(|()| 0)
-    }
-}
-
-/// Run a seeder for a console command, with a line for it and each seeder it calls as each finishes.
-pub(crate) async fn seed(seeder: &'static __Seeder, console: &mut Console) -> Result<()> {
-    let (sender, mut receiver) = unbounded_channel();
-    let seeding = run((seeder.run)(), BTreeSet::new(), Some(sender));
-    let showing = async {
-        while let Some(finished) = receiver.recv().await {
-            let duration = console.muted(&elapsed(finished.duration));
-            match finished.failed {
-                false => console.success(format!("{}  {duration}", finished.name)),
-                true => console.error(format!("{} failed  {duration}", finished.name)),
-            }
-        }
-    };
-    let (seeded, ()) = tokio::join!(seeding, showing);
-    seeded?;
-
-    console.success("Database seeded.");
-    Ok(())
-}
+#[doc(hidden)]
+pub struct SeedOnce(pub &'static __Seeder);

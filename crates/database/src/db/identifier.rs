@@ -1,7 +1,8 @@
 use super::Driver;
 
 /// Quote an identifier, optionally schema-qualified, for the driver. Check it with [`is_identifier_path`] first.
-pub(crate) fn quote(driver: Driver, identifier: &str) -> String {
+#[doc(hidden)]
+pub fn quote(driver: Driver, identifier: &str) -> String {
     let mut quoted = String::with_capacity(identifier.len() + 2);
     for (index, part) in identifier.split('.').enumerate() {
         if index > 0 {
@@ -84,7 +85,8 @@ pub(crate) fn push_quoted(sql: &mut String, driver: Driver, name: &str) {
     sql.push(quote);
 }
 
-pub(crate) fn is_identifier_path(table: &str) -> bool {
+#[doc(hidden)]
+pub fn is_identifier_path(table: &str) -> bool {
     let is_identifier = |part: &str| {
         part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')

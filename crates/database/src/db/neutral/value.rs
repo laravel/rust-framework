@@ -98,7 +98,8 @@ impl Value<'_> {
     }
 
     /// Copy borrowed text, bytes, and decimals, so the value can outlive what it borrowed.
-    pub(crate) fn into_owned(self) -> Value<'static> {
+    #[doc(hidden)]
+    pub fn into_owned(self) -> Value<'static> {
         match self {
             Self::Boolean(value) => Value::Boolean(value),
             Self::SmallInteger(value) => Value::SmallInteger(value),

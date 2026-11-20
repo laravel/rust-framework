@@ -215,7 +215,6 @@ encrypted_as_json! {
         V: Serialize + DeserializeOwned + Clone + Send + Sync + 'static,
     ] BTreeMap<K, V>;
     [] serde_json::Value;
-    [] crate::auth::social::Token;
 }
 
 impl<T> Nullable for Encrypted<T> {
