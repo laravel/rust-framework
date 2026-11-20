@@ -162,15 +162,15 @@ pub struct Providers(Vec<Provider>);
 pub(super) fn framework() -> Providers {
     let mut providers = Providers::default();
     providers.add(super::commands::ConsoleServiceProvider);
-    providers.add(crate::view::ViewServiceProvider);
+    providers.add(super::providers::ViewServiceProvider);
     #[cfg(feature = "database")]
     providers.add(crate::db::DatabaseServiceProvider);
     #[cfg(feature = "redis")]
     providers.add(RedisServiceProvider);
     providers.add(crate::cache::CacheServiceProvider);
     providers.add(crate::feature::FeatureServiceProvider);
-    providers.add(crate::storage::web::StorageServiceProvider);
-    providers.add(crate::http::client::ClientServiceProvider);
+    providers.add(super::providers::StorageServiceProvider);
+    providers.add(super::providers::ClientServiceProvider);
     providers
 }
 

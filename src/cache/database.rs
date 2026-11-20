@@ -5,6 +5,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use super::store::{Store, add_to_integer};
 use crate::config::cache::DatabaseStore as DatabaseStoreConfig;
+use crate::container::Container;
 use crate::db::{AnyConnection, Builder, DatabaseManager, Driver, Values, col, values};
 use crate::error::Result;
 
@@ -22,6 +23,17 @@ pub(super) struct DatabaseStore {
 }
 
 const PRUNE_BATCH: u64 = 1000;
+
+/// Create the database store for the cache manager, which sits below the database.
+pub(super) fn create(services: &Container, config: &DatabaseStoreConfig) -> Result<Arc<dyn super::store::ErasedStore>> {
+    let Some(database) = services.built::<DatabaseManager>() else {
+        return Err(crate::error::fail(
+            "the database cache store needs the database manager",
+        ));
+    };
+
+    Ok(DatabaseStore::new(database, config)?)
+}
 
 impl DatabaseStore {
     pub(super) fn new(database: Arc<DatabaseManager>, config: &DatabaseStoreConfig) -> Result<Arc<Self>> {

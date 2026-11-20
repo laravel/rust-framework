@@ -4,8 +4,8 @@ use futures_util::future::BoxFuture;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::Field;
 use super::messages::Message;
+use super::{__RuleColumn, DatabaseRule, Field, Rule};
 use crate::db::identifier::{is_identifier_path, quote};
 use crate::db::sqlx::AssertSqlSafe;
 use crate::db::{self, Condition, Driver, Expr, IntoCondition, IntoExpr, col};
@@ -109,7 +109,7 @@ enum Ignored {
 
 impl Unique {
     #[track_caller]
-    pub(super) fn new<T: DeserializeOwned + Into<db::Value<'static>>>(
+    fn new<T: DeserializeOwned + Into<db::Value<'static>>>(
         table: String,
         column: String,
         connection: Option<&'static str>,
@@ -208,7 +208,7 @@ impl Unique {
         self
     }
 
-    pub(super) async fn check(&self, field: &Field<'_>) -> crate::Result<Option<Message>> {
+    async fn check(&self, field: &Field<'_>) -> crate::Result<Option<Message>> {
         self.taken(field).await.map_err(|error| error.at(self.lookup.declared))
     }
 
@@ -239,7 +239,7 @@ impl Unique {
 
 impl Exists {
     #[track_caller]
-    pub(super) fn new<T: DeserializeOwned + Into<db::Value<'static>>>(
+    fn new<T: DeserializeOwned + Into<db::Value<'static>>>(
         table: String,
         column: String,
         connection: Option<&'static str>,
@@ -270,7 +270,7 @@ impl Exists {
         self
     }
 
-    pub(super) async fn check(&self, field: &Field<'_>) -> crate::Result<Option<Message>> {
+    async fn check(&self, field: &Field<'_>) -> crate::Result<Option<Message>> {
         self.missing(field).await.map_err(|error| error.at(self.0.declared))
     }
 
@@ -399,5 +399,131 @@ fn id_text(id: &Value) -> crate::Result<String> {
         _ => Err(crate::error::fail(
             "the `unique` rule ignores the user's row by ID, so the ID must serialize as a number or string",
         )),
+    }
+}
+
+/// Marks this crate's implementation of the columns that [`Rule::unique`] and [`Rule::exists`]
+/// take. The rules sit above the models and the validator, so the validator finds them through
+/// the marker.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct DatabaseColumns;
+
+impl<M, C> __RuleColumn<DatabaseColumns> for crate::model::Column<M, C>
+where
+    M: Model,
+    C: DeserializeOwned + Into<db::Value<'static>>,
+{
+    type Unique = Unique;
+    type Exists = Exists;
+
+    #[track_caller]
+    fn unique(self) -> Unique {
+        Unique::new::<C>(M::META.table.to_owned(), self.name().to_owned(), M::META.connection)
+    }
+
+    #[track_caller]
+    fn exists(self) -> Exists {
+        Exists::new::<C>(M::META.table.to_owned(), self.name().to_owned(), M::META.connection)
+    }
+}
+
+/// The `unique` and `exists` rules for a table without a model: [`Rule::unique_in`] and
+/// [`Rule::exists_in`]. The prelude imports it.
+pub trait DatabaseRules {
+    /// [`Rule::unique`] for a table without a model. Either name may include a schema, as in
+    /// `"app.users"`. The rule queries the default connection. `T` is the field's Rust type, which the
+    /// rule decodes the submitted value as. It isn't checked against the column's type. A table or
+    /// column name that isn't a plain identifier fails validation with a `500`.
+    ///
+    /// In a derive attribute without a column, as in `unique("posts")`, the column is the field's
+    /// Rust name. A serde rename changes only the input name. With a table name, `ignore` names the
+    /// route's model, as in `ignore = route::<Team>("team")`.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    ///
+    /// let rules = Rules::new().field("email", [Rule::unique_in::<String>("users", "email").ignore_user()]);
+    /// ```
+    #[track_caller]
+    fn unique_in<T>(table: impl Into<String>, column: impl Into<String>) -> Unique
+    where
+        T: DeserializeOwned + Into<db::Value<'static>>;
+
+    /// [`Rule::exists`] for a table without a model. Either name may include a schema, as in
+    /// `"app.categories"`. The rule queries the default connection, as for [`Rule::unique_in`].
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    ///
+    /// let rules = Rules::new().field("category_id", [Rule::exists_in::<i64>("categories", "id")]);
+    /// ```
+    #[track_caller]
+    fn exists_in<T>(table: impl Into<String>, column: impl Into<String>) -> Exists
+    where
+        T: DeserializeOwned + Into<db::Value<'static>>;
+}
+
+impl DatabaseRules for Rule {
+    #[track_caller]
+    fn unique_in<T>(table: impl Into<String>, column: impl Into<String>) -> Unique
+    where
+        T: DeserializeOwned + Into<db::Value<'static>>,
+    {
+        Unique::new::<T>(table.into(), column.into(), None)
+    }
+
+    #[track_caller]
+    fn exists_in<T>(table: impl Into<String>, column: impl Into<String>) -> Exists
+    where
+        T: DeserializeOwned + Into<db::Value<'static>>,
+    {
+        Exists::new::<T>(table.into(), column.into(), None)
+    }
+}
+
+/// The `unique` rule a derive gives a field of type `T` for a column.
+#[doc(hidden)]
+#[track_caller]
+pub fn __unique_field<T, M, C>(column: crate::model::Column<M, C>) -> Unique
+where
+    M: Model,
+    T: crate::model::ComparableTo<C> + DeserializeOwned + Into<db::Value<'static>>,
+{
+    Unique::new::<T>(M::META.table.to_owned(), column.name().to_owned(), M::META.connection)
+}
+
+/// The `exists` rule a derive gives a field of type `T` for a column.
+#[doc(hidden)]
+#[track_caller]
+pub fn __exists_field<T, M, C>(column: crate::model::Column<M, C>) -> Exists
+where
+    M: Model,
+    T: crate::model::ComparableTo<C> + DeserializeOwned + Into<db::Value<'static>>,
+{
+    Exists::new::<T>(M::META.table.to_owned(), column.name().to_owned(), M::META.connection)
+}
+
+impl DatabaseRule for Unique {
+    fn check<'a>(&'a self, field: &'a Field<'a>) -> BoxFuture<'a, crate::Result<Option<Message>>> {
+        Box::pin(self.check(field))
+    }
+}
+
+impl DatabaseRule for Exists {
+    fn check<'a>(&'a self, field: &'a Field<'a>) -> BoxFuture<'a, crate::Result<Option<Message>>> {
+        Box::pin(self.check(field))
+    }
+}
+
+impl From<Unique> for Rule {
+    fn from(rule: Unique) -> Self {
+        Self::__database(rule)
+    }
+}
+
+impl From<Exists> for Rule {
+    fn from(rule: Exists) -> Self {
+        Self::__database(rule)
     }
 }

@@ -93,12 +93,12 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     let is_health_check =
         (method == Method::GET || method == Method::HEAD) && kernel.health.as_deref() == Some(path.as_str());
 
-    let is_reload_stream = kernel.app.config.app.debug && method == Method::GET && path == super::reload::PATH;
+    let is_reload_stream = kernel.app.config.app.debug && method == Method::GET && path == crate::view::reload::PATH;
 
     let mut response = if is_health_check {
         health(&kernel.app).instrument(span.clone()).await
     } else if is_reload_stream {
-        super::reload::stream(&context)
+        crate::view::reload::stream(&context)
     } else {
         let cut_off = context.cutting_off();
         let handled = context.clone().scope(next.run(request)).instrument(span.clone());

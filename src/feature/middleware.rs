@@ -259,15 +259,9 @@ pub trait __RequestScope: HasFeatures {
     fn of(request: &Request) -> impl Future<Output = Result<Option<Self>>> + Send;
 }
 
-impl __RequestScope for () {
-    async fn of(_request: &Request) -> Result<Option<Self>> {
-        Ok(Some(()))
-    }
-}
-
 #[diagnostic::do_not_recommend]
-impl<U: Authenticatable> __RequestScope for U {
-    async fn of(request: &Request) -> Result<Option<Self>> {
-        request.user::<U>().await
+impl<S: crate::auth::__FeatureScope> __RequestScope for S {
+    fn of(request: &Request) -> impl Future<Output = Result<Option<Self>>> + Send {
+        <S as crate::auth::__FeatureScope>::of(request)
     }
 }

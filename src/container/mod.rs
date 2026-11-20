@@ -166,7 +166,14 @@ mod tests {
         registrar.discover("other_package");
         registrar.discover_services("conflicting_package");
 
-        assert_eq!(registrar.conflicts.len(), 1, "{:?}", registrar.conflicts);
-        assert!(registrar.conflicts[0].contains("`conflicting_package::first` and `conflicting_package::second`"));
+        assert_eq!(
+            registrar.services.conflicts.len(),
+            1,
+            "{:?}",
+            registrar.services.conflicts
+        );
+        assert!(
+            registrar.services.conflicts[0].contains("`conflicting_package::first` and `conflicting_package::second`")
+        );
     }
 }

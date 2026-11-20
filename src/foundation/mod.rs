@@ -19,7 +19,7 @@ pub(crate) mod logging;
 #[cfg(feature = "opentelemetry")]
 pub(crate) mod opentelemetry;
 mod provider;
-pub(crate) mod reload;
+mod providers;
 pub(crate) use laravel_core::foundation::{shutdown, telemetry};
 
 use std::future::Future;
@@ -937,8 +937,10 @@ fn register(
     for register in registrations {
         register(&mut registrar, config);
     }
-    if !registrar.conflicts.is_empty() {
-        return Err(StartupError::Services(std::mem::take(&mut registrar.conflicts)));
+    if !registrar.services.conflicts.is_empty() {
+        return Err(StartupError::Services(std::mem::take(
+            &mut registrar.services.conflicts,
+        )));
     }
 
     let (auth, auth_problems) = std::mem::take(&mut registrar.auth)
@@ -948,13 +950,13 @@ fn register(
     registrar.instance(auth);
 
     std::mem::take(&mut registrar.sessions)
-        .register(&mut registrar)
+        .register(&mut registrar.services, crate::session::register_database_driver)
         .map_err(|error| StartupError::Session(error.to_string()))?;
     std::mem::take(&mut registrar.features)
         .register(&mut registrar)
         .map_err(|error| StartupError::Features(error.to_string()))?;
     let cache_drivers = std::mem::take(&mut registrar.cache)
-        .register(&registrar)
+        .register(&registrar.services)
         .map_err(|error| StartupError::Cache(error.to_string()))?;
     let queue_drivers = std::mem::take(&mut registrar.queue)
         .register(&registrar)
@@ -1024,7 +1026,7 @@ fn assemble(
     } = registered;
     let queue_bound = registrar.is_bound::<crate::queue::QueueManager>();
     let Registrar {
-        bindings,
+        services: crate::container::Bindings { bindings, .. },
         middleware,
         mut routing,
         views,
@@ -1068,6 +1070,8 @@ fn assemble(
         parts.insert(crate::http::client::Fakes::default());
         parts.insert(crate::broadcast::Fakes::default());
         parts.insert(crate::feature::Fakes::default());
+        #[cfg(feature = "minijinja")]
+        parts.insert(crate::view::__SharedFeature(crate::feature::shared));
         #[cfg(feature = "database")]
         parts.insert(crate::model::Factories::default());
         #[cfg(feature = "database")]
@@ -1089,7 +1093,12 @@ fn assemble(
         }
     });
     if let Some(factories) = cache {
-        let manager = CacheManager::new(&shared.config.cache, factories, shared.services.container());
+        let manager = CacheManager::new(
+            &shared.config.cache,
+            factories,
+            shared.services.container(),
+            crate::cache::DATABASE_STORE,
+        );
         shared.services.insert(Arc::new(manager));
     }
     let mail = crate::mail::MailManager::new(&shared.config.mail, &mail, &shared.services.container());

@@ -1405,7 +1405,8 @@ impl ReferentialAction {
 
     /// Parse the action as a database reports it: a name such as `SET NULL`, or one of
     /// PostgreSQL's single-letter codes.
-    pub(crate) fn parse(action: &str) -> Option<Self> {
+    #[doc(hidden)]
+    pub fn parse(action: &str) -> Option<Self> {
         Some(match action.to_ascii_lowercase().as_str() {
             "cascade" | "c" => Self::Cascade,
             "restrict" | "r" => Self::Restrict,

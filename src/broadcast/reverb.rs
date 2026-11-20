@@ -2,7 +2,6 @@ use std::sync::LazyLock;
 
 use md5::{Digest, Md5};
 use serde::Serialize;
-use serde_json::{Value, json};
 
 use crate::config::broadcasting::Reverb;
 use crate::crypt::hmac;
@@ -72,22 +71,6 @@ fn signed_query(settings: &Reverb, path: &str, body: &[u8], timestamp: i64) -> V
     ));
 
     query
-}
-
-/// The channel authorization response that lets `socket` subscribe to `channel`, with a
-/// presence member's `channel_data`.
-pub(super) fn grant(settings: &Reverb, socket: &str, channel: &str, channel_data: Option<String>) -> Value {
-    let signed = match &channel_data {
-        Some(data) => format!("{socket}:{channel}:{data}"),
-        None => format!("{socket}:{channel}"),
-    };
-    let signature = hmac::sign(settings.secret.as_bytes(), [&signed]);
-    let mut response = json!({"auth": format!("{}:{signature}", settings.key)});
-    if let Some(data) = channel_data {
-        response["channel_data"] = Value::String(data);
-    }
-
-    response
 }
 
 #[cfg(test)]

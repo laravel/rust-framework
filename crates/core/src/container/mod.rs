@@ -1,10 +1,13 @@
 #[doc(hidden)]
 pub mod binding;
+mod bindings;
 mod callback;
 mod lazy;
 mod services;
 
 #[doc(hidden)]
+#[doc(hidden)]
+pub use bindings::Bindings;
 pub use callback::Requirement;
 #[doc(hidden)]
 pub use callback::{BoxedCall, boxed, describe};

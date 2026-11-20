@@ -354,16 +354,18 @@ impl Arguments {
                         };
                         match self {
                             Self::UniqueLookup => {
-                                quote_spanned!(at=> ::laravel::validation::Rule::unique_in::<#ty>(#table, #column))
+                                quote_spanned!(at=> <::laravel::validation::Rule as ::laravel::validation::DatabaseRules>::unique_in::<#ty>(#table, #column))
                             }
-                            _ => quote_spanned!(at=> ::laravel::validation::Rule::exists_in::<#ty>(#table, #column)),
+                            _ => {
+                                quote_spanned!(at=> <::laravel::validation::Rule as ::laravel::validation::DatabaseRules>::exists_in::<#ty>(#table, #column))
+                            }
                         }
                     }
                     (None, Some(column)) => match self {
                         Self::UniqueLookup => {
-                            quote_spanned!(at=> ::laravel::validation::Rule::__unique_field::<#ty, _, _>(#column))
+                            quote_spanned!(at=> ::laravel::validation::__unique_field::<#ty, _, _>(#column))
                         }
-                        _ => quote_spanned!(at=> ::laravel::validation::Rule::__exists_field::<#ty, _, _>(#column)),
+                        _ => quote_spanned!(at=> ::laravel::validation::__exists_field::<#ty, _, _>(#column)),
                     },
                     (None, None) => unreachable!("the rule names a table or a column"),
                 };

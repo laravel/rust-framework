@@ -3,7 +3,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use super::middleware::Backend;
 use super::{Identity, SessionStore, Write};
-use crate::container::Registrar;
+use crate::container::Bindings;
 use crate::db::identifier::is_identifier_path;
 use crate::db::{self, Builder, DatabaseManager, Value, col, values};
 use crate::error::Result;
@@ -14,7 +14,7 @@ struct DatabaseStore {
     table: String,
 }
 
-pub(super) fn register(app: &mut Registrar) -> Result<()> {
+pub(super) fn register(app: &mut Bindings) -> Result<()> {
     let config = &app.config().session;
     let (connection, table) = (config.connection.clone(), config.table.clone());
     if !is_identifier_path(&table) {

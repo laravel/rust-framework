@@ -1,0 +1,877 @@
+use std::collections::HashMap;
+use std::panic::Location;
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::extract::rejection::RawPathParamsRejection;
+use axum::extract::{FromRequestParts, RawPathParams};
+use axum::middleware::Next;
+use axum::response::IntoResponse;
+use axum::routing::{MethodFilter, MethodRouter};
+use http::{Method, StatusCode};
+use indexmap::IndexMap;
+use serde::Serialize;
+use tower::ServiceExt;
+use tower_http::services::ServeDir;
+
+use super::assets::{Assets, ServeAssets};
+use super::dispatch::DomainParams;
+use super::domain::Domain;
+use super::handler::{HandlerId, RouteHandler};
+use super::model::__Parameter;
+use super::pattern::{Placeholder, Segment, encode_text};
+use super::router::{ANY, Route, ScopedBindings, Target, method_filter};
+use super::url::{Params, encode_segment};
+use crate::context::Context;
+use crate::error::{Error, Result, abort};
+use crate::exceptions::ResponseBoundary;
+use crate::head::Head;
+use crate::http::middleware::limits::{self, Limits, RouteLimits};
+use crate::http::{MiddlewareConfig, MiddlewareGroup};
+
+/// The middleware group a route file's routes belong to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Web,
+    Api,
+}
+
+/// The route that matched the current request, available to middleware
+/// and handlers through [`Request::current_route`](crate::http::Request::current_route).
+#[derive(Debug, Clone)]
+pub struct CurrentRoute {
+    route: Arc<RouteIdentity>,
+    pub(crate) params: Vec<(String, String)>,
+}
+
+#[derive(Debug)]
+struct RouteIdentity {
+    handler: Option<HandlerId>,
+    handler_name: String,
+    uri: String,
+    domain: Option<String>,
+    group: Option<Group>,
+    head: Option<Arc<Head>>,
+    scoped_bindings: ScopedBindings,
+    fields: Vec<(String, String)>,
+    location: &'static Location<'static>,
+}
+
+impl CurrentRoute {
+    /// The path of the route's handler, such as `app::http::handlers::users::show`. A route
+    /// without a handler describes its target instead, such as `view about` or
+    /// `redirect 302 Found → /posts`.
+    #[must_use]
+    pub fn handler(&self) -> &str {
+        &self.route.handler_name
+    }
+
+    /// Whether the route is handled by the given handler: `route.is(users::show)`.
+    #[must_use]
+    pub fn is<H, T>(&self, handler: H) -> bool
+    where
+        H: RouteHandler<T>,
+    {
+        self.route.handler == Some(HandlerId::of(handler))
+    }
+
+    /// The URI pattern, such as `/users/{user}`.
+    #[must_use]
+    pub fn uri(&self) -> &str {
+        &self.route.uri
+    }
+
+    /// The domain pattern, such as `{account}.example.com`, or `None` for a route on any host.
+    ///
+    /// ```
+    /// use laravel::http::Request;
+    ///
+    /// async fn show(request: Request) -> String {
+    ///     request.current_route().and_then(|route| route.domain()).unwrap_or("any host").to_owned()
+    /// }
+    /// ```
+    #[must_use]
+    pub fn domain(&self) -> Option<&str> {
+        self.route.domain.as_deref()
+    }
+
+    /// The value of the parameter `name`, as it appeared in the request, or `None` when the
+    /// route has no such parameter or the request left an optional one out.
+    #[must_use]
+    pub fn param(&self, name: &str) -> Option<&str> {
+        self.params
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// The request's parameter names and values, domain parameters first, then path parameters
+    /// in URI order.
+    #[must_use]
+    pub fn params(&self) -> &[(String, String)] {
+        &self.params
+    }
+
+    pub(crate) fn group(&self) -> Option<Group> {
+        self.route.group
+    }
+
+    /// Whether the model that `param` names must belong to the model of the parameter before it:
+    /// when the route calls [`scope_bindings`](super::Route::scope_bindings), or when the parameter
+    /// has a custom key, such as `{post:slug}`, and the route doesn't call
+    /// [`without_scoped_bindings`](super::Route::without_scoped_bindings).
+    pub(crate) fn scopes_binding(&self, param: &__Parameter) -> bool {
+        match self.route.scoped_bindings {
+            ScopedBindings::CustomKeys => param.field.is_some(),
+            ScopedBindings::All => true,
+            ScopedBindings::None => false,
+        }
+    }
+
+    /// The field that route model binding finds the parameter `name`'s model by, when the URI
+    /// names one, as `{post:slug}` does.
+    pub(crate) fn field(&self, name: &str) -> Option<&str> {
+        self.route
+            .fields
+            .iter()
+            .find(|(parameter, _)| parameter == name)
+            .map(|(_, field)| field.as_str())
+    }
+}
+
+/// A route as `route:list` lists it, from [`RouteTable`].
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct RouteInfo {
+    /// The HTTP methods, with `HEAD` for a `GET` route, or `["ANY"]` for a route that accepts
+    /// every method [`Router::any`](super::Router::any) does.
+    pub methods: Vec<String>,
+    /// The URI pattern.
+    pub uri: String,
+    /// The domain pattern, or `None` for routes on any host.
+    pub domain: Option<String>,
+    /// The path of the handler, such as `app::http::handlers::users::show`, or a description of
+    /// a route without one, such as `view about`.
+    pub handler: String,
+    /// The type names of the route's middleware, outermost first.
+    pub middleware: Vec<String>,
+}
+
+/// The application's routes, including fallbacks, from
+/// [`Application::routes`](crate::foundation::Application::routes).
+#[derive(Debug, Default)]
+pub struct RouteTable {
+    routes: Vec<RouteInfo>,
+    handlers: HashMap<HandlerId, Vec<usize>>,
+}
+
+impl RouteTable {
+    /// The routes in registration order, then the fallbacks.
+    pub fn iter(&self) -> impl Iterator<Item = &RouteInfo> {
+        self.routes.iter()
+    }
+
+    /// The number of routes.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.routes.len()
+    }
+
+    /// Whether there are no routes.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.routes.is_empty()
+    }
+
+    /// The routes a handler handles.
+    pub fn handled_by<H, T>(&self, handler: H) -> impl Iterator<Item = &RouteInfo>
+    where
+        H: RouteHandler<T>,
+    {
+        self.indexes(HandlerId::of(handler)).map(|index| &self.routes[index])
+    }
+
+    /// The URIs of the routes a handler handles.
+    pub(crate) fn uris_of(&self, handler: HandlerId) -> impl Iterator<Item = &str> {
+        self.indexes(handler).map(|index| self.routes[index].uri.as_str())
+    }
+
+    fn indexes(&self, handler: HandlerId) -> impl Iterator<Item = usize> {
+        self.handlers.get(&handler).into_iter().flatten().copied()
+    }
+
+    fn record(&mut self, route: &Route, middleware: &MiddlewareConfig) {
+        let group_middleware = middleware_for_group(middleware, route.group).without(&route.excluded);
+        let info = RouteInfo {
+            methods: method_names(&route.methods),
+            uri: route.uri.clone(),
+            domain: route.domain.clone(),
+            handler: route.target.to_string(),
+            middleware: group_middleware
+                .names()
+                .chain(route.middleware.names())
+                .map(str::to_owned)
+                .collect(),
+        };
+
+        if let Some(handler) = route.target.handler() {
+            self.handlers.entry(handler).or_default().push(self.routes.len());
+        }
+        self.routes.push(info);
+    }
+
+    #[cfg(feature = "minijinja")]
+    pub(crate) fn destination_named(&self, name: &str, params: Params<'_>, origin: &str) -> Result<Destination> {
+        let ends_with = |handler: &str, name: &str| {
+            handler == name || handler.strip_suffix(name).is_some_and(|parent| parent.ends_with("::"))
+        };
+        let mut handlers: Vec<HandlerId> = self.handlers.keys().copied().collect();
+        handlers.sort_unstable_by_key(|handler| handler.name);
+
+        let matches: Vec<_> = handlers
+            .iter()
+            .filter(|handler| ends_with(handler.name, name))
+            .collect();
+        match matches.as_slice() {
+            [handler] => self.destination(**handler, params, origin),
+            [] => {
+                let last = name.rsplit("::").next().unwrap_or(name);
+                let similar: Vec<String> = handlers
+                    .iter()
+                    .filter(|handler| ends_with(handler.name, last))
+                    .map(|handler| format!("`{}`", handler.name))
+                    .collect();
+                let hint = if similar.is_empty() {
+                    "`route:list` lists them".to_owned()
+                } else {
+                    format!("did you mean {}?", similar.join(", "))
+                };
+
+                Err(crate::error::fail(format!("no route's handler is `{name}`: {hint}")))
+            }
+            _ => Err(crate::error::fail(format!(
+                "`{name}` could be the handler of more than one route: name more of its path, such as {}",
+                matches
+                    .iter()
+                    .map(|handler| format!("`{}`", handler.name))
+                    .collect::<Vec<_>>()
+                    .join(" or ")
+            ))),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn destination(&self, handler: HandlerId, mut params: Params<'_>, origin: &str) -> Result<Destination> {
+        let handler_name = handler.name;
+        let mut destinations: Vec<_> = self
+            .indexes(handler)
+            .map(|index| (&self.routes[index].uri, &self.routes[index].domain))
+            .collect();
+        destinations.sort_unstable();
+        destinations.dedup();
+
+        let (uri, domain) = match destinations.as_slice() {
+            [(uri, domain)] => (*uri, *domain),
+            [] => {
+                return Err(crate::error::fail(format!("`{handler_name}` doesn't handle any route")));
+            }
+            _ => {
+                let routes = destinations
+                    .iter()
+                    .map(|(uri, domain)| match domain {
+                        Some(domain) => format!("{domain}{uri}"),
+                        None => (*uri).clone(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+
+                return Err(crate::error::fail(format!(
+                    "`{handler_name}` handles more than one route ({routes}): give each its own handler, \
+                         or make the others redirects with `route.redirect(..)`"
+                )));
+            }
+        };
+
+        let route = domain
+            .as_ref()
+            .map_or_else(|| uri.clone(), |domain| format!("{domain}{uri}"));
+        let unfilled = |unfilled: Unfilled| {
+            let message = match unfilled {
+                Unfilled::Missing(param) => format!("missing parameter `{param}` for `{handler_name}` ({route})"),
+                Unfilled::AfterOmitted { param, omitted } => format!(
+                    "parameter `{param}` for `{handler_name}` ({route}) can't be filled while `{omitted}` before it is left out"
+                ),
+                Unfilled::Invalid { param, problem } => {
+                    format!("parameter `{param}` for `{handler_name}` ({route}) can't be filled: {problem}")
+                }
+            };
+            crate::error::fail(message)
+        };
+
+        let origin = match domain {
+            Some(pattern) => {
+                let domain = Domain::parse(pattern).expect("the application checked its domains when it started");
+                super::domain::origin_on(&domain.host(&mut params).map_err(unfilled)?, origin)?
+            }
+            None => origin.to_owned(),
+        };
+        let path = fill(uri, &mut params).map_err(unfilled)?;
+
+        if let Some(unused) = params.positional.first() {
+            return Err(crate::error::fail(format!(
+                "unused parameter `{}` for `{handler_name}` ({route})",
+                unused.to_route_param()
+            )));
+        }
+
+        Ok(Destination { origin, path })
+    }
+}
+
+#[derive(Debug)]
+#[doc(hidden)]
+pub struct Destination {
+    pub origin: String,
+    pub path: String,
+}
+
+impl Destination {
+    #[doc(hidden)]
+    pub fn url(self) -> String {
+        let path = self
+            .path
+            .strip_prefix('/')
+            .filter(|rest| rest.is_empty() || rest.starts_with('?'));
+        format!("{}{}", self.origin, path.unwrap_or(&self.path))
+    }
+}
+
+/// Why a route's domain or URI parameters couldn't be filled.
+#[derive(Debug)]
+pub(super) enum Unfilled<'a> {
+    /// A required parameter has no value.
+    Missing(&'a str),
+    /// An optional parameter has a value, but one before it doesn't, so the URL would read it as that one.
+    AfterOmitted { param: &'a str, omitted: &'a str },
+    /// The value can't fill the parameter, such as a domain label with a dot, or a model without
+    /// the field the parameter names, as `{post:slug}` does.
+    Invalid { param: &'a str, problem: String },
+}
+
+/// Fill a URI's parameters, by name, then in order. Named parameters that
+/// aren't in the URI become the query string. Unused positional parameters stay in `params`.
+///
+/// # Errors
+///
+/// Fails for the first parameter that can't be filled.
+fn fill<'a>(uri: &'a str, params: &mut Params<'_>) -> std::result::Result<String, Unfilled<'a>> {
+    let mut path = String::new();
+    let mut omitted = None;
+
+    for segment in uri.split('/').filter(|segment| !segment.is_empty()) {
+        let Segment { text, placeholder } = Segment::parse(segment);
+        let Some(Placeholder {
+            name,
+            field,
+            wildcard,
+            optional,
+        }) = placeholder
+        else {
+            path.push('/');
+            path.push_str(&encode_text(&text));
+            continue;
+        };
+        let value = params
+            .take(name)
+            .map(|value| value.__to_route_field(field))
+            .transpose()
+            .map_err(|problem| Unfilled::Invalid { param: name, problem })?
+            .filter(|value| !value.is_empty());
+        if optional && value.is_none() {
+            omitted.get_or_insert(name);
+            continue;
+        }
+        let value = value.ok_or(Unfilled::Missing(name))?;
+        if let Some(omitted) = omitted {
+            return Err(Unfilled::AfterOmitted { param: name, omitted });
+        }
+        path.push('/');
+        path.push_str(&encode_text(&text));
+        if wildcard {
+            path.push_str(&value.split('/').map(encode_segment).collect::<Vec<_>>().join("/"));
+        } else {
+            path.push_str(&encode_segment(&value));
+        }
+    }
+
+    if path.is_empty() {
+        path.push('/');
+    }
+
+    let query: Vec<_> = std::mem::take(&mut params.named)
+        .into_iter()
+        .map(|(name, value)| (name, value.to_route_param()))
+        .collect();
+    if !query.is_empty() {
+        path.push('?');
+        path.push_str(&serde_urlencoded::to_string(&query).expect("string pairs are URL encodable"));
+    }
+
+    Ok(path)
+}
+
+#[derive(Default)]
+pub struct RouteFiles {
+    pub(crate) routes: Vec<Route>,
+    pub(crate) fallbacks: Vec<Route>,
+}
+
+/// A host's routes and fallbacks, each with the registration order that decides which wins across hosts.
+#[derive(Default)]
+struct DomainRoutes {
+    routes: Vec<(usize, Route)>,
+    fallbacks: Vec<(usize, Route)>,
+}
+
+/// Validate the routes, and that the health check at `health` hides none, then compile them into an Axum router.
+pub fn compile(
+    files: RouteFiles,
+    health: Option<&str>,
+    middleware: &MiddlewareConfig,
+    boundary: &ResponseBoundary,
+    public_path: &Path,
+    assets: &Arc<Assets>,
+) -> std::result::Result<(axum::Router, RouteTable), Vec<String>> {
+    let (table, domains) = partition(files, middleware);
+
+    let mut problems = Vec::new();
+    let mut hosts = Vec::new();
+    for (pattern, routes) in &domains {
+        match compile_host(pattern.as_deref(), routes, middleware, boundary, public_path, assets) {
+            Ok(host) => hosts.push(host),
+            Err(mut host_problems) => problems.append(&mut host_problems),
+        }
+    }
+    if let Some(health) = health {
+        problems.extend(shadowed_by_health_check(&table, health));
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+
+    Ok((super::dispatch::router(hosts), table))
+}
+
+/// The routes the health check answers before routing can reach them, as problems.
+fn shadowed_by_health_check(table: &RouteTable, health: &str) -> Vec<String> {
+    table
+        .iter()
+        .filter(|route| route.uri == health)
+        .filter_map(|route| {
+            let method = route
+                .methods
+                .iter()
+                .find(|method| matches!(method.as_str(), "GET" | "HEAD" | "ANY"))?;
+
+            Some(format!(
+                "`{method} {health}` can't be reached, since the health check answers `{health}`: \
+                 give one of them another path"
+            ))
+        })
+        .collect()
+}
+
+fn partition(files: RouteFiles, middleware: &MiddlewareConfig) -> (RouteTable, IndexMap<Option<String>, DomainRoutes>) {
+    let mut table = RouteTable::default();
+    // Requests that match no domain go to the host without one, so it always exists...
+    let mut domains: IndexMap<Option<String>, DomainRoutes> = IndexMap::from([(None, DomainRoutes::default())]);
+
+    for (order, route) in files.routes.into_iter().enumerate() {
+        table.record(&route, middleware);
+        domains
+            .entry(route.domain.clone())
+            .or_default()
+            .routes
+            .push((order, route));
+    }
+
+    // A later fallback for the same prefix, such as the application's after a package's, replaces it...
+    let mut fallbacks = IndexMap::new();
+    for route in files.fallbacks {
+        fallbacks.insert((route.domain.clone(), route.uri.clone()), route);
+    }
+    for (order, route) in fallbacks.into_values().enumerate() {
+        table.record(&route, middleware);
+        domains
+            .entry(route.domain.clone())
+            .or_default()
+            .fallbacks
+            .push((order, route));
+    }
+
+    (table, domains)
+}
+
+fn compile_host(
+    pattern: Option<&str>,
+    routes: &DomainRoutes,
+    middleware: &MiddlewareConfig,
+    boundary: &ResponseBoundary,
+    public_path: &Path,
+    assets: &Arc<Assets>,
+) -> std::result::Result<super::dispatch::HostRoutes, Vec<String>> {
+    let domain = pattern
+        .map(Domain::parse)
+        .transpose()
+        .map_err(|error| vec![format!("domain `{}`: {error}", pattern.unwrap_or_default())])?;
+
+    let mut problems = Vec::new();
+    let mut routes_by_path: IndexMap<String, Vec<(&Method, usize, &Route)>> = IndexMap::new();
+    let mut route_paths = Vec::new();
+    for (order, route) in &routes.routes {
+        let Some(paths) = check(route, domain.as_ref(), &mut problems) else {
+            continue;
+        };
+        for path in &paths {
+            let seen = routes_by_path.entry(path.clone()).or_default();
+            for method in &route.methods {
+                if let Some((_, _, other)) = seen.iter().find(|(seen, ..)| *seen == method) {
+                    problems.push(format!(
+                        "`{method} {}` is registered twice: by {} and by {}",
+                        route.uri, other.target, route.target
+                    ));
+                }
+            }
+            seen.extend(route.methods.iter().map(|method| (method, *order, route)));
+        }
+        route_paths.push((route, paths));
+    }
+
+    let mut paths = matchit::Router::new();
+    for (path, routes) in routes_by_path {
+        let (_, _, first) = routes[0];
+        let methods = routes
+            .into_iter()
+            .map(|(method, order, _)| (method.clone(), order))
+            .collect();
+        if let Err(error) = paths.insert(path, methods) {
+            problems.push(format!(
+                "`{}` ({}) can't be registered: {error}",
+                first.uri, first.target
+            ));
+        }
+    }
+
+    let mut fallbacks = matchit::Router::new();
+    let mut root_fallback = None;
+    let mut fallback_paths = Vec::new();
+    for (order, fallback) in &routes.fallbacks {
+        if check(fallback, domain.as_ref(), &mut problems).is_none() {
+            continue;
+        }
+        let prefixes = super::pattern::fallback_paths(&fallback.uri);
+        if prefixes.is_empty() {
+            root_fallback = Some(*order);
+        }
+        for prefix in &prefixes {
+            if let Err(error) = fallbacks.insert(prefix, *order) {
+                problems.push(format!("fallback `{}` can't be registered: {error}", fallback.uri));
+                break;
+            }
+        }
+        fallback_paths.push((fallback, prefixes));
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+
+    Ok(super::dispatch::HostRoutes {
+        domain,
+        paths,
+        fallbacks,
+        root_fallback,
+        router: compile_paths(
+            route_paths,
+            fallback_paths,
+            middleware,
+            boundary,
+            public_path,
+            Arc::clone(assets),
+        ),
+    })
+}
+
+fn middleware_for_group(middleware: &MiddlewareConfig, group: Option<Group>) -> MiddlewareGroup {
+    match group {
+        Some(Group::Web) => middleware.web.clone(),
+        Some(Group::Api) => middleware.api.clone(),
+        None => MiddlewareGroup::new(),
+    }
+}
+
+fn compile_paths(
+    routes: Vec<(&Route, Vec<String>)>,
+    fallbacks: Vec<(&Route, Vec<String>)>,
+    middleware: &MiddlewareConfig,
+    boundary: &ResponseBoundary,
+    public_path: &Path,
+    assets: Arc<Assets>,
+) -> axum::Router {
+    let mut by_path: IndexMap<String, MethodRouter> = IndexMap::new();
+
+    for (route, paths) in routes {
+        let compiled = compile_route(route, middleware, boundary);
+
+        for path in paths {
+            let method_router = by_path.entry(path).or_default();
+            *method_router = std::mem::take(method_router).merge(compiled.clone());
+        }
+    }
+
+    let mut router = axum::Router::new();
+    for (path, method_router) in by_path {
+        router = router.route(&path, method_router);
+    }
+
+    let mut fallback = axum::Router::new();
+    let mut root_fallback = None;
+    for (route, paths) in fallbacks {
+        let compiled = compile_route(route, middleware, boundary);
+
+        if paths.is_empty() {
+            root_fallback = Some(compiled);
+        } else {
+            for path in paths {
+                fallback = fallback.route(&path, compiled.clone());
+            }
+        }
+    }
+    let fallback =
+        fallback.fallback_service(root_fallback.unwrap_or_else(|| axum::routing::get(not_found).fallback(not_found)));
+
+    let static_files = ServeDir::new(public_path)
+        .call_fallback_on_method_not_allowed(true)
+        .fallback(ServeAssets { assets, fallback });
+
+    router
+        .fallback_service(axum::routing::any(move |request: axum::extract::Request| {
+            let static_files = static_files.clone();
+            async move {
+                match crate::storage::web::serve(request).await {
+                    Ok(response) => response.into_http(),
+                    Err(request) => static_files
+                        .oneshot(request)
+                        .await
+                        .expect("file serving is infallible")
+                        .into_response(),
+                }
+            }
+        }))
+        // Axum adds Allow, and OPTIONS returns it with a successful response instead of a 405...
+        .method_not_allowed_fallback(|method: Method| async move {
+            if method == Method::OPTIONS {
+                StatusCode::OK.into_response()
+            } else {
+                abort(405).into_response()
+            }
+        })
+}
+
+async fn not_found() -> Error {
+    abort(404)
+}
+
+fn compile_route(route: &Route, middleware: &MiddlewareConfig, boundary: &ResponseBoundary) -> MethodRouter {
+    let identity = Arc::new(RouteIdentity {
+        handler: route.target.handler(),
+        handler_name: route.target.to_string(),
+        uri: route.uri.clone(),
+        domain: route.domain.clone(),
+        group: route.group,
+        head: (!route.head.is_empty()).then(|| Arc::new(route.head.clone())),
+        scoped_bindings: route.scoped_bindings,
+        fields: super::pattern::fields(&route.uri),
+        location: route.location,
+    });
+
+    let group_middleware = middleware_for_group(middleware, route.group).without(&route.excluded);
+    let limits = route.middleware.limits().or(group_middleware.limits());
+
+    let handler = route.handler.clone().layer(axum::middleware::from_fn(limits::enforce));
+    let handler = route
+        .middleware
+        .apply_to_route(handler.route_layer(boundary.clone()), boundary);
+
+    group_middleware
+        .apply_to_route(handler, boundary)
+        .route_layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: Next| {
+                with_current_route(request, next, Arc::clone(&identity), limits)
+            },
+        ))
+}
+
+async fn with_current_route(
+    request: axum::extract::Request,
+    next: Next,
+    route: Arc<RouteIdentity>,
+    limits: Limits,
+) -> axum::response::Response {
+    let (mut parts, body) = request.into_parts();
+    let mut params: Vec<_> = match RawPathParams::from_request_parts(&mut parts, &()).await {
+        Ok(params) => params
+            .iter()
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect(),
+        Err(RawPathParamsRejection::InvalidUtf8InPathParam(_)) => return abort(404).into_response(),
+        Err(_) => Vec::new(),
+    };
+
+    if let Some(DomainParams(mut domain)) = parts.extensions.remove::<DomainParams>() {
+        domain.append(&mut params);
+        params = domain;
+    }
+    let span = tracing::Span::current();
+    span.record("route", route.uri.as_str());
+    span.record("http.route", route.uri.as_str());
+    #[cfg(feature = "opentelemetry")]
+    crate::foundation::telemetry::rename(&span, format!("{} {}", parts.method, route.uri));
+    // Before the route's middleware run, so pages and errors they render see the route's metadata...
+    if let (Some(head), Some(context)) = (&route.head, Context::current()) {
+        crate::head::change(&context, |request| request.route = Some(Arc::clone(head)));
+    }
+    parts.extensions.insert(crate::container::RouteLocation(route.location));
+    parts.extensions.insert(CurrentRoute { route, params });
+    if !limits.is_empty() {
+        parts.extensions.insert(RouteLimits(limits));
+    }
+    if let Err(error) = limits::check_length(&parts) {
+        return error.into_response();
+    }
+
+    next.run(axum::extract::Request::from_parts(parts, body)).await
+}
+
+/// The paths a route matches, or `None` when it can't be registered, after recording why.
+fn check(route: &Route, domain: Option<&Domain>, problems: &mut Vec<String>) -> Option<Vec<String>> {
+    if let Some(problem) = &route.problem {
+        problems.push(format!("`{}` ({}): {problem}", route.uri, route.target));
+        return None;
+    }
+    let paths = match super::pattern::paths(&route.uri) {
+        Ok(paths) => paths,
+        Err(error) => {
+            problems.push(format!("`{}`: {error}", route.uri));
+            return None;
+        }
+    };
+    let path_parameters: Vec<_> = route
+        .uri
+        .split('/')
+        .filter_map(|segment| {
+            let placeholder = Segment::parse(segment).placeholder?;
+            Some((placeholder.name, placeholder.optional))
+        })
+        .collect();
+    if let Some(domain) = domain {
+        for name in domain
+            .parameters()
+            .filter(|name| path_parameters.iter().any(|(path_name, _)| path_name == name))
+        {
+            problems.push(format!(
+                "`{}`: parameter `{name}` appears in both the domain and path",
+                route.uri
+            ));
+        }
+    }
+    if let Target::Redirect { to: destination, .. } = &route.target {
+        let domain_parameters = domain.into_iter().flat_map(Domain::parameters);
+        let parameters: Vec<_> = domain_parameters
+            .map(|name| (name, false))
+            .chain(path_parameters)
+            .collect();
+        if let Err(error) = super::redirect::check(destination, &parameters) {
+            problems.push(format!("`{}` redirects to `{destination}`: {error}", route.uri));
+        }
+    }
+    if method_filter(&route.methods).is_none() {
+        problems.push(unroutable_methods(route));
+        return None;
+    }
+
+    Some(paths)
+}
+
+fn unroutable_methods(route: &Route) -> String {
+    let unsupported: Vec<String> = route
+        .methods
+        .iter()
+        .filter(|method| MethodFilter::try_from((*method).clone()).is_err())
+        .map(|method| format!("`{method}`"))
+        .collect();
+
+    if unsupported.is_empty() {
+        format!("`{}` ({}) has no HTTP methods", route.uri, route.target)
+    } else {
+        format!(
+            "`{}` ({}) uses {}, which the router doesn't support",
+            route.uri,
+            route.target,
+            unsupported.join(", ")
+        )
+    }
+}
+
+fn method_names(methods: &[Method]) -> Vec<String> {
+    if ANY.iter().all(|method| methods.contains(method)) {
+        return vec!["ANY".to_owned()];
+    }
+
+    let mut names: Vec<String> = methods.iter().map(ToString::to_string).collect();
+    if methods.contains(&Method::GET) && !methods.contains(&Method::HEAD) {
+        names.push("HEAD".to_owned());
+    }
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    fn params(positional: &[&'static str], named: &[(&str, &'static str)]) -> Params<'static> {
+        Params {
+            positional: positional.iter().map(|value| Box::new(*value) as _).collect(),
+            named: named
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), Box::new(*value) as _))
+                .collect(),
+        }
+    }
+
+    #[rstest]
+    #[case::without_parameters("/", params(&[], &[]), "/")]
+    #[case::positional("/users/{user}", params(&["1"], &[]), "/users/1")]
+    #[case::named_and_encoded("/users/{user}", params(&[], &[("user", "a b")]), "/users/a%20b")]
+    #[case::several_positional("/posts/{post}/comments/{comment}", params(&["1", "2"], &[]), "/posts/1/comments/2")]
+    #[case::named_then_positional(
+        "/posts/{post}/comments/{comment}",
+        params(&["2"], &[("post", "1")]),
+        "/posts/1/comments/2"
+    )]
+    #[case::extra_named_in_the_query("/", params(&[], &[("page", "2")]), "/?page=2")]
+    #[case::wildcard_keeps_slashes("/files/{*path}", params(&["docs/a b.pdf"], &[]), "/files/docs/a%20b.pdf")]
+    #[case::after_static_text("/user-{id}", params(&["42"], &[]), "/user-42")]
+    #[case::named_after_static_text("/user-{id}", params(&[], &[("id", "42")]), "/user-42")]
+    #[case::escaped_braces("/{{hello}}/{id}", params(&["1"], &[]), "/%7Bhello%7D/1")]
+    #[case::escaped_braces_before_a_parameter("/{{x}}-{id}", params(&["1"], &[]), "/%7Bx%7D-1")]
+    #[case::non_ascii_text("/café/{id}", params(&["1"], &[]), "/caf%C3%A9/1")]
+    #[case::sub_delimiters_and_percent_escapes("/@a:b+c/caf%C3%A9", params(&[], &[]), "/@a:b+c/caf%C3%A9")]
+    #[case::dot_segment_values("/tags/{tag}", params(&[".."], &[]), "/tags/%2E%2E")]
+    #[case::dot_segments_in_wildcards("/files/{*path}", params(&["./a/../b"], &[]), "/files/%2E/a/%2E%2E/b")]
+    #[case::dots_within_a_segment("/files/{name}", params(&["...a.b"], &[]), "/files/...a.b")]
+    fn fills_route_parameters(#[case] uri: &str, #[case] mut params: Params<'_>, #[case] expected: &str) {
+        assert_eq!(fill(uri, &mut params).unwrap(), expected);
+    }
+}

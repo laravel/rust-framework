@@ -67,7 +67,6 @@ use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::auth::Authenticatable;
 use crate::context::Context;
 use crate::error::Result;
 
@@ -520,27 +519,22 @@ pub trait HasFeatures: Sized + Send + Sync + 'static {
     }
 }
 
-impl<U: Authenticatable> HasFeatures for U {
+/// A user's key is its type's name and ID, and the application's is a fixed one.
+#[diagnostic::do_not_recommend]
+impl<S: crate::auth::__FeatureScope> HasFeatures for S {
     /// # Panics
     ///
     /// Panics when the user's ID doesn't serialize to JSON.
     fn feature_key(&self) -> ScopeKey {
-        let id = crate::auth::id_string(&self.auth_id())
-            .unwrap_or_else(|error| panic!("the user's ID doesn't serialize: {error}"));
-
-        ScopeKey::new(short_type_name::<U>(), id)
-    }
-}
-
-impl HasFeatures for () {
-    fn feature_key(&self) -> ScopeKey {
-        ScopeKey("__laravel_global".to_owned())
+        match self.identity() {
+            Some((type_name, id)) => ScopeKey::new(short_type_name(type_name), id),
+            None => ScopeKey("__laravel_global".to_owned()),
+        }
     }
 }
 
 /// `User` for `app::models::User`, and `Account` for `app::Account<Admin>`.
-fn short_type_name<T>() -> &'static str {
-    let path = std::any::type_name::<T>();
+fn short_type_name(path: &'static str) -> &'static str {
     let path = path.split_once('<').map_or(path, |(path, _)| path);
 
     path.rsplit_once("::").map_or(path, |(_, name)| name)

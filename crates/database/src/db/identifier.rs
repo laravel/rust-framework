@@ -23,7 +23,8 @@ pub(crate) struct TableName {
 }
 
 impl TableName {
-    pub(crate) fn parse(table: &str) -> Self {
+    #[doc(hidden)]
+    pub fn parse(table: &str) -> Self {
         match table.rsplit_once('.') {
             Some((schema, name)) => Self {
                 schema: Some(schema.to_owned()),

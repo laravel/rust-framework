@@ -1,17 +1,5 @@
-use super::{Address, Recipients};
+use super::Address;
 use crate::Result;
-use crate::auth::Authenticated;
-
-/// An authenticated user, through the user type's own conversion, so a handler can write
-/// `mail::to(&user)` with an [`Authenticated`] user.
-impl<'a, U> Recipients for &'a Authenticated<U>
-where
-    &'a U: Into<Address>,
-{
-    fn into_addresses(self) -> Vec<Address> {
-        vec![(&self.0).into()]
-    }
-}
 
 /// Fails unless the address is a valid email address with a display name that fits on one header line.
 pub(super) fn check(address: &Address, role: &str) -> Result<()> {
