@@ -305,6 +305,14 @@ impl Context {
         self.state.app.reporter.report_for_console(error);
     }
 
+    /// A new context of the same application, outside any request, as `Application::scope` makes.
+    /// The scheduler runs each task in one.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn of_application(&self) -> Self {
+        Self::new(Arc::clone(&self.state.app), None)
+    }
+
     /// What the framework built for the application under the type `T`, such as its route table.
     ///
     /// # Panics

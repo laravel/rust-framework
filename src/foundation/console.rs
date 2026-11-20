@@ -114,6 +114,7 @@ impl Application {
                     self.boot().await?;
                     default_to_serve(&mut arguments);
                     let _ = context.local::<CommandApplication>().0.set(self.clone());
+                    let _ = context.local::<crate::console::Invoker>().0.set(self.invoke());
                     let code = self
                         .shared
                         .part::<crate::console::Commands>()
@@ -1090,6 +1091,16 @@ mod tests {
 struct CommandApplication(std::sync::OnceLock<Application>);
 
 impl Application {
+    /// How a command runs another command in this application, as the scheduler does.
+    fn invoke(&self) -> crate::console::Invoke {
+        let app = self.clone();
+
+        crate::console::Invoke(Arc::new(move |arguments, console| {
+            let app = app.clone();
+            Box::pin(async move { app.run_command(OsString::from("app"), arguments, console).await })
+        }))
+    }
+
     /// The application of the running command, which `#[command]` passes to a handler that takes
     /// `&Application`.
     ///

@@ -2502,9 +2502,13 @@ dependencies = [
  "laravel-rust-console",
  "laravel-rust-core",
  "laravel-rust-database",
+ "laravel-rust-feature",
  "laravel-rust-http",
  "laravel-rust-macros",
+ "laravel-rust-notifications",
  "laravel-rust-queue",
+ "laravel-rust-schedule",
+ "laravel-rust-workflow",
  "laravel-vite-rust",
  "libc",
  "log",
@@ -2675,6 +2679,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "laravel-rust-feature"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "futures-util",
+ "inventory",
+ "laravel-rust-console",
+ "laravel-rust-core",
+ "laravel-rust-database",
+ "laravel-rust-http",
+ "laravel-rust-macros",
+ "laravel-rust-queue",
+ "serde",
+ "serde_json",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "laravel-rust-http"
 version = "0.1.0"
 dependencies = [
@@ -2752,6 +2776,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "laravel-rust-notifications"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "aws-config",
+ "aws-sdk-sesv2",
+ "aws-smithy-http-client",
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "hmac",
+ "inventory",
+ "laravel-rust-console",
+ "laravel-rust-core",
+ "laravel-rust-database",
+ "laravel-rust-http",
+ "laravel-rust-macros",
+ "laravel-rust-queue",
+ "mail-builder",
+ "mime_guess",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "laravel-rust-queue"
 version = "0.1.0"
 dependencies = [
@@ -2761,12 +2816,9 @@ dependencies = [
  "aws-smithy-http-client",
  "clap",
  "comfy-table",
- "console",
- "fake",
  "futures-util",
  "hex",
  "hmac",
- "http",
  "inertia-laravel-rust",
  "inventory",
  "jiff 1.0.0",
@@ -2780,11 +2832,64 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sqlx",
  "thiserror",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "laravel-rust-schedule"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "comfy-table",
+ "cronexpr",
+ "futures-util",
+ "hex",
+ "inventory",
+ "jiff 1.0.0",
+ "laravel-rust-console",
+ "laravel-rust-core",
+ "laravel-rust-database",
+ "laravel-rust-http",
+ "laravel-rust-macros",
+ "laravel-rust-queue",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "shlex",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "laravel-rust-workflow"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "clap",
+ "comfy-table",
+ "futures-util",
+ "http",
+ "inventory",
+ "jiff 1.0.0",
+ "laravel-rust-console",
+ "laravel-rust-core",
+ "laravel-rust-database",
+ "laravel-rust-http",
+ "laravel-rust-macros",
+ "laravel-rust-queue",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
  "uuid",
 ]
 

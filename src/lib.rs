@@ -118,12 +118,20 @@ pub use laravel_core::*;
 #[doc(inline)]
 pub use laravel_database::*;
 #[doc(inline)]
+pub use laravel_feature::*;
+#[doc(inline)]
 pub use laravel_http::*;
+#[doc(inline)]
+pub use laravel_notifications::*;
 #[doc(inline)]
 pub use laravel_queue::*;
 /// Embed a directory's files in the binary, relative to the crate's
 /// `Cargo.toml`, as an [`Embedded`](embed::Embedded): `laravel::embed!("resources/views")`.
 pub use laravel_rust_macros::embed;
+#[doc(inline)]
+pub use laravel_schedule::*;
+#[doc(inline)]
+pub use laravel_workflow::*;
 
 /// Run a synchronous or asynchronous unit test, or an application test.
 ///

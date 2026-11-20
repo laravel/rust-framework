@@ -108,19 +108,14 @@ impl<W: Workflow> TestWorkflow<W> {
                     .unwrap_or_else(|error| panic!("the workflow doesn't encode: {error}"));
                 let id = RunId::generate();
                 let now = crate::workflow::now();
-                let run = NewRun {
+                let run = NewRun::__starting(
                     id,
-                    workflow: W::NAME.to_owned(),
-                    input: input.to_string(),
-                    context: crate::workflow::encode_context(&context).unwrap_or_default(),
-                    connection,
-                    queue,
-                    created_at: now,
-                    wake_at: now,
-                    attributes: std::collections::BTreeMap::new(),
-                    unique: None,
-                    purge: false,
-                };
+                    W::NAME.to_owned(),
+                    input.to_string(),
+                    crate::workflow::encode_context(&context).unwrap_or_default(),
+                    (connection, queue),
+                    now,
+                );
                 store(&context)
                     .create(run)
                     .await

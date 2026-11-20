@@ -725,7 +725,8 @@ pub struct Stamp<M> {
 
 /// The time that writes set timestamp columns to: now, truncated to whole seconds, the precision of
 /// the columns that `timestamps()` defines.
-pub(crate) fn now() -> Timestamp {
+#[doc(hidden)]
+pub fn now() -> Timestamp {
     let now = crate::now().timestamp();
     now.round(TimestampRound::new().smallest(Unit::Second).mode(RoundMode::Trunc))
         .expect("truncating a timestamp to seconds stays in range")

@@ -953,7 +953,7 @@ fn register(
         .register(&mut registrar.services, crate::session::register_database_driver)
         .map_err(|error| StartupError::Session(error.to_string()))?;
     std::mem::take(&mut registrar.features)
-        .register(&mut registrar)
+        .register(&mut registrar.services)
         .map_err(|error| StartupError::Features(error.to_string()))?;
     let cache_drivers = std::mem::take(&mut registrar.cache)
         .register(&registrar.services)

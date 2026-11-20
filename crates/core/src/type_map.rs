@@ -38,7 +38,8 @@ impl TypeMap {
         Some(self.0.remove(&TypeId::of::<T>())?.1)
     }
 
-    pub(crate) fn shared<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+    #[doc(hidden)]
+    pub fn shared<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         Arc::clone(&self.0.get(&TypeId::of::<T>())?.1).downcast().ok()
     }
 

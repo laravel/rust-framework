@@ -292,7 +292,8 @@ type Failed = for<'a> fn(Value, &'a Error, &'a Attempt) -> BoxFuture<'a, Result<
 #[derive(Debug)]
 pub struct __Registration {
     name: &'static str,
-    type_name: fn() -> &'static str,
+    #[doc(hidden)]
+    pub type_name: fn() -> &'static str,
     options: fn() -> JobOptions,
     run: Run,
     failed: Failed,

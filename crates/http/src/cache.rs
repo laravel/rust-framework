@@ -33,7 +33,8 @@ use self::store::ErasedStore;
 pub use self::drivers::Factories;
 pub use self::drivers::{Drivers, StoreDefinition};
 pub use self::lock::{Block, Lock, LockTimeout};
-pub(crate) use self::memo::Memos;
+#[doc(hidden)]
+pub use self::memo::Memos;
 pub use self::memory::MemoryStore;
 pub use self::repository::Repository;
 pub use self::store::{DiscardStore, Store};

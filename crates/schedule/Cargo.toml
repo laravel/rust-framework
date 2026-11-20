@@ -1,0 +1,51 @@
+[package]
+name = "laravel-rust-schedule"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Internal crate of Laravel for Rust: the scheduler and processes. Depend on `laravel-rust` instead"
+license = "MIT"
+repository = "https://github.com/laravel/rust-framework"
+publish = ["pilot"]
+
+# Every crate of the framework is the `laravel` library, so type names, log targets, and the paths in compiler errors
+# read `laravel::…` wherever the code lives.
+[lib]
+name = "laravel"
+doc = false
+doctest = false
+
+[features]
+database = ["laravel_core/database", "laravel_database/database", "laravel_http/database", "laravel_queue/database"]
+database-mysql = ["database", "laravel_core/database-mysql", "laravel_database/database-mysql", "laravel_http/database-mysql", "laravel_queue/database-mysql"]
+database-postgres = ["database", "laravel_core/database-postgres", "laravel_database/database-postgres", "laravel_http/database-postgres", "laravel_queue/database-postgres"]
+database-sqlite = ["database", "laravel_core/database-sqlite", "laravel_database/database-sqlite", "laravel_http/database-sqlite", "laravel_queue/database-sqlite"]
+inertia = ["laravel_core/inertia", "laravel_database/inertia", "laravel_http/inertia", "laravel_queue/inertia"]
+
+[dependencies]
+laravel_core = { package = "laravel-rust-core", path = "../core", version = "0.1.0", registry = "pilot", default-features = false }
+laravel_database = { package = "laravel-rust-database", path = "../database", version = "0.1.0", registry = "pilot", default-features = false }
+laravel_http = { package = "laravel-rust-http", path = "../http", version = "0.1.0", registry = "pilot", default-features = false }
+laravel_console = { package = "laravel-rust-console", path = "../console", version = "0.1.0", registry = "pilot", default-features = false }
+laravel_queue = { package = "laravel-rust-queue", path = "../queue", version = "0.1.0", registry = "pilot", default-features = false }
+anyhow = "1"
+clap = { version = "4.5", features = ["derive", "wrap_help"] }
+comfy-table = { version = "7.2", default-features = false, features = ["tty"] }
+cronexpr = "1.7"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+hex = "0.4"
+inventory = "0.3"
+jiff = { version = "1.0.0", features = ["serde", "tzdb-bundle-always"] }
+laravel-rust-macros = { path = "../../macros", version = "0.1.0", registry = "pilot" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+sha2 = "0.11"
+shlex = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints.rust]
+missing_debug_implementations = "warn"
