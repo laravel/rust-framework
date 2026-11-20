@@ -494,6 +494,7 @@ impl Manager {
                 "workflow store `{name}` uses driver `{}`, which isn't registered",
                 store.driver
             ))),
+            _ => unreachable!("every workflow store the configuration defines is handled above"),
         }
     }
 }

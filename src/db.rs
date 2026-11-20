@@ -35,9 +35,9 @@
 
 mod backend;
 mod builder;
-pub(crate) mod callbacks;
+pub(crate) use laravel_core::db::callbacks;
 mod connection;
-pub(crate) mod defaults;
+pub(crate) use laravel_core::db::defaults;
 mod diagnostics;
 pub(crate) mod identifier;
 mod literal;
@@ -45,7 +45,7 @@ pub(crate) mod migrations;
 mod neutral;
 mod pools;
 mod query;
-pub(crate) mod routing;
+pub(crate) use laravel_core::db::routing;
 pub mod schema;
 pub(crate) mod seeders;
 mod transaction;
@@ -82,12 +82,12 @@ pub use self::migrations::Migrations;
 pub use self::migrations::{Migration as __Migration, Step as __Step, StepFuture as __StepFuture};
 #[doc(hidden)]
 pub use self::neutral::__decode_enum;
-pub(crate) use self::neutral::text_newtype;
 pub use self::neutral::{
     AnyConnection, AnyQuery, AnyQueryResult, AnyResultSet, AnyRow, AnyTransaction, ColumnIndex, Decode, Driver,
     EncodedJson, FromRow, JsonElement, Nullable, Value,
 };
 pub(crate) use self::neutral::{RowReader, read};
+pub(crate) use self::neutral::{text_newtype, text_newtype_values};
 pub use self::query::{Query, ResultSet};
 #[doc(hidden)]
 pub use self::seeders::{__Seeder, __seed, Seeders};

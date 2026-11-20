@@ -349,7 +349,17 @@ impl<T> Clone for SentNotification<T> {
 }
 
 /// The application's active notification fakes, newest last.
-pub(crate) type Fakes = FakeStack<Recording>;
+/// The application's active fakes.
+#[derive(Debug, Default)]
+pub(crate) struct Fakes(FakeStack<Recording>);
+
+impl std::ops::Deref for Fakes {
+    type Target = FakeStack<Recording>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
 
 impl Fakes {
     pub(super) fn of(context: &Context) -> Arc<Self> {

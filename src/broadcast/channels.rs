@@ -268,6 +268,7 @@ impl Channels {
         {
             ConnectionConfig::Reverb(settings) => settings,
             ConnectionConfig::Log | ConnectionConfig::Discard => return Err(crate::abort(403)),
+            _ => unreachable!("every broadcast connection the configuration defines is handled above"),
         };
         let socket = socket.to_owned();
         let wire = wire.to_owned();

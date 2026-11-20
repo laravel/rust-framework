@@ -33,7 +33,7 @@ pub(crate) mod request_id;
 mod response;
 pub(crate) mod response_headers;
 pub mod sse;
-pub(crate) mod status;
+pub(crate) use laravel_core::http::status;
 mod streamed;
 mod success;
 pub(crate) mod typed;

@@ -686,7 +686,17 @@ fn dispatched<Q: Queueable>(dispatched: &Dispatched, data: Value, kind: &str) ->
     }
 }
 
-pub(super) type Fakes = FakeStack<Recording>;
+/// The application's active fakes.
+#[derive(Debug, Default)]
+pub(super) struct Fakes(FakeStack<Recording>);
+
+impl std::ops::Deref for Fakes {
+    type Target = FakeStack<Recording>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
 
 impl Fakes {
     pub(super) fn record(&self, payload: &Payload, connection: &str, queue: &str, delay: Duration) -> bool {

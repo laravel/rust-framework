@@ -77,61 +77,44 @@ compile_error!("enable a database driver feature: `database-sqlite`, `database-p
 pub mod auth;
 pub mod broadcast;
 pub mod cache;
-mod clock;
-pub mod config;
 pub mod console;
 pub mod container;
-pub mod context;
 pub mod cookie;
 pub mod crypt;
 #[cfg(feature = "database")]
 pub mod db;
-pub mod embed;
-mod error;
 pub mod event;
 pub mod exceptions;
 pub mod feature;
 pub mod foundation;
-pub mod hash;
 pub mod head;
-mod html;
 pub mod http;
 #[cfg(feature = "inertia")]
 pub mod inertia;
-pub mod lottery;
 pub mod mail;
 #[cfg(feature = "database")]
 pub mod model;
 pub mod notification;
-pub mod numeric;
 pub mod pagination;
 pub mod prelude;
 pub mod process;
 pub mod queue;
 pub mod rate_limit;
-#[cfg(feature = "redis")]
-pub mod redis;
 pub mod routing;
 pub mod schedule;
 pub mod session;
 pub mod slack;
 pub mod sms;
 pub mod storage;
-pub mod str;
-pub mod stream;
-pub mod task;
 pub mod testing;
-pub mod time;
-mod tls;
-mod type_map;
 pub mod url;
 pub mod validation;
 pub mod view;
 pub mod workflow;
 
 pub use axum;
-#[doc(hidden)]
-pub use inventory as __inventory;
+#[doc(inline)]
+pub use laravel_core::*;
 /// Embed a directory's files in the binary, relative to the crate's
 /// `Cargo.toml`, as an [`Embedded`](embed::Embedded): `laravel::embed!("resources/views")`.
 pub use laravel_rust_macros::embed;
@@ -213,11 +196,6 @@ pub use laravel_rust_macros::form;
 /// [`notification`](mod@notification).
 pub use laravel_rust_macros::notification;
 
-pub use crate::clock::now;
-pub use crate::config::config;
-pub use crate::container::resolve;
-pub use crate::context::{once, once_for};
-pub use crate::error::{Error, OrAbort, Result, abort, abort_if, abort_unless, abort_with, report};
 pub use crate::foundation::Application;
 pub use crate::view::view;
 /// Remember an async function's result for the rest of the [context](crate::context::Context),

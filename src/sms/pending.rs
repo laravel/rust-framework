@@ -193,6 +193,7 @@ impl PendingSms {
         let sender_from = match config.sender(&sender)? {
             SenderConfig::Telnyx(telnyx) => telnyx.from.as_deref(),
             SenderConfig::Log => None,
+            _ => unreachable!("every SMS sender the configuration defines is handled above"),
         };
 
         Ok(Rendered {

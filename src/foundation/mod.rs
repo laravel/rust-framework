@@ -20,8 +20,7 @@ pub(crate) mod logging;
 pub(crate) mod opentelemetry;
 mod provider;
 pub(crate) mod reload;
-pub(crate) mod shutdown;
-pub(crate) mod telemetry;
+pub(crate) use laravel_core::foundation::{shutdown, telemetry};
 
 use std::future::Future;
 use std::path::Path;

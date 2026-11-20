@@ -52,7 +52,7 @@ pub fn fake() -> HttpFake {
     let context = Context::expect("laravel::http::client::fake()");
 
     HttpFake {
-        recording: context.shared_part::<crate::http::client::Fakes>().push(),
+        recording: context.part::<crate::http::client::Fakes>().push(),
     }
 }
 

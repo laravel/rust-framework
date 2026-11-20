@@ -45,7 +45,7 @@
 //!
 //! [mail guide]: https://github.com/laravel/rust-framework/blob/1.x/docs/mail.md
 
-pub(crate) mod address;
+pub(crate) use laravel_core::mail::address;
 mod attachment;
 mod drivers;
 mod email;
@@ -68,14 +68,13 @@ use crate::config::mail::{Mail as MailConfig, MailerConfig};
 use crate::container::{Container, Inject};
 use crate::context::Context;
 
-pub use self::address::Address;
+pub use self::address::{Address, Recipients};
 pub use self::attachment::Attachment;
 pub(crate) use self::drivers::Factories;
 pub use self::drivers::{Drivers, MailerDefinition};
 pub use self::email::{Email, SentMessage, TransportOption};
 pub use self::fake::{MailFake, QueuedEmail, SentEmail, fake};
 pub use self::message::{Body, Mailable, Message};
-pub use self::recipients::Recipients;
 
 pub(crate) use self::fake::Built;
 pub use self::pending::{PendingMail, PendingQueue, PendingSend};
@@ -327,6 +326,7 @@ fn build(
                 Arc::new(FailoverTransport::new(name, members))
             }
             MailerConfig::Custom(_) => unreachable!("startup rejects mailers whose driver isn't registered"),
+            _ => unreachable!("every mailer the configuration defines is handled above"),
         }
     };
     let mailer = Mailer {

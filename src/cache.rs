@@ -264,6 +264,7 @@ impl CacheManager {
                 "cache store `{name}` uses driver `{}`, which isn't registered",
                 store.driver
             ))),
+            _ => unreachable!("every cache store the configuration defines is handled above"),
         }
     }
 

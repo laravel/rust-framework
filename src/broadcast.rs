@@ -532,6 +532,7 @@ async fn publish(connection: &ConnectionConfig, message: &Message) -> Result<()>
             Ok(())
         }
         ConnectionConfig::Discard => Ok(()),
+        _ => unreachable!("every broadcast connection the configuration defines is handled above"),
     }
 }
 

@@ -552,6 +552,7 @@ impl QueueManager {
                 Ok(Some(database::Failed::new(&database, config)?))
             }
             FailedJobs::Discard => Ok(None),
+            _ => unreachable!("every failed job store the configuration defines is handled above"),
         }
     }
 
@@ -564,6 +565,7 @@ impl QueueManager {
                  `config.queue.failed` to `FailedJobs::Discard`",
             )),
             FailedJobs::Discard => Ok(None),
+            _ => unreachable!("every failed job store the configuration defines is handled above"),
         }
     }
 }
@@ -610,6 +612,7 @@ async fn built_in(services: Container, definition: ConnectionDefinition) -> Resu
                 definition.config().driver()
             )))
         }
+        _ => unreachable!("every queue connection the configuration defines is handled above"),
     }
 }
 

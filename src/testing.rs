@@ -34,7 +34,7 @@
 mod console;
 #[cfg(feature = "database")]
 mod database;
-mod fake_stack;
+use laravel_core::testing::fake_stack;
 mod json;
 pub mod prelude;
 mod queue;

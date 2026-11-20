@@ -13,29 +13,15 @@ use futures_util::future::BoxFuture;
 use http::{HeaderMap, HeaderName, StatusCode, header};
 use tower::{Layer, Service};
 
+use super::report::PendingError;
 use super::{ExceptionHandler, Handled, append_missing, panic};
-use crate::error::{Error, abort};
+use crate::error::abort;
 use crate::http::Request;
 use crate::http::file::PendingFile;
 
 #[cfg(feature = "inertia")]
 #[derive(Clone)]
 pub(crate) struct RenderRequest(pub(crate) Arc<http::request::Parts>);
-
-/// An error waiting to be rendered by the nearest [`ResponseBoundary`].
-#[derive(Clone)]
-pub(super) struct PendingError(pub(super) Error);
-
-/// Returning an error from a handler responds with its status. The error
-/// boundary around the handler then reports and renders the error.
-impl IntoResponse for Error {
-    fn into_response(self) -> Response {
-        let mut response = Response::new(Body::empty());
-        *response.status_mut() = self.status();
-        response.extensions_mut().insert(PendingError(self));
-        response
-    }
-}
 
 #[derive(Clone)]
 pub(crate) struct ResponseBoundary {

@@ -56,8 +56,7 @@
 
 mod boundary;
 mod page;
-pub(crate) mod panic;
-pub(crate) mod report;
+pub(crate) use laravel_core::exceptions::{panic, report};
 
 use std::error::Error as StdError;
 use std::fmt;
@@ -67,7 +66,7 @@ use axum::response::{Html, IntoResponse, Response};
 use http::{HeaderMap, HeaderName};
 use serde_json::{Value, json};
 
-use self::boundary::PendingError;
+use self::report::PendingError;
 use crate::error::Error;
 use crate::http::{IntoStatusCode, Request, StatusCode};
 use crate::rate_limit::TooManyAttempts;

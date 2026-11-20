@@ -246,7 +246,17 @@ impl fmt::Debug for EventFake {
     }
 }
 
-pub(super) type Fakes = FakeStack<Recording>;
+/// The application's active fakes.
+#[derive(Debug, Default)]
+pub(super) struct Fakes(FakeStack<Recording>);
+
+impl std::ops::Deref for Fakes {
+    type Target = FakeStack<Recording>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
 
 impl Fakes {
     pub(super) fn intercept(&self, kind: Kind, event: Payload) -> Result<(), Payload> {

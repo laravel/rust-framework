@@ -79,6 +79,7 @@ async fn deliver(name: &str, sender: &SenderConfig, sms: &Sms) -> Result<SentSms
     let driver = match sender {
         SenderConfig::Telnyx(_) => "telnyx",
         SenderConfig::Log => "log",
+        _ => unreachable!("every SMS sender the configuration defines is handled above"),
     };
     let span = tracing::debug_span!(
         target: SMS_TARGET,
@@ -93,6 +94,7 @@ async fn deliver(name: &str, sender: &SenderConfig, sms: &Sms) -> Result<SentSms
     let sent = match sender {
         SenderConfig::Telnyx(settings) => telnyx::send(settings, sms).instrument(span.clone()).await,
         SenderConfig::Log => Ok(span.in_scope(|| log(sms))),
+        _ => unreachable!("every SMS sender the configuration defines is handled above"),
     };
 
     match &sent {

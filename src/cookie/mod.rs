@@ -26,7 +26,7 @@
 //! ```
 
 mod builder;
-pub(crate) mod same_site;
+pub(crate) use laravel_core::cookie::same_site;
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};

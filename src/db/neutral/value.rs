@@ -489,8 +489,8 @@ impl From<&Self> for Value<'_> {
     }
 }
 
-/// Bind and decode a newtype over a `String` as text, where the newtype's field is visible.
-macro_rules! text_newtype {
+/// Bind and decode a newtype over a `String` as text in queries, where the newtype's field is visible.
+macro_rules! text_newtype_values {
     ($type:ty) => {
         impl $crate::db::Nullable for $type {
             fn null() -> $crate::db::Value<'static> {
@@ -521,41 +521,17 @@ macro_rules! text_newtype {
                 <String as $crate::db::Decode>::decode(row, index).map(Self)
             }
         }
-
-        impl<DB: ::sqlx::Database> ::sqlx::Type<DB> for $type
-        where
-            String: ::sqlx::Type<DB>,
-        {
-            fn type_info() -> DB::TypeInfo {
-                <String as ::sqlx::Type<DB>>::type_info()
-            }
-
-            fn compatible(ty: &DB::TypeInfo) -> bool {
-                <String as ::sqlx::Type<DB>>::compatible(ty)
-            }
-        }
-
-        impl<'q, DB: ::sqlx::Database> ::sqlx::Encode<'q, DB> for $type
-        where
-            String: ::sqlx::Encode<'q, DB>,
-        {
-            fn encode_by_ref(
-                &self,
-                buffer: &mut DB::ArgumentBuffer,
-            ) -> Result<::sqlx::encode::IsNull, ::sqlx::error::BoxDynError> {
-                <String as ::sqlx::Encode<'q, DB>>::encode_by_ref(&self.0, buffer)
-            }
-        }
-
-        impl<'r, DB: ::sqlx::Database> ::sqlx::Decode<'r, DB> for $type
-        where
-            String: ::sqlx::Decode<'r, DB>,
-        {
-            fn decode(value: DB::ValueRef<'r>) -> Result<Self, ::sqlx::error::BoxDynError> {
-                <String as ::sqlx::Decode<'r, DB>>::decode(value).map(Self)
-            }
-        }
     };
 }
 
-pub(crate) use text_newtype;
+/// Bind and decode a newtype over a `String` as text, in queries and with SQLx, where the newtype's field is visible.
+macro_rules! text_newtype {
+    ($type:ty) => {
+        $crate::db::text_newtype_values!($type);
+        $crate::__sqlx_text_newtype!($type);
+    };
+}
+
+pub(crate) use {text_newtype, text_newtype_values};
+
+text_newtype_values!(crate::hash::PasswordHash);
