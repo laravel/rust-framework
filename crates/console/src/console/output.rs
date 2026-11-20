@@ -64,7 +64,7 @@ enum Output {
         stdout: Vec<u8>,
         stderr: Vec<u8>,
     },
-    #[cfg(test)]
+    /// A closed stdout, which the application's tests of a broken pipe write to.
     ClosedStdout {
         stderr: Vec<u8>,
     },
@@ -128,8 +128,10 @@ impl Console {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_closed_stdout() -> Self {
+    /// A console whose stdout is closed, for the application's tests of a broken pipe.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_closed_stdout() -> Self {
         Self::new(Output::ClosedStdout { stderr: Vec::new() })
     }
 
@@ -146,7 +148,6 @@ impl Console {
                 String::from_utf8_lossy(&stderr).into_owned(),
             ),
             Output::Terminal => (String::new(), String::new()),
-            #[cfg(test)]
             Output::ClosedStdout { stderr } => (String::new(), String::from_utf8_lossy(&stderr).into_owned()),
         }
     }
@@ -482,9 +483,7 @@ impl Console {
             }
             (Output::Captured { stdout, .. }, Stream::Stdout) => writeln!(stdout, "{message}"),
             (Output::Captured { stderr, .. }, Stream::Stderr) => writeln!(stderr, "{message}"),
-            #[cfg(test)]
             (Output::ClosedStdout { .. }, Stream::Stdout) => Err(OutputClosed::mark(io::ErrorKind::BrokenPipe.into())),
-            #[cfg(test)]
             (Output::ClosedStdout { stderr }, Stream::Stderr) => writeln!(stderr, "{message}"),
         }
     }

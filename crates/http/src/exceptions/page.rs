@@ -129,7 +129,9 @@ fn application_frame(error: &Error, base_path: &Path) -> Option<(PathBuf, u32, S
     let framework: Vec<PathBuf> = ["src", "crates"]
         .iter()
         .filter_map(|directory| {
+            // This crate is `crates/http` of the framework's repository.
             Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
                 .join(directory)
                 .canonicalize()
                 .ok()

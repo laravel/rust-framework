@@ -7,7 +7,7 @@ use futures_util::{StreamExt, stream};
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 
 use super::disk::{Backend, Store, normalize};
-use super::{ByteStream, Disk, StorageManager, error};
+use super::{ByteStream, Disk, error};
 use crate::config::filesystems::{DiskConfig, Filesystems, LocalDisk};
 use crate::context::Context;
 use crate::http::file::content_disposition;

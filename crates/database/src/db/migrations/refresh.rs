@@ -34,6 +34,7 @@ use crate::db::{AnyConnection, Backend, DatabaseManager, Entry};
 ///
 /// [`ApplicationBuilder::refresh_database`]: crate::foundation::ApplicationBuilder::refresh_database
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct RefreshDatabase;
 
 /// The connection a test refreshes, and the slot it borrowed. An in-memory database has no slot.

@@ -17,6 +17,12 @@ pub(super) type Factory =
 #[doc(hidden)]
 pub struct Factories(pub(super) HashMap<String, Factory>);
 
+impl std::fmt::Debug for Factories {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Factories").finish_non_exhaustive()
+    }
+}
+
 /// Workflow store factories, configured before the application boots.
 ///
 /// A store configured with [`StoreConfig::custom`] names its driver, and the driver's factory

@@ -319,8 +319,10 @@ fn default(rule: &str) -> &'static str {
 mod tests {
     #[test]
     fn default_templates_match_classic_for_every_builtin_and_equivalent_decoder_error() {
-        let defaults: std::collections::BTreeMap<String, String> =
-            serde_json::from_str(include_str!("../../tests/fixtures/validation-default-messages.json")).unwrap();
+        let defaults: std::collections::BTreeMap<String, String> = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/validation-default-messages.json"
+        ))
+        .unwrap();
         for (rule, template) in defaults {
             assert_eq!(super::default(&rule), template, "{rule}");
         }

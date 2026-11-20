@@ -9,6 +9,7 @@ use crate::{Error, Result};
 
 /// A connection whose PostgreSQL or MySQL database doesn't exist, and the way to create it.
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct MissingDatabase {
     /// The database's name.
     #[doc(hidden)]

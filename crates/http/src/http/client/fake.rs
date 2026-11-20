@@ -465,6 +465,12 @@ pub type Fakes = FakeStack<Recording>;
 #[doc(hidden)]
 pub struct Recording(Mutex<State>);
 
+impl std::fmt::Debug for Recording {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Recording").finish_non_exhaustive()
+    }
+}
+
 #[derive(Default)]
 struct State {
     handlers: Vec<(String, FakeHandler)>,

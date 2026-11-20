@@ -251,7 +251,8 @@ pub fn validate_socket(socket: &str) -> Result<()> {
 
 /// The channel authorization response that lets `socket` subscribe to `channel`, with a
 /// presence member's `channel_data`.
-fn grant(
+#[doc(hidden)]
+pub fn grant(
     settings: &crate::config::broadcasting::Reverb,
     socket: &str,
     channel: &str,

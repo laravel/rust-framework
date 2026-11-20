@@ -15,6 +15,12 @@ pub struct InContext {
     cut_off: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
 
+impl std::fmt::Debug for InContext {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("InContext").finish_non_exhaustive()
+    }
+}
+
 impl InContext {
     #[doc(hidden)]
     pub fn wrap(body: Body, context: Context, span: Span) -> Body {

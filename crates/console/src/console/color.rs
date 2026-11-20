@@ -5,7 +5,7 @@ use std::io::IsTerminal;
 pub(super) mod palette;
 
 /// The colors a stream can show. Captured, redirected, `NO_COLOR`, and `TERM=dumb` output is plain.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[doc(hidden)]
 pub enum Colors {
     Plain,

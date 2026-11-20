@@ -176,6 +176,7 @@ libc = "0.2"
 signal-hook = { version = "0.3.18", default-features = false }
 
 [dev-dependencies]
+laravel_workflow = { package = "laravel-rust-workflow", path = "crates/workflow", version = "0.1.0", registry = "pilot", default-features = false, features = ["testing"] }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["multipart"] }
 hex = "0.4"

@@ -23,7 +23,7 @@ use crate::http::file::PendingFile;
 #[derive(Clone)]
 pub(crate) struct RenderRequest(pub(crate) Arc<http::request::Parts>);
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 #[doc(hidden)]
 pub struct ResponseBoundary {
     handler: Arc<ExceptionHandler>,
@@ -52,6 +52,14 @@ impl<S> Layer<S> for ResponseBoundary {
 pub struct ResponseBoundaryService<S> {
     inner: S,
     handler: Arc<ExceptionHandler>,
+}
+
+impl<S> std::fmt::Debug for ResponseBoundaryService<S> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ResponseBoundaryService")
+            .finish_non_exhaustive()
+    }
 }
 
 impl<S> Service<axum::extract::Request> for ResponseBoundaryService<S>

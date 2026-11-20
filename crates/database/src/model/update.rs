@@ -55,6 +55,7 @@ type SetParent<M> = Box<dyn FnOnce(&mut M) -> Result<()> + Send>;
 /// A column that an update adds to or subtracts from in the database, with the value it gave the
 /// model's field.
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct Arithmetic {
     column: &'static str,
     expr: Expr,

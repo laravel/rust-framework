@@ -55,7 +55,8 @@ impl<T: Transport> ErasedTransport for T {
 
 /// A mailer by name, with the transport that sends its email.
 #[derive(Clone)]
-pub(super) struct Mailer {
+#[doc(hidden)]
+pub struct Mailer {
     pub(super) name: Arc<str>,
     pub(super) driver: Arc<str>,
     pub(super) transport: Arc<dyn ErasedTransport>,

@@ -420,7 +420,7 @@ fn fill<'a>(uri: &'a str, params: &mut Params<'_>) -> std::result::Result<String
     Ok(path)
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct RouteFiles {
     pub(crate) routes: Vec<Route>,
     pub(crate) fallbacks: Vec<Route>,

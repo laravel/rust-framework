@@ -28,6 +28,7 @@ pub fn escape_into(text: &str, markup: &mut String) {
 }
 
 /// An element's start tag. The name and the attributes' names are in lowercase, and the attributes' values are decoded.
+#[derive(Debug)]
 pub struct StartTag {
     pub name: String,
     pub attributes: Vec<(String, String)>,

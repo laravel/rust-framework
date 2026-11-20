@@ -57,6 +57,7 @@ pub use laravel_console::console::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Result;
     use crate::foundation::StartupError;
     use crate::testing::MakesConsoleRequests;
 

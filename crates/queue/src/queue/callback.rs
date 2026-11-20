@@ -105,6 +105,12 @@ pub enum Point<'a> {
     Finally(&'a Batch),
 }
 
+impl<'a> std::fmt::Debug for Point<'a> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Point").finish_non_exhaustive()
+    }
+}
+
 type OnBatch = for<'a> fn(Value, &'a Batch) -> BoxFuture<'a, Result<()>>;
 type OnCatch = for<'a> fn(Value, Option<&'a Batch>, &'a Error) -> BoxFuture<'a, Result<()>>;
 

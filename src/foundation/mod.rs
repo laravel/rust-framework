@@ -35,7 +35,7 @@ use self::kernel::Kernel;
 pub(crate) use self::kernel::RecordRoot;
 pub use self::logging::{LogGuard, LogLayers, LoggingError};
 pub use self::provider::{Providers, ServiceProvider};
-pub(crate) use self::shutdown::{Background, Shutdown};
+pub(crate) use self::shutdown::Shutdown;
 use crate::cache::CacheManager;
 use crate::clock::Clock;
 use crate::config::{Config, Env, InvalidEnv};

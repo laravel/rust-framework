@@ -241,6 +241,7 @@ pub fn check_dependencies(app: &App) -> Result<(), String> {
 }
 
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct Running {
     ticks: Arc<Ticks>,
     loops: Vec<JoinHandle<()>>,

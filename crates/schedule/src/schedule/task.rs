@@ -577,7 +577,7 @@ impl Task {
         }
 
         let succeeded = result.succeeded();
-        let completion = Event(Arc::new(result.clone()));
+        let completion = Event::__new(Arc::new(result.clone()));
         for (on, hook) in &self.after {
             if on.admits(succeeded)
                 && let Err(error) = panic::catch(hook(completion.clone())).await

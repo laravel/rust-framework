@@ -118,6 +118,12 @@ pub struct RequestState {
     locals: Locals,
 }
 
+impl std::fmt::Debug for RequestState {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("RequestState").finish_non_exhaustive()
+    }
+}
+
 impl RequestState {
     /// The state of a request, once the kernel has trimmed its path's trailing slash.
     #[doc(hidden)]
@@ -187,6 +193,7 @@ impl Context {
     /// A new context for the same application, in this context's database transaction, so a job
     /// run now with `dispatch_sync` sees its caller's rows.
     #[doc(hidden)]
+    #[must_use]
     pub fn fresh(&self) -> Self {
         Self {
             #[cfg(feature = "database")]
@@ -453,6 +460,7 @@ impl Context {
 
     #[cfg(feature = "database")]
     #[doc(hidden)]
+    #[must_use]
     pub fn without_database_transaction(mut self) -> Self {
         self.transaction = None;
         self

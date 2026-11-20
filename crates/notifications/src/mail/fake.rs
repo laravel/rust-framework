@@ -330,7 +330,8 @@ impl<M> Deref for QueuedEmail<M> {
 
 /// How the fake recorded an email: sent, or queued with its delivery job's placement.
 #[derive(Debug, Clone)]
-pub(super) enum Delivery {
+#[doc(hidden)]
+pub enum Delivery {
     Sent,
     Queued {
         connection: String,
@@ -356,7 +357,8 @@ struct Record {
 
 /// The mailable that built an email, kept so the fake can hand it to assertions.
 #[derive(Clone)]
-pub(crate) struct Built {
+#[doc(hidden)]
+pub struct Built {
     value: Arc<dyn Any + Send + Sync>,
     name: &'static str,
 }

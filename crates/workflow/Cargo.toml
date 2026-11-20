@@ -16,6 +16,8 @@ doc = false
 doctest = false
 
 [features]
+# The stores' contract, for the database store's test in the `laravel-rust` package.
+testing = []
 database = ["laravel_core/database", "laravel_database/database", "laravel_http/database", "laravel_queue/database"]
 database-mysql = ["database", "laravel_core/database-mysql", "laravel_database/database-mysql", "laravel_http/database-mysql", "laravel_queue/database-mysql"]
 database-postgres = ["database", "laravel_core/database-postgres", "laravel_database/database-postgres", "laravel_http/database-postgres", "laravel_queue/database-postgres"]
@@ -44,6 +46,18 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process"
 tracing = "0.1"
 url = "2"
 uuid = { version = "1", default-features = false, features = ["std", "serde"] }
+
+[dev-dependencies]
+async-trait = "0.1"
+axum = { version = "0.8", features = ["multipart"] }
+hex = "0.4"
+hmac = "0.13"
+rstest = { version = "0.26", default-features = false }
+serde_urlencoded = "0.7"
+sha2 = "0.11"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "test-util"] }
+uuid = "1"
 
 [lints.rust]
 missing_debug_implementations = "warn"

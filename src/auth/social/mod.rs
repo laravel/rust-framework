@@ -368,7 +368,7 @@ pub async fn user(provider: Provider) -> Result<User, Error> {
 /// Check the callback's query against the session's pending login, which it pulls so each state
 /// works once, and return the login with the callback's code.
 fn callback(context: &Context, provider: Provider) -> Result<(PendingLogin, String), Error> {
-    let Some(session) = Session::of(&context) else {
+    let Some(session) = Session::of(context) else {
         panic!("social login needs a session: use it in routes of the `web` group, which start one");
     };
     let login: Option<PendingLogin> = session.pull(&session_key(provider));

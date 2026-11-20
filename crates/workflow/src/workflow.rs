@@ -22,6 +22,9 @@ mod registration;
 mod run;
 mod start;
 pub mod store;
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub mod store_contract;
 mod token;
 mod url;
 

@@ -62,7 +62,8 @@ pub fn settle<T>(attempt: &Attempt, delivered: Result<T>) -> Result<()> {
 
 /// Whether a provider refused the message in a way that retrying can't change: a [`Refused`], or
 /// a 4xx response other than a timeout, a conflict, or a rate limit.
-pub(crate) fn refused(error: &Error) -> bool {
+#[doc(hidden)]
+pub fn refused(error: &Error) -> bool {
     error.chain().any(|source| {
         source.is::<Refused>()
             || source
@@ -76,7 +77,7 @@ pub(crate) fn refused(error: &Error) -> bool {
 /// another attempt.
 #[derive(Debug)]
 #[doc(hidden)]
-pub struct Refused(pub String);
+pub struct Refused(#[doc(hidden)] pub String);
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -118,37 +119,4 @@ where
     return crate::db::after_commit(record).await;
     #[cfg(not(feature = "database"))]
     return record().await;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::refused;
-    use crate::http::client;
-
-    #[tokio::test]
-    async fn only_permanent_provider_rejections_skip_retries() {
-        crate::Application::configure()
-            .replace_env(crate::config::Env::default())
-            .create()
-            .scope(async || {
-                for (status, permanent) in [
-                    (400, true),
-                    (404, true),
-                    (422, true),
-                    (409, false),
-                    (429, false),
-                    (503, false),
-                ] {
-                    let _http = client::fake().with("hooks.example.com/*", client::response().status(status));
-
-                    let error = client::post("https://hooks.example.com/1")
-                        .ensure_successful()
-                        .await
-                        .unwrap_err();
-
-                    assert_eq!(refused(&error.into()), permanent, "HTTP {status}");
-                }
-            })
-            .await;
-    }
 }

@@ -1,4 +1,4 @@
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Defaults(Vec<(u64, String)>);
 
 tokio::task_local! {

@@ -13,7 +13,8 @@ pub mod request;
 #[doc(hidden)]
 pub mod request_id;
 mod response;
-pub(crate) mod response_headers;
+#[doc(hidden)]
+pub mod response_headers;
 pub mod sse;
 pub(crate) use laravel_core::http::status;
 mod streamed;

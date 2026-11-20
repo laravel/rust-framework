@@ -218,7 +218,8 @@ impl Deref for QueuedSms {
 }
 
 #[derive(Debug, Clone)]
-pub(super) enum Delivery {
+#[doc(hidden)]
+pub enum Delivery {
     Sent(Sms),
     Queued(QueuedSms),
 }

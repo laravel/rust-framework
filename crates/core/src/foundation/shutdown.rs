@@ -14,6 +14,7 @@ struct BackgroundWork {
     finished: Notify,
 }
 
+#[derive(Debug)]
 pub struct Background(Arc<BackgroundWork>);
 
 impl Drop for Background {

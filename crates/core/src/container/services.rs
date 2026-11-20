@@ -98,6 +98,12 @@ impl fmt::Display for Product {
 #[doc(hidden)]
 pub struct BuildScope(Arc<BuildFrame>);
 
+impl std::fmt::Debug for BuildScope {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("BuildScope").finish_non_exhaustive()
+    }
+}
+
 struct BuildFrame {
     product: Product,
     lifetime: Lifetime,

@@ -67,7 +67,8 @@ impl Email {
     }
 
     /// Decrypt an email that [`encrypt`](Self::encrypt) sealed, with the current or a previous key.
-    pub(super) fn decrypt(payload: &str) -> Result<Self> {
+    #[doc(hidden)]
+    pub fn decrypt(payload: &str) -> Result<Self> {
         #[derive(Deserialize)]
         struct Sealed(#[serde(with = "Wire")] Email);
 

@@ -36,7 +36,6 @@ bytes = "1"
 cbc = { version = "0.2", features = ["alloc"] }
 chrono = { version = "0.4", optional = true, default-features = false, features = ["std"] }
 cookie = { version = "0.18", features = ["percent-encode"] }
-console = "0.16"
 deunicode = "1"
 dotenvy = "0.15"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -54,8 +53,6 @@ jiff = { version = "1.0.0", features = ["serde", "tzdb-bundle-always"] }
 log = "0.4"
 # The version Axum's router uses, so route conflicts are detected exactly as Axum would.
 matchit = "=0.8.4"
-md-5 = "0.11"
-mime_guess = "2"
 laravel-rust-macros = { path = "../../macros", version = "0.1.0", registry = "pilot" }
 opentelemetry = { version = "0.33", optional = true, default-features = false, features = ["trace"] }
 opentelemetry_sdk = { version = "0.33", optional = true, default-features = false, features = ["trace", "internal-logs"] }
@@ -64,11 +61,9 @@ pluralizer = "0.6"
 redis = { version = "1.7", optional = true, default-features = false, features = ["acl", "cluster-async", "connection-manager", "geospatial", "script", "streams", "tokio-comp", "tokio-rustls-comp"] }
 regex = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "multipart", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 serde_urlencoded = "0.7"
-sha1 = "0.11"
 sha2 = "0.11"
 sqlx = { version = "0.9", optional = true, default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "chrono", "bigdecimal", "uuid", "json"] }
 sqlx-core = { version = "0.9", optional = true, default-features = false }

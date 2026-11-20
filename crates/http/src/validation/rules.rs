@@ -1409,10 +1409,7 @@ impl Rule {
     }
 
     pub(super) const fn queries_database(&self) -> bool {
-        match self.0 {
-            Kind::Database(_) => true,
-            _ => false,
-        }
+        matches!(self.0, Kind::Database(_))
     }
 
     pub(super) fn stops_on_failure(&self) -> bool {

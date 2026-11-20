@@ -397,7 +397,6 @@ impl Group {
     }
 
     /// The `SQLx` pool of this group's preferred host, for tests that watch pools open and close.
-    #[cfg(test)]
     pub(super) async fn native_pool<DB: Backend>(
         &self,
         entry: &Entry,

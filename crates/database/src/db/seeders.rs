@@ -125,6 +125,7 @@ struct Run {
 
 /// A seeder that finished, for the console to show.
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct Finished {
     #[doc(hidden)]
     pub name: &'static str,
@@ -224,4 +225,5 @@ pub fn registered<S>(_: &S) -> Option<&'static __Seeder> {
 /// The seeder that seeds each test database once, set by
 /// [`ApplicationBuilder::seed_once`](crate::foundation::ApplicationBuilder::seed_once).
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct SeedOnce(pub &'static __Seeder);

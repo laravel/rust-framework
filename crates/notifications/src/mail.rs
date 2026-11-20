@@ -1,18 +1,23 @@
 //! `laravel::mail`, which the `laravel-rust` package documents.
 
 pub(crate) use laravel_core::mail::address;
-mod attachment;
+#[doc(hidden)]
+pub mod attachment;
 mod drivers;
 mod email;
-mod fake;
-mod message;
-mod pending;
+#[doc(hidden)]
+pub mod fake;
+#[doc(hidden)]
+pub mod message;
+#[doc(hidden)]
+pub mod pending;
 mod recipients;
 pub mod resend;
 #[cfg(feature = "ses")]
 mod ses;
 mod text;
-mod transport;
+#[doc(hidden)]
+pub mod transport;
 
 use std::collections::BTreeMap;
 use std::fmt;

@@ -212,7 +212,8 @@ impl Sms {
     }
 
     /// Decrypt a message that [`encrypt`](Self::encrypt) sealed, with the current or a previous key.
-    pub(super) fn decrypt(payload: &str) -> Result<Self> {
+    #[doc(hidden)]
+    pub fn decrypt(payload: &str) -> Result<Self> {
         let sealed: Sealed = crate::crypt::decrypt(payload)?;
 
         Ok(Self {

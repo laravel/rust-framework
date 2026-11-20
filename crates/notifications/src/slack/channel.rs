@@ -97,7 +97,8 @@ impl fmt::Debug for Route {
 
 #[laravel_rust_macros::notification_channel(name = "laravel.slack.deliver.v1")]
 impl Slack {
-    async fn send(route: Route, message: Message) -> Result<()> {
+    #[doc(hidden)]
+    pub async fn send(route: Route, message: Message) -> Result<()> {
         match route.0 {
             Destination::Channel { channel, token } => post_message(channel, token, &message).await,
             Destination::Webhook { url } => post_webhook(&url, &message).await,
@@ -183,47 +184,4 @@ fn transient(error: &str) -> bool {
         error,
         "ratelimited" | "rate_limited" | "internal_error" | "fatal_error" | "service_unavailable" | "request_timeout"
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-    use crate::config::Env;
-
-    #[tokio::test]
-    async fn only_lasting_refusals_are_undeliverable() {
-        crate::Application::configure()
-            .replace_env(Env::from_iter([("SLACK_BOT_TOKEN", "xoxb-1")]))
-            .create()
-            .scope(async || {
-                let refusal = |error: &str| client::response().json(json!({ "ok": false, "error": error }));
-                for (response, undeliverable) in [
-                    (refusal("channel_not_found"), true),
-                    (refusal("invalid_auth"), true),
-                    (refusal("ratelimited"), false),
-                    (refusal("internal_error"), false),
-                    (client::response().status(429), false),
-                    (client::response().status(503), false),
-                ] {
-                    let _http = client::fake().with("slack.com/*", response);
-
-                    let error = Slack::send(Route::channel("C1"), Message::new("Hi")).await.unwrap_err();
-
-                    let found = error.chain().any(|source| source.is::<Refused>());
-                    assert_eq!(found, undeliverable, "{error}");
-                }
-                for (status, undeliverable) in [(404, true), (400, true), (429, false), (500, false)] {
-                    let _http = client::fake().with("hooks.slack.com/*", client::response().status(status));
-                    let webhook = Route::webhook("https://hooks.slack.com/services/T0/B0/X");
-
-                    let error = Slack::send(webhook, Message::new("Hi")).await.unwrap_err();
-
-                    let found = error.chain().any(|source| source.is::<Refused>());
-                    assert_eq!(found, undeliverable, "HTTP {status}: {error}");
-                }
-            })
-            .await;
-    }
 }

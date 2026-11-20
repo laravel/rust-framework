@@ -2,7 +2,8 @@
 
 mod anonymous;
 mod fake;
-mod reverb;
+#[doc(hidden)]
+pub mod reverb;
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -14,6 +15,7 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "inertia")]
 use serde_json::Value;
 
 use crate::Result;
@@ -164,7 +166,8 @@ impl Exclude {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct Message {
+#[doc(hidden)]
+pub struct Message {
     pub(crate) name: String,
     pub(crate) channels: Vec<String>,
     pub(crate) data: String,
@@ -173,7 +176,8 @@ pub(crate) struct Message {
 
 impl Message {
     /// A message with a checked event name and an object payload, before a socket is excluded.
-    fn new(name: String, channels: Vec<String>, payload: impl Serialize) -> Result<Self> {
+    #[doc(hidden)]
+    pub fn new(name: String, channels: Vec<String>, payload: impl Serialize) -> Result<Self> {
         if name.is_empty() || name.len() > 200 || name.starts_with("pusher:") || name.chars().any(char::is_control) {
             return Err(crate::error::fail(format!(
                 "the broadcast event name `{}` must contain 1 to 200 bytes, no control characters, and can't start with `pusher:`",

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct States(Mutex<HashMap<u64, Arc<RoutingState>>>);
 
 impl States {
@@ -18,7 +18,7 @@ impl States {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct RoutingState {
     #[doc(hidden)]
     pub modified: AtomicBool,
@@ -47,6 +47,7 @@ impl RoutingState {
 }
 
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct ActiveTransaction(pub(super) Option<Arc<RoutingState>>);
 
 impl ActiveTransaction {

@@ -73,7 +73,9 @@ type EntryRow = (
 ///
 /// Every statement commits by itself. `wait` and `resume` depend on that: each writes its own row
 /// and then reads the other's, so at least one of them sees the other.
-pub(crate) struct DatabaseStore {
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct DatabaseStore {
     database: Arc<DatabaseManager>,
     connection: Option<String>,
     runs_table: String,
@@ -84,7 +86,8 @@ pub(crate) struct DatabaseStore {
 }
 
 impl DatabaseStore {
-    pub(crate) fn new(database: Arc<DatabaseManager>, config: &DatabaseStoreConfig) -> Result<Self> {
+    #[doc(hidden)]
+    pub fn new(database: Arc<DatabaseManager>, config: &DatabaseStoreConfig) -> Result<Self> {
         for table in [
             &config.runs_table,
             &config.steps_table,

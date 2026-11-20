@@ -227,6 +227,12 @@ impl<S: FeatureStore> ErasedStore for S {
 #[doc(hidden)]
 pub struct Store(Box<dyn ErasedStore>);
 
+impl std::fmt::Debug for Store {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Store").finish_non_exhaustive()
+    }
+}
+
 impl Deref for Store {
     type Target = dyn ErasedStore;
 

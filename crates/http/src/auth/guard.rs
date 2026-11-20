@@ -42,6 +42,12 @@ pub struct Definition<U: Authenticatable> {
     verified: Option<fn(&dyn std::any::Any) -> bool>,
 }
 
+impl<U: Authenticatable> std::fmt::Debug for Definition<U> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Definition").finish_non_exhaustive()
+    }
+}
+
 impl<U: Authenticatable> Definition<U> {
     pub(crate) fn new(
         provider: ResolveProvider<U>,
@@ -101,6 +107,12 @@ impl<U: Authenticatable> ErasedGuard for Definition<U> {
 #[doc(hidden)]
 pub struct RequestUser<U>(pub(crate) U);
 
+impl<U> std::fmt::Debug for RequestUser<U> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("RequestUser").finish_non_exhaustive()
+    }
+}
+
 /// The [`RequestUser`] without its type, for code that doesn't know the user type, such as
 /// [`Throttle`](crate::http::middleware::Throttle) and the `current_password` validation rule.
 #[derive(Clone)]
@@ -126,7 +138,7 @@ impl<U: Authenticatable> RequestUser<U> {
 
 /// The request's [`Auth`]s, one for each user type, so extractors, middleware and
 /// [`Request::user`] share them. Every request gets one before its middleware run.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 #[doc(hidden)]
 pub struct AuthCache(Arc<Mutex<TypeMap>>);
 

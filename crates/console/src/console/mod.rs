@@ -538,7 +538,9 @@ impl Commands {
 /// application sits above the console.
 #[doc(hidden)]
 #[derive(Clone)]
-pub struct Invoke(pub Arc<dyn for<'a> Fn(Vec<OsString>, &'a mut Console) -> BoxFuture<'a, u8> + Send + Sync>);
+pub struct Invoke(pub Arc<InvokeFn>);
+
+type InvokeFn = dyn for<'a> Fn(Vec<OsString>, &'a mut Console) -> BoxFuture<'a, u8> + Send + Sync;
 
 impl std::fmt::Debug for Invoke {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

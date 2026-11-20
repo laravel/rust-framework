@@ -326,7 +326,7 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for Inject<T> {
 
 /// Where the route handling a request was registered, which the error of an unregistered
 /// `Inject<T>` argument points to.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 #[doc(hidden)]
 pub struct RouteLocation(pub &'static Location<'static>);
 

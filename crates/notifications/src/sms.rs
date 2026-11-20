@@ -1,8 +1,10 @@
 //! `laravel::sms`, which the `laravel-rust` package documents.
 
-mod fake;
+#[doc(hidden)]
+pub mod fake;
 mod message;
-mod pending;
+#[doc(hidden)]
+pub mod pending;
 mod telnyx;
 
 use tracing::Instrument;

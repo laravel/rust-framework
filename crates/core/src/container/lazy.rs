@@ -22,6 +22,12 @@ use crate::error::Result;
 #[doc(hidden)]
 pub struct Lazy<T>(Arc<Mutex<State<T>>>);
 
+impl<T> std::fmt::Debug for Lazy<T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Lazy").finish_non_exhaustive()
+    }
+}
+
 enum State<T> {
     Idle,
     Building(Shared<BoxFuture<'static, Result<T>>>),
@@ -92,6 +98,12 @@ pub struct LazyDriver<D, T> {
     factory: Arc<dyn Fn(Container, D) -> BoxFuture<'static, Result<T>> + Send + Sync>,
     services: Container,
     driver: Lazy<T>,
+}
+
+impl<D, T> std::fmt::Debug for LazyDriver<D, T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("LazyDriver").finish_non_exhaustive()
+    }
 }
 
 impl<D: Clone + Send + 'static, T: Clone + Send + Sync + 'static> LazyDriver<D, T> {

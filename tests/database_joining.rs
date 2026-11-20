@@ -11,7 +11,7 @@ use laravel::db::{self, sqlx::AssertSqlSafe};
 use laravel::event::Event;
 use laravel::http::Json;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Rule, Rules};
+use laravel::validation::{DatabaseRules, Rule, Rules};
 use serde::Deserialize;
 use serde_json::json;
 

@@ -48,7 +48,7 @@ pub(crate) fn log(error: &Error, console_rendered: bool) {
 }
 
 // Not `Debug`, since formatting the reports under their lock would format application errors...
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 #[doc(hidden)]
 pub struct RecordReports(pub Arc<std::sync::Mutex<Vec<Arc<Error>>>>);
 
@@ -132,7 +132,7 @@ impl std::fmt::Debug for Reporter {
 }
 
 /// An error waiting to be rendered by the nearest response boundary.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct PendingError(pub Error);
 
 /// Returning an error from a handler responds with its status. The error

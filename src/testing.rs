@@ -238,6 +238,7 @@ impl Application {
     where
         E: Send + Sync + 'static,
     {
-        self.scope(async || listener.call(Event(Arc::new(event))).await).await
+        self.scope(async || listener.call(Event::__new(Arc::new(event))).await)
+            .await
     }
 }

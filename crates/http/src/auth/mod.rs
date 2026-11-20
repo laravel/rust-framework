@@ -2,7 +2,8 @@
 
 mod guard;
 mod middleware;
-mod pages;
+#[doc(hidden)]
+pub mod pages;
 mod policy;
 mod scope;
 mod verification;
@@ -586,6 +587,12 @@ pub struct Registry {
     guard: Option<Arc<dyn ErasedGuard>>,
     #[doc(hidden)]
     pub pages: Pages,
+}
+
+impl std::fmt::Debug for Registry {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Registry").finish_non_exhaustive()
+    }
 }
 
 /// The session key under which the session guard stores its logged-in user.

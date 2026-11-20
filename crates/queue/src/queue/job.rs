@@ -224,7 +224,11 @@ impl FromStr for JobId {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("the ID isn't a UUID")]
-pub struct ParseIdError(#[source] pub uuid::Error);
+pub struct ParseIdError(
+    #[source]
+    #[doc(hidden)]
+    pub uuid::Error,
+);
 
 /// A job ran longer than its `timeout`, and was stopped.
 ///

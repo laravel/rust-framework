@@ -18,6 +18,12 @@ pub enum Kind {
     Transient(Factory),
 }
 
+impl std::fmt::Debug for Kind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Kind").finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Lifetime {
     Singleton,
@@ -25,6 +31,7 @@ pub enum Lifetime {
 }
 
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct Binding {
     pub type_id: TypeId,
     pub name: &'static str,

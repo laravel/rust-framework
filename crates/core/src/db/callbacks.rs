@@ -21,6 +21,7 @@ tokio::task_local! {
 /// lock after its caller stops waiting, can wait for them. A commit runs in a task of its own, so it
 /// can outlive the future that began it.
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct Commits {
     running: tokio::sync::watch::Sender<usize>,
     parent: Option<Arc<Commits>>,
@@ -55,6 +56,7 @@ impl Commits {
 
 /// A root commit in progress, counted by every enclosing [`Commits`] until it drops.
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct Running(Arc<Commits>);
 
 impl Drop for Running {
@@ -76,7 +78,7 @@ pub fn commit_started() -> Option<Running> {
 /// A transaction frame installed for a task, and the task that runs the transaction's closure.
 /// Only that task's queries join the transaction. A context restored in a spawned task keeps the
 /// original task, so its queries don't join.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Scope {
     frame: Arc<Frame>,
     task: Option<tokio::task::Id>,
@@ -162,6 +164,12 @@ pub struct Frame {
     state: Mutex<State>,
     /// Live closures running in this frame, with [`scope`].
     scopes: AtomicUsize,
+}
+
+impl std::fmt::Debug for Frame {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Frame").finish_non_exhaustive()
+    }
 }
 
 impl Frame {
@@ -329,6 +337,7 @@ pub fn run_committed(
 
 /// Where the current task stands relative to a pending transaction on `connection`.
 #[doc(hidden)]
+#[derive(Debug)]
 pub enum Enclosing {
     Outside,
     /// The task runs the innermost pending transaction level on the connection.

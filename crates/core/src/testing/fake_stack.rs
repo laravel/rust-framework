@@ -60,6 +60,12 @@ pub struct FakeGuard<R> {
     recording: Arc<R>,
 }
 
+impl<R> std::fmt::Debug for FakeGuard<R> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("FakeGuard").finish_non_exhaustive()
+    }
+}
+
 impl<R> Deref for FakeGuard<R> {
     type Target = R;
 

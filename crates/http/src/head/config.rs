@@ -71,10 +71,6 @@ impl HeadConfig {
         self
     }
 
-    #[cfg_attr(
-        not(feature = "inertia"),
-        expect(dead_code, reason = "only Inertia reads the prop's name")
-    )]
     #[doc(hidden)]
     pub fn inertia_prop_name(&self) -> &str {
         &self.inertia_prop

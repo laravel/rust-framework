@@ -18,7 +18,7 @@ use crate::routing::RouteModel;
 ///
 /// ```
 /// use laravel::db::col;
-/// use laravel::validation::{Rule, Rules};
+/// use laravel::validation::{DatabaseRules, Rule, Rules};
 ///
 /// let rules = Rules::new().field(
 ///     "email",
@@ -38,7 +38,7 @@ pub struct Unique {
 ///
 /// ```
 /// use laravel::db::col;
-/// use laravel::validation::{Rule, Rules};
+/// use laravel::validation::{DatabaseRules, Rule, Rules};
 ///
 /// let rules = Rules::new().field("category_id", [Rule::exists_in::<i64>("categories", "id").filter(col("active"))]);
 /// ```
@@ -125,7 +125,7 @@ impl Unique {
     /// `None::<i64>`, skips no row.
     ///
     /// ```
-    /// use laravel::validation::Rule;
+    /// use laravel::validation::{DatabaseRules, Rule};
     ///
     /// # let team_id = 7_i64;
     /// let rule = Rule::unique_in::<String>("teams", "name").ignore(team_id);
@@ -154,7 +154,7 @@ impl Unique {
     /// ```no_run
     /// # use laravel::model::model;
     /// # #[model(route_key = "slug")] pub struct Team { pub id: i64, pub slug: String }
-    /// use laravel::validation::Rule;
+    /// use laravel::validation::{DatabaseRules, Rule};
     ///
     /// let rule = Rule::unique_in::<String>("teams", "name").ignore_route::<Team>("team");
     /// ```
@@ -190,7 +190,7 @@ impl Unique {
     ///
     /// ```
     /// use laravel::db::col;
-    /// use laravel::validation::Rule;
+    /// use laravel::validation::{DatabaseRules, Rule};
     ///
     /// # let team_id = 7_i64;
     /// let rule = Rule::unique_in::<String>("members", "email").filter(col("team_id").eq(team_id));
@@ -253,7 +253,7 @@ impl Exists {
     ///
     /// ```
     /// use laravel::db::col;
-    /// use laravel::validation::Rule;
+    /// use laravel::validation::{DatabaseRules, Rule};
     ///
     /// let rule = Rule::exists_in::<i64>("categories", "id").filter(col("archived_at").is_null());
     /// ```
@@ -441,7 +441,7 @@ pub trait DatabaseRules {
     /// route's model, as in `ignore = route::<Team>("team")`.
     ///
     /// ```
-    /// use laravel::validation::{Rule, Rules};
+    /// use laravel::validation::{DatabaseRules, Rule, Rules};
     ///
     /// let rules = Rules::new().field("email", [Rule::unique_in::<String>("users", "email").ignore_user()]);
     /// ```
@@ -454,7 +454,7 @@ pub trait DatabaseRules {
     /// `"app.categories"`. The rule queries the default connection, as for [`Rule::unique_in`].
     ///
     /// ```
-    /// use laravel::validation::{Rule, Rules};
+    /// use laravel::validation::{DatabaseRules, Rule, Rules};
     ///
     /// let rules = Rules::new().field("category_id", [Rule::exists_in::<i64>("categories", "id")]);
     /// ```

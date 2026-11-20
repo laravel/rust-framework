@@ -11,12 +11,13 @@ publish = ["pilot"]
 # Every crate of the framework is the `laravel` library, so type names, log targets, and the paths in compiler errors
 # read `laravel::…` wherever the code lives.
 [lib]
+name = "laravel"
 doc = false
 doctest = false
 
 [features]
 inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia"]
-database = ["dep:sqlx", "dep:sqlx-core", "dep:chrono", "dep:fake", "laravel_core/database"]
+database = ["dep:async-stream", "dep:sqlx", "dep:sqlx-core", "dep:chrono", "dep:fake", "laravel_core/database"]
 database-sqlite = ["database", "sqlx/sqlite", "laravel_core/database-sqlite"]
 database-postgres = ["database", "sqlx/postgres", "laravel_core/database-postgres"]
 database-mysql = ["database", "sqlx/mysql", "laravel_core/database-mysql"]
@@ -26,7 +27,7 @@ inertia-laravel-rust = { path = "../../../inertia-laravel-rust", version = "0.1.
 laravel_core = { package = "laravel-rust-core", path = "../core", version = "0.1.0", registry = "pilot", default-features = false }
 laravel-rust-macros = { path = "../../macros", version = "0.1.0", registry = "pilot" }
 anyhow = "1"
-async-stream = { version = "0.3" }
+async-stream = { version = "0.3", optional = true }
 base64 = "0.23"
 bigdecimal = { version = "0.4", default-features = false, features = ["std", "serde"] }
 chrono = { version = "0.4", optional = true, default-features = false, features = ["std"] }
@@ -49,6 +50,18 @@ tracing = "0.1"
 url = "2"
 ulid = { version = "1", default-features = false, features = ["std", "serde"] }
 uuid = { version = "1", default-features = false, features = ["std", "serde"] }
+
+[dev-dependencies]
+async-trait = "0.1"
+axum = { version = "0.8", features = ["multipart"] }
+hex = "0.4"
+hmac = "0.13"
+rstest = { version = "0.26", default-features = false }
+serde_urlencoded = "0.7"
+sha2 = "0.11"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "test-util"] }
+uuid = "1"
 
 [lints.rust]
 missing_debug_implementations = "warn"

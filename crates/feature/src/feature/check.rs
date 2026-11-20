@@ -109,6 +109,12 @@ pub enum Lookup<V> {
     Missing(ScopeKey),
 }
 
+impl<V> std::fmt::Debug for Lookup<V> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Lookup").finish_non_exhaustive()
+    }
+}
+
 /// The feature's value for a scope, or for a guest when `scope` is `None`. In order: a fake, the
 /// `before` hook, the guest rule, this context's memo, the store, and finally the feature's
 /// function, whose value is stored.

@@ -146,6 +146,7 @@ pub enum Step {
 
 /// A row of the `migrations` table.
 #[doc(hidden)]
+#[derive(Debug)]
 pub struct Ran {
     #[doc(hidden)]
     pub name: String,
@@ -160,6 +161,12 @@ pub struct Migrator<'m> {
     pub connection: AnyConnection,
     #[doc(hidden)]
     pub migrations: &'m Migrations,
+}
+
+impl<'m> std::fmt::Debug for Migrator<'m> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Migrator").finish_non_exhaustive()
+    }
 }
 
 impl<'m> Migrator<'m> {

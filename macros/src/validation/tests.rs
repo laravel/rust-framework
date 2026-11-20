@@ -165,12 +165,12 @@ fn database_rules_bind_the_field_type_and_default_to_the_rust_field_name() {
     .unwrap()
     .to_string();
     for expected in [
-        "Rule :: unique_in :: < String > (\"users\" , \"email_address\") . ignore_user ()",
-        "Rule :: unique_in :: < String > (\"teams\" , \"name\") . ignore_route :: < Team > (\"team\")",
-        "Rule :: exists_in :: < i64 > (\"app.tags\" , \"id\")",
-        "Rule :: unique_in :: < String > (\"users\" , \"handle\") . ignore_user () . ignore_column (\"uuid\")",
-        "Rule :: exists_in :: < i64 > (\"teams\" , \"id\") . filter (col (\"archived_at\") . is_null ())",
-        "Rule :: unique_in :: < String > (\"members\" , \"email\") . ignore_user () . filter (col (\"active\"))",
+        "DatabaseRules > :: unique_in :: < String > (\"users\" , \"email_address\") . ignore_user ()",
+        "DatabaseRules > :: unique_in :: < String > (\"teams\" , \"name\") . ignore_route :: < Team > (\"team\")",
+        "DatabaseRules > :: exists_in :: < i64 > (\"app.tags\" , \"id\")",
+        "DatabaseRules > :: unique_in :: < String > (\"users\" , \"handle\") . ignore_user () . ignore_column (\"uuid\")",
+        "DatabaseRules > :: exists_in :: < i64 > (\"teams\" , \"id\") . filter (col (\"archived_at\") . is_null ())",
+        "DatabaseRules > :: unique_in :: < String > (\"members\" , \"email\") . ignore_user () . filter (col (\"active\"))",
     ] {
         assert!(result.contains(expected), "{expected} in {result}");
     }
@@ -189,8 +189,8 @@ fn database_rules_take_a_typed_column() {
     .unwrap()
     .to_string();
     for expected in [
-        "Rule :: __unique_field :: < String , _ , _ > (Team :: name) . __ignore_route_of (Team :: name , \"team\")",
-        "Rule :: __exists_field :: < i64 , _ , _ > (Label :: id)",
+        "validation :: __unique_field :: < String , _ , _ > (Team :: name) . __ignore_route_of (Team :: name , \"team\")",
+        "validation :: __exists_field :: < i64 , _ , _ > (Label :: id)",
         "Label :: project_id . eq (__laravel_route_0)",
     ] {
         assert!(result.contains(expected), "{expected}\n{result}");

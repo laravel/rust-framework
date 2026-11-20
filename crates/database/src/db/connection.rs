@@ -132,8 +132,8 @@ impl<DB: Backend> Connection<DB> {
     }
 
     /// The writer's `SQLx` pool, for tests that watch pools open and close.
-    #[cfg(test)]
-    pub(crate) async fn native_pool(&self) -> Result<sqlx::Pool<DB>> {
+    #[doc(hidden)]
+    pub async fn native_pool(&self) -> Result<sqlx::Pool<DB>> {
         let pools = self.entry.pools();
         pools
             .writer
