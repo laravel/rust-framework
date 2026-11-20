@@ -541,7 +541,7 @@ fn document(context: &Context) -> Result<Document> {
         .unwrap_or_default();
     let page = context
         .request_url()
-        .map(|(origin, path, query)| (crate::routing::url::join(origin, path), query));
+        .map(|(origin, path, query)| (laravel_core::http::url::join(origin, path), query));
     let urls = Urls {
         origin: context.origin(),
         page: page.as_ref().map(|(url, query)| Page { url, query }),

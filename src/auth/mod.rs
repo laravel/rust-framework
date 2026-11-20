@@ -55,7 +55,6 @@ mod middleware;
 mod pages;
 mod passwords;
 mod policy;
-mod remember_token;
 pub mod social;
 mod verification;
 
@@ -78,7 +77,6 @@ pub(crate) use self::pages::Pages;
 pub use self::pages::{__Page, __PageKind};
 pub use self::passwords::{Passwords, ResetPasswordEmail};
 pub use self::policy::{Ability, Access, Authorizable, Decision};
-pub use self::remember_token::RememberToken;
 #[doc(hidden)]
 pub use self::verification::__VerifiedUser;
 #[cfg(feature = "database")]
@@ -90,6 +88,7 @@ use crate::error::Result;
 use crate::hash::PasswordHash;
 use crate::http::Request;
 use crate::routing::{HandlerId, RouteHandler};
+pub use laravel_core::auth::RememberToken;
 /// Derives [`Authenticatable`](trait@Authenticatable) from a user's `id`, `password`, and
 /// `remember_token` fields. The trait's docs describe the field types and `#[auth(..)]` markers.
 pub use laravel_rust_macros::Authenticatable;

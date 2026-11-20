@@ -524,14 +524,5 @@ macro_rules! text_newtype_values {
     };
 }
 
-/// Bind and decode a newtype over a `String` as text, in queries and with SQLx, where the newtype's field is visible.
-macro_rules! text_newtype {
-    ($type:ty) => {
-        $crate::db::text_newtype_values!($type);
-        $crate::__sqlx_text_newtype!($type);
-    };
-}
-
-pub(crate) use {text_newtype, text_newtype_values};
-
 text_newtype_values!(crate::hash::PasswordHash);
+text_newtype_values!(laravel_core::auth::RememberToken);

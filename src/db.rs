@@ -87,7 +87,6 @@ pub use self::neutral::{
     EncodedJson, FromRow, JsonElement, Nullable, Value,
 };
 pub(crate) use self::neutral::{RowReader, read};
-pub(crate) use self::neutral::{text_newtype, text_newtype_values};
 pub use self::query::{Query, ResultSet};
 #[doc(hidden)]
 pub use self::seeders::{__Seeder, __seed, Seeders};

@@ -75,42 +75,7 @@ pub(crate) fn route_to(handler: HandlerId, parameters: impl RouteParams) -> Resu
 pub fn to(path: &str) -> String {
     let context = Context::expect("laravel::url::to()");
 
-    join(context.origin(), path)
-}
-
-/// A path's absolute URL against a origin, as [`to`] makes it.
-pub(crate) fn join(origin: &str, path: &str) -> String {
-    if is_url(path) {
-        return path.to_owned();
-    }
-
-    let (path, query) = match path.split_once('?') {
-        Some((path, query)) => (path, Some(query)),
-        None => (path, None),
-    };
-    let path = path.trim_matches('/');
-    let mut url = origin.to_owned();
-    if !path.is_empty() {
-        url.push('/');
-        url.push_str(path);
-    }
-    if let Some(query) = query {
-        url.push('?');
-        url.push_str(query);
-    }
-    url
-}
-
-fn is_url(path: &str) -> bool {
-    ["#", "//", "http://", "https://", "mailto:", "tel:", "sms:"]
-        .iter()
-        .any(|prefix| path.starts_with(prefix))
-        || path.split_once("://").is_some_and(|(scheme, _)| {
-            !scheme.is_empty()
-                && scheme
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"+-.".contains(&byte))
-        })
+    laravel_core::http::url::join(context.origin(), path)
 }
 
 /// The URL of a package's asset, registered with

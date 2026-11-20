@@ -6,6 +6,8 @@
 extern crate self as laravel;
 
 #[doc(hidden)]
+pub mod auth;
+#[doc(hidden)]
 pub mod clock;
 pub mod config;
 pub mod container;
@@ -44,6 +46,8 @@ pub mod time;
 pub mod tls;
 #[doc(hidden)]
 pub mod type_map;
+#[doc(hidden)]
+pub mod validation;
 
 #[doc(hidden)]
 pub use inventory as __inventory;

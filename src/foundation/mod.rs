@@ -1070,6 +1070,8 @@ fn assemble(
         parts.insert(crate::feature::Fakes::default());
         #[cfg(feature = "database")]
         parts.insert(crate::model::Factories::default());
+        #[cfg(feature = "database")]
+        parts.insert(crate::model::__Events(crate::event::dispatch_erased_event));
         parts.insert(AuthProblems(auth_problems));
 
         App {

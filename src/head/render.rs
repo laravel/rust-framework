@@ -18,7 +18,7 @@ pub(crate) struct Urls<'a> {
 
 impl Urls<'_> {
     pub(crate) fn resolve(&self, href: &str) -> String {
-        crate::routing::url::join(self.origin, href)
+        laravel_core::http::url::join(self.origin, href)
     }
 }
 

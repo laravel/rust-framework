@@ -426,16 +426,19 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
     dispatch_with(event, crate::broadcast::Options::default())
 }
 
-/// [`dispatch`] as a future whose type doesn't name the event, so the code that awaits it compiles
-/// once for every event type.
-#[track_caller]
-pub(crate) fn dispatch_boxed<E: Send + Sync + 'static>(event: E) -> BoxFuture<'static, Result<()>> {
-    let options = crate::broadcast::Options::default();
+/// Dispatch an event whose type the caller erased. The models dispatch theirs this way, because
+/// they sit below the dispatcher.
+pub(crate) fn dispatch_erased_event(
+    id: TypeId,
+    name: &'static str,
+    event: Payload,
+    caller: &'static std::panic::Location<'static>,
+) -> BoxFuture<'static, Result<()>> {
     Box::pin(dispatch_erased(
-        Kind::of::<E>(),
-        Arc::new(event),
-        options,
-        std::panic::Location::caller(),
+        Kind { id, name },
+        event,
+        crate::broadcast::Options::default(),
+        caller,
     ))
 }
 

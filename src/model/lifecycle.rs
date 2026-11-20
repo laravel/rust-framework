@@ -1,6 +1,6 @@
 //! What runs around a model's writes: hooks and events.
 
-use std::any::Any;
+use std::any::{Any, TypeId, type_name};
 use std::fmt;
 use std::marker::PhantomData;
 use std::panic::Location;
@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use super::{Column, Model};
 use crate::Result;
+use crate::context::Context;
 use crate::db::{Expr, IntoExpr, Value, Values};
 use futures_util::future::BoxFuture;
 
@@ -575,17 +576,33 @@ pub fn without_events<F: Future>(future: F) -> impl Future<Output = F::Output> {
     MUTED.scope((), future)
 }
 
+/// How a model's events reach the event dispatcher, which the application registers. The models
+/// sit below the dispatcher, so they hand it the event with its type erased.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct Events(pub fn(TypeId, &'static str, Payload, &'static Location<'static>) -> BoxFuture<'static, Result<()>>);
+
+type Payload = Arc<dyn Any + Send + Sync>;
+
 /// Dispatch a model event, unless `without_events` muted them.
 pub(super) fn fire<E: Send + Sync + 'static>(event: E) -> BoxFuture<'static, Result<()>> {
-    Box::pin(unless_muted(crate::event::dispatch_boxed(event)))
+    Box::pin(dispatch(
+        TypeId::of::<E>(),
+        type_name::<E>(),
+        Arc::new(event),
+        Location::caller(),
+    ))
 }
 
-/// Await `dispatch`, unless `without_events` muted model events. It names no event type, so it
-/// compiles once for every model's events.
-async fn unless_muted(dispatch: BoxFuture<'static, Result<()>>) -> Result<()> {
+/// Hand an event to the dispatcher, unless `without_events` muted model events. It names no event
+/// type, so it compiles once for every model's events.
+async fn dispatch(id: TypeId, name: &'static str, event: Payload, caller: &'static Location<'static>) -> Result<()> {
     if MUTED.try_with(|()| ()).is_ok() {
         return Ok(());
     }
 
-    dispatch.await
+    let events = Context::expect_for("laravel::event::dispatch()", caller)
+        .part::<Events>()
+        .0;
+    events(id, name, event, caller).await
 }

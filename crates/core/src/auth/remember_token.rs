@@ -16,7 +16,7 @@ use std::fmt;
 /// assert_eq!(token.as_str(), "pT4Rk0bTwqMHBYBDZnq4e1sh");
 /// ```
 #[derive(Clone, PartialEq, Eq)]
-pub struct RememberToken(String);
+pub struct RememberToken(#[doc(hidden)] pub String);
 
 impl RememberToken {
     /// The token, as it's stored.
@@ -45,4 +45,4 @@ impl From<&str> for RememberToken {
 }
 
 #[cfg(feature = "database")]
-crate::db::text_newtype!(RememberToken);
+crate::__sqlx_text_newtype!(RememberToken);

@@ -105,10 +105,9 @@ mod collections;
 #[cfg(feature = "database")]
 mod database;
 mod passwords;
-mod sometimes;
 #[cfg(feature = "database")]
 pub use database::{Exists, Unique};
-pub use sometimes::Sometimes;
+pub use laravel_core::validation::Sometimes;
 mod dates;
 mod files;
 pub(crate) mod messages;

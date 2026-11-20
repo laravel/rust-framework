@@ -66,7 +66,6 @@ pub use row::{AnyRow, ColumnIndex, Decode, FromRow};
 pub use transaction::AnyTransaction;
 pub use value::Nullable;
 pub use value::{EncodedJson, Value};
-pub(crate) use value::{text_newtype, text_newtype_values};
 
 /// The SQL dialect a connection uses.
 ///
