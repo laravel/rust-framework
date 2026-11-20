@@ -3,8 +3,8 @@
 //!
 //! This module provides [`view`] and the [`View`] it returns, the [`data!`] macro, sharing with
 //! [`share`] and [`ViewConfig::share`], Vite tags, and the [`Engine`] trait for other template
-//! languages. See the [views guide](https://github.com/laravel/rust-framework/blob/main/docs/views.md)
-//! and the [templates guide](https://github.com/laravel/rust-framework/blob/main/docs/templates.md).
+//! languages. See the [views guide](https://github.com/laravel/rust-framework/blob/1.x/docs/views.md)
+//! and the [templates guide](https://github.com/laravel/rust-framework/blob/1.x/docs/templates.md).
 //!
 //! Render a view with [`view`], by its name and the data it displays. Names use dots for
 //! directories: `users.index` is `resources/views/users/index.html`.

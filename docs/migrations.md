@@ -1,4 +1,4 @@
-# Database: migrations
+# Database: Migrations
 
 - [Introduction](#introduction)
 - [Generating migrations](#generating-migrations)
@@ -242,7 +242,7 @@ If you move your migrations, change the path in both places.
 <a name="package-migrations"></a>
 ### Package migrations
 
-A package that needs tables of its own may ship migrations with it. It registers them in its [service provider's](providers.md) `register` method, and applications run them along with their own, in name order:
+A package that needs tables of its own may ship migrations with it. It registers them in its [service provider's](packages.md#service-providers) `register` method, and applications run them along with their own, in name order:
 
 ```rust
 use laravel::container::Registrar;

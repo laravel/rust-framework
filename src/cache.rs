@@ -26,7 +26,7 @@
 //! it first reads or writes a value, so an unreachable database never stops the application from
 //! booting.
 //!
-//! The [cache guide](https://github.com/laravel/rust-framework/blob/main/docs/cache.md) covers
+//! The [cache guide](https://github.com/laravel/rust-framework/blob/1.x/docs/cache.md) covers
 //! configuration, locks, and testing.
 
 #[cfg(feature = "database")]
@@ -48,7 +48,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use jiff::ZonedArithmetic;
+use jiff::ZonedDateTimeArithmetic;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -409,7 +409,7 @@ pub async fn pull<T: DeserializeOwned>(key: &str) -> Result<Option<T>> {
 /// # Panics
 ///
 /// Panics outside an application context.
-pub async fn put(key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmetic>) -> Result<()> {
+pub async fn put(key: &str, value: impl Serialize, ttl: impl Into<ZonedDateTimeArithmetic>) -> Result<()> {
     default_store()?.put(key, value, ttl).await
 }
 
@@ -424,7 +424,7 @@ pub async fn put(key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmeti
 /// Panics outside an application context.
 pub async fn put_many<K: AsRef<str>, V: Serialize>(
     values: impl IntoIterator<Item = (K, V)>,
-    ttl: impl Into<ZonedArithmetic>,
+    ttl: impl Into<ZonedDateTimeArithmetic>,
 ) -> Result<()> {
     default_store()?.put_many(values, ttl).await
 }
@@ -438,7 +438,7 @@ pub async fn put_many<K: AsRef<str>, V: Serialize>(
 /// # Panics
 ///
 /// Panics outside an application context.
-pub async fn add(key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
+pub async fn add(key: &str, value: impl Serialize, ttl: impl Into<ZonedDateTimeArithmetic>) -> Result<bool> {
     default_store()?.add(key, value, ttl).await
 }
 
@@ -465,7 +465,7 @@ pub async fn increment(key: &str, by: i64) -> Result<Option<i64>> {
 /// # Panics
 ///
 /// Panics outside an application context.
-pub async fn increment_or_add(key: &str, by: i64, ttl: impl Into<ZonedArithmetic>) -> Result<i64> {
+pub async fn increment_or_add(key: &str, by: i64, ttl: impl Into<ZonedDateTimeArithmetic>) -> Result<i64> {
     default_store()?.increment_or_add(key, by, ttl).await
 }
 
@@ -504,7 +504,7 @@ pub async fn forget(key: &str) -> Result<bool> {
 /// # Panics
 ///
 /// Panics outside an application context.
-pub async fn touch(key: &str, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
+pub async fn touch(key: &str, ttl: impl Into<ZonedDateTimeArithmetic>) -> Result<bool> {
     default_store()?.touch(key, ttl).await
 }
 
@@ -517,7 +517,7 @@ pub async fn touch(key: &str, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
 /// # Panics
 ///
 /// Panics outside an application context.
-pub async fn remember<T, F, Fut>(key: &str, ttl: impl Into<ZonedArithmetic>, callback: F) -> Result<T>
+pub async fn remember<T, F, Fut>(key: &str, ttl: impl Into<ZonedDateTimeArithmetic>, callback: F) -> Result<T>
 where
     T: Serialize + DeserializeOwned,
     F: FnOnce() -> Fut,
@@ -539,8 +539,8 @@ where
 /// Panics outside an application context.
 pub async fn flexible<T, F, Fut>(
     key: &str,
-    fresh: impl Into<ZonedArithmetic>,
-    stale: impl Into<ZonedArithmetic>,
+    fresh: impl Into<ZonedDateTimeArithmetic>,
+    stale: impl Into<ZonedDateTimeArithmetic>,
     callback: F,
 ) -> Result<T>
 where
@@ -561,7 +561,7 @@ where
 ///
 /// Panics outside an application context.
 #[track_caller]
-pub fn lock(name: &str, ttl: impl Into<ZonedArithmetic>) -> Result<Lock> {
+pub fn lock(name: &str, ttl: impl Into<ZonedDateTimeArithmetic>) -> Result<Lock> {
     Ok(manager().default_store()?.lock(name, ttl))
 }
 

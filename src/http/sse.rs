@@ -3,7 +3,7 @@
 //!
 //! An [`EventStream`] is a response that sends [`Event`]s over one long-lived connection, which
 //! the browser reads with its `EventSource` API or the `@laravel/stream` hooks. See
-//! [event streams](https://github.com/laravel/rust-framework/blob/main/docs/responses.md#event-streams)
+//! [event streams](https://github.com/laravel/rust-framework/blob/1.x/docs/responses.md#event-streams)
 //! in the responses guide.
 
 use std::convert::Infallible;
@@ -13,7 +13,7 @@ use crate::http::{IntoResponse, Response};
 use axum::response::sse::{self, KeepAlive, Sse};
 use futures_util::stream::{BoxStream, Stream, StreamExt};
 use http::HeaderValue;
-use jiff::ZonedArithmetic;
+use jiff::ZonedDateTimeArithmetic;
 
 use super::response_headers::PendingHeaders;
 use crate::context::Context;
@@ -95,7 +95,7 @@ impl EventStream {
 
     /// Send a comment this often on a quiet stream, such as `30.seconds()`, so proxies don't
     /// close the connection. The default is every 15 seconds.
-    pub fn keep_alive(mut self, every: impl Into<ZonedArithmetic>) -> Self {
+    pub fn keep_alive(mut self, every: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.keep_alive = crate::clock::exact_duration(every);
         self
     }

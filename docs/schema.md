@@ -1,4 +1,4 @@
-# Database: schema builder
+# Database: Schema Builder
 
 - [Introduction](#introduction)
 - [Tables](#tables)

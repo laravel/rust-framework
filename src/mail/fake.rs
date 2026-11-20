@@ -369,6 +369,11 @@ impl Built {
 }
 
 impl Built {
+    /// The mailable's type name.
+    pub(crate) const fn name(&self) -> &'static str {
+        self.name
+    }
+
     /// The mailable, when it's an `M`.
     pub(crate) fn downcast_ref<M: Mailable>(&self) -> Option<&M> {
         self.value.downcast_ref()

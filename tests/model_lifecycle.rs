@@ -5,7 +5,8 @@ use laravel::container::Inject;
 use laravel::db::{self, Condition, Value};
 use laravel::event::{Event, listener};
 use laravel::model::{
-    self, BelongsTo, Changes, Created, Deleted, Draft, Fill, HasMany, Hooks, Updated, create, model, update,
+    self, BelongsTo, Changes, Created, Deleted, Draft, Fill, FoundOrCreated, HasMany, Hooks, Updated, create, model,
+    update,
 };
 use laravel::str::Str;
 use laravel::testing::prelude::*;
@@ -479,14 +480,27 @@ async fn creating_functions_dispatch_created_only_when_they_insert() -> laravel:
 
     app.scope(async || {
         create_tables().await?;
-        let taylor = User::first_or_create(User::email.eq("taylor@laravel.com"), new_user("Taylor")).await?;
-        User::first_or_create(User::email.eq("taylor@laravel.com"), new_user("Taylor")).await?;
+        let taylor = User::first_or_create(User::email.eq("taylor@laravel.com"), new_user("Taylor"))
+            .found_or_created()
+            .await?;
+        assert!(taylor.was_created());
+        let taylor = taylor.into_model();
+        let found = User::first_or_create(User::email.eq("taylor@laravel.com"), new_user("Taylor"))
+            .found_or_created()
+            .await?;
+        assert!(matches!(&found, FoundOrCreated::Found(user) if user.is(&taylor)));
         assert_eq!(recorded.take(), ["created Taylor"]);
 
-        User::update_or_create(User::email.eq("james@laravel.com"), new_user("James")).await?;
+        let james = User::update_or_create(User::email.eq("james@laravel.com"), new_user("James"))
+            .found_or_created()
+            .await?;
+        assert!(james.was_created());
         let mut renamed = new_user("James");
         renamed.kind = "admin".into();
-        User::update_or_create(User::email.eq("james@laravel.com"), renamed).await?;
+        let updated = User::update_or_create(User::email.eq("james@laravel.com"), renamed)
+            .found_or_created()
+            .await?;
+        assert!(matches!(&updated, FoundOrCreated::Found(user) if user.kind == "admin"));
         assert_eq!(recorded.take(), ["created James", r#"updated James ["kind"]"#]);
 
         let article = taylor.articles().create().fill(new_article("Hello World")).await?;
@@ -506,14 +520,21 @@ async fn find_or_create_functions_return_a_row_inserted_after_their_lookup() -> 
     app.scope(async || {
         create_tables().await?;
         let email = "taylor@laravel.com";
-        let found =
-            Subscriber::first_or_create(Subscriber::email.eq(email), create!(Subscriber { name: "Late", .. })).await?;
+        let found = Subscriber::first_or_create(Subscriber::email.eq(email), create!(Subscriber { name: "Late", .. }))
+            .found_or_created()
+            .await?;
+        assert!(!found.was_created(), "another request created the row");
+        let found = found.into_model();
         assert_eq!(Subscriber::query().get().await?, std::slice::from_ref(&found));
         assert_eq!(found.name, "Winner");
 
         Subscriber::query().delete().await?;
         let updated =
-            Subscriber::update_or_create(Subscriber::email.eq(email), create!(Subscriber { name: "Late", .. })).await?;
+            Subscriber::update_or_create(Subscriber::email.eq(email), create!(Subscriber { name: "Late", .. }))
+                .found_or_created()
+                .await?;
+        assert!(!updated.was_created(), "another request created the row");
+        let updated = updated.into_model();
         assert_eq!(Subscriber::query().get().await?, std::slice::from_ref(&updated));
         assert_eq!(updated.name, "Late", "the values update the row that won");
 

@@ -18,7 +18,7 @@
 //! # Ok(()) }
 //! ```
 //!
-//! The [Redis guide](https://github.com/laravel/rust-framework/blob/main/docs/redis.md) covers
+//! The [Redis guide](https://github.com/laravel/rust-framework/blob/1.x/docs/redis.md) covers
 //! configuration, clusters, pipelines, scripts, and pub/sub.
 
 mod connection;

@@ -28,14 +28,15 @@
 //! # Ok(()) }
 //! ```
 //!
-//! The [models guide](https://github.com/laravel/rust-framework/blob/main/docs/models.md) covers
+//! The [models guide](https://github.com/laravel/rust-framework/blob/1.x/docs/models.md) covers
 //! declaring, querying, and writing models, and the
-//! [relationships guide](https://github.com/laravel/rust-framework/blob/main/docs/model-relationships.md)
+//! [relationships guide](https://github.com/laravel/rust-framework/blob/1.x/docs/model-relationships.md)
 //! covers relations.
 
 mod aggregate;
 mod column;
 mod create;
+pub(crate) mod embed;
 mod factory;
 mod faker;
 mod join_row;
@@ -68,6 +69,10 @@ pub use self::column::{Column, ComparableTo};
 #[doc(hidden)]
 pub use self::create::{__Related, __create_many, __require_columns, CreateBuilder, Parent};
 pub use self::create::{CreateMany, IntoCreate, IntoParent, IntoRow, Replica};
+#[doc(hidden)]
+pub use self::embed::{
+    __Embed, __Embedded, __concat_fields, __prefixed_bytes, __prefixed_len, __prefixed_names, ColumnsOf,
+};
 pub(crate) use self::factory::Factories;
 #[doc(hidden)]
 pub use self::factory::{__for_morph, Children, MorphShared, ParentQuery, Scope, Shared};
@@ -97,7 +102,7 @@ pub use self::morph::{
     MorphTo, MorphType,
 };
 #[doc(hidden)]
-pub use self::query::{__Connection, __query};
+pub use self::query::{__Connection, __is, __query};
 #[doc(hidden)]
 pub use self::queued::__RowIsGone;
 #[doc(hidden)]
@@ -123,7 +128,7 @@ pub use self::write::{
     __delete, __destroy, __first_or_create, __fresh, __insert, __refresh, __update_or_create, __upsert, Assignments,
     Decrement, Increment, Null,
 };
-pub use self::write::{Columns, Fill, FillValue, UpdateValue};
+pub use self::write::{Columns, Fill, FillValue, FindOrCreate, FoundOrCreated, UpdateValue};
 #[doc(hidden)]
 pub use self::write::{FillRef, FillTarget};
 pub use crate::__model_joined as joined;
@@ -376,6 +381,7 @@ pub use laravel_rust_macros::join_row;
 /// | `#[key]` | The key field, instead of `id` |
 /// | `#[column("..")]` | The field's column, instead of the field's name |
 /// | `#[default]` | The database supplies the column's value when an insert leaves it out |
+/// | `#[embed]` | A [`db::Embed`](crate::db::Embed) field, a column per field of its struct, named after the field, as `total_amount` for `total`. Takes `prefix = ".."` |
 /// | `#[belongs_to]` | A [`BelongsTo`] field. Takes `foreign_key` and `owner_key` |
 /// | `#[has_one]`, `#[has_many]` | A [`HasOne`] or [`HasMany`] field. Takes `foreign_key` and `local_key`. `#[has_one]` also takes one of `latest_of_many`, `oldest_of_many`, and `of_many` |
 /// | `#[belongs_to_many]` | A [`BelongsToMany`] field. Takes `table`, `parent_column`, and `related_column` |
@@ -443,8 +449,9 @@ pub use laravel_rust_macros::join_row;
 /// It adds a [`Column`] constant per field, such as `Person::slug`, and the methods `query`,
 /// `all`, `find`, `find_or_fail`, `find_many`, `first_where`, `create`, `destroy`,
 /// `first_or_create`, `update_or_create`, `upsert`, `update`, `increment`, `decrement`, `delete`,
-/// `delete_quietly`, `fresh`, `refresh`, `without_relations`, `replicate`, and `load`. A field
-/// can't take one of those names, or `fill` or `quietly`, which the builders below have. Give it
+/// `delete_quietly`, `fresh`, `refresh`, `is`, `is_not`, `without_relations`, `replicate`, and
+/// `load`. A field can't take one of those names, or `fill` or `quietly`, which the builders below
+/// have. Give it
 /// another name, and keep the column's name with `#[column("..")]`.
 ///
 /// `create` returns a create builder, such as `PersonCreate`, and `update` returns an update
@@ -910,23 +917,43 @@ impl ModelKey for String {
     }
 }
 
-/// No row has the key that a lookup such as `User::find_or_fail` needed. It responds with a 404,
-/// whose JSON message names the model and the key. An error page says "Not Found".
+/// No row matched a lookup that needed one, such as `User::find_or_fail` or a query's
+/// `first_or_fail`. It responds with a 404, whose JSON message names the model, and the key when
+/// the lookup was by key. An error page says "Not Found".
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, crate::exceptions::Status)]
-#[error("No query results for model `{model}` with the key `{key}`.")]
 #[status(404)]
 pub struct ModelNotFound {
     /// The model's name, such as `User`.
     pub model: &'static str,
-    /// The key that matched no row.
-    pub key: String,
+    /// The key that matched no row, or `None` when the lookup was a query's `first_or_fail`.
+    pub key: Option<String>,
 }
 
 impl ModelNotFound {
     pub(crate) fn new<M: Model>(key: &M::Key) -> Self {
         Self {
             model: M::META.name,
-            key: key.to_string(),
+            key: Some(key.to_string()),
+        }
+    }
+
+    pub(crate) fn first<M: Model>() -> Self {
+        Self {
+            model: M::META.name,
+            key: None,
+        }
+    }
+}
+
+impl fmt::Display for ModelNotFound {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.key {
+            Some(key) => write!(
+                formatter,
+                "No query results for model `{}` with the key `{key}`.",
+                self.model
+            ),
+            None => write!(formatter, "No query results for model `{}`.", self.model),
         }
     }
 }

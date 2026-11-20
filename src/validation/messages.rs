@@ -23,6 +23,9 @@ pub(super) struct Presentation {
 pub struct Message {
     template: Template,
     replacements: Vec<(&'static str, String)>,
+    /// Whether a field's type made the check, so the field's `invalid` message words it unless the
+    /// field overrides this rule's message.
+    from_type: bool,
 }
 
 /// A literal template, or a built-in rule whose template is chosen when rendering.
@@ -47,7 +50,15 @@ impl Message {
         Self {
             template,
             replacements: Vec::new(),
+            from_type: false,
         }
+    }
+
+    /// Mark a message as one a field's type produced, such as `integer` for a `u32` field.
+    #[must_use]
+    pub(crate) const fn implied_by_type(mut self) -> Self {
+        self.from_type = true;
+        self
     }
 
     /// Supply a placeholder without its leading colon. The first value wins for repeated names.
@@ -71,6 +82,7 @@ impl Message {
             Template::Rule(rule) => presentation
                 .messages
                 .get(*rule)
+                .or_else(|| self.from_type.then(|| presentation.messages.get("invalid")).flatten())
                 .map_or_else(|| default(rule), String::as_str),
         });
         render(template, path, presentation, &self.replacements)
@@ -204,6 +216,10 @@ fn default(rule: &str) -> &'static str {
         "date_equals" => "The :attribute field must be a date equal to :date.",
         "after" => "The :attribute field must be a date after :date.",
         "after_or_equal" => "The :attribute field must be a date after or equal to :date.",
+        "after_today" => "The :attribute field must be a date after today.",
+        "today_or_after" => "The :attribute field must be a date after or equal to today.",
+        "before_today" => "The :attribute field must be a date before today.",
+        "today_or_before" => "The :attribute field must be a date before or equal to today.",
         "before" => "The :attribute field must be a date before :date.",
         "before_or_equal" => "The :attribute field must be a date before or equal to :date.",
         "min_length" => "The :attribute field must be at least :min characters.",
@@ -290,7 +306,7 @@ fn default(rule: &str) -> &'static str {
         "prohibited" => "The :attribute field is prohibited.",
         "file" => "The :attribute field must be a file.",
         "image" => "The :attribute field must be an image.",
-        "mimes" | "mime_types" => "The :attribute field must be a file of type: :values.",
+        "mimes" => "The :attribute field must be a file of type: :values.",
         "extensions" => "The :attribute field must have one of the following extensions: :values.",
         "min_kilobytes" => "The :attribute field must be at least :min kilobytes.",
         "max_kilobytes" => "The :attribute field must not be greater than :max kilobytes.",

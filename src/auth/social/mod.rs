@@ -2,7 +2,7 @@
 //!
 //! Many users would rather sign in with an account they already have than make a new password.
 //! This module sends them to the provider and returns their verified profile, and the
-//! [social login guide](https://github.com/laravel/rust-framework/blob/main/docs/social-login.md)
+//! [social login guide](https://github.com/laravel/rust-framework/blob/1.x/docs/social-login.md)
 //! shows how to find or create the matching user.
 //!
 //! Set a provider's client ID and secret, as [`config::social`](crate::config::social) lists,

@@ -56,7 +56,7 @@ cargo run
 cargo run -- serve --host=0.0.0.0 --port=8080
 ```
 
-The host and port come from the `SERVER_HOST` and `SERVER_PORT` [environment variables](configuration.md#the-built-in-sections), and the options override them. In a container, listen on every interface with `SERVER_HOST=0.0.0.0`. On Laravel Cloud, the server listens on Cloud's `PORT` unless you set `SERVER_HOST` or `SERVER_PORT`.
+The host and port come from the `SERVER_HOST` and `SERVER_PORT` [environment variables](configuration.md#environment-configuration), and the options override them. In a container, listen on every interface with `SERVER_HOST=0.0.0.0`. On Laravel Cloud, the server listens on Cloud's `PORT` unless you set `SERVER_HOST` or `SERVER_PORT`.
 
 <a name="stopping-gracefully"></a>
 ### Stopping gracefully
@@ -85,7 +85,7 @@ Every command, not only `serve`, writes to your application's [log channels](log
 <a name="serving-the-application-yourself"></a>
 ### Serving the application yourself
 
-To serve your application from your own `main`, such as alongside other services in one process, call `serve`. It still reads `.env` for your configuration. Unlike `run`, it doesn't load `.env` into the process environment or [install the logger](logging.md#installing-the-logger-yourself):
+To serve your application from your own `main`, such as alongside other services in one process, call `serve`. It still reads `.env` for your configuration. Unlike `run`, it doesn't load `.env` into the process environment or [install the logger](logging.md):
 
 ```rust
 #[tokio::main]
@@ -739,7 +739,7 @@ async fn it_publishes_a_post(app: Application) -> laravel::Result<()> {
 }
 ```
 
-The command runs in the test's process, and the result captures stdout and stderr separately. `line` and tables go to stdout, so check them with `assert_output_contains`. Messages, notes, and progress go to stderr, so check them with `assert_error_output_contains`. `assert_exit_code` and `assert_failed` check the exit status.
+The command runs in the test's process, and the result captures stdout and stderr separately. `line` and tables go to stdout, so check them with `assert_output_contains`. Messages, notes, and progress go to stderr, so check them with `assert_error_output_contains`. `assert_output_missing` and `assert_error_output_missing` check that a stream doesn't contain the text, and `assert_no_output` checks that the command printed nothing. `assert_exit_code` and `assert_failed` check the exit status.
 
 The test splits the command line as a shell would, without running one. To pass exact arguments, use `command_args(["posts:publish", "42", "--force"])`.
 

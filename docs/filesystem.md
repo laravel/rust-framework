@@ -1,4 +1,4 @@
-# File storage
+# File Storage
 
 - [Introduction](#introduction)
 - [Configuration](#configuration)
@@ -36,7 +36,7 @@ Files live on named disks. Each disk is a directory on your server or a bucket i
 | `public` | In `storage/app/public` | Anyone, from `/storage` |
 | `s3` | In the bucket that the `AWS_*` variables configure | Whoever your bucket's policy allows |
 
-Your application's `src/config/filesystems.rs` file returns its disks, and you may add disks of your own there. A local disk's root is relative to your application's base path:
+Most applications only need the disks above. To add another, create a `src/config/filesystems.rs` [configuration file](configuration.md#config-files). Start from `Filesystems::from_env`, which already includes the disks above, and add yours. A local disk's root is relative to your application's base path:
 
 ```rust
 // src/config/filesystems.rs
@@ -51,6 +51,12 @@ fn filesystems(env: &Env) -> Filesystems {
 
     filesystems
 }
+```
+
+Then add the file to `src/config/mod.rs`:
+
+```rust
+mod filesystems;
 ```
 
 <a name="the-public-disk"></a>
@@ -99,7 +105,7 @@ AWS_URL=https://cdn.example.com
 
 `AWS_URL` is the start of the disk's [public URLs](#file-urls), such as your CDN's URL. Your bucket's policy decides who may download its files. Laravel never changes a file's permissions, so a public URL to a file in a private bucket doesn't make the file downloadable.
 
-To add another S3 disk, such as a second bucket, add an `S3Disk` in `src/config/filesystems.rs`:
+To add another S3 disk, such as a second bucket, add an `S3Disk` in your `src/config/filesystems.rs` file:
 
 ```rust
 use laravel::config::filesystems::S3Disk;
@@ -208,7 +214,6 @@ pub async fn show(Params(name): Params<String>) -> laravel::Result<Bytes> {
 To send a file to the user, return `download` from a handler. The browser saves the file under the last segment of its path, and `name` gives it another name. To show the file in the browser instead, such as a PDF or an image, return `response`. Both respond with a `404` when the file is missing:
 
 ```rust
-use laravel::auth::Authenticated;
 use laravel::prelude::*;
 use laravel::storage::{self, FileResponse};
 
@@ -333,7 +338,6 @@ Most files that your users send you, such as avatars and documents, arrive as up
 ```rust
 use laravel::http::UploadedFile;
 use laravel::prelude::*;
-use laravel::validation::Valid;
 
 #[laravel::form]
 #[validate(authenticated)]

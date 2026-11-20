@@ -1,7 +1,7 @@
 //! The entries of a field's `#[validate(..)]` attributes, and the rules they collect.
 
 use proc_macro2::{Span, TokenStream};
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::{Expr, LitStr, Token, Type};
@@ -25,6 +25,8 @@ pub(super) struct Target<'a> {
     pub(super) field: &'a syn::Field,
     /// The checked value's type, without `Option`.
     pub(super) ty: &'a Type,
+    /// The Rust names of the struct's fields, which rules that name another field may reference.
+    pub(super) fields: &'a [String],
 }
 
 impl Target<'_> {
@@ -400,6 +402,10 @@ impl ParsedRules {
                 self.required_position,
                 quote!(::laravel::validation::Rule::__string_type()),
             );
+        } else if let Some((rule, check)) = format_check(ty)
+            && !self.builtins.contains(rule)
+        {
+            rules.insert(self.required_position, check);
         }
         if rules.is_empty() {
             quote!(::std::iter::empty::<::laravel::validation::Rule>())
@@ -421,4 +427,27 @@ impl ParsedRules {
         });
         quote!(#label #(#messages)*)
     }
+}
+
+/// The format rule a field of a parsed type implies, such as `ip` for an `IpAddr`, so that input the type can't
+/// parse fails with the format's message rather than a generic one.
+fn format_check(ty: &Type) -> Option<(&'static str, TokenStream)> {
+    const FORMATS: [(&str, &str); 7] = [
+        ("IpAddr", "ip"),
+        ("Ipv4Addr", "ipv4"),
+        ("Ipv6Addr", "ipv6"),
+        ("Uuid", "uuid"),
+        ("Ulid", "ulid"),
+        ("Date", "date"),
+        ("Timestamp", "datetime"),
+    ];
+
+    let (_, rule) = FORMATS.into_iter().find(|(name, _)| is_named(ty, name))?;
+    let constructor = format_ident!("{rule}");
+    let arguments = (rule == "uuid").then(|| quote!(::std::option::Option::<u8>::None));
+
+    Some((
+        rule,
+        quote!(::laravel::validation::Rule::#constructor(#arguments).__implied_by_type()),
+    ))
 }

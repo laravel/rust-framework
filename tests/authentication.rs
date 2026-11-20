@@ -11,6 +11,7 @@ use laravel::auth::{
 use laravel::axum::extract::FromRequestParts;
 use laravel::axum::http::request::Parts;
 use laravel::cache::{CacheManager, MemoryStore};
+use laravel::container::Inject;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::foundation::ApplicationBuilder;
 use laravel::hash::{self, Password, PasswordHash};
@@ -25,6 +26,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use self::login_page::show_login;
+use crate::support::failure;
 
 #[derive(Clone, Debug, Authenticatable, MustVerifyEmail)]
 struct User {
@@ -271,6 +273,10 @@ async fn me(user: Authenticated<User>) -> String {
 }
 
 /// Asks for the user three ways, which share one lookup.
+async fn logged_in(request: Request) -> laravel::Result<String> {
+    Ok(request.authenticated().await?.to_string())
+}
+
 async fn whoami(
     auth: Auth<User>,
     Authenticated(user): Authenticated<User>,
@@ -298,6 +304,14 @@ async fn api_logout(auth: Auth<User>) -> laravel::Result<NoContent> {
     auth.logout().await?;
 
     Ok(NoContent)
+}
+
+/// Logs the route's user in without a password, as a social login does.
+async fn log_in_by_email(auth: Auth<User>, users: Inject<Users>, request: Request) -> laravel::Result<Redirect> {
+    let user = users.get(request.route("email").or_abort(404)?);
+    auth.login(&user).await?;
+
+    Ok(Redirect::to("/dashboard"))
 }
 
 async fn logout(auth: Auth<User>) -> laravel::Result<Redirect> {
@@ -459,6 +473,7 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                 });
                 route.get("/verify-email/{id}/{hash}", verify_email);
                 route.get("/whoami", whoami);
+                route.get("/logged-in", logged_in);
                 route.post("/logout-and-ask", logout_and_ask);
                 route
                     .middleware(AskForTheUser)
@@ -467,6 +482,7 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                         route.get("/keyed", me);
                     });
                 route.post("/logout", logout);
+                route.post("/sessions/{email}", log_in_by_email);
                 route.post("/password", update_password).middleware(Authenticate);
                 route.post("/password/default", reset_to_a_default_password);
                 route.put("/teams/{team}", rename_team);
@@ -486,6 +502,7 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                 route.middleware(Authenticate::via::<EmailTokens>()).group(|route| {
                     route.get("/me", me);
                     route.post("/logout", api_logout);
+                    route.get("/logged-in", logged_in);
                 });
             });
             routing.routes(|route| {
@@ -511,6 +528,43 @@ async fn log_in(app: &Application, password: &str, remember: bool) -> TestRespon
     app.post("/login")
         .form(json!({ "email": "taylor@example.com", "password": password, "remember": remember }))
         .await
+}
+
+#[tokio::test]
+async fn responses_assert_who_the_session_logged_in() {
+    let (app, users) = with_taylor().await;
+    users.add("abigail@example.com", None);
+    let taylor = users.get("taylor@example.com");
+    let abigail = users.get("abigail@example.com");
+
+    let logged_in = app.post("/sessions/taylor@example.com").await;
+    logged_in.assert_authenticated().assert_authenticated_as(&taylor);
+    let someone_else = failure(|| {
+        logged_in.assert_authenticated_as(&abigail);
+    });
+    let not_a_guest = failure(|| {
+        logged_in.assert_guest();
+    });
+
+    let logged_out = app.post("/logout").with_cookies_from(&logged_in).await;
+    logged_out.assert_guest();
+    let no_one = failure(|| {
+        logged_out.assert_authenticated();
+    });
+
+    app.get("/login").await.assert_guest();
+    // Acting as a user doesn't log them in to the session...
+    app.get("/billing").acting_as(&taylor).await.assert_ok().assert_guest();
+
+    assert!(
+        someone_else.contains("expected the user with ID 2 to be logged in, but the user with ID 1 is"),
+        "{someone_else}"
+    );
+    assert!(not_a_guest.contains("but the user with ID 1 is"), "{not_a_guest}");
+    assert!(
+        no_one.contains("expected a user to be logged in, but the session has none"),
+        "{no_one}"
+    );
 }
 
 #[tokio::test]
@@ -1052,6 +1106,23 @@ async fn request_guards_authenticate_routes_without_a_session() {
 }
 
 #[tokio::test]
+async fn the_request_says_whether_a_user_is_logged_in() {
+    let (app, users) = with_taylor().await;
+
+    app.get("/logged-in").await.assert_ok().assert_see("false");
+    app.get("/logged-in")
+        .acting_as(&users.get("taylor@example.com"))
+        .await
+        .assert_ok()
+        .assert_see("true");
+    app.get("/api/logged-in")
+        .header("authorization", "Bearer taylor@example.com")
+        .await
+        .assert_ok()
+        .assert_see("true");
+}
+
+#[tokio::test]
 async fn request_guards_replace_a_guest_found_earlier_in_the_request() {
     let (app, _) = with_taylor().await;
 
@@ -1080,7 +1151,7 @@ async fn session_methods_fail_for_users_from_a_request_guard() {
     app.post("/api/logout")
         .header("authorization", "Bearer taylor@example.com")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see("needs a session guard");
 }
 
@@ -1346,7 +1417,7 @@ async fn reset_emails_need_a_reset_page() {
         .header("accept", "application/json")
         .form(json!({ "email": "nobody@example.com" }))
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_json_path(
             "message",
             "reset links need a page to open: mark the reset page's handler `#[laravel::auth::page(reset_password)]`",

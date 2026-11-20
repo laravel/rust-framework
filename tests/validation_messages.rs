@@ -598,7 +598,7 @@ async fn wildcard_names_keep_submitted_spelling_for_rules_decoding_and_reference
         #[serde(rename = "deliveryMode")]
         _delivery_mode: Option<String>,
         #[serde(rename = "street_address")]
-        #[validate(required_if("deliveryMode", "ship"))]
+        #[validate(required_if("_delivery_mode", "ship"))]
         _street_address: Option<String>,
     }
 

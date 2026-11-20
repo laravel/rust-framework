@@ -1,10 +1,10 @@
 use jiff::civil::{Date, Weekday};
 use jiff::fmt::strtime;
 use jiff::tz::TimeZone;
-use jiff::{Span, Timestamp, Unit, Zoned};
+use jiff::{Span, Timestamp, Unit, ZonedDateTime};
 
 /// Everyday date checks, arithmetic, differences and formatting, as methods
-/// on [`Zoned`], [`Timestamp`] and [`civil::Date`](Date). Comparisons with
+/// on [`ZonedDateTime`], [`Timestamp`] and [`civil::Date`](Date). Comparisons with
 /// the present use [`laravel::now()`](crate::now), so tests can move the
 /// clock.
 ///
@@ -24,7 +24,7 @@ use jiff::{Span, Timestamp, Unit, Zoned};
 /// # });
 /// ```
 ///
-/// Calendar checks, such as [`is_today`](Self::is_today), use a [`Zoned`]'s
+/// Calendar checks, such as [`is_today`](Self::is_today), use a [`ZonedDateTime`]'s
 /// own timezone, and UTC for a [`Timestamp`]. To check a user's day, convert
 /// first: `timestamp.in_tz("America/Chicago")?.is_today()`.
 ///
@@ -151,7 +151,7 @@ pub fn today() -> Date {
     crate::now().date()
 }
 
-impl Dates for Zoned {
+impl Dates for ZonedDateTime {
     #[track_caller]
     fn is_past(&self) -> bool {
         self.timestamp() < crate::now().timestamp()
@@ -380,7 +380,10 @@ impl Dates for Date {
             return "today".to_owned();
         }
 
-        let midnight = |date: Date| date.to_zoned(TimeZone::UTC).expect("a date has a midnight in UTC");
+        let midnight = |date: Date| {
+            date.to_zoned_datetime(TimeZone::UTC)
+                .expect("a date has a midnight in UTC")
+        };
         relative(&midnight(*self), &midnight(today))
     }
 
@@ -390,7 +393,7 @@ impl Dates for Date {
     }
 }
 
-fn relative(then: &Zoned, now: &Zoned) -> String {
+fn relative(then: &ZonedDateTime, now: &ZonedDateTime) -> String {
     let (earlier, later, future) = if then <= now {
         (then, now, false)
     } else {
@@ -425,19 +428,19 @@ fn relative(then: &Zoned, now: &Zoned) -> String {
 }
 
 #[track_caller]
-fn local_today(zoned: &Zoned) -> Date {
+fn local_today(zoned: &ZonedDateTime) -> Date {
     crate::now().with_time_zone(zoned.time_zone().clone()).date()
 }
 
-fn utc(timestamp: &Timestamp) -> Zoned {
-    timestamp.to_zoned(TimeZone::UTC)
+fn utc(timestamp: &Timestamp) -> ZonedDateTime {
+    timestamp.to_zoned_datetime(TimeZone::UTC)
 }
 
 const fn is_weekend(weekday: Weekday) -> bool {
     matches!(weekday, Weekday::Saturday | Weekday::Sunday)
 }
 
-fn between(from: &Zoned, to: &Zoned, largest: Unit) -> Span {
+fn between(from: &ZonedDateTime, to: &ZonedDateTime, largest: Unit) -> Span {
     from.until((largest, &to.with_time_zone(from.time_zone().clone())))
         .expect("the time between two dates fits in a span")
 }
@@ -456,8 +459,8 @@ fn invalid_format(format: &str, error: &jiff::Error) -> ! {
 mod tests {
     use super::*;
 
-    fn at(text: &str) -> Zoned {
-        text.parse::<Timestamp>().unwrap().to_zoned(TimeZone::UTC)
+    fn at(text: &str) -> ZonedDateTime {
+        text.parse::<Timestamp>().unwrap().to_zoned_datetime(TimeZone::UTC)
     }
 
     #[test]

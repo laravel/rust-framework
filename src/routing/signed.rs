@@ -121,11 +121,11 @@ fn sign_route(
         params.named.push((EXPIRES.to_owned(), Box::new(unix_seconds(expires))));
     }
 
-    let Destination { root, path } = context.routes().destination(handler, params, context.root())?;
-    sign_path(&context.config().app, &root, &path)
+    let Destination { origin, path } = context.routes().destination(handler, params, context.origin())?;
+    sign_path(&context.config().app, &origin, &path)
 }
 
-pub(crate) fn sign_path(app: &App, root: &str, path: &str) -> Result<String> {
+pub(crate) fn sign_path(app: &App, origin: &str, path: &str) -> Result<String> {
     let (path, query) = path
         .split_once('?')
         .map_or((path, None), |(path, query)| (path, Some(query)));
@@ -133,13 +133,13 @@ pub(crate) fn sign_path(app: &App, root: &str, path: &str) -> Result<String> {
     let key = signing_key(app).ok_or_else(|| {
         crate::error::fail("URLs can't be signed without an `APP_KEY`: run `cargo run -- key:generate`")
     })?;
-    let signature = hmac::sign(key, [payload(root, path, query)]);
+    let signature = hmac::sign(key, [payload(origin, path, query)]);
 
     let query = query.map_or_else(String::new, |query| format!("{query}&"));
     let path = format!("{path}?{query}{SIGNATURE}={signature}");
 
     Ok(Destination {
-        root: root.to_owned(),
+        origin: origin.to_owned(),
         path,
     }
     .url())
@@ -155,7 +155,7 @@ pub(crate) fn sign_path(app: &App, root: &str, path: &str) -> Result<String> {
 /// `signed_url_ignore` list applies to `has_valid_signature()` too, not only to the middleware.
 pub fn verify(
     app: &App,
-    root: &str,
+    origin: &str,
     path: &str,
     query: Option<&str>,
     ignore: &[String],
@@ -189,7 +189,7 @@ pub fn verify(
     };
 
     let signed = signed.join("&");
-    let payload = payload(root, path, Some(&signed));
+    let payload = payload(origin, path, Some(&signed));
 
     if !keys(app).any(|key| hmac::verify(key, [&payload], signature)) {
         return Err(InvalidSignature::Incorrect);
@@ -205,17 +205,21 @@ pub fn verify(
 }
 
 /// The signed payload, which is the URL without its signature. The
-/// root is normalized, since hosts aren't case-sensitive and default ports
+/// origin is normalized, since hosts aren't case-sensitive and default ports
 /// are often left out.
-fn payload(root: &str, path: &str, query: Option<&str>) -> String {
-    let root = root.to_ascii_lowercase();
-    let root = root
+fn payload(origin: &str, path: &str, query: Option<&str>) -> String {
+    let origin = origin.to_ascii_lowercase();
+    let origin = origin
         .strip_suffix(":80")
-        .filter(|root| root.starts_with("http://"))
-        .or_else(|| root.strip_suffix(":443").filter(|root| root.starts_with("https://")))
-        .unwrap_or(&root);
+        .filter(|origin| origin.starts_with("http://"))
+        .or_else(|| {
+            origin
+                .strip_suffix(":443")
+                .filter(|origin| origin.starts_with("https://"))
+        })
+        .unwrap_or(&origin);
 
-    let url = format!("{root}{path}");
+    let url = format!("{origin}{path}");
     let mut payload = url.trim_end_matches('/').to_owned();
 
     if let Some(query) = query.filter(|query| !query.is_empty()) {
@@ -269,12 +273,12 @@ mod tests {
 
     fn check(url: &str, ignore: &[&str], now: u64) -> std::result::Result<(), InvalidSignature> {
         let uri: http::Uri = url.parse().unwrap();
-        let root = format!("{}://{}", uri.scheme_str().unwrap(), uri.authority().unwrap());
+        let origin = format!("{}://{}", uri.scheme_str().unwrap(), uri.authority().unwrap());
         let ignore: Vec<String> = ignore.iter().map(ToString::to_string).collect();
 
         verify(
             &app(),
-            &root,
+            &origin,
             uri.path(),
             uri.query(),
             &ignore,

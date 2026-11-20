@@ -1,13 +1,13 @@
 use std::time::{Duration, SystemTime};
 
-use jiff::{SignedDuration, Span, Timestamp, Zoned};
+use jiff::{SignedDuration, Span, Timestamp, ZonedDateTime};
 
 use crate::clock::system_now;
 
 /// A point in time, given as a span from now or as the time itself. A queued job's delay and a
 /// temporary URL's expiration take one.
 ///
-/// Spans such as `10.minutes()`, durations, timestamps and `Zoned` times convert into one. Calendar
+/// Spans such as `10.minutes()`, durations, timestamps and `ZonedDateTime` times convert into one. Calendar
 /// units count from [`laravel::now()`](crate::now) in UTC. A span counts from when the framework
 /// uses it, such as when the job is pushed, and a negative span counts as zero.
 ///
@@ -45,11 +45,14 @@ impl Moment {
 
     /// The time of the moment, counting a span from now.
     pub(crate) fn time(self) -> SystemTime {
+        let system_time =
+            |time: Timestamp| SystemTime::try_from(time).expect("a 64-bit SystemTime holds every timestamp");
+
         match self.0 {
             Kind::After(duration) => system_now()
                 .checked_add(duration)
-                .unwrap_or_else(|| Timestamp::MAX.into()),
-            Kind::At(time) => time.into(),
+                .unwrap_or_else(|| system_time(Timestamp::MAX)),
+            Kind::At(time) => system_time(time),
         }
     }
 }
@@ -72,20 +75,26 @@ impl From<Duration> for Moment {
     }
 }
 
+impl From<crate::time::ExactDuration> for Moment {
+    fn from(duration: crate::time::ExactDuration) -> Self {
+        Self(Kind::After(duration.into()))
+    }
+}
+
 impl From<Timestamp> for Moment {
     fn from(time: Timestamp) -> Self {
         Self(Kind::At(time))
     }
 }
 
-impl From<Zoned> for Moment {
-    fn from(time: Zoned) -> Self {
+impl From<ZonedDateTime> for Moment {
+    fn from(time: ZonedDateTime) -> Self {
         Self(Kind::At(time.timestamp()))
     }
 }
 
-impl From<&Zoned> for Moment {
-    fn from(time: &Zoned) -> Self {
+impl From<&ZonedDateTime> for Moment {
+    fn from(time: &ZonedDateTime) -> Self {
         Self(Kind::At(time.timestamp()))
     }
 }

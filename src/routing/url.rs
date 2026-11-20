@@ -53,7 +53,7 @@ pub(crate) fn route_to(handler: HandlerId, parameters: impl RouteParams) -> Resu
     let context = Context::expect("laravel::url::route()");
     let destination = context
         .routes()
-        .destination(handler, parameters.into_params(), context.root())?;
+        .destination(handler, parameters.into_params(), context.origin())?;
 
     Ok(destination.url())
 }
@@ -73,11 +73,11 @@ pub(crate) fn route_to(handler: HandlerId, parameters: impl RouteParams) -> Resu
 pub fn to(path: &str) -> String {
     let context = Context::expect("laravel::url::to()");
 
-    join(context.root(), path)
+    join(context.origin(), path)
 }
 
-/// A path's absolute URL against a root, as [`to`] makes it.
-pub(crate) fn join(root: &str, path: &str) -> String {
+/// A path's absolute URL against a origin, as [`to`] makes it.
+pub(crate) fn join(origin: &str, path: &str) -> String {
     if is_url(path) {
         return path.to_owned();
     }
@@ -87,7 +87,7 @@ pub(crate) fn join(root: &str, path: &str) -> String {
         None => (path, None),
     };
     let path = path.trim_matches('/');
-    let mut url = root.to_owned();
+    let mut url = origin.to_owned();
     if !path.is_empty() {
         url.push('/');
         url.push_str(path);
@@ -126,7 +126,11 @@ fn is_url(path: &str) -> bool {
 #[must_use]
 pub fn vendor_asset(namespace: &str, path: &str) -> String {
     let context = Context::expect("laravel::url::vendor_asset()");
-    let url = format!("{}/vendor/{namespace}/{}", context.root(), path.trim_start_matches('/'));
+    let url = format!(
+        "{}/vendor/{namespace}/{}",
+        context.origin(),
+        path.trim_start_matches('/')
+    );
 
     match context.assets().hash(namespace, path.trim_start_matches('/')) {
         Some(hash) => format!("{url}?id={hash}"),

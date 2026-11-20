@@ -488,7 +488,7 @@ impl Requalify<'_> {
             ConditionKind::Not(condition) => self.condition(condition),
             ConditionKind::Compare(left, _, right)
             | ConditionKind::Distinct(left, right)
-            | ConditionKind::Like(left, right, _) => {
+            | ConditionKind::Like(left, right, ..) => {
                 self.expr(left);
                 self.expr(right);
             }
@@ -738,7 +738,34 @@ impl Expr {
     /// text with `ilike`, so the match ignores case. MySQL and SQLite use `like`, which ignores
     /// case with MySQL's default collations and for ASCII letters on SQLite.
     pub fn like(self, pattern: impl IntoExpr) -> Condition {
-        Condition(ConditionKind::Like(self, pattern.into_expr(), Escape::Driver))
+        Condition(ConditionKind::Like(
+            self,
+            pattern.into_expr(),
+            Escape::Driver,
+            Case::Insensitive,
+        ))
+    }
+
+    /// A `like` match that tells upper and lower case apart, on every database and with any
+    /// collation. PostgreSQL compares the column as text with `like`, MySQL and MariaDB compare it
+    /// with the `utf8mb4_bin` collation, and SQLite turns the pattern into a `glob` pattern.
+    ///
+    /// ```
+    /// use laravel::db::{self, col};
+    ///
+    /// let codes = db::table("coupons").filter(col("code").like_case_sensitive("SUMMER%"));
+    /// let lowercase = db::table("coupons").filter(!col("code").like_case_sensitive("%SUMMER%"));
+    /// ```
+    ///
+    /// On SQLite, the pattern must be a text value, not a column or SQL. Another pattern makes the
+    /// query fail when it runs.
+    pub fn like_case_sensitive(self, pattern: impl IntoExpr) -> Condition {
+        Condition(ConditionKind::Like(
+            self,
+            pattern.into_expr(),
+            Escape::Driver,
+            Case::Sensitive,
+        ))
     }
 
     /// A `like` match of `prefix`, `text`, and `suffix`, where `%` and `_` in `text` match only themselves.
@@ -752,7 +779,12 @@ impl Expr {
             pattern.push(character);
         }
         pattern.push_str(suffix);
-        Condition(ConditionKind::Like(self, pattern.into_expr(), Escape::Backslash))
+        Condition(ConditionKind::Like(
+            self,
+            pattern.into_expr(),
+            Escape::Backslash,
+            Case::Insensitive,
+        ))
     }
 
     /// True when the JSON value at this column's path contains `value`. A scalar matches an
@@ -853,6 +885,81 @@ impl Expr {
 
     fn function(self, function: Function) -> Self {
         Self(ExprKind::Function(function, Box::new(self)))
+    }
+
+    /// True when this date and time is earlier than [`laravel::now()`](crate::now). It reads the
+    /// clock when you call it, so a test [travels](crate::Application::travel) before it builds the
+    /// condition. Negate it with `!` for now or earlier. A NULL value is neither past nor future, so
+    /// the negation leaves it out too.
+    ///
+    /// ```
+    /// use laravel::db::{self, col};
+    ///
+    /// # fn example() {
+    /// let overdue = db::table("invoices").filter(col("due_at").is_past());
+    /// let started = db::table("events").filter(!col("starts_at").is_future());
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics outside the application, as [`laravel::now()`](crate::now) does.
+    #[track_caller]
+    pub fn is_past(self) -> Condition {
+        self.lt(crate::now())
+    }
+
+    /// True when this date and time is later than [`laravel::now()`](crate::now). Negate it with `!`
+    /// for now or later. As for [`Self::is_past`], a NULL value doesn't match either.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside the application, as [`laravel::now()`](crate::now) does.
+    #[track_caller]
+    pub fn is_future(self) -> Condition {
+        self.gt(crate::now())
+    }
+
+    /// True when this date and time falls on [today](crate::time::today) in UTC, the timezone of
+    /// the application's clock. As [`Self::is_past`] does, it reads the clock when you call it.
+    ///
+    /// ```
+    /// use laravel::db::{self, col};
+    ///
+    /// # fn example() {
+    /// let todays_orders = db::table("orders").filter(col("created_at").is_today());
+    /// let upcoming = db::table("events").filter(!col("starts_at").is_before_today());
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics outside the application, as [`laravel::now()`](crate::now) does.
+    #[track_caller]
+    pub fn is_today(self) -> Condition {
+        self.date().eq(crate::time::today())
+    }
+
+    /// True when this date and time falls on a day before [today](crate::time::today) in UTC.
+    /// Negate it with `!` for today or later.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside the application, as [`laravel::now()`](crate::now) does.
+    #[track_caller]
+    pub fn is_before_today(self) -> Condition {
+        self.date().lt(crate::time::today())
+    }
+
+    /// True when this date and time falls on a day after [today](crate::time::today) in UTC.
+    /// Negate it with `!` for today or earlier.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside the application, as [`laravel::now()`](crate::now) does.
+    #[track_caller]
+    pub fn is_after_today(self) -> Condition {
+        self.date().gt(crate::time::today())
     }
 
     /// `count(...)`. `col("*").count()` counts rows.
@@ -980,7 +1087,7 @@ pub(crate) enum ConditionKind {
     Null(Expr),
     Distinct(Expr, Expr),
     Between(Expr, Expr, Expr),
-    Like(Expr, Expr, Escape),
+    Like(Expr, Expr, Escape, Case),
     Exists(Arc<Select>),
     JsonContains(Expr, Value<'static>),
     JsonHasKey(Expr),
@@ -1020,6 +1127,14 @@ pub(crate) enum Escape {
     Backslash,
 }
 
+/// Whether a `like` match tells upper and lower case apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Case {
+    /// PostgreSQL ignores case, and MySQL and SQLite follow their collations.
+    Insensitive,
+    Sensitive,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum List {
     Items(Vec<Expr>),
@@ -1037,7 +1152,7 @@ impl Condition {
             ConditionKind::Not(condition) | ConditionKind::Typed(condition, _) => condition.has_subquery(),
             ConditionKind::Compare(left, _, right)
             | ConditionKind::Distinct(left, right)
-            | ConditionKind::Like(left, right, _) => left.has_subquery() || right.has_subquery(),
+            | ConditionKind::Like(left, right, ..) => left.has_subquery() || right.has_subquery(),
             ConditionKind::In(expr, List::Items(items)) => expr.has_subquery() || items.iter().any(Expr::has_subquery),
             ConditionKind::Between(expr, low, high) => expr.has_subquery() || low.has_subquery() || high.has_subquery(),
             ConditionKind::Null(expr)

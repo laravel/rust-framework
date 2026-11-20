@@ -1,4 +1,4 @@
-# Concurrency and tasks
+# Concurrency and Tasks
 
 - [Introduction](#introduction)
 - [Running operations concurrently](#concurrent-operations)
@@ -176,7 +176,6 @@ Database queries and HTTP requests are already async, so they don't need `spawn_
 Some state lives in each server's memory, such as view counts you buffer so that you don't write to the database on every request. A tick runs a callback at an interval inside each server process, which lets you flush that state on a schedule. Define ticks with `with_ticks` in `src/app.rs`:
 
 ```rust
-use laravel::container::Inject;
 use laravel::prelude::*;
 
 async fn flush_view_counts(counts: Inject<ViewCounts>) -> laravel::Result<()> {
@@ -189,7 +188,7 @@ Application::configure()
     })
 ```
 
-`ViewCounts` stands for a [service](container.md) of your own. A tick's callback is an async function or closure that returns `()` or `laravel::Result<()>`, and may take `Inject<T>` services and `Section<T>` [config sections](configuration.md#your-own-config-sections). Each tick runs in its own context, where `resolve`, `config`, and `once` work as they do in a request. Laravel reports a tick's errors and panics, and the next tick runs as usual. A [service provider](providers.md) adds ticks with `app.ticks()` in `register`.
+`ViewCounts` stands for a [service](container.md) of your own. A tick's callback is an async function or closure that returns `()` or `laravel::Result<()>`, and may take `Inject<T>` services and `Section<T>` [config sections](configuration.md#your-own-config-sections). Each tick runs in its own context, where `resolve`, `config`, and `once` work as they do in a request. Laravel reports a tick's errors and panics, and the next tick runs as usual. A [service provider](packages.md#service-providers) adds ticks with `app.ticks()` in `register`.
 
 The interval counts from when the previous tick finishes, so ticks never overlap. You may adjust a tick with these methods:
 

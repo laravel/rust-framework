@@ -9,6 +9,7 @@ use laravel::event::Event;
 use laravel::queue::Queueable;
 use laravel::queue::events::{JobFailed, JobProcessed};
 use laravel::queue::{Attempt, JobId, QueueSizes, job};
+use laravel::rate_limit::{self, Limit};
 use laravel::testing::{MakesConsoleRequests, TestCommandResult};
 use laravel::time::{Timestamp, ToSpan};
 
@@ -77,6 +78,31 @@ struct PollForAnHour;
 impl PollForAnHour {
     async fn handle(self, attempt: &Attempt) {
         attempt.release(30.seconds());
+    }
+}
+
+#[derive(Queueable)]
+struct SendNewsletter;
+
+#[job(queue = "newsletters", retry_for = 1.hours())]
+impl SendNewsletter {
+    async fn handle(self, records: Inject<Records>) -> laravel::Result<()> {
+        rate_limit::attempt("newsletter", Limit::per_minute(1)).await??;
+        records.push("newsletter sent");
+
+        Ok(())
+    }
+}
+
+#[derive(Queueable)]
+struct SendNewsletterSoon;
+
+#[job(queue = "newsletters", retry_for = 30.seconds())]
+impl SendNewsletterSoon {
+    async fn handle(self) -> laravel::Result<()> {
+        rate_limit::attempt("newsletter", Limit::per_minute(1)).await??;
+
+        Ok(())
     }
 }
 
@@ -721,6 +747,46 @@ mod sqlite {
             "{}",
             failures[1].error
         );
+    }
+
+    #[tokio::test]
+    async fn jobs_over_a_rate_limit_are_released_until_the_limit_allows_them() {
+        let (_directory, url) = sqlite("queue-rate-limited");
+        let app = application(url).await;
+        app.scope(async || rate_limit::hit("newsletter", Limit::per_minute(1)).await)
+            .await
+            .unwrap();
+        dispatch(&app, SendNewsletter).await;
+
+        work(&app, "--queue=newsletters")
+            .await
+            .assert_error_output_contains(" released  ");
+        assert_eq!(rows(&app).await, [row("newsletters", 1, 60)]);
+        assert!(reported(&app).await.is_empty(), "a release isn't an error");
+
+        app.travel(1.minutes());
+        work(&app, "--queue=newsletters").await.assert_successful();
+        assert_eq!(records(&app).await, ["newsletter sent"]);
+        assert!(rows(&app).await.is_empty());
+        assert!(failed(&app).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn jobs_that_would_wait_past_their_retry_for_fail_over_the_rate_limit() {
+        let (_directory, url) = sqlite("queue-rate-limited-expiring");
+        let app = application(url).await;
+        app.scope(async || rate_limit::hit("newsletter", Limit::per_minute(1)).await)
+            .await
+            .unwrap();
+        dispatch(&app, SendNewsletterSoon).await;
+
+        work(&app, "--queue=newsletters")
+            .await
+            .assert_error_output_contains(" failed  ");
+        assert!(rows(&app).await.is_empty());
+        let failures = failed(&app).await;
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].error.contains("Too Many Attempts"), "{}", failures[0].error);
     }
 
     #[tokio::test]

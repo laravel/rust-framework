@@ -164,7 +164,7 @@ async fn panics_are_reported_with_where_they_happened() {
         .get("/panic")
         .header("accept", "application/json")
         .await
-        .assert_server_error();
+        .assert_internal_server_error();
 
     let report = lines.find("error reported");
     let error = report["fields"]["error"].as_str().unwrap();
@@ -177,7 +177,7 @@ async fn panics_are_reported_with_where_they_happened() {
 async fn failures_are_logged_with_where_they_happened() {
     let (lines, _guard) = Lines::capture();
 
-    app(Env::default()).get("/broken").await.assert_server_error();
+    app(Env::default()).get("/broken").await.assert_internal_server_error();
 
     let report = lines.find("error reported");
     let location = report["fields"]["location"].as_str().unwrap();

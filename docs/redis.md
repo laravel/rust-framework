@@ -50,7 +50,7 @@ Percent-encode the characters that mean something in a URL, such as `@`, `:`, `/
 > [!WARNING]
 > Queue keys, such as `queues:{default}`, and the keys you store yourself have no application prefix. If your production and staging environments share a Redis server, give each its own databases with `REDIS_DB` and `REDIS_CACHE_DB`. Otherwise one environment's queue workers run the other's jobs.
 
-To add a connection, edit the skeleton's `src/config/redis.rs` [config file](configuration.md#config-files). This one adds a `reports` connection on database 2:
+Most applications only need the `default` and `cache` connections. To add another, create a `src/config/redis.rs` [configuration file](configuration.md#config-files). Start from `Redis::from_env`, which already includes those two connections, and add yours. This one adds a `reports` connection on database 2:
 
 ```rust
 // src/config/redis.rs
@@ -67,12 +67,18 @@ fn redis(env: &Env) -> Redis {
 }
 ```
 
+Then add the file to `src/config/mod.rs`:
+
+```rust
+mod redis;
+```
+
 Each connection waits up to 1 second to connect and 5 seconds for each command's response. These defaults are fine for most applications. To change them, call `connect_timeout` or `response_timeout` on the `ConnectionConfig`, as in `.response_timeout(10.seconds())`.
 
 <a name="clusters"></a>
 ### Clusters
 
-When one Redis server can't hold all your data, you may spread it across a [Redis Cluster](https://redis.io/docs/latest/operate/oss_and_stack/management/scaling/). In `src/config/redis.rs`, list some of the cluster's nodes, and the client discovers the rest:
+When one Redis server can't hold all your data, you may spread it across a [Redis Cluster](https://redis.io/docs/latest/operate/oss_and_stack/management/scaling/). In your `src/config/redis.rs` file, list some of the cluster's nodes, and the client discovers the rest:
 
 ```rust
 redis.add_connection("sessions", ConnectionConfig::cluster([

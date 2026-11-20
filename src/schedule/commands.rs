@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use comfy_table::Cell;
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use jiff::{Timestamp, Unit, Zoned};
+use jiff::{Timestamp, Unit, ZonedDateTime};
 use serde::Serialize;
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
@@ -416,12 +416,12 @@ impl<'a> JsonListing<'a> {
     }
 }
 
-fn due_date(time: &Zoned) -> String {
+fn due_date(time: &ZonedDateTime) -> String {
     time.strftime("%Y-%m-%d %H:%M:%S %:z").to_string()
 }
 
-fn from_now(now: Timestamp, next: &Zoned) -> Result<String> {
-    let current = now.to_zoned(jiff::tz::TimeZone::UTC);
+fn from_now(now: Timestamp, next: &ZonedDateTime) -> Result<String> {
+    let current = now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
     let months = (i64::from(next.year()) - i64::from(current.year())) * 12 + i64::from(next.month())
         - i64::from(current.month())
         - i64::from((next.day(), next.time()) < (current.day(), current.time()));

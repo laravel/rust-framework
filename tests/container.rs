@@ -389,7 +389,7 @@ async fn failed_builds_are_reported_and_tried_again() {
     app.get("/database")
         .header("accept", "application/json")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see("building `integration::container::Database`, registered by the application, failed")
         .assert_see("database refused");
     assert_eq!(reports.load(Ordering::SeqCst), 1);
@@ -1817,7 +1817,7 @@ async fn missing_services_are_server_errors() {
         .get("/")
         .header("accept", "application/json")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see("there's no `integration::container::Database` service");
 }
 

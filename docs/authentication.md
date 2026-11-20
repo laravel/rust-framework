@@ -143,7 +143,6 @@ In that handler, take `Auth<User>` as an argument and call `attempt` with the em
 use laravel::auth::Auth;
 use laravel::hash::Password;
 use laravel::prelude::*;
-use laravel::validation::Valid;
 
 #[laravel::form]
 #[validate(anyone)]
@@ -162,6 +161,8 @@ pub async fn login(auth: Auth<User>, Valid(form): Valid<Login>) -> laravel::Resu
     Ok(Redirect::intended(dashboard::show, ()))
 }
 ```
+
+The form declares its `password` field as `laravel::hash::Password` rather than a `String`. A `Password` keeps the plain-text password out of your logs, and fails validation on the field when a password is too long to hash. To learn more, check out the hashing guide's section on [password fields](hashing.md#password-fields).
 
 When the email or password is wrong, `attempt` returns a [validation](validation.md) error. The browser goes back to the form with "These credentials do not match our records." on the `email` field, and a JSON client gets a `422`. If `User` marks a field `#[auth(username)]`, the error goes on that field instead, so give the form field the same name.
 
@@ -187,7 +188,6 @@ use laravel::auth::Auth;
 use laravel::hash::Password;
 use laravel::model::create;
 use laravel::prelude::*;
-use laravel::validation::Valid;
 
 #[laravel::form]
 #[validate(anyone)]
@@ -221,7 +221,7 @@ Say your `users` table has a nullable `suspended_at` column. This handler, for t
 ```rust
 use laravel::auth::Auth;
 use laravel::prelude::*;
-use laravel::validation::{Valid, invalid};
+use laravel::validation::invalid;
 
 pub async fn login(auth: Auth<User>, Valid(form): Valid<Login>) -> laravel::Result<Redirect> {
     let Some(user) = auth.validate(&form.email, &form.password).await? else {
@@ -281,7 +281,15 @@ async fn share(&self, request: &Request) -> laravel::Result<Props> {
 }
 ```
 
-Laravel loads the user once per request, so `Auth`, `Authenticated`, and `request.user()` all return the same user.
+If you only need to know whether someone is logged in, call `request.authenticated()`. It returns a `bool`, and doesn't need the user type:
+
+```rust
+if request.authenticated().await? {
+    // ...
+}
+```
+
+Laravel loads the user once per request, so `Auth`, `Authenticated`, `request.user()`, and `request.authenticated()` all see the same user.
 
 <a name="protecting-routes"></a>
 ## Protecting routes
@@ -361,7 +369,6 @@ A user who stayed logged in on a shared computer may want to log out there from 
 use laravel::auth::Auth;
 use laravel::hash::Password;
 use laravel::prelude::*;
-use laravel::validation::Valid;
 
 #[laravel::form]
 #[validate(authenticated)]
@@ -389,7 +396,6 @@ To change the logged-in user's password, call `update_password`. It hashes the p
 use laravel::auth::Auth;
 use laravel::hash::Password;
 use laravel::prelude::*;
-use laravel::validation::Valid;
 
 #[laravel::form]
 #[validate(authenticated)]
@@ -409,8 +415,6 @@ pub async fn update(auth: Auth<User>, Valid(form): Valid<UpdatePassword>) -> lar
 
 Changing a password logs the user out of every other session and "remember me" cookie, including any an attacker is using. This happens whenever the stored hash changes, even when you store it another way, such as from a console command.
 
-Declare password fields as `laravel::hash::Password`, not `String`. A `Password` keeps the plain text out of your logs, and fails validation on the field when a password is too long to hash, as [Hashing](hashing.md#password-length) describes.
-
 <a name="writing-your-own-provider"></a>
 ## Choosing who can log in
 
@@ -422,13 +426,13 @@ Say your `users` table has a nullable `suspended_at` column. This provider, in `
 
 ```rust
 use laravel::auth::UserProvider;
-use laravel::container::Service;
+use laravel::container::singleton;
 use laravel::hash::PasswordHash;
 use laravel::model::update;
 
 use crate::models::User;
 
-#[derive(Service)]
+#[singleton]
 pub struct Users;
 
 impl UserProvider for Users {
@@ -483,13 +487,13 @@ Store a hash of each token, not the token itself, so a leaked database doesn't l
 
 ```rust
 use laravel::auth::RequestGuard;
-use laravel::container::Service;
+use laravel::container::singleton;
 use laravel::prelude::*;
 use sha2::{Digest, Sha256};
 
 use crate::models::User;
 
-#[derive(Service)]
+#[singleton]
 pub struct ApiTokens;
 
 impl RequestGuard for ApiTokens {
@@ -520,7 +524,6 @@ route.middleware(Authenticate::via::<ApiTokens>()).group(|route| {
 If the guard returns `None`, the request gets what `Authenticate` gives a guest: a `401` for a request that expects JSON, or else a redirect to the login page. Otherwise, `Authenticated<User>`, `Auth<User>`, and `request.user()` return the guard's user in your handlers:
 
 ```rust
-use laravel::auth::Authenticated;
 use laravel::prelude::*;
 
 pub async fn me(Authenticated(user): Authenticated<User>) -> Json<User> {
@@ -570,7 +573,7 @@ async fn users_can_log_in(app: Application) -> laravel::Result<()> {
         .form([("email", "taylor@laravel.com"), ("password", "password")])
         .await;
 
-    response.assert_redirect_to("/dashboard");
+    response.assert_redirect_to("/dashboard").assert_authenticated();
 
     app.get("/dashboard").with_cookies_from(&response).await.assert_ok();
 
@@ -578,4 +581,4 @@ async fn users_can_log_in(app: Application) -> laravel::Result<()> {
 }
 ```
 
-`with_cookies_from` sends the response's cookies, and with them the session, on the next request.
+`assert_authenticated` checks that the session logged a user in, `assert_authenticated_as(&user)` checks which one, and `assert_guest` checks that it logged no one in, such as after a wrong password. `with_cookies_from` sends the response's cookies, and with them the session, on the next request.

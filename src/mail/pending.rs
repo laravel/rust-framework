@@ -299,7 +299,7 @@ impl<M: Mailable> IntoFuture for PendingQueue<M> {
 
             self.mail
                 .render(&context, self.mailable)?
-                .queue(&context, &self.placement)
+                .queue(&context, &self.placement, None)
                 .await
         })
     }
@@ -324,10 +324,16 @@ impl Rendered {
         self.mailer.deliver(self.email).await
     }
 
-    /// Dispatch a delivery job for the email, or record it in the active fake once the current
-    /// transaction commits.
-    pub(crate) async fn queue(self, context: &Context, placement: &Placement) -> Result<()> {
+    /// Dispatch a delivery job for the email, shown as `display_name` or else the mailable's type,
+    /// or record it in the active fake once the current transaction commits.
+    pub(crate) async fn queue(
+        self,
+        context: &Context,
+        placement: &Placement,
+        display_name: Option<&'static str>,
+    ) -> Result<()> {
         let (connection, queue) = queue_placement(context, placement)?;
+        let display_name = display_name.unwrap_or(self.mailable.name());
         let mailer = self.mailer.name.to_string();
 
         if let Some(recording) = MailManager::of(context).fakes.active() {
@@ -348,7 +354,7 @@ impl Rendered {
             mailer,
             email: self.email.encrypt()?,
         };
-        delivery::dispatch(job, connection, queue, placement.delay).await
+        delivery::dispatch(job, Some(display_name), connection, queue, placement.delay).await
     }
 }
 

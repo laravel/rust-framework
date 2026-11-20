@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
-use jiff::ZonedArithmetic;
+use jiff::ZonedDateTimeArithmetic;
 
 use super::app::App;
 use super::{DriverSettings, Env};
@@ -329,7 +329,7 @@ impl DatabaseStore {
     /// let store = DatabaseStore::new().prune_every(30.minutes());
     /// ```
     #[must_use]
-    pub fn prune_every(mut self, interval: impl Into<ZonedArithmetic>) -> Self {
+    pub fn prune_every(mut self, interval: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.prune_every =
             Some(ExactDuration::from(crate::clock::exact_duration(interval))).filter(|interval| !interval.is_zero());
         self

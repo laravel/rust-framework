@@ -16,25 +16,25 @@ pub(super) fn image(field: &Field<'_>) -> crate::Result<Option<Message>> {
     })
 }
 
-pub(super) fn mimes(field: &Field<'_>, extensions: &[String]) -> crate::Result<Option<Message>> {
-    let failure = Message::rule("mimes").with("values", extensions.join(", "));
+/// Whether the file's content is one of `types`, each an extension such as `pdf`, a MIME type
+/// such as `application/pdf`, or a family such as `video/*`.
+pub(super) fn mimes(field: &Field<'_>, types: &[String]) -> crate::Result<Option<Message>> {
+    let failure = Message::rule("mimes").with("values", types.join(", "));
     every(field, "mimes", failure, |file| {
-        file.extension().is_some_and(|detected| {
-            extensions
-                .iter()
-                .any(|extension| normalize(extension) == normalize(detected))
-        })
-    })
-}
-
-pub(super) fn mime_types(field: &Field<'_>, types: &[String]) -> crate::Result<Option<Message>> {
-    let failure = Message::rule("mime_types").with("values", types.join(", "));
-    every(field, "mime_types", failure, |file| {
-        file.content_type().is_some_and(|detected| {
-            types.iter().any(|kind| match kind.strip_suffix("/*") {
-                Some(family) => detected.split('/').next() == Some(family),
-                None => kind.eq_ignore_ascii_case(detected),
-            })
+        types.iter().any(|kind| {
+            if !kind.contains('/') {
+                return file
+                    .extension()
+                    .is_some_and(|detected| normalize(kind) == normalize(detected));
+            }
+            file.content_type()
+                .is_some_and(|detected| match kind.strip_suffix("/*") {
+                    Some(family) => detected
+                        .split('/')
+                        .next()
+                        .is_some_and(|detected| detected.eq_ignore_ascii_case(family)),
+                    None => kind.eq_ignore_ascii_case(detected),
+                })
         })
     })
 }

@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::body::Body;
 use http::{HeaderValue, Method, StatusCode, header};
 use http_body_util::BodyExt;
-use jiff::ZonedArithmetic;
+use jiff::ZonedDateTimeArithmetic;
 use sha2::{Digest, Sha256};
 
 use crate::error::Result;
@@ -106,14 +106,14 @@ impl CacheHeaders {
 
     /// Set `max-age`, how long the response stays fresh, such as `5.minutes()`. The header
     /// holds whole seconds, rounded down. The last age given wins.
-    pub fn max_age(mut self, age: impl Into<ZonedArithmetic>) -> Self {
+    pub fn max_age(mut self, age: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.max_age = Some(crate::clock::exact_duration(age));
         self
     }
 
     /// Set `s-maxage`, how long the response stays fresh in shared caches such as CDNs. The header
     /// holds whole seconds, rounded down. The last age given wins.
-    pub fn s_maxage(mut self, age: impl Into<ZonedArithmetic>) -> Self {
+    pub fn s_maxage(mut self, age: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.s_maxage = Some(crate::clock::exact_duration(age));
         self
     }

@@ -6,8 +6,8 @@
 //! application or runs a console command, and [`create`](ApplicationBuilder::create) builds it
 //! for tests. [`ServiceProvider`] lets a package register services and routes of its own.
 //!
-//! See [Request lifecycle](https://github.com/laravel/rust-framework/blob/main/docs/lifecycle.md)
-//! and [Service providers](https://github.com/laravel/rust-framework/blob/main/docs/providers.md).
+//! See [Request lifecycle](https://github.com/laravel/rust-framework/blob/1.x/docs/lifecycle.md)
+//! and [Package development](https://github.com/laravel/rust-framework/blob/1.x/docs/packages.md).
 
 mod boot;
 mod commands;
@@ -356,6 +356,7 @@ impl ApplicationBuilder {
     /// | `FEATURE_STORE` | `memory` |
     /// | `BCRYPT_ROUNDS` | `4` |
     /// | `QUEUE_CONNECTION` | `sync` |
+    /// | `WORKFLOW_STORE` | `memory` |
     ///
     /// The `testing` environment also sends every queued job to the default connection, even a
     /// job that names its own, so queued work runs during the test.
@@ -375,6 +376,7 @@ impl ApplicationBuilder {
             ("FEATURE_STORE", "memory"),
             ("BCRYPT_ROUNDS", "4"),
             ("QUEUE_CONNECTION", "sync"),
+            ("WORKFLOW_STORE", "memory"),
         ]))
     }
 
@@ -433,9 +435,9 @@ impl ApplicationBuilder {
 
     /// Register the application's services, as a provider's `register`
     /// does. The callback runs after every service provider has registered its own, and
-    /// after the `app` crate's [`#[singleton]`](crate::container::singleton)
-    /// functions and [`#[derive(Service)]`](crate::container::Service) types are
-    /// discovered, so registering a type again replaces either. Register drivers here too,
+    /// after the `app` crate's [`#[singleton]`](crate::container::singleton) and
+    /// [`#[bind]`](crate::container::bind) services are discovered, so registering a type again
+    /// replaces them. Register drivers here too,
     /// such as [cache drivers](crate::cache::Drivers) with `app.cache().extend(..)`.
     ///
     /// ```
@@ -957,6 +959,9 @@ fn register(
         .register(&registrar)
         .map_err(StartupError::Queue)?;
     crate::queue::validate(&config.queue).map_err(StartupError::Queue)?;
+    let workflow_drivers = std::mem::take(&mut registrar.workflow)
+        .register(config)
+        .map_err(StartupError::Workflow)?;
     crate::broadcast::validate(config).map_err(StartupError::Broadcast)?;
     let mail_drivers = std::mem::take(&mut registrar.mail)
         .register(config)
@@ -995,6 +1000,7 @@ fn register(
         cache: cache_drivers,
         mail: mail_drivers,
         queue: queue_drivers,
+        workflow: workflow_drivers,
     })
 }
 
@@ -1013,6 +1019,7 @@ fn assemble(
         cache,
         mail,
         queue,
+        workflow,
     } = registered;
     let queue_bound = registrar.is_bound::<crate::queue::QueueManager>();
     let Registrar {
@@ -1035,6 +1042,7 @@ fn assemble(
     let health_path = routing.health.clone();
     let assets = Arc::new(Assets::new(std::mem::take(&mut routing.assets), config.app.debug));
     crate::storage::web::validate(&config.filesystems).map_err(StartupError::Routes)?;
+    routing.routes(crate::workflow::routes);
     let files = routing.collect();
     let (router, table) = table::compile(
         files,
@@ -1087,6 +1095,9 @@ fn assemble(
         );
         shared.services.insert(Arc::new(manager));
     }
+    let workflows = crate::workflow::Manager::new(&shared.config.workflow, workflow, shared.services.container());
+    shared.services.insert(Arc::new(workflows));
+    shared.services.insert(Arc::new(crate::workflow::Fakes::default()));
     crate::task::ticks::check_dependencies(&shared).map_err(StartupError::Ticks)?;
     shared
         .services
@@ -1119,6 +1130,7 @@ struct Registered {
     cache: Option<crate::cache::Factories>,
     mail: crate::mail::Factories,
     queue: crate::queue::Factories,
+    workflow: crate::workflow::Factories,
 }
 
 /// Why an application couldn't be created.
@@ -1148,6 +1160,10 @@ pub enum StartupError {
     /// The default queue connection isn't defined, a connection is invalid, or two jobs share a name.
     #[error("the application's queue is invalid: {0}")]
     Queue(String),
+    /// The default workflow store isn't defined, a store uses a driver that isn't registered, or
+    /// two workflows share a name.
+    #[error("the application's workflows are invalid: {0}")]
+    Workflow(String),
     /// Two migrations have the same name.
     #[error("the application's migrations are invalid: {0}")]
     Migrations(String),

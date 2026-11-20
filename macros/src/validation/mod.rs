@@ -36,6 +36,30 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             "`Validate` requires a struct with named fields",
         ));
     };
+    // Every input field's Rust name, input name, and type, so rules may name other fields by Rust
+    // name and reach into nested structs...
+    let mut paths = Vec::new();
+    for field in &fields.named {
+        let names_field = names(&field.attrs)?;
+        if names_field.skip {
+            continue;
+        }
+        let original = field
+            .ident
+            .as_ref()
+            .expect("named field")
+            .to_string()
+            .trim_start_matches("r#")
+            .to_owned();
+        let input_name = match names_field.rename {
+            Some(name) => name,
+            None => rename(&original, container.rename_all.as_ref())?,
+        };
+        let (_, ty) = optional(sometimes_inner(&field.ty).unwrap_or(&field.ty));
+        paths.push((original, input_name, ty));
+    }
+    let rust_names: Vec<String> = paths.iter().map(|(original, _, _)| original.clone()).collect();
+
     let mut declarations = Vec::new();
     let mut validated_only = Vec::new();
     let mut detects_children = false;
@@ -48,6 +72,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             scope: Scope::Field,
             field,
             ty,
+            fields: &rust_names,
         };
         let mut entries = Vec::new();
         for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("validate")) {
@@ -164,6 +189,36 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             use ::laravel::validation::__private::{ValidatedChildren as _, UnvalidatedChildren as _};
         )
     });
+    let input_arms: Vec<_> = paths
+        .iter()
+        .map(|(original, input_name, ty)| {
+            quote! {
+                #original => (
+                    #input_name,
+                    rest.map(|rest| (&::laravel::validation::__private::Children::<#ty>::NEW).input_path(rest)),
+                ),
+            }
+        })
+        .collect();
+    let input_path = (!input_arms.is_empty()).then(|| {
+        quote! {
+                fn __input_path(path: &str) -> ::std::string::String {
+                    use ::laravel::validation::__private::{ValidatedChildren as _, UnvalidatedChildren as _};
+                    let (first, rest) = match path.split_once('.') {
+                        ::std::option::Option::Some((first, rest)) => (first, ::std::option::Option::Some(rest)),
+                        ::std::option::Option::None => (path, ::std::option::Option::None),
+                    };
+                    let (name, rest) = match first {
+                        #(#input_arms)*
+                        _ => return path.to_owned(),
+                    };
+                    match rest {
+                        ::std::option::Option::Some(rest) => ::std::format!("{name}.{rest}"),
+                        ::std::option::Option::None => name.to_owned(),
+                    }
+                }
+        }
+    });
     let name = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     let authorize = authorize.map(|authorize| authorize.implementation(&input));
@@ -187,6 +242,8 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             #form
 
             #lenient_override
+
+            #input_path
         }
 
         #authorize

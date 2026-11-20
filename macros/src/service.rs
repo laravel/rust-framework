@@ -1,12 +1,53 @@
 use proc_macro2::{Span, TokenStream};
 use quote::{quote, quote_spanned};
-use syn::parse::Parser;
+use syn::parse::{Parse, ParseStream, Parser};
 use syn::spanned::Spanned;
-use syn::{Data, DeriveInput, Fields, FnArg, ItemFn, ReturnType, Type};
+use syn::{Fields, FnArg, Item, ItemFn, ItemStruct, ReturnType, Type};
 
 use crate::syntax;
 
-pub(crate) fn expand_singleton(args: TokenStream, function: ItemFn) -> syn::Result<TokenStream> {
+/// Whether a service is built once and shared, or anew on every resolution.
+#[derive(Clone, Copy)]
+pub(crate) enum Lifetime {
+    Singleton,
+    Transient,
+}
+
+impl Lifetime {
+    fn attribute(self) -> &'static str {
+        match self {
+            Self::Singleton => "singleton",
+            Self::Transient => "bind",
+        }
+    }
+}
+
+/// The function or struct that `#[singleton]` or `#[bind]` registers.
+pub(crate) enum ServiceItem {
+    Function(ItemFn),
+    Struct(ItemStruct),
+}
+
+impl Parse for ServiceItem {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        match input.parse()? {
+            Item::Fn(function) => Ok(Self::Function(function)),
+            Item::Struct(item) => Ok(Self::Struct(item)),
+            item => Err(syn::Error::new_spanned(item, "expected a function or a struct")),
+        }
+    }
+}
+
+pub(crate) fn expand(args: TokenStream, item: ServiceItem, lifetime: Lifetime) -> syn::Result<TokenStream> {
+    let contracts = contracts(args)?;
+
+    match item {
+        ServiceItem::Function(function) => expand_function(function, &contracts, lifetime),
+        ServiceItem::Struct(item) => expand_struct(item, &contracts, lifetime),
+    }
+}
+
+fn contracts(args: TokenStream) -> syn::Result<Vec<Type>> {
     let mut contracts = Vec::new();
     syn::meta::parser(|meta| {
         if meta.path.is_ident("as") {
@@ -17,10 +58,18 @@ pub(crate) fn expand_singleton(args: TokenStream, function: ItemFn) -> syn::Resu
         }
     })
     .parse2(args)?;
+
+    Ok(contracts)
+}
+
+fn expand_function(function: ItemFn, contracts: &[Type], lifetime: Lifetime) -> syn::Result<TokenStream> {
     let signature = &function.sig;
     syntax::require_async(
         signature,
-        "`singleton` requires a safe async function without generic parameters",
+        format!(
+            "`{}` requires a safe async function without generic parameters",
+            lifetime.attribute()
+        ),
     )?;
     if matches!(signature.output, ReturnType::Default) {
         return Err(syn::Error::new_spanned(
@@ -45,7 +94,7 @@ pub(crate) fn expand_singleton(args: TokenStream, function: ItemFn) -> syn::Resu
         let __laravel_service: ::laravel::Result<_> = __laravel_service;
         __laravel_service
     };
-    let register = register(build, &contracts, false);
+    let register = register(build, contracts, lifetime);
 
     Ok(quote! {
         #function
@@ -59,49 +108,26 @@ pub(crate) fn expand_singleton(args: TokenStream, function: ItemFn) -> syn::Resu
     })
 }
 
-pub(crate) fn expand_derive(input: DeriveInput) -> syn::Result<TokenStream> {
-    if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {
+fn expand_struct(mut item: ItemStruct, contracts: &[Type], lifetime: Lifetime) -> syn::Result<TokenStream> {
+    if !item.generics.params.is_empty() || item.generics.where_clause.is_some() {
         return Err(syn::Error::new_spanned(
-            &input.generics,
-            "`Service` requires a struct without generic parameters",
+            &item.generics,
+            format!(
+                "`{}` requires a struct without generic parameters",
+                lifetime.attribute()
+            ),
         ));
     }
-    let Data::Struct(data) = &input.data else {
-        return Err(syn::Error::new_spanned(
-            &input.ident,
-            "`Service` can only be derived for a struct",
-        ));
-    };
 
-    let mut contracts = Vec::new();
-    let mut transient = false;
-    for attribute in input
-        .attrs
-        .iter()
-        .filter(|attribute| attribute.path().is_ident("service"))
-    {
-        attribute.parse_nested_meta(|meta| {
-            if meta.path.is_ident("transient") {
-                transient = true;
-            } else if meta.path.is_ident("as") {
-                contracts.push(meta.value()?.parse()?);
-            } else {
-                return Err(meta.error("expected `transient` or `as = dyn Trait`"));
-            }
-            Ok(())
-        })?;
-    }
-
-    let name = &input.ident;
-    let fields = match &data.fields {
+    let fields = match &mut item.fields {
         Fields::Unit => quote!(),
         Fields::Named(fields) => {
             let fields = fields
                 .named
-                .iter()
+                .iter_mut()
                 .map(|field| {
-                    let ident = &field.ident;
                     let value = field_value(field)?;
+                    let ident = &field.ident;
                     Ok(quote!(#ident: #value))
                 })
                 .collect::<syn::Result<Vec<_>>>()?;
@@ -110,15 +136,18 @@ pub(crate) fn expand_derive(input: DeriveInput) -> syn::Result<TokenStream> {
         Fields::Unnamed(fields) => {
             let fields = fields
                 .unnamed
-                .iter()
+                .iter_mut()
                 .map(field_value)
                 .collect::<syn::Result<Vec<_>>>()?;
             quote!((#(#fields),*))
         }
     };
-    let register = register(quote!(::laravel::Result::Ok(#name #fields)), &contracts, transient);
+
+    let name = &item.ident;
+    let register = register(quote!(::laravel::Result::Ok(#name #fields)), contracts, lifetime);
 
     Ok(quote! {
+        #item
         ::laravel::__inventory::submit! {
             ::laravel::container::__Registration {
                 crate_name: ::core::env!("CARGO_CRATE_NAME"),
@@ -129,27 +158,29 @@ pub(crate) fn expand_derive(input: DeriveInput) -> syn::Result<TokenStream> {
     })
 }
 
-fn field_value(field: &syn::Field) -> syn::Result<TokenStream> {
-    let mut default = false;
-    for attribute in field
-        .attrs
-        .iter()
-        .filter(|attribute| attribute.path().is_ident("service"))
-    {
-        attribute.parse_nested_meta(|meta| {
-            if meta.path.is_ident("default") {
-                default = true;
-                Ok(())
-            } else {
-                Err(meta.error("a `Service` field only accepts `#[service(default)]`"))
-            }
-        })?;
+/// A field marked `#[inject]` is resolved from the container, and any other field starts from its
+/// `Default`. Removes the `#[inject]` markers, which aren't attributes Rust knows.
+fn field_value(field: &mut syn::Field) -> syn::Result<TokenStream> {
+    let mut inject = false;
+    let mut error = None;
+    field.attrs.retain(|attribute| {
+        if !attribute.path().is_ident("inject") {
+            return true;
+        }
+        if !matches!(attribute.meta, syn::Meta::Path(_)) {
+            error = Some(syn::Error::new_spanned(attribute, "`#[inject]` takes no arguments"));
+        }
+        inject = true;
+        false
+    });
+    if let Some(error) = error {
+        return Err(error);
     }
 
-    Ok(if default {
-        quote_spanned!(field.ty.span()=> ::std::default::Default::default())
-    } else {
+    Ok(if inject {
         dependency(&field.ty)
+    } else {
+        quote_spanned!(field.ty.span()=> ::std::default::Default::default())
     })
 }
 
@@ -157,7 +188,8 @@ fn dependency(ty: &Type) -> TokenStream {
     quote_spanned!(ty.span()=> <#ty as ::laravel::container::__Dependency>::resolve(&__laravel_container).await?)
 }
 
-fn register(build: TokenStream, contracts: &[Type], transient: bool) -> TokenStream {
+fn register(build: TokenStream, contracts: &[Type], lifetime: Lifetime) -> TokenStream {
+    let transient = matches!(lifetime, Lifetime::Transient);
     let contracts = contracts.iter().map(
         |contract| quote_spanned!(contract.span()=> .__contract::<#contract>(|__laravel_service| __laravel_service)),
     );
@@ -175,6 +207,10 @@ fn register(build: TokenStream, contracts: &[Type], transient: bool) -> TokenStr
 mod tests {
     use super::*;
 
+    fn singleton(args: TokenStream, input: &str) -> syn::Result<TokenStream> {
+        expand(args, syn::parse_str(input).unwrap(), Lifetime::Singleton)
+    }
+
     #[test]
     fn invalid_functions_have_actionable_errors() {
         for (input, message) in [
@@ -183,15 +219,23 @@ mod tests {
             ("async fn stripe<T>() -> Result<T> {}", "without generic parameters"),
             ("async fn stripe() {}", "returns `laravel::Result<T>`"),
         ] {
-            let error = expand_singleton(TokenStream::new(), syn::parse_str(input).unwrap()).unwrap_err();
+            let error = singleton(TokenStream::new(), input).unwrap_err();
             assert!(error.to_string().contains(message), "{error}");
         }
     }
 
     #[test]
+    fn errors_name_the_attribute_used() {
+        let function: ServiceItem = syn::parse_str("fn reports() -> Result<Reports> {}").unwrap();
+        let error = expand(TokenStream::new(), function, Lifetime::Transient).unwrap_err();
+
+        assert!(error.to_string().contains("`bind` requires"), "{error}");
+    }
+
+    #[test]
     fn a_function_that_doesnt_return_a_result_is_reported_at_its_return_type() {
         let input = "async fn stripe(mailer: Inject<Mailer>) -> Stripe { todo!() }";
-        let output = expand_singleton(TokenStream::new(), syn::parse_str(input).unwrap()).unwrap();
+        let output = singleton(TokenStream::new(), input).unwrap();
 
         let mut columns = syntax::columns(output, "__laravel_service");
         columns.dedup();
@@ -200,34 +244,73 @@ mod tests {
 
     #[test]
     fn contracts_are_registered_as_views_of_the_service() {
-        let function = || syn::parse_str("async fn stripe() -> Result<Stripe> { todo!() }").unwrap();
-        let expanded = expand_singleton(quote!(as = dyn Billing, as = dyn Payments), function())
+        for input in [
+            "async fn stripe() -> Result<Stripe> { todo!() }",
+            "struct Stripe { #[inject] http: Arc<Http> }",
+        ] {
+            let expanded = singleton(quote!(as = dyn Billing, as = dyn Payments), input)
+                .unwrap()
+                .to_string();
+            assert!(expanded.contains("__contract :: < dyn Billing >"), "{expanded}");
+            assert!(expanded.contains("__contract :: < dyn Payments >"), "{expanded}");
+        }
+
+        for args in [quote!(dyn Billing), quote!(as dyn Billing), quote!(transient)] {
+            assert!(
+                singleton(args.clone(), "async fn stripe() -> Result<Stripe> { todo!() }").is_err(),
+                "{args}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_lifetime_follows_the_attribute() {
+        let function = || syn::parse_str("async fn reports() -> Result<Reports> { todo!() }").unwrap();
+
+        let shared = expand(TokenStream::new(), function(), Lifetime::Singleton)
             .unwrap()
             .to_string();
-        assert!(expanded.contains("__contract :: < dyn Billing >"), "{expanded}");
-        assert!(expanded.contains("__contract :: < dyn Payments >"), "{expanded}");
+        let fresh = expand(TokenStream::new(), function(), Lifetime::Transient)
+            .unwrap()
+            .to_string();
 
-        for input in [quote!(dyn Billing), quote!(as dyn Billing), quote!(default)] {
-            assert!(expand_singleton(input.clone(), function()).is_err(), "{input}");
-        }
+        assert!(shared.contains(", false ,"), "{shared}");
+        assert!(fresh.contains(", true ,"), "{fresh}");
+    }
+
+    #[test]
+    fn struct_fields_are_injected_only_when_marked() {
+        let expanded = singleton(
+            TokenStream::new(),
+            "struct Checkout { #[inject] stripe: Arc<Stripe>, orders: AtomicU64 }",
+        )
+        .unwrap()
+        .to_string();
+
+        assert!(!expanded.contains("# [inject]"), "{expanded}");
+        assert!(
+            expanded.contains("stripe : < Arc < Stripe > as :: laravel :: container :: __Dependency >"),
+            "{expanded}"
+        );
+        assert!(
+            expanded.contains("orders : :: std :: default :: Default :: default ()"),
+            "{expanded}"
+        );
     }
 
     #[test]
     fn invalid_structs_have_actionable_errors() {
         for (input, message) in [
             ("struct Checkout<T>(T);", "without generic parameters"),
-            ("enum Checkout { A }", "only be derived for a struct"),
             (
-                "struct Checkout { #[service(skip)] mailer: Arc<Mailer> }",
-                "only accepts `#[service(default)]`",
-            ),
-            (
-                "#[service(default)] struct Checkout;",
-                "expected `transient` or `as = dyn Trait`",
+                "struct Checkout { #[inject(default)] mailer: Arc<Mailer> }",
+                "`#[inject]` takes no arguments",
             ),
         ] {
-            let error = expand_derive(syn::parse_str(input).unwrap()).unwrap_err();
+            let error = singleton(TokenStream::new(), input).unwrap_err();
             assert!(error.to_string().contains(message), "{error}");
         }
+
+        assert!(syn::parse_str::<ServiceItem>("enum Checkout { A }").is_err());
     }
 }

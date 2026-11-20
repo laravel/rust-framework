@@ -220,7 +220,7 @@ async fn errors_preserve_their_type_stop_later_listeners_and_reach_http_reportin
     assert!(error.is::<std::io::Error>());
     app.post("/orders")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_reported::<std::io::Error>();
     assert!(app.resolve::<Records>().await.all().is_empty());
 }

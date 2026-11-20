@@ -60,6 +60,21 @@ impl __Connection {
     }
 }
 
+/// Whether `model` and `other` are the same row: they have the same key, and their writes go to
+/// the same connection.
+#[doc(hidden)]
+pub fn __is<M: Model>(model: &M, other: &M) -> bool {
+    let connection = |model: &M| model.__connection().name().or(M::META.connection).map(str::to_owned);
+    let same_connection = match (connection(model), connection(other)) {
+        (Some(name), Some(other)) => name == other,
+        (None, None) => true,
+        // A model that a cache or a request deserialized doesn't know its connection, so its writes
+        // go to the default one...
+        (Some(name), None) | (None, Some(name)) => name == crate::db::manager().default_connection_name(),
+    };
+    same_connection && M::META.key.get(model) == M::META.key.get(other)
+}
+
 impl PartialEq for __Connection {
     fn eq(&self, _other: &Self) -> bool {
         true
@@ -154,8 +169,16 @@ impl<M: Model> Builder<M> {
     pub fn get(&self) -> impl Future<Output = Result<Vec<M>>> + Send + use<M> {
         let location = self.call_site();
         let loaders = self.eager.clone();
-        let rows = self.model_rows().get::<M>();
-        async move { loaded(loaders, rows.await?, location).await }
+        let rows = self.model_rows().rows();
+        async move {
+            let (rows, reader) = rows.await?;
+            let mut models = Vec::with_capacity(rows.len());
+            for row in &rows {
+                models.push(reader.read(row)?);
+            }
+
+            loaded(loaders, models, location).await
+        }
     }
 
     /// Count the matching models, then fetch the requested page of `per_page` models, with the query's
@@ -249,11 +272,38 @@ impl<M: Model> Builder<M> {
     pub fn first(&self) -> impl Future<Output = Result<Option<M>>> + Send + use<M> {
         let location = self.call_site();
         let loaders = self.eager.clone();
-        let row = self.model_rows().first::<M>();
+        let row = self.model_rows().first_row();
         async move {
-            let mut model = row.await?;
+            let mut model: Option<M> = match row.await? {
+                Some((row, reader)) => Some(reader.read(&row)?),
+                None => None,
+            };
             load_all(&loaders, model.as_mut_slice(), location).await?;
             Ok(model)
+        }
+    }
+
+    /// The first matching model.
+    ///
+    /// ```no_run
+    /// # use laravel::model::model;
+    /// # #[model] pub struct Flight { pub id: i64, pub legs: i64 }
+    /// # async fn example() -> laravel::Result<()> {
+    /// let flight = Flight::query().filter(Flight::legs.gt(3)).first_or_fail().await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Fails with [`ModelNotFound`], a 404, when no row matches. Also fails when the connection
+    /// can't be resolved, or on query or mapping errors.
+    #[track_caller]
+    pub fn first_or_fail(&self) -> impl Future<Output = Result<M>> + Send + use<M> {
+        let location = self.call_site();
+        let first = self.first();
+        async move {
+            first
+                .await?
+                .ok_or_else(|| crate::Error::from(ModelNotFound::first::<M>()).at(location))
         }
     }
 
@@ -433,20 +483,46 @@ impl<M: Model> Builder<M> {
         self.loading(self.model_rows().chunk_by_id::<M>(size, M::META.key.expr()))
     }
 
+    /// Stream pages of `size` models as [`Self::chunk_by_id`] does, from the largest key down, so
+    /// the newest rows come first.
+    ///
+    /// # Errors
+    /// Fails as [`Self::chunk_by_id`] does.
+    #[track_caller]
+    pub fn chunk_by_id_desc(&self, size: u64) -> BoxStream<'static, Result<Vec<M>>> {
+        self.loading(self.model_rows().chunk_by_id::<M>(size, M::META.key.expr().desc()))
+    }
+
     /// Stream models one at a time, fetched in pages of `size` like [`Self::chunk_by_id`].
     ///
     /// # Errors
     /// Fails as [`Self::chunk_by_id`] does.
     #[track_caller]
     pub fn lazy_by_id(&self, size: u64) -> BoxStream<'static, Result<M>> {
-        let mut pages = self.chunk_by_id(size);
-        Box::pin(async_stream::try_stream! {
-            while let Some(page) = pages.try_next().await? {
-                for model in page {
-                    yield model;
-                }
-            }
-        })
+        one_at_a_time(self.chunk_by_id(size))
+    }
+
+    /// Stream models one at a time, from the largest key down, fetched in pages of `size` like
+    /// [`Self::chunk_by_id_desc`].
+    ///
+    /// ```no_run
+    /// # use laravel::model::model;
+    /// # #[model] pub struct Post { pub id: i64, pub title: String }
+    /// # async fn example() -> laravel::Result<()> {
+    /// use laravel::stream::TryStreamExt;
+    ///
+    /// let mut newest_first = Post::query().lazy_by_id_desc(500);
+    /// while let Some(post) = newest_first.try_next().await? {
+    ///     println!("{}", post.title);
+    /// }
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Fails as [`Self::chunk_by_id`] does.
+    #[track_caller]
+    pub fn lazy_by_id_desc(&self, size: u64) -> BoxStream<'static, Result<M>> {
+        one_at_a_time(self.chunk_by_id_desc(size))
     }
 
     /// `pages` with the query's relations loaded into each page.
@@ -456,4 +532,15 @@ impl<M: Model> Builder<M> {
         let location = self.call_site();
         Box::pin(pages.and_then(move |models| loaded(loaders.clone(), models, location)))
     }
+}
+
+/// The models of `pages`, one at a time.
+fn one_at_a_time<M: Send + 'static>(mut pages: BoxStream<'static, Result<Vec<M>>>) -> BoxStream<'static, Result<M>> {
+    Box::pin(async_stream::try_stream! {
+        while let Some(page) = pages.try_next().await? {
+            for model in page {
+                yield model;
+            }
+        }
+    })
 }

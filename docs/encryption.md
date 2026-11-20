@@ -80,10 +80,8 @@ Like a [password hash](hashing.md), an encrypted value stays on the server. Its 
 A create or an update takes the plain value. This handler stores the token from a settings form:
 
 ```rust
-use laravel::auth::Authenticated;
 use laravel::model::update;
 use laravel::prelude::*;
-use laravel::validation::Valid;
 
 #[laravel::form]
 #[validate(authenticated)]
@@ -210,11 +208,9 @@ The `laravel::crypt` functions encrypt and decrypt values yourself, for a value 
 You may encrypt a string with `encrypt_string`. Say your `users` table has a nullable `github_token` column, held in a `String` field, and your settings page lets users paste in a GitHub token. This handler encrypts the token before storing it:
 
 ```rust
-use laravel::auth::Authenticated;
 use laravel::crypt;
 use laravel::model::update;
 use laravel::prelude::*;
-use laravel::validation::Valid;
 
 #[laravel::form]
 #[validate(authenticated)]
@@ -241,7 +237,6 @@ pub async fn store(
 You may decrypt a value with `decrypt_string`. It returns an error when the value can't be decrypted, such as when someone changed it, or when it was encrypted with a key you no longer have. This handler decrypts the token that the handler above stored, to sync the user's repositories:
 
 ```rust
-use laravel::auth::Authenticated;
 use laravel::crypt;
 use laravel::prelude::*;
 
@@ -268,7 +263,6 @@ When you don't need to handle the failure, return it with `crypt::decrypt_string
 To encrypt a value that isn't a string, such as a struct, use `encrypt`. It encrypts any value that implements `Serialize`, as JSON, and `decrypt` turns it back into your type. This [social login](social-login.md) callback stores the tokens GitHub issues, in a nullable `github_token` column:
 
 ```rust
-use laravel::auth::Authenticated;
 use laravel::auth::social::{self, Provider};
 use laravel::crypt;
 use laravel::model::update;

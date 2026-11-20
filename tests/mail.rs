@@ -1355,10 +1355,17 @@ async fn queued_email_a_provider_refuses_fails_for_good_and_a_transient_error_re
 
         mail::to("taylor@laravel.com").queue(Message::new().text("Hi")).await?;
         mail::to("abigail@laravel.com").queue(Message::new().text("Hi")).await?;
-        tokio::time::timeout(Duration::from_secs(30), app.command("queue:work --stop-when-empty"))
+        // Each delivery shows as the mailable it sends, not as the framework's delivery job...
+        let worked = tokio::time::timeout(Duration::from_secs(30), app.command("queue:work --stop-when-empty"))
             .await
-            .unwrap()
-            .assert_successful();
+            .unwrap();
+        worked
+            .assert_successful()
+            .assert_error_output_contains("laravel::mail::");
+        assert!(!worked.error_output().contains("laravel.mail.deliver.v1"));
+        app.command("queue:failed")
+            .await
+            .assert_output_contains("laravel::mail::");
         Ok::<_, laravel::Error>(())
     })
     .await

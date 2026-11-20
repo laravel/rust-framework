@@ -56,7 +56,6 @@
     "max_kilobytes": "The :attribute field must not be greater than :max kilobytes.",
     "max_length": "The :attribute field must not be greater than :max characters.",
     "max_value": "The :attribute field must not be greater than :max.",
-    "mime_types": "The :attribute field must be a file of type: :values.",
     "mimes": "The :attribute field must be a file of type: :values.",
     "min_digits": "The :attribute field must have at least :min digits.",
     "min_items": "The :attribute field must have at least :min items.",

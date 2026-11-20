@@ -38,7 +38,6 @@ You may hash a password by calling `make`. It returns a [`PasswordHash`](#storin
 use laravel::hash::{self, Password};
 use laravel::model::create;
 use laravel::prelude::*;
-use laravel::validation::Valid;
 
 #[laravel::form]
 #[validate(anyone)]
@@ -62,7 +61,7 @@ pub async fn sign_up(Valid(form): Valid<SignUp>) -> laravel::Result<Redirect> {
 
 A model write hashes for you, so the handler may skip `make` and pass `password: &form.password` to `create!` instead. Call `make` yourself when you need the hash first, such as to store it somewhere other than a model.
 
-<a name="password-length"></a>
+<a name="password-fields"></a>
 #### Password fields
 
 Declare password fields in your forms as `Password` rather than `String`. Its debug output is `Password([redacted])`, so the plain-text password stays out of your logs.

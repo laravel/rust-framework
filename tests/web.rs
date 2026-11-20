@@ -465,7 +465,7 @@ async fn session_driver_factory_errors_fail_the_requests_that_use_sessions() {
         app.get("/show")
             .header("accept", "application/json")
             .await
-            .assert_server_error()
+            .assert_internal_server_error()
             .assert_see("session connection failed");
     }
     assert_eq!(attempts.load(Ordering::SeqCst), 2, "a failed build is tried again");
@@ -484,7 +484,7 @@ async fn session_driver_factory_errors_fail_the_requests_that_use_sessions() {
     app.get("/show")
         .header("accept", "application/json")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see("CountingStore");
 }
 
@@ -632,7 +632,7 @@ async fn sessions_are_there_in_the_web_group_only() {
 
     for uri in ["/api/remember", "/api/remember-argument"] {
         let response = app.get(uri).await;
-        response.assert_server_error();
+        response.assert_internal_server_error();
         let error = response.error().unwrap().to_string();
         assert!(error.contains("only routes in the `web` group have one"), "{error}");
     }
@@ -1165,7 +1165,7 @@ async fn web_routes_need_an_encryption_key() {
     app.get("/show")
         .header("accept", "application/json")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_json(json!({ "message": "no application encryption key has been specified; run `cargo run -- key:generate` to create one" }));
 }
 

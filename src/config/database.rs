@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
+use jiff::ZonedDateTimeArithmetic;
+
 use super::Env;
 use crate::time::ExactDuration;
 
@@ -246,6 +248,46 @@ impl ConnectionConfig {
     #[must_use]
     pub fn initialize(mut self, sql: impl sqlx::SqlSafeStr) -> Self {
         self.init_sql.push(sql.into_sql_str());
+
+        self
+    }
+
+    /// Sets how long acquiring a connection may take, including opening it, such as `5.seconds()`,
+    /// instead of 30 seconds.
+    ///
+    /// ```
+    /// use laravel::config::database::ConnectionConfig;
+    /// use laravel::time::ToSpan;
+    ///
+    /// let connection = ConnectionConfig::new("postgres://app@10.0.0.5/reporting")
+    ///     .acquire_timeout(5.seconds())
+    ///     .idle_timeout(5.minutes())
+    ///     .max_lifetime(60.minutes());
+    ///
+    /// assert_eq!(connection.acquire_timeout, 5.seconds());
+    /// assert_eq!(connection.idle_timeout, Some(5.minutes().into()));
+    /// ```
+    #[must_use]
+    pub fn acquire_timeout(mut self, timeout: impl Into<ZonedDateTimeArithmetic>) -> Self {
+        self.acquire_timeout = crate::clock::exact_duration(timeout).into();
+
+        self
+    }
+
+    /// Sets how long an unused connection stays open, such as `5.minutes()`, instead of 10 minutes.
+    /// To keep unused connections open, set the `idle_timeout` field to `None`.
+    #[must_use]
+    pub fn idle_timeout(mut self, timeout: impl Into<ZonedDateTimeArithmetic>) -> Self {
+        self.idle_timeout = Some(crate::clock::exact_duration(timeout).into());
+
+        self
+    }
+
+    /// Sets how long the pool uses a connection before replacing it, such as `60.minutes()`, instead
+    /// of 30 minutes. To keep connections until they fail, set the `max_lifetime` field to `None`.
+    #[must_use]
+    pub fn max_lifetime(mut self, lifetime: impl Into<ZonedDateTimeArithmetic>) -> Self {
+        self.max_lifetime = Some(crate::clock::exact_duration(lifetime).into());
 
         self
     }

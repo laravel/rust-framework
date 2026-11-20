@@ -4,7 +4,7 @@
 //! This module provides the [`Router`] that route files receive, groups and resources, route
 //! model binding with [`RouteModel`] and [`Bound`], and typed parameters with [`Params`]. The
 //! [`url`](crate::url) module generates URLs to routes from their handlers. See the
-//! [routing guide](https://github.com/laravel/rust-framework/blob/main/docs/routing.md).
+//! [routing guide](https://github.com/laravel/rust-framework/blob/1.x/docs/routing.md).
 //!
 //! ```
 //! use laravel::routing::{Params, Router};

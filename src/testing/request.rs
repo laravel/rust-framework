@@ -372,6 +372,41 @@ impl TestRequest {
         self
     }
 
+    /// Send the request from a page of the application, as a browser's `Referer` header says,
+    /// so [`Redirect::back`](crate::http::Redirect::back) returns there and
+    /// [`assert_redirect_back`](super::TestResponse::assert_redirect_back) can check it. A path
+    /// resolves against the request's host.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.post("/profile")
+    ///     .from("/profile/edit")
+    ///     .form([("email", "not-an-email")])
+    ///     .await
+    ///     .assert_redirect_back_with_errors(&["email"]);
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when the page isn't a valid header value.
+    #[track_caller]
+    pub fn from(self, page: &str) -> Self {
+        let url = match app_url(&self.application) {
+            Some(app_url) if !page.contains("://") => {
+                let host = self.headers.get(header::HOST).and_then(|host| host.to_str().ok());
+                let root = format!("{}://{}", app_url.scheme(), host.unwrap_or("localhost"));
+                Url::parse(&root)
+                    .and_then(|root| root.join(page))
+                    .map_or_else(|_| page.to_owned(), String::from)
+            }
+            _ => page.to_owned(),
+        };
+
+        self.header("referer", url)
+    }
+
     /// Send the request from an IP address other than `127.0.0.1`. Use a load
     /// balancer's address to test [trusted proxies](crate::http::MiddlewareConfig::trust_proxies),
     /// or a client's address to test `request.ip()`:
@@ -591,6 +626,11 @@ impl TestRequest {
         let (body, failed_body) = read_body(body).await;
 
         TestResponse {
+            referer: self
+                .headers
+                .get(header::REFERER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned),
             root: root
                 .0
                 .get()

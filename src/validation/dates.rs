@@ -160,3 +160,14 @@ pub(super) fn compare(
         Message::rule(rule).with("date", label.clone()).with("other", label)
     })
 }
+
+/// Compare a date, or a timestamp's date in UTC, with today's date in UTC.
+pub(super) fn against_today(field: &Field<'_>, rule: &'static str, expected: fn(Ordering) -> bool) -> Option<Message> {
+    let date = match Temporal::parse(field.value) {
+        Some(Temporal::Calendar(date)) => date,
+        Some(Temporal::Instant(timestamp)) => jiff::tz::Offset::UTC.to_datetime(timestamp).date(),
+        None => return Some(Message::rule("date")),
+    };
+
+    (!expected(date.cmp(&crate::time::today()))).then(|| Message::rule(rule))
+}

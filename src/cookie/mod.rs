@@ -5,7 +5,7 @@
 //! [`Response::with_cookie`](crate::http::Response::with_cookie), as a `("name", "value")` pair
 //! or a [`Cookie`] with attributes. On routes in the `web` group, [`EncryptCookies`] encrypts
 //! every cookie you send and decrypts the ones the browser sends back. See the
-//! [cookies guide](https://github.com/laravel/rust-framework/blob/main/docs/cookies.md).
+//! [cookies guide](https://github.com/laravel/rust-framework/blob/1.x/docs/cookies.md).
 //!
 //! ```no_run
 //! use laravel::http::{Request, Response};

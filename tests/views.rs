@@ -521,7 +521,7 @@ async fn views_that_fail_to_render_are_server_errors() {
 
     let response = app(&root, false).get("/missing").await;
 
-    response.assert_server_error();
+    response.assert_internal_server_error();
     assert!(
         response
             .error()
@@ -627,7 +627,7 @@ async fn templates_have_the_csrf_helpers() {
     );
 
     let response = app.get("/sessionless").await;
-    response.assert_server_error();
+    response.assert_internal_server_error();
     assert!(
         response
             .error()
@@ -951,7 +951,9 @@ async fn tests_see_which_view_rendered_with_what() {
         .assert_view_has("users", ["Taylor", "Abigail"])
         .assert_view_has("users.1", "Abigail")
         .assert_view_missing("users.2")
-        .assert_view_missing("title");
+        .assert_view_missing("title")
+        .assert_view_present("users.0")
+        .assert_view_where("users", |users: Vec<String>| users.len() == 2);
 }
 
 #[tokio::test]
@@ -1532,7 +1534,7 @@ async fn error_pages_are_the_apps_views_when_it_has_them() {
         .assert_see_html("<h1>403: Only admins may see this.</h1>");
     app.get("/broken")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see_html("<h1>Sorry: Server Error</h1>");
 
     app.get("/missing")
@@ -1547,7 +1549,7 @@ async fn failures_show_the_debug_page_in_debug_mode_whatever_the_views() {
     let app = erroring_app(&root, true);
 
     let broken = app.get("/broken").await;
-    broken.assert_server_error().assert_dont_see("Sorry");
+    broken.assert_internal_server_error().assert_dont_see("Sorry");
     assert!(broken.text().contains("the disk is full"), "{}", broken.text());
 
     app.get("/missing").await.assert_see("Lost? 404");
@@ -1710,7 +1712,7 @@ async fn view_routes_render_a_view_with_only_the_shared_data() {
         .assert_see_html("<h1>About Laravel</h1>");
     app.request(laravel::http::Method::HEAD, "/about").await.assert_ok();
     app.post("/about").await.assert_method_not_allowed();
-    app.get("/missing").await.assert_server_error();
+    app.get("/missing").await.assert_internal_server_error();
     app.command("route:list")
         .await
         .assert_successful()

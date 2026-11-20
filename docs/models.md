@@ -1,4 +1,4 @@
-# Database: models
+# Database: Models
 
 - [Introduction](#introduction)
 - [Declaring models](#declaring-models)
@@ -6,7 +6,9 @@
     - [Primary keys](#primary-keys)
     - [Timestamps](#timestamps)
     - [Column types of your own](#column-types-of-your-own)
+    - [Values over several columns](#values-over-several-columns)
 - [Retrieving models](#retrieving-models)
+    - [Comparing models](#comparing-models)
     - [Filtering with typed columns](#filtering-with-typed-columns)
     - [Ordering results](#ordering-results)
     - [Scopes](#scopes)
@@ -281,6 +283,48 @@ impl TryFrom<String> for Email {
 
 A fill struct field of type `Email` then rejects `"taylor"` with "The email field is invalid.", and `#[validate(unique(Customer::email))]` works on the field as it does on a `String`. Loading a model builds the value without the check, because the database holds values your code already accepted.
 
+<a name="values-over-several-columns"></a>
+### Values over several columns
+
+Some values need more than one column. A price is an amount and a currency, and storing them apart lets the database sum the amounts and index the currency. Derive `db::Embed` on a struct whose fields are those columns, and mark the model field that holds it `#[embed]`:
+
+```rust
+// src/models/order.rs
+use laravel::db;
+use laravel::model::model;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Embed)]
+pub struct Money {
+    pub amount: i64,
+    pub currency: String,
+}
+
+#[model]
+pub struct Order {
+    pub id: i64,
+    #[embed]
+    pub total: Money,
+    #[embed(prefix = "refunded")]
+    pub refunded: Money,
+}
+```
+
+The columns take the field's name as a prefix, so `total` reads and writes `total_amount` and `total_currency`, and `refunded` reads and writes `refunded_amount` and `refunded_currency`. Pass `#[embed(prefix = "")]` to use the struct's field names as they are. The struct needs the same derives as a [column type of your own](#column-types-of-your-own), and each of its fields is a type a column may hold.
+
+One value sets every column, in `create!`, `update!`, a [fill struct](#fill-structs), and a query update. In `create!`, put a struct literal in parentheses, because a struct literal there creates a related model:
+
+```rust
+use laravel::model::{create, update};
+
+let usd = |amount| Money { amount, currency: "USD".into() };
+
+let mut order = create!(Order { total: usd(1500), refunded: (Money { amount: 0, currency: "USD".into() }) }).await?;
+
+update!(order { refunded: usd(500) }).await?;
+```
+
+`Order::total` holds a typed column per field, so `Order::total.amount.gt(1000)` filters by one column, `pluck(Order::total.currency)` reads one, and `Order::total.eq(&price)` compares them all. An update writes only the columns that changed, and a model sent to a page holds the value as an object, such as `"total": { "amount": 1500, "currency": "USD" }`.
+
 <a name="retrieving-models"></a>
 ## Retrieving models
 
@@ -304,11 +348,14 @@ For anything else, start with `Post::query()`. It's the [query builder](queries.
 | --- | --- |
 | `get()` | `Vec<Post>` |
 | `first()` | `Option<Post>` |
+| `first_or_fail()` | `Post`, or a `ModelNotFound` error |
 | `find(key)` | `Option<Post>` |
 | `find_or_fail(key)` | `Post`, or a `ModelNotFound` error |
 | `find_many(keys)` | `Vec<Post>` |
 | `sole()` | `Post`, or an error unless exactly one row matches |
 | `paginate(per_page)`, `simple_paginate(per_page)`, `cursor_paginate(per_page)` | A page of posts. See [Pagination](pagination.md) |
+
+`first_or_fail` is the query's version of `find_or_fail`, so `Post::query().filter(Post::slug.eq(slug)).first_or_fail()` responds with a 404 when no post has the slug. Its message names the model without a key, ``No query results for model `Post`.``.
 
 `count`, `exists`, and the other aggregates work as they do on any query. On a model query, `pluck` and `value` take a typed column and return values of its type, so `pluck(Post::title)` returns a `Vec<String>`:
 
@@ -329,6 +376,25 @@ let posts = Post::query().filter(Post::user_id.is_in(users.keys())).get().await?
 
 A model query always selects every column, because the model needs them all, so it has no `select` or `add_select`. To show values computed from related rows, such as each post's number of comments, use [`with_count` and its relatives](model-relationships.md#counting-related-rows). To read only some columns, or to map rows into another type, start with [`db::table`](queries.md#retrieving-rows) instead.
 
+<a name="comparing-models"></a>
+### Comparing models
+
+Sometimes you hold two models and need to know whether they're the same row, such as whether a comment's author also wrote the post. Call `is`, or `is_not`. A loaded `#[belongs_to]` or `#[has_one]` relationship holds its model, so it takes them too:
+
+```rust
+let post = Post::query()
+    .with(Post::user)
+    .with(Post::comments.with(Comment::user))
+    .find_or_fail(id)
+    .await?;
+
+for comment in &post.comments {
+    let from_author = comment.user.is(&post.user);
+}
+```
+
+`is` compares the models' keys and the connections they were read from, so a user read from an `archive` connection isn't the user with the same key on the default one. It ignores the other columns, so a model you updated is still the row you read. A model that derives `PartialEq` compares every column with `==` instead, which tests use to check a model's values. Through a `#[belongs_to]` relationship that isn't loaded, compare the foreign key, as `post.user_id == user.id`.
+
 <a name="filtering-with-typed-columns"></a>
 ### Filtering with typed columns
 
@@ -341,7 +407,10 @@ A model query always selects every column, because the model needs them all, so 
 | `between(low, high)` | Every column | `between ... and ...` |
 | `is_null()` | `Option<T>` columns | `is null` |
 | `like(pattern)` | `String` and `Option<String>` columns | `like`, where `%` and `_` are wildcards |
+| `like_case_sensitive(pattern)` | `String` and `Option<String>` columns | `like` that tells upper and lower case apart on every database |
 | `starts_with`, `ends_with`, `contains` | `String` and `Option<String>` columns | `like`, where `%` and `_` in the text match only themselves |
+| `is_past()`, `is_future()` | `Timestamp` and `Option<Timestamp>` columns | `<` or `>` the [current time](queries.md#dates) |
+| `is_today()`, `is_before_today()`, `is_after_today()` | `Timestamp` and `Option<Timestamp>` columns | The column's date `=`, `<`, or `>` today's date in UTC |
 | `asc()`, `desc()` | Every column | An ordering |
 
 A column compares with a value of its type, a reference to one, or another column of the same type. A `String` column also takes a `&str`, and an `Option<T>` column also takes a `T`. Combine conditions with `&`, `|`, and `!`:
@@ -489,7 +558,7 @@ while let Some(posts) = pages.try_next().await? {
 }
 ```
 
-`lazy_by_id` streams the same pages one model at a time, and `chunk` pages by the query's own order. These three load the query's [relationships](model-relationships.md#eager-loading) into each page. `cursor` reads one row at a time with a single query, so it can't load relationships.
+`lazy_by_id` streams the same pages one model at a time, and `chunk` pages by the query's own order. `chunk_by_id_desc` and `lazy_by_id_desc` walk the keys from highest to lowest, so the newest rows come first. These three load the query's [relationships](model-relationships.md#eager-loading) into each page. `cursor` reads one row at a time with a single query, so it can't load relationships.
 
 <a name="creating-models"></a>
 ## Creating models
@@ -511,7 +580,7 @@ pub async fn store(Authenticated(user): Authenticated<User>) -> laravel::Result<
 
 Each field sets the column of the same name, and the columns you leave out get NULL or their database default. A field name alone, such as `title`, takes the variable of that name, as in a Rust struct literal. A [`#[belongs_to]` relationship](model-relationships.md#belongs-to) takes the related model, so `user: &user` sets `user_id` to the user's key.
 
-A field takes a value of its column's type or a reference to one, which it clones. It also takes the values you usually have on hand: a `&str` for a `String` column, a `T` for an `Option<T>` column, `laravel::now()` for a `Timestamp` column, and a plain-text password, such as a form's [`Password`](hashing.md#password-length), for a `PasswordHash` column. The create hashes the password with [`hash::make`](hashing.md) and never stores the plain text. When a value doesn't fit its column, the compiler error lists the types the column takes.
+A field takes a value of its column's type or a reference to one, which it clones. It also takes the values you usually have on hand: a `&str` for a `String` column, a `T` for an `Option<T>` column, `laravel::now()` for a `Timestamp` column, and a plain-text password, such as a form's [`Password`](hashing.md#password-fields), for a `PasswordHash` column. The create hashes the password with [`hash::make`](hashing.md) and never stores the plain text. When a value doesn't fit its column, the compiler error lists the types the column takes.
 
 <a name="fill-structs"></a>
 ### Fill structs
@@ -653,6 +722,27 @@ let user = User::first_or_create(User::email.eq(email), create!(User { name, pas
 The second argument is a create, as above, or a fill struct. A new row also takes the values of the condition's `eq` comparisons joined with `&`, so the create doesn't repeat `email`, and the bare `..` tells `create!` that the condition sets it. Other parts of the condition, such as `gt` or `|`, only find the row.
 
 `update_or_create` takes the same arguments. When it finds the row, it updates the row with the values instead of returning it unchanged.
+
+Sometimes you need to know which happened, such as to send a welcome email only to a new user. Call `found_or_created` before you await. It returns a `FoundOrCreated`, which is `Created` when the call inserted the row and `Found` when the row existed:
+
+```rust
+use laravel::mail;
+use laravel::model::FoundOrCreated;
+
+use crate::mail::Welcome;
+
+let user = User::first_or_create(User::email.eq(email), create!(User { name, password, .. }))
+    .found_or_created()
+    .await?;
+
+if let FoundOrCreated::Created(user) = &user {
+    mail::to(user).queue(Welcome::new(user)?).await?;
+}
+
+let user = user.into_model();
+```
+
+A row that another request inserted after the lookup is `Found`, so only one of the two requests sends the email.
 
 Add a unique index on the condition's columns, such as `email`. Two requests may both look for the row before either inserts it. With the index, the second insert fails, and the second call uses the row the other request inserted. Without the index, you get two rows.
 

@@ -4,7 +4,7 @@
 //! This module provides the [`Middleware`] trait for sharing props and configuring pages,
 //! [`render`], [`flash`], and [`location`] for handlers, prop helpers such as [`lazy`] and
 //! [`defer`], and live props with [`on`]. See the
-//! [Inertia guide](https://github.com/laravel/rust-framework/blob/main/docs/inertia.md).
+//! [Inertia guide](https://github.com/laravel/rust-framework/blob/1.x/docs/inertia.md).
 //!
 //! Add a `HandleInertiaRequests` middleware to the `web` group:
 //!

@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use jiff::ZonedArithmetic;
+use jiff::ZonedDateTimeArithmetic;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -66,7 +66,9 @@ pub trait Job: Queueable {
     /// Run the job.
     ///
     /// An error fails the attempt: the worker retries the job after its backoff, or fails it for
-    /// good once it has no tries left.
+    /// good once it has no tries left. A [`TooManyAttempts`](crate::rate_limit::TooManyAttempts)
+    /// error releases the job until the limit allows it instead, or fails it for good when that's
+    /// after its `retry_for`.
     fn handle(self, attempt: &Attempt) -> impl Future<Output = Result<()>> + Send;
 
     /// Clean up once the job has failed for good. It receives a copy restored from the payload,
@@ -137,7 +139,7 @@ impl JobOptions {
 
     /// Wait this long before each retry, in order.
     #[must_use]
-    pub fn backoff(mut self, delays: impl IntoIterator<Item = impl Into<ZonedArithmetic>>) -> Self {
+    pub fn backoff(mut self, delays: impl IntoIterator<Item = impl Into<ZonedDateTimeArithmetic>>) -> Self {
         self.backoff = delays
             .into_iter()
             .map(|delay| crate::clock::exact_duration(delay).into())
@@ -147,28 +149,28 @@ impl JobOptions {
 
     /// Let one attempt run at most this long.
     #[must_use]
-    pub fn timeout(mut self, timeout: impl Into<ZonedArithmetic>) -> Self {
+    pub fn timeout(mut self, timeout: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.timeout = Some(crate::clock::exact_duration(timeout).into());
         self
     }
 
     /// Keep retrying for at most this long after dispatch, however many runs that takes.
     #[must_use]
-    pub fn retry_for(mut self, lifetime: impl Into<ZonedArithmetic>) -> Self {
+    pub fn retry_for(mut self, lifetime: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.retry_for = Some(crate::clock::exact_duration(lifetime).into());
         self
     }
 
     /// Hold each dispatch this long, and run only the latest with the same debounce ID.
     #[must_use]
-    pub fn debounce_for(mut self, delay: impl Into<ZonedArithmetic>) -> Self {
+    pub fn debounce_for(mut self, delay: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.debounce_for = Some(crate::clock::exact_duration(delay).into());
         self
     }
 
     /// Run a dispatch without waiting once the first waiting dispatch has waited this long.
     #[must_use]
-    pub fn max_wait(mut self, wait: impl Into<ZonedArithmetic>) -> Self {
+    pub fn max_wait(mut self, wait: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.max_wait = Some(crate::clock::exact_duration(wait).into());
         self
     }
@@ -222,7 +224,7 @@ impl FromStr for JobId {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("the ID isn't a UUID")]
-pub struct ParseIdError(#[source] pub(super) uuid::Error);
+pub struct ParseIdError(#[source] pub(crate) uuid::Error);
 
 /// A job ran longer than its `timeout`, and was stopped.
 ///

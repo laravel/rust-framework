@@ -77,7 +77,7 @@ impl Middleware for TrustHosts {
     async fn handle(&self, request: Request, next: Next) -> Result<Response> {
         let config = request.shared_config();
         let checks = !matches!(config.app.env, Environment::Local | Environment::Testing);
-        let host = host_of(&request.root()).to_ascii_lowercase();
+        let host = host_of(&request.origin()).to_ascii_lowercase();
 
         if checks && !self.trusts(&host, &config.app.url) {
             // Laravel Classic tells the user only "Bad request."...
@@ -100,7 +100,7 @@ fn is_subdomain(host: &str, parent: &str) -> bool {
         .is_some_and(|subdomain| !subdomain.is_empty())
 }
 
-/// The host of a URL or a request's root, without its scheme or port:
+/// The host of a URL or a request's origin, without its scheme or port:
 /// `https://example.com:8443` is `example.com`, and `http://[::1]:8000`
 /// is `[::1]`.
 pub fn host_of(url: &str) -> &str {

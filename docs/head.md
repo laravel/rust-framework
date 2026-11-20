@@ -1,4 +1,4 @@
-# Head metadata
+# Head Metadata
 
 - [Introduction](#introduction)
 - [Rendering the head](#rendering-the-head)
@@ -73,7 +73,7 @@ createInertiaApp({
 
 Leave out the client's `title` callback, because the server already renders your title through its [title template](#titles). Set the title, description, and social tags with `head::merge`, and keep Inertia's `<Head>` component for tags the server doesn't render. A `<title>` in `<Head>` wins once the page hydrates, while crawlers still read the server's title, so the two can disagree.
 
-A [partial reload](inertia.md#partial-reloads), such as `router.reload({ only: ['reviews'] })`, leaves the `head` prop out, so the page keeps its head while some of its props change.
+A [partial reload](inertia.md#lazy-deferred-and-other-props), such as `router.reload({ only: ['reviews'] })`, leaves the `head` prop out, so the page keeps its head while some of its props change.
 
 If your pages already have a prop named `head`, the request fails with a `500`. Give the head's prop another name in `with_head`, with `head.inertia_prop("_head")`, and pass the same name to the client with `serverHead: '_head'`.
 

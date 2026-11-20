@@ -212,9 +212,9 @@ struct Shipment {
     #[validate(required_if_accepted("insured"), digits_between(2, 4))]
     insurance_code: Option<String>,
     insured: Option<bool>,
-    #[validate(required_unless("delivery", "pickup"), label = "shipping address")]
+    #[validate(required_unless("mode", "pickup"), label = "shipping address")]
     address: Option<String>,
-    #[validate(present_with("delivery"))]
+    #[validate(present_with("mode"))]
     instructions: Option<String>,
     #[validate(missing_with("instructions"))]
     internal_note: Option<Value>,
@@ -254,6 +254,7 @@ async fn references_resolve_aliases_in_each_sparse_entry_and_use_labels() {
 #[derive(Deserialize, Validate)]
 #[expect(dead_code, reason = "compile coverage for every built-in attribute and message name")]
 struct Catalog {
+    other: Option<Value>,
     #[validate(filled, messages(filled = "Custom :attribute."))]
     filled: Option<Value>,
     #[validate(present, messages(present = "Custom :attribute."))]

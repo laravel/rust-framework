@@ -1,4 +1,4 @@
-# Dates and time
+# Dates and Time
 
 - [Introduction](#introduction)
 - [The current time](#the-current-time)
@@ -22,16 +22,16 @@ You'll mostly use three of its types:
 
 | Type | Use it for |
 | --- | --- |
-| `Zoned` | A moment in a timezone, for showing and calculating dates. `laravel::now()` returns one. |
+| `ZonedDateTime` | A moment in a timezone, for showing and calculating dates. `laravel::now()` returns one. |
 | `Timestamp` | A moment without a timezone, for storing and comparing, like a Unix timestamp. |
 | `civil::Date` | A date on the calendar, without a time, such as a birthday. |
 
-The `Dates` trait in `laravel::time` adds helpers to all three, such as `is_past`, `plus`, `minus`, `diff_in_days`, and `format`. The [prelude](README.md#the-prelude) imports it.
+The `Dates` trait in `laravel::time` adds helpers to all three, such as `is_past`, `plus`, `minus`, `diff_in_days`, and `format`. The [prelude](prelude.md) imports it.
 
 <a name="the-current-time"></a>
 ## The current time
 
-`laravel::now()` returns the current time as a `Zoned` in UTC. You may call it anywhere in your application, such as in a handler or a job:
+`laravel::now()` returns the current time as a `ZonedDateTime` in UTC. You may call it anywhere in your application, such as in a handler or a job:
 
 ```rust
 let now = laravel::now();
@@ -41,7 +41,7 @@ now.date();          // 2026-10-05
 now.weekday();       // Monday
 ```
 
-Always read the time with `laravel::now()`, not Jiff's `Zoned::now()` or the standard library's `SystemTime::now()`, so your [tests](#testing) can move the clock. For today's date without a time, call `laravel::time::today()`, which returns a `civil::Date` in UTC.
+Always read the time with `laravel::now()`, not Jiff's `ZonedDateTime::now()` or the standard library's `SystemTime::now()`, so your [tests](#testing) can move the clock. For today's date without a time, call `laravel::time::today()`, which returns a `civil::Date` in UTC.
 
 <a name="timezones"></a>
 ### Timezones
@@ -131,7 +131,7 @@ pub async fn show(user: Authenticated<User>) -> laravel::Result<Response> {
 }
 ```
 
-The other checks are `is_today`, `is_tomorrow`, `is_yesterday`, `is_weekend`, and `is_weekday`. They use a `Zoned`'s own timezone, and UTC for a `Timestamp`. Just after midnight UTC, it's still yesterday in Chicago, so convert the date before you ask about a user's day:
+The other checks are `is_today`, `is_tomorrow`, `is_yesterday`, `is_weekend`, and `is_weekday`. They use a `ZonedDateTime`'s own timezone, and UTC for a `Timestamp`. Just after midnight UTC, it's still yesterday in Chicago, so convert the date before you ask about a user's day:
 
 ```rust
 user.created_at.in_tz("America/Chicago")?.is_today();
@@ -191,10 +191,10 @@ Application::configure()
 Dates often arrive as text, from a form, an API, or a file. To parse one, call `parse` and name the type you expect:
 
 ```rust
-use laravel::time::{Timestamp, Zoned, civil};
+use laravel::time::{Timestamp, ZonedDateTime, civil};
 
 let timestamp: Timestamp = "2026-10-05T19:30:00Z".parse()?;
-let zoned: Zoned = "2026-10-05T14:30:00-05:00[America/Chicago]".parse()?;
+let zoned: ZonedDateTime = "2026-10-05T14:30:00-05:00[America/Chicago]".parse()?;
 let date: civil::Date = "2026-10-05".parse()?;
 ```
 
@@ -204,12 +204,12 @@ To build a date from its parts, such as a meeting a user booked for 2:30 PM thei
 let meeting = civil::date(2026, 10, 5).at(14, 30, 0, 0).in_tz("America/Chicago")?;
 ```
 
-Request [input](requests.md#typed-input-values) deserializes into these types like any other value. For a form, declare the [`date`](validation.md#calendar-dates) rule on a `civil::Date` field, or [`datetime`](validation.md#date-times) on a `Timestamp` field. For other formats, use [`date_format`](validation.md#date-formats) on a `String` field, then parse it with `civil::Date::strptime("%d/%m/%Y", &input)?`.
+Request [input](requests.md#typed-input-values) deserializes into these types like any other value. In a [validated form](validation.md#calendar-dates), a `civil::Date` field checks that the value is a real calendar date, and a `Timestamp` field checks that it's a [timestamp with a UTC offset](validation.md#date-times). For other formats, use [`date_format`](validation.md#date-formats) on a `String` field, then parse it with `civil::Date::strptime("%d/%m/%Y", &input)?`.
 
 <a name="storing-and-serializing-dates"></a>
 ## Storing dates
 
-Store moments, such as a post's `created_at`, as `Timestamp`s, and convert them to `Zoned` values when you show them. A `Timestamp` field reads the columns that the schema builder's [`timestamps()`](schema.md#column-types) and `soft_deletes()` add, and a `civil::Date` field reads a `date` column:
+Store moments, such as a post's `created_at`, as `Timestamp`s, and convert them to `ZonedDateTime` values when you show them. A `Timestamp` field reads the columns that the schema builder's [`timestamps()`](schema.md#column-types) and `soft_deletes()` add, and a `civil::Date` field reads a `date` column:
 
 ```rust
 use laravel::db;

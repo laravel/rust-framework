@@ -4,7 +4,7 @@
 //! analytics doesn't need to wait for the write. A task started with Tokio directly loses the
 //! application context, so `resolve`, `config` and `once` panic inside it. The functions here
 //! carry the context and tracing span into the task. The
-//! [concurrency guide](https://github.com/laravel/rust-framework/blob/main/docs/tasks.md) walks
+//! [concurrency guide](https://github.com/laravel/rust-framework/blob/1.x/docs/tasks.md) walks
 //! through them.
 //!
 //! Use [`join!`] or [`try_join!`] for concurrent work within the calling task, [`select!`] to wait
@@ -29,7 +29,7 @@ use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::time::Duration;
 
-use jiff::ZonedArithmetic;
+use jiff::ZonedDateTimeArithmetic;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tracing::Instrument;
@@ -65,7 +65,10 @@ pub use tokio::{join, select, try_join};
 ///
 /// Fails with [`TimedOut`], a `504 Gateway Timeout` error, when the future doesn't finish within
 /// the limit.
-pub fn timeout<F: IntoFuture>(limit: impl Into<ZonedArithmetic>, future: F) -> impl Future<Output = Result<F::Output>> {
+pub fn timeout<F: IntoFuture>(
+    limit: impl Into<ZonedDateTimeArithmetic>,
+    future: F,
+) -> impl Future<Output = Result<F::Output>> {
     let limit = crate::clock::exact_duration(limit);
     let limited = tokio::time::timeout(limit, future);
 
@@ -85,7 +88,7 @@ pub fn timeout<F: IntoFuture>(limit: impl Into<ZonedArithmetic>, future: F) -> i
 /// task::sleep(500.milliseconds()).await;
 /// # }
 /// ```
-pub fn sleep(span: impl Into<ZonedArithmetic>) -> impl Future<Output = ()> + Send + Sync + 'static {
+pub fn sleep(span: impl Into<ZonedDateTimeArithmetic>) -> impl Future<Output = ()> + Send + Sync + 'static {
     tokio::time::sleep(crate::clock::exact_duration(span))
 }
 

@@ -3,8 +3,8 @@
 //! Most applications let users log in and keep some pages for them alone. This module logs users
 //! in with the session, protects routes, resets passwords, verifies email addresses, and checks
 //! [policies](crate::auth::policy) before a user acts on a record. The
-//! [authentication guide](https://github.com/laravel/rust-framework/blob/main/docs/authentication.md)
-//! and the [authorization guide](https://github.com/laravel/rust-framework/blob/main/docs/authorization.md)
+//! [authentication guide](https://github.com/laravel/rust-framework/blob/1.x/docs/authentication.md)
+//! and the [authorization guide](https://github.com/laravel/rust-framework/blob/1.x/docs/authorization.md)
 //! walk through each part.
 //!
 //! Your application tells Laravel how to find its users with a [`UserProvider`], and derives
@@ -499,16 +499,17 @@ pub trait UserProvider: Send + Sync + 'static {
 /// #     fn auth_password(&self) -> Option<&PasswordHash> { None }
 /// #     fn remember_token(&self) -> Option<&str> { None }
 /// # }
-/// # #[derive(laravel::container::Service)] pub struct Users;
+/// # #[laravel::container::singleton] pub struct Users;
 /// # impl Users { pub async fn find_by_api_key(&self, _: &str) -> laravel::Result<Option<User>> { Ok(None) } }
 /// # }
 /// # use app::{User, Users};
 /// use laravel::auth::RequestGuard;
-/// use laravel::container::{Inject, Service};
+/// use laravel::container::{Inject, singleton};
 /// use laravel::http::Request;
 ///
-/// #[derive(Service)]
+/// #[singleton]
 /// pub struct ApiKeys {
+///     #[inject]
 ///     users: Inject<Users>,
 /// }
 ///
@@ -907,7 +908,7 @@ pub mod __private {
     /// The email verification field types `#[derive(MustVerifyEmail)]` accepts.
     #[diagnostic::on_unimplemented(
         message = "`{Self}` can't be a `MustVerifyEmail` verification field",
-        label = "expected an `Option` of `Timestamp`, `civil::DateTime`, or `Zoned`, or a `bool`"
+        label = "expected an `Option` of `Timestamp`, `civil::DateTime`, or `ZonedDateTime`, or a `bool`"
     )]
     pub trait EmailVerifiedField {
         fn verified(&self) -> bool;
@@ -946,7 +947,7 @@ pub mod __private {
         }
     }
 
-    impl EmailVerifiedField for Option<crate::time::Zoned> {
+    impl EmailVerifiedField for Option<crate::time::ZonedDateTime> {
         fn verified(&self) -> bool {
             self.is_some()
         }

@@ -78,9 +78,18 @@ impl fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-/// Push a delivery job to `connection` and `queue`, after `delay`.
-pub(crate) async fn dispatch<J: Job>(job: J, connection: String, queue: String, delay: Option<Moment>) -> Result<()> {
+/// Push a delivery job to `connection` and `queue`, after `delay`, shown as what it delivers.
+pub(crate) async fn dispatch<J: Job>(
+    job: J,
+    display_name: Option<&str>,
+    connection: String,
+    queue: String,
+    delay: Option<Moment>,
+) -> Result<()> {
     let mut dispatch = super::dispatch(job).on_connection(connection).on_queue(queue);
+    if let Some(name) = display_name {
+        dispatch = dispatch.display_name(name);
+    }
     if let Some(delay) = delay {
         dispatch = dispatch.delay(delay);
     }

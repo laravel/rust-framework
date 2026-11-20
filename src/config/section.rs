@@ -1,4 +1,4 @@
-use std::any::{TypeId, type_name};
+use std::any::{Any, TypeId, type_name};
 use std::fmt;
 use std::ops::Deref;
 use std::str::FromStr;
@@ -16,9 +16,10 @@ use crate::type_map::TypeMap;
 
 pub(super) type Sections = TypeMap;
 
-/// A config section of the application's own, as a handler argument.
+/// A config section as a handler argument: one of the application's own, or one of the
+/// framework's, such as [`App`](super::app::App).
 ///
-/// `Section<T>` dereferences to `T`. Service factories, `#[derive(Service)]` fields, jobs,
+/// `Section<T>` dereferences to `T`. Service factories, `#[inject]` fields, jobs,
 /// listeners, and scheduled callbacks take it the same way.
 ///
 /// ```
@@ -73,6 +74,7 @@ impl<T: Send + Sync + 'static> Section<T> {
         config
             .sections
             .shared()
+            .or_else(|| shared_builtin(config))
             .map(Section)
             .ok_or_else(|| crate::error::fail(missing::<T>()))
     }
@@ -123,6 +125,43 @@ macro_rules! builtin {
                 }
             }
         )*
+
+        /// The framework section of type `T`, or `None` when `T` is an application's own.
+        pub(super) fn builtin<T: 'static>(config: &Config) -> Option<&T> {
+            $(
+                $(#[$cfg])*
+                if let Some(section) = (&config.$field as &dyn Any).downcast_ref() {
+                    return Some(section);
+                }
+            )*
+
+            None
+        }
+
+        pub(super) fn builtin_mut<T: 'static>(config: &mut Config) -> Option<&mut T> {
+            $(
+                $(#[$cfg])*
+                if let Some(section) = (&mut config.$field as &mut dyn Any).downcast_mut() {
+                    return Some(section);
+                }
+            )*
+
+            None
+        }
+
+        /// A copy of the framework section of type `T`, for a [`Section`] argument.
+        fn shared_builtin<T: Send + Sync + 'static>(config: &Config) -> Option<Arc<T>> {
+            $(
+                $(#[$cfg])*
+                if TypeId::of::<T>() == TypeId::of::<$section>() {
+                    let section: Arc<dyn Any + Send + Sync> = Arc::new(config.$field.clone());
+
+                    return section.downcast().ok();
+                }
+            )*
+
+            None
+        }
     };
 }
 
@@ -149,6 +188,7 @@ builtin! {
     slack: super::slack::Slack,
     sms: super::sms::Sms,
     social: super::social::Social,
+    workflow: super::workflow::Workflow,
 }
 
 /// Set a derived section from the environment, keeping the problems that reading it records with
@@ -253,6 +293,7 @@ mod tests {
             slack,
             sms,
             social,
+            workflow,
             sections: _,
             section_problems: _,
         } = Config::default();
@@ -280,6 +321,7 @@ mod tests {
         slack.__assign(&mut config);
         sms.__assign(&mut config);
         social.__assign(&mut config);
+        workflow.__assign(&mut config);
     }
 
     #[derive(Clone)]

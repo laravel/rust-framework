@@ -16,6 +16,7 @@ pub(crate) enum Provided {
     Batch,
     Error,
     Interaction,
+    Run,
 }
 
 impl Provided {
@@ -25,6 +26,7 @@ impl Provided {
             Self::Batch => "Batch",
             Self::Error => "Error",
             Self::Interaction => "Interaction",
+            Self::Run => "Run",
         }
     }
 
@@ -34,6 +36,7 @@ impl Provided {
             Self::Batch => quote!(__laravel_batch),
             Self::Error => quote!(__laravel_error),
             Self::Interaction => quote!(__laravel_interaction),
+            Self::Run => quote!(__laravel_run),
         }
     }
 }
@@ -42,6 +45,8 @@ impl Provided {
 pub(crate) struct Arguments {
     pub(crate) resolve: Vec<TokenStream>,
     pub(crate) values: Vec<TokenStream>,
+    /// The bindings `resolve` declares, in order.
+    pub(crate) resolved: Vec<TokenStream>,
 }
 
 /// Pass each `provided` reference at most once and resolve `Inject<T>` and `Section<T>` for the
@@ -57,6 +62,7 @@ pub(crate) fn arguments<'a>(
     let mut arguments = Arguments {
         resolve: Vec::new(),
         values: Vec::new(),
+        resolved: Vec::new(),
     };
     for (index, ty) in types.into_iter().enumerate() {
         if let Some(&reference) = provided.iter().find(|reference| is_reference_to(ty, reference.name())) {
@@ -79,6 +85,7 @@ pub(crate) fn arguments<'a>(
                 let #binding: #ty = <#ty as ::laravel::container::__Injectable>::resolve(#owner).await?;
             });
             arguments.values.push(quote!(#binding));
+            arguments.resolved.push(quote!(#binding));
         } else {
             return Err(syn::Error::new_spanned(ty, misplaced));
         }
@@ -100,7 +107,7 @@ pub(crate) fn call(
         FnArg::Typed(argument) => &*argument.ty,
         FnArg::Receiver(_) => unreachable!("only the first argument can be a receiver"),
     });
-    let Arguments { resolve, values } = arguments(&signature.ident, types, provided, &owner, misplaced)?;
+    let Arguments { resolve, values, .. } = arguments(&signature.ident, types, provided, &owner, misplaced)?;
     let result = quote_spanned! {syntax::output_span(signature)=>
         ::laravel::queue::JobResult::into_result(__laravel_output)
     };

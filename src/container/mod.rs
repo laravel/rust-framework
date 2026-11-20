@@ -5,9 +5,9 @@
 //! pools, that handlers shouldn't build on every request. Register each one once,
 //! and the container builds it the first time something asks for it:
 //!
-//! - [`#[singleton]`](singleton) turns an async function into the factory of the
-//!   service it returns, and [`#[derive(Service)]`](derive@Service) builds a struct
-//!   from its fields. The application finds both without registration.
+//! - [`#[singleton]`](singleton) and [`#[bind]`](bind) go on an async function, which
+//!   becomes the factory of the service it returns, or on a struct, which is built from
+//!   its `#[inject]` fields. The application finds both without registration.
 //! - [`Registrar`] registers services from a provider or `with_services`, with
 //!   [`instance`](Registrar::instance), [`singleton`](Registrar::singleton) and
 //!   [`bind`](Registrar::bind).
@@ -54,7 +54,7 @@
 //! }
 //! ```
 //!
-//! See the [service container guide](https://github.com/laravel/rust-framework/blob/main/docs/container.md).
+//! See the [service container guide](https://github.com/laravel/rust-framework/blob/1.x/docs/container.md).
 
 mod callback;
 mod lazy;
@@ -85,23 +85,27 @@ use http::request::Parts;
 use crate::context::Context;
 use crate::error::{Error, Result};
 
-/// Registers an async function as the factory of the service it returns.
+/// Registers a singleton service: an async function as the factory of the service it returns, or
+/// a struct built from its fields. The container builds the service the first time something
+/// resolves it, and shares it from then on.
 ///
-/// The function returns `laravel::Result<T>`, where `T` is the service. It runs the first time
-/// something resolves `T`, as a factory given to [`Registrar::singleton`] does, and the container
-/// shares the result. If it fails, the next resolution runs it again.
+/// A function returns `laravel::Result<T>`, where `T` is the service. If it fails, the next
+/// resolution runs it again. The container resolves the function's arguments as it builds the
+/// service: [`Inject<T>`] and `Arc<T>` for other services,
+/// [`Section<T>`](struct@crate::config::Section) for a config section, and a [`Container`] for
+/// services the factory decides to resolve as it runs.
 ///
-/// The container resolves the function's arguments as it builds the service: [`Inject<T>`] and
-/// `Arc<T>` for other services, [`Section<T>`](struct@crate::config::Section) for a config section,
-/// and a [`Container`] for services the factory decides to resolve as it runs.
+/// On a struct, the container resolves each field marked `#[inject]` the same way, and starts every
+/// other field from its type's [`Default`], which suits state the service changes as it's used.
 ///
-/// Applications discover these functions in their `app` library crate, and packages opt in
+/// Applications discover these services in their `app` library crate, and packages opt in
 /// with [`Registrar::discover`]. Discovered services register after providers' services and before the
 /// application's `with_services` callbacks, so the application can still replace them. The module
-/// that holds the function must be declared, or Rust doesn't compile it and it isn't discovered.
+/// that holds the service must be declared, or Rust doesn't compile it and it isn't discovered.
 ///
 /// `#[singleton(as = dyn Trait)]` also registers the service under a trait contract, as the
-/// same instance. Repeat `as = ..` for several contracts.
+/// same instance. Repeat `as = ..` for several contracts. For a service built anew on every
+/// resolution, use [`#[bind]`](bind).
 ///
 /// ```
 /// use laravel::config::Section;
@@ -120,57 +124,67 @@ use crate::error::{Error, Result};
 /// }
 /// ```
 ///
+/// ```
+/// use std::sync::Arc;
+/// use std::sync::atomic::AtomicU64;
+/// use laravel::container::singleton;
+///
+/// pub struct Inventory;
+/// pub struct Stripe;
+///
+/// #[singleton]
+/// pub struct Checkout {
+///     #[inject]
+///     inventory: Arc<Inventory>,
+///     #[inject]
+///     stripe: Arc<Stripe>,
+///     orders: AtomicU64,
+/// }
+/// ```
+///
 /// ```compile_fail
 /// #[laravel::container::singleton]
 /// async fn invalid(number: u32) -> laravel::Result<String> { Ok(number.to_string()) }
 /// ```
 pub use laravel_rust_macros::singleton;
 
-/// Registers a struct as a service, built from its resolved fields.
+/// Registers a transient service, built anew on every resolution: an async function as its
+/// factory, or a struct built from its fields.
 ///
-/// The container resolves each field the way it resolves a [`#[singleton]`](singleton) function's
-/// arguments: `Arc<T>` and [`Inject<T>`] for other services, [`Section<T>`](struct@crate::config::Section)
-/// for a config section, or a [`Container`]. Mark a field `#[service(default)]` to start it from its
-/// type's [`Default`] instead. Mark the struct `#[service(as = dyn Trait)]` to also register it under a
-/// trait contract. The application discovers the struct as it discovers `#[singleton]` functions.
-///
-/// Services are singletons by default. Add `#[service(transient)]` to build a fresh
-/// instance on each resolution. Contracts inherit that lifetime:
-/// `#[service(transient, as = dyn Trait)]` resolves the concrete service anew each time.
+/// It takes the same functions, structs and `as = dyn Trait` contracts as
+/// [`#[singleton]`](singleton). Each resolution runs in the context that asks for the service, so
+/// in a request the service may read the request's [context values](crate::context). Contracts
+/// inherit the lifetime: `#[bind(as = dyn Trait)]` resolves the concrete service anew each time.
 ///
 /// ```
-/// use std::sync::Arc;
-/// use std::sync::atomic::AtomicU64;
-/// use laravel::container::Service;
+/// use laravel::container::bind;
 ///
-/// pub struct Inventory;
-/// pub struct Stripe;
+/// pub struct TenantReports { tenant: Option<String> }
 ///
-/// #[derive(Service)]
-/// pub struct Checkout {
-///     inventory: Arc<Inventory>,
-///     stripe: Arc<Stripe>,
-///     #[service(default)]
-///     orders: AtomicU64,
+/// #[bind]
+/// async fn tenant_reports() -> laravel::Result<TenantReports> {
+///     Ok(TenantReports { tenant: laravel::context::get("tenant") })
 /// }
 /// ```
 ///
 /// ```
-/// use laravel::container::Service;
-/// #[derive(Service)]
-/// #[service(transient)]
-/// pub struct Report;
+/// use laravel::container::bind;
+///
+/// #[bind]
+/// pub struct Report {
+///     rows: Vec<String>,
+/// }
 /// ```
-pub use laravel_rust_macros::Service;
+pub use laravel_rust_macros::bind;
 
-/// A value a [`#[singleton]`](singleton) function or [`#[derive(Service)]`](Service) struct
+/// A value a [`#[singleton]`](singleton) or [`#[bind]`](bind) function or `#[inject]` field
 /// receives as its service is built.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be given to a service as it's built",
     label = "expected `Inject<T>`, `Arc<T>`, `Section<T>` or `Container`",
     note = "services receive other services as `Inject<T>` or `Arc<T>`, config sections as `Section<T>`, \
-            and a `Container` for anything else; mark a struct's field `#[service(default)]` to use its default"
+            and a `Container` for anything else; leave a struct's field without `#[inject]` to use its default"
 )]
 pub trait __Dependency: Sized + Send + 'static {
     fn resolve(container: &Container) -> impl Future<Output = Result<Self>> + Send;

@@ -86,6 +86,8 @@ const GENERATED: &[&str] = &[
     "delete",
     "fresh",
     "refresh",
+    "is",
+    "is_not",
     "load",
     "load_missing",
     "load_count",
@@ -131,12 +133,23 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     };
     let serde = derives_serde(&item.attrs)?;
     let mut columns = Vec::new();
+    let mut embeds = Vec::new();
     let mut relations = Vec::new();
+    // The model's columns in field order, as each column field's or `#[embed]` field's index...
+    let mut order = Vec::new();
     for field in &mut fields.named {
         check_name(field)?;
+        if let Some(embed) = Embed::of(field, embeds.len())? {
+            order.push(Part::Embed(embeds.len()));
+            embeds.push(embed);
+            continue;
+        }
         match Relation::of(field, &item.ident, serde)? {
             Some(relation) => relations.push(relation),
-            None => columns.push(Column::of(field)?),
+            None => {
+                order.push(Part::Column(columns.len()));
+                columns.push(Column::of(field)?);
+            }
         }
     }
     fields.named.push(Field::parse_named.parse2(quote! {
@@ -173,19 +186,44 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     let route_key_ident = &route_key.ident;
     let route_key_name = &route_key.name;
     let route_key_ty = &route_key.ty;
-    let fields_meta = columns.iter().map(|column| {
-        let Column { ident, ty, name, .. } = column;
-        let required = column.required(key);
-        let relations = setters(column, &columns, &relations);
-        let field = ident.unraw().to_string();
-        quote_spanned!(ty.span()=> ::laravel::model::Field::<Self> {
-            name: #name,
-            field: #field,
-            value: |__laravel_model| ::laravel::model::__value::<#ty>(&__laravel_model.#ident),
-            required: #required,
-            relations: &[#(#relations),*],
+    let fields_meta: Vec<TokenStream> = columns
+        .iter()
+        .map(|column| {
+            let Column { ident, ty, name, .. } = column;
+            let required = column.required(key);
+            let relations = setters(column, &columns, &relations);
+            let field = ident.unraw().to_string();
+            quote_spanned!(ty.span()=> ::laravel::model::Field::<Self> {
+                name: #name,
+                field: #field,
+                value: |__laravel_model| ::laravel::model::__value::<#ty>(&__laravel_model.#ident),
+                required: #required,
+                relations: &[#(#relations),*],
+            })
         })
-    });
+        .collect();
+    let fields_meta = if embeds.is_empty() {
+        quote!(&[#(#fields_meta),*])
+    } else {
+        let parts = order.iter().map(|part| match *part {
+            Part::Column(index) => {
+                let field = &fields_meta[index];
+                quote!(&[#field])
+            }
+            Part::Embed(index) => {
+                let Embed { ident, ty, .. } = &embeds[index];
+                let names = embeds[index].names();
+                let embedded = embeds[index].embedded();
+                let field = ident.unraw().to_string();
+                quote_spanned!(ty.span()=> &<#ty>::__fields::<Self, #embedded>(Self::#names, #field, &[]))
+            }
+        });
+        let own = columns.len();
+        let counts = embeds
+            .iter()
+            .map(|Embed { ty, .. }| quote!(<#ty as ::laravel::db::Embed>::__NAMES.len()));
+        quote!(&::laravel::model::__concat_fields::<Self, { #own #(+ #counts)* }>(&[#(#parts),*]))
+    };
     let created_at = stamp(&columns, "created_at");
     let updated_at = stamp(&columns, "updated_at");
     let encrypted = columns
@@ -195,6 +233,11 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     let decoded = columns
         .iter()
         .map(|Column { ident, ty, name, .. }| quote_spanned!(ty.span()=> #ident: __laravel_row.try_get::<#ty>(#name)?))
+        .chain(embeds.iter().map(|embed| {
+            let Embed { ident, ty, .. } = embed;
+            let names = embed.names();
+            quote_spanned!(ty.span()=> #ident: <#ty as ::laravel::db::Embed>::__decode(__laravel_row, Self::#names)?)
+        }))
         .chain(relations.iter().map(|relation| relation.unloaded(name)))
         .chain([quote!(__connection: ::core::default::Default::default())]);
     let mut definitions = Vec::new();
@@ -241,7 +284,22 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             }
         });
     }
-    let required = required(&columns, &relations, key);
+    for Embed { ident, ty, .. } in &embeds {
+        let doc = format!("Set each column of `{}`.", ident.unraw());
+        create_setters.push(quote_spanned! {ty.span()=>
+            #[doc = #doc]
+            #vis fn #ident(self, value: impl ::laravel::model::FillValue<#ty>) -> Self {
+                Self(self.0.set(#name::#ident, value))
+            }
+        });
+        update_setters.push(quote_spanned! {ty.span()=>
+            #[doc = #doc]
+            #vis fn #ident(self, value: impl ::laravel::model::FillValue<#ty>) -> Self {
+                Self(::laravel::model::Updates::__set(self.0, #name::#ident, value))
+            }
+        });
+    }
+    let required = required(&columns, &embeds, &relations, key);
     // A `creating` hook may set the columns that a create leaves out, so `create!` checks none.
     let create_required = if options.hooks {
         quote!(::core::option::Option::None)
@@ -277,11 +335,22 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     let markers = markers.into_iter().map(|marker| marker.tokens);
 
     let relation_idents: Vec<&Ident> = relations.iter().map(Relation::ident).collect();
-    let column_idents: Vec<&Ident> = columns.iter().map(|column| &column.ident).collect();
-    let (replicated, replicated_names): (Vec<&Ident>, Vec<&LitStr>) = columns
+    let column_idents: Vec<&Ident> = columns
+        .iter()
+        .map(|column| &column.ident)
+        .chain(embeds.iter().map(|embed| &embed.ident))
+        .collect();
+    let (replicated, replicated_names): (Vec<&Ident>, Vec<TokenStream>) = columns
         .iter()
         .filter(|column| column.ident != key.ident && column.ident != "created_at" && column.ident != "updated_at")
-        .map(|column| (&column.ident, &column.name))
+        .map(|column| {
+            let name = &column.name;
+            (&column.ident, quote!(#name))
+        })
+        .chain(embeds.iter().map(|embed| {
+            let names = embed.names();
+            (&embed.ident, quote!(Self::#names[0]))
+        }))
         .unzip();
     let unloaded: Vec<TokenStream> = relations.iter().map(|relation| relation.unloaded(name)).collect();
     let loaded_flags: Vec<Ident> = relation_idents
@@ -337,6 +406,37 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         }
     });
 
+    let embedded = embeds.iter().map(|embed| {
+        let Embed { ident, ty, .. } = embed;
+        let names = embed.names();
+        let embedded = embed.embedded();
+        let prefix = &embed.prefix;
+        let doc = format!("The columns of `{}`.", ident.unraw());
+        let constant = quote_spanned! {ty.span()=>
+            #[doc(hidden)]
+            const #names: &'static [&'static str] = ::laravel::__column_names!(#prefix, #ty);
+            #[doc = #doc]
+            #[expect(non_upper_case_globals, reason = "a column's constant is named after its field")]
+            #vis const #ident: <#ty as ::laravel::db::Embed>::Of<Self> =
+                <#ty>::__columns::<Self, #embedded>(#table, Self::#names);
+        };
+        let access = quote_spanned! {ty.span()=>
+            impl ::laravel::model::__Embed<#name> for #embedded {
+                type Value = #ty;
+
+                fn get(__laravel_model: &#name) -> &#ty {
+                    &__laravel_model.#ident
+                }
+
+                fn get_mut(__laravel_model: &mut #name) -> &mut #ty {
+                    &mut __laravel_model.#ident
+                }
+            }
+        };
+        (constant, access)
+    });
+    let (embedded_constants, embedded_access): (Vec<_>, Vec<_>) = embedded.unzip();
+
     let derives = derives();
 
     Ok(quote! {
@@ -365,7 +465,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 connection: #connection,
                 key: Self::#key_ident,
                 route_key: #route_key_name,
-                columns: &[#(#fields_meta),*],
+                columns: #fields_meta,
                 created_at: #created_at,
                 updated_at: #updated_at,
                 keep_ciphertexts: |__laravel_model, __laravel_before| {
@@ -439,8 +539,11 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             }
         }
 
+        #(#embedded_access)*
+
         impl #name {
             #(#constants)*
+            #(#embedded_constants)*
 
             #[doc(hidden)]
             #vis const __REQUIRED: ::core::option::Option<&'static [(&'static str, &'static [&'static str])]> = #create_required;
@@ -519,12 +622,12 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             /// violates a unique index, because another request inserted the row after the lookup,
             /// it returns that row. Without a unique index, both requests insert a row. Inside a
             /// transaction, the insert runs in a savepoint, so the violation doesn't end the
-            /// transaction.
+            /// transaction. `found_or_created()` tells whether it inserted the row.
             #[track_caller]
             #vis fn first_or_create(
                 condition: impl ::laravel::db::IntoCondition,
                 values: impl ::laravel::model::IntoCreate<Self>,
-            ) -> #future<Output = #result<Self>> + #send {
+            ) -> ::laravel::model::FindOrCreate<Self> {
                 ::laravel::model::__first_or_create(condition, values)
             }
 
@@ -533,11 +636,12 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             /// `condition` joins with `&`, and `values` replaces them. When the insert violates a
             /// unique index, it updates the first row that meets `condition` instead, unless the
             /// create also creates related models, when it returns the database error.
+            /// `found_or_created()` tells whether it inserted the row.
             #[track_caller]
             #vis fn update_or_create(
                 condition: impl ::laravel::db::IntoCondition,
                 values: impl ::laravel::model::IntoCreate<Self>,
-            ) -> #future<Output = #result<Self>> + #send {
+            ) -> ::laravel::model::FindOrCreate<Self> {
                 ::laravel::model::__update_or_create(condition, values)
             }
 
@@ -642,6 +746,20 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                     __laravel_write.await?;
                     __laravel_refresh.await
                 }
+            }
+
+            /// Whether `other` is the same row: it has the same key, and was read from the same
+            /// connection. A model that a cache or a request deserialized is on the default
+            /// connection. `PartialEq`, when the model derives it, compares every column instead.
+            #[must_use]
+            #vis fn is(&self, other: &Self) -> bool {
+                ::laravel::model::__is(self, other)
+            }
+
+            /// Whether `other` is another row, as `!self.is(other)`.
+            #[must_use]
+            #vis fn is_not(&self, other: &Self) -> bool {
+                !::laravel::model::__is(self, other)
             }
 
             /// A copy of the model with its columns, and no relationships loaded or counted.
@@ -877,7 +995,7 @@ impl Column {
 /// For `create!`'s compile-time check, each required column with the fields that set it: its own,
 /// and a `#[belongs_to]` relation's. `None` for a model with `hooks`, whose `creating` hook can set
 /// columns, and the key unless it's a `String`, which the database or Rust doesn't generate.
-fn required(columns: &[Column], relations: &[Relation], key: &Column) -> TokenStream {
+fn required(columns: &[Column], embeds: &[Embed], relations: &[Relation], key: &Column) -> TokenStream {
     let required = columns
         .iter()
         .filter(|column| column.required(key) || (column.ident == key.ident && column.ty.to_string() == "String"))
@@ -886,7 +1004,11 @@ fn required(columns: &[Column], relations: &[Relation], key: &Column) -> TokenSt
             let setters = setters(column, columns, relations);
             let name = &column.name;
             quote!((#name, &[#field, #(#setters),*]))
-        });
+        })
+        .chain(embeds.iter().map(|embed| {
+            let field = embed.ident.unraw().to_string();
+            quote!((#field, &[#field]))
+        }));
 
     quote!(&[#(#required),*])
 }
@@ -1308,6 +1430,68 @@ fn key<'a>(columns: &'a [Column], name: &Ident) -> syn::Result<&'a Column> {
                 "a model needs a key: add an `id` field, or mark the key field `#[key]`",
             )
         }),
+    }
+}
+
+/// A field marked `#[embed]`, which holds a `db::Embed` struct, a column per field.
+pub(crate) struct Embed {
+    ident: Ident,
+    ty: TokenStream,
+    /// What each column's name starts with: the field's name, or the one
+    /// `#[embed(prefix = "..")]` gives, and an underscore. An empty prefix adds none.
+    prefix: LitStr,
+    /// The field's position among the model's `#[embed]` fields.
+    index: usize,
+}
+
+/// A column of the model, in field order: a column field or a `#[embed]` field, by its index.
+enum Part {
+    Column(usize),
+    Embed(usize),
+}
+
+impl Embed {
+    /// Read and remove the field's `#[embed]` attribute, or `None` when it has none.
+    fn of(field: &mut Field, index: usize) -> syn::Result<Option<Self>> {
+        let Some(position) = field.attrs.iter().position(|attr| attr.path().is_ident("embed")) else {
+            return Ok(None);
+        };
+        let attr = field.attrs.remove(position);
+        let ident = field.ident.clone().expect("named fields have names");
+        let mut prefix = None;
+        if !matches!(attr.meta, Meta::Path(_)) {
+            attr.parse_nested_meta(|meta| {
+                if !meta.path.is_ident("prefix") {
+                    return Err(meta.error("`#[embed]` takes `prefix = \"..\"`"));
+                }
+                prefix = Some(meta.value()?.parse::<LitStr>()?);
+                Ok(())
+            })?;
+        }
+        // A prefix is joined to each column name with an underscore, unless it's empty...
+        let prefix = match prefix {
+            Some(prefix) if prefix.value().is_empty() => prefix,
+            Some(prefix) => LitStr::new(&format!("{}_", prefix.value()), prefix.span()),
+            None => LitStr::new(&format!("{}_", ident.unraw()), ident.span()),
+        };
+
+        Ok(Some(Self {
+            ty: field.ty.to_token_stream(),
+            ident,
+            prefix,
+            index,
+        }))
+    }
+
+    /// The hidden constant that holds the field's column names.
+    fn names(&self) -> Ident {
+        format_ident!("__COLUMNS_{}", self.ident.unraw().to_string().to_uppercase())
+    }
+
+    /// The type that reads the field from a model.
+    fn embedded(&self) -> TokenStream {
+        let index = self.index;
+        quote!(::laravel::model::__Embedded<#index>)
     }
 }
 

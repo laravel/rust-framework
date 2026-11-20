@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use laravel::Application;
+use laravel::config::app::App;
 use laravel::config::cors::Cors;
+use laravel::config::server::Server;
 use laravel::config::{self, Config, Env, Section};
 use laravel::container::{Inject, singleton};
 use laravel::foundation::{ApplicationBuilder, ServiceProvider, StartupError};
@@ -247,4 +249,31 @@ fn section_functions_replace_framework_sections_before_config_files() {
         .create();
 
     assert_eq!(app.config().cors.paths, ["api/*", "webhooks/*"]);
+}
+
+#[tokio::test]
+async fn framework_sections_are_read_and_set_like_the_application_s_own() {
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_NAME", "Shop")]))
+        .with_config(|config, _| {
+            config.set(Server {
+                port: 9000,
+                ..Server::default()
+            });
+            config.section_mut::<App>().name.push_str(" Admin");
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/name", |app: Section<App>| async move { app.name.clone() });
+            });
+        })
+        .create();
+
+    assert_eq!(app.config().server.port, 9000);
+    assert_eq!(app.config().section::<Server>().port, 9000);
+    assert_eq!(
+        app.config().get::<App>().map(|app| app.name.as_str()),
+        Some("Shop Admin")
+    );
+    app.get("/name").await.assert_ok().assert_see("Shop Admin");
 }

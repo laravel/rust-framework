@@ -19,13 +19,13 @@
 //! # }
 //! ```
 //!
-//! See [Dates and time](https://github.com/laravel/rust-framework/blob/main/docs/time.md).
+//! See [Dates and time](https://github.com/laravel/rust-framework/blob/1.x/docs/time.md).
 
 pub use jiff::{
     Error, RoundMode, SignedDuration, SignedDurationRound, Span, SpanArithmetic, SpanCompare, SpanFieldwise,
     SpanRelativeTo, SpanRound, SpanTotal, Timestamp, TimestampArithmetic, TimestampDifference,
-    TimestampDisplayWithOffset, TimestampRound, TimestampSeries, ToSpan, Unit, Zoned, ZonedArithmetic, ZonedDifference,
-    ZonedRound, ZonedSeries, ZonedWith, civil, fmt, tz,
+    TimestampDisplayWithOffset, TimestampRound, TimestampSeries, ToSpan, Unit, ZonedDateTime, ZonedDateTimeArithmetic,
+    ZonedDateTimeDifference, ZonedDateTimeRound, ZonedDateTimeSeries, ZonedDateTimeWith, civil, fmt, tz,
 };
 
 mod dates;

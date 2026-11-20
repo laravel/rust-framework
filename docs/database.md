@@ -109,7 +109,9 @@ Each connection keeps a pool of up to 10 open connections, which is fine for mos
 DB_MAX_CONNECTIONS=20
 ```
 
-For other connections, set `max_connections` on their `ConnectionConfig`, as the `reporting` connection above does. `ConnectionConfig` also has fields for the pool's timeouts. Laravel opens a connection the first time a query needs one, so a database that's down doesn't stop your application from booting, unless your own boot code queries it.
+For other connections, set `max_connections` on their `ConnectionConfig`, as the `reporting` connection above does. A query waits up to 30 seconds for a connection before it fails. To return an error sooner when the database is busy or unreachable, call `acquire_timeout` on the `ConnectionConfig`, as in `.acquire_timeout(5.seconds())`. `idle_timeout` and `max_lifetime` take spans the same way, and set how long the pool keeps unused and old connections.
+
+Laravel opens a connection the first time a query needs one, so a database that's down doesn't stop your application from booting, unless your own boot code queries it.
 
 To run a query on a named connection, see [Using multiple connections](#driver-neutral-connections).
 

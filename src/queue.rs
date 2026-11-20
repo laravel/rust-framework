@@ -2,7 +2,7 @@
 //!
 //! Some work, such as transcoding an uploaded podcast or sending a thousand emails, takes too long
 //! to do while a request waits. This module lets you push that work to a queue and run it in a
-//! worker process. The [queues guide](https://github.com/laravel/rust-framework/blob/main/docs/queues.md)
+//! worker process. The [queues guide](https://github.com/laravel/rust-framework/blob/1.x/docs/queues.md)
 //! walks through it.
 //!
 //! A job is a [`Queueable`](derive@Queueable) struct with [`#[job]`](macro@job) on its `impl`.
@@ -132,6 +132,7 @@ pub use self::job::{Job, JobId, JobOptions, JobResult, JobTimedOut, ParseIdError
 pub use self::middleware::{IntoMiddleware, Middleware, MiddlewareGroup, Next};
 pub(crate) use self::payload::{Outcome, Payload, Place, Ran};
 pub use self::queueable::{MissingModels, Queueable};
+pub(crate) use self::queueable::{restore_error, store as store_queueable};
 
 /// What `#[derive(Queueable)]` expands to.
 #[doc(hidden)]
@@ -177,7 +178,7 @@ pub mod __queueable {
 /// | `delete_when_missing_models` | Delete the job, rather than fail it, when a model's row is gone |
 ///
 /// Durations are spans such as `30.seconds()`, or any other value that converts into
-/// `jiff::ZonedArithmetic`. The attribute imports [`ToSpan`](crate::time::ToSpan) for them.
+/// `jiff::ZonedDateTimeArithmetic`. The attribute imports [`ToSpan`](crate::time::ToSpan) for them.
 ///
 /// ```no_run
 /// use laravel::container::Inject;

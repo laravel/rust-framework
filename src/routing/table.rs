@@ -234,7 +234,7 @@ impl RouteTable {
     }
 
     #[cfg(feature = "minijinja")]
-    pub(crate) fn destination_named(&self, name: &str, params: Params<'_>, root: &str) -> Result<Destination> {
+    pub(crate) fn destination_named(&self, name: &str, params: Params<'_>, origin: &str) -> Result<Destination> {
         let ends_with = |handler: &str, name: &str| {
             handler == name || handler.strip_suffix(name).is_some_and(|parent| parent.ends_with("::"))
         };
@@ -246,7 +246,7 @@ impl RouteTable {
             .filter(|handler| ends_with(handler.name, name))
             .collect();
         match matches.as_slice() {
-            [handler] => self.destination(**handler, params, root),
+            [handler] => self.destination(**handler, params, origin),
             [] => {
                 let last = name.rsplit("::").next().unwrap_or(name);
                 let similar: Vec<String> = handlers
@@ -273,7 +273,7 @@ impl RouteTable {
         }
     }
 
-    pub(crate) fn destination(&self, handler: HandlerId, mut params: Params<'_>, root: &str) -> Result<Destination> {
+    pub(crate) fn destination(&self, handler: HandlerId, mut params: Params<'_>, origin: &str) -> Result<Destination> {
         let handler_name = handler.name;
         let mut destinations: Vec<_> = self
             .indexes(handler)
@@ -320,12 +320,12 @@ impl RouteTable {
             crate::error::fail(message)
         };
 
-        let root = match domain {
+        let origin = match domain {
             Some(pattern) => {
                 let domain = Domain::parse(pattern).expect("the application checked its domains when it started");
-                super::domain::root_on(&domain.host(&mut params).map_err(unfilled)?, root)?
+                super::domain::origin_on(&domain.host(&mut params).map_err(unfilled)?, origin)?
             }
-            None => root.to_owned(),
+            None => origin.to_owned(),
         };
         let path = fill(uri, &mut params).map_err(unfilled)?;
 
@@ -336,13 +336,13 @@ impl RouteTable {
             )));
         }
 
-        Ok(Destination { root, path })
+        Ok(Destination { origin, path })
     }
 }
 
 #[derive(Debug)]
 pub(crate) struct Destination {
-    pub(crate) root: String,
+    pub(crate) origin: String,
     pub(crate) path: String,
 }
 
@@ -352,7 +352,7 @@ impl Destination {
             .path
             .strip_prefix('/')
             .filter(|rest| rest.is_empty() || rest.starts_with('?'));
-        format!("{}{}", self.root, path.unwrap_or(&self.path))
+        format!("{}{}", self.origin, path.unwrap_or(&self.path))
     }
 }
 

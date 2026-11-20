@@ -391,6 +391,51 @@ impl TestCommandResult {
         self
     }
 
+    /// Assert that stdout doesn't contain the given text.
+    ///
+    /// # Panics
+    ///
+    /// Panics when stdout contains the text.
+    #[track_caller]
+    pub fn assert_output_missing(&self, unexpected: &str) -> &Self {
+        assert!(
+            !self.output.contains(unexpected),
+            "expected stdout not to contain {unexpected:?}\n{}",
+            self.diagnostics()
+        );
+        self
+    }
+
+    /// Assert that stderr doesn't contain the given text.
+    ///
+    /// # Panics
+    ///
+    /// Panics when stderr contains the text.
+    #[track_caller]
+    pub fn assert_error_output_missing(&self, unexpected: &str) -> &Self {
+        assert!(
+            !self.error_output.contains(unexpected),
+            "expected stderr not to contain {unexpected:?}\n{}",
+            self.diagnostics()
+        );
+        self
+    }
+
+    /// Assert that the command printed nothing, to stdout or stderr.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the command printed something.
+    #[track_caller]
+    pub fn assert_no_output(&self) -> &Self {
+        assert!(
+            self.output.is_empty() && self.error_output.is_empty(),
+            "expected no output\n{}",
+            self.diagnostics()
+        );
+        self
+    }
+
     /// Assert that the command asked a prompt with this exact question.
     ///
     /// # Panics

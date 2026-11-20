@@ -82,9 +82,9 @@ impl Domain {
     }
 }
 
-/// The root of a URL on `host`, with the scheme and port of `root`.
-pub(super) fn root_on(host: &str, root: &str) -> Result<String> {
-    let uri: http::Uri = root.parse().map_err(|error| Error::new(500, error))?;
+/// The origin of a URL on `host`, with the scheme and port of `origin`.
+pub(super) fn origin_on(host: &str, origin: &str) -> Result<String> {
+    let uri: http::Uri = origin.parse().map_err(|error| Error::new(500, error))?;
     let scheme = uri.scheme_str().unwrap_or("http");
     let port = uri.port_u16().map_or_else(String::new, |port| format!(":{port}"));
 

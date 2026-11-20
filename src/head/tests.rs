@@ -7,7 +7,7 @@ use super::schema::Thing;
 use super::*;
 
 const URLS: Urls<'static> = Urls {
-    root: "https://example.com",
+    origin: "https://example.com",
     page: Some(Page {
         url: "https://example.com/posts/1",
         query: "",
@@ -382,7 +382,7 @@ fn keyed_tags_carry_their_keys_first() {
 fn media_paths_resolve_against_the_root_and_keep_the_key_of_the_url_as_written() {
     let head = Head::new().og_image("/a.jpg");
     let other = Urls {
-        root: "https://shop.test",
+        origin: "https://shop.test",
         page: None,
     };
 
@@ -424,7 +424,7 @@ fn links_render_their_attributes_in_family_order() {
 #[test]
 fn canonical_links_point_at_the_page_or_resolve_against_the_root() {
     let outside_a_request = Urls {
-        root: "https://example.com",
+        origin: "https://example.com",
         page: None,
     };
     let render = |head: Head, urls: &Urls<'_>| document_for(&config(Head::new()), page(head), urls).html();

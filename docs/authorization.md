@@ -197,7 +197,6 @@ Once you've written a policy, check it in the handler before you act. Your user 
 In a handler, take the user as an `Authenticated<User>`, and the post as a `Post`, which [finds the post](models.md#route-model-binding) that the route's `{post}` parameter names:
 
 ```rust
-use laravel::auth::Authenticated;
 use laravel::inertia::{self, props};
 use laravel::prelude::*;
 
@@ -219,7 +218,7 @@ pub async fn show(user: Authenticated<User>, post: Post) -> laravel::Result<iner
 
 `authorize` returns an error for a denial, so `?` ends the handler with the [denial's response](#denying-with-a-message). `can` returns whether the action is allowed, so you can decide what happens next yourself.
 
-The methods come from the `Authorizable` trait, which the [prelude](README.md#the-prelude) imports. Every type that implements `Authenticatable` implements it.
+The methods come from the `Authorizable` trait, which the [prelude](prelude.md) imports. Every type that implements `Authenticatable` implements it.
 
 <a name="checking-the-current-user"></a>
 ### Checking the current user
@@ -282,7 +281,6 @@ A [form type](validation.md#authorizing-the-request) may name the policy method 
 
 ```rust
 use laravel::prelude::*;
-use laravel::validation::Valid;
 
 use crate::models::Post;
 use crate::policies::post::PostPolicy;
@@ -345,7 +343,6 @@ Every method of a policy takes the same type first. To check abilities for both 
 Your pages often need to know what the user may do, so they can hide an **Edit** button from someone who can't edit. Check the abilities on the server, and send the results to the page. With [Inertia](inertia.md), pass them as props:
 
 ```rust
-use laravel::auth::Authenticated;
 use laravel::inertia::{self, props};
 use laravel::prelude::*;
 

@@ -40,6 +40,7 @@ struct Checkout {
     #[validate(max_items = 3, distinct, each(required))]
     tags: Vec<String>,
     phone: Option<String>,
+    contact_name: Option<String>,
     #[validate(required_with("phone", "contact_name"), max_length = 5)]
     contact_code: Option<String>,
     #[validate(confirmed)]

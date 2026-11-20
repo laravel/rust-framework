@@ -51,6 +51,7 @@ pub(crate) fn expand(mut function: ItemFn) -> syn::Result<TokenStream> {
     let queue::Arguments {
         resolve,
         values: arguments,
+        ..
     } = queue::arguments(
         &signature.ident,
         resolved.iter().copied(),

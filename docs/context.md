@@ -1,19 +1,19 @@
-# The context
+# The Context
 
 - [Introduction](#introduction)
-- [What needs a request](#what-needs-a-request)
+- [Adding to the context](#adding-to-the-context)
+    - [Hidden values](#hidden-values)
 - [Memoizing with once](#memoizing-with-once)
     - [Keyed values](#keyed-values)
     - [Once closures](#once-closures)
-- [Context values](#adding-values)
-    - [Hidden values](#hidden-values)
 - [Spawned tasks](#spawned-tasks)
-- [Working outside a request](#working-outside-a-request)
 
 <a name="introduction"></a>
 ## Introduction
 
-Deep inside your application, a function often needs a configuration value, a route's URL, or a service, even though nothing passed it the application. Laravel keeps these in a context, so helpers such as `laravel::config`, `laravel::url::route`, and `laravel::resolve` can find them. The context holds the application's configuration, routes, and services, along with the values that belong to the current request or command.
+Every request and console command your application handles runs in its own context, a [Tokio task-local](https://docs.rs/tokio/latest/tokio/macro.task_local.html) value that holds your application along with the values that belong to that request or command.
+
+Deep inside your application, a function often needs a configuration value, a route's URL, or a service. Instead of passing the application down to every function that might need it, you may call helpers such as `laravel::config`, `laravel::url::route`, and `laravel::resolve` from any function, and they read what they need from the context.
 
 For example, any function in your application may build a user's profile URL without taking the application as an argument:
 
@@ -26,69 +26,10 @@ pub fn profile_url(user: &User) -> laravel::Result<String> {
 }
 ```
 
-Each request and console command runs in its own context, and so does each job, listener, and scheduled task. Tests and other code outside the application may enter one with [`app.scope(..)`](#working-outside-a-request).
+Queued jobs, [queued listeners](events.md#queued-listeners), and scheduled tasks each run in a context of their own too, and so do your [tests](testing.md#unit-and-application-tests), when they take an `Application` argument.
 
-<a name="what-needs-a-request"></a>
-## What needs a request
-
-Most helpers need only the application, so they work in a request, a command, a job, or a test alike. The session and cookies belong to a request, so `laravel::session::csrf_token` and `laravel::session::csrf_field` fail outside the routes of the `web` group, which start the session.
-
-A few helpers fall back on the application's settings when there's no request:
-
-| Helper | In a request | Outside a request |
-| --- | --- | --- |
-| `laravel::url::route`, `laravel::url::to` | URLs start with the request's host | URLs start with `APP_URL` |
-| `Redirect::back` | Goes to the previous page | Goes to the home page |
-
-<a name="memoizing-with-once"></a>
-## Memoizing with once
-
-Sometimes several parts of a request need the same value, such as a count that both the handler and a shared Inertia prop show. Rather than query it twice, mark an async function with `#[laravel::once]`. Its body runs once per request, and later calls get a clone of the first result. You may put these functions in any module, such as `src/models/mod.rs`, next to your models:
-
-```rust
-use crate::models::User;
-
-#[laravel::once]
-pub async fn user_count() -> laravel::Result<u64> {
-    User::query().count().await
-}
-```
-
-The body runs once even when several callers ask at the same time, and the next request starts fresh. Each caller gets a clone, so the value must implement `Clone`. Return an `Arc` when the value is large. `once` remembers an error like any other result, so a failed query isn't retried until the next request.
-
-<a name="keyed-values"></a>
-### Keyed values
-
-When the value depends on arguments, the arguments are its key, and each distinct argument gets its own value:
-
-```rust
-use crate::models::User;
-
-#[laravel::once]
-pub async fn find_user(id: i64) -> laravel::Result<Option<User>> {
-    User::find(id).await
-}
-```
-
-Arguments must be owned values that implement `Hash`, such as an `i64` or a `String`, not a `&str`. The function can't be generic or take `self`.
-
-<a name="once-closures"></a>
-### Once closures
-
-To memoize a value in the middle of a function, call `laravel::once` with a closure, or `laravel::once_for` with a key and a closure that receives it:
-
-```rust
-use crate::models::User;
-
-pub async fn find_user(id: i64) -> laravel::Result<Option<User>> {
-    laravel::once_for(id, async |id| User::find(id).await).await
-}
-```
-
-The closure can't capture variables, and one that does won't compile. Pass whatever the value depends on as the key instead.
-
-<a name="adding-values"></a>
-## Context values
+<a name="adding-to-the-context"></a>
+## Adding to the context
 
 When you're reading logs, you often want to know which tenant or user a line came from. The context can hold values like these for you. Every log line written in the context carries them, so you can find every line a tenant's request logged. A [middleware](middleware.md) is a good place to add them:
 
@@ -107,19 +48,17 @@ pub async fn identify_tenant(request: Request, next: Next) -> Response {
 }
 ```
 
-Adding a key again replaces its value. Any code that runs later in the request may read a value back with `get`, which returns `None` when the key has no value. You may also check for a key with `has`, and remove it with `forget`:
+Adding a key again replaces its value. Any code that runs later in the request may read a value back with `get`, which returns `None` when the key has no value:
 
 ```rust
 use laravel::context;
 
 let tenant: Option<String> = context::get("tenant");
-
-if context::has("tenant") {
-    context::forget("tenant");
-}
 ```
 
-The values belong to the context, so they're gone when the request ends. A [queued job](queues.md) starts with the values of the code that dispatched it, so its log lines carry the same tenant as the request. When the job fails, its error is reported with those values and the ones the job added. [Adding context](logging.md#adding-context) in the logging guide shows how the values appear in each log format.
+You may also check for a key with `context::has("tenant")`, and remove it with `context::forget("tenant")`.
+
+When the request ends, Laravel removes the values you added to its context. A [queued job](queues.md) starts with the values of the code that dispatched it, so its log lines carry the same tenant as the request. When the job fails, its error is reported with those values and the ones the job added. To see how the values look in your log files, whether as plain text or JSON, check out the logging guide's section on [adding context](logging.md#adding-context).
 
 <a name="hidden-values"></a>
 ### Hidden values
@@ -134,10 +73,70 @@ context::add_hidden("plan", "pro");
 let plan: Option<String> = context::get_hidden("plan");
 ```
 
+<a name="memoizing-with-once"></a>
+## Memoizing with once
+
+Sometimes several parts of a request need the same value, such as a count that both the handler and a shared Inertia prop show. Rather than query it twice, mark an async function with `#[laravel::once]`. Its body runs once per request, and later calls get a clone of the first result. You may put these functions in any module, such as `src/models/mod.rs`, next to your models:
+
+```rust
+use crate::models::User;
+
+#[laravel::once]
+pub async fn user_count() -> laravel::Result<u64> {
+    User::query().count().await
+}
+```
+
+The body runs once even when several callers ask at the same time. The result is only remembered for the current request, so the next request runs the body again. `once` remembers an error like any other result, so a failed query isn't retried until the next request.
+
+Each caller gets a clone of the result, so the value must implement `Clone`. When it doesn't, or when it's large, such as a report built from thousands of rows, return it in an `Arc`. Every caller then shares the one value, and cloning the `Arc` only copies a pointer:
+
+```rust
+use std::sync::Arc;
+
+use crate::reports::SalesReport;
+
+#[laravel::once]
+pub async fn sales_report() -> laravel::Result<Arc<SalesReport>> {
+    Ok(Arc::new(SalesReport::build().await?))
+}
+```
+
+<a name="keyed-values"></a>
+### Keyed values
+
+When the function takes arguments, `once` remembers a separate result for each set of arguments. Calling `find_user(1)` twice in a request queries the database once, while `find_user(2)` runs its own query and remembers its own result:
+
+```rust
+use crate::models::User;
+
+#[laravel::once]
+pub async fn find_user(id: i64) -> laravel::Result<Option<User>> {
+    User::find(id).await
+}
+```
+
+Arguments must be owned values that implement `Hash`, such as an `i64` ID or a `String`. For example, pass `user.id` rather than a whole `User`, and `slug.to_owned()` rather than a `&str`.
+
+<a name="once-closures"></a>
+### Once closures
+
+To memoize a value in the middle of a function, call `laravel::once` with a closure, or `laravel::once_for` with a key and a closure that receives it:
+
+```rust
+use crate::models::User;
+
+pub async fn find_user(id: i64) -> laravel::Result<Option<User>> {
+    laravel::once_for(id, async |id| User::find(id).await).await
+}
+```
+
+The closure can't capture variables, so pass whatever the value depends on as the key instead.
+
 <a name="spawned-tasks"></a>
 ## Spawned tasks
 
-A task you spawn with `tokio::spawn` has no context, so a helper inside it panics with a message that names the helper:
+A task you spawn with `tokio::spawn` starts without the context, because task-local values don't carry over to a new task. A helper inside it panics with a message that names the helper:
 
 ```text
 `laravel::url::to()` can only be used inside the application: while it handles a request or runs a command, in `Application::scope`, or in a task spawned with `laravel::task::spawn`
@@ -153,30 +152,4 @@ let handle = task::spawn(async { laravel::url::to("/users") });
 let url = handle.await?;
 ```
 
-The task shares the context, so `once` still computes each value only once, and the task's log lines carry the values you've [added](#adding-values). If you need `tokio::spawn` itself, wrap the task's future with `Context::scope`. See [Concurrency and tasks](tasks.md) for running work concurrently and in the background.
-
-<a name="working-outside-a-request"></a>
-## Working outside a request
-
-Code that holds the application but runs outside a request, such as a test, may enter a context with `app.scope(..)`. It boots the application if needed, then runs an async closure in a fresh context. Inside the scope, URLs start with `APP_URL`, and `once` remembers values until the scope ends.
-
-[Application tests](testing.md#unit-and-application-tests) with an `Application` argument already run in a scope, so they may call the `find_user` function from [Keyed values](#keyed-values) directly:
-
-```rust
-use app::models::User;
-use laravel::model::create;
-use laravel::testing::prelude::*;
-
-#[laravel::test]
-async fn users_are_found_by_id(_app: Application) -> laravel::Result<()> {
-    let user = create!(User { name: "Taylor", email: "taylor@laravel.com", password: "password" }).await?;
-
-    let found = app::models::find_user(user.id).await?;
-
-    assert_eq!(found.map(|found| found.email), Some(user.email));
-
-    Ok(())
-}
-```
-
-A test without an `Application` argument has no context. If the code it calls uses these helpers, give the test an `Application` argument.
+The task shares the context, so `once` still computes each value only once, and the task's log lines carry the values you've [added](#adding-to-the-context). When you're ready to run more work at once, the [concurrency and tasks guide](tasks.md) shows how to run several operations at once, and how to run work in the background without making the user wait.

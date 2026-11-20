@@ -10,8 +10,10 @@
     - [Cookies and sessions](#cookies-and-sessions)
     - [Acting as a user](#acting-as-a-user)
     - [Following redirects](#following-redirects)
+    - [Redirecting back](#redirecting-back)
 - [Available assertions](#available-assertions)
 - [Testing JSON APIs](#testing-json-apis)
+    - [Fluent JSON assertions](#fluent-json-assertions)
 - [Testing Inertia pages](#testing-inertia-pages)
 - [Testing views](#testing-views)
 - [Testing head metadata](#testing-head-metadata)
@@ -42,7 +44,7 @@ async fn the_application_returns_a_successful_response(app: Application) {
 
 `get` makes a `GET` request, and `assert_ok` asserts a `200` status code. The request goes through middleware, routing, and error handling, as a request from a browser does. Most of your tests should look like this one, because a test that makes a request checks your routes, middleware, and handlers together.
 
-`laravel::testing::prelude` imports everything in the [prelude](README.md#the-prelude), plus the traits that add the test client's methods to `Application` and the `json!` macro for JSON bodies and assertions. The examples on this page assume it.
+`laravel::testing::prelude` imports everything in the [prelude](prelude.md), plus the traits that add the test client's methods to `Application` and the `json!` macro for JSON bodies and assertions. The examples on this page assume it.
 
 <a name="unit-and-application-tests"></a>
 ## Writing tests
@@ -105,6 +107,7 @@ Application tests call `app::testing::create`, which the skeleton defines in `sr
 | `FEATURE_STORE` | `memory` |
 | `BCRYPT_ROUNDS` | `4` |
 | `QUEUE_CONNECTION` | `sync` |
+| `WORKFLOW_STORE` | `memory` |
 
 In the `testing` environment, every job goes to the default queue connection, even one that names its own connection, so queued work runs during the test.
 
@@ -231,7 +234,21 @@ app.post("/avatar")
     .assert_ok();
 ```
 
-For a file built in the test, use `Attachment::from_data(bytes, "taylor.png")`.
+For a file built in the test, use `Attachment::from_data(bytes, "taylor.png")`. To test a size limit or an image upload without a fixture file, use `Attachment::fake(name, kilobytes)`, a file of that size, or `Attachment::fake_image(name, width, height)`, a PNG of those dimensions:
+
+```rust
+app.post("/avatar")
+    .attach("avatar", Attachment::fake_image("taylor.png", 640, 480))
+    .await
+    .assert_ok();
+
+app.post("/documents")
+    .attach("document", Attachment::fake("report.pdf", 6_000))
+    .await
+    .assert_invalid(&["document"]);
+```
+
+A fake file holds only zeros, so rules that check what a file contains, such as `image` or `mimes`, reject it.
 
 To send a body exactly as given, such as a webhook's payload, use `body`, and set its content type with `header`:
 
@@ -268,9 +285,19 @@ app.post("/checkout")
     .assert_session_missing("coupon");
 ```
 
-Session keys may use "dot" notation, such as `settings.theme`. These methods work only for routes that start a session, as the `web` group's routes do.
+Session keys may use "dot" notation, such as `settings.theme`. To check only that a key has a value, use `assert_session_present`. To check a value with your own code, use `assert_session_where`, and name the type to read it as in the closure:
 
-To send a cookie of your own, use `cookie` with its plain value. To check a cookie that a response set, use `assert_cookie`, which compares the decrypted value, or `assert_cookie_expired` for a cookie the response removes:
+```rust
+app.post("/cart")
+    .form([("product", "7")])
+    .await
+    .assert_session_present("cart")
+    .assert_session_where("cart", |cart: Vec<u64>| cart.contains(&7));
+```
+
+These methods work only for routes that start a session, as the `web` group's routes do.
+
+To send a cookie of your own, use `cookie` with its plain value. To check a cookie that a response set, use `assert_cookie`, which compares the decrypted value, or `assert_cookie_expired` for a cookie the response removes. `assert_cookie_present` and `assert_cookie_missing` check only whether the response sets the cookie:
 
 ```rust
 app.get("/").cookie("theme", "dark").await.assert_see("dark");
@@ -299,6 +326,21 @@ async fn users_see_their_dashboard(app: Application) -> laravel::Result<()> {
 }
 ```
 
+To check who is logged in after a request, such as after your login form, use `assert_authenticated`, `assert_authenticated_as(&user)`, or `assert_guest`. They read the session that the request left, so a request sent `acting_as` a user is a guest's unless your handler logs the user in:
+
+```rust
+app.post("/login")
+    .form([("email", "taylor@laravel.com"), ("password", "password")])
+    .await
+    .assert_redirect_to("/dashboard")
+    .assert_authenticated_as(&user);
+
+app.post("/login")
+    .form([("email", "taylor@laravel.com"), ("password", "wrong")])
+    .await
+    .assert_guest();
+```
+
 <a name="following-redirects"></a>
 ### Following redirects
 
@@ -315,6 +357,28 @@ app.post("/posts")
 
 The test client follows each redirect with a `GET` and carries the cookies along, so the session and its flashed data reach the final page. It stops at a redirect to another site, such as a payment provider, and returns that redirect for you to check with `assert_redirect_to`.
 
+<a name="redirecting-back"></a>
+### Redirecting back
+
+A form that fails validation sends the browser back to the page it came from, with the errors and the input it sent. The test client doesn't know which page that was until you tell it, so send the request `from` the page, then check the redirect with `assert_redirect_back_with_errors`:
+
+```rust
+use laravel::testing::prelude::*;
+
+#[laravel::test]
+async fn sign_ups_need_a_valid_email(app: Application) {
+    app.post("/sign-up")
+        .from("/sign-up")
+        .form([("name", "Taylor"), ("email", "taylor"), ("password", "secret123")])
+        .await
+        .assert_redirect_back_with_errors(&["email"])
+        .assert_session_has_input("email", "taylor")
+        .assert_session_missing_input("password");
+}
+```
+
+`from` sets the request's `Referer` header. `assert_redirect_back` checks only the redirect, and `assert_redirect_back_without_errors` checks that the session has no validation errors too. `assert_session_has_input` checks the old input that the next page reads with `request.old`, and password fields are never flashed.
+
 <a name="available-assertions"></a>
 ## Available assertions
 
@@ -323,24 +387,33 @@ The test client follows each redirect with a `GET` and carries the cookies along
 | Assertion | Asserts |
 | --- | --- |
 | `assert_status(code)` | The status code, as a number or a `StatusCode` |
-| `assert_ok()`, `assert_created()`, `assert_no_content()` | A `200`, `201`, or `204` |
-| `assert_unauthorized()`, `assert_forbidden()`, `assert_not_found()` | A `401`, `403`, or `404` |
-| `assert_unprocessable()`, `assert_server_error()` | A `422` or `500` |
-| `assert_redirect()` | A redirect |
-| `assert_redirect_to(path)` | A redirect to the path or URL |
+| `assert_ok()`, `assert_created()`, `assert_accepted()`, `assert_no_content()` | A `200`, `201`, `202`, or `204` with an empty body |
+| `assert_successful()`, `assert_client_error()`, `assert_server_error()` | Any `2xx`, `4xx`, or `5xx` |
+| `assert_bad_request()`, `assert_unauthorized()`, `assert_forbidden()`, `assert_not_found()` | A `400`, `401`, `403`, or `404` |
+| `assert_unprocessable()`, `assert_too_many_requests()`, `assert_internal_server_error()` | A `422`, `429`, or `500` |
+| `assert_redirect()`, `assert_found()`, `assert_moved_permanently()` | Any redirect, a `302`, or a `301` |
+| `assert_redirect_to(path)`, `assert_redirect_contains(text)` | A redirect to the path or URL, or to a URL containing the text |
 | `assert_redirect_to_route(handler, params)` | A redirect to the route of a handler |
-| `assert_header(name, value)`, `assert_header_missing(name)` | A header's value, or that it's missing |
+| `assert_redirect_to_signed_route(handler, params)` | A redirect to a valid [signed URL](urls.md#signed-urls) of the route |
+| `assert_redirect_back()`, `assert_redirect_back_with_errors(&[..])` | A redirect to the page the request came [from](#redirecting-back) |
+| `assert_header(name, value)`, `assert_header_contains(name, text)` | A header's value, or part of it |
+| `assert_header_present(name)`, `assert_header_missing(name)` | That a header is set, or isn't |
 | `assert_cookie(name, value)`, `assert_cookie_expired(name)` | A cookie's decrypted value, or that the response removes it |
+| `assert_cookie_present(name)`, `assert_cookie_missing(name)` | That the response sets a cookie, or doesn't |
+| `assert_download(name)` | That the response downloads a file with the name |
 | `assert_see(text)`, `assert_dont_see(text)` | That the body contains the text, or doesn't, whether or not it's HTML-escaped |
 | `assert_see_in_order(&[..])` | That the body contains the texts in order |
-| `assert_see_html(markup)` | That the body contains the markup exactly as written |
-| `assert_json(json)`, `assert_exact_json(json)`, `assert_json_path(path, value)` | The JSON body, as [Testing JSON APIs](#testing-json-apis) describes |
+| `assert_see_html(markup)`, `assert_dont_see_html(markup)` | That the body contains the markup exactly as written, or doesn't |
+| `assert_json(json)` and the other JSON assertions | The JSON body, as [Testing JSON APIs](#testing-json-apis) describes |
 | `assert_inertia()` | That the response is an [Inertia page](#testing-inertia-pages) |
 | `assert_view_is(name)`, `assert_view_has(key, value)` | The [view](#testing-views) the response rendered, and its data |
 | `assert_valid(&[..])`, `assert_invalid(&[..])` | No validation errors, or errors for the fields, in the JSON or the session |
 | `assert_invalid_messages(&[(field, text)])` | A validation error for each field that contains its text |
 | `assert_invalid_in(form, &[..])` | Errors for the fields in a [named form](validation.md#pages-with-several-forms) |
 | `assert_session_has(key, value)`, `assert_session_missing(key)` | What the request left in the session |
+| `assert_session_present(key)`, `assert_session_where(key, check)` | That the session has a value, or a value that passes your check |
+| `assert_session_has_input(field, value)`, `assert_session_missing_input(field)` | The old input flashed for the next page |
+| `assert_authenticated()`, `assert_authenticated_as(&user)`, `assert_guest()` | Who the session has [logged in](#acting-as-a-user) |
 | `assert_error::<E>()` | That the response was rendered for an [error](#testing-errors) of the type |
 
 `TestResponse`'s Rustdoc lists every assertion. For anything they don't cover, the response also has `status`, `header`, `cookie`, `text`, and `json`.
@@ -385,7 +458,78 @@ app.get("/api/users")
     .assert_json_count_at("data", 2);
 ```
 
+To check a value with your own code, use `assert_json_path_where`, and name the type to read it as in the closure. To check that a path has no value, use `assert_json_missing_path`:
+
+```rust
+app.get("/api/users")
+    .await
+    .assert_json_path_where("meta.total", |total: u64| total >= 2)
+    .assert_json_missing_path("data.0.password");
+```
+
 To assert the whole body, with no extra keys or items, use `assert_exact_json`. `assert_similar_json` is the same, but accepts lists in any order.
+
+`assert_json` matches from the top of the body. To find JSON anywhere in it, such as one user in a list, use `assert_json_fragment`. `assert_json_missing` asserts that the JSON appears nowhere:
+
+```rust
+app.get("/api/users")
+    .await
+    .assert_json_fragment(json!({ "name": "Taylor", "role": "admin" }))
+    .assert_json_missing(json!({ "name": "Jess" }));
+```
+
+To check the shape of a response without its values, use `assert_json_structure`. A list names keys, an object names keys with the structure of their values, and the key `*` gives the structure of every item in a list:
+
+```rust
+app.get("/api/users")
+    .await
+    .assert_json_structure(json!({
+        "data": { "*": ["id", "name", { "team": ["id", "name"] }] },
+        "meta": ["total"],
+    }));
+```
+
+`assert_exact_json_structure` also fails when the body has a key the structure doesn't name.
+
+<a name="fluent-json-assertions"></a>
+### Fluent JSON assertions
+
+An API response often grows a field nobody meant to send, such as a password hash. `assert_json_matches` gives a closure the response's JSON, and fails unless the closure asserts on every key, so a new key fails your test until you check it:
+
+```rust
+use laravel::testing::prelude::*;
+
+#[laravel::test]
+async fn users_are_shown_without_their_password(app: Application) {
+    app.get("/api/users/1").await.assert_json_matches(|json| {
+        json.equals("id", 1)
+            .equals("name", "Taylor")
+            .missing("password")
+            .scope("team", |team| team.has("id").etc())
+    });
+}
+```
+
+`scope` asserts on the object or list at a path, with paths that start there, and the same rule applies inside it. Call `etc` to allow the keys you don't assert on. For a list, `first` asserts on its first item and `each` asserts on every item:
+
+```rust
+app.get("/api/users").await.assert_json_matches(|json| {
+    json.has_count("data", 2)
+        .first("data", |user| user.equals("name", "Taylor").etc())
+        .each("data", |user| user.satisfies("id", |id: u64| id > 0).missing("password").etc())
+        .etc()
+});
+```
+
+| Method | Asserts |
+| --- | --- |
+| `has(path)`, `has_any(&[..])`, `missing(path)` | That a path has a value, that one of the paths does, or that it has none |
+| `equals(path, value)` | The value at a path |
+| `satisfies(path, check)` | That the value at a path passes your check, read as the closure's argument type |
+| `contains(path, item)` | That a list or object has an item |
+| `has_count(path, n)`, `has_count_in(path, range)` | How many items a list or object has |
+| `scope(path, ..)`, `first(path, ..)`, `each(path, ..)` | The value at a path, a list's first item, or each item, in a closure |
+| `etc()` | Nothing: it allows the keys the closure doesn't assert on |
 
 <a name="testing-inertia-pages"></a>
 ## Testing Inertia pages
@@ -448,14 +592,14 @@ app.get("/posts/1")
 A response rendered for an [error](errors.md) keeps the error, so you may check the error instead of reading its page. Say your checkout handler fails with a `PaymentFailed` error of your own. `assert_error` checks the error's type, and `assert_error_where` checks its fields too:
 
 ```rust
-app.post("/checkout").await.assert_status(402).assert_error::<PaymentFailed>();
+app.post("/checkout").await.assert_payment_required().assert_error::<PaymentFailed>();
 
 app.post("/checkout")
     .await
     .assert_error_where(|error: &PaymentFailed| error.reason == "insufficient funds");
 ```
 
-`assert_reported::<E>()` asserts that an error of the type was [reported](errors.md#failures-and-expected-outcomes), whether it failed the request or you passed it to [`laravel::report`](errors.md#reporting-and-carrying-on). `assert_nothing_reported()` asserts that nothing was.
+`assert_reported::<E>()` asserts that an error of the type was [reported](errors.md#failures-and-expected-outcomes), whether it failed the request or you passed it to [`laravel::report`](errors.md#reporting-and-carrying-on). `assert_not_reported::<E>()` asserts that no error of the type was, and `assert_nothing_reported()` asserts that nothing was.
 
 <a name="testing-the-database"></a>
 ## Testing the database
@@ -652,38 +796,40 @@ async fn checkout_charges_the_customer(app: Application) {
 }
 ```
 
-Swap before you make the requests that use the service. When your handlers take a [trait contract](container.md#trait-contracts), such as `Inject<dyn Billing>`, keep your own `Arc` of a fake that implements the trait, and swap it in with `swap_as`:
+Swap before you make the requests that use the service.
+
+When your handlers take a [trait contract](container.md#trait-contracts), such as `Inject<dyn Geocoder>`, your fake can be a small struct of its own that implements the trait. Keep your own `Arc` of it for your assertions, and swap it in with `swap_as`. This fake geocoder returns fixed coordinates and records each address it's asked about, so the test never calls the real geocoding service:
 
 ```rust
 use std::sync::{Arc, Mutex};
 
-use app::services::billing::Billing;
+use app::services::geocoder::{Coordinates, Geocoder};
 use async_trait::async_trait;
 use laravel::testing::prelude::*;
 
 #[derive(Default)]
-struct FakeBilling {
-    charges: Mutex<Vec<u64>>,
+struct FakeGeocoder {
+    addresses: Mutex<Vec<String>>,
 }
 
 #[async_trait]
-impl Billing for FakeBilling {
-    async fn charge(&self, cents: u64) -> laravel::Result<()> {
-        self.charges.lock().unwrap().push(cents);
+impl Geocoder for FakeGeocoder {
+    async fn locate(&self, address: &str) -> laravel::Result<Coordinates> {
+        self.addresses.lock().unwrap().push(address.to_owned());
 
-        Ok(())
+        Ok(Coordinates { latitude: 41.8781, longitude: -87.6298 })
     }
 }
 
 #[laravel::test]
-async fn checkout_charges_the_customer(app: Application) {
-    let billing = Arc::new(FakeBilling::default());
+async fn stores_are_found_near_the_address(app: Application) {
+    let geocoder = Arc::new(FakeGeocoder::default());
 
-    app.swap_as(Arc::clone(&billing) as Arc<dyn Billing>);
+    app.swap_as(Arc::clone(&geocoder) as Arc<dyn Geocoder>);
 
-    app.post("/checkout").await.assert_redirect();
+    app.get("/stores?address=Chicago").await.assert_ok();
 
-    assert_eq!(*billing.charges.lock().unwrap(), [2_000]);
+    assert_eq!(*geocoder.addresses.lock().unwrap(), ["Chicago"]);
 }
 ```
 
@@ -708,11 +854,12 @@ async fn invitations_expire_after_a_day(app: Application) {
 
 `travel` takes a span in any unit, such as `25.hours()` or `1.month()`. After it travels, the application's time stands still until you call `travel_back`. You may also call these methods:
 
-- `travel_to(time)` travels to a time, such as a `Zoned` or a `Timestamp`.
+- `travel_to(time)` travels to a time, such as a `ZonedDateTime` or a `Timestamp`.
 - `freeze_time()` stops time where it is.
+- `freeze_second()` stops time at the start of the current second, so a time your test compares with one the database stored to the second matches exactly.
 - `travel_back()` returns to the present.
 
-Each test's application has its own clock, so tests running at the same time don't move each other's clocks. In your own code, read the time with [`laravel::now()`](time.md#the-current-time), not `Zoned::now()` or `SystemTime::now()`, so tests can move it.
+Each test's application has its own clock, so tests running at the same time don't move each other's clocks. In your own code, read the time with [`laravel::now()`](time.md#the-current-time), not `ZonedDateTime::now()` or `SystemTime::now()`, so tests can move it.
 
 <a name="testing-without-requests"></a>
 ## Testing without requests
@@ -729,8 +876,6 @@ async fn the_cart_starts_empty(app: Application) {
     assert_eq!(cart.count(), 0);
 }
 ```
-
-[The context](context.md#working-outside-a-request) describes the helpers that work outside a request.
 
 <a name="testing-console-commands"></a>
 ## Testing console commands
@@ -749,6 +894,6 @@ async fn newsletters_can_be_sent(app: Application) {
 }
 ```
 
-Messages such as `console.success` go to stderr, so check them with `assert_error_output_contains`. Check `line` and table output, which go to stdout, with `assert_output_contains`.
+Messages such as `console.success` go to stderr, so check them with `assert_error_output_contains`. Check `line` and table output, which go to stdout, with `assert_output_contains`. `assert_output_missing` and `assert_error_output_missing` check that a stream doesn't contain the text, and `assert_no_output` checks that the command printed nothing.
 
 To answer a command's prompts, call `expects_question`, `expects_confirmation`, or the other `expects_` methods before you await the command. [Testing commands](console.md#testing-commands) shows each one.

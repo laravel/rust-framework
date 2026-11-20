@@ -1,4 +1,4 @@
-# Social login
+# Social Login
 
 - [Introduction](#introduction)
 - [Configuration](#configuration)

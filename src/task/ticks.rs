@@ -3,7 +3,7 @@ use std::panic::Location;
 use std::sync::Arc;
 use std::time::Duration;
 
-use jiff::ZonedArithmetic;
+use jiff::ZonedDateTimeArithmetic;
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
@@ -73,7 +73,7 @@ impl Ticks {
     /// sections, which are resolved on each tick. The exception handler reports its errors and
     /// panics, and the next tick runs as usual. Returns the [`Tick`], to name and configure it.
     #[track_caller]
-    pub fn every<H, Args>(&mut self, interval: impl Into<ZonedArithmetic>, callback: H) -> &mut Tick
+    pub fn every<H, Args>(&mut self, interval: impl Into<ZonedDateTimeArithmetic>, callback: H) -> &mut Tick
     where
         H: Callback<Args>,
         H::Output: CallbackResult,
@@ -131,7 +131,7 @@ impl Tick {
     /// Wait up to this much longer or shorter than the interval, at random,
     /// before each tick, so servers started together don't all tick at once.
     /// It must be shorter than the interval.
-    pub fn jitter(&mut self, jitter: impl Into<ZonedArithmetic>) -> &mut Self {
+    pub fn jitter(&mut self, jitter: impl Into<ZonedDateTimeArithmetic>) -> &mut Self {
         self.jitter = crate::clock::exact_duration(jitter);
         self
     }

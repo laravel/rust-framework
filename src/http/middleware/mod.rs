@@ -6,7 +6,7 @@
 //! [`LimitBody`], [`LimitUploads`], and [`Timeout`]. The [`Middleware`](super::Middleware) trait
 //! and [`#[middleware]`](macro@super::middleware) attribute for writing your own are in
 //! [`laravel::http`](super). See the
-//! [middleware guide](https://github.com/laravel/rust-framework/blob/main/docs/middleware.md).
+//! [middleware guide](https://github.com/laravel/rust-framework/blob/1.x/docs/middleware.md).
 
 pub(crate) mod cache;
 mod cors;

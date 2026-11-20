@@ -24,7 +24,7 @@
 //! the [`Markdown`] that's sent as it is. The [Slack guide] covers setting up a Slack app,
 //! receiving [`interactions`], posting to other workspaces, and testing.
 //!
-//! [Slack guide]: https://github.com/laravel/rust-framework/blob/main/docs/slack.md
+//! [Slack guide]: https://github.com/laravel/rust-framework/blob/1.x/docs/slack.md
 
 mod blocks;
 mod channel;

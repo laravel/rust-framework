@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use laravel::Application;
 use laravel::config::{Env, Section};
-use laravel::container::{Container, Inject, Registrar, Service, singleton};
+use laravel::container::{Container, Inject, Registrar, bind, singleton};
 use laravel::foundation::ServiceProvider;
 use laravel::testing::MakesHttpRequests;
 
@@ -63,13 +63,14 @@ trait Checkouts: Send + Sync {
     fn checkout(&self) -> String;
 }
 
-#[derive(Service)]
-#[service(as = dyn Checkouts)]
+#[singleton(as = dyn Checkouts)]
 struct Checkout {
+    #[inject]
     stripe: Arc<Stripe>,
+    #[inject]
     billing: Inject<dyn Billing>,
+    #[inject]
     _mailer: Arc<Mailer>,
-    #[service(default)]
     orders: AtomicUsize,
 }
 
@@ -80,20 +81,65 @@ impl Checkouts for Checkout {
     }
 }
 
-#[derive(Service)]
+#[singleton]
 struct Unit;
 
 trait Reports: Send + Sync {
     fn next(&self) -> String;
 }
 
-#[derive(Service)]
-#[service(transient, as = dyn Reports)]
+#[bind(as = dyn Reports)]
 struct Report {
+    #[inject]
     config: Section<StripeConfig>,
+    #[inject]
     http: Inject<HttpClient>,
-    #[service(default)]
     count: AtomicUsize,
+}
+
+#[derive(Default)]
+struct Tickets(AtomicUsize);
+
+struct Ticket {
+    number: usize,
+    tenant: Option<String>,
+}
+
+#[bind]
+async fn ticket(tickets: Inject<Tickets>) -> laravel::Result<Ticket> {
+    Ok(Ticket {
+        number: tickets.0.fetch_add(1, Ordering::SeqCst) + 1,
+        tenant: laravel::context::get("tenant"),
+    })
+}
+
+#[tokio::test]
+async fn transient_functions_build_a_new_service_in_the_context_that_resolves_it() {
+    let app = configure()
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get(
+                    "/ticket",
+                    |ticket: Inject<Ticket>| async move { ticket.number.to_string() },
+                );
+                route.get("/tenant", || async {
+                    laravel::context::add("tenant", "acme");
+
+                    let ticket = laravel::resolve::<Ticket>().await.unwrap();
+
+                    ticket.tenant.clone().unwrap_or_default()
+                });
+            });
+        })
+        .create();
+
+    app.get("/ticket").await.assert_see("1");
+    app.get("/ticket").await.assert_see("2");
+    app.get("/tenant").await.assert_see("acme");
+
+    let first: Arc<Ticket> = app.resolve::<Ticket>().await.into();
+    let second: Arc<Ticket> = app.resolve::<Ticket>().await.into();
+    assert!(!Arc::ptr_eq(&first, &second));
 }
 
 impl Reports for Report {
@@ -103,7 +149,7 @@ impl Reports for Report {
 }
 
 #[tokio::test]
-async fn derived_transient_services_and_their_contracts_are_built_on_each_resolution() {
+async fn transient_structs_and_their_contracts_are_built_on_each_resolution() {
     let app = configure()
         .with_routing(|routing, _| {
             routing.routes(|route| {
@@ -147,6 +193,7 @@ fn configure() -> laravel::foundation::ApplicationBuilder {
         .with_services(|app| {
             app.instance(Builds::default());
             app.instance(HttpClient);
+            app.instance(Tickets::default());
         })
 }
 
@@ -185,7 +232,7 @@ async fn contracts_resolve_the_same_instance_as_the_service() {
 }
 
 #[tokio::test]
-async fn derived_services_are_built_from_their_fields_and_shared_through_their_contracts() {
+async fn structs_are_built_from_their_injected_fields_and_shared_through_their_contracts() {
     let app = configure()
         .with_routing(|routing, _| {
             routing.routes(|route| {
@@ -239,7 +286,7 @@ async fn failures_name_the_function_that_registered_the_service() {
         .create();
 
     let response = app.get("/checkout").await;
-    response.assert_server_error();
+    response.assert_internal_server_error();
     let error = response.error().unwrap().to_string();
     assert!(
         error.contains(

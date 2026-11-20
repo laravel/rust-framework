@@ -16,7 +16,7 @@ use axum::middleware::Next as HttpNext;
 use axum::response::{IntoResponse, Response as HttpResponse};
 use http::{HeaderMap, header};
 use http_body_util::Limited;
-use jiff::ZonedArithmetic;
+use jiff::ZonedDateTimeArithmetic;
 
 use crate::error::Error;
 use crate::http::request::BodyKind;
@@ -279,7 +279,7 @@ impl Timeout {
 
     /// Time out after the given length of time, such as `2.minutes()`.
     #[must_use]
-    pub fn after(duration: impl Into<ZonedArithmetic>) -> Self {
+    pub fn after(duration: impl Into<ZonedDateTimeArithmetic>) -> Self {
         Self::exactly(crate::clock::exact_duration(duration))
     }
 

@@ -91,7 +91,7 @@ async fn client_ip(env: &[(&str, &str)]) -> String {
         .with_routing(|routing, _| {
             routing.api(|route: &mut laravel::routing::Router| {
                 route.get("/ip", |request: laravel::http::Request| async move {
-                    request.ip().map(|ip| ip.to_string()).unwrap_or_default()
+                    request.ip().to_string()
                 });
             });
         })

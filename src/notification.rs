@@ -54,7 +54,7 @@
 //! the message of a method that doesn't. The [notifications guide] covers notifiables, choosing
 //! channels for each notifiable, package channels, and testing with [`fake`].
 //!
-//! [notifications guide]: https://github.com/laravel/rust-framework/blob/main/docs/notifications.md
+//! [notifications guide]: https://github.com/laravel/rust-framework/blob/1.x/docs/notifications.md
 
 mod fake;
 
@@ -777,7 +777,7 @@ impl<'a, N: Sync, T: Notification<N>> IntoFuture for PendingQueue<'a, N, T> {
                 return delivery::record(record).await;
             }
             for message in deliveries.into_iter().flat_map(|(_, messages)| messages) {
-                message.queue(&context, &self.placement).await?;
+                message.queue(&context, &self.placement, type_name::<T>()).await?;
             }
 
             Ok(())
@@ -863,13 +863,19 @@ mod sealed {
             }
         }
 
-        pub(crate) async fn queue(self, context: &Context, placement: &Placement) -> Result<()> {
+        /// Queue the message's delivery, shown as the notification `display_name`.
+        pub(crate) async fn queue(
+            self,
+            context: &Context,
+            placement: &Placement,
+            display_name: &'static str,
+        ) -> Result<()> {
             match self {
-                Self::Mail(email) => email.queue(context, placement).await,
-                Self::Sms(sms) => sms.queue(context, placement).await,
+                Self::Mail(email) => email.queue(context, placement, Some(display_name)).await,
+                Self::Sms(sms) => sms.queue(context, placement, Some(display_name)).await,
                 Self::Channel(message) => {
                     let (connection, queue) = placement.resolve(context.services(), None, None)?;
-                    message.queue(connection, queue, placement.delay).await
+                    message.queue(display_name, connection, queue, placement.delay).await
                 }
             }
         }
@@ -892,6 +898,7 @@ mod sealed {
 
         fn queue(
             self: Box<Self>,
+            display_name: &'static str,
             connection: String,
             queue: String,
             delay: Option<Moment>,
@@ -923,6 +930,7 @@ mod sealed {
 
         fn queue(
             self: Box<Self>,
+            display_name: &'static str,
             connection: String,
             queue: String,
             delay: Option<Moment>,
@@ -932,7 +940,7 @@ mod sealed {
                     payload: crate::crypt::encrypt((&self.route, &self.message))?,
                     channel: PhantomData,
                 };
-                super::delivery::dispatch(job, connection, queue, delay).await
+                super::delivery::dispatch(job, Some(display_name), connection, queue, delay).await
             })
         }
 

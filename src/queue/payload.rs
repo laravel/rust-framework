@@ -23,6 +23,10 @@ pub(crate) struct Payload {
     pub(crate) version: u32,
     pub(crate) id: JobId,
     pub(crate) job: String,
+    /// What `queue:work` and `queue:failed` call the job, when the job's name doesn't say, such
+    /// as the workflow a framework job advances.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) display_name: Option<String>,
     pub(crate) data: Value,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub(crate) context: Map<String, Value>,
@@ -86,6 +90,7 @@ impl Payload {
             version: VERSION,
             id: job.id,
             job: job.job,
+            display_name: None,
             data: job.data,
             context: values.logged.clone(),
             hidden_context: values.hidden().clone(),
@@ -160,6 +165,7 @@ impl Payload {
             let outcome = match (requested, result) {
                 (Some(Requested::Fail(error)), _) => Outcome::Failed { error, retry: false },
                 (_, Err(error)) => Outcome::Failed { error, retry: true },
+                (Some(Requested::Settle(error)), Ok(())) => Outcome::Settled(error),
                 (Some(Requested::Release(delay)), Ok(())) => Outcome::Released(delay),
                 (Some(Requested::Delete), Ok(())) => Outcome::Deleted,
                 (None, Ok(())) => Outcome::Succeeded,
@@ -185,7 +191,12 @@ impl Payload {
         let ended = match outcome {
             Outcome::Succeeded | Outcome::Deleted => Some(Ended::Succeeded),
             Outcome::Skipped | Outcome::Debounced | Outcome::MissingModels => Some(Ended::Skipped),
+            Outcome::Settled(_) => Some(Ended::Failed),
             Outcome::Released(_) | Outcome::Failed { .. } => None,
+        };
+        let settled = match outcome {
+            Outcome::Settled(error) => Some(error),
+            _ => None,
         };
         if let Some(id) = self.batch {
             if ended == Some(Ended::Succeeded) {
@@ -196,7 +207,7 @@ impl Payload {
             }
             self.in_context_with(context, async {
                 let context = Context::expect("a batched job");
-                batch::settle(id, self.id, ended, None, &self.chain, changes, &context).await
+                batch::settle(id, self.id, ended, settled, &self.chain, changes, &context).await
             })
             .await?;
         }
@@ -236,6 +247,10 @@ impl Payload {
                     }
                     self.run_failed_hook(place, &error, context.as_ref()).await;
                     Err(error)
+                }
+                Outcome::Settled(_) => {
+                    tracing::Span::current().record("otel.status_code", "error");
+                    finished
                 }
                 _ => finished,
             }
@@ -356,6 +371,8 @@ pub(crate) enum Outcome {
         error: Error,
         retry: bool,
     },
+    /// The job failed for good, and already dealt with the failure, so the queue only deletes it.
+    Settled(Error),
 }
 
 pub(crate) fn unix_now() -> i64 {

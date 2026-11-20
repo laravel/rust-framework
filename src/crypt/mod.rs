@@ -27,7 +27,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! See [Encryption](https://github.com/laravel/rust-framework/blob/main/docs/encryption.md).
+//! See [Encryption](https://github.com/laravel/rust-framework/blob/1.x/docs/encryption.md).
 
 #[cfg(feature = "database")]
 mod encrypted;

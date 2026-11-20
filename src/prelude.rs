@@ -24,7 +24,7 @@
 //! adds the test clients' traits.
 
 pub use crate::OrAbort;
-pub use crate::auth::Authorizable;
+pub use crate::auth::{Authenticated, Authorizable};
 pub use crate::container::Inject;
 pub use crate::feature::HasFeatures;
 pub use crate::foundation::Application;
@@ -35,4 +35,5 @@ pub use crate::routing::{Params, Router};
 pub use crate::session::Session;
 pub use crate::str::Str;
 pub use crate::time::{Dates, ToSpan};
+pub use crate::validation::Valid;
 pub use crate::view::{data, view};

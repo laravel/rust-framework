@@ -67,8 +67,9 @@ impl Throttle {
     }
 
     /// Count requests in this bucket, separate from equal throttles in another bucket or none.
-    /// Throttles with the same bucket and limits share counts, and each client still has its own
-    /// count in the bucket unless the throttle is [`global`](Self::global).
+    /// Throttles with the same bucket share counts, and each client still has its own count in the
+    /// bucket unless the throttle is [`global`](Self::global). When a bucket's limit changes, as
+    /// when it comes from a team's plan, the share of the limit each client has used carries over.
     ///
     /// ```
     /// # use laravel::routing::Router;
@@ -95,13 +96,19 @@ impl Throttle {
         self
     }
 
+    /// The key that names what the throttle counts. A bucket names it alone, so the bucket's counts
+    /// carry over when its limits change. Without one, the limits name it.
     async fn key(&self, request: &Request) -> Result<String> {
         let mut key = String::from("throttle");
-        for limit in &self.limits {
-            let _ = write!(key, ":{}/{}", limit.max(), limit.millis());
-        }
-        if let Some(bucket) = &self.bucket {
-            let _ = write!(key, "|bucket:{bucket:?}");
+        match &self.bucket {
+            Some(bucket) => {
+                let _ = write!(key, "|bucket:{bucket:?}");
+            }
+            None => {
+                for limit in &self.limits {
+                    let _ = write!(key, ":{}/{}", limit.max(), limit.millis());
+                }
+            }
         }
 
         match &self.key {
@@ -110,12 +117,9 @@ impl Throttle {
                 Some(id) => {
                     let _ = write!(key, "|user:{id}");
                 }
-                None => match request.ip() {
-                    Some(ip) => {
-                        let _ = write!(key, "|ip:{ip}");
-                    }
-                    None => key.push_str("|ip:unknown"),
-                },
+                None => {
+                    let _ = write!(key, "|ip:{}", request.ip());
+                }
             },
         }
 
@@ -130,7 +134,10 @@ impl Middleware for Throttle {
         let mut counted: Vec<Bucket> = Vec::with_capacity(self.limits.len());
         let mut fewest: Option<Quota> = None;
         for &limit in &self.limits {
-            match Bucket::new(&key, limit).attempt().await? {
+            match Bucket::new(&format!("{key}|per:{}", limit.millis()), limit)
+                .attempt()
+                .await?
+            {
                 Ok((quota, bucket)) => {
                     counted.push(bucket);
                     if fewest.is_none_or(|fewest| quota.remaining() < fewest.remaining()) {

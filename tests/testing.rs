@@ -1,4 +1,4 @@
-use crate::support::received_cookie;
+use crate::support::{failure, received_cookie};
 
 use std::panic::AssertUnwindSafe;
 
@@ -11,7 +11,7 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::client::Attachment;
 use laravel::http::{Json, MiddlewareConfig, Redirect, Request, Response};
 use laravel::queue::Queueable;
-use laravel::testing::MakesHttpRequests;
+use laravel::testing::{MakesHttpRequests, TestResponse};
 use laravel::time::{Timestamp, ToSpan};
 use laravel::validation::InvalidInput;
 use rstest::rstest;
@@ -111,6 +111,42 @@ fn app() -> Application {
                             .map(|name| format!("{name}={}", request.cookie(name).unwrap_or_default()))
                             .join(" ")
                     });
+                    route.post("/back", || async { Redirect::back() });
+                    route.post("/back/invalid", |request: Request| async move {
+                        Redirect::back()
+                            .with_errors(
+                                InvalidInput::new().with("email", "The email field must be a valid email address."),
+                            )
+                            .with_input(request.all())
+                    });
+                    route.get("/redirect/signed", || async {
+                        laravel::Result::<_>::Ok(Redirect::to(laravel::url::signed_route(home, ())?))
+                    });
+                    route.get("/redirect/expiring", || async {
+                        laravel::Result::<_>::Ok(Redirect::to(laravel::url::temporary_signed_route(
+                            home,
+                            1.minute(),
+                            (),
+                        )?))
+                    });
+                    route.get("/redirect/forged", || async { Redirect::to("/?signature=forged") });
+                    route.post("/cart", |request: Request| async move {
+                        request.session()?.put("cart", json!([7, 9]));
+                        laravel::Result::<_>::Ok("added")
+                    });
+                    route.get("/status/{code}", |request: Request| async move {
+                        let code: u16 = request.route("code").unwrap().parse().unwrap();
+                        http::StatusCode::from_u16(code).unwrap()
+                    });
+                    route.get("/no-content-with-body", || async {
+                        (http::StatusCode::NO_CONTENT, "unexpected")
+                    });
+                    route.get("/download", || async {
+                        laravel::http::Download::new("Résumé 2026.pdf", "%PDF")
+                    });
+                    route.get("/inline", || async {
+                        Response::new("%PDF").with_header("content-disposition", "inline; filename=\"r.pdf\"")
+                    });
                     route.domain("admin.example.com").group(|route| {
                         route.get("/admin", || async { "admin" });
                     });
@@ -127,6 +163,15 @@ fn app() -> Application {
                         Response::new("set").with_cookie(Cookie::new("theme", "dark").expires(laravel::now() + 1.day()))
                     });
                     route.get("/cookies/theme", theme);
+                    route.get("/users", || async {
+                        Json(json!({
+                            "data": [
+                                { "id": 1, "name": "Taylor", "team": { "id": 7, "name": "Laravel" } },
+                                { "id": 2, "name": "Abigail", "team": null },
+                            ],
+                            "meta": { "total": 2, "next": null },
+                        }))
+                    });
                     route.get("/broken", broken);
                     route.post("/invalid", || async {
                         let errors = json!({ "email": ["The email field must be a valid email address."] });
@@ -153,17 +198,6 @@ fn app() -> Application {
             middleware.trust_proxies(["10.0.0.0/8"]);
         })
         .create()
-}
-
-#[track_caller]
-fn failure(assertion: impl FnOnce()) -> String {
-    let panic = std::panic::catch_unwind(AssertUnwindSafe(assertion)).expect_err("the assertion should fail");
-
-    panic
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| panic.downcast_ref::<&str>().map(ToString::to_string))
-        .unwrap_or_default()
 }
 
 #[rstest]
@@ -1107,4 +1141,499 @@ async fn failures_show_short_bodies_whole_and_cut_long_ones_at_a_character() {
         long.assert_not_found();
     });
     assert!(message.ends_with("é…"), "{message}");
+}
+
+#[rstest]
+#[case::accepted(202, TestResponse::assert_accepted)]
+#[case::moved_permanently(301, TestResponse::assert_moved_permanently)]
+#[case::found(302, TestResponse::assert_found)]
+#[case::not_modified(304, TestResponse::assert_not_modified)]
+#[case::temporary_redirect(307, TestResponse::assert_temporary_redirect)]
+#[case::permanent_redirect(308, TestResponse::assert_permanent_redirect)]
+#[case::bad_request(400, TestResponse::assert_bad_request)]
+#[case::payment_required(402, TestResponse::assert_payment_required)]
+#[case::not_acceptable(406, TestResponse::assert_not_acceptable)]
+#[case::request_timeout(408, TestResponse::assert_request_timeout)]
+#[case::conflict(409, TestResponse::assert_conflict)]
+#[case::gone(410, TestResponse::assert_gone)]
+#[case::unsupported_media_type(415, TestResponse::assert_unsupported_media_type)]
+#[case::failed_dependency(424, TestResponse::assert_failed_dependency)]
+#[case::too_many_requests(429, TestResponse::assert_too_many_requests)]
+#[case::internal_server_error(500, TestResponse::assert_internal_server_error)]
+#[case::service_unavailable(503, TestResponse::assert_service_unavailable)]
+#[tokio::test]
+async fn status_shortcuts_assert_their_status_and_no_other(
+    #[case] status: u16,
+    #[case] assertion: for<'a> fn(&'a TestResponse) -> &'a TestResponse,
+) {
+    let app = app();
+
+    assertion(&app.get(format!("/status/{status}")).await);
+    let neighbour = app.get(format!("/status/{}", status + 1)).await;
+    let message = failure(|| {
+        assertion(&neighbour);
+    });
+
+    assert!(message.starts_with(&format!("expected status {status}")), "{message}");
+}
+
+#[rstest]
+#[case::successful(TestResponse::assert_successful, &[200, 204, 299], &[199, 302, 404])]
+#[case::client_error(TestResponse::assert_client_error, &[400, 422, 499], &[399, 500])]
+#[case::server_error(TestResponse::assert_server_error, &[500, 503, 599], &[499, 200])]
+#[tokio::test]
+async fn status_classes_assert_any_status_in_their_range(
+    #[case] assertion: for<'a> fn(&'a TestResponse) -> &'a TestResponse,
+    #[case] inside: &[u16],
+    #[case] outside: &[u16],
+) {
+    let app = app();
+
+    for status in inside {
+        assertion(&app.get(format!("/status/{status}")).await);
+    }
+    for status in outside {
+        let response = app.get(format!("/status/{status}")).await;
+        let message = failure(|| {
+            assertion(&response);
+        });
+        assert!(message.contains(&format!("status, got {status}")), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn no_content_needs_an_empty_body() {
+    let app = app();
+
+    app.get("/status/204").await.assert_no_content();
+    let with_body = app.get("/no-content-with-body").await;
+    let message = failure(|| {
+        with_body.assert_no_content();
+    });
+
+    assert!(
+        message.starts_with("expected no content, but the body isn't empty"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn redirects_back_go_to_the_page_the_request_came_from() {
+    let app = app();
+
+    app.post("/back")
+        .from("/posts/1/edit")
+        .await
+        .assert_found()
+        .assert_redirect_back();
+    app.post("/back")
+        .from("http://localhost/posts?page=2")
+        .await
+        .assert_redirect_back_without_errors()
+        .assert_redirect_contains("page=2");
+
+    let elsewhere = app.get("/redirect/slash").from("/posts/1/edit").await;
+    let other_page = failure(|| {
+        elsewhere.assert_redirect_back();
+    });
+    let without_referer = app.post("/back").await;
+    let unknown = failure(|| {
+        without_referer.assert_redirect_back();
+    });
+    let not_containing = failure(|| {
+        elsewhere.assert_redirect_contains("edit");
+    });
+
+    assert!(
+        other_page
+            .contains("expected a redirect to http://localhost/posts/1/edit, but it redirects to http://localhost/"),
+        "{other_page}"
+    );
+    assert!(unknown.contains("send it `from` the page"), "{unknown}");
+    assert!(not_containing.contains("a URL containing `edit`"), "{not_containing}");
+}
+
+#[tokio::test]
+async fn redirects_back_with_errors_flash_the_errors_and_the_input() {
+    let response = app()
+        .post("/back/invalid")
+        .from("/sign-up")
+        .form([("email", "taylor"), ("name", "Taylor"), ("password", "secret")])
+        .await;
+
+    response
+        .assert_redirect_back_with_errors(&["email"])
+        .assert_session_has_input("email", "taylor")
+        .assert_session_has_input("name", "Taylor")
+        .assert_session_missing_input("password");
+    let without_errors = failure(|| {
+        response.assert_redirect_back_without_errors();
+    });
+    let other_field = failure(|| {
+        response.assert_redirect_back_with_errors(&["name"]);
+    });
+    let other_input = failure(|| {
+        response.assert_session_has_input("email", "abigail");
+    });
+    let flashed_input = failure(|| {
+        response.assert_session_missing_input("name");
+    });
+
+    assert!(
+        without_errors.contains("unexpected validation errors for `email`"),
+        "{without_errors}"
+    );
+    assert!(
+        other_field.contains("expected validation errors for `name`"),
+        "{other_field}"
+    );
+    assert!(
+        other_input.contains(r#"expected the old input `email` to be "abigail", but it's "taylor""#),
+        "{other_input}"
+    );
+    assert!(
+        flashed_input.contains(r#"expected no old input `name`, but it's "Taylor""#),
+        "{flashed_input}"
+    );
+}
+
+#[tokio::test]
+async fn signed_redirects_need_a_valid_unexpired_signature() {
+    let app = app();
+
+    app.get("/redirect/signed")
+        .await
+        .assert_redirect_to_signed_route(home, ());
+    let expiring = app.get("/redirect/expiring").await;
+    expiring.assert_redirect_to_signed_route(home, ());
+
+    app.travel(2.minutes());
+    let expired = failure(|| {
+        expiring.assert_redirect_to_signed_route(home, ());
+    });
+    let forged = app.get("/redirect/forged").await;
+    let invalid = failure(|| {
+        forged.assert_redirect_to_signed_route(home, ());
+    });
+    let unsigned = app.get("/redirect/route").await;
+    let missing = failure(|| {
+        unsigned.assert_redirect_to_signed_route(home, ());
+    });
+
+    assert!(expired.contains("but its signature is expired"), "{expired}");
+    assert!(invalid.contains("but its signature is invalid"), "{invalid}");
+    assert!(missing.contains("but its signature is invalid"), "{missing}");
+}
+
+#[tokio::test]
+async fn signed_redirects_must_go_to_the_given_route() {
+    let response = app().get("/redirect/signed").await;
+
+    let message = failure(|| {
+        response.assert_redirect_to_signed_route(created, ());
+    });
+
+    assert!(
+        message.contains("expected a redirect to a signed URL of http://localhost/posts/1, but"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn headers_are_asserted_present_or_by_part_of_their_value() {
+    let response = app().get("/api/list").await;
+
+    response
+        .assert_header_present("content-type")
+        .assert_header_contains("content-type", "json");
+    let absent = failure(|| {
+        response.assert_header_present("x-powered-by");
+    });
+    let other_value = failure(|| {
+        response.assert_header_contains("content-type", "html");
+    });
+
+    assert!(absent.contains("expected a `x-powered-by` header"), "{absent}");
+    assert!(
+        other_value.contains("expected the `content-type` header to contain `html`, but it's `application/json`"),
+        "{other_value}"
+    );
+}
+
+#[tokio::test]
+async fn downloads_are_asserted_by_their_exact_file_name() {
+    let app = app();
+
+    let download = app.get("/download").await;
+    download.assert_ok().assert_download("Résumé 2026.pdf");
+    let other_name = failure(|| {
+        download.assert_download("Resume 2026.pdf");
+    });
+    let inline = app.get("/inline").await;
+    let not_a_download = failure(|| {
+        inline.assert_download("r.pdf");
+    });
+    let page = app.get("/").await;
+    let no_disposition = failure(|| {
+        page.assert_download("r.pdf");
+    });
+
+    assert!(
+        other_name.contains("but it downloads `Résumé 2026.pdf`"),
+        "{other_name}"
+    );
+    assert!(
+        not_a_download.contains(r#"its `content-disposition` is `inline; filename="r.pdf"`"#),
+        "{not_a_download}"
+    );
+    assert!(
+        no_disposition.contains("the response has no `content-disposition` header"),
+        "{no_disposition}"
+    );
+}
+
+#[tokio::test]
+async fn cookies_are_asserted_set_or_not_set_whatever_their_value() {
+    let app = app();
+    let set = app.get("/cookies/set").await;
+    let forgotten = app.get("/api/cookies/forget").await;
+    let page = app.get("/").await;
+
+    set.assert_cookie_present("theme");
+    page.assert_cookie_missing("theme");
+    let removed = failure(|| {
+        forgotten.assert_cookie_present("theme");
+    });
+    let removing = failure(|| {
+        forgotten.assert_cookie_missing("theme");
+    });
+    let setting = failure(|| {
+        set.assert_cookie_missing("theme");
+    });
+
+    assert!(
+        removed.contains("set the `theme` cookie, but it removes it"),
+        "{removed}"
+    );
+    assert!(
+        removing.contains("not to set the `theme` cookie, but it removes it"),
+        "{removing}"
+    );
+    assert!(
+        setting.contains("not to set the `theme` cookie, but it sets it"),
+        "{setting}"
+    );
+}
+
+#[tokio::test]
+async fn session_values_are_asserted_present_or_by_a_check() {
+    let response = app().post("/cart").await;
+
+    response
+        .assert_session_present("cart")
+        .assert_session_present("cart.1")
+        .assert_session_where("cart", |cart: Vec<u64>| cart == [7, 9]);
+    let missing = failure(|| {
+        response.assert_session_present("coupon");
+    });
+    let failing = failure(|| {
+        response.assert_session_where("cart", |cart: Vec<u64>| cart.contains(&8));
+    });
+    let other_type = failure(|| {
+        response.assert_session_where("cart", |_: String| true);
+    });
+
+    assert!(missing.contains("expected the session to have `coupon`"), "{missing}");
+    assert!(
+        failing.contains("expected the session's `cart` to pass the check, but it's [7,9]"),
+        "{failing}"
+    );
+    assert!(other_type.contains("string::String`, but it's [7,9]"), "{other_type}");
+}
+
+#[tokio::test]
+async fn errors_are_asserted_not_reported_by_type() {
+    let response = app().get("/redirect/reporting").await;
+
+    response.assert_not_reported::<std::fmt::Error>();
+    let message = failure(|| {
+        response.assert_not_reported::<std::io::Error>();
+    });
+
+    assert!(
+        message.contains("io::error::Error` to be reported, but `the mail server is down` was"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn json_paths_are_asserted_missing_or_by_a_check() {
+    let response = app().get("/api/users").await;
+
+    response
+        .assert_json_path_where("meta.total", |total: u64| total == 2)
+        .assert_json_path_where("data.1.team", |team: Option<Value>| team.is_none())
+        .assert_json_path_where("", |_: serde_json::Map<String, Value>| true)
+        .assert_json_missing_path("data.2")
+        .assert_json_missing_path("data.0.password");
+    let null = failure(|| {
+        response.assert_json_missing_path("meta.next");
+    });
+    let failing = failure(|| {
+        response.assert_json_path_where("data.0.name", |name: String| name == "Abigail");
+    });
+    let missing = failure(|| {
+        response.assert_json_path_where("data.0.email", |_: String| true);
+    });
+
+    assert!(
+        null.contains("expected the JSON response to have no `meta.next`, but it's null"),
+        "{null}"
+    );
+    assert!(
+        failing.contains(r#"`data.0.name` of the JSON response to pass the check, but it's "Taylor""#),
+        "{failing}"
+    );
+    assert!(
+        missing.contains("`data.0.email` of the JSON response to pass the check, but it's missing"),
+        "{missing}"
+    );
+}
+
+#[rstest]
+#[case::nested_object(json!({ "name": "Laravel" }), true)]
+#[case::list_item(json!({ "id": 2, "name": "Abigail" }), true)]
+#[case::part_of_an_item(json!({ "name": "Taylor", "team": { "id": 7 } }), true)]
+#[case::nested_value(json!(7), true)]
+#[case::values_from_two_items(json!({ "id": 1, "name": "Abigail" }), false)]
+#[case::other_value(json!({ "name": "Jess" }), false)]
+#[tokio::test]
+async fn json_fragments_are_found_anywhere(#[case] fragment: Value, #[case] found: bool) {
+    let response = app().get("/api/users").await;
+
+    if found {
+        response.assert_json_fragment(&fragment);
+        let message = failure(|| {
+            response.assert_json_missing(&fragment);
+        });
+        assert!(
+            message.contains("expected the JSON response not to contain the fragment"),
+            "{message}"
+        );
+    } else {
+        response.assert_json_missing(&fragment);
+        let message = failure(|| {
+            response.assert_json_fragment(&fragment);
+        });
+        assert!(
+            message.contains("expected the JSON response to contain the fragment"),
+            "{message}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn json_missing_names_where_it_found_the_fragment() {
+    let response = app().get("/api/users").await;
+
+    let message = failure(|| {
+        response.assert_json_missing(json!({ "name": "Laravel" }));
+    });
+
+    assert!(message.contains("but `data.0.team` contains it"), "{message}");
+}
+
+#[tokio::test]
+async fn json_structures_name_keys_with_wildcards_for_items() {
+    let response = app().get("/api/users").await;
+
+    response
+        .assert_json_structure(json!({ "data": { "*": ["id", "name", "team"] }, "meta": ["total"] }))
+        .assert_exact_json_structure(json!({ "data": { "*": ["id", "name", "team"] }, "meta": ["total", "next"] }));
+    let missing_in_an_item = failure(|| {
+        response.assert_json_structure(json!({ "data": { "*": { "team": ["id"] } } }));
+    });
+    let missing_key = failure(|| {
+        response.assert_json_structure(json!(["data", "links"]));
+    });
+    let extra_key = failure(|| {
+        response.assert_exact_json_structure(json!({ "data": { "*": ["id", "name"] }, "meta": ["total", "next"] }));
+    });
+
+    assert!(
+        missing_in_an_item.contains("but `data.1.team` is null, not an object with `id`"),
+        "{missing_in_an_item}"
+    );
+    assert!(missing_key.contains("but `links` is missing"), "{missing_key}");
+    assert!(extra_key.contains("but it has `data.0.team` too"), "{extra_key}");
+}
+
+#[tokio::test]
+async fn fluent_json_asserts_on_every_key_unless_told_to_allow_others() {
+    let response = app().get("/api/users").await;
+
+    response.assert_json_matches(|json| {
+        json.has_count("data", 2)
+            .has_count_in("data", 1..=3)
+            .first("data", |user| {
+                user.equals("id", 1)
+                    .equals("name", "Taylor")
+                    .missing("password")
+                    .scope("team", |team| {
+                        team.equals("name", "Laravel").satisfies("id", |id: u64| id == 7)
+                    })
+            })
+            .each("data", |user| user.satisfies("id", |id: u64| id > 0).has("team").etc())
+            .scope("meta", |meta| meta.equals("total", 2).has("next"))
+    });
+    let unexpected_root = failure(|| {
+        response.assert_json_matches(|json| json.has("data"));
+    });
+    let unexpected_in_scope = failure(|| {
+        response.assert_json_matches(|json| json.first("data", |user| user.has("id").has("name")).etc());
+    });
+
+    assert!(
+        unexpected_root.contains("unexpected keys in the JSON: `meta`. Assert on them, or call `etc()` to allow them"),
+        "{unexpected_root}"
+    );
+    assert!(
+        unexpected_in_scope.contains("unexpected keys in `data.0`: `data.0.team`"),
+        "{unexpected_in_scope}"
+    );
+}
+
+#[tokio::test]
+async fn fluent_json_failures_name_the_full_path() {
+    let response = app().get("/api/users").await;
+
+    let wrong_value = failure(|| {
+        response.assert_json_matches(|json| json.each("data", |user| user.equals("name", "Taylor").etc()).etc());
+    });
+    let not_missing = failure(|| {
+        response.assert_json_matches(|json| json.scope("meta", |meta| meta.missing("next").etc()).etc());
+    });
+    let wrong_count = failure(|| {
+        response.assert_json_matches(|json| json.has_count("data", 3).etc());
+    });
+    let not_contained = failure(|| {
+        response.assert_json_matches(|json| json.contains("data", json!({ "id": 3 })).etc());
+    });
+
+    assert!(
+        wrong_value.contains(r#"expected `data.1.name` to be "Taylor", but it's "Abigail""#),
+        "{wrong_value}"
+    );
+    assert!(
+        not_missing.contains("expected the JSON to have no `meta.next`, but it's null"),
+        "{not_missing}"
+    );
+    assert!(
+        wrong_count.contains("expected `data` to have 3 items, but it has 2"),
+        "{wrong_count}"
+    );
+    assert!(
+        not_contained.contains(r#"expected `data` to contain {"id":3}"#),
+        "{not_contained}"
+    );
 }

@@ -308,7 +308,7 @@ async fn parameters_can_be_renamed_by_the_modules_spelling() {
     .create();
 
     let uris: Vec<&str> = app.routes().iter().map(|route| route.uri.as_str()).collect();
-    assert_eq!(uris, ["/blog-posts/{post}"]);
+    assert_eq!(uris, ["/blog-posts/{post}", "/_workflow/resume"]);
 }
 
 #[tokio::test]
@@ -324,7 +324,10 @@ async fn parameters_of_underscored_names_can_be_renamed_by_either_spelling() {
     .create();
 
     let uris: Vec<&str> = app.routes().iter().map(|route| route.uri.as_str()).collect();
-    assert_eq!(uris, ["/blog_posts/{post}", "/draft_posts/{draft}"]);
+    assert_eq!(
+        uris,
+        ["/blog_posts/{post}", "/draft_posts/{draft}", "/_workflow/resume"]
+    );
 }
 
 #[test]

@@ -1,4 +1,4 @@
-# Task scheduling
+# Task Scheduling
 
 - [Introduction](#introduction)
 - [Defining schedules](#defining-schedules)
@@ -350,7 +350,7 @@ While a task runs, every log line it writes carries the task's description as th
 <a name="scheduling-from-packages"></a>
 ## Scheduling from packages
 
-A package may ship tasks of its own, such as a report it generates every morning. It schedules them from its [service provider's](providers.md) `register` method:
+A package may ship tasks of its own, such as a report it generates every morning. It schedules them from its [service provider's](packages.md#service-providers) `register` method:
 
 ```rust
 use laravel::container::Registrar;

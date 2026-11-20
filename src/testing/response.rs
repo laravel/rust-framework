@@ -9,20 +9,41 @@ use bytes::Bytes;
 use cookie::time::OffsetDateTime;
 use http::{HeaderMap, StatusCode, header};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use super::find_error;
-use super::json::{Match, descend, difference, pretty, sorted};
+use super::json::{AssertableJson, Match, descend, difference, find_fragment, pretty, sorted, structure_difference};
 use crate::error::Error;
 use crate::exceptions::Handled;
 use crate::foundation::Application;
 use crate::html::escape;
 use crate::http::IntoStatusCode;
 use crate::routing::{HandlerId, RouteHandler};
-use crate::url::RouteParams;
+use crate::url::{InvalidSignature, RouteParams};
 use crate::view::RenderedView;
 
 const SUMMARY_LENGTH: usize = 2000;
+
+/// The session key that holds the input flashed for the next page.
+const OLD_INPUT: &str = "_old_input";
+
+/// Methods that each assert one status code, with the doc comment's first line as their summary.
+macro_rules! status_assertions {
+    ($($(#[$doc:meta])* $name:ident => $status:literal;)*) => {
+        $(
+            $(#[$doc])*
+            ///
+            /// # Panics
+            ///
+            /// Panics when the assertion fails.
+            #[track_caller]
+            pub fn $name(&self) -> &Self {
+                self.assert_status($status)
+            }
+        )*
+    };
+}
 
 /// The application's response to a [`TestRequest`](super::TestRequest), with assertions.
 ///
@@ -50,6 +71,8 @@ pub struct TestResponse {
     pub(super) application: Application,
     pub(super) root: String,
     pub(super) path: String,
+    /// The request's `Referer`, the page [`assert_redirect_back`](Self::assert_redirect_back) expects.
+    pub(super) referer: Option<String>,
     pub(super) status: StatusCode,
     pub(super) headers: HeaderMap,
     pub(super) body: Bytes,
@@ -187,6 +210,45 @@ impl TestResponse {
         self
     }
 
+    /// Assert that the response sets a cookie, with any value, and doesn't remove it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
+    #[track_caller]
+    pub fn assert_cookie_present(&self, name: &str) -> &Self {
+        let cookie = self.set_cookies().find(|cookie| cookie.name() == name);
+        assert!(
+            cookie.as_ref().is_some_and(|cookie| !self.removes(cookie)),
+            "expected the response to set the `{name}` cookie, but {}\n\n{}",
+            if cookie.is_some() {
+                "it removes it"
+            } else {
+                "it doesn't set it"
+            },
+            self.summary()
+        );
+        self
+    }
+
+    /// Assert that the response doesn't set a cookie. A response that removes the cookie sets
+    /// it, so use [`assert_cookie_expired`](Self::assert_cookie_expired) for that.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
+    #[track_caller]
+    pub fn assert_cookie_missing(&self, name: &str) -> &Self {
+        if let Some(cookie) = self.set_cookies().find(|cookie| cookie.name() == name) {
+            panic!(
+                "expected the response not to set the `{name}` cookie, but it {}\n\n{}",
+                if self.removes(&cookie) { "removes it" } else { "sets it" },
+                self.summary()
+            );
+        }
+        self
+    }
+
     fn plaintext(&self, cookie: &cookie::Cookie<'_>) -> String {
         let decrypted = self
             .application
@@ -233,94 +295,113 @@ impl TestResponse {
         self
     }
 
-    /// Assert a `200 OK`.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the assertion fails.
-    #[track_caller]
-    pub fn assert_ok(&self) -> &Self {
-        self.assert_status(200)
+    status_assertions! {
+        /// Assert a `200 OK`.
+        assert_ok => 200;
+        /// Assert a `201 Created`.
+        assert_created => 201;
+        /// Assert a `202 Accepted`.
+        assert_accepted => 202;
+        /// Assert a `301 Moved Permanently`.
+        assert_moved_permanently => 301;
+        /// Assert a `302 Found`, the status of [`Redirect::to`](crate::http::Redirect::to).
+        assert_found => 302;
+        /// Assert a `304 Not Modified`.
+        assert_not_modified => 304;
+        /// Assert a `307 Temporary Redirect`.
+        assert_temporary_redirect => 307;
+        /// Assert a `308 Permanent Redirect`.
+        assert_permanent_redirect => 308;
+        /// Assert a `400 Bad Request`.
+        assert_bad_request => 400;
+        /// Assert a `401 Unauthorized`.
+        assert_unauthorized => 401;
+        /// Assert a `402 Payment Required`.
+        assert_payment_required => 402;
+        /// Assert a `403 Forbidden`.
+        assert_forbidden => 403;
+        /// Assert a `404 Not Found`.
+        assert_not_found => 404;
+        /// Assert a `405 Method Not Allowed`.
+        assert_method_not_allowed => 405;
+        /// Assert a `406 Not Acceptable`.
+        assert_not_acceptable => 406;
+        /// Assert a `408 Request Timeout`.
+        assert_request_timeout => 408;
+        /// Assert a `409 Conflict`.
+        assert_conflict => 409;
+        /// Assert a `410 Gone`.
+        assert_gone => 410;
+        /// Assert a `415 Unsupported Media Type`.
+        assert_unsupported_media_type => 415;
+        /// Assert a `422 Unprocessable Content`.
+        assert_unprocessable => 422;
+        /// Assert a `424 Failed Dependency`.
+        assert_failed_dependency => 424;
+        /// Assert a `429 Too Many Requests`.
+        assert_too_many_requests => 429;
+        /// Assert a `500 Internal Server Error`.
+        assert_internal_server_error => 500;
+        /// Assert a `503 Service Unavailable`.
+        assert_service_unavailable => 503;
     }
 
-    /// Assert a `201 Created`.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the assertion fails.
-    #[track_caller]
-    pub fn assert_created(&self) -> &Self {
-        self.assert_status(201)
-    }
-
-    /// Assert a `204 No Content`.
+    /// Assert a `204 No Content` with an empty body.
     ///
     /// # Panics
     ///
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_no_content(&self) -> &Self {
-        self.assert_status(204)
+        self.assert_status(204);
+        assert!(
+            self.body.is_empty(),
+            "expected no content, but the body isn't empty\n\n{}",
+            self.summary()
+        );
+        self
     }
 
-    /// Assert a `401 Unauthorized`.
+    /// Assert a successful status, meaning any `2xx`.
     ///
     /// # Panics
     ///
     /// Panics when the assertion fails.
     #[track_caller]
-    pub fn assert_unauthorized(&self) -> &Self {
-        self.assert_status(401)
+    pub fn assert_successful(&self) -> &Self {
+        self.assert_status_class(self.status.is_success(), "a successful")
     }
 
-    /// Assert a `403 Forbidden`.
+    /// Assert a client error, meaning any `4xx`.
     ///
     /// # Panics
     ///
     /// Panics when the assertion fails.
     #[track_caller]
-    pub fn assert_forbidden(&self) -> &Self {
-        self.assert_status(403)
+    pub fn assert_client_error(&self) -> &Self {
+        self.assert_status_class(self.status.is_client_error(), "a client error")
     }
 
-    /// Assert a `404 Not Found`.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the assertion fails.
-    #[track_caller]
-    pub fn assert_not_found(&self) -> &Self {
-        self.assert_status(404)
-    }
-
-    /// Assert a `405 Method Not Allowed`.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the assertion fails.
-    #[track_caller]
-    pub fn assert_method_not_allowed(&self) -> &Self {
-        self.assert_status(405)
-    }
-
-    /// Assert a `422 Unprocessable Content`.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the assertion fails.
-    #[track_caller]
-    pub fn assert_unprocessable(&self) -> &Self {
-        self.assert_status(422)
-    }
-
-    /// Assert a `500 Internal Server Error`.
+    /// Assert a server error, meaning any `5xx`. For a `500` only, use
+    /// [`assert_internal_server_error`](Self::assert_internal_server_error).
     ///
     /// # Panics
     ///
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_server_error(&self) -> &Self {
-        self.assert_status(500)
+        self.assert_status_class(self.status.is_server_error(), "a server error")
+    }
+
+    #[track_caller]
+    fn assert_status_class(&self, matches: bool, class: &str) -> &Self {
+        assert!(
+            matches,
+            "expected {class} status, got {}\n\n{}",
+            self.status,
+            self.summary()
+        );
+        self
     }
 
     /// Assert a redirect, meaning a `3xx` status with a `location` header.
@@ -377,13 +458,152 @@ impl TestResponse {
     where
         H: RouteHandler<T>,
     {
+        self.assert_redirect_to(&self.route_url(handler, parameters))
+    }
+
+    #[track_caller]
+    fn route_url<H, T>(&self, handler: H, parameters: impl RouteParams) -> String
+    where
+        H: RouteHandler<T>,
+    {
         let routes = self.application.routes();
-        let expected = match routes.destination(HandlerId::of(handler), parameters.into_params(), &self.root) {
+        match routes.destination(HandlerId::of(handler), parameters.into_params(), &self.root) {
             Ok(destination) => destination.url(),
             Err(error) => panic!("{error}"),
+        }
+    }
+
+    /// Assert a redirect whose `location` contains the text, such as a query parameter.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
+    #[track_caller]
+    pub fn assert_redirect_contains(&self, text: &str) -> &Self {
+        self.assert_redirect();
+
+        let location = self.header("location").unwrap_or_default();
+        assert!(
+            location.contains(text),
+            "expected a redirect to a URL containing `{text}`, but it redirects to {location}\n\n{}",
+            self.summary()
+        );
+        self
+    }
+
+    /// Assert a redirect back to the page the request came from, as
+    /// [`Redirect::back`](crate::http::Redirect::back) gives. Send the request
+    /// [`from`](super::TestRequest::from) that page, so the test knows it.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.post("/profile")
+    ///     .from("/profile/edit")
+    ///     .form([("email", "not-an-email")])
+    ///     .await
+    ///     .assert_redirect_back()
+    ///     .assert_invalid(&["email"]);
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails, or the request has no `Referer` header.
+    #[track_caller]
+    pub fn assert_redirect_back(&self) -> &Self {
+        let Some(previous) = &self.referer else {
+            panic!(
+                "the request didn't say which page it came from: send it `from` the page, as in `app.post(\"/profile\").from(\"/profile/edit\")`\n\n{}",
+                self.summary()
+            );
         };
 
-        self.assert_redirect_to(&expected)
+        self.assert_redirect_to(previous)
+    }
+
+    /// Assert a redirect back, as [`assert_redirect_back`](Self::assert_redirect_back) does, with
+    /// a validation error in the session for each field, as
+    /// [`assert_invalid`](Self::assert_invalid) checks them.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails, or the request has no `Referer` header.
+    #[track_caller]
+    pub fn assert_redirect_back_with_errors(&self, fields: &[&str]) -> &Self {
+        self.assert_redirect_back().assert_invalid(fields)
+    }
+
+    /// Assert a redirect back, as [`assert_redirect_back`](Self::assert_redirect_back) does,
+    /// without any validation errors.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails, or the request has no `Referer` header.
+    #[track_caller]
+    pub fn assert_redirect_back_without_errors(&self) -> &Self {
+        self.assert_redirect_back().assert_valid(&[])
+    }
+
+    /// Assert a redirect to a [signed URL](crate::url::signed_route) of the route a handler
+    /// handles, filled in with `parameters`. The signature must be valid and, for a
+    /// [temporary](crate::url::temporary_signed_route) URL, unexpired. The URLs compare as in
+    /// [`assert_redirect_to`](Self::assert_redirect_to), without the `expires` and `signature`
+    /// parameters.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails, or the route's URL can't be built, such as when the
+    /// handler doesn't handle exactly one route.
+    #[track_caller]
+    pub fn assert_redirect_to_signed_route<H, T>(&self, handler: H, parameters: impl RouteParams) -> &Self
+    where
+        H: RouteHandler<T>,
+    {
+        self.assert_redirect();
+
+        let location = self.location().expect("a redirect has a location");
+        let signature = crate::routing::signed::verify(
+            &self.application.config().app,
+            &location.origin().ascii_serialization(),
+            location.path(),
+            location.query(),
+            &[],
+            self.application.clock().now(),
+        );
+        if let Err(invalid) = signature {
+            let problem = match invalid {
+                InvalidSignature::Expired => "expired",
+                InvalidSignature::Incorrect => "invalid",
+            };
+            panic!(
+                "expected a redirect to a signed URL, but its signature is {problem}: {location}\n\n{}",
+                self.summary()
+            );
+        }
+
+        let expected = self.route_url(handler, parameters);
+        let expected_url = self.root_url().and_then(|root| root.join(&expected).ok());
+        let unsigned_query: Vec<&str> = location
+            .query()
+            .unwrap_or_default()
+            .split('&')
+            .filter(|part| !part.is_empty() && !matches!(part.split('=').next(), Some("expires" | "signature")))
+            .collect();
+        let mut unsigned = location.clone();
+        unsigned.set_query(
+            Some(unsigned_query.join("&"))
+                .filter(|query| !query.is_empty())
+                .as_deref(),
+        );
+
+        assert!(
+            expected_url.as_ref() == Some(&unsigned),
+            "expected a redirect to a signed URL of {}, but it redirects to {location}\n\n{}",
+            expected_url.as_ref().map_or(expected.as_str(), Url::as_str),
+            self.summary()
+        );
+        self
     }
 
     pub(super) fn root_url(&self) -> Option<Url> {
@@ -423,6 +643,70 @@ impl TestResponse {
         if let Some(actual) = self.header(name) {
             panic!("expected no `{name}` header, but it's `{actual}`\n\n{}", self.summary());
         }
+        self
+    }
+
+    /// Assert that the response has a header, with any value.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
+    #[track_caller]
+    pub fn assert_header_present(&self, name: &str) -> &Self {
+        assert!(
+            self.headers.contains_key(name),
+            "expected a `{name}` header\n\n{}",
+            self.summary()
+        );
+        self
+    }
+
+    /// Assert that a header's value contains the text, such as `charset=utf-8` in a
+    /// `content-type`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
+    #[track_caller]
+    pub fn assert_header_contains(&self, name: &str, text: &str) -> &Self {
+        let actual = self.header(name);
+        assert!(
+            actual.is_some_and(|actual| actual.contains(text)),
+            "expected the `{name}` header to contain `{text}`, but it's {}\n\n{}",
+            actual.map_or_else(|| "missing".to_owned(), |actual| format!("`{actual}`")),
+            self.summary()
+        );
+        self
+    }
+
+    /// Assert that the response is a download, as [`File::download`](crate::http::File::download)
+    /// and [`Download`](crate::http::Download) send, of a file with this name.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.get("/invoices/1/download").await.assert_ok().assert_download("invoice-1.pdf");
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
+    #[track_caller]
+    pub fn assert_download(&self, name: &str) -> &Self {
+        let disposition = self.header("content-disposition");
+        let file_name = disposition.and_then(download_name);
+
+        assert!(
+            file_name.as_deref() == Some(name),
+            "expected a download of `{name}`, but {}\n\n{}",
+            match (disposition, file_name) {
+                (None, _) => "the response has no `content-disposition` header".to_owned(),
+                (Some(disposition), None) => format!("its `content-disposition` is `{disposition}`"),
+                (Some(_), Some(other)) => format!("it downloads `{other}`"),
+            },
+            self.summary()
+        );
         self
     }
 
@@ -532,7 +816,7 @@ impl TestResponse {
     /// Panics when the assertion fails, or the body isn't JSON.
     #[track_caller]
     pub fn assert_json(&self, expected: impl Serialize) -> &Self {
-        self.assert_json_matches(expected, Match::Contains)
+        self.assert_json_against(expected, Match::Contains)
     }
 
     /// Assert that the JSON body is exactly the given JSON, with no other keys or
@@ -543,7 +827,7 @@ impl TestResponse {
     /// Panics when the assertion fails, or the body isn't JSON.
     #[track_caller]
     pub fn assert_exact_json(&self, expected: impl Serialize) -> &Self {
-        self.assert_json_matches(expected, Match::Exact)
+        self.assert_json_against(expected, Match::Exact)
     }
 
     /// Assert that the JSON body is the given JSON, with lists in any order and
@@ -554,11 +838,11 @@ impl TestResponse {
     /// Panics when the assertion fails, or the body isn't JSON.
     #[track_caller]
     pub fn assert_similar_json(&self, expected: impl Serialize) -> &Self {
-        self.assert_json_matches(expected, Match::Similar)
+        self.assert_json_against(expected, Match::Similar)
     }
 
     #[track_caller]
-    fn assert_json_matches(&self, expected: impl Serialize, matching: Match) -> &Self {
+    fn assert_json_against(&self, expected: impl Serialize, matching: Match) -> &Self {
         let expected = serde_json::to_value(expected).expect("the expected JSON should serialize");
         let (actual, expected) = match matching {
             Match::Similar => (sorted(&self.json()), sorted(&expected)),
@@ -656,6 +940,213 @@ impl TestResponse {
             self.outline()
         );
         self
+    }
+
+    /// Assert that the value at a dot-notation path of the JSON body reads as a `T` that passes
+    /// the check. Name the type in the closure, as in `|total: u64| total > 10`.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.get("/api/users")
+    ///     .await
+    ///     .assert_json_path_where("meta.total", |total: u64| total > 10)
+    ///     .assert_json_path_where("data.0.email", |email: String| email.ends_with("@laravel.com"));
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when the body isn't JSON, or the value is missing, doesn't read as a `T`, or fails
+    /// the check.
+    #[track_caller]
+    pub fn assert_json_path_where<T: DeserializeOwned>(&self, path: &str, check: impl FnOnce(T) -> bool) -> &Self {
+        let actual = self.json();
+        self.assert_satisfies(&format!("`{path}` of the JSON response"), descend(&actual, path), check);
+        self
+    }
+
+    /// Assert that the JSON body has no value at a dot-notation path. A `null` is a value.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails, or the body isn't JSON.
+    #[track_caller]
+    pub fn assert_json_missing_path(&self, path: &str) -> &Self {
+        let actual = self.json();
+        if let Some(value) = descend(&actual, path) {
+            panic!(
+                "expected the JSON response to have no `{path}`, but it's {value}:\n{}\n\n{}",
+                pretty(&actual),
+                self.outline()
+            );
+        }
+        self
+    }
+
+    /// Assert that the given JSON appears anywhere in the JSON body: some object or list in it
+    /// contains the given JSON as [`assert_json`](Self::assert_json) matches it.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.get("/api/users")
+    ///     .await
+    ///     .assert_json_fragment(serde_json::json!({ "name": "Taylor", "role": "admin" }));
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails, or the body isn't JSON.
+    #[track_caller]
+    pub fn assert_json_fragment(&self, fragment: impl Serialize) -> &Self {
+        let fragment = serde_json::to_value(fragment).expect("the expected JSON should serialize");
+        let actual = self.json();
+
+        assert!(
+            find_fragment(&actual, &fragment, "").is_some(),
+            "expected the JSON response to contain the fragment:\n{}\n\nin:\n{}\n\n{}",
+            pretty(&fragment),
+            pretty(&actual),
+            self.outline()
+        );
+        self
+    }
+
+    /// Assert that the given JSON appears nowhere in the JSON body, the opposite of
+    /// [`assert_json_fragment`](Self::assert_json_fragment).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails, or the body isn't JSON.
+    #[track_caller]
+    pub fn assert_json_missing(&self, fragment: impl Serialize) -> &Self {
+        let fragment = serde_json::to_value(fragment).expect("the expected JSON should serialize");
+        let actual = self.json();
+
+        if let Some(path) = find_fragment(&actual, &fragment, "") {
+            let at = if path.is_empty() {
+                "the JSON".to_owned()
+            } else {
+                format!("`{path}`")
+            };
+            panic!(
+                "expected the JSON response not to contain the fragment:\n{}\n\nbut {at} contains it, in:\n{}\n\n{}",
+                pretty(&fragment),
+                pretty(&actual),
+                self.outline()
+            );
+        }
+        self
+    }
+
+    /// Assert that the JSON body has the keys a structure names, whatever their values. A list
+    /// in the structure names keys, an object names keys with the structure of their values,
+    /// and the key `*` gives the structure of every item of a list or object:
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.get("/api/users")
+    ///     .await
+    ///     .assert_json_structure(serde_json::json!({
+    ///         "data": { "*": ["id", "name", { "team": ["id", "name"] }] },
+    ///         "meta": ["total"],
+    ///     }));
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails, or the body isn't JSON.
+    #[track_caller]
+    pub fn assert_json_structure(&self, structure: impl Serialize) -> &Self {
+        self.assert_structure(structure, false)
+    }
+
+    /// Assert that the JSON body has exactly the keys a structure names, with no others, as in
+    /// [`assert_json_structure`](Self::assert_json_structure).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails, or the body isn't JSON.
+    #[track_caller]
+    pub fn assert_exact_json_structure(&self, structure: impl Serialize) -> &Self {
+        self.assert_structure(structure, true)
+    }
+
+    #[track_caller]
+    fn assert_structure(&self, structure: impl Serialize, exact: bool) -> &Self {
+        let structure = serde_json::to_value(structure).expect("the expected structure should serialize");
+        let actual = self.json();
+
+        if let Some(difference) = structure_difference(&actual, &structure, "", exact) {
+            panic!(
+                "expected the JSON response to have the structure:\n{}\n\nbut {difference}, in:\n{}\n\n{}",
+                pretty(&structure),
+                pretty(&actual),
+                self.outline()
+            );
+        }
+        self
+    }
+
+    /// Assert on the JSON body with [`AssertableJson`]'s methods, in a closure. The closure must
+    /// assert on every key or item at the top level, or call [`etc`](AssertableJson::etc) to allow
+    /// the others, so the test fails when the response gains a key it doesn't expect, such as a
+    /// password hash.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.get("/api/users/1").await.assert_json_matches(|json| {
+    ///     json.equals("id", 1)
+    ///         .equals("name", "Taylor")
+    ///         .missing("password")
+    ///         .scope("team", |team| team.has("id").etc())
+    /// });
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when the body isn't JSON, or an assertion fails.
+    #[track_caller]
+    pub fn assert_json_matches(
+        &self,
+        assertions: impl for<'a> FnOnce(&'a AssertableJson) -> &'a AssertableJson,
+    ) -> &Self {
+        AssertableJson::assert_root(self.json(), self.outline(), assertions);
+        self
+    }
+
+    #[track_caller]
+    fn assert_satisfies<T: DeserializeOwned>(
+        &self,
+        subject: &str,
+        value: Option<&Value>,
+        check: impl FnOnce(T) -> bool,
+    ) {
+        let Some(value) = value else {
+            panic!(
+                "expected {subject} to pass the check, but it's missing\n\n{}",
+                self.summary()
+            );
+        };
+        let read = serde_json::from_value(value.clone()).unwrap_or_else(|error| {
+            panic!(
+                "expected {subject} to read as `{}`, but it's {value}: {error}\n\n{}",
+                std::any::type_name::<T>(),
+                self.summary()
+            )
+        });
+
+        assert!(
+            check(read),
+            "expected {subject} to pass the check, but it's {value}\n\n{}",
+            self.summary()
+        );
     }
 
     /// Assert that the response is an Inertia page, returning it for
@@ -822,6 +1313,33 @@ impl TestResponse {
             actual.map_or_else(|| "missing".to_owned(), ToString::to_string),
             self.summary()
         );
+        self
+    }
+
+    /// Assert that the view's own data has a value at this dot-notation key, whatever it is.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
+    #[track_caller]
+    pub fn assert_view_present(&self, name: &str) -> &Self {
+        assert!(
+            self.view_data(name).is_some(),
+            "expected the view to have the data `{name}`\n\n{}",
+            self.summary()
+        );
+        self
+    }
+
+    /// Assert that a value of the view's own data reads as a `T` that passes the check. Name the
+    /// type in the closure, as in `|posts: Vec<Post>| posts.len() == 3`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the value is missing, doesn't read as a `T`, or fails the check.
+    #[track_caller]
+    pub fn assert_view_where<T: DeserializeOwned>(&self, name: &str, check: impl FnOnce(T) -> bool) -> &Self {
+        self.assert_satisfies(&format!("the view data `{name}`"), self.view_data(name), check);
         self
     }
 
@@ -1065,6 +1583,159 @@ impl TestResponse {
         self
     }
 
+    /// Assert that the session has a value for a key, whatever it is, as the request left the
+    /// session. Flashed values match too.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails, or the route has no session.
+    #[track_caller]
+    pub fn assert_session_present(&self, key: &str) -> &Self {
+        self.expect_session();
+        assert!(
+            self.session(key).is_some_and(|value| !value.is_null()),
+            "expected the session to have `{key}`\n\n{}",
+            self.summary()
+        );
+        self
+    }
+
+    /// Assert that a session value reads as a `T` that passes the check. Name the type in the
+    /// closure, as in `|cart: Vec<u64>| cart.contains(&7)`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the route has no session, or the value is missing, doesn't read as a `T`, or
+    /// fails the check.
+    #[track_caller]
+    pub fn assert_session_where<T: DeserializeOwned>(&self, key: &str, check: impl FnOnce(T) -> bool) -> &Self {
+        self.expect_session();
+        self.assert_satisfies(&format!("the session's `{key}`"), self.session(key), check);
+        self
+    }
+
+    /// Assert the old input that the response flashed for the next page's
+    /// [`old`](crate::http::Request::old), by dot-notation path, as
+    /// [`Redirect::with_input`](crate::http::Redirect::with_input) and a failed validation flash it.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.post("/sign-up")
+    ///     .form([("email", "taylor@laravel.com"), ("password", "short")])
+    ///     .await
+    ///     .assert_session_has_input("email", "taylor@laravel.com")
+    ///     .assert_session_missing_input("password");
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails, or the route has no session.
+    #[track_caller]
+    pub fn assert_session_has_input(&self, path: &str, expected: impl Serialize) -> &Self {
+        self.expect_session();
+        let expected = serde_json::to_value(expected).expect("the expected value should serialize");
+        let actual = self.session(&format!("{OLD_INPUT}.{path}"));
+        assert!(
+            actual == Some(&expected),
+            "expected the old input `{path}` to be {expected}, but it's {}\n\n{}",
+            actual.map_or_else(|| "missing".to_owned(), ToString::to_string),
+            self.summary()
+        );
+        self
+    }
+
+    /// Assert that the response flashed no old input at this dot-notation path, such as for a
+    /// password field.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails, or the route has no session.
+    #[track_caller]
+    pub fn assert_session_missing_input(&self, path: &str) -> &Self {
+        self.expect_session();
+        if let Some(actual) = self.session(&format!("{OLD_INPUT}.{path}")) {
+            panic!(
+                "expected no old input `{path}`, but it's {actual}\n\n{}",
+                self.summary()
+            );
+        }
+        self
+    }
+
+    /// Assert that a user is logged in to the session after the request, such as after a login
+    /// form. It reads the session the request left, so a request sent
+    /// [`acting_as`](super::TestRequest::acting_as) a user, which doesn't log them in to the
+    /// session, isn't logged in unless the handler logged them in.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.post("/login")
+    ///     .form([("email", "taylor@laravel.com"), ("password", "password")])
+    ///     .await
+    ///     .assert_redirect_to("/dashboard")
+    ///     .assert_authenticated();
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails, or the route has no session.
+    #[track_caller]
+    pub fn assert_authenticated(&self) -> &Self {
+        self.expect_session();
+        assert!(
+            self.logged_in_id().is_some(),
+            "expected a user to be logged in, but the session has none\n\n{}",
+            self.summary()
+        );
+        self
+    }
+
+    /// Assert that no user is logged in to the session after the request, such as after logging
+    /// out or a failed login.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails, or the route has no session.
+    #[track_caller]
+    pub fn assert_guest(&self) -> &Self {
+        self.expect_session();
+        if let Some(id) = self.logged_in_id() {
+            panic!(
+                "expected no user to be logged in, but the user with ID {id} is\n\n{}",
+                self.summary()
+            );
+        }
+        self
+    }
+
+    /// Assert that this user is logged in to the session after the request, by their
+    /// [`auth_id`](crate::auth::Authenticatable::auth_id).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails, or the route has no session.
+    #[track_caller]
+    pub fn assert_authenticated_as<U: crate::auth::Authenticatable>(&self, user: &U) -> &Self {
+        self.expect_session();
+        let expected = serde_json::to_value(user.auth_id()).expect("the user's ID should serialize");
+        let actual = self.logged_in_id();
+        assert!(
+            actual == Some(&expected),
+            "expected the user with ID {expected} to be logged in, but {}\n\n{}",
+            actual.map_or_else(|| "no user is".to_owned(), |id| format!("the user with ID {id} is")),
+            self.summary()
+        );
+        self
+    }
+
+    fn logged_in_id(&self) -> Option<&Value> {
+        self.session(crate::auth::USER_ID_KEY).filter(|id| !id.is_null())
+    }
+
     #[track_caller]
     fn expect_session(&self) {
         assert!(
@@ -1195,6 +1866,24 @@ impl TestResponse {
             std::any::type_name::<E>(),
             self.summary()
         );
+        self
+    }
+
+    /// Assert that no error of the given type was reported, such as an error the application
+    /// handles as an expected outcome. Errors of other types may have been.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
+    #[track_caller]
+    pub fn assert_not_reported<E: std::error::Error + Send + Sync + 'static>(&self) -> &Self {
+        if let Some(error) = self.reported().find(|error| find_error::<E>(error).is_some()) {
+            panic!(
+                "expected no `{}` to be reported, but `{error}` was\n\n{}",
+                std::any::type_name::<E>(),
+                self.summary()
+            );
+        }
         self
     }
 
@@ -1343,4 +2032,28 @@ fn find(body: &str, text: &str) -> Option<(usize, usize)> {
         body.find(text).map(|at| (at, text.len())),
     ];
     found.into_iter().flatten().min_by_key(|(at, _)| *at)
+}
+
+/// The file name in an `attachment` disposition: its exact `filename*` when it has one, or else
+/// its ASCII `filename`.
+fn download_name(disposition: &str) -> Option<String> {
+    let mut parts = disposition.split(';').map(str::trim);
+    if !parts.next()?.eq_ignore_ascii_case("attachment") {
+        return None;
+    }
+
+    let parameters: Vec<(&str, &str)> = parts.filter_map(|part| part.split_once('=')).collect();
+    let exact = parameters
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("filename*"))
+        .and_then(|(_, value)| value.strip_prefix("UTF-8''"))
+        .and_then(|name| percent_encoding::percent_decode_str(name).decode_utf8().ok());
+    if let Some(name) = exact {
+        return Some(name.into_owned());
+    }
+
+    parameters
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("filename"))
+        .map(|(_, value)| value.trim_matches('"').to_owned())
 }

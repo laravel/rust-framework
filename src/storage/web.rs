@@ -184,7 +184,7 @@ impl Disk {
         let url = format!("{base}/{}", encode(&path));
         if base.starts_with('/') {
             require_registered_mount(store, &url)?;
-            return Ok(format!("{}{url}", Context::expect("storage::Disk::url()").root()));
+            return Ok(format!("{}{url}", Context::expect("storage::Disk::url()").origin()));
         }
         Ok(url)
     }
@@ -270,7 +270,7 @@ async fn signed_request(store: &Store, path: &str, expires: SystemTime, upload: 
         let path = format!("{}/{}", mount.trim_end_matches('/'), encode(path));
         require_registered_mount(store, &path)?;
         let context = Context::expect("storage temporary URLs");
-        signed::sign_path(&context.config().app, context.root(), &format!("{path}?{query}"))?
+        signed::sign_path(&context.config().app, context.origin(), &format!("{path}?{query}"))?
     } else if let Some(name) = store.fake_without_mount() {
         crate::url::to(&format!("{}/{}?{query}", encode_segment(name), encode(path)))
     } else {
@@ -387,7 +387,7 @@ async fn serve_file(request: axum::extract::Request, disk: &str, public: bool, t
         app.signed_url_ignore.clear();
         signed::verify(
             &app,
-            context.root(),
+            context.origin(),
             request.uri().path(),
             request.uri().query(),
             &[],

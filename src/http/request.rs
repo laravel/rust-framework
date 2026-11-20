@@ -1,6 +1,6 @@
 use std::error::Error as StdError;
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use axum::body::Body;
@@ -24,7 +24,8 @@ use crate::routing::{CurrentRoute, Group, RouteHandler, signed};
 use crate::session::Session;
 use crate::str::Str;
 use crate::url::InvalidSignature;
-use crate::validation::PASSWORD_FIELDS;
+use crate::validation::messages::Message;
+use crate::validation::{InvalidInput, PASSWORD_FIELDS};
 
 static DEFAULT_CONFIG: LazyLock<Arc<Config>> = LazyLock::new(Arc::default);
 
@@ -429,31 +430,31 @@ impl Request {
 
     /// The URL without the query string, such as `https://example.com/users`.
     pub fn url(&self) -> String {
-        format!("{}{}", self.root(), self.path())
+        format!("{}{}", self.origin(), self.path())
     }
 
     /// The URL with the query string, such as `https://example.com/users?page=2`.
     pub fn full_url(&self) -> String {
         let path_and_query = self.uri().path_and_query().map_or("/", |path| path.as_str());
 
-        format!("{}{path_and_query}", self.root())
+        format!("{}{path_and_query}", self.origin())
     }
 
     /// The scheme and host, with any port, such as `https://example.com`, as a trusted proxy
     /// reports them.
-    pub fn root(&self) -> String {
-        root(self.headers(), self.uri())
+    pub fn origin(&self) -> String {
+        origin(self.headers(), self.uri())
     }
 
     /// The host the request was made to, without its port, such as
     /// `example.com`, as a trusted proxy reports it.
     pub fn host(&self) -> String {
-        crate::http::middleware::hosts::host_of(&self.root()).to_owned()
+        crate::http::middleware::hosts::host_of(&self.origin()).to_owned()
     }
 
     /// Whether the request was made over HTTPS, as a trusted proxy reports it.
     pub fn is_secure(&self) -> bool {
-        self.root().starts_with("https://")
+        self.origin().starts_with("https://")
     }
 
     /// The URL with the given query parameters added, replacing any with the same names, for
@@ -517,7 +518,7 @@ impl Request {
     pub(crate) fn validate_signature(&self, ignore: &[String]) -> std::result::Result<(), InvalidSignature> {
         signed::verify(
             &config_of(&self.parts.extensions).app,
-            &self.root(),
+            &self.origin(),
             self.path(),
             self.uri().query(),
             ignore,
@@ -552,13 +553,16 @@ impl Request {
 
     /// The client's IP address, as a [trusted proxy](crate::http::MiddlewareConfig::trust_proxies)
     /// reports it, or else the peer the server is talking to. An IPv4 address is IPv4, even when
-    /// a server listening on `::` sees it as IPv6, such as `::ffff:203.0.113.5`. `None` when the
-    /// server doesn't know the peer, as for a request built by hand.
-    pub fn ip(&self) -> Option<std::net::IpAddr> {
-        self.extension::<TrustedClient>().map(|client| client.0).or_else(|| {
-            self.extension::<ConnectInfo<SocketAddr>>()
-                .map(|info| info.0.ip().to_canonical())
-        })
+    /// a server listening on `::` sees it as IPv6, such as `::ffff:203.0.113.5`. `0.0.0.0` when
+    /// the server doesn't know the peer, as for a request built by hand.
+    pub fn ip(&self) -> IpAddr {
+        self.extension::<TrustedClient>()
+            .map(|client| client.0)
+            .or_else(|| {
+                self.extension::<ConnectInfo<SocketAddr>>()
+                    .map(|info| info.0.ip().to_canonical())
+            })
+            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
     }
 
     /// A cookie's value, as the browser sent it. On routes in the `web` group, values are already
@@ -718,6 +722,25 @@ impl Request {
     /// Fails as [`Auth::user`](crate::auth::Auth::user) does, or when no guard authenticates `U`.
     pub async fn user<U: crate::auth::Authenticatable>(&self) -> Result<Option<U>> {
         crate::auth::Auth::<U>::of(&self.parts).await?.user().await
+    }
+
+    /// Whether a user is logged in: one that a [request guard](crate::auth::RequestGuard)
+    /// authenticated, or else the session guard's. Unlike [`user`](Self::user), it doesn't need the
+    /// user's type.
+    ///
+    /// ```no_run
+    /// # async fn example(request: laravel::http::Request) -> laravel::Result<()> {
+    /// if request.authenticated().await? {
+    ///     // ...
+    /// }
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the session guard can't load the user, such as when its provider's query fails.
+    pub async fn authenticated(&self) -> Result<bool> {
+        Ok(crate::auth::request_user_id(self).await?.is_some())
     }
 
     /// Whether the policy method allows the request's user the action, as
@@ -1220,21 +1243,23 @@ impl Request {
                 .validate_input(input, Some(self))
                 .await
                 .map_err(ValidationError::Failed)?;
-            let decoded = self.files.decode(input, |input| {
-                let decode = |input: &Map<String, Value>| {
-                    super::typed::deserialize_input_with::<T>(input, &|path, message| {
-                        validation.decoding_message(path, message)
-                    })
-                };
-                if T::lenient() {
-                    validation.without_failed_fields(&rules, input, decode)
-                } else {
-                    let decoded = decode(input);
-                    validation.finish(decoded)
-                }
-            });
+            let decoded = std::cell::Cell::new(None);
+            decode_validated(
+                &self.files,
+                input,
+                &rules,
+                validation,
+                T::lenient(),
+                &|input, message| {
+                    decoded.set(Some(super::typed::deserialize_input_with::<T>(input, message)?));
+                    Ok(())
+                },
+            )
+            .map_err(|errors| ValidationError::Invalid(errors.for_form(T::form())))?;
 
-            decoded.map_err(|errors| ValidationError::Invalid(errors.for_form(T::form())))
+            Ok(decoded
+                .into_inner()
+                .unwrap_or_else(|| unreachable!("input that decodes sets the decoded value")))
         }
     }
 
@@ -1256,6 +1281,35 @@ impl Request {
         super::typed::deserialize_input(&self.input)
             .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
     }
+}
+
+/// The message for a value at a path that doesn't decode.
+type DecodingMessage<'a> = dyn Fn(&[String], &Message) -> String + 'a;
+
+/// Decodes input into a value that the caller keeps, given the message for a value that doesn't decode.
+type Decode<'a> = dyn Fn(&Map<String, Value>, &DecodingMessage<'_>) -> Result<(), InvalidInput> + 'a;
+
+/// Decode validated `input` with `decode`, which takes the input and the message for a value that
+/// doesn't decode. A lenient decode leaves out each field that failed. It names no type to decode
+/// into, so it compiles once for every validated type.
+fn decode_validated(
+    files: &Files,
+    input: &Map<String, Value>,
+    rules: &crate::validation::Rules,
+    validation: crate::validation::Validation,
+    lenient: bool,
+    decode: &Decode<'_>,
+) -> Result<(), InvalidInput> {
+    files.decode(input, |input| {
+        let decode =
+            |input: &Map<String, Value>| decode(input, &|path, message| validation.decoding_message(path, message));
+        if lenient {
+            validation.without_failed_fields(rules, input, decode)
+        } else {
+            let decoded = decode(input);
+            validation.finish(decoded)
+        }
+    })
 }
 
 impl<S: Send + Sync> FromRequest<S> for Request {
@@ -1367,7 +1421,7 @@ fn object(value: impl Serialize) -> Result<Map<String, Value>> {
 /// such as `example.com:@evil.com` would otherwise pass for `example.com` in
 /// [`TrustHosts`](crate::http::middleware::TrustHosts) while every URL built
 /// from it pointed at `evil.com`.
-pub fn root(headers: &HeaderMap, uri: &Uri) -> String {
+pub fn origin(headers: &HeaderMap, uri: &Uri) -> String {
     let forwarded = |name: &str| {
         headers
             .get(name)
@@ -1486,7 +1540,7 @@ mod tests {
         headers.insert(header::HOST, "example.com:@evil.com".parse().unwrap());
         headers.insert("x-forwarded-proto", "javascript".parse().unwrap());
 
-        assert_eq!(root(&headers, &Uri::from_static("/")), "http://localhost");
+        assert_eq!(origin(&headers, &Uri::from_static("/")), "http://localhost");
     }
 
     async fn json_request() -> Request {
@@ -1619,6 +1673,6 @@ mod tests {
         headers.insert("x-forwarded-proto", "https, http".parse().unwrap());
         headers.insert("x-forwarded-host", "example.com, internal".parse().unwrap());
 
-        assert_eq!(root(&headers, &Uri::from_static("/")), "https://example.com");
+        assert_eq!(origin(&headers, &Uri::from_static("/")), "https://example.com");
     }
 }

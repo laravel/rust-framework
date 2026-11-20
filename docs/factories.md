@@ -1,4 +1,4 @@
-# Database: model factories
+# Database: Model Factories
 
 - [Introduction](#introduction)
 - [Defining factories](#defining-factories)

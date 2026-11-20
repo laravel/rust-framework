@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use jiff::civil::{self, Time};
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, Zoned, ZonedArithmetic};
+use jiff::{Timestamp, ZonedDateTime, ZonedDateTimeArithmetic};
 use sha2::{Digest, Sha256};
 use tokio::process::Command;
 use tokio::time::Instant;
@@ -199,7 +199,7 @@ impl Task {
     ///     schedule.call(|| async {}).name("sync").without_overlapping_for(10.minutes());
     /// });
     /// ```
-    pub fn without_overlapping_for(&mut self, duration: impl Into<ZonedArithmetic>) -> &mut Self {
+    pub fn without_overlapping_for(&mut self, duration: impl Into<ZonedDateTimeArithmetic>) -> &mut Self {
         self.overlap_expiration = Some(crate::clock::exact_duration(duration));
         self
     }
@@ -455,7 +455,7 @@ impl Task {
             && self.expression().matches(timestamp)
     }
 
-    pub(super) fn next_run(&self, timestamp: Timestamp) -> Option<Zoned> {
+    pub(super) fn next_run(&self, timestamp: Timestamp) -> Option<ZonedDateTime> {
         let expression = self.expression();
         if let Some(seconds) = self.repeat_seconds
             && expression.matches(timestamp)
@@ -464,7 +464,7 @@ impl Task {
             let next = (timestamp.as_second().div_euclid(seconds) + 1) * seconds;
             return Timestamp::from_second(next)
                 .ok()
-                .map(|time| time.to_zoned(TimeZone::UTC));
+                .map(|time| time.to_zoned_datetime(TimeZone::UTC));
         }
         expression.next(timestamp)
     }
@@ -658,7 +658,7 @@ struct Window {
 
 impl Window {
     fn admits(&self, minute: Timestamp) -> bool {
-        let time = minute.to_zoned(TimeZone::UTC).time();
+        let time = minute.to_zoned_datetime(TimeZone::UTC).time();
         let time = civil::time(time.hour(), time.minute(), 0, 0);
         let within = if self.start <= self.end {
             self.start <= time && time <= self.end

@@ -1084,7 +1084,7 @@ async fn failures_from_fakes_reach_the_exception_handler() {
 
         app.get("/profile")
             .await
-            .assert_server_error()
+            .assert_internal_server_error()
             .assert_reported::<Error>();
     })
     .await;
@@ -1552,7 +1552,7 @@ async fn faked_streams_relay_through_the_application() {
                 )),
         );
 
-        app.get("/chat").await.assert_server_error();
+        app.get("/chat").await.assert_internal_server_error();
         app.get("/chat")
             .await
             .assert_ok()

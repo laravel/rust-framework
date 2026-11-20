@@ -14,6 +14,7 @@ use super::payload::{ContextValues, Outcome, Payload, Place, Ran, unix_now};
 use super::{ErasedDriver, ErasedJob, Failed, HEARTBEAT, JobId, JobOptions, JobTimedOut, QueueManager, Reservation};
 use crate::context::Context;
 use crate::exceptions::panic;
+use crate::rate_limit::TooManyAttempts;
 use crate::{Error, Result};
 
 const DEFAULT_TRIES: u32 = 1;
@@ -90,7 +91,7 @@ impl Worker {
         async {
             let (outcome, context) = run.attempt().await;
             let error = match &outcome {
-                Outcome::Failed { error, .. } => Some(error.to_string()),
+                Outcome::Failed { error, .. } | Outcome::Settled(error) => Some(error.to_string()),
                 _ => None,
             };
             let outcome = run.settle(outcome, context.as_ref()).await;
@@ -113,7 +114,7 @@ impl Worker {
                 .await;
 
             Ok(Processed {
-                name: payload.job.clone(),
+                name: payload.display_name.clone().unwrap_or_else(|| payload.job.clone()),
                 outcome,
                 duration,
                 error,
@@ -130,7 +131,9 @@ impl Worker {
                 .as_ref()
                 .and_then(|stored| stored.get(name)?.as_str().map(str::to_owned))
         };
-        let name = field("job").unwrap_or_else(|| "an unreadable job".to_owned());
+        let name = field("display_name")
+            .or_else(|| field("job"))
+            .unwrap_or_else(|| "an unreadable job".to_owned());
 
         let failed = job.fail(&error).await?;
         if failed == Failed::Removed {
@@ -250,9 +253,21 @@ impl Run<'_> {
             Outcome::Succeeded => self.delete(JobOutcome::Succeeded).await?,
             Outcome::Deleted | Outcome::Skipped | Outcome::MissingModels => self.delete(JobOutcome::Deleted).await?,
             Outcome::Debounced => self.delete(JobOutcome::Debounced).await?,
+            Outcome::Settled(_) => self.delete(JobOutcome::Failed).await?,
             Outcome::Released(delay) => {
                 self.worker.finish(self.job.release(delay).await?);
                 return Ok(JobOutcome::Released);
+            }
+            Outcome::Failed { error, retry: true } if error.is::<TooManyAttempts>() => {
+                let delay = error
+                    .downcast_ref::<TooManyAttempts>()
+                    .map_or(Duration::ZERO, |too_many| too_many.retry_after().into());
+                if expires_within(self.payload, &self.options, delay) {
+                    self.fail(error, context).await?
+                } else {
+                    self.worker.finish(self.job.release(delay).await?);
+                    return Ok(JobOutcome::Released);
+                }
             }
             Outcome::Failed { error, retry } => {
                 if !retry || self.out_of_retries().await {
@@ -389,9 +404,16 @@ async fn exhausted(job: &Reserved, payload: &Payload, options: &JobOptions, erro
 }
 
 fn expired(payload: &Payload, options: &JobOptions) -> bool {
+    expires_within(payload, options, Duration::ZERO)
+}
+
+/// Whether the job's `retry_for` ends within `delay` from now, so a release for `delay` would only
+/// fail it when it comes back.
+fn expires_within(payload: &Payload, options: &JobOptions, delay: Duration) -> bool {
     options.retry_for.is_some_and(|window| {
         let window = i64::try_from(window.as_secs()).unwrap_or(i64::MAX);
-        payload.dispatched_at.saturating_add(window) <= unix_now()
+        let delay = i64::try_from(delay.as_secs()).unwrap_or(i64::MAX);
+        payload.dispatched_at.saturating_add(window) <= unix_now().saturating_add(delay)
     })
 }
 

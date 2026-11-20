@@ -1,4 +1,4 @@
-# Error handling
+# Error Handling
 
 - [Introduction](#introduction)
 - [Debug mode](#debug-mode)
@@ -27,31 +27,35 @@
 <a name="introduction"></a>
 ## Introduction
 
-Every application runs into errors: a user asks for a post that doesn't exist, a visitor opens a page they aren't allowed to see, or the database stops answering. When you create a Laravel project, error handling for all of these is already set up. Return an error from a handler, and Laravel renders it as a response: JSON for clients that expect JSON, and an error page for everyone else. When the error is a [failure](#failures-and-expected-outcomes), such as a lost database connection, Laravel also logs it, so you can find out what went wrong.
+When you create a new Laravel project, error handling is already configured for you. Whenever a handler returns an error, such as when a requested post doesn't exist or a database query fails, Laravel converts it into an HTTP response: JSON for API clients and an error page for browsers. When an error is a server [failure](#failures-and-expected-outcomes), Laravel also logs it so you can investigate what went wrong.
 
-To change how your application reports and renders errors, call `with_exceptions` in `src/app.rs`, as [Customizing the error handler](#customizing-the-error-handler) describes.
+Whenever you need to customize how your application reports or renders errors, configure the error handler with `with_exceptions` in `src/app.rs`.
 
 <a name="debug-mode"></a>
 ## Debug mode
 
-The `APP_DEBUG` environment variable decides how much detail a failure shows. With `APP_DEBUG=true`, a failure renders a detailed page with the error, where it happened, the errors that caused it, and the request, and JSON responses gain the error's type, file, and line. Without debug mode, a failure's message shows as "Server Error", so a message written for your logs never reaches your users. Only a failure you raise for your users with `abort_with`, such as `laravel::abort_with(503, "We're upgrading. Back in a minute.")`, shows its message, and only as JSON.
+The `APP_DEBUG` environment variable controls how much detail Laravel exposes when a server failure occurs. When `APP_DEBUG=true`, browsers receive a detailed debug page showing the error, where it happened, its chain of causes, and the incoming request, while JSON responses include the error's type, file, and line.
 
-New applications set `APP_DEBUG` to `true` in their `.env` file for local development:
+When `APP_DEBUG=false`, Laravel replaces failure messages with `"Server Error"` so internal messages written for your logs never leak to users. The only exception is a failure raised intentionally for clients with `abort_with`, such as `laravel::abort_with(503, "We're upgrading. Back in a minute.")`, which includes that message in JSON responses.
+
+New applications enable debug mode in `.env` for local development:
 
 ```ini
 APP_DEBUG=true
 ```
 
 > [!WARNING]
-> Always set `APP_DEBUG` to `false` in production. The debug page shows your users stack traces, request data, and error messages written for your logs.
+> Always set `APP_DEBUG` to `false` in production. The debug page exposes stack traces, request data, and internal error messages to your users.
 
 <a name="returning-errors"></a>
 ## Returning errors
 
-Handlers and middleware that can fail return `laravel::Result`. With `?`, any type that implements `std::error::Error` converts into Laravel's `Error`, and so does an `anyhow::Error` from a library. Unless the error has a status of its own, the response is a `500 Internal Server Error`:
+Handlers and middleware that can fail return `laravel::Result`. Using `?`, any type that implements `std::error::Error` converts automatically into `laravel::Error`, as does an `anyhow::Error` from a library. Unless the error specifies a status code, Laravel responds with `500 Internal Server Error`:
 
 ```rust
 use laravel::prelude::*;
+
+use crate::models::User;
 
 pub async fn show(Params(id): Params<i64>) -> laravel::Result<Json<User>> {
     let user = User::find_or_fail(id).await?;
@@ -60,12 +64,12 @@ pub async fn show(Params(id): Params<i64>) -> laravel::Result<Json<User>> {
 }
 ```
 
-When the database fails, `find_or_fail` returns from the handler with a `500`. When there's no such user, it returns a `404`, because its `ModelNotFound` error [has that status](#errors-with-their-own-status).
+If the database query fails, `find_or_fail` returns a `500` error. If no user matches the given ID, it returns a `404` because `ModelNotFound` carries a [status of `404`](#errors-with-their-own-status).
 
 <a name="defining-your-own-errors"></a>
 ### Defining your own errors
 
-An error type is a struct or an enum that implements `std::error::Error`. New applications depend on the [thiserror](https://docs.rs/thiserror) crate, which derives the implementation for you. `#[error("...")]` sets the error's message, which may include the error's fields by name or by position:
+An error type is any struct or enum that implements `std::error::Error`. New applications include the [thiserror](https://docs.rs/thiserror) crate, which derives the implementation for you. The `#[error("...")]` attribute defines the error's message and may interpolate fields by name or position:
 
 ```rust
 #[derive(Debug, thiserror::Error)]
@@ -81,12 +85,20 @@ pub enum PaymentError {
 }
 ```
 
-`#[from]` lets `?` convert the field's type into the variant, so an `io::Error` becomes `PaymentError::Receipt`, with the `io::Error` as its cause.
+Adding `#[from]` lets `?` convert the inner error into your variant automatically, so an `std::io::Error` becomes `PaymentError::Receipt` and keeps the original `io::Error` as its cause:
+
+```rust
+pub fn save_receipt(path: &str, contents: &str) -> Result<(), PaymentError> {
+    std::fs::write(path, contents)?;
+
+    Ok(())
+}
+```
 
 <a name="errors-with-their-own-status"></a>
 ### Errors with their own status
 
-To give an error type a status, such as `409` for a conflicting booking, derive `Status` and add `#[status(..)]`. A handler that returns the error with `?` then responds with that status:
+To associate an HTTP status code with an error type, such as `409 Conflict` for a double booking, derive `Status` and add `#[status(..)]`. Returning that error from a handler with `?` then responds with that status:
 
 ```rust
 use laravel::exceptions::Status;
@@ -97,9 +109,11 @@ use laravel::exceptions::Status;
 pub struct BookingConflict;
 ```
 
-On an enum, give each variant its own status. A variant without one is a `500`:
+On an enum, you may give each variant its own status. Any variant without a `#[status(..)]` attribute defaults to `500`:
 
 ```rust
+use laravel::exceptions::Status;
+
 #[derive(Debug, thiserror::Error, Status)]
 pub enum PaymentError {
     #[error("The card was declined: {reason}")]
@@ -115,18 +129,20 @@ pub enum PaymentError {
 }
 ```
 
-The status may be a number, such as `402`, or a `StatusCode`, such as `StatusCode::PAYMENT_REQUIRED`.
+The status may be a numeric code such as `402` or a `StatusCode` constant such as `StatusCode::PAYMENT_REQUIRED`.
 
-You can't derive `Status` on an error type from another crate. To give one a status, map the type in `src/app.rs`. A mapping also overrides a derived status, such as a package's:
+You can't derive `Status` on an error type defined in another crate. Instead, map its status inside `with_exceptions` in `src/app.rs`. Mapping a type there also overrides a derived status, such as one from a package:
 
 ```rust
+use laravel::prelude::*;
+
 Application::configure()
     .with_exceptions(|exceptions, _| {
         exceptions.status::<laravel::db::sqlx::Error>(503);
     })
 ```
 
-To give one error a status at the place you return it, wrap it with `Error::new`:
+To assign a status to a single error at the point you return it, wrap it with `laravel::Error::new`:
 
 ```rust
 return Err(laravel::Error::new(409, BookingConflict));
@@ -135,7 +151,7 @@ return Err(laravel::Error::new(409, BookingConflict));
 <a name="adding-context"></a>
 ### Adding context
 
-An error such as "No such file or directory" doesn't say what your application was doing. To record what it was doing, call `context` on the `laravel::Error`:
+Low-level errors such as `"No such file or directory"` rarely explain what your application was doing when they happened. To attach context for your logs, call `context` on `laravel::Error`:
 
 ```rust
 let post = Post::find_or_fail(id)
@@ -143,17 +159,19 @@ let post = Post::find_or_fail(id)
     .map_err(|error| error.context(format!("the post `{id}` can't be loaded")))?;
 ```
 
-The context becomes the error's message, and the earlier message becomes its cause, so your logs read ``the post `42` can't be loaded: no such table: posts``. The error keeps its type and its status, so a `404` with context is still a `404`. Context that you add with anyhow's `Context` trait works the same way.
+The context becomes the outer message and the original error becomes its cause, so your logs read ``the post `42` can't be loaded: no such table: posts``. The error keeps its original type and status code, so a `404` with context is still a `404`. Context added with `anyhow::Context` behaves identically.
 
-Context is for you, not your users. Laravel logs and reports it, and the [debug page](#debug-mode) shows it, but responses leave it out, so it may name IDs and tenants. A `404` with context still tells the user "Not Found". To write a message for users, see [Error pages](#error-pages).
+Context is meant for developers, not end users. Laravel logs and reports it and displays it on the [debug page](#debug-mode), but omits it from normal responses so you can safely include IDs or tenant names. A `404` with context still responds with `"Not Found"`. To customize the message users see, customize your [error pages](#error-pages).
 
 <a name="http-errors"></a>
 ## HTTP errors
 
-Sometimes a handler has to tell the client "that page doesn't exist" or "you're not allowed to do that". The `abort!` macro returns from the handler right away, with a status and an optional message. Say your `User` has a `banned` field. This handler hides the profiles of banned users:
+Sometimes a handler needs to stop and return an HTTP status directly, such as `404 Not Found` or `403 Forbidden`. The `abort!` macro returns from the handler immediately using the status code and optional message you provide. For example, if your `User` model has a `banned` field, this handler hides profiles of banned users:
 
 ```rust
 use laravel::prelude::*;
+
+use crate::models::User;
 
 pub async fn show(Params(id): Params<i64>) -> laravel::Result<Json<User>> {
     let user = User::find_or_fail(id).await?;
@@ -166,7 +184,7 @@ pub async fn show(Params(id): Params<i64>) -> laravel::Result<Json<User>> {
 }
 ```
 
-The status may be a number or a `StatusCode`. The message takes the same arguments as `format!`:
+The status may be a number or a `StatusCode`, and the optional message accepts `format!` arguments:
 
 ```rust
 laravel::abort!(StatusCode::FORBIDDEN);
@@ -174,7 +192,7 @@ laravel::abort!(StatusCode::FORBIDDEN);
 laravel::abort!(409, "The name `{}` is taken.", user.name);
 ```
 
-To turn a missing value into an HTTP error, call `or_abort`. Its `OrAbort` trait is in the [prelude](README.md#the-prelude):
+To turn an `Option::None` into an HTTP error, call `or_abort`. Its `OrAbort` trait is included in the [prelude](prelude.md):
 
 ```rust
 let user = User::find(id).await?.or_abort(404)?;
@@ -183,12 +201,13 @@ let user = User::find(id).await?.or_abort(404)?;
 <a name="aborting-when-a-condition-holds"></a>
 ### Aborting when a condition holds
 
-`abort_if` returns an error when a condition is true, and `abort_unless` returns one when it's false. Say your `Post` has a `user_id` field. This handler lets only a post's author edit it:
+You may abort conditionally with `abort_if` (which fails when the condition is `true`) and `abort_unless` (which fails when it's `false`). For example, if your `Post` model has a `user_id` field, this handler allows only the post's author to edit it:
 
 ```rust
-use laravel::auth::Authenticated;
 use laravel::prelude::*;
 use laravel::view::View;
+
+use crate::models::{Post, User};
 
 pub async fn edit(user: Authenticated<User>, Params(id): Params<i64>) -> laravel::Result<View> {
     let post = Post::find_or_fail(id).await?;
@@ -199,23 +218,21 @@ pub async fn edit(user: Authenticated<User>, Params(id): Params<i64>) -> laravel
 }
 ```
 
-To check whether a user may do something, a [policy](authorization.md) usually reads better than a condition in the handler.
+For reusable permission checks across multiple handlers, a [policy](authorization.md) is usually clearer than repeating conditions in each handler.
 
 <a name="headers"></a>
 ### Headers
 
-Any error may carry headers, such as `Retry-After` on a `429`. Laravel sends them whether it renders the error as JSON or as a page. The `abort` and `abort_with` functions build the same error as `abort!` without returning it, so you may add headers first:
+Any error may carry response headers, such as `Retry-After` on a `429 Too Many Requests` response, and Laravel includes them whether the error renders as JSON or HTML. The `abort` and `abort_with` functions build an `Error` without returning it immediately, so you may attach headers before returning:
 
 ```rust
-use laravel::http::header;
-
-return Err(laravel::abort(429).with_header(header::RETRY_AFTER, "60"));
+return Err(laravel::abort(429).with_header("retry-after", "60"));
 ```
 
 <a name="invalid-input"></a>
 ## Invalid input
 
-Validation rules reject most invalid input before your handler runs. When your handler finds a problem that the rules can't check, such as an email address that's already invited, return an `InvalidInput` error with a message for each field that's wrong. The `invalid!` macro builds the error and returns it:
+Validation rules catch most invalid input before your handler runs. When your handler discovers a problem that rules can't express, such as an email address that has already been invited, return an `InvalidInput` error with a message for each invalid field using the `invalid!` macro:
 
 ```rust
 use laravel::validation::invalid;
@@ -223,7 +240,7 @@ use laravel::validation::invalid;
 invalid!(email => "That email is already invited.");
 ```
 
-Laravel handles the error as a failed [validation](validation.md#adding-errors-after-validation). A browser form redirects back with the errors and its old input. Any other request gets a `422 Unprocessable Content`, and a JSON client gets a `message` with the messages for each field:
+Laravel treats `InvalidInput` as a failed [validation](validation.md#adding-errors-after-validation). For browser form submissions, Laravel redirects back to the form with the errors and old input. For API requests, Laravel responds with `422 Unprocessable Content` and a JSON payload listing each field's errors:
 
 ```json
 {
@@ -234,27 +251,29 @@ Laravel handles the error as a failed [validation](validation.md#adding-errors-a
 }
 ```
 
+To learn more about defining validation rules and returning validation errors, check out the [validation guide](validation.md).
+
 <a name="failures-and-expected-outcomes"></a>
 ## Failures and expected outcomes
 
-Laravel treats an error according to its status:
+Laravel handles errors differently depending on their HTTP status code:
 
-- A **failure** has a server status, such as `500` or `503`. Laravel reports it, which means it logs the failure and passes it to your [reporters](#reporting-errors). It hides the failure's message from users, unless you raised the failure with `abort_with`.
-- An **expected outcome** has any other status, usually a client status such as `404`, `403`, or the `422` of invalid input. Laravel doesn't report it. A JSON response shows its message, and an error page shows its status.
-
-Each report includes where the error happened: the `?` that converted it, or the `abort` that created it.
+- **Failures** have a `5xx` server status, such as `500` or `503`. Laravel reports them by logging the error and passing it to your [reporters](#reporting-errors), and hides their internal message from users unless you raised the error with `abort_with`.
+- **Expected outcomes** have any non-`5xx` status, usually a `4xx` client status such as `404`, `403`, or `422`. Laravel doesn't report them. JSON responses include the error's message, while HTML error pages display its status.
 
 <a name="reporting-and-carrying-on"></a>
 ### Reporting and carrying on
 
-Sometimes a failure shouldn't fail the whole request. A product page can still render without its recommendations, but someone should know that the recommendation service is down. `laravel::report` reports an error, and your code carries on.
+Sometimes a failure shouldn't break the entire request. For example, a product page can still render without its recommendations, even though you want to know that the recommendation service is down. Call `laravel::report` to log and report the error while your handler continues.
 
-This handler fetches recommendations with the [HTTP client](http-client.md). When the request fails, it reports the error and renders the page without recommendations:
+This handler fetches recommendations with the [HTTP client](http-client.md). If the request fails, it reports the error and renders the page with an empty list:
 
 ```rust
 use laravel::http::client;
 use laravel::prelude::*;
 use laravel::view::View;
+
+use crate::models::Product;
 
 pub async fn show(Params(id): Params<i64>) -> laravel::Result<View> {
     let product = Product::find_or_fail(id).await?;
@@ -273,29 +292,29 @@ pub async fn show(Params(id): Params<i64>) -> laravel::Result<View> {
 }
 ```
 
-Laravel logs the error with the request's [context](logging.md#adding-context) and passes it to your reporters. It doesn't report expected outcomes, so `laravel::report(laravel::abort(404))` does nothing.
+`laravel::report` logs the error with the request's [context](logging.md#adding-context) and passes it to your reporters. It skips expected outcomes, so `laravel::report(laravel::abort(404))` does nothing.
 
 <a name="panics"></a>
 ### Panics
 
-When a handler panics, Laravel catches the panic and renders a `500`, as it does for a returned failure. It [logs](logging.md#errors-and-panics) the panic with the file and line where it happened, and your application carries on serving other requests. Still, return errors for failures you expect, and keep panics for bugs.
+If a handler panics, Laravel catches the panic, [logs](logging.md#errors-and-panics) the file and line where it happened, and renders a `500` response while your application continues serving other requests. Even so, return `Result` errors for failures you anticipate and reserve panics for bugs.
 
 <a name="error-pages"></a>
 ## Error pages
 
-Requests that [expect JSON](requests.md#content-negotiation), and every request to a route in the `api` group, get errors as JSON, such as `{ "message": "Not Found" }`. Every other request gets an error page.
+Requests that [want JSON](requests.md#content-negotiation), along with every request to a route in the `api` group, receive errors as JSON, such as `{ "message": "Not Found" }`. All other requests receive an HTML error page.
 
-A JSON response's message is the message of the error that set its status. You may write that message with `abort!` or `abort_with`, or with the `#[error("...")]` of an error type that [has its own status](#errors-with-their-own-status):
+In JSON responses, `"message"` comes from the error that set the status code, whether passed to `abort!` or `abort_with`, or defined with `#[error("...")]` on an error type that [derives `Status`](#errors-with-their-own-status):
 
 ```rust
 laravel::abort!(404, "That post doesn't exist.");
 ```
 
-A `BookingConflict` [with a `409` status](#errors-with-their-own-status) gives the JSON message "This time slot is already booked", even with context added. A missing row gives the message of `ModelNotFound`, which names the model and the key. A failure gives "Server Error" unless debug mode is on or you raised it with `abort_with`.
+For example, returning `BookingConflict` (`409`) produces `"This time slot is already booked"`, even if you attached internal context. A missing model produces `ModelNotFound`'s message naming the model and key, while server failures return `"Server Error"` unless debug mode is enabled or you used `abort_with`.
 
-An error page shows the status and its reason, such as "404 Not Found" or "419 Page Expired", whether debug mode is on or off. A `403` page shows the error's message instead, so a [policy's denial](authorization.md#denying-with-a-message) can tell the user why. With debug mode on, a failure renders the debug page instead.
+HTML error pages display the status code and reason phrase, such as `"404 Not Found"` or `"419 Page Expired"`, whether debug mode is on or off. A `403` page displays the error's message instead so a [policy's denial](authorization.md#denying-with-a-message) can explain why access was refused. When debug mode is on, server failures render the debug page instead.
 
-To give your error pages your application's look, add a [view](views.md) named for a status, such as `resources/views/errors/404.html`. You may also add a view for a whole class of statuses, `errors/4xx.html` or `errors/5xx.html`, which renders when no view matches the exact status. The view receives the `status` and the `message` that the built-in page shows:
+To customize your error pages, create a [view](views.md) named after the status code, such as `resources/views/errors/404.html`. You may also create fallback views at `errors/4xx.html` and `errors/5xx.html` for any status without a dedicated view. Each view receives `status` and `message`:
 
 ```html
 {% extends "layouts.app" %}
@@ -306,7 +325,7 @@ To give your error pages your application's look, add a [view](views.md) named f
 {% endblock %}
 ```
 
-An [Inertia](inertia.md) application may render errors as a page component instead. Return the component's name from your `HandleInertiaRequests` middleware's `error_page` method. The component receives the `status` and `message` props, along with your shared props. The application skeleton includes an `Error` page that you may customize:
+If your application uses [Inertia](inertia.md), you may render errors with a frontend page component instead. Return the component's name from your `HandleInertiaRequests` middleware's `error_page` method. The component receives `status` and `message` along with your shared props. New applications include an `Error` page component you can customize:
 
 ```rust
 use laravel::inertia;
@@ -318,26 +337,26 @@ impl inertia::Middleware for HandleInertiaRequests {
 }
 ```
 
-The error page replaces error views on every route that runs your Inertia middleware. To keep the error views of a server-rendered route, [exclude](middleware.md#excluding-middleware) the middleware from it with `without_middleware::<HandleInertiaRequests>()`. To give error pages a title and other metadata, see [Head metadata](head.md#error-pages).
+To learn more about setting titles and other metadata on error pages, check out the head metadata guide's section on [error pages](head.md#error-pages).
 
 <a name="customizing-the-error-handler"></a>
 ## Customizing the error handler
 
-You configure error handling in `src/app.rs` with `with_exceptions`. Its closure receives the `Exceptions` builder and your application's configuration, so you may, for example, register a reporter only when an error tracker's key is set:
+To customize how your application reports and renders errors, call `with_exceptions` in `src/app.rs`. Its closure receives the `Exceptions` builder and your application's configuration, so you may conditionally register reporters when an error tracker's key is configured:
 
 ```rust
+use laravel::prelude::*;
+
 Application::configure()
     .with_exceptions(|exceptions, config| {
         // ...
     })
 ```
 
-The examples in the rest of this section go inside this closure.
-
 <a name="reporting-errors"></a>
 ### Reporting errors
 
-Laravel logs every failure. To also send failures of one type somewhere else, such as an error tracker, register a reporter for that type:
+Laravel logs every server failure automatically. To also send failures of a specific type to an external service, register a reporter for that type inside `with_exceptions`:
 
 ```rust
 exceptions.report(|error: &PaymentError| {
@@ -345,7 +364,7 @@ exceptions.report(|error: &PaymentError| {
 });
 ```
 
-To report every failure, whatever its type, use `report_all`. It receives Laravel's `Error`, which you may [inspect](#inspecting-errors):
+To report every failure regardless of its type, use `report_all`. Its closure receives `laravel::Error`, which you may [inspect](#inspecting-errors):
 
 ```rust
 exceptions.report_all(|error| {
@@ -353,12 +372,12 @@ exceptions.report_all(|error| {
 });
 ```
 
-If your error tracker integrates with `tracing`, as Sentry does, you don't need a reporter. Laravel logs every failure at the `error` level, so [adding the tracker's layer](logging.md#sentry) is enough.
+If your error tracker integrates with `tracing`, such as Sentry, you don't need a custom reporter. Laravel logs every failure at the `error` level, so [adding the tracker's tracing layer](logging.md#sentry) captures them automatically.
 
 <a name="ignoring-errors-by-type"></a>
 ### Ignoring errors by type
 
-To keep failures that you expect and handle elsewhere out of your logs and reporters, ignore their type. For example, an application that retries failed calls to a partner's API may ignore the [HTTP client's](http-client.md) errors:
+To keep expected failures out of your logs and reporters, ignore their type with `dont_report`. For example, an application that already retries failed calls to a partner API might ignore [HTTP client](http-client.md) errors:
 
 ```rust
 use laravel::http::client;
@@ -366,28 +385,36 @@ use laravel::http::client;
 exceptions.dont_report::<client::Error>();
 ```
 
-Ignored errors still render as usual.
+Ignored errors still render responses as usual.
 
 <a name="rendering-errors"></a>
 ### Rendering errors
 
-To render errors of a type your own way, register a renderer for the type. The renderer receives the error, the request, and the error's status. It returns any response, or `None` to fall back to the default rendering.
+To render a specific error type your own way, register a renderer with `render`. Your closure receives the error, the request, and the error's status code, and returns `Option<Response>`. Returning `None` falls back to Laravel's default rendering.
 
-Laravel sends the renderer's response as it is, so include the status, or the response is a `200`. Your renderer also decides between JSON and a page, so check `expects_json` if it serves both. This renderer gives JSON clients the reason a card was declined, and renders an [Inertia page](inertia.md#rendering-an-error-as-a-page) for browsers:
+Laravel sends whatever response your renderer returns, so include the status code or the response will be `200 OK`. Check `request.wants_json()` when your renderer serves both API clients and browsers. For example, this renderer returns the decline reason as JSON for API clients and renders an [Inertia page](inertia.md#rendering-an-error-as-a-page) for browsers:
 
 ```rust
 use laravel::inertia::props;
+use serde_json::json;
 
 exceptions.render(|error: &PaymentError, request, status| {
     let PaymentError::Declined { reason } = error else {
         return None;
     };
 
-    if request.expects_json() {
-        return Some((status, Json(json!({ "message": error.to_string(), "reason": reason }))).into_response());
+    if request.wants_json() {
+        let body = json!({
+            "message": error.to_string(),
+            "reason": reason,
+        });
+
+        return Some((status, Json(body)).into_response());
     }
 
-    let page = request.inertia()?.render("Billing/CardDeclined", props! { reason => reason });
+    let page = request
+        .inertia()?
+        .render("Billing/CardDeclined", props! { reason => reason });
 
     Some((status, page).into_response())
 });
@@ -396,22 +423,20 @@ exceptions.render(|error: &PaymentError, request, status| {
 <a name="adjusting-every-error-response"></a>
 ### Adjusting every error response
 
-To change every rendered error response, use `respond`. It receives the rendered response, the error, and the request, and returns the response to send. This responder sends a user whose form expired back to the form with a message, instead of showing the `419` page:
+To modify every rendered error response, register a callback with `respond`. It receives the rendered `Response`, the error, and the request, and returns the response to send. For example, this responder prevents browsers and proxies from caching error pages:
 
 ```rust
 exceptions.respond(|response, _error, _request| {
-    if response.status() == 419 {
-        return Redirect::back().with("message", "The page expired. Please try again.").into_response();
-    }
-
-    response
+    response.with_header("cache-control", "no-store")
 });
 ```
+
+If your application uses Inertia, you may also use `respond` to redirect users back to their form with a message when a `419` page-expired error occurs. To learn more, check out the Inertia guide's section on [expired pages](inertia.md#expired-pages).
 
 <a name="keeping-input-out-of-old-input"></a>
 ### Keeping input out of old input
 
-When an invalid form redirects back, Laravel flashes its input to the session as [old input](validation.md#errors-and-old-input). It never flashes `password`, `password_confirmation`, or `current_password`. To keep other sensitive fields out of the session, list them with `dont_flash`. Use dots for nested fields:
+When an invalid form redirects back, Laravel flashes the submitted fields to the session as [old input](validation.md#errors-and-old-input). Laravel never flashes `password`, `password_confirmation`, or `current_password`. To exclude additional sensitive fields, list them with `dont_flash`, using "dot" notation for nested fields:
 
 ```rust
 exceptions.dont_flash(["ssn", "card.number", "card.cvc"]);
@@ -420,36 +445,38 @@ exceptions.dont_flash(["ssn", "card.number", "card.cvc"]);
 <a name="errors-from-packages"></a>
 ### Errors from packages
 
-Packages configure their own errors through `app.exceptions()` in their service provider's `register` method. It's the same `Exceptions` builder that `with_exceptions` gives you. Your application's `with_exceptions` runs after every provider, so your status mappings win for the same error type, and your renderers run before a package's. A renderer of yours may return `None` to leave the error to the package. See [Package development](packages.md#errors).
+Packages configure their own errors through `app.exceptions()` in their service provider's `register` method, using the same `Exceptions` builder as `with_exceptions`. Your application's `with_exceptions` runs after every service provider, so your status mappings override a package's for the same error type, and your renderers run first (returning `None` falls back to the package's renderer). To learn more about registering errors in a package, check out the package development guide's section on [errors](packages.md#errors).
 
 <a name="inspecting-errors"></a>
 ### Inspecting errors
 
-In renderers, reporters, and tests, you may look inside an `Error`:
+Inside reporters, responders, and tests, you may inspect a `laravel::Error` with these methods:
 
 | Method | Returns |
 | --- | --- |
-| `status()` | Its status, such as `StatusCode::PAYMENT_REQUIRED`. |
+| `status()` | Its status code, such as `StatusCode::PAYMENT_REQUIRED`. |
 | `is::<PaymentError>()` | Whether it's a `PaymentError`. |
-| `downcast_ref::<PaymentError>()` | The `PaymentError`, if it is one. |
-| `chain()` | Its context, then the error and the errors that caused it. |
-| `location()` | Where it was made, such as `src/http/handlers/orders.rs:42:31`. |
+| `downcast_ref::<PaymentError>()` | The underlying `PaymentError`, if it is one. |
+| `chain()` | Its context messages, followed by the error and its causes. |
+| `location()` | Where it was created, such as `src/http/handlers/orders.rs:42:31`. |
 
 <a name="testing-errors"></a>
 ## Testing errors
 
-In [HTTP tests](testing.md), a response keeps the error it was rendered from, so you may assert on the error itself rather than the page. Say your `/checkout` handler returns `PaymentError::Declined` for a declined card. `assert_error` checks the error's type, `assert_reported` checks that the request reported an error of a type, including with `laravel::report`, and `assert_nothing_reported` checks that it reported none:
+In [HTTP tests](testing.md), each response retains the error it was rendered from, so you may assert directly on error types rather than matching HTML text. Use `assert_error` to check the rendered error's type, `assert_reported` and `assert_not_reported` to check whether a specific error type was reported (including via `laravel::report`), and `assert_nothing_reported` to verify that no failures were reported at all:
 
 ```rust
 use laravel::http::client;
 use laravel::model::create;
 use laravel::testing::prelude::*;
 
+use crate::models::Product;
+
 #[laravel::test]
 async fn a_declined_card_is_a_payment_error(app: Application) {
     app.post("/checkout")
         .await
-        .assert_status(402)
+        .assert_payment_required()
         .assert_error::<PaymentError>()
         .assert_nothing_reported();
 }
@@ -457,6 +484,7 @@ async fn a_declined_card_is_a_payment_error(app: Application) {
 #[laravel::test]
 async fn products_show_without_recommendations(app: Application) -> laravel::Result<()> {
     let product = create!(Product { name: "Desk lamp" }).await?;
+
     let _http = client::fake().with("recommendations.example.com/*", client::failed_connection());
 
     app.get(format!("/products/{}", product.id))

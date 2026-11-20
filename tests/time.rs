@@ -1,6 +1,6 @@
 use laravel::Application;
 use laravel::config::Env;
-use laravel::time::{ToSpan, Zoned, civil};
+use laravel::time::{ToSpan, ZonedDateTime, civil};
 
 fn app() -> Application {
     Application::configure()
@@ -8,7 +8,7 @@ fn app() -> Application {
         .create()
 }
 
-async fn now(app: &Application) -> Zoned {
+async fn now(app: &Application) -> ZonedDateTime {
     app.scope(async || laravel::now()).await
 }
 
@@ -55,6 +55,16 @@ async fn frozen_time_stands_still_until_it_travels_back() {
 }
 
 #[tokio::test]
+async fn time_freezes_at_the_start_of_the_current_second() {
+    let app = app();
+    app.travel_to("2026-10-12T12:00:00.9Z".parse::<laravel::time::Timestamp>().unwrap());
+
+    app.freeze_second();
+
+    assert_eq!(now(&app).await.timestamp().to_string(), "2026-10-12T12:00:00Z");
+}
+
+#[tokio::test]
 async fn time_can_travel_to_the_unix_epoch() {
     let app = app();
 
@@ -82,7 +92,7 @@ fn dates_serialize_as_text() {
 }
 
 mod dates {
-    use laravel::time::{Dates, Timestamp, ToSpan, Zoned, civil};
+    use laravel::time::{Dates, Timestamp, ToSpan, ZonedDateTime, civil};
 
     use super::app;
 
@@ -90,7 +100,7 @@ mod dates {
         text.parse().unwrap()
     }
 
-    fn chicago(text: &str) -> Zoned {
+    fn chicago(text: &str) -> ZonedDateTime {
         at(text).in_tz("America/Chicago").unwrap()
     }
 

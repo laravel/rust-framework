@@ -3,7 +3,7 @@
 //! When a handler returns an error, the exception handler logs it if it's a failure and renders
 //! it as a response: JSON for requests that expect JSON, and an error page otherwise. Configure
 //! it with [`Exceptions`], and give your own error types a status with the [`Status`] derive.
-//! See [Error handling](https://github.com/laravel/rust-framework/blob/main/docs/errors.md).
+//! See [Error handling](https://github.com/laravel/rust-framework/blob/1.x/docs/errors.md).
 //!
 //! # Rendering
 //!

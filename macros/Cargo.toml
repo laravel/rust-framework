@@ -12,7 +12,7 @@ publish = ["pilot"]
 proc-macro = true
 
 [dependencies]
-jiff = { version = "0.2.37", default-features = false, features = ["std"] }
+jiff = { version = "1.0.0", default-features = false, features = ["std"] }
 pluralizer = "0.6"
 proc-macro2 = "1"
 quote = "1"

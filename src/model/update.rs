@@ -9,7 +9,7 @@ use super::loaded::Slot;
 use super::morph::{IntoMorph, MorphField, MorphSlot};
 use super::query::{key_is, query_of};
 use super::write::{Assignments, FillValue, key_of};
-use super::{Column, Fill, ForeignKey, Model};
+use super::{Column, ColumnsOf, Fill, ForeignKey, Model};
 use crate::Result;
 use crate::db::{Builder, Condition, Expr, IntoExpr, Value, Values, col};
 use futures_util::future::BoxFuture;
@@ -19,10 +19,7 @@ use futures_util::future::BoxFuture;
 #[doc(hidden)]
 pub trait Updates<M: Model>: Sized {
     #[must_use]
-    fn __set<T, V>(self, column: Column<M, T>, value: V) -> Self
-    where
-        T: IntoExpr + Clone + Send + Sync + 'static,
-        V: FillValue<T>;
+    fn __set<C: ColumnsOf<M>, V: FillValue<C::Value>>(self, column: C, value: V) -> Self;
 
     #[must_use]
     fn __increment<T>(self, column: Column<M, T>, amount: T) -> Self
@@ -80,12 +77,9 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
         }
     }
 
-    /// Set `column` to `value`.
-    pub fn set<T, V>(mut self, column: Column<M, T>, value: V) -> Self
-    where
-        T: IntoExpr + Clone + Send + Sync + 'static,
-        V: FillValue<T>,
-    {
+    /// Set `column` to `value`: one column, or each column of a
+    /// [`db::Embed`](crate::db::Embed) field.
+    pub fn set<C: ColumnsOf<M>, V: FillValue<C::Value>>(mut self, column: C, value: V) -> Self {
         self.values.__set(column, value);
         self
     }
@@ -194,11 +188,7 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
 }
 
 impl<M: Model> Updates<M> for UpdateBuilder<'_, M> {
-    fn __set<T, V>(self, column: Column<M, T>, value: V) -> Self
-    where
-        T: IntoExpr + Clone + Send + Sync + 'static,
-        V: FillValue<T>,
-    {
+    fn __set<C: ColumnsOf<M>, V: FillValue<C::Value>>(self, column: C, value: V) -> Self {
         self.set(column, value)
     }
 
@@ -299,12 +289,9 @@ impl<M: Model> MassUpdateBuilder<M> {
         }
     }
 
-    /// Set `column` to `value`.
-    pub fn set<T, V>(mut self, column: Column<M, T>, value: V) -> Self
-    where
-        T: IntoExpr + Clone + Send + Sync + 'static,
-        V: FillValue<T>,
-    {
+    /// Set `column` to `value`: one column, or each column of a
+    /// [`db::Embed`](crate::db::Embed) field.
+    pub fn set<C: ColumnsOf<M>, V: FillValue<C::Value>>(mut self, column: C, value: V) -> Self {
         self.values.__set(column, value);
         self
     }
@@ -357,11 +344,7 @@ impl<M: Model> MassUpdateBuilder<M> {
 }
 
 impl<M: Model> Updates<M> for MassUpdateBuilder<M> {
-    fn __set<T, V>(self, column: Column<M, T>, value: V) -> Self
-    where
-        T: IntoExpr + Clone + Send + Sync + 'static,
-        V: FillValue<T>,
-    {
+    fn __set<C: ColumnsOf<M>, V: FillValue<C::Value>>(self, column: C, value: V) -> Self {
         self.set(column, value)
     }
 

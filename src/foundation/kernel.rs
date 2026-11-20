@@ -13,7 +13,7 @@ use crate::context::{App, Context, InContext, RequestState};
 use crate::exceptions::ResponseBoundary;
 use crate::http::RequestId;
 use crate::http::middleware::TrustProxies;
-use crate::http::request::root;
+use crate::http::request::origin;
 use crate::http::request_id;
 use crate::session::Flash;
 
@@ -63,7 +63,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     let id = RequestId::of(request.headers());
     request.extensions_mut().insert(id.clone());
 
-    let root = root(request.headers(), request.uri());
+    let origin = origin(request.headers(), request.uri());
 
     let span = tracing::info_span!(
         target: REQUEST_TARGET,
@@ -79,16 +79,16 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
         http.route = tracing::field::Empty,
         http.response.status_code = tracing::field::Empty,
         url.path = %path,
-        url.scheme = root.split_once("://").map(|(scheme, _)| scheme),
+        url.scheme = origin.split_once("://").map(|(scheme, _)| scheme),
     );
     #[cfg(feature = "opentelemetry")]
     super::opentelemetry::continue_trace(&span, request.headers());
 
     if let Some(RecordRoot(recorded)) = request.extensions().get::<RecordRoot>() {
-        let _ = recorded.set(root.clone());
+        let _ = recorded.set(origin.clone());
     }
 
-    let context = Context::new(Arc::clone(&kernel.app), Some(RequestState::new(&request, root)));
+    let context = Context::new(Arc::clone(&kernel.app), Some(RequestState::new(&request, origin)));
 
     let is_health_check =
         (method == Method::GET || method == Method::HEAD) && kernel.health.as_deref() == Some(path.as_str());

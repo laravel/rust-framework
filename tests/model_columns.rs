@@ -1,12 +1,13 @@
-//! Model columns of application types: `db::Newtype` structs, `db::Enum` enums, and `db::Json`
-//! structs, through creates, factories, filters, updates, validation, and serialization.
+//! Model columns of application types: `db::Newtype` structs, `db::Enum` enums, `db::Json`
+//! structs, and `db::Embed` structs over several columns, through creates, factories, filters,
+//! updates, validation, and serialization.
 
 use std::fmt;
 use std::ops::{Add, Sub};
 
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, col, values};
-use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model, update};
+use laravel::model::{BelongsTo, Faker, Fill, HasMany, IntoCreate, create, factory, model, update};
 use laravel::testing::prelude::*;
 use laravel::validation::Valid;
 use serde::{Deserialize, Serialize};
@@ -113,6 +114,37 @@ pub struct Order {
     pub customer: BelongsTo<Customer>,
 }
 
+/// A value object over two columns, such as `total_amount` and `total_currency`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Embed)]
+pub struct Money {
+    pub amount: i64,
+    pub currency: String,
+}
+
+fn usd(amount: i64) -> Money {
+    Money {
+        amount,
+        currency: "USD".to_owned(),
+    }
+}
+
+#[model]
+#[derive(PartialEq)]
+pub struct Invoice {
+    pub id: i64,
+    pub number: String,
+    #[embed]
+    pub total: Money,
+    #[embed(prefix = "paid")]
+    pub paid: Money,
+}
+
+#[derive(Fill)]
+#[fills(Invoice)]
+pub struct Payment {
+    pub paid: Money,
+}
+
 #[factory(Customer)]
 pub struct CustomerFactory;
 
@@ -188,8 +220,97 @@ async fn create_table() -> laravel::Result<()> {
             table.big_integer("total");
         })
         .await?;
+    db::default_connection()?
+        .schema()
+        .create("invoices", |table| {
+            table.id();
+            table.string("number").unique();
+            table.big_integer("total_amount");
+            table.string("total_currency");
+            table.big_integer("paid_amount");
+            table.string("paid_currency");
+        })
+        .await?;
 
     Ok(())
+}
+
+async fn columns_structs_write_each_column(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        create_table().await?;
+        let mut invoice = create!(Invoice {
+            number: "A-1",
+            total: usd(1500),
+            paid: usd(0)
+        })
+        .await?;
+        let euros = Money {
+            amount: 200,
+            currency: "EUR".to_owned(),
+        };
+        create!(Invoice {
+            number: "A-2",
+            total: euros.clone(),
+            paid: usd(0)
+        })
+        .await?;
+        let stored = db::table("invoices").filter(col("number").eq("A-1"));
+        assert_eq!(stored.value::<i64>("total_amount").await?, Some(1500));
+        assert_eq!(stored.value::<String>("total_currency").await?.as_deref(), Some("USD"));
+        assert_eq!(stored.value::<i64>("paid_amount").await?, Some(0));
+
+        let large = Invoice::query().filter(Invoice::total.amount.gt(1000));
+        assert_eq!(large.pluck(Invoice::number).await?, ["A-1"]);
+        let priced = Invoice::query().filter(Invoice::total.eq(&euros));
+        assert_eq!(priced.pluck(Invoice::number).await?, ["A-2"]);
+        assert_eq!(Invoice::query().pluck(Invoice::paid.currency).await?, ["USD", "USD"]);
+
+        update!(invoice {
+            ..Payment { paid: usd(1500) }
+        })
+        .await?;
+        assert_eq!(invoice.paid, usd(1500));
+        assert_eq!(stored.value::<i64>("paid_amount").await?, Some(1500));
+        assert_eq!(invoice.fresh().await?.as_ref(), Some(&invoice));
+
+        let paid = update!(Invoice::query().filter(Invoice::total.currency.eq("EUR")) { paid: euros.clone() }).await?;
+        assert_eq!(paid, 1);
+        let second = Invoice::first_where(Invoice::number.eq("A-2"))
+            .await?
+            .expect("A-2 exists");
+        assert_eq!(second.paid, euros);
+
+        let found = Invoice::first_or_create(
+            Invoice::number.eq("A-1"),
+            create!(Invoice {
+                total: usd(1),
+                paid: usd(1),
+                ..
+            }),
+        )
+        .found_or_created()
+        .await?;
+        assert!(!found.was_created());
+        let copy = create!(Invoice {
+            number: "A-3",
+            ..invoice.replicate()
+        })
+        .await?;
+        assert_eq!((copy.total, copy.paid), (usd(1500), usd(1500)));
+
+        assert_eq!(
+            serde_json::to_value(&invoice)?,
+            json!({
+                "id": 1,
+                "number": "A-1",
+                "total": { "amount": 1500, "currency": "USD" },
+                "paid": { "amount": 1500, "currency": "USD" },
+            })
+        );
+
+        Ok(())
+    })
+    .await
 }
 
 fn emails(customers: &[Customer]) -> Vec<&str> {
@@ -554,4 +675,5 @@ macro_rules! on_each_database {
 on_each_database! {
     columns_of_application_types_read_write_and_filter => "omega_column_types",
     requests_validate_and_fill_columns_of_application_types => "omega_column_requests",
+    columns_structs_write_each_column => "omega_column_structs",
 }

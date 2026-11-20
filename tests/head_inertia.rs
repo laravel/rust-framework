@@ -147,7 +147,7 @@ async fn a_prop_named_like_the_head_prop_fails_the_page() {
             }
             let response = request.await;
 
-            response.assert_server_error();
+            response.assert_internal_server_error();
             assert!(!response.text().contains("<img"), "{uri}: {}", response.text());
             assert_eq!(
                 response.error().map(ToString::to_string).as_deref(),
@@ -305,7 +305,7 @@ async fn head_in_a_root_view_is_a_template_error() {
 
     let response = app.get("/dashboard").await;
 
-    response.assert_server_error().assert_see(
+    response.assert_internal_server_error().assert_see(
         "`head()` can't be used in an Inertia root view, because `{{ inertia_head }}` already renders the head",
     );
     assert!(

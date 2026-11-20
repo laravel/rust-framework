@@ -117,6 +117,19 @@ async fn throttle_teams(request: Request, next: Next) -> laravel::Result<Respons
     }
 }
 
+/// Throttles every request in one bucket, at the limit the `x-limit` header names, as a limit that
+/// comes from a team's plan does.
+#[middleware]
+async fn throttle_plan(request: Request, next: Next) -> laravel::Result<Response> {
+    let max = request.header("x-limit").and_then(|max| max.parse().ok()).unwrap_or(1);
+
+    Throttle::new(Limit::per_minute(max))
+        .bucket("plan")
+        .global()
+        .handle(request, next)
+        .await
+}
+
 fn app() -> Application {
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -157,6 +170,7 @@ fn app() -> Application {
                     .get("/second-and-minute", ok)
                     .middleware(Throttle::new(Limit::per_second(1)).and(Limit::per_minute(3)));
                 route.get("/teams", ok).middleware(throttle_teams);
+                route.get("/plan", ok).middleware(throttle_plan);
                 route.middleware(Throttle::new(Limit::per_minute(100))).group(|route| {
                     route.get("/nested", ok).middleware(Throttle::new(Limit::per_minute(2)));
                     route.get("/unthrottled", ok).without_middleware::<Throttle>();
@@ -429,6 +443,22 @@ async fn a_middleware_function_chooses_the_limit_for_each_request() {
 }
 
 #[tokio::test]
+async fn a_bucket_keeps_the_share_of_its_limit_used_when_the_limit_changes() {
+    let app = app();
+
+    for _ in 0..2 {
+        app.get("/plan").header("x-limit", "4").await.assert_ok();
+    }
+
+    app.get("/plan")
+        .header("x-limit", "2")
+        .await
+        .assert_ok()
+        .assert_header("x-ratelimit-remaining", "0");
+    app.get("/plan").header("x-limit", "2").await.assert_status(429);
+}
+
+#[tokio::test]
 async fn a_custom_renderer_keeps_the_rate_limit_headers() {
     let app = app();
 
@@ -531,11 +561,46 @@ async fn check_hit_and_clear_count_only_the_attempts_the_caller_chooses() -> lar
         assert_eq!(too_many.retry_after().as_secs(), 20);
         assert!(rate_limit::check("login:other", limit).await?.is_ok());
 
-        rate_limit::clear("login:taylor", limit).await?;
+        rate_limit::clear("login:taylor").await?;
         assert_eq!(rate_limit::check("login:taylor", limit).await?.unwrap().remaining(), 3);
 
         let quota = rate_limit::attempt("login:taylor", limit).await??;
         assert_eq!((quota.limit(), quota.remaining()), (3, 2));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_key_keeps_the_share_of_its_limit_used_when_the_limit_changes() -> laravel::Result<()> {
+    let app = app();
+
+    app.scope(async || {
+        rate_limit::hit("exports", Limit::per_minute(3)).await?;
+
+        assert_eq!(
+            rate_limit::check("exports", Limit::per_minute(3))
+                .await?
+                .unwrap()
+                .remaining(),
+            2
+        );
+        assert_eq!(
+            rate_limit::check("exports", Limit::per_minute(6))
+                .await?
+                .unwrap()
+                .remaining(),
+            4
+        );
+
+        rate_limit::clear("exports").await?;
+        assert_eq!(
+            rate_limit::check("exports", Limit::per_minute(6))
+                .await?
+                .unwrap()
+                .remaining(),
+            6
+        );
         Ok(())
     })
     .await

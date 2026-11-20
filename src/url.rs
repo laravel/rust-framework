@@ -16,7 +16,7 @@
 //! # }
 //! ```
 //!
-//! See [URL generation](https://github.com/laravel/rust-framework/blob/main/docs/urls.md).
+//! See [URL generation](https://github.com/laravel/rust-framework/blob/1.x/docs/urls.md).
 
 pub use crate::routing::signed::{signed_route, temporary_signed_route};
 pub use crate::routing::url::{RouteParam, RouteParams, route, to, vendor_asset};

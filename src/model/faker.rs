@@ -14,7 +14,7 @@ use fake::faker::phone_number::en::PhoneNumber;
 
 use crate::context::Context;
 use crate::str::Uuid;
-use crate::time::{Timestamp, ZonedArithmetic};
+use crate::time::{Timestamp, ZonedDateTimeArithmetic};
 
 /// Fake data for a factory's definition, states, and sequences. Each value is random.
 ///
@@ -144,7 +144,7 @@ impl Faker {
     ///
     /// # Panics
     /// Panics when the span reaches past the range of times.
-    pub fn past(&mut self, span: impl Into<ZonedArithmetic>) -> Timestamp {
+    pub fn past(&mut self, span: impl Into<ZonedDateTimeArithmetic>) -> Timestamp {
         let now = crate::now();
         let start = now
             .checked_sub(span)
@@ -156,7 +156,7 @@ impl Faker {
     ///
     /// # Panics
     /// Panics when the span reaches past the range of times.
-    pub fn future(&mut self, span: impl Into<ZonedArithmetic>) -> Timestamp {
+    pub fn future(&mut self, span: impl Into<ZonedDateTimeArithmetic>) -> Timestamp {
         let now = crate::now();
         let end = now
             .checked_add(span)

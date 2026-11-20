@@ -3,7 +3,7 @@
 //!
 //! This module provides the request's [`Session`], its flash data, CSRF helpers, and the
 //! [`SessionStore`] trait for drivers of your own. See the
-//! [session guide](https://github.com/laravel/rust-framework/blob/main/docs/session.md).
+//! [session guide](https://github.com/laravel/rust-framework/blob/1.x/docs/session.md).
 //!
 //! The `web` middleware group starts a session for every request with [`StartSession`]. Take
 //! it as a handler argument:

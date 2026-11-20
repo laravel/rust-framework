@@ -12,14 +12,14 @@
 <a name="introduction"></a>
 ## Introduction
 
-Your application often needs to remember small things about a visitor between requests, such as the theme they picked or the product tour they dismissed. Cookies keep those values in the visitor's browser. You read cookies from the incoming `Request`, and you attach new ones to the response you return.
+Cookies let your application store small pieces of data in a visitor's browser and read them back on later requests, such as their preferred color theme or whether they dismissed a product tour. You read incoming cookies from the `Request` and attach outgoing cookies to the response your handler returns.
 
-Routes in the `web` group encrypt their cookies, so visitors can't read or change the values. Routes outside it, such as your API's, send cookies as they are. For data that should stay on your server, use the [session](session.md) instead.
+Routes in the `web` middleware group automatically encrypt and sign cookies so visitors can't read or tamper with them. Routes outside the `web` group, such as those in `src/routes/api.rs`, send cookies unencrypted. For data that should stay on your server, use the [session](session.md) instead.
 
 <a name="reading-cookies"></a>
 ## Reading cookies
 
-To read a cookie in a handler, call `cookie` on the request. It returns `None` when the browser didn't send the cookie:
+To retrieve a cookie from an incoming request, call `cookie` on the `Request`. It returns `Option<String>`, or `None` if the browser didn't send that cookie:
 
 ```rust
 use laravel::prelude::*;
@@ -31,12 +31,12 @@ pub async fn show(request: Request) -> String {
 }
 ```
 
-On routes in the `web` group, `cookie` returns the decrypted value.
+On routes in the `web` middleware group, `request.cookie(...)` automatically returns the decrypted value. If a cookie's value was modified by the client and fails decryption, `cookie` returns `None`.
 
 <a name="sending-cookies"></a>
 ## Sending cookies
 
-To send a cookie, attach it to the response with `with_cookie`. A `(name, value)` pair makes a cookie that lasts until the visitor closes their browser:
+To attach a cookie to an outgoing response, call `with_cookie`. Passing a `(name, value)` tuple creates a session-scoped cookie that lasts until the user closes their browser:
 
 ```rust
 use laravel::prelude::*;
@@ -46,18 +46,20 @@ pub async fn update() -> Response {
 }
 ```
 
-Every response type has `with_cookie`, including redirects, views, and `Json`, so a handler that redirects after a form can set the cookie on the redirect:
+Every response type supports `with_cookie`, including redirects, views, and `Json`. For example, a handler that redirects after updating settings may attach the cookie directly to the `Redirect`:
 
 ```rust
-Redirect::to("/settings").with_cookie(("theme", "dark"))
+pub async fn update() -> Redirect {
+    Redirect::to("/settings").with_cookie(("theme", "dark"))
+}
 ```
 
-A cookie replaces any cookie on the response with the same name, path, and domain. Middleware may also attach cookies to the response that `next.run(request)` returns.
+Attaching a cookie replaces any cookie already on the response with the same name, path, and domain. [Middleware](middleware.md) may also attach cookies to the response returned by `next.run(request)`.
 
 <a name="cookie-attributes"></a>
 ### Cookie attributes
 
-To give a cookie a lifetime or other attributes, build it with `Cookie`. A lifetime is a [span](time.md), such as `30.days()`:
+To give a cookie a lifetime or customize its attributes, build a `Cookie` instead of passing a tuple. Lifetimes are passed as a [span](time.md), such as `30.days()`:
 
 ```rust
 use laravel::cookie::{Cookie, SameSite};
@@ -81,12 +83,12 @@ pub async fn update() -> Response {
 | `http_only(bool)` | `HttpOnly` | Hides the cookie from JavaScript. Pass `false` to let scripts read it. |
 | `same_site(SameSite)` | `SameSite` | Whether the browser sends the cookie with requests from other sites: `Lax`, `Strict`, or `None`. |
 
-A cookie takes your session cookie's `Path`, `Domain`, `Secure`, and `SameSite` attributes unless you set them yourself, and it's `HttpOnly`. These defaults are right for most cookies, so you'll usually set only the lifetime.
+Unless you override them, new cookies inherit the `Path`, `Domain`, `Secure`, and `SameSite` defaults from your [session configuration](session.md#configuration), and have `HttpOnly` enabled. Those defaults are safe for most cookies, so you'll usually only need to set a lifetime.
 
 <a name="deleting-cookies"></a>
 ### Deleting cookies
 
-To remove a cookie from the browser, use `without_cookie`. It sends an expired cookie in its place:
+To remove a cookie from the browser, call `without_cookie` on the response. Laravel sends an expired cookie in its place so the browser deletes it:
 
 ```rust
 use laravel::prelude::*;
@@ -96,27 +98,30 @@ pub async fn dismiss() -> Response {
 }
 ```
 
-If you set the cookie with a custom path or domain, the browser deletes it only when the expired cookie has the same ones. Pass a `Cookie` with them:
+If the cookie was originally set with a custom path or domain, the browser only deletes it when the removal cookie specifies the same path and domain. In that case, pass a `Cookie` with those attributes:
 
 ```rust
+use laravel::cookie::Cookie;
+
 Response::new("Dismissed").without_cookie(Cookie::new("tour", "").path("/admin"))
 ```
 
 <a name="cookies-and-encryption"></a>
 ## Cookies and encryption
 
-The `EncryptCookies` middleware, the first in the `web` [middleware group](middleware.md#middleware-groups), encrypts the cookies on each response with your application's [encryption key](encryption.md#configuration). When the browser sends them back, the middleware decrypts them before your handler runs. If a value doesn't decrypt, such as one the visitor edited, the middleware drops it, and `cookie` returns `None` as if the browser hadn't sent it.
+The `EncryptCookies` middleware runs first in the `web` [middleware group](middleware.md#middleware-groups) and encrypts every outgoing cookie using your application's [encryption key](encryption.md#configuration). When the browser sends those cookies back on subsequent requests, `EncryptCookies` decrypts them before your handler runs. If a cookie fails decryption because a visitor tampered with it, `EncryptCookies` discards it and `request.cookie(...)` returns `None`.
 
 > [!WARNING]
-> `EncryptCookies` encrypts only the cookies on the response that passes back through it. A middleware that runs outside it, such as a global middleware, sends its cookies unencrypted.
+> `EncryptCookies` encrypts only the cookies on responses that pass back through it. A middleware that runs outside the `web` group, such as a global middleware, sends its cookies unencrypted.
 
 <a name="excluding-cookies-from-encryption"></a>
 ### Excluding cookies from encryption
 
-Sometimes JavaScript or another application needs to read a cookie, such as a script that applies the visitor's theme before the page renders. To exclude the cookie from encryption, replace `EncryptCookies` in the `with_middleware` call in `src/app.rs`:
+Sometimes JavaScript or another application needs to read a cookie, such as a script that applies the visitor's color theme before the page renders. To exclude specific cookies from encryption, replace `EncryptCookies` inside `with_middleware` in `src/app.rs`:
 
 ```rust
 use laravel::cookie::EncryptCookies;
+use laravel::prelude::*;
 
 Application::configure()
     .with_middleware(|middleware, _| {
@@ -124,18 +129,19 @@ Application::configure()
     })
 ```
 
-For JavaScript to read the cookie, also turn off `HttpOnly` when you attach it:
+For JavaScript to read the cookie in the browser, also disable `HttpOnly` when you attach it:
 
 ```rust
 Response::new("Saved").with_cookie(Cookie::new("theme", "dark").http_only(false))
 ```
 
-Exclude only cookies that hold nothing secret. Visitors can read and change an excluded cookie, so treat its value as untrusted input.
+> [!WARNING]
+> Only exclude cookies that don't contain sensitive data. Visitors can read and modify an unencrypted cookie, so always treat its value as untrusted input.
 
 <a name="testing"></a>
 ## Testing
 
-In tests, send a cookie with `cookie`, and check the cookies a response sets with `assert_cookie` and `assert_cookie_expired`. Both take plain values, so you don't need to encrypt or decrypt anything:
+In tests, send an incoming cookie with `cookie`, and assert outgoing cookies with `assert_cookie` and `assert_cookie_expired`. Both work with plain values, so you don't need to encrypt or decrypt cookies yourself:
 
 ```rust
 use laravel::testing::prelude::*;
@@ -150,4 +156,4 @@ async fn the_theme_can_be_changed(app: Application) {
 }
 ```
 
-To send a response's cookies back with the next request, use `with_cookies_from`, as [Testing](testing.md#cookies-and-sessions) describes.
+To learn more about carrying cookies from one response to the next request with `with_cookies_from`, check out the testing guide's section on [cookies and sessions](testing.md#cookies-and-sessions).

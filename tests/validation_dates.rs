@@ -345,3 +345,70 @@ async fn references_are_required_calendar_values_never_defaults_or_literal_dates
         })
     );
 }
+
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
+#[expect(dead_code, reason = "the test checks only the declared rules")]
+struct Trip {
+    #[validate(required, date, today_or_after, label = "departure date")]
+    departs_on: Date,
+}
+
+#[tokio::test]
+async fn today_rules_compare_with_todays_date_in_utc() {
+    use laravel::time::{Timestamp, ToSpan};
+
+    let app = Application::configure().replace_env(Env::default()).create();
+    app.travel_to("2026-11-19T23:30:00Z".parse::<Timestamp>().unwrap());
+    let check = |rule: Rule, value: &'static str| {
+        let app = app.clone();
+        async move {
+            app.scope(async || errors(Rules::new().field("day", [rule]), json!({ "day": value })).await)
+                .await
+        }
+    };
+
+    assert_eq!(check(Rule::after_today(), "2026-11-20").await, json!({}));
+    assert_eq!(
+        check(Rule::after_today(), "2026-11-19").await,
+        json!({ "day": ["The day field must be a date after today."] })
+    );
+    assert_eq!(check(Rule::today_or_after(), "2026-11-19").await, json!({}));
+    assert_eq!(
+        check(Rule::today_or_after(), "2026-11-18").await,
+        json!({ "day": ["The day field must be a date after or equal to today."] })
+    );
+    assert_eq!(check(Rule::before_today(), "2026-11-18").await, json!({}));
+    assert_eq!(
+        check(Rule::before_today(), "2026-11-19").await,
+        json!({ "day": ["The day field must be a date before today."] })
+    );
+    assert_eq!(check(Rule::today_or_before(), "2026-11-19").await, json!({}));
+    assert_eq!(
+        check(Rule::today_or_before(), "2026-11-20").await,
+        json!({ "day": ["The day field must be a date before or equal to today."] })
+    );
+
+    // A timestamp compares by its date in UTC, so 00:10 in Paris is still the 19th...
+    assert_eq!(
+        check(Rule::after_today(), "2026-11-20T00:10:00+01:00").await,
+        json!({ "day": ["The day field must be a date after today."] })
+    );
+    assert_eq!(
+        check(Rule::after_today(), "soon").await,
+        json!({ "day": ["The day field must be a valid date."] })
+    );
+
+    app.travel(1.hours());
+    assert_eq!(
+        check(Rule::after_today(), "2026-11-20").await,
+        json!({ "day": ["The day field must be a date after today."] })
+    );
+    let trip = app
+        .scope(async || errors(Trip::declared_rules(), json!({ "departs_on": "2026-11-19" })).await)
+        .await;
+    assert_eq!(
+        trip,
+        json!({ "departs_on": ["The departure date field must be a date after or equal to today."] })
+    );
+}

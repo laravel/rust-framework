@@ -295,7 +295,7 @@ async fn the_debug_page_shows_the_source_an_engine_gives_with_its_error() {
 
     app.get("/report")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see("/embedded/views/report.broken:2")
         .assert_see_html(r#"aria-current="true"><span class="line-number">2</span>{{ nmae }}"#);
 }

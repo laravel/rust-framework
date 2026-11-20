@@ -53,6 +53,7 @@ pub struct PendingDispatch<J> {
     delay: Option<Moment>,
     group: Option<String>,
     deduplication_id: Option<String>,
+    display_name: Option<String>,
     caller: &'static Location<'static>,
 }
 
@@ -66,6 +67,7 @@ impl<J: Job> PendingDispatch<J> {
             delay: None,
             group: None,
             deduplication_id: None,
+            display_name: None,
             caller: Location::caller(),
         }
     }
@@ -106,6 +108,13 @@ impl<J: Job> PendingDispatch<J> {
         self
     }
 
+    /// Show the job as `name` in `queue:work` and `queue:failed`, for a framework job that
+    /// delivers something else, such as an email or a workflow's advance.
+    pub(crate) fn display_name(mut self, name: impl Into<String>) -> Self {
+        self.display_name = Some(name.into());
+        self
+    }
+
     async fn send(self) -> Result<JobId> {
         let context = Context::expect_for("laravel::queue::dispatch()", self.caller);
         let manager = QueueManager::of(context.services());
@@ -115,6 +124,7 @@ impl<J: Job> PendingDispatch<J> {
         let mut payload = Payload::new(EncodedJob::new(self.job)?, &context.values());
         payload.group = self.group;
         payload.deduplication_id = self.deduplication_id;
+        payload.display_name = self.display_name;
         let id = payload.id;
 
         send(manager, payload, connection, queue, delay).await?;

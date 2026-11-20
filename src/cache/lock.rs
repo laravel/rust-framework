@@ -4,7 +4,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use jiff::ZonedArithmetic;
+use jiff::ZonedDateTimeArithmetic;
 
 use super::store::ErasedStore;
 use crate::clock::exact_duration;
@@ -87,7 +87,7 @@ impl Lock {
 
     /// Wait this long between attempts while [blocking](Self::block). Defaults to 250 milliseconds.
     #[must_use]
-    pub fn between_attempts(mut self, wait: impl Into<ZonedArithmetic>) -> Self {
+    pub fn between_attempts(mut self, wait: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.between_attempts = exact_duration(wait);
         self
     }
@@ -174,7 +174,7 @@ impl Lock {
     /// let report = lock.block(5.seconds()).get(|| async { Ok("generated") }).await?;
     /// # Ok(()) }
     /// ```
-    pub fn block(&self, wait: impl Into<ZonedArithmetic>) -> Block<'_> {
+    pub fn block(&self, wait: impl Into<ZonedDateTimeArithmetic>) -> Block<'_> {
         Block {
             lock: self,
             wait: exact_duration(wait),
@@ -230,7 +230,7 @@ impl Lock {
     /// # Panics
     ///
     /// Panics outside an application context.
-    pub async fn refresh_for(&self, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
+    pub async fn refresh_for(&self, ttl: impl Into<ZonedDateTimeArithmetic>) -> Result<bool> {
         let ttl = self.positive_ttl(exact_duration(ttl))?;
 
         self.store().refresh_lock(&self.key, &self.owner, ttl).await

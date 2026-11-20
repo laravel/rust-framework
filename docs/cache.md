@@ -5,6 +5,7 @@
     - [The database store](#the-database-store)
     - [The Redis store](#the-redis-store)
     - [Failing over](#failing-over)
+    - [Defining your own stores](#defining-your-own-stores)
 - [Using the cache](#using-the-cache)
     - [Retrieving items](#retrieving-items)
     - [Retrieve and store](#retrieve-and-store)
@@ -58,28 +59,6 @@ The `memory` store is fine while your application runs on one server. Once you r
 CACHE_STORE=database
 ```
 
-The skeleton defines its stores in `src/config/cache.rs`, where you may change them or add your own. This file adds a `reports` store that keeps its values in a `report_cache` table on the `reporting` database connection:
-
-```rust
-// src/config/cache.rs
-use laravel::config::cache::{Cache, DatabaseStore, StoreConfig};
-use laravel::config::{self, Env};
-
-#[config::section]
-fn cache(env: &Env) -> Cache {
-    let mut cache = Cache::from_env(env);
-
-    cache.add_store("memory", StoreConfig::Memory);
-    cache.add_store("database", DatabaseStore::from_env(env));
-    cache.add_store("discard", StoreConfig::Discard);
-    cache.add_store("failover", StoreConfig::failover(["database", "memory"]));
-
-    cache.add_store("reports", DatabaseStore::new().connection("reporting").table("report_cache"));
-
-    cache
-}
-```
-
 `CACHE_PREFIX` goes in front of every key, so applications that share a store don't read each other's values. It defaults to your application's name, as in `my_app_cache_`.
 
 <a name="the-database-store"></a>
@@ -88,7 +67,7 @@ fn cache(env: &Env) -> Cache {
 <a name="pruning-expired-entries"></a>
 ### The database store
 
-The `database` store keeps values in a `cache` table and [locks](#atomic-locks) in a `cache_locks` table. The skeleton's migrations don't create them, so before you switch to the store, create both tables in a [migration](migrations.md):
+The `database` store keeps values in a `cache` table and [locks](#atomic-locks) in a `cache_locks` table. Your application's migrations don't create them, so before you switch to the store, create both tables in a [migration](migrations.md):
 
 ```rust
 // database/migrations/2026_01_01_000000_create_cache_table.rs
@@ -148,13 +127,41 @@ When the database that holds your cache goes down, every request that reads the 
 CACHE_STORE=failover
 ```
 
-To fail over between other stores, define a store with `StoreConfig::failover` in `src/config/cache.rs`:
+To fail over between other stores, [define your own](#defining-your-own-stores) `failover` store:
 
 ```rust
 cache.add_store("failover", StoreConfig::failover(["redis", "database"]));
 ```
 
 Laravel logs a warning when a store starts failing. It doesn't copy values between the stores. [Locks](#atomic-locks) don't fail over. They always use the first store, so while it's down, taking a lock fails.
+
+<a name="defining-your-own-stores"></a>
+### Defining your own stores
+
+Most applications only need the stores above. When you need another one, such as a store that keeps reports in a table of their own, create a `src/config/cache.rs` [configuration file](configuration.md#config-files). Start from `Cache::from_env`, which already includes the stores above, and add yours:
+
+```rust
+// src/config/cache.rs
+use laravel::config::cache::{Cache, DatabaseStore};
+use laravel::config::{self, Env};
+
+#[config::section]
+fn cache(env: &Env) -> Cache {
+    let mut cache = Cache::from_env(env);
+
+    cache.add_store("reports", DatabaseStore::new().connection("reporting").table("report_cache"));
+
+    cache
+}
+```
+
+Then add the file to `src/config/mod.rs`:
+
+```rust
+mod cache;
+```
+
+You may then use the store by name, as in `cache::store("reports")`.
 
 <a name="using-the-cache"></a>
 ## Using the cache
@@ -400,7 +407,6 @@ Sometimes you take a lock in one process and release it in another. For example,
 ```rust
 use laravel::cache;
 use laravel::prelude::*;
-use laravel::routing::Params;
 
 pub async fn process(Params(podcast_id): Params<i64>) -> laravel::Result<Redirect> {
     let lock = cache::lock("processing", 2.minutes())?;
@@ -546,7 +552,7 @@ Application::configure()
     })
 ```
 
-A package registers its driver the same way, in its [service provider's](providers.md) `register` method. Then define a store that uses the driver in `src/config/cache.rs`, and select it:
+A package registers its driver the same way, in its [service provider's](packages.md#service-providers) `register` method. Then [define a store](#defining-your-own-stores) that uses the driver, and select it:
 
 ```rust
 cache.add_store("memcached", StoreConfig::custom("memcached"));
@@ -561,7 +567,7 @@ When several stores use one driver with different settings, such as two Memcache
 <a name="testing"></a>
 ## Testing
 
-Tests that use [`for_testing`](testing.md#configuring-your-tests), as the skeleton's do, use the `memory` store. Each test gets its own application, so each test starts with an empty cache, and you may use the cache in a test as you do in your application:
+Your tests use the `memory` store, as [Testing](testing.md#configuring-your-tests) describes. Each test gets its own application, so each test starts with an empty cache, and you may use the cache in a test as you do in your application:
 
 ```rust
 use laravel::cache;

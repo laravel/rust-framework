@@ -28,8 +28,8 @@ pub(super) fn router(mut routes: Vec<HostRoutes>) -> axum::Router {
 }
 
 async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<Response, Infallible> {
-    let root = crate::http::request::root(request.headers(), request.uri());
-    let host = crate::http::middleware::hosts::host_of(&root);
+    let origin = crate::http::request::origin(request.headers(), request.uri());
+    let host = crate::http::middleware::hosts::host_of(&origin);
     let mut allowed = Vec::new();
     let mut fallback = None;
     let mut generic = None;

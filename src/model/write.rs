@@ -9,13 +9,13 @@ use super::create::{CreateBuilder, IntoCreate, IntoRow, PASS_PARENTS};
 use super::lifecycle::{Deleted, Draft, Entries, fire};
 use super::query::{__query, key_is, query_of, table_of};
 use super::update::Updates;
-use super::{Column, Model};
+use super::{Column, ColumnsOf, Model};
 use crate::Result;
 use crate::auth::RememberToken;
 use crate::db::{Builder, Condition, IntoCondition, IntoExpr, Values};
 use crate::hash::{Password, PasswordHash};
 use crate::numeric::Decimal;
-use crate::time::{Timestamp, Zoned};
+use crate::time::{Timestamp, ZonedDateTime};
 use crate::validation::Sometimes;
 use futures_util::future::BoxFuture;
 
@@ -66,7 +66,7 @@ impl<M: FillTarget, T: FillRef<M> + Sync> Fill<M> for &T {
 /// takes a `T` or a reference to one, or:
 ///
 /// - a `&str` or a `Cow<str>` for a `String` column, and a `&[u8]` for a `Vec<u8>` column;
-/// - a `Zoned`, such as `laravel::now()`, or a `&Zoned` for a `Timestamp` column;
+/// - a `ZonedDateTime`, such as `laravel::now()`, or a `&ZonedDateTime` for a `Timestamp` column;
 /// - a `String`, `&str`, `&String`, [`Password`], or `&Password` for a [`PasswordHash`] column,
 ///   which stores its hash;
 /// - a `String`, `&str`, or `&String` for a [`RememberToken`] column;
@@ -74,13 +74,13 @@ impl<M: FillTarget, T: FillRef<M> + Sync> Fill<M> for &T {
 ///   which stores its ciphertext, and a `&str` for an `Encrypted<String>` column.
 ///
 /// An `Option<T>` column takes each of these, or an `Option` of a reference to a `T`, a `&str`, a
-/// `&[u8]`, or a `Zoned`, such as `profile.nickname.as_deref()` or `verified.then(laravel::now)`.
+/// `&[u8]`, or a `ZonedDateTime`, such as `profile.nickname.as_deref()` or `verified.then(laravel::now)`.
 /// So a bare `None` needs its type, as in `None::<Timestamp>`, except in `create!` and `update!`,
 /// which give it the column's type.
 #[diagnostic::on_unimplemented(
     message = "a `{Self}` can't fill a `{T}` column",
     label = "expected a value of the column's type",
-    note = "a column takes its own type or a reference to it, `&str` or `Cow<str>` for `String`, `&[u8]` for `Vec<u8>`, `Zoned` or `&Zoned` for `Timestamp`, a `String` or `Password` for `PasswordHash`, a `String` for `RememberToken`, or the plain value for `Encrypted<T>`; an `Option` column also takes these, or an `Option` of a reference, `&str`, `&[u8]`, or `Zoned`"
+    note = "a column takes its own type or a reference to it, `&str` or `Cow<str>` for `String`, `&[u8]` for `Vec<u8>`, `ZonedDateTime` or `&ZonedDateTime` for `Timestamp`, a `String` or `Password` for `PasswordHash`, a `String` for `RememberToken`, or the plain value for `Encrypted<T>`; an `Option` column also takes these, or an `Option` of a reference, `&str`, `&[u8]`, or `ZonedDateTime`"
 )]
 pub trait FillValue<T>: Send {
     /// The column's value.
@@ -211,31 +211,31 @@ macro_rules! token_values {
 
 token_values!(String, &str, &String);
 
-impl FillValue<Timestamp> for Zoned {
+impl FillValue<Timestamp> for ZonedDateTime {
     fn fill(self) -> impl Future<Output = Result<Timestamp>> + Send + 'static {
         FillValue::<Timestamp>::fill(self.timestamp())
     }
 }
 
-impl FillValue<Option<Timestamp>> for Zoned {
+impl FillValue<Option<Timestamp>> for ZonedDateTime {
     fn fill(self) -> impl Future<Output = Result<Option<Timestamp>>> + Send + 'static {
         FillValue::<Option<Timestamp>>::fill(self.timestamp())
     }
 }
 
-impl FillValue<Timestamp> for &Zoned {
+impl FillValue<Timestamp> for &ZonedDateTime {
     fn fill(self) -> impl Future<Output = Result<Timestamp>> + Send + 'static {
         FillValue::<Timestamp>::fill(self.timestamp())
     }
 }
 
-impl FillValue<Option<Timestamp>> for &Zoned {
+impl FillValue<Option<Timestamp>> for &ZonedDateTime {
     fn fill(self) -> impl Future<Output = Result<Option<Timestamp>>> + Send + 'static {
         FillValue::<Option<Timestamp>>::fill(self.timestamp())
     }
 }
 
-impl FillValue<Option<Timestamp>> for Option<Zoned> {
+impl FillValue<Option<Timestamp>> for Option<ZonedDateTime> {
     fn fill(self) -> impl Future<Output = Result<Option<Timestamp>>> + Send + 'static {
         FillValue::<Option<Timestamp>>::fill(self.map(|zoned| zoned.timestamp()))
     }
@@ -247,7 +247,7 @@ impl FillValue<Option<Timestamp>> for Option<Zoned> {
 #[diagnostic::on_unimplemented(
     message = "a `{Self}` can't update a `{T}` column",
     label = "expected a value of the column's type",
-    note = "a column takes its own type or a reference to it, `&str` or `Cow<str>` for `String`, `&[u8]` for `Vec<u8>`, `Zoned` or `&Zoned` for `Timestamp`, a `String` or `Password` for `PasswordHash`, a `String` for `RememberToken`, or the plain value for `Encrypted<T>`; an `Option` column also takes these, or an `Option` of a reference, `&str`, `&[u8]`, or `Zoned`; `+=` and `-=` take a number, or a `db::Newtype` that implements `Add` and `Sub`"
+    note = "a column takes its own type or a reference to it, `&str` or `Cow<str>` for `String`, `&[u8]` for `Vec<u8>`, `ZonedDateTime` or `&ZonedDateTime` for `Timestamp`, a `String` or `Password` for `PasswordHash`, a `String` for `RememberToken`, or the plain value for `Encrypted<T>`; an `Option` column also takes these, or an `Option` of a reference, `&str`, `&[u8]`, or `ZonedDateTime`; `+=` and `-=` take a number, or a `db::Newtype` that implements `Add` and `Sub`"
 )]
 pub trait UpdateValue<T>: Send {
     #[doc(hidden)]
@@ -324,78 +324,70 @@ pub(super) trait Assign<M>: Send {
     fn apply(self: Box<Self>, model: &mut M);
 }
 
-struct Assigned<M, T> {
-    column: Column<M, T>,
-    value: T,
+struct Assigned<M, C: ColumnsOf<M>> {
+    columns: C,
+    value: C::Value,
 }
 
-impl<M: 'static, T: IntoExpr + Clone + Send + Sync + 'static> Assign<M> for Assigned<M, T> {
+impl<M: 'static, C: ColumnsOf<M>> Assign<M> for Assigned<M, C> {
     fn column(&self) -> &'static str {
-        self.column.name()
+        self.columns.__name()
     }
 
     fn duplicate(&self) -> Box<dyn Assign<M>> {
         Box::new(Self {
-            column: self.column,
+            columns: self.columns,
             value: self.value.clone(),
         })
     }
 
     fn put(self: Box<Self>, draft: &mut Draft<M>) {
-        draft.set(self.column, self.value);
+        self.columns.__put(self.value, draft);
     }
 
     fn apply(self: Box<Self>, model: &mut M) {
-        *self.column.__get_mut(model) = self.value;
+        self.columns.__apply(self.value, model);
     }
 }
 
 impl<M: Model> Assignments<M> {
-    /// Set `column` to `value`.
-    pub fn __set<T, V>(&mut self, column: Column<M, T>, value: V)
-    where
-        T: IntoExpr + Clone + Send + Sync + 'static,
-        V: FillValue<T>,
-    {
+    /// Set `column` to `value`: one column, or each column of a [`db::Columns`](crate::db::Columns)
+    /// field.
+    pub fn __set<C: ColumnsOf<M>, V: FillValue<C::Value>>(&mut self, column: C, value: V) {
         self.push(column, value.fill(), false);
     }
 
     /// Set `column` to the value of a present [`Sometimes`] field, and leave it alone when the request
     /// left the field out.
-    pub fn __sometimes<T, V>(&mut self, column: Column<M, T>, value: Sometimes<V>)
-    where
-        T: IntoExpr + Clone + Send + Sync + 'static,
-        V: FillValue<T>,
-    {
+    pub fn __sometimes<C: ColumnsOf<M>, V: FillValue<C::Value>>(&mut self, column: C, value: Sometimes<V>) {
         match value {
-            Sometimes::Missing => self.left_out.push(column.name()),
+            Sometimes::Missing => self.left_out.push(column.__name()),
             Sometimes::Present(value) => self.__set(column, value),
         }
     }
 
     /// Set `column` to the value that `value` resolves to. `creates_row` says whether resolving it
     /// creates a row, such as a `#[belongs_to]` parent.
-    pub(super) fn push<T>(
+    pub(super) fn push<C: ColumnsOf<M>>(
         &mut self,
-        column: Column<M, T>,
-        value: impl Future<Output = Result<T>> + Send + 'static,
+        column: C,
+        value: impl Future<Output = Result<C::Value>> + Send + 'static,
         creates_row: bool,
-    ) where
-        T: IntoExpr + Clone + Send + Sync + 'static,
-    {
-        self.forget(|name| name == column.name());
+    ) {
+        let name = column.__name();
+        self.forget(&|replaced| replaced == name);
         self.pending.push(Value {
-            column: column.name(),
+            column: name,
             creates_row,
             value: Box::pin(async move {
                 let value = value.await?;
-                Ok(Box::new(Assigned { column, value }) as Box<dyn Assign<M>>)
+                Ok(Box::new(Assigned { columns: column, value }) as Box<dyn Assign<M>>)
             }),
         });
     }
 
     /// Drop the values of the columns that `replaced` names, unresolved.
-    pub(super) fn forget(&mut self, replaced: impl Fn(&str) -> bool) {
+    pub(super) fn forget(&mut self, replaced: &dyn Fn(&str) -> bool) {
         self.pending.retain(|value| !replaced(value.column));
     }
 
@@ -538,10 +530,7 @@ pub fn __refresh<M: Model>(model: &M) -> impl Future<Output = Result<M>> + Send 
 
 #[doc(hidden)]
 #[track_caller]
-pub fn __first_or_create<M: Model>(
-    condition: impl IntoCondition,
-    values: impl IntoCreate<M>,
-) -> impl Future<Output = Result<M>> + Send {
+pub fn __first_or_create<M: Model>(condition: impl IntoCondition, values: impl IntoCreate<M>) -> FindOrCreate<M> {
     let location = Location::caller();
     let condition = condition.into_condition();
     let create = values
@@ -549,20 +538,17 @@ pub fn __first_or_create<M: Model>(
         .with_attributes(attributes(condition.as_ref()));
     let query = __query::<M>().called_at(location).filter(condition);
     let existing = query.first();
-    async move {
+    FindOrCreate(Box::pin(async move {
         match existing.await? {
-            Some(model) => Ok(model),
-            None => Ok(insert_or_first(create, query).await?.into_model()),
+            Some(model) => Ok(FoundOrCreated::Found(model)),
+            None => insert_or_first(create, query).await,
         }
-    }
+    }))
 }
 
 #[doc(hidden)]
 #[track_caller]
-pub fn __update_or_create<M: Model>(
-    condition: impl IntoCondition,
-    values: impl IntoCreate<M>,
-) -> impl Future<Output = Result<M>> + Send {
+pub fn __update_or_create<M: Model>(condition: impl IntoCondition, values: impl IntoCreate<M>) -> FindOrCreate<M> {
     let location = Location::caller();
     let condition = condition.into_condition();
     let create = values
@@ -570,42 +556,109 @@ pub fn __update_or_create<M: Model>(
         .with_attributes(attributes(condition.as_ref()));
     let query = __query::<M>().called_at(location).filter(condition);
     let existing = query.first();
-    async move {
+    FindOrCreate(Box::pin(async move {
         if let Some(mut model) = existing.await? {
             create.into_update(&mut model, "update_or_create")?.await?;
-            return Ok(model);
+            return Ok(FoundOrCreated::Found(model));
         }
         let (create, update) = create.with_update().await?;
         let Some(update) = update else {
-            return create.await;
+            return create.await.map(FoundOrCreated::Created);
         };
         match insert_or_first(create, query).await? {
-            Row::Created(model) => Ok(model),
-            Row::Existing(mut model) => {
+            FoundOrCreated::Found(mut model) => {
                 update.into_update(&mut model, "update_or_create")?.await?;
-                Ok(model)
+                Ok(FoundOrCreated::Found(model))
             }
+            created => Ok(created),
         }
+    }))
+}
+
+/// A model's `first_or_create` or `update_or_create`. Await it for the model, or call
+/// [`found_or_created`](Self::found_or_created) to also learn whether it inserted the row.
+#[must_use = "a find-or-create does nothing until it's awaited"]
+pub struct FindOrCreate<M>(BoxFuture<'static, Result<FoundOrCreated<M>>>);
+
+impl<M> FindOrCreate<M> {
+    /// The model, as [`FoundOrCreated::Created`] when this inserted its row, or
+    /// [`FoundOrCreated::Found`] when the row existed, which `update_or_create` updated.
+    ///
+    /// ```no_run
+    /// # use laravel::model::{create, model};
+    /// # #[model] pub struct User { pub id: i64, pub github_id: i64, pub name: String }
+    /// # async fn example(github_id: i64, name: String) -> laravel::Result<()> {
+    /// use laravel::model::FoundOrCreated;
+    ///
+    /// let user = User::update_or_create(User::github_id.eq(github_id), create!(User { name, .. }))
+    ///     .found_or_created()
+    ///     .await?;
+    /// if let FoundOrCreated::Created(user) = &user {
+    ///     println!("Welcome, {}!", user.name);
+    /// }
+    /// let user = user.into_model();
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    /// Fails as awaiting the find-or-create does.
+    pub fn found_or_created(self) -> BoxFuture<'static, Result<FoundOrCreated<M>>> {
+        self.0
     }
 }
 
-/// The row of a find-or-create's insert, or the row that took its place first.
-enum Row<M> {
-    Created(M),
-    Existing(M),
+impl<M: Send + 'static> IntoFuture for FindOrCreate<M> {
+    type Output = Result<M>;
+    type IntoFuture = BoxFuture<'static, Result<M>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move { self.0.await.map(FoundOrCreated::into_model) })
+    }
 }
 
-impl<M> Row<M> {
-    fn into_model(self) -> M {
+impl<M> std::fmt::Debug for FindOrCreate<M> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("FindOrCreate").finish_non_exhaustive()
+    }
+}
+
+/// The model of a [`FindOrCreate`], with whether its row existed or the call inserted it, as
+/// Laravel Classic's `wasRecentlyCreated` tells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FoundOrCreated<M> {
+    /// The row existed. `update_or_create` updated it.
+    Found(M),
+    /// The call inserted the row.
+    Created(M),
+}
+
+impl<M> FoundOrCreated<M> {
+    /// Whether the call inserted the row.
+    #[must_use]
+    pub const fn was_created(&self) -> bool {
+        matches!(self, Self::Created(_))
+    }
+
+    /// The model.
+    #[must_use]
+    pub const fn model(&self) -> &M {
         match self {
-            Self::Created(model) | Self::Existing(model) => model,
+            Self::Found(model) | Self::Created(model) => model,
+        }
+    }
+
+    /// The model, without whether the call inserted it.
+    #[must_use]
+    pub fn into_model(self) -> M {
+        match self {
+            Self::Found(model) | Self::Created(model) => model,
         }
     }
 }
 
 /// Insert the row of `create`. When the insert violates a unique index, return the first row that
 /// `query` finds instead, from the writer.
-async fn insert_or_first<M: Model>(create: CreateBuilder<M>, query: Builder<M>) -> Result<Row<M>> {
+async fn insert_or_first<M: Model>(create: CreateBuilder<M>, query: Builder<M>) -> Result<FoundOrCreated<M>> {
     let connection = create.connection()?;
     // A failed statement aborts a PostgreSQL transaction, so inside one the insert gets a savepoint...
     let created = if connection.in_transaction() {
@@ -614,12 +667,12 @@ async fn insert_or_first<M: Model>(create: CreateBuilder<M>, query: Builder<M>) 
         create.await
     };
     match created {
-        Ok(model) => Ok(Row::Created(model)),
+        Ok(model) => Ok(FoundOrCreated::Created(model)),
         Err(error) if crate::db::is_unique_violation(&error) => {
             // A MySQL transaction reads from its snapshot, which predates the row that won the
             // race. A locking read sees the latest committed row...
             let existing = query.shared_lock().first().await?;
-            existing.map(Row::Existing).ok_or(error)
+            existing.map(FoundOrCreated::Found).ok_or(error)
         }
         Err(error) => Err(error),
     }

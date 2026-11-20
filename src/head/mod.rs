@@ -4,7 +4,7 @@
 //! This module provides [`Head`] for the title, description, canonical URL, robots rules, Open
 //! Graph and Twitter tags, icons, resource hints, alternates, feeds, custom tags, and JSON-LD,
 //! with [`merge`] and [`render`] for the current request. See the
-//! [head guide](https://github.com/laravel/rust-framework/blob/main/docs/head.md).
+//! [head guide](https://github.com/laravel/rust-framework/blob/1.x/docs/head.md).
 //!
 //! One type, [`Head`], describes every layer. The application sets defaults and error metadata
 //! with [`with_head`](crate::foundation::ApplicationBuilder::with_head), routes add their own with
@@ -160,7 +160,7 @@ impl Head {
     }
 
     /// A canonical link to the current page's URL, without its query string. The URL starts with
-    /// the request's root, as [`url::to`](crate::url::to) does. Outside a request, no link renders.
+    /// the request's origin, as [`url::to`](crate::url::to) does. Outside a request, no link renders.
     ///
     /// Error pages leave out the canonical link unless the error metadata, from
     /// [`HeadConfig::errors`] or [`HeadConfig::error`], sets one.
@@ -185,7 +185,7 @@ impl Head {
         self.link(Link::current_page("canonical", kept))
     }
 
-    /// A canonical link to a URL. A path, such as `/about`, resolves against the request's root,
+    /// A canonical link to a URL. A path, such as `/about`, resolves against the request's origin,
     /// as [`url::to`](crate::url::to) does. Error pages leave it out, as they do
     /// [`canonical`](Self::canonical)'s.
     pub fn canonical_url(self, url: impl Into<String>) -> Self {
@@ -233,7 +233,7 @@ impl Head {
     /// defaults' images.
     ///
     /// Crawlers need absolute URLs, so a path, such as `/hero.jpg`, resolves against the request's
-    /// root when the head renders, as [`url::to`](crate::url::to) does. Outside a request, it
+    /// origin when the head renders, as [`url::to`](crate::url::to) does. Outside a request, it
     /// resolves against `app.url`. The same goes for the image's secure URL and for videos, audio
     /// files, and [`twitter_image`](Self::twitter_image).
     pub fn og_image(self, image: impl Into<OgImage>) -> Self {
@@ -241,13 +241,13 @@ impl Head {
     }
 
     /// Add an Open Graph video, keyed by its URL as written. A page's videos replace the defaults'
-    /// videos. A path resolves against the request's root, as [`og_image`](Self::og_image)'s does.
+    /// videos. A path resolves against the request's origin, as [`og_image`](Self::og_image)'s does.
     pub fn og_video(self, video: impl Into<OgVideo>) -> Self {
         self.put(Element::OgMedia(video.into().0))
     }
 
     /// Add an Open Graph audio file, keyed by its URL as written. A page's audio files replace
-    /// the defaults'. A path resolves against the request's root, as [`og_image`](Self::og_image)'s
+    /// the defaults'. A path resolves against the request's origin, as [`og_image`](Self::og_image)'s
     /// does.
     pub fn og_audio(self, audio: impl Into<OgAudio>) -> Self {
         self.put(Element::OgMedia(audio.into().0))
@@ -281,7 +281,7 @@ impl Head {
     }
 
     /// `twitter:image`. Without one, Twitter uses the first Open Graph image and its alt text. A
-    /// path resolves against the request's root, as [`og_image`](Self::og_image)'s does.
+    /// path resolves against the request's origin, as [`og_image`](Self::og_image)'s does.
     pub fn twitter_image(self, image: impl Into<TwitterImage>) -> Self {
         self.put(Element::TwitterImage(image.into()))
     }
@@ -540,7 +540,7 @@ fn document(context: &Context) -> Result<Document> {
     let request = context.head_snapshot().unwrap_or_default();
     let page = context.page();
     let urls = Urls {
-        root: context.root(),
+        origin: context.origin(),
         page: page.as_ref().map(|(url, query)| Page { url, query }),
     };
     let config = context.config();

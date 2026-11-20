@@ -75,7 +75,7 @@ async fn failures_are_reported_in_the_requests_context() {
         .get("/api/broken")
         .header("x-user", "42")
         .await
-        .assert_server_error();
+        .assert_internal_server_error();
 
     let reported = reported.lock().unwrap();
     let (_, location, user) = &reported[0];

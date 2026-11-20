@@ -266,7 +266,11 @@ mod tests {
                 *origin.0.lock().unwrap(),
                 ["application", "first", "second", "package", "booted"]
             );
-            assert_eq!(app.routes().len(), 3);
+            assert_eq!(
+                app.routes().len(),
+                4,
+                "each provider's route and the workflow resume route"
+            );
             console.line("booted");
             Ok(())
         }

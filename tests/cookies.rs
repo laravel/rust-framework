@@ -164,7 +164,7 @@ async fn redirects_json_and_error_responses_carry_their_cookies() {
 
 #[tokio::test]
 async fn invalid_cookie_attributes_fail_the_response() {
-    app().get("/api/invalid").await.assert_server_error();
+    app().get("/api/invalid").await.assert_internal_server_error();
 }
 
 #[test]

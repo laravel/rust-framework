@@ -14,7 +14,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-While building your application, you'll often reshape a string before you store or show it. A post's title becomes the slug in its URL, a form field's name becomes a label in an error message, and a long comment becomes a one-line preview. The `Str` trait adds helpers for these as methods on every `&str` and `String`. The [prelude](README.md#the-prelude) imports the trait, so you may call them anywhere in your application:
+While building your application, you'll often reshape a string before you store or show it. A post's title becomes the slug in its URL, a form field's name becomes a label in an error message, and a long comment becomes a one-line preview. The `Str` trait adds helpers for these as methods on every `&str` and `String`. The [prelude](prelude.md) imports the trait, so you may call them anywhere in your application:
 
 ```rust
 use laravel::prelude::*;

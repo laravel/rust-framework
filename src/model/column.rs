@@ -8,7 +8,7 @@ use super::Model;
 use crate::db::{
     Condition, Decode, Direction, Expr, InOrderOfColumn, IntoColumn, IntoExpr, Order, OrderColumn, Selection, col,
 };
-use crate::time::{Timestamp, Zoned};
+use crate::time::{Timestamp, ZonedDateTime};
 
 /// A column of model `M` whose values have type `T`, such as `User::email`. `#[model]` adds one
 /// per field.
@@ -208,6 +208,71 @@ impl<M, T> Column<M, Option<T>> {
     }
 }
 
+/// The checks against the application's clock, on a column that compares with
+/// [`laravel::now()`](crate::now): a `Timestamp` or an `Option<Timestamp>`. Each reads the clock
+/// when it's called, so tests that [travel](crate::Application::travel) move it, and a NULL value
+/// meets neither a check nor its negation.
+///
+/// ```no_run
+/// # async fn example() -> laravel::Result<()> {
+/// use laravel::model::model;
+/// use laravel::time::Timestamp;
+///
+/// #[model]
+/// pub struct Invoice {
+///     pub id: i64,
+///     pub paid_at: Option<Timestamp>,
+///     pub due_at: Timestamp,
+/// }
+///
+/// let overdue = Invoice::query().filter(Invoice::due_at.is_past() & Invoice::paid_at.is_null()).get().await?;
+/// let due_today = Invoice::query().filter(Invoice::due_at.is_today()).get().await?;
+/// let due_later = Invoice::query().filter(!Invoice::due_at.is_before_today()).get().await?;
+/// # Ok(()) }
+/// ```
+///
+/// A column of another type doesn't have them:
+///
+/// ```compile_fail
+/// # use laravel::model::model;
+/// # #[model] pub struct User { pub id: i64, pub name: String }
+/// let condition = User::name.is_past();
+/// ```
+impl<M, T> Column<M, T>
+where
+    ZonedDateTime: ComparableTo<T>,
+{
+    /// Earlier than now. Negate it with `!` for now or earlier. See [`Expr::is_past`].
+    #[track_caller]
+    pub fn is_past(self) -> Condition {
+        self.expr().is_past()
+    }
+
+    /// Later than now. Negate it with `!` for now or later. See [`Expr::is_future`].
+    #[track_caller]
+    pub fn is_future(self) -> Condition {
+        self.expr().is_future()
+    }
+
+    /// On today's date in UTC. See [`Expr::is_today`].
+    #[track_caller]
+    pub fn is_today(self) -> Condition {
+        self.expr().is_today()
+    }
+
+    /// On a date before today in UTC. Negate it with `!` for today or later.
+    #[track_caller]
+    pub fn is_before_today(self) -> Condition {
+        self.expr().is_before_today()
+    }
+
+    /// On a date after today in UTC. Negate it with `!` for today or earlier.
+    #[track_caller]
+    pub fn is_after_today(self) -> Condition {
+        self.expr().is_after_today()
+    }
+}
+
 /// A column type that `like` and its relatives match as text: a `String`, a
 /// [`db::Newtype`](macro@crate::db::Newtype) over one, or an `Option` of either.
 #[doc(hidden)]
@@ -223,6 +288,12 @@ impl<M, T: __Text> Column<M, T> {
     /// SQLite only for ASCII letters.
     pub fn like(self, pattern: impl AsRef<str>) -> Condition {
         self.expr().like(pattern.as_ref().to_owned())
+    }
+
+    /// A `like` match that tells upper and lower case apart on every database. See
+    /// [`Expr::like_case_sensitive`].
+    pub fn like_case_sensitive(self, pattern: impl AsRef<str>) -> Condition {
+        self.expr().like_case_sensitive(pattern.as_ref().to_owned())
     }
 
     /// Whether the value starts with `text`. `%` and `_` in `text` match only themselves. Case
@@ -298,7 +369,7 @@ impl<M, T> From<Column<M, T>> for Selection {
 
 /// A value that a column of type `T` compares with: a `T`, a reference to one, or another column
 /// of type `T`. A column of `Option<T>` also compares with a `T` and with `None`. Text columns
-/// take `&str`, integer columns take any integer type, and `Timestamp` columns take a `Zoned`,
+/// take `&str`, integer columns take any integer type, and `Timestamp` columns take a `ZonedDateTime`,
 /// such as `laravel::now()`.
 #[diagnostic::on_unimplemented(
     message = "a `{T}` column can't be compared with `{Self}`",
@@ -355,7 +426,7 @@ impl ComparableTo<Option<String>> for &str {
     }
 }
 
-/// A `Zoned`, such as `laravel::now()`, compares with a `Timestamp` column as its instant.
+/// A `ZonedDateTime`, such as `laravel::now()`, compares with a `Timestamp` column as its instant.
 macro_rules! comparable_zoned {
     ($($zoned:ty),*) => { $(
         impl ComparableTo<Timestamp> for $zoned {
@@ -372,7 +443,7 @@ macro_rules! comparable_zoned {
     )* };
 }
 
-comparable_zoned!(Zoned, &Zoned);
+comparable_zoned!(ZonedDateTime, &ZonedDateTime);
 
 impl<N, T> ComparableTo<T> for Column<N, T> {}
 

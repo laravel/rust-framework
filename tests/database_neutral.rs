@@ -1537,7 +1537,7 @@ async fn temporal_and_decimal_contract(connection: &AnyConnection) -> laravel::R
             assert_eq!(row.try_get::<Timestamp>(0_usize)?, expected);
             assert_eq!(
                 row.try_get::<DateTime>(0_usize)?,
-                expected.to_zoned(jiff::tz::TimeZone::UTC).datetime()
+                expected.to_zoned_datetime(jiff::tz::TimeZone::UTC).datetime()
             );
         }
         for sql in ["SELECT 1e999", "SELECT -1e999", "SELECT 1e100", "SELECT -1e100"] {

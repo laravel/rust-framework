@@ -3,7 +3,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
 use jiff::civil::{Date, DateTime, Time};
-use jiff::{Timestamp, Zoned};
+use jiff::{Timestamp, ZonedDateTime};
 use ulid::Ulid;
 use uuid::Uuid;
 
@@ -247,27 +247,27 @@ primitive!(Timestamp, Timestamp);
 primitive!(Uuid, Uuid);
 primitive!(Ulid, Ulid);
 
-/// A `Zoned`, such as `laravel::now()`, binds as its instant.
-impl Nullable for Zoned {
+/// A `ZonedDateTime`, such as `laravel::now()`, binds as its instant.
+impl Nullable for ZonedDateTime {
     fn null() -> Value<'static> {
         Value::Timestamp(None)
     }
 }
 
-impl From<Zoned> for Value<'_> {
-    fn from(value: Zoned) -> Self {
+impl From<ZonedDateTime> for Value<'_> {
+    fn from(value: ZonedDateTime) -> Self {
         Self::Timestamp(Some(value.timestamp()))
     }
 }
 
-impl From<&Zoned> for Value<'_> {
-    fn from(value: &Zoned) -> Self {
+impl From<&ZonedDateTime> for Value<'_> {
+    fn from(value: &ZonedDateTime) -> Self {
         Self::Timestamp(Some(value.timestamp()))
     }
 }
 
-impl From<&&Zoned> for Value<'_> {
-    fn from(value: &&Zoned) -> Self {
+impl From<&&ZonedDateTime> for Value<'_> {
+    fn from(value: &&ZonedDateTime) -> Self {
         (*value).into()
     }
 }

@@ -23,7 +23,7 @@
 //! # Ok(()) }
 //! ```
 //!
-//! The [broadcasting guide](https://github.com/laravel/rust-framework/blob/main/docs/broadcasting.md)
+//! The [broadcasting guide](https://github.com/laravel/rust-framework/blob/1.x/docs/broadcasting.md)
 //! covers configuration, authorization, and receiving broadcasts with Echo.
 //!
 //! # Delivery
@@ -589,24 +589,30 @@ fn prepare<E: Broadcast>(event: &(dyn Any + Send + Sync)) -> Result<Option<Messa
     Message::new(event.broadcast_as().to_owned(), channels, payload).map(Some)
 }
 
-fn registration<E: 'static>() -> Option<&'static __Registration> {
+fn registration(id: TypeId) -> Option<&'static __Registration> {
     static REGISTRY: LazyLock<HashMap<TypeId, &'static __Registration>> = LazyLock::new(|| {
         inventory::iter::<__Registration>
             .into_iter()
             .map(|entry| ((entry.type_id)(), entry))
             .collect()
     });
-    REGISTRY.get(&TypeId::of::<E>()).copied()
+    REGISTRY.get(&id).copied()
 }
 
-pub(crate) async fn dispatch<E: 'static>(event: &(dyn Any + Send + Sync), options: Options) -> Result<()> {
-    let Some(registration) = registration::<E>() else {
+pub(crate) async fn dispatch(
+    id: TypeId,
+    name: &'static str,
+    event: &(dyn Any + Send + Sync),
+    options: Options,
+) -> Result<()> {
+    let Some(registration) = registration(id) else {
         return Ok(());
     };
     let Some(message) = (registration.prepare)(event)? else {
         return Ok(());
     };
-    deliver(message, options, registration.now, Some(TypeId::of::<E>())).await
+    let event = (id, name);
+    deliver(message, options, registration.now, Some(event)).await
 }
 
 // Erased so broadcasting's HTTP and Redis client types stay out of every dispatching future's type...
@@ -614,7 +620,7 @@ fn deliver(
     mut message: Message,
     options: Options,
     now: bool,
-    event_type: Option<TypeId>,
+    event: Option<(TypeId, &'static str)>,
 ) -> BoxFuture<'static, Result<()>> {
     Box::pin(async move {
         message.socket = options.socket;
@@ -642,7 +648,7 @@ fn deliver(
                 queued: !now,
             };
             let record = move || async move {
-                recording.record(event_type, record);
+                recording.record(event.map(|(event_type, _)| event_type), record);
                 Ok(())
             };
             if now {
@@ -653,10 +659,12 @@ fn deliver(
         let Some((queue_connection, queue)) = queue else {
             return publish(connection, &message).await;
         };
+        // An anonymous broadcast has no event type, so its job shows the broadcast's name...
+        let display_name = event.map_or_else(|| message.name.clone(), |(_, event_name)| event_name.to_owned());
         let job = Delivery {
             connection: name,
             message,
         };
-        delivery::dispatch(job, queue_connection, queue, None).await
+        delivery::dispatch(job, Some(&display_name), queue_connection, queue, None).await
     })
 }

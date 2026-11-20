@@ -1,4 +1,4 @@
-# Email verification
+# Email Verification
 
 - [Introduction](#introduction)
 - [Setting up verification](#setting-up-verification)
@@ -80,7 +80,6 @@ use laravel::auth::{Auth, EmailVerification};
 use laravel::hash::Password;
 use laravel::model::create;
 use laravel::prelude::*;
-use laravel::validation::Valid;
 
 #[laravel::form]
 #[validate(anyone)]
@@ -109,7 +108,7 @@ pub async fn sign_up(auth: Auth<User>, verification: EmailVerification<User>, Va
 Emails get lost and links expire, so the notice page has a form that asks for a new link, which posts to the `resend` handler. Both handlers send a user who has already verified their email, such as in another tab, on to the page they wanted:
 
 ```rust
-use laravel::auth::{Authenticated, EmailVerification, MustVerifyEmail};
+use laravel::auth::{EmailVerification, MustVerifyEmail};
 use laravel::inertia::{self, props};
 use laravel::prelude::*;
 
@@ -185,10 +184,9 @@ If `User` doesn't derive `MustVerifyEmail`, the middleware lets every logged-in 
 A new address needs verifying too. When a user changes their email, clear `email_verified_at` in the same update, then send a link to the new address:
 
 ```rust
-use laravel::auth::{Authenticated, EmailVerification};
+use laravel::auth::EmailVerification;
 use laravel::model::update;
 use laravel::prelude::*;
-use laravel::validation::Valid;
 
 #[laravel::form]
 #[validate(authenticated)]
@@ -220,7 +218,7 @@ The verification email is `laravel::auth::VerificationEmail`, with the subject "
 To send a [mailable](mail.md#writing-mailables) of your own, build the link with `url`, and queue your mailable wherever you would call `send_link`. This `VerifyYourEmail` mailable greets the user by name, and renders `resources/views/mail/verify-your-email.html`:
 
 ```rust
-use laravel::auth::{Authenticated, EmailVerification, MustVerifyEmail};
+use laravel::auth::{EmailVerification, MustVerifyEmail};
 use laravel::mail::{self, Mailable};
 use laravel::prelude::*;
 

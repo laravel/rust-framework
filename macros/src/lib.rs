@@ -5,8 +5,8 @@
 //! - `laravel::embed!`, `#[laravel::form]`, `#[laravel::once]` and `#[laravel::test]`
 //! - `laravel::config::Section` and `#[laravel::config::section]`
 //! - `#[laravel::console::command]`
-//! - `#[laravel::container::singleton]` and `laravel::container::Service`
-//! - `laravel::db::{query!, raw!, migrations!, seeder, FromRow, Json, Enum, Newtype}`
+//! - `#[laravel::container::singleton]` and `#[laravel::container::bind]`
+//! - `laravel::db::{query!, raw!, migrations!, seeder, FromRow, Json, Enum, Newtype, Embed}`
 //! - `#[laravel::event::listener]` and `laravel::event::Event`
 //! - `#[laravel::feature::flag]`
 //! - `laravel::mail::Mailable`
@@ -28,6 +28,7 @@ mod binding;
 mod command;
 mod debug_handler;
 mod embed;
+mod embeddable;
 mod event;
 mod factory;
 mod feature;
@@ -61,6 +62,7 @@ mod status;
 mod syntax;
 mod testing;
 mod validation;
+mod workflow;
 mod write;
 
 use proc_macro::TokenStream;
@@ -215,6 +217,11 @@ pub fn newtype(input: TokenStream) -> TokenStream {
     expand(input, binding::expand_newtype)
 }
 
+#[proc_macro_derive(Embed)]
+pub fn embeddable(input: TokenStream) -> TokenStream {
+    expand(input, embeddable::expand)
+}
+
 #[proc_macro]
 pub fn query(input: TokenStream) -> TokenStream {
     expand(input, query::expand)
@@ -356,6 +363,16 @@ pub fn job(args: TokenStream, input: TokenStream) -> TokenStream {
 }
 
 #[proc_macro_attribute]
+pub fn workflow(args: TokenStream, input: TokenStream) -> TokenStream {
+    attribute(
+        args,
+        input,
+        "`#[workflow]` goes on the impl of a workflow struct, as in `#[workflow] impl OnboardUser { .. }`",
+        workflow::expand,
+    )
+}
+
+#[proc_macro_attribute]
 pub fn job_middleware(args: TokenStream, input: TokenStream) -> TokenStream {
     attribute(
         args,
@@ -405,14 +422,19 @@ pub fn singleton(args: TokenStream, input: TokenStream) -> TokenStream {
     attribute(
         args,
         input,
-        "`#[singleton]` goes on an async function that returns the service",
-        service::expand_singleton,
+        "`#[singleton]` goes on an async function that returns the service, or on a struct",
+        |args, item| service::expand(args, item, service::Lifetime::Singleton),
     )
 }
 
-#[proc_macro_derive(Service, attributes(service))]
-pub fn service(input: TokenStream) -> TokenStream {
-    expand(input, service::expand_derive)
+#[proc_macro_attribute]
+pub fn bind(args: TokenStream, input: TokenStream) -> TokenStream {
+    attribute(
+        args,
+        input,
+        "`#[bind]` goes on an async function that returns the service, or on a struct",
+        |args, item| service::expand(args, item, service::Lifetime::Transient),
+    )
 }
 
 #[proc_macro_attribute]

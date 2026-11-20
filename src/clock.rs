@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, Zoned, ZonedArithmetic};
+use jiff::{Timestamp, ZonedDateTime, ZonedDateTimeArithmetic};
 
 use crate::context::Context;
 
@@ -13,7 +13,7 @@ use crate::context::Context;
 /// Signed URLs and sessions read the time through `now`. Read it the same way in your code, so
 /// tests can move the time instead of waiting.
 ///
-/// The result is a [`Zoned`](crate::time::Zoned), from [`laravel::time`](crate::time),
+/// The result is a [`ZonedDateTime`](crate::time::ZonedDateTime), from [`laravel::time`](crate::time),
 /// which formats, compares and does calendar math:
 ///
 /// ```
@@ -32,7 +32,7 @@ use crate::context::Context;
 /// [`Context`]. A test can't move the time in such a task.
 #[track_caller]
 #[must_use]
-pub fn now() -> Zoned {
+pub fn now() -> ZonedDateTime {
     utc(Context::expect("laravel::now()").clock().now())
 }
 
@@ -40,7 +40,7 @@ pub fn system_now() -> SystemTime {
     Context::current().map_or_else(SystemTime::now, |context| context.clock().now())
 }
 
-pub fn exact_duration(lifetime: impl Into<ZonedArithmetic>) -> Duration {
+pub fn exact_duration(lifetime: impl Into<ZonedDateTimeArithmetic>) -> Duration {
     let now = utc(system_now());
     let Ok(later) = now.checked_add(lifetime) else {
         return Duration::MAX;
@@ -49,10 +49,10 @@ pub fn exact_duration(lifetime: impl Into<ZonedArithmetic>) -> Duration {
     Duration::try_from(later.timestamp().duration_since(now.timestamp())).unwrap_or(Duration::ZERO)
 }
 
-pub(crate) fn utc(time: SystemTime) -> Zoned {
+pub(crate) fn utc(time: SystemTime) -> ZonedDateTime {
     Timestamp::try_from(time)
         .unwrap_or(Timestamp::UNIX_EPOCH)
-        .to_zoned(TimeZone::UTC)
+        .to_zoned_datetime(TimeZone::UTC)
 }
 
 #[derive(Debug, Default)]

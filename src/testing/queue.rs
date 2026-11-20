@@ -2,7 +2,7 @@ use std::error::Error as StdError;
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 
-use jiff::ZonedArithmetic;
+use jiff::ZonedDateTimeArithmetic;
 use tracing::Instrument;
 
 use crate::context::Context;
@@ -205,7 +205,7 @@ impl TestJobResult {
     #[must_use]
     pub const fn error(&self) -> Option<&Error> {
         match &self.outcome {
-            Outcome::Failed { error, .. } => Some(error),
+            Outcome::Failed { error, .. } | Outcome::Settled(error) => Some(error),
             Outcome::Succeeded
             | Outcome::Released(_)
             | Outcome::Deleted
@@ -253,7 +253,7 @@ impl TestJobResult {
     ///
     /// Panics when it ended any other way, or with another delay.
     #[track_caller]
-    pub fn assert_released_after(&self, delay: impl Into<ZonedArithmetic>) -> &Self {
+    pub fn assert_released_after(&self, delay: impl Into<ZonedDateTimeArithmetic>) -> &Self {
         let expected = crate::clock::exact_duration(delay);
         assert!(
             matches!(self.outcome, Outcome::Released(delay) if delay == expected),
@@ -321,7 +321,7 @@ impl TestJobResult {
             Outcome::Deleted | Outcome::MissingModels => "was deleted".to_owned(),
             Outcome::Debounced => "was debounced".to_owned(),
             Outcome::Skipped => "was skipped".to_owned(),
-            Outcome::Failed { error, .. } => format!("failed: {error}"),
+            Outcome::Failed { error, .. } | Outcome::Settled(error) => format!("failed: {error}"),
         }
     }
 }

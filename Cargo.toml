@@ -115,7 +115,7 @@ infer = "0.19"
 inertia-laravel-rust = { path = "../inertia-laravel-rust", version = "0.1.0", registry = "pilot", default-features = false, features = ["axum", "ssr"], optional = true }
 inventory = "0.3"
 ipnet = "2"
-jiff = { version = "0.2.37", features = ["serde", "tzdb-bundle-always"] }
+jiff = { version = "1.0.0", features = ["serde", "tzdb-bundle-always"] }
 log = "0.4"
 mail-builder = { version = "2", default-features = false }
 # The version Axum's router uses, so route conflicts are detected exactly as Axum would.

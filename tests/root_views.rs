@@ -125,7 +125,7 @@ async fn a_root_view_that_fails_is_an_error_like_any_view() {
     let response = app(&root, true, HandleInertiaRequests).get("/").await;
 
     response
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see_html("Template</h2>")
         .assert_see_html(r#"aria-current="true"><span class="line-number">2</span>{{ missing.title }}"#);
     assert!(
@@ -142,7 +142,7 @@ async fn missing_root_views_point_to_the_application_call() {
 
     app.get("/")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see("missing-root")
         .assert_see(&format!("tests/root_views.rs:{MISSING_ROOT_VIEW_LINE}"));
 

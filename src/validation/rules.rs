@@ -173,6 +173,9 @@ enum Kind {
     String,
     StringType,
     Password,
+    /// A rule the field's type implies, such as `uuid` for a `Uuid` field, whose message the
+    /// field's `invalid` message may word.
+    FromType(Box<Kind>),
     MinLength(usize),
     MaxLength(usize),
     Ascii,
@@ -235,6 +238,10 @@ enum Kind {
     DateEquals(String),
     After(String),
     AfterOrEqual(String),
+    AfterToday,
+    TodayOrAfter,
+    BeforeToday,
+    TodayOrBefore,
     Before(String),
     BeforeOrEqual(String),
 
@@ -250,7 +257,6 @@ enum Kind {
     File,
     Image,
     Mimes(Vec<String>),
-    MimeTypes(Vec<String>),
     Extensions(Vec<String>),
     MinKilobytes(usize),
     MaxKilobytes(usize),
@@ -636,6 +642,53 @@ impl Rule {
     /// ```
     pub fn after_or_equal(field: impl Into<String>) -> Self {
         Self(Kind::AfterOrEqual(field.into()))
+    }
+
+    /// Require a date after today. Today is the current date in UTC, as
+    /// [`laravel::time::today`](crate::time::today) returns it. A timestamp accepted by
+    /// [`Rule::datetime`] compares by its date in UTC. A value that's neither fails with the
+    /// `date` message.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("starts_on", [Rule::after_today()]);
+    /// ```
+    #[must_use]
+    pub const fn after_today() -> Self {
+        Self(Kind::AfterToday)
+    }
+
+    /// Require today's date or a later one, compared as [`Rule::after_today`] compares.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("starts_on", [Rule::today_or_after()]);
+    /// ```
+    #[must_use]
+    pub const fn today_or_after() -> Self {
+        Self(Kind::TodayOrAfter)
+    }
+
+    /// Require a date before today, compared as [`Rule::after_today`] compares.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("born_on", [Rule::before_today()]);
+    /// ```
+    #[must_use]
+    pub const fn before_today() -> Self {
+        Self(Kind::BeforeToday)
+    }
+
+    /// Require today's date or an earlier one, compared as [`Rule::after_today`] compares.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("paid_on", [Rule::today_or_before()]);
+    /// ```
+    #[must_use]
+    pub const fn today_or_before() -> Self {
+        Self(Kind::TodayOrBefore)
     }
 
     /// Require a date or timestamp before another submitted field of the same kind.
@@ -1035,22 +1088,18 @@ impl Rule {
         Self(Kind::Image)
     }
 
-    /// Require an uploaded file whose content is one of these formats, named by extension, such as
-    /// `pdf` or `zip`, ignoring case. `jpg` and `jpeg` name the same format. The rule reads the file's content, not its name, so it can't recognize formats
+    /// Require an uploaded file whose content is one of these types. Name each type by its
+    /// extension, such as `pdf` or `zip`, or by its MIME type, such as `application/pdf`, or a
+    /// family of MIME types, such as `video/*`. Names ignore case, and `jpg` and `jpeg` name the
+    /// same format. The rule reads the file's content, not its name, so it can't recognize formats
     /// without a signature, such as plain text or CSV. Use [`Rule::extensions`] for those.
     ///
     /// ```
     /// use laravel::validation::{Rule, Rules};
-    /// let rules = Rules::new().field("invoice", [Rule::required(), Rule::mimes(["pdf", "png"])]);
+    /// let rules = Rules::new().field("attachment", [Rule::required(), Rule::mimes(["pdf", "image/*"])]);
     /// ```
-    pub fn mimes(extensions: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::Mimes(extensions.into_iter().map(Into::into).collect()))
-    }
-
-    /// Require an uploaded file whose content is one of these MIME types, such as `application/pdf`,
-    /// or any type in a family, such as `video/*`. Like [`Rule::mimes`], it reads the file's content.
-    pub fn mime_types(types: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::MimeTypes(types.into_iter().map(Into::into).collect()))
+    pub fn mimes(types: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Kind::Mimes(types.into_iter().map(Into::into).collect()))
     }
 
     /// Require an uploaded file whose name on the user's computer has one of these extensions,
@@ -1403,6 +1452,15 @@ impl Rule {
         Self(Kind::Password)
     }
 
+    /// The derive's form of a rule that a field's type implies, such as `uuid` for a `Uuid` field.
+    /// The field's `invalid` message words the rule's failure, unless the field overrides the rule's
+    /// own message.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __implied_by_type(self) -> Self {
+        Self(Kind::FromType(Box::new(self.0)))
+    }
+
     pub(super) const fn is_bail(&self) -> bool {
         matches!(self.0, Kind::Bail)
     }
@@ -1485,6 +1543,13 @@ impl Kind {
                 };
                 return rule.rule.validate(&field).await;
             }
+            Self::FromType(rule) => {
+                let field = Field {
+                    from_type: true,
+                    ..*field
+                };
+                return Box::pin(rule.validate(&field)).await;
+            }
 
             Self::Required => presence::expect(field, "required", filled),
             Self::Filled => presence::filled_when_present(field),
@@ -1550,7 +1615,7 @@ impl Kind {
             }
 
             Self::String => (!field.value.is_some_and(Value::is_string)).then(|| Message::rule("string")),
-            Self::StringType => text::string_type(field),
+            Self::StringType => text::string_type(field).map(Message::implied_by_type),
             Self::Password => text::string_type(field).or_else(|| text::password(field)),
             Self::MinLength(min) => text::min_length(field, *min),
             Self::MaxLength(max) => text::max_length(field, *max),
@@ -1611,6 +1676,10 @@ impl Kind {
             Self::DateEquals(other) => dates::compare(field, other, "date_equals", Ordering::is_eq),
             Self::After(other) => dates::compare(field, other, "after", Ordering::is_gt),
             Self::AfterOrEqual(other) => dates::compare(field, other, "after_or_equal", Ordering::is_ge),
+            Self::AfterToday => dates::against_today(field, "after_today", Ordering::is_gt),
+            Self::TodayOrAfter => dates::against_today(field, "today_or_after", Ordering::is_ge),
+            Self::BeforeToday => dates::against_today(field, "before_today", Ordering::is_lt),
+            Self::TodayOrBefore => dates::against_today(field, "today_or_before", Ordering::is_le),
             Self::Before(other) => dates::compare(field, other, "before", Ordering::is_lt),
             Self::BeforeOrEqual(other) => dates::compare(field, other, "before_or_equal", Ordering::is_le),
 
@@ -1626,7 +1695,6 @@ impl Kind {
             Self::File => files::file(field)?,
             Self::Image => files::image(field)?,
             Self::Mimes(extensions) => files::mimes(field, extensions)?,
-            Self::MimeTypes(types) => files::mime_types(field, types)?,
             Self::Extensions(extensions) => files::extensions(field, extensions)?,
             Self::MinKilobytes(min) => files::min_kilobytes(field, *min)?,
             Self::MaxKilobytes(max) => files::max_kilobytes(field, *max)?,
@@ -1637,6 +1705,7 @@ impl Kind {
     fn implicit(&self) -> bool {
         match self {
             Self::Custom(rule) => rule.rule.implicit(),
+            Self::FromType(rule) => rule.implicit(),
             Self::Required
             | Self::RequiredIf { .. }
             | Self::RequiredWith(_)
@@ -1723,6 +1792,10 @@ impl Kind {
             | Self::DateEquals(_)
             | Self::After(_)
             | Self::AfterOrEqual(_)
+            | Self::AfterToday
+            | Self::TodayOrAfter
+            | Self::BeforeToday
+            | Self::TodayOrBefore
             | Self::Before(_)
             | Self::BeforeOrEqual(_)
             | Self::MinItems(_)
@@ -1736,7 +1809,6 @@ impl Kind {
             | Self::File
             | Self::Image
             | Self::Mimes(_)
-            | Self::MimeTypes(_)
             | Self::Extensions(_)
             | Self::MinKilobytes(_)
             | Self::MaxKilobytes(_) => false,

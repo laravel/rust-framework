@@ -5,7 +5,7 @@
 //! [`hit`], and [`clear`] split that into steps, for counting only some attempts. Counts live in
 //! the default cache store. To limit requests to a route, use the
 //! [`Throttle`](crate::http::middleware::Throttle) middleware. See the
-//! [rate limiting guide](https://github.com/laravel/rust-framework/blob/main/docs/rate-limiting.md).
+//! [rate limiting guide](https://github.com/laravel/rust-framework/blob/1.x/docs/rate-limiting.md).
 //!
 //! ```no_run
 //! use laravel::rate_limit::{self, Limit};
@@ -21,7 +21,9 @@
 //! the limit. A key that uses up `Limit::per_hour(1)` gets its next attempt exactly an hour later.
 //! An attempt over the limit doesn't count, so retrying doesn't make the wait longer.
 //!
-//! A key may be any string. The same key with different limits has separate counts.
+//! A key may be any string, and it has one count. When its limit changes, such as when a team's
+//! plan changes, the share of the limit it has used carries over: a key that used half of 4 a
+//! minute has used half of 2 a minute. To count one thing against two limits, use a key for each.
 //!
 //! Limits need a store that can [compare and swap](crate::cache::Store::compare_and_swap), as
 //! the memory, database, and Redis stores can.
@@ -29,7 +31,7 @@
 use std::time::{Duration, UNIX_EPOCH};
 
 use http::{HeaderMap, HeaderValue};
-use jiff::ZonedArithmetic;
+use jiff::ZonedDateTimeArithmetic;
 use sha2::{Digest, Sha256};
 
 use crate::Result;
@@ -105,7 +107,7 @@ impl Limit {
     /// Panics when `max` is zero, or the span is shorter than a millisecond.
     #[must_use]
     #[track_caller]
-    pub fn per(max: u32, span: impl Into<ZonedArithmetic>) -> Self {
+    pub fn per(max: u32, span: impl Into<ZonedDateTimeArithmetic>) -> Self {
         let millis = crate::clock::exact_duration(span).as_millis();
 
         Self::new(max, u64::try_from(millis).unwrap_or(u64::MAX))
@@ -251,8 +253,7 @@ pub async fn hit(key: &str, limit: Limit) -> Result<()> {
     Ok(())
 }
 
-/// Forget the key's attempts against this limit, such as after a successful login. The key's
-/// counts for other limits stay.
+/// Forget the key's attempts, such as after a successful login.
 ///
 /// # Errors
 ///
@@ -261,10 +262,16 @@ pub async fn hit(key: &str, limit: Limit) -> Result<()> {
 /// # Panics
 ///
 /// Panics outside an application context.
-pub async fn clear(key: &str, limit: Limit) -> Result<()> {
-    cache::forget(&Bucket::new(key, limit).key).await?;
+pub async fn clear(key: &str) -> Result<()> {
+    cache::forget(&cache_key(key)).await?;
 
     Ok(())
+}
+
+/// Where the cache keeps a key's bucket. The limit isn't part of it, so a key keeps the share of
+/// its limit it has used when the limit changes.
+fn cache_key(key: &str) -> String {
+    format!("rate_limit:{}", hex::encode(&Sha256::digest(key.as_bytes())[..16]))
 }
 
 /// How many times to read and swap a bucket before giving up, when other attempts keep changing it.
@@ -292,10 +299,8 @@ enum Take {
 
 impl Bucket {
     pub(crate) fn new(key: &str, limit: Limit) -> Self {
-        let hash = Sha256::digest(key.as_bytes());
-
         Self {
-            key: format!("rate_limit:{}:{}/{}", hex::encode(&hash[..16]), limit.max, limit.millis),
+            key: cache_key(key),
             rate: Rate::of(limit),
         }
     }

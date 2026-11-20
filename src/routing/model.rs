@@ -124,11 +124,20 @@ impl<T> DerefMut for Bound<T> {
 
 /// The `T` that the route parameter `name` holds the key of, found once per request.
 pub(crate) async fn find<T: RouteModel>(parts: &Parts, name: &str) -> Result<T> {
+    let (param, parents) = located(parts, name, type_name::<T>())?;
+
+    find_at(&param, &parents).await
+}
+
+/// The route parameter `name`, and the parameters before it when the route scopes its binding to
+/// them. `model` names the type to find, for errors. It names no type itself, so it compiles once
+/// for every model.
+fn located(parts: &Parts, name: &str, model: &str) -> Result<(__Parameter, Vec<__Parameter>)> {
     let route = parts
         .extensions
         .get::<CurrentRoute>()
-        .ok_or_else(|| crate::error::fail(format!("can't find a `{}`: no route has matched", type_name::<T>())))?;
-    let params: Vec<__Parameter> = route
+        .ok_or_else(|| crate::error::fail(format!("can't find a `{model}`: no route has matched")))?;
+    let mut params: Vec<__Parameter> = route
         .params()
         .iter()
         .map(|(name, value)| __Parameter {
@@ -139,18 +148,19 @@ pub(crate) async fn find<T: RouteModel>(parts: &Parts, name: &str) -> Result<T> 
         .collect();
     let Some(index) = params.iter().position(|param| param.name == name) else {
         return Err(crate::error::fail(format!(
-            "can't find a `{}`: the route has no `{name}` parameter; to find it by another parameter, \
-                 call `request.model(\"...\")`",
-            type_name::<T>()
+            "can't find a `{model}`: the route has no `{name}` parameter; to find it by another parameter, \
+                 call `request.model(\"...\")`"
         )));
     };
-    let parents = if route.scopes_binding(&params[index]) {
-        &params[..index]
-    } else {
-        &[]
-    };
+    params.truncate(index + 1);
+    let param = params
+        .pop()
+        .unwrap_or_else(|| unreachable!("the parameter is at `index`"));
+    if !route.scopes_binding(&param) {
+        params.clear();
+    }
 
-    find_at(&params[index], parents).await
+    Ok((param, params))
 }
 
 /// The `T` that `param` names, among the records that `parents`, the parameters before it, own.

@@ -58,6 +58,23 @@ fn read<T: DeserializeOwned>(
     path: &[String],
     format: &dyn Fn(&[String], &Message) -> String,
 ) -> Result<T, InvalidInput> {
+    let mut value = None;
+    read_with(slot, path, format, &mut |input| {
+        value = Some(T::deserialize(input)?);
+        Ok(())
+    })?;
+
+    Ok(value.unwrap_or_else(|| unreachable!("a reading that succeeds deserialized the value")))
+}
+
+/// Read the input with `deserialize` until a reading succeeds or a failure can't be worked around.
+/// It names no type to read, so it compiles once for every type.
+fn read_with<'a>(
+    slot: Slot<'a>,
+    path: &[String],
+    format: &dyn Fn(&[String], &Message) -> String,
+    deserialize: &mut dyn for<'s> FnMut(Input<'a, 's>) -> Result<(), Failure>,
+) -> Result<(), InvalidInput> {
     let mut failed: IndexMap<Vec<String>, Failed> = IndexMap::new();
     let values_read = Cell::new(0);
 
@@ -75,10 +92,10 @@ fn read<T: DeserializeOwned>(
             state: &state,
         };
 
-        let failure = match T::deserialize(input) {
-            Ok(value) => {
+        let failure = match deserialize(input) {
+            Ok(()) => {
                 let errors = state.errors.into_inner();
-                return if errors.is_empty() { Ok(value) } else { Err(errors) };
+                return if errors.is_empty() { Ok(()) } else { Err(errors) };
             }
             Err(failure) => failure,
         };
@@ -247,12 +264,13 @@ macro_rules! integer {
                         self.mismatch(
                             Message::rule("between")
                                 .with("min", <$kind>::MIN.to_string())
-                                .with("max", <$kind>::MAX.to_string()),
+                                .with("max", <$kind>::MAX.to_string())
+                                .implied_by_type(),
                         );
                         0
                     }
                     None => {
-                        self.mismatch(Message::rule("integer"));
+                        self.mismatch(Message::rule("integer").implied_by_type());
                         0
                     }
                 };
@@ -274,7 +292,7 @@ macro_rules! float {
                 };
 
                 let value = read.unwrap_or_else(|| {
-                    self.mismatch(Message::rule("numeric"));
+                    self.mismatch(Message::rule("numeric").implied_by_type());
                     0.0
                 });
                 #[allow(clippy::cast_possible_truncation, trivial_numeric_casts, reason = "an `f32` asked for one")]
@@ -282,7 +300,7 @@ macro_rules! float {
                 let value = if value.is_finite() {
                     value
                 } else {
-                    self.mismatch(Message::rule("finite"));
+                    self.mismatch(Message::rule("finite").implied_by_type());
                     0.0
                 };
                 self.at(visitor.$visit(value))
@@ -352,7 +370,7 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
         };
 
         let value = read.unwrap_or_else(|| {
-            self.mismatch(Message::rule("boolean"));
+            self.mismatch(Message::rule("boolean").implied_by_type());
             false
         });
         self.at(visitor.visit_bool(value))
@@ -388,7 +406,7 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
         };
 
         let value = read.unwrap_or_else(|| {
-            self.mismatch(Message::rule("character"));
+            self.mismatch(Message::rule("character").implied_by_type());
             ' '
         });
         self.at(visitor.visit_char(value))
@@ -402,7 +420,7 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
                 self.at(visitor.visit_borrowed_str(PLACEHOLDER_TEXT[attempt.min(PLACEHOLDER_TEXT.len() - 1)]))
             }
             Slot::Value(_) | Slot::Object(_) => {
-                self.mismatch(Message::rule("string"));
+                self.mismatch(Message::rule("string").implied_by_type());
                 self.at(visitor.visit_borrowed_str(""))
             }
         }
@@ -459,7 +477,7 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
             }
             Slot::Placeholder(_) => self.at(visitor.visit_seq(Items::new(&self, std::iter::empty()))),
             Slot::Value(_) | Slot::Object(_) => {
-                self.mismatch(Message::rule("array"));
+                self.mismatch(Message::rule("array").implied_by_type());
                 let placeholder = self.placeholder();
                 placeholder.at(visitor.visit_seq(Items::new(&placeholder, std::iter::empty())))
             }
@@ -471,7 +489,7 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
             Slot::Placeholder(_) => self.at(visitor.visit_seq(Placeholders::new(&self, len))),
             Slot::Value(Value::Array(_) | Value::Object(_)) | Slot::Object(_) => self.deserialize_seq(visitor),
             Slot::Value(_) => {
-                self.mismatch(Message::rule("array"));
+                self.mismatch(Message::rule("array").implied_by_type());
                 let placeholder = self.placeholder();
                 placeholder.at(visitor.visit_seq(Placeholders::new(&placeholder, len)))
             }
@@ -503,7 +521,7 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
             }
             Slot::Placeholder(_) => self.at(visitor.visit_map(Fields::placeholder(&self, fields))),
             Slot::Value(_) => {
-                self.mismatch(Message::rule("array"));
+                self.mismatch(Message::rule("array").implied_by_type());
                 let placeholder = self.placeholder();
                 placeholder.at(visitor.visit_map(Fields::placeholder(&placeholder, fields)))
             }
@@ -880,7 +898,7 @@ impl Failure {
                 path.push(field);
                 Message::rule("prohibited")
             }
-            Kind::Selected => Message::rule("selected"),
+            Kind::Selected => Message::rule("selected").implied_by_type(),
             Kind::Invalid => Message::rule("invalid"),
         };
 

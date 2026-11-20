@@ -1,6 +1,6 @@
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, Zoned};
+use jiff::{Timestamp, ZonedDateTime};
 use minijinja::value::{Kwargs, Value, ValueKind};
 use minijinja::{Error, ErrorKind};
 
@@ -49,7 +49,7 @@ fn date_only(text: &str) -> Option<Date> {
     text.parse::<Date>().ok().filter(|date| date.to_string() == text)
 }
 
-fn read(value: &Value, filter: &str, zone: &TimeZone) -> Result<Option<Zoned>, Error> {
+fn read(value: &Value, filter: &str, zone: &TimeZone) -> Result<Option<ZonedDateTime>, Error> {
     if value.is_none() || value.is_undefined() {
         return Ok(None);
     }
@@ -58,7 +58,7 @@ fn read(value: &Value, filter: &str, zone: &TimeZone) -> Result<Option<Zoned>, E
         return i64::try_from(value.clone())
             .ok()
             .and_then(|seconds| Timestamp::from_second(seconds).ok())
-            .map(|timestamp| Some(timestamp.to_zoned(zone.clone())))
+            .map(|timestamp| Some(timestamp.to_zoned_datetime(zone.clone())))
             .ok_or_else(|| unreadable(filter, &value.to_string()));
     }
 
@@ -66,20 +66,20 @@ fn read(value: &Value, filter: &str, zone: &TimeZone) -> Result<Option<Zoned>, E
         return Err(unreadable(filter, &value.to_string()));
     };
     if let Ok(timestamp) = text.parse::<Timestamp>() {
-        return Ok(Some(timestamp.to_zoned(zone.clone())));
+        return Ok(Some(timestamp.to_zoned_datetime(zone.clone())));
     }
-    if let Ok(zoned) = text.parse::<Zoned>() {
+    if let Ok(zoned) = text.parse::<ZonedDateTime>() {
         return Ok(Some(zoned.with_time_zone(zone.clone())));
     }
     if let Ok(datetime) = text.parse::<DateTime>() {
         return datetime
-            .to_zoned(zone.clone())
+            .to_zoned_datetime(zone.clone())
             .map(Some)
             .map_err(|_| unreadable(filter, text));
     }
     if let Ok(date) = text.parse::<Date>() {
         return date
-            .to_zoned(zone.clone())
+            .to_zoned_datetime(zone.clone())
             .map(Some)
             .map_err(|_| unreadable(filter, text));
     }

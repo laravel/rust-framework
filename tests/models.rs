@@ -513,6 +513,66 @@ async fn find_uses_the_key_and_find_or_fail_is_a_404() -> laravel::Result<()> {
         );
         assert!(missing.is::<ModelNotFound>());
 
+        let query = User::query().order_by(User::id.desc());
+        assert_eq!(query.first_or_fail().await?, abigail);
+        let missing = query.filter(User::votes.gt(0)).first_or_fail().await.unwrap_err();
+        assert_eq!(missing.status(), 404);
+        assert_eq!(missing.to_string(), "No query results for model `User`.");
+        assert!(missing.is::<ModelNotFound>());
+
+        Ok(())
+    })
+    .await
+}
+
+#[model(table = "users")]
+#[derive(PartialEq, Deserialize)]
+pub struct Signup {
+    pub id: i64,
+    pub name: String,
+}
+
+#[tokio::test]
+async fn is_compares_keys_and_connections() -> laravel::Result<()> {
+    let app = app();
+
+    app.scope(async || {
+        create_tables().await?;
+        for name in ["Taylor", "Abigail"] {
+            create!(User {
+                ..register(name, &format!("{name}@laravel.com"))
+            })
+            .await?;
+        }
+        let taylor = Signup::find_or_fail(1).await?;
+        let abigail = Signup::find_or_fail(2).await?;
+
+        let mut renamed = Signup::find_or_fail(1).await?;
+        update!(renamed { name: "Otwell" }).await?;
+        assert!(renamed.is(&taylor), "the same row, with other values");
+        assert_ne!(renamed, taylor);
+        assert!(taylor.is_not(&abigail));
+
+        let named = Signup::query().connection("app").find_or_fail(1).await?;
+        assert!(named.is(&taylor), "the default connection by its name");
+        let cached: Signup = serde_json::from_value(serde_json::to_value(&taylor)?)?;
+        assert!(cached.is(&named), "a deserialized model is on the default connection");
+
+        db::connection("directory")?
+            .schema()
+            .create("users", |table| {
+                table.id();
+                table.string("name");
+            })
+            .await?;
+        db::table("users")
+            .connection("directory")
+            .insert(db::values! { name: "Taylor" })
+            .await?;
+        let archived = Signup::query().connection("directory").find_or_fail(1).await?;
+        assert!(archived.is_not(&taylor), "the same key in another database");
+        assert!(archived.is_not(&cached));
+
         Ok(())
     })
     .await
@@ -582,6 +642,49 @@ async fn text_matches_treat_wildcards_in_the_text_literally() -> laravel::Result
             .await?;
         assert_eq!(names, ["50% off", "500 off"]);
         assert_eq!(User::query().filter(User::email.starts_with("bulk@")).count().await?, 1);
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn typed_columns_match_case_and_compare_with_the_clock() -> laravel::Result<()> {
+    use laravel::time::ToSpan;
+
+    let app = app();
+
+    app.scope(async || {
+        create_tables().await?;
+        app.travel_to(at("2026-11-14T23:59:59Z"));
+        create!(User {
+            ..register("Taylor", "taylor@laravel.com")
+        })
+        .await?;
+        app.travel_to(at("2026-11-15T00:30:00Z"));
+        create!(User {
+            ..register("taylor", "otwell@laravel.com")
+        })
+        .await?;
+        let names = async |condition: db::Condition| {
+            User::query()
+                .filter(condition)
+                .order_by(User::id)
+                .pluck(User::name)
+                .await
+        };
+
+        assert_eq!(names(User::name.like_case_sensitive("T%")).await?, ["Taylor"]);
+        assert_eq!(names(User::name.like("T%")).await?, ["Taylor", "taylor"]);
+        assert_eq!(names(User::created_at.is_past()).await?, ["Taylor"]);
+        assert_eq!(names(!User::created_at.is_future()).await?, ["Taylor", "taylor"]);
+        assert_eq!(names(User::created_at.is_today()).await?, ["taylor"]);
+        assert_eq!(names(User::created_at.is_before_today()).await?, ["Taylor"]);
+        assert!(names(User::created_at.is_after_today()).await?.is_empty());
+
+        app.travel(1.day());
+        assert!(names(User::created_at.is_today()).await?.is_empty());
+        assert_eq!(names(User::created_at.is_before_today()).await?, ["Taylor", "taylor"]);
 
         Ok(())
     })
@@ -1903,11 +2006,11 @@ async fn a_route_finds_a_model_by_the_field_its_parameter_names() -> laravel::Re
         .assert_see("Abigail: Abigail's");
 
     let unknown = app.get("/missing/taylor").await;
-    unknown.assert_server_error();
+    unknown.assert_internal_server_error();
     let message = unknown.error().unwrap().to_string();
     assert!(message.contains("`User` has no `handle` field"), "{message}");
     let unroutable = app.get("/joined/2026").await;
-    unroutable.assert_server_error();
+    unroutable.assert_internal_server_error();
     let message = unroutable.error().unwrap().to_string();
     assert!(
         message.contains("a route can't name `User`'s `created_at` field"),
@@ -2025,7 +2128,7 @@ async fn a_nested_model_binds_through_the_parents_relationships() -> laravel::Re
         .assert_see("Abigail: Abigail's post");
 
     let ambiguous = app.get("/teams/1/tasks/1").await;
-    ambiguous.assert_server_error();
+    ambiguous.assert_internal_server_error();
     let message = ambiguous.error().unwrap().to_string();
     assert!(
         message

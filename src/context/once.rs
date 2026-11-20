@@ -62,7 +62,15 @@ where
     let caller = Location::caller();
     async move {
         let context = Context::expect_for("laravel::once()", caller);
-        memoize(&context, TypeId::of::<F>(), hash(&()), compute).await
+        let memo = (TypeId::of::<F>(), hash(&()));
+        let lookup = {
+            let mut compute = Some(compute);
+            context
+                .memos()
+                .lookup(memo, &mut || erased(compute.take().map(|compute| compute())))
+        };
+
+        value(&settled(&context, memo, lookup).await)
     }
 }
 
@@ -112,7 +120,15 @@ where
     let caller = Location::caller();
     async move {
         let context = Context::expect_for("laravel::once_for()", caller);
-        memoize(&context, TypeId::of::<F>(), hash(&key), || compute(key)).await
+        let memo = (TypeId::of::<F>(), hash(&key));
+        let lookup = {
+            let mut compute = Some((compute, key));
+            context
+                .memos()
+                .lookup(memo, &mut || erased(compute.take().map(|(compute, key)| compute(key))))
+        };
+
+        value(&settled(&context, memo, lookup).await)
     }
 }
 
@@ -124,19 +140,31 @@ const fn assert_captures_nothing<F>() {
     );
 }
 
-async fn memoize<Fut, T>(context: &Context, site: TypeId, key: u128, compute: impl FnOnce() -> Fut) -> T
+/// A memoized value. The memos hold every value as this one type, so the code that looks up, awaits,
+/// and settles a memo compiles once instead of once per value type.
+type Value = Arc<dyn Any + Send + Sync>;
+
+/// The future a closure returned, resolving to its value as a [`Value`].
+fn erased<Fut>(future: Option<Fut>) -> BoxFuture<'static, Value>
 where
-    Fut: Future<Output = T> + Send + 'static,
-    T: Clone + Send + Sync + 'static,
+    Fut: Future<Output: Send + Sync + 'static> + Send + 'static,
 {
-    let computation = match context.memos().lookup((site, key), || {
-        AssertUnwindSafe(compute())
-            .catch_unwind()
-            .map(|computed| computed.map_err(|panic| panic_message(&*panic)))
-            .boxed()
-            .shared()
-    }) {
-        Lookup::Done(value) => return T::clone(&value),
+    let future = future.unwrap_or_else(|| unreachable!("a lookup starts its computation at most once"));
+    future.map(|value| Arc::new(value) as Value).boxed()
+}
+
+/// The `T` that a closure memoized.
+fn value<T: Clone + 'static>(value: &Value) -> T {
+    match value.downcast_ref::<T>() {
+        Some(value) => value.clone(),
+        None => unreachable!("a closure type always returns the same type"),
+    }
+}
+
+/// The value of the memo that `lookup` found or started.
+async fn settled(context: &Context, memo: MemoKey, lookup: Lookup) -> Value {
+    let computation = match lookup {
+        Lookup::Done(value) => return value,
         Lookup::Computing(computation) => computation,
     };
 
@@ -144,39 +172,44 @@ where
     // Remember the value, or forget a computation that panicked so the next call computes it again...
     context
         .memos()
-        .settle((site, key), &computation, computed.as_ref().ok().cloned());
+        .settle(memo, &computation, computed.as_ref().ok().cloned());
 
     computed.unwrap_or_else(|message| std::panic::resume_unwind(Box::new(message.to_string())))
 }
 
-type Computation<T> = Shared<BoxFuture<'static, Result<T, Arc<str>>>>;
+type Computation = Shared<BoxFuture<'static, Result<Value, Arc<str>>>>;
 
 /// A remembered value, or the computation of one. The memos hold a computation only weakly:
 /// the callers waiting for it own it. A caller that stops waiting leaves it to the others,
 /// and once none is left it's dropped, rather than kept alive by a context it may hold.
-enum Memo<T> {
-    Computing(WeakShared<BoxFuture<'static, Result<T, Arc<str>>>>),
-    Done(Arc<T>),
+enum Memo {
+    Computing(WeakShared<BoxFuture<'static, Result<Value, Arc<str>>>>),
+    Done(Value),
 }
 
-enum Lookup<T> {
-    Computing(Computation<T>),
-    Done(Arc<T>),
+enum Lookup {
+    Computing(Computation),
+    Done(Value),
 }
 
 type MemoKey = (TypeId, u128);
 
 #[derive(Default)]
-pub struct Memos(Mutex<HashMap<MemoKey, Arc<dyn Any + Send + Sync>>>);
+pub struct Memos(Mutex<HashMap<MemoKey, Memo>>);
 
 impl Memos {
-    fn lookup<T: Send + Sync + 'static>(&self, key: MemoKey, start: impl FnOnce() -> Computation<T>) -> Lookup<T> {
-        if let Some(found) = self.find(key) {
+    /// The memo of `key`, starting its computation with `compute` when there is none.
+    fn lookup(&self, key: MemoKey, compute: &mut dyn FnMut() -> BoxFuture<'static, Value>) -> Lookup {
+        if let Some(found) = self.lock().get(&key).and_then(current) {
             return found;
         }
 
         // Start the computation outside the lock, since the closure is application code...
-        let started = start();
+        let started = AssertUnwindSafe(compute())
+            .catch_unwind()
+            .map(|computed| computed.map_err(|panic| panic_message(&*panic)))
+            .boxed()
+            .shared();
         let memo = Memo::Computing(
             started
                 .downgrade()
@@ -187,7 +220,7 @@ impl Memos {
             match memos.get(&key).and_then(current) {
                 Some(found) => (found, Some(started)),
                 None => {
-                    memos.insert(key, Arc::new(memo));
+                    memos.insert(key, memo);
                     (Lookup::Computing(started), None)
                 }
             }
@@ -197,21 +230,17 @@ impl Memos {
         found
     }
 
-    fn find<T: Send + Sync + 'static>(&self, key: MemoKey) -> Option<Lookup<T>> {
-        self.lock().get(&key).and_then(current)
-    }
-
-    fn settle<T: Send + Sync + 'static>(&self, key: MemoKey, computation: &Computation<T>, value: Option<T>) {
-        let mut value = value.map(Arc::new);
+    fn settle(&self, key: MemoKey, computation: &Computation, value: Option<Value>) {
+        let mut value = value;
         let replaced = {
             let mut memos = self.lock();
             let is_current = matches!(
-                memos.get(&key).and_then(current::<T>),
+                memos.get(&key).and_then(current),
                 Some(Lookup::Computing(found)) if found.ptr_eq(computation)
             );
 
             match value.take() {
-                Some(value) if is_current => memos.insert(key, Arc::new(Memo::Done(value))),
+                Some(value) if is_current => memos.insert(key, Memo::Done(value)),
                 None if is_current => memos.remove(&key),
                 unused => {
                     value = unused;
@@ -224,17 +253,16 @@ impl Memos {
         drop((replaced, value));
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<MemoKey, Arc<dyn Any + Send + Sync>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<MemoKey, Memo>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 /// The memo's value, or its computation while a caller still waits for it.
-fn current<T: Send + Sync + 'static>(memo: &Arc<dyn Any + Send + Sync>) -> Option<Lookup<T>> {
-    match memo.downcast_ref::<Memo<T>>() {
-        Some(Memo::Done(value)) => Some(Lookup::Done(Arc::clone(value))),
-        Some(Memo::Computing(computation)) => computation.upgrade().map(Lookup::Computing),
-        None => unreachable!("a closure type always returns the same type"),
+fn current(memo: &Memo) -> Option<Lookup> {
+    match memo {
+        Memo::Done(value) => Some(Lookup::Done(Arc::clone(value))),
+        Memo::Computing(computation) => computation.upgrade().map(Lookup::Computing),
     }
 }
 

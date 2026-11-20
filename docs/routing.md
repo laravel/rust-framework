@@ -30,7 +30,7 @@
 <a name="basic-routing"></a>
 ## Basic routing
 
-Every request your application answers starts with a route, which pairs a method and URI with the code that handles it. The most basic route accepts a URI and a closure:
+When someone visits a page in your application or submits a form, Laravel looks at the request's method and URI, such as `GET /greeting`, and finds the route that matches it. The route tells Laravel which code should handle the request. The simplest route pairs a URI with a closure that returns the response:
 
 ```rust
 use laravel::prelude::*;
@@ -40,7 +40,17 @@ pub fn routes(route: &mut Router) {
 }
 ```
 
-Most routes point at a [handler](handlers.md) in `src/http/handlers` instead. A handler's arguments are extractors, such as the [request](requests.md), a [service](container.md), or [route parameters](#route-parameters), and its return value is a [response](responses.md):
+A closure may also ask for what it needs through its arguments, and Laravel provides them when the request comes in. For example, a closure that takes a `User` receives the user whose ID is in the URI, so a request to `/users/1` returns the name of user 1. If no user has that ID, Laravel responds with a `404` page instead:
+
+```rust
+use crate::models::User;
+
+pub fn routes(route: &mut Router) {
+    route.get("/users/{user}", async |user: User| user.name);
+}
+```
+
+Closures are handy for a quick page, but as your application grows, a route file full of them gets hard to read, since every page's logic sits in one place. So most routes point at a [handler](handlers.md) instead: an async function in its own module under `src/http/handlers`. The route file stays a short list of URIs, and each handler holds the code for one page. A handler's arguments are extractors, such as the [request](requests.md), a [service](container.md), or [route parameters](#route-parameters), and it returns a [response](responses.md):
 
 ```rust
 use crate::http::handlers::users;
@@ -55,7 +65,7 @@ pub fn routes(route: &mut Router) {
 <a name="the-default-route-files"></a>
 ### The default route files
 
-A route file is a function that receives a `Router`. The application skeleton keeps its route files in `src/routes` and registers them in `src/app.rs`:
+A route file is a function that receives a `Router`. Your application keeps its route files in `src/routes` and registers them in `src/app.rs`:
 
 ```rust
 Application::configure()
@@ -66,15 +76,41 @@ Application::configure()
     })
 ```
 
-For most applications, you'll start by defining routes in `src/routes/web.rs`. Routes registered with `web` run the `web` [middleware group](middleware.md#middleware-groups), which provides sessions, encrypted cookies, and [CSRF protection](csrf.md).
+For most applications, you'll start by defining routes in `src/routes/web.rs`. Routes registered with `web` run within the `web` [middleware group](middleware.md#middleware-groups), which provides sessions, encrypted cookies, and [CSRF protection](csrf.md).
 
-If your application also offers an API, such as one that a mobile app calls, define those routes in `src/routes/api.rs`. Routes registered with `api` are stateless and run the `api` middleware group. Laravel prefixes their URIs with `/api`, so a route for `/users` responds to `/api/users`. You may change the prefix with `api_prefix`:
+If other applications, scripts, or services will call your application's API, define those routes in `src/routes/api.rs`. Routes registered with `api` are stateless and run within the `api` middleware group. Laravel adds `/api` to the start of every URI in `src/routes/api.rs`, so a `/users` route defined in that file responds to `/api/users`. You may change the prefix with `api_prefix`:
 
 ```rust
 routing.api(routes::api::routes).api_prefix("/api/v1");
 ```
 
-To register a route file that runs neither group, use `routes`. You may call `web`, `api`, and `routes` more than once, to split your routes across several files.
+To register a route file that runs neither group, use `routes`. Its routes get no session, no CSRF check, and no prefix, so you choose their middleware yourself:
+
+```rust
+// src/app.rs
+.with_routing(|routing, _| {
+    routing
+        .web(routes::web::routes)
+        .api(routes::api::routes)
+        .routes(routes::webhooks::routes);
+})
+```
+
+```rust
+// src/routes/webhooks.rs
+use laravel::prelude::*;
+
+use crate::http::handlers::webhooks;
+use crate::http::middleware::verify_stripe_signature;
+
+pub fn routes(route: &mut Router) {
+    route.middleware(verify_stripe_signature).group(|route| {
+        route.post("/webhooks/stripe", webhooks::stripe);
+    });
+}
+```
+
+You may call `web`, `api`, and `routes` more than once, to split your routes across several files.
 
 The closure's second argument is your application's configuration, so you may register some routes only in some environments:
 
@@ -121,17 +157,19 @@ route.redirect("/here", "/there");
 route.permanent_redirect("/here", "/there");
 ```
 
-The destination may use the route's parameters, so an old URL can keep working after you rename it:
+Redirects are especially handy when you rename part of your site. Say your blog's posts moved from `/posts` to `/articles`. Visitors and search engines still have the old links, so redirect them to the new ones. The destination may use the same parameters as the old URI:
 
 ```rust
 route.permanent_redirect("/posts/{post}", "/articles/{post}");
 route.permanent_redirect("/blog/{*slug}", "https://blog.example.com/{*slug}");
 ```
 
+The second redirect uses a wildcard parameter, `{*slug}`, which captures the rest of the path, slashes and all. So `/blog/2026/hello-world` redirects to `https://blog.example.com/2026/hello-world`, which is handy when you move a whole section of your site to another domain.
+
 <a name="view-and-inertia-routes"></a>
 ### View and Inertia routes
 
-A route that only renders a [view](views.md) or an [Inertia](inertia.md) page doesn't need a handler. Use `view` with the view's name, or `inertia` with the page component:
+Some pages have no logic behind them, such as an about page or a pricing page whose content lives entirely in its template. Writing a handler that only renders the page would add a function with nothing in it, so the route may render a [view](views.md) or an [Inertia](inertia.md) page itself. Use `view` with the view's name, or `inertia` with the name of the page component:
 
 ```rust
 route.view("/about", "about");
@@ -149,17 +187,7 @@ The `route:list` [console command](console.md) gives you an overview of every ro
 cargo run -- route:list
 ```
 
-Add `-v` to see each route's middleware, `--json` for machine-readable output, and `--path=admin` or `--handler=users` to filter the list.
-
-<a name="checking-your-routes"></a>
-Laravel checks your routes when the application starts. If two routes share a method and URI, or a route is invalid, the application stops and lists every problem:
-
-```text
-the application's routes are invalid:
-  - `GET /` is registered twice: by app::http::handlers::welcome::show and by app::http::handlers::home::index
-```
-
-Your tests create the application too, so a mistake in your routes fails your tests.
+You may also add a few options to the command. `-v` shows each route's middleware, and `--json` prints the list as JSON for scripts and other tools. To see only some of your routes, filter the list by URI with `--path=admin`, or by handler with `--handler=users`.
 
 <a name="route-parameters"></a>
 ## Route parameters
@@ -187,16 +215,13 @@ pub async fn show_comment(Params((post, comment)): Params<(u64, u64)>) -> String
 
 If a parameter doesn't parse into its type, such as `/users/taylor` for a `u64`, the request gets a `404` and your handler never runs.
 
-> [!NOTE]
-> Use `Params`, not Axum's `Path`. `Path` doesn't understand optional parameters, and rejects invalid values with a plain-text `400` instead of a `404`.
-
-A wildcard parameter, written `{*path}`, captures the rest of the URI, including its slashes:
+A wildcard parameter, written as `{*path}`, captures the rest of the URI, including its slashes:
 
 ```rust
 route.get("/files/{*path}", files::show);
 ```
 
-When several routes match a URI, the most specific one wins, whatever order you register them in. So `/users/create` reaches a `/users/create` route even if you registered `/users/{user}` first.
+When several routes match a URI, Laravel compares them one segment at a time. A fixed segment such as `create` beats a parameter such as `{user}`, and a parameter beats a wildcard such as `{*path}`. So `/users/create` reaches a `/users/create` route even if you registered `/users/{user}` first.
 
 <a name="optional-parameters"></a>
 ### Optional parameters
@@ -207,7 +232,7 @@ Add `?` to a parameter's name to make its segment optional. Optional parameters 
 route.get("/archive/{year?}/{month?}", archive::show);
 ```
 
-This route matches `/archive`, `/archive/2026`, and `/archive/2026/10`. Receive optional parameters in a struct with `Option` fields, and choose defaults in your handler:
+This route matches `/archive`, `/archive/2026`, and `/archive/2026/10`. Give each optional parameter an `Option` type, and choose defaults in your handler. This handler receives the parameters in a struct, which keeps them named and organized, so `params.year` can't be mixed up with `params.month`:
 
 ```rust
 use laravel::prelude::*;
@@ -226,7 +251,7 @@ pub async fn show(Params(params): Params<ArchiveParams>) -> String {
 }
 ```
 
-Tuples work too, with an `Option` for each optional parameter, so `Params<(u16, Option<u8>)>` fits `/archive/{year}/{month?}`.
+A tuple works too, and is shorter when you have one or two parameters. For example, `Params<(u16, Option<u8>)>` fits `/archive/{year}/{month?}`.
 
 <a name="restricting-parameter-values"></a>
 ### Restricting parameter values
@@ -253,12 +278,12 @@ pub async fn show(Params(category): Params<Category>) -> &'static str {
 }
 ```
 
-With this handler on `/categories/{category}`, `/categories/songs` reaches it and `/categories/podcasts` is a `404`.
+With this handler on `/categories/{category}`, `/categories/songs` reaches the handler and `/categories/podcasts` is a `404`.
 
 <a name="records-in-route-parameters"></a>
 ### Models in route parameters
 
-When a parameter holds a model's key, such as the post's ID in `/posts/{post}`, take the [model](models.md#route-model-binding) as a handler argument. Laravel finds the post before your handler runs, and responds with a `404` when there's none:
+When a parameter holds a model's key, such as the post's ID in `/posts/{post}`, take the [model](models.md#route-model-binding) as a handler argument. Before your handler runs, Laravel automatically retrieves the post with that ID from your database and passes it in. If no post has that ID, Laravel responds with a `404`, and your handler never runs:
 
 ```rust
 use crate::models::Post;
@@ -268,7 +293,7 @@ pub async fn show(post: Post) -> String {
 }
 ```
 
-To find the post by another field, name it after a colon, as in `/blog/{post:slug}`. See [Customizing the key](models.md#customizing-the-key).
+To find the post by another field, such as its slug, name the field after a colon, as in `/blog/{post:slug}`. To learn more about finding models by something other than their ID, check out the models guide's section on [customizing the key](models.md#customizing-the-key).
 
 To find a model outside a handler's arguments, such as in middleware, call `request.model` with the parameter's name:
 
@@ -276,10 +301,27 @@ To find a model outside a handler's arguments, such as in middleware, call `requ
 let post: Post = request.model("post").await?;
 ```
 
+A handler may take a model and other route parameters together. Take the model as its own argument, and the other parameters with `Params`. A struct works best here, because it only names the parameters you want and leaves out the model's. For example, for a route on `/posts/{post}/comments/{sort}`:
+
+```rust
+use laravel::prelude::*;
+
+use crate::models::Post;
+
+#[derive(Deserialize)]
+pub struct CommentParams {
+    sort: String,
+}
+
+pub async fn index(post: Post, Params(params): Params<CommentParams>) -> String {
+    format!("Comments on {}, sorted by {}", post.title, params.sort)
+}
+```
+
 <a name="routes-are-identified-by-their-handlers"></a>
 ## Linking to routes
 
-Routes don't have names. Instead, you link to a route by its handler, the function you registered it with. In a handler or middleware, pass the handler and its parameters to `url::route` or `Redirect::route`:
+You link to a route by its handler, the function you registered it with. In a handler or middleware, pass the handler and its parameters to `url::route` or `Redirect::route`:
 
 ```rust
 use laravel::url;
@@ -289,12 +331,34 @@ let url = url::route(users::show, 1)?; // http://localhost/users/1
 let redirect = Redirect::route(users::show, 1);
 ```
 
-When a route's URI changes, every link follows. When you rename or remove its handler, every link to it fails to compile. Templates name the handler's path as `route:list` prints it, such as `{{ route("users::show", user) }}`. See [URL generation](urls.md).
+You may pass a model in place of its ID. Laravel fills the parameter with the model's route key, which is its ID unless you've [customized the key](models.md#customizing-the-key):
+
+```rust
+let url = url::route(posts::show, &post)?; // http://localhost/posts/42
+
+let redirect = Redirect::route(posts::show, &post);
+```
+
+For a route with several parameters, pass them as a tuple, in the order the URI names them. Models work inside the tuple too:
+
+```rust
+let url = url::route(comments::show, (&post, &comment))?; // http://localhost/posts/42/comments/7
+```
+
+Because your links point at handlers rather than URIs, you may change a route's URI without touching any code that links to it. If you rename or remove a handler, the compiler shows you every `url::route` and `Redirect::route` call that still uses it.
+
+If you need to generate a URL in a [template](templates.md#urls), pass `route` the handler's path, written the way `route:list` prints it, followed by the route's parameters:
+
+```html
+<a href="{{ route("posts::show", post) }}">{{ post.title }}</a>
+```
+
+To learn more about generating URLs, including adding query strings and creating signed URLs, check out the [URL generation documentation](urls.md).
 
 <a name="route-groups"></a>
 ## Route groups
 
-Route groups let many routes share attributes, such as a prefix or middleware, without repeating them on each route. Groups nest. A nested group adds its prefix to its parent's, and its routes run both groups' middleware.
+Route groups let many routes share attributes, such as a prefix or middleware, without repeating them on each route. You may also place a group inside another group. The inner group's prefix is added after the outer group's, and the inner group's routes run the middleware from both groups.
 
 <a name="prefixes"></a>
 ### Prefixes
@@ -321,13 +385,27 @@ route.prefix("/admin").middleware(Authenticate).group(|route| {
 });
 ```
 
-You may assign middleware to a single route, too:
+You may also assign middleware to a single route. Inside a group, the route runs its own middleware after the group's middleware. Here, every admin page requires a logged-in user, and the billing page also requires a verified email address:
 
 ```rust
-route.get("/profile", profile::show).middleware(Authenticate);
+use laravel::auth::{Authenticate, EnsureEmailIsVerified};
+
+route.prefix("/admin").middleware(Authenticate).group(|route| {
+    route.get("/", admin::dashboard);
+    route.get("/billing", admin::billing).middleware(EnsureEmailIsVerified);
+});
 ```
 
-To keep a middleware from running on a group's routes, even one from the `web` or `api` group, call `without_middleware` before `group`, as [Excluding middleware](middleware.md#excluding-middleware) describes.
+Sometimes one route in a group shouldn't run one of the group's middleware. Call `without_middleware` on that route. This status page lives under `/admin`, but anyone may see it:
+
+```rust
+route.prefix("/admin").middleware(Authenticate).group(|route| {
+    route.get("/", admin::dashboard);
+    route.get("/status", admin::status).without_middleware::<Authenticate>();
+});
+```
+
+`without_middleware` also works on middleware from the `web` and `api` groups, such as CSRF protection, and on a whole group when you call it before `group`. To learn more, check out the middleware guide's section on [excluding middleware](middleware.md#excluding-middleware).
 
 <a name="domain-routing"></a>
 ### Domain routing
@@ -344,14 +422,28 @@ route.domain("{account}.example.com").group(|route| {
 });
 ```
 
-The second group matches `acme.example.com/users/42`. Domain parameters come before path parameters, so the handler takes `Params<(String, u64)>`, or a struct with fields `account: String` and `user: u64`.
+The second group matches `acme.example.com/users/42`. Its handler receives the account from the domain along with the user from the path. Domain parameters come first:
+
+```rust
+use laravel::prelude::*;
+
+pub async fn show(Params((account, user)): Params<(String, u64)>) -> String {
+    format!("User {user} on the {account} account")
+}
+```
 
 Routes with a domain take precedence over routes without one. Among routes with a domain, the first one registered wins, so register specific hosts before patterns such as `{account}.example.com`.
 
 > [!WARNING]
-> Domain routing doesn't change your [trusted hosts](middleware.md#trusting-hosts). When you serve domains outside your `APP_URL` and its subdomains, trust them too.
+> In production, Laravel only answers requests for the host in your `APP_URL` and its subdomains. If a domain route uses another domain, such as `example.org` when your `APP_URL` is `https://example.com`, add that domain to your [trusted hosts](middleware.md#trusting-hosts). Otherwise, Laravel rejects its requests with a `400`.
 
-See [URL generation](urls.md#domain-parameters) for linking to domain routes.
+When you link to a route on one of these domains, pass the domain's parameters first, then the path's:
+
+```rust
+let url = url::route(users::show, ("acme", 42))?; // http://acme.example.com/users/42
+```
+
+To learn more, check out the URL generation guide's section on [domain parameters](urls.md#domain-parameters).
 
 <a name="head-metadata"></a>
 ### Head metadata
@@ -368,12 +460,12 @@ route.with_head(Head::new().robots(Robots::None)).prefix("/admin").group(|route|
 });
 ```
 
-A route's metadata wins over its groups', and a handler's `head::merge` wins over both.
+When a route and its group both set the same tag, such as the title, Laravel uses the route's value. A handler can still change any tag for its own page by calling [`head::merge`](head.md).
 
 <a name="resource-routes"></a>
 ## Resource routes
 
-Many models in an application, such as a `Photo`, need the same routes: one to list them, others to create, show, update, and delete one. Instead of registering each route, write a module of [handlers](handlers.md) named after those actions, and register the module with `resource!`:
+Most applications have models that need the same set of create, read, update, and delete (CRUD) routes. A photo gallery, for example, needs a page that lists your photos, a form to upload a new one, a page that shows a single photo, and routes to edit and delete it. Registering those seven routes for every model gets repetitive, so Laravel can register them all at once. Write a module of [handlers](handlers.md) named after the actions, and register the module with `resource!`:
 
 ```rust
 use laravel::routing::resource;
@@ -397,20 +489,29 @@ Each public function in `photos` that has an action's name gets that action's ro
 | `PUT`, `PATCH` | `/photos/{photo}` | `photos::update` |
 | `DELETE` | `/photos/{photo}` | `photos::destroy` |
 
-A module without `create` or `edit`, such as an API module, gets only the other routes. `resource!` ignores the module's other functions, so register one such as `publish` yourself with `route.post(..)`. The routes are ordinary routes, so handlers take `Params<u64>` for the photo, and `url::route(photos::show, photo.id)` links to them.
+A module without `create` or `edit`, such as an API module, gets only the other routes.
 
-`resource!` registers the routes on the variable named `route`, so call it where the router has that name, as it does in route files and group closures.
-
-The resource's name comes from the module's name, with underscores written as dashes, so `blog_posts` routes `/blog-posts/{blog_post}`. The parameter is the singular of the name, so `photos` has `{photo}` and `categories` has `{category}`. To choose another parameter, call `parameters`:
+The routes are ordinary routes, so their handlers may take the photo as a [model](#records-in-route-parameters). Laravel finds the photo by the `{photo}` parameter, or responds with a `404`, and you may link to the route with the model itself:
 
 ```rust
-resource!(users).parameters([("users", "admin_user")]); // /users/{admin_user}
+// src/http/handlers/photos.rs
+use crate::models::Photo;
+
+pub async fn show(photo: Photo) -> String {
+    photo.title
+}
 ```
+
+```rust
+let url = url::route(photos::show, &photo)?; // http://localhost/photos/42
+```
+
+The resource's name comes from the module's name, with underscores written as dashes, so `blog_posts` routes `/blog-posts/{blog_post}`. The parameter is the singular of the name, so `photos` has `{photo}` and `categories` has `{category}`.
 
 <a name="partial-resources"></a>
 ### Register only some actions
 
-To register some of a module's actions, list them like a `use` declaration. To leave a few out, call `except`:
+Sometimes you only want some of the resource's routes. Invoices, for example, may be listed and viewed but never edited, so you may list the actions you want, the same way you'd write a `use` declaration. When you want most of the actions, it's shorter to name the ones to leave out with `except`. Here, photos get every route except the `create` and `edit` forms:
 
 ```rust
 use laravel::routing::{Action, resource};
@@ -422,22 +523,57 @@ resource!(photos).except([Action::Create, Action::Edit]);
 <a name="nested-resources"></a>
 ### Nest a resource in its parent's module
 
-A resource that belongs to another one, such as a photo's comments, lives in its parent's module, in `src/http/handlers/photos/comments.rs`. Its URIs start with the parent's URI:
+Some resources only make sense inside another one. For example, every comment in a photo gallery is posted on a photo. You'd list the comments on photo 42 at `/photos/42/comments`, and show a single comment at `/photos/42/comments/7`. To nest a resource like this, put its handlers in a module inside the parent's module. The comment handlers live in `src/http/handlers/photos/comments.rs`, declared from the photos module:
+
+```rust
+// src/http/handlers/photos.rs
+pub mod comments;
+```
+
+Then register the nested module. Laravel builds each URI from both modules:
 
 ```rust
 resource!(photos::comments);
-// GET /photos/{photo}/comments, GET /photos/{photo}/comments/{comment}, ...
 ```
 
-Handlers receive both parameters, as `Params<(u64, u64)>`. If a comment's ID is enough to find the comment, call `shallow`. The routes for one comment then leave out the photo, while listing, creating, and storing keep it:
+| Method | URI | Handler |
+| --- | --- | --- |
+| `GET` | `/photos/{photo}/comments` | `photos::comments::index` |
+| `GET` | `/photos/{photo}/comments/create` | `photos::comments::create` |
+| `POST` | `/photos/{photo}/comments` | `photos::comments::store` |
+| `GET` | `/photos/{photo}/comments/{comment}` | `photos::comments::show` |
+| `GET` | `/photos/{photo}/comments/{comment}/edit` | `photos::comments::edit` |
+| `PUT`, `PATCH` | `/photos/{photo}/comments/{comment}` | `photos::comments::update` |
+| `DELETE` | `/photos/{photo}/comments/{comment}` | `photos::comments::destroy` |
+
+Your handlers may take both the photo and the comment as models. Laravel looks up the photo from `{photo}` and the comment from `{comment}`:
+
+```rust
+// src/http/handlers/photos/comments.rs
+use crate::models::{Comment, Photo};
+
+pub async fn show(photo: Photo, comment: Comment) -> String {
+    format!("{} on {}", comment.body, photo.title)
+}
+```
+
+Once a comment exists, its own ID is often enough to find it, without the photo's ID in front. If you'd like shorter URIs in that case, call `shallow`. The routes for a single comment then leave the photo out, while the routes for listing and creating comments keep it, since they need to know which photo the comments belong to:
 
 ```rust
 resource!(photos::comments).shallow();
-// GET /photos/{photo}/comments, POST /photos/{photo}/comments,
-// GET /comments/{comment}, DELETE /comments/{comment}
 ```
 
-Each module after `handlers` adds a level of nesting, so `resource!(admin::users)` routes `/admin/{admin}/users`. If a folder such as `admin` only groups handlers, import the module inside it, and add the prefix with a group:
+| Method | URI | Handler |
+| --- | --- | --- |
+| `GET` | `/photos/{photo}/comments` | `photos::comments::index` |
+| `GET` | `/photos/{photo}/comments/create` | `photos::comments::create` |
+| `POST` | `/photos/{photo}/comments` | `photos::comments::store` |
+| `GET` | `/comments/{comment}` | `photos::comments::show` |
+| `GET` | `/comments/{comment}/edit` | `photos::comments::edit` |
+| `PUT`, `PATCH` | `/comments/{comment}` | `photos::comments::update` |
+| `DELETE` | `/comments/{comment}` | `photos::comments::destroy` |
+
+Not every folder of handlers is a parent resource. For example, if you keep your admin pages in `src/http/handlers/admin/`, `resource!(admin::users)` would treat `admin` as a parent and route `/admin/{admin}/users`. In this situation, since `admin` isn't an actual resource, import the module and add the `/admin` prefix with a [group](#prefixes):
 
 ```rust
 use crate::http::handlers::admin::users;
@@ -450,17 +586,26 @@ route.prefix("/admin").group(|route| {
 <a name="single-resources"></a>
 ### Mark a resource as single
 
-Some resources exist only once, such as the logged-in user's profile, so their URIs don't name one. Call `single` on them. A single resource takes every action except `index`:
+Some resources aren't a list of things. Each user has exactly one profile, so there's no need for an ID in its URIs: `/profile` shows the logged-in user's profile, and `/profile/edit` shows the form to change it. To register a resource like this without an ID in its URIs, call `single`:
 
 ```rust
 resource!(profile).single();
-// GET /profile, GET /profile/edit, PUT and PATCH /profile
 ```
+
+With `show`, `edit`, and `update` handlers in the `profile` module, these routes will be registered:
+
+| Method | URI | Handler |
+| --- | --- | --- |
+| `GET` | `/profile` | `profile::show` |
+| `GET` | `/profile/edit` | `profile::edit` |
+| `PUT`, `PATCH` | `/profile` | `profile::update` |
+
+A single resource may have any action except `index`, since there's only one of it to list.
 
 <a name="resource-middleware"></a>
 ### Add middleware to some actions
 
-`resource!` returns the resource's routes. Add [middleware](middleware.md) to all of them with `middleware`, or to some actions with `middleware_for`. To opt some actions out of a group's middleware, call `without_middleware_for`:
+`resource!` returns the resource's routes, so you may add [middleware](middleware.md) to all of them with `middleware`, or to only some of their actions with `middleware_for`. To keep some actions from running one of the group's middleware, call `without_middleware_for`. In this example, anyone may browse the photos, but only a logged-in user with a verified email address may upload, change, or delete one:
 
 ```rust
 use laravel::auth::{Authenticate, EnsureEmailIsVerified};
@@ -482,7 +627,7 @@ Without a fallback, a request that matches no route gets a `404` page. The `fall
 route.fallback(pages::not_found);
 ```
 
-The application skeleton's fallback, `async || laravel::abort(404)`, renders unknown pages with its Inertia [error page](errors.md#error-pages). A fallback in your web route file runs the `web` middleware group, like the file's other routes. A fallback handles only URIs under its group's prefix, so your API's fallback handles `/api/..` and your web fallback handles everything else.
+Your application's fallback, `async || laravel::abort(404)`, renders unknown pages with its Inertia [error page](errors.md#error-pages). A fallback in your web route file runs the `web` middleware group, like the file's other routes. A fallback handles only URIs under its group's prefix, so, for example, an API's fallback handles `/api/..` and your web fallback handles everything else.
 
 <a name="static-files"></a>
 Before a request reaches your fallback, Laravel serves a matching file from your `public` directory, if there is one.
@@ -490,7 +635,7 @@ Before a request reaches your fallback, Laravel serves a matching file from your
 <a name="form-method-spoofing"></a>
 ## Form method spoofing
 
-HTML forms can only send `GET` and `POST` requests. To call a `PUT`, `PATCH`, or `DELETE` route from a form, add a hidden `_method` field. Laravel uses its value as the request method, and the form still needs its [CSRF token](csrf.md):
+HTML forms can only send `GET` and `POST` requests. To call a `PUT`, `PATCH`, or `DELETE` route from a form, add a hidden `_method` field. Laravel uses its value as the request method:
 
 ```html
 <form action="/posts/1" method="POST">
@@ -504,7 +649,19 @@ In a form that uploads files, put `_method` before your file inputs. [Inertia](i
 <a name="accessing-the-current-route"></a>
 ## Accessing the current route
 
-Sometimes code other than the handler needs to know which route matched, such as [middleware](middleware.md) that only applies to some pages. To read a domain or path parameter from the request, call `request.route("user")`, which returns `None` when the parameter is absent. To parse a parameter as `Params` does, use `request.route_as::<u64>("user")?`.
+Sometimes code other than the handler needs to know which route matched, such as [middleware](middleware.md) that only applies to some pages. To read a domain or path parameter from the request, call `request.route`. It gives you the parameter as a string, or `None` when the route has no such parameter:
+
+```rust
+if let Some(account) = request.route("account") {
+    tracing::info!(account, "Serving an account page");
+}
+```
+
+If you need the parameter as another type, such as a number, use `route_as` with that type instead. Like a handler's `Params`, it responds with a `404` when the value doesn't fit the type:
+
+```rust
+let user_id: u64 = request.route_as("user")?;
+```
 
 The `current_route` method returns the route that matched the request, and `route_is` tells you whether a given handler handles it:
 
@@ -524,9 +681,9 @@ Global middleware run before routing, so `current_route()` returns `None` there.
 <a name="cors"></a>
 ## CORS
 
-When JavaScript on another domain calls your application, such as a single-page app calling your API, browsers first ask whether you allow it. Laravel answers these cross-origin resource sharing (CORS) requests for you, using the `cors` section of your [configuration](configuration.md). By default, any origin may call routes under `api/*`, and no other routes.
+When JavaScript on another domain calls your application, such as a single-page app calling your API, browsers first ask whether you allow it. Laravel answers these cross-origin resource sharing (CORS) requests for you, using the `cors` section of your [configuration](configuration.md). By default, any origin may call routes under `api/*`.
 
-To change who may call your application, edit the `cors` section in the skeleton's `src/config/cors.rs` [config file](configuration.md#config-files). This version adds a `webhooks/*` path, allows only `https://app.example.com`, and lets requests carry cookies. The other fields keep the skeleton's values:
+To change who may call your application, edit your application's `src/config/cors.rs` [configuration file](configuration.md#config-files). This example adds a `webhooks/*` path, allows only `https://app.example.com`, and lets requests carry cookies:
 
 ```rust
 // src/config/cors.rs
@@ -563,7 +720,7 @@ fn cors() -> Cors {
 <a name="the-health-route"></a>
 ## The health route
 
-The application skeleton answers health checks from load balancers and uptime monitors at `/up`, set in `src/app.rs`:
+Your application answers health checks from load balancers and uptime monitors at `/up`, set in `src/app.rs`:
 
 ```rust
 .with_routing(|routing, _| {
@@ -574,9 +731,9 @@ The application skeleton answers health checks from load balancers and uptime mo
 })
 ```
 
-It responds with a `200` once your application has booted, and a `503` if it couldn't, such as when a provider's `boot` failed. It runs before any middleware, so probes by IP address work.
+It responds with a `200` once your application has booted, and a `503` if it couldn't, such as when a package's boot check failed. It runs before any middleware, so probes by IP address work.
 
-The health route doesn't check your database. Laravel builds services on first use, so a database that's down fails the requests that need it, not the health check. If your application shouldn't serve requests without its database, query it while booting. A failed query stops the application from starting:
+The health route doesn't check your database. If your application shouldn't serve requests while its database is down, query the database in a `booted` callback in `src/app.rs`. If the query fails, the application doesn't start:
 
 ```rust
 use laravel::db;

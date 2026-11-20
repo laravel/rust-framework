@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use jiff::ZonedArithmetic;
+use jiff::ZonedDateTimeArithmetic;
 use serde::Deserialize;
 
 use super::{DriverSettings, Env};
@@ -381,7 +381,7 @@ impl RedisQueue {
     /// Makes a worker wait up to `block_for` for a job to be pushed when none is available, so it
     /// takes the job as soon as it's pushed. A zero duration doesn't wait.
     #[must_use]
-    pub fn block_for(mut self, block_for: impl Into<ZonedArithmetic>) -> Self {
+    pub fn block_for(mut self, block_for: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.block_for = Some(crate::clock::exact_duration(block_for).into());
         self
     }

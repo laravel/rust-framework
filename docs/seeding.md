@@ -1,4 +1,4 @@
-# Database: seeding
+# Database: Seeding
 
 - [Introduction](#introduction)
 - [Writing seeders](#writing-seeders)

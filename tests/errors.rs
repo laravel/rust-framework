@@ -140,7 +140,7 @@ fn app(debug: bool, reported: &Arc<Mutex<Vec<String>>>) -> Application {
                 route.get("/posts/abc", || async {
                     Err::<(), _>(laravel::Error::from(laravel::model::ModelNotFound {
                         model: "Post",
-                        key: "abc".to_owned(),
+                        key: Some("abc".to_owned()),
                     }))
                 });
                 #[cfg(feature = "database")]
@@ -243,7 +243,7 @@ async fn failures_details_stay_out_of_json_outside_debug_mode() {
     let response = quiet_app().get("/disk").header("accept", "application/json").await;
 
     response
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_json(json!({ "message": "Server Error" }));
     assert!(response.json().get("exception").is_none());
     assert!(response.json().get("causes").is_none());
@@ -280,7 +280,7 @@ async fn errors_of_ignored_types_arent_reported() {
         })
         .create();
 
-    app.get("/disk").await.assert_server_error();
+    app.get("/disk").await.assert_internal_server_error();
 
     assert!(reported.lock().unwrap().is_empty());
 }
@@ -356,7 +356,7 @@ async fn failures_are_reported() {
     app(false, &reported)
         .get("/disk")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_reported::<std::io::Error>();
 
     assert_eq!(
@@ -419,7 +419,7 @@ async fn failures_raised_with_abort_show_their_message_only_as_json() {
     app.get("/disk")
         .header("accept", "application/json")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_json(json!({ "message": "Server Error" }));
 }
 
@@ -466,7 +466,7 @@ async fn only_failures_get_the_debug_page() {
 
     app.get("/disk")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see(type_name::<std::io::Error>())
         .assert_see("Server Error")
         .assert_dont_see("Internal Server Error");
@@ -526,7 +526,7 @@ async fn debug_pages_highlight_the_callers_source_from_the_app_base_path() {
         .header("cookie", "secret=hidden-cookie")
         .header("x-note", "<b>header</b>")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see_html("Caller location</h2>")
         .assert_see(&format!("{}:{line}", file!()))
         .assert_see_html(&format!(
@@ -543,7 +543,7 @@ async fn debug_pages_highlight_the_callers_source_from_the_app_base_path() {
     std::fs::remove_file(file).unwrap();
     app.get("/broken")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see(&format!("{}:{line}", file!()))
         .assert_see("Source unavailable.");
 }
@@ -573,7 +573,7 @@ async fn debug_pages_show_where_a_handler_panicked() {
 
     app.get("/report")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see_html("Panic location</h2>")
         .assert_see(&format!("tests/errors.rs:{PANIC_LINE}"))
         .assert_see_html(&format!(
@@ -661,7 +661,7 @@ async fn missing_services_point_to_the_application_call() {
         let (logs, _guard) = crate::logging::Lines::capture();
         app.get(path)
             .await
-            .assert_server_error()
+            .assert_internal_server_error()
             .assert_see("MissingGateway")
             .assert_see_html(&format!(
                 r#"aria-current="true"><span class="line-number">{line}</span>"#
@@ -715,7 +715,7 @@ async fn missing_views_point_to_where_the_view_was_created() {
     ] {
         app.get(path)
             .await
-            .assert_server_error()
+            .assert_internal_server_error()
             .assert_see("missing-diagnostic-page")
             .assert_see_html(&format!(
                 r#"aria-current="true"><span class="line-number">{line}</span>"#
@@ -764,7 +764,7 @@ async fn undefined_database_connections_point_to_the_application_call() {
         let (logs, _guard) = crate::logging::Lines::capture();
         app.get(path)
             .await
-            .assert_server_error()
+            .assert_internal_server_error()
             .assert_see(&format!("database connection `{name}` isn't defined"))
             .assert_see_html(&format!(
                 r#"aria-current="true"><span class="line-number">{line}</span>"#
@@ -804,7 +804,7 @@ async fn debug_pages_select_the_application_frame_for_async_database_errors() {
 
     app.get("/broken-query")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see_html("Application frame</h2>")
         .assert_see(&format!("tests/errors.rs:{query_line}"))
         .assert_see_html(&format!(
@@ -817,7 +817,7 @@ async fn debug_pages_select_the_application_frame_for_async_database_errors() {
 async fn anyhow_errors_convert_with_the_question_mark() {
     let response = quiet_app().post("/dispatch").await;
 
-    response.assert_server_error();
+    response.assert_internal_server_error();
     let error = response.error().expect("the error");
     assert_eq!(error.to_string(), "the queue is down");
     assert_eq!(error.type_name(), "anyhow::Error");
@@ -910,7 +910,7 @@ async fn context_is_reported_with_its_causes() {
 
     app.post("/upload")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_reported::<std::io::Error>()
         .assert_see_html("The upload can&#039;t be saved")
         .assert_see("Caused by")
@@ -1019,7 +1019,7 @@ async fn the_application_configures_exceptions_with_the_final_config() {
         .create()
         .post("/checkout")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see("Billing can't take payments right now");
 }
 
@@ -1234,7 +1234,7 @@ async fn a_renderer_that_fails_is_rendered_and_reported_in_its_place() {
 
     for uri in ["/missing", "/also-missing"] {
         let response = app.get(uri).await;
-        response.assert_server_error();
+        response.assert_internal_server_error();
         assert!(!response.text().is_empty(), "{uri} rendered an empty page");
     }
     let reported = reported.lock().unwrap();
@@ -1263,7 +1263,7 @@ async fn panics_in_global_middleware_are_rendered() {
         .create()
         .get("/")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see("the middleware failed");
 }
 
@@ -1311,12 +1311,12 @@ async fn a_renderer_that_panics_gets_the_built_in_page() {
 
     app.get("/missing")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see("Server Error");
     app.get("/missing")
         .header("accept", "application/json")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_exact_json(json!({ "message": "Server Error" }));
     let reported = reported.lock().unwrap();
     assert_eq!(reported.len(), 2, "{reported:?}");
@@ -1340,7 +1340,7 @@ async fn a_renderer_that_panics_in_debug_mode_answers_json_with_the_panic() {
 
     let response = app.get("/missing").header("accept", "text/html").await;
     response
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_header("content-type", "application/json");
     let message = response.json()["message"].as_str().unwrap().to_owned();
     assert!(message.starts_with("panic at tests/errors.rs:"), "{message}");
@@ -1411,7 +1411,7 @@ async fn panics_in_api_group_middleware_render_as_json() {
         .get("/api/status")
         .header("x-api-key", "explode")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_json(json!({ "message": "Server Error" }));
 }
 
@@ -1500,9 +1500,12 @@ async fn a_reporter_that_panics_doesnt_stop_the_response() {
     app.get("/disk")
         .header("accept", "application/json")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_json(json!({ "message": "Server Error" }));
-    app.get("/disk").await.assert_server_error().assert_see("Server Error");
+    app.get("/disk")
+        .await
+        .assert_internal_server_error()
+        .assert_see("Server Error");
     app.get("/recommendations")
         .await
         .assert_ok()

@@ -623,7 +623,7 @@ async fn stray_processes_fail_when_prevented() {
     app.scope(async || {
         let processes = process::fake().prevent_stray_processes();
 
-        app.get("/branch").await.assert_server_error();
+        app.get("/branch").await.assert_internal_server_error();
 
         let error = process::run(["git", "status"]).await.unwrap_err();
         assert_eq!(

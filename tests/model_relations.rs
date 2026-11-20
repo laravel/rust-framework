@@ -1056,6 +1056,23 @@ async fn chunked_reads_load_relations_into_each_page() -> laravel::Result<()> {
             let posts: Vec<usize> = users.iter().map(|user| user.posts.len()).collect();
             assert_eq!(posts, [3, 1, 0]);
 
+            let pages: Vec<Vec<User>> = query.chunk_by_id_desc(2).try_collect().await?;
+            let ids: Vec<Vec<i64>> = pages
+                .iter()
+                .map(|page| page.iter().map(|user| user.id).collect())
+                .collect();
+            assert_eq!(ids, [vec![3, 2], vec![1]]);
+            assert_eq!(pages[1][0].posts.len(), 3);
+
+            let users: Vec<User> = query
+                .clone()
+                .filter(User::id.lt(3))
+                .lazy_by_id_desc(1)
+                .try_collect()
+                .await?;
+            let posts: Vec<usize> = users.iter().map(|user| user.posts.len()).collect();
+            assert_eq!(posts, [1, 3]);
+
             let error = query.cursor().try_collect::<Vec<User>>().await.unwrap_err();
             assert!(error.to_string().contains("lazy_by_id"), "{error}");
 

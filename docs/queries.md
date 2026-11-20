@@ -1,4 +1,4 @@
-# Database: query builder
+# Database: Query Builder
 
 - [Introduction](#introduction)
 - [Running queries](#running-queries)
@@ -217,6 +217,7 @@ db::table("users").filter(col("votes").ge(100));
 | `eq`, `ne` | `=`, `<>` |
 | `lt`, `le`, `gt`, `ge` | `<`, `<=`, `>`, `>=` |
 | `like` | `like`, or `ilike` on PostgreSQL |
+| `like_case_sensitive` | `like`, or `glob` on SQLite |
 | `is_in` | `in (...)` |
 | `is_null` | `is null` |
 | `between` | `between ... and ...` |
@@ -228,6 +229,14 @@ db::table("posts").filter(col("updated_at").gt(col("created_at")));
 ```
 
 `like` matches a pattern, ignoring case with each database's default settings. Comparing with `None`, such as an `Option` field that holds nothing, writes `is null`.
+
+When case matters, such as for coupon codes, use `like_case_sensitive`. It tells `SUMMER25` from `summer25` on every database, whatever the column's collation:
+
+```rust
+db::table("coupons").filter(col("code").like_case_sensitive("SUMMER%"));
+```
+
+On SQLite, its pattern must be a value, such as a string, rather than another column.
 
 <a name="combining-conditions"></a>
 ### Combining conditions
@@ -255,7 +264,6 @@ A condition is a value, so you may name it, pass it to a function, and build it 
 ```rust
 use laravel::db::{self, Condition, col};
 use laravel::prelude::*;
-use laravel::validation::Valid;
 
 #[laravel::form]
 #[validate(anyone)]
@@ -393,6 +401,27 @@ let halloween: Date = "2026-10-31".parse()?;
 
 db::table("orders").filter(col("created_at").date().eq(halloween));
 db::table("orders").filter(col("created_at").year().eq(2026));
+```
+
+Many date conditions compare with the current time, such as the invoices that are overdue or the orders placed today. `is_past` and `is_future` compare a column with `laravel::now()`. `is_today`, `is_before_today`, and `is_after_today` compare its date with today's date:
+
+```rust
+db::table("invoices").filter(col("due_at").is_past() & col("paid_at").is_null());
+db::table("orders").filter(col("created_at").is_today());
+db::table("events").filter(col("starts_at").is_after_today());
+```
+
+Negate a condition with `!` to include the present: `!col("starts_at").is_future()` matches events that start now or earlier, and `!col("due_at").is_before_today()` matches invoices due today or later. A NULL date matches neither a condition nor its negation.
+
+The conditions read the application's clock when you build them, so a test that [travels in time](time.md#testing) before it runs the query moves them too. Today is the date in UTC, the timezone of Laravel's clock. For a user's day in their own timezone, compare with the start and end of that day instead:
+
+```rust
+use laravel::time::{Dates, ToSpan};
+
+let start = laravel::now().in_tz("America/Chicago")?.start_of_day()?;
+let end = start.plus(1.day());
+
+db::table("orders").filter(col("created_at").ge(&start) & col("created_at").lt(&end));
 ```
 
 <a name="full-text-search"></a>

@@ -127,6 +127,12 @@ impl Status {
     }
 }
 
+/// An application type's name for display, without its `app::` prefix, as `route:list` shortens
+/// handlers.
+pub(crate) fn type_label(name: &str) -> &str {
+    name.strip_prefix("app::").unwrap_or(name)
+}
+
 /// How long something took, as `12.3ms` or `1.25s`.
 pub(crate) fn elapsed(duration: std::time::Duration) -> String {
     if duration < std::time::Duration::from_secs(1) {

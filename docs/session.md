@@ -10,29 +10,30 @@
     - [Flash data](#flash-data)
     - [Deleting data](#deleting-data)
     - [Regenerating the session ID](#regenerating-the-session-id)
-- [Concurrent requests](#concurrent-requests)
 - [Session stores of your own](#session-stores-of-your-own)
 - [Testing](#testing)
 
 <a name="introduction"></a>
 ## Introduction
 
-HTTP is stateless, so each request arrives knowing nothing about the requests before it. Sessions let your application remember a user from one request to the next: who is signed in, the theme they picked, or a status message to show after a redirect.
+Since HTTP is stateless, sessions provide a way to store information about a user across multiple requests. For example, sessions keep track of who is logged in, store the color theme a user selected, or carry a status message across a redirect.
 
-The `StartSession` middleware starts the session. The `web` [middleware group](middleware.md#middleware-groups) includes it, so every route in your web route file has a session. Routes in the `api` group are stateless and have none.
+Laravel's `StartSession` middleware loads the session at the beginning of each request and saves it when the response is sent. Because the `web` [middleware group](middleware.md#middleware-groups) includes `StartSession`, every route in `src/routes/web.rs` automatically has access to the session. Routes in `src/routes/api.rs` are stateless and don't start a session.
 
 <a name="configuration"></a>
 ### Configuration
 
-The `SESSION_DRIVER` environment variable sets where Laravel keeps session data:
+The `SESSION_DRIVER` environment variable configures where Laravel stores session data. New applications use the `database` driver, which is the right choice for most applications because every server shares the same sessions and sessions survive deploys.
 
-- `cookie`, the default, keeps the session in an encrypted cookie, so it needs no storage.
-- `file` keeps sessions in `storage/framework/sessions`.
-- `database` keeps sessions in a [table](#the-database-session-table) in your database.
-- `redis` keeps sessions in [Redis](#redis-sessions).
-- `memory` keeps sessions in the server's memory and loses them when it restarts, so it's for tests.
+Laravel includes several built-in session drivers:
 
-Sessions expire after `SESSION_LIFETIME` minutes without a request, 120 by default. The `cookie` driver always encrypts the session. To encrypt the data that the other drivers store too, set `SESSION_ENCRYPT=true`:
+- `database` stores sessions in a [table](#the-database-session-table) in your database.
+- `redis` stores sessions in [Redis / Valkey](#redis-sessions).
+- `file` stores sessions on disk in `storage/framework/sessions`.
+- `cookie` stores the session in an encrypted cookie, requiring no server-side storage. It's the default when `SESSION_DRIVER` isn't set.
+- `memory` stores sessions in memory and clears them when the server restarts, making it ideal for tests.
+
+Sessions expire after `SESSION_LIFETIME` minutes of inactivity (120 minutes by default). The `cookie` driver always encrypts session data. To encrypt session data stored by the other drivers as well, set `SESSION_ENCRYPT=true`:
 
 ```ini
 SESSION_DRIVER=database
@@ -40,7 +41,7 @@ SESSION_LIFETIME=120
 SESSION_ENCRYPT=false
 ```
 
-The session cookie's own settings come from these variables. The defaults are right for most applications:
+You may customize the session cookie itself using these environment variables, though the defaults work well for most applications:
 
 | Variable | Sets | Default |
 | --- | --- | --- |
@@ -50,12 +51,12 @@ The session cookie's own settings come from these variables. The defaults are ri
 | `SESSION_SAME_SITE` | The cookie's `SameSite` | `lax` |
 | `SESSION_EXPIRE_ON_CLOSE` | Whether the session ends when the browser closes | `false` |
 
-The `cookie` driver is fine while your sessions stay small. Browsers ignore cookies larger than 4 KB, and the limit includes the input and errors that a failed form flashes, so one long text field can fill the cookie. In debug mode and in tests, a session too large for its cookie fails the request. If you see this error, store less in the session, or switch to the `database` or `redis` driver.
+The `cookie` driver works well as long as your sessions stay small. Browsers ignore cookies larger than 4 KB, and that limit includes any old input and validation errors flashed after a failed form submission, so a single long text field can overflow the cookie. In debug mode and in tests, a session that exceeds the cookie size limit fails the request. If you run into this limit, store less in the session or switch to the `database` or `redis` driver.
 
 <a name="the-database-session-table"></a>
 ### The database session table
 
-The `database` driver needs a table to hold the sessions. Create it in a [migration](migrations.md):
+The `database` driver stores sessions in a `sessions` table. New applications include this table in their initial migration alongside the `users` table. If your application doesn't have it yet, create it in a [migration](migrations.md):
 
 ```rust
 // database/migrations/2026_01_01_000000_create_sessions_table.rs
@@ -75,25 +76,32 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
 }
 ```
 
-If your users have UUIDs, create `user_id` with `table.uuid("user_id")` instead. Each row records the signed-in user's ID, IP address, and user agent as of the session's latest request, so you may use the table to show users the devices they're signed in on.
+If your users use UUIDs as primary keys, define `user_id` with `table.uuid("user_id")` instead. Each row records the signed-in user's ID, IP address, and user agent from the session's most recent request, which makes it possible to display a list of active devices to your users.
 
-The driver uses your default [database connection](database.md#configuration) and a table named `sessions`. To use another connection or table, set `SESSION_CONNECTION` or `SESSION_TABLE`. You don't need to schedule a cleanup, because Laravel deletes expired rows on 2 requests in 100.
+By default, the `database` driver uses your default [database connection](database.md#configuration) and a table named `sessions`. To use a different connection or table name, set `SESSION_CONNECTION` or `SESSION_TABLE`. You don't need to schedule a cleanup job, because Laravel automatically deletes expired rows on 2 out of every 100 requests.
 
 <a name="redis-sessions"></a>
 ### Redis sessions
 
-The `redis` driver needs Laravel's `redis` Cargo feature. Then select it in your environment:
+To store sessions in Redis, add Laravel's `redis` Cargo feature to `laravel-rust` in your `Cargo.toml`:
+
+```toml
+[dependencies]
+laravel-rust = { version = "1", features = ["database-postgres", "redis"] }
+```
+
+Then select the `redis` driver in your `.env` file:
 
 ```ini
 SESSION_DRIVER=redis
 ```
 
-The driver uses your default [Redis connection](redis.md#configuration), or the one `SESSION_CONNECTION` names. Redis expires idle sessions itself. Sessions and the cache use different Redis databases by default, so clearing your cache doesn't sign anyone out.
+The driver uses your default [Redis connection](redis.md#configuration), or the connection named by `SESSION_CONNECTION`. Redis expires idle sessions automatically, and sessions use a separate Redis database from your cache by default so clearing your cache doesn't sign users out.
 
 <a name="interacting-with-the-session"></a>
 ## Interacting with the session
 
-To use the session, take a `Session` argument in your handler. `Session` is in the [prelude](README.md#the-prelude):
+To read or write session data in a handler, take a `Session` argument. `Session` is included in the [prelude](prelude.md):
 
 ```rust
 use laravel::prelude::*;
@@ -105,14 +113,15 @@ pub async fn show(session: Session) -> String {
 }
 ```
 
-Route middleware may take a `Session` argument too. On a route without a session, such as an `api` route, the request fails with a server error that says the session is missing. Where a request may have no session, call `request.session()` instead, which returns a `Result`.
+Route middleware may take a `Session` argument as well. Taking `Session` on a route that doesn't run `StartSession`, such as an `api` route, fails the request with a server error. If your handler already takes a `Request` argument, or runs on a route that might not have a session, call `request.session()` instead, which returns a `laravel::Result<&Session>`.
 
-Laravel saves the session after your handler returns, before it sends the response body. If you return a [streamed response](responses.md#streamed-responses), change the session before you return it.
+> [!NOTE]
+> Laravel saves the session after your handler returns and before it sends the response body. If you return a [streamed response](responses.md#streamed-responses), make any session changes in the handler before returning the stream.
 
 <a name="retrieving-data"></a>
 ### Retrieving data
 
-The `get` method returns an item as the type you ask for. It returns `None` when the session doesn't have the item, and also when the item holds another type, such as a number you read as a `String`. Keys may use "dot" notation to reach into nested data:
+The `get` method retrieves an item from the session and deserializes it into the type you ask for. It returns `None` if the key is missing or if the stored value doesn't match the requested type. You may use "dot" notation to read nested values:
 
 ```rust
 let theme: Option<String> = session.get("settings.theme");
@@ -120,34 +129,54 @@ let theme: Option<String> = session.get("settings.theme");
 let locale: String = session.get("settings.locale").unwrap_or_else(|| "en".to_owned());
 ```
 
-To determine whether the session has an item, use `has`. It returns `false` when the item is `null`. To include `null` items, use `exists`:
+To check whether an item is present and not `null`, use `has`. To check whether a key exists even if its value is `null`, use `exists`:
 
 ```rust
 if session.has("settings") {
     // ...
 }
+
+if session.exists("settings") {
+    // ...
+}
 ```
 
-To retrieve an item and delete it in one call, use `pull`. To retrieve all of the session's data as a JSON map, use `all`:
+To retrieve an item and remove it from the session in one step, use `pull`. To retrieve every item in the session as a JSON map, use `all`:
 
 ```rust
 let coupon: Option<String> = session.pull("coupon");
+
+let data = session.all();
 ```
 
 <a name="storing-data"></a>
 ### Storing data
 
-To store an item in the session, use `put`. It accepts any value that implements `Serialize`, and a dotted key creates the nested data, so `get("settings")` returns both of these items:
+To store an item in the session, call `put` with a key and any value that implements `Serialize`:
 
 ```rust
+session.put("theme", "dark");
+```
+
+You may also use "dot" notation to store nested values. Laravel creates the nested JSON object automatically, so you may later read it back into a struct (or a `serde_json::Value`) with `session.get("settings")`:
+
+```rust
+#[derive(Deserialize)]
+pub struct Settings {
+    pub theme: String,
+    pub locale: String,
+}
+
 session.put("settings.theme", "dark");
 session.put("settings.locale", "fr");
+
+let settings: Option<Settings> = session.get("settings");
 ```
 
 <a name="flash-data"></a>
 ### Flash data
 
-Sometimes you need an item only for the next request, such as a status message after a form submission. The `flash` method stores an item for the current request and the next one, then the session deletes it:
+Sometimes you only want to store an item in the session for the next request, such as a confirmation banner after a form submission. The `flash` method stores a value for the current request and the next request, after which Laravel deletes it:
 
 ```rust
 use laravel::prelude::*;
@@ -161,25 +190,29 @@ pub async fn store(session: Session) -> laravel::Result<Redirect> {
 }
 ```
 
-The next page reads the message with `get`, like any other item. You may also flash data as part of the redirect, with [`with`](responses.md#redirecting-with-flashed-session-data):
+On the next request, read the flashed value with `session.get("status")`. You may also flash data directly on a redirect with [`with`](responses.md#redirecting-with-flashed-session-data):
 
 ```rust
 Ok(Redirect::to("/posts").with("status", "Post published!"))
 ```
 
-To keep all of the flash data for another request, use `reflash`. To keep only some of it, use `keep`. To flash data for the current request only, use `now`:
+If you need to keep flash data around for an additional request, call `reflash` to keep all flashed items, or `keep` to preserve only specific keys:
 
 ```rust
 session.reflash();
 session.keep(["status", "error"]);
+```
 
+To flash an item for the current request only, use `now`:
+
+```rust
 session.now("status", "Post published!");
 ```
 
 <a name="deleting-data"></a>
 ### Deleting data
 
-The `forget` method removes an item from the session. To remove all of the session's data, use `flush`. It keeps the [CSRF token](csrf.md), so the user's open forms still submit:
+To remove a single item from the session, call `forget`. To clear all data from the session at once, call `flush`. Calling `flush` preserves the session's [CSRF token](csrf.md), so forms the user already has open can still be submitted:
 
 ```rust
 session.forget("coupon");
@@ -190,29 +223,24 @@ session.flush();
 <a name="regenerating-the-session-id"></a>
 ### Regenerating the session ID
 
-Give the session a new ID when a user logs in, so that an attacker who planted a session ID in the user's browser can't use it. [Authentication](authentication.md) does this for you when users log in. If you write your own login, call `regenerate`. The session keeps its data under the new ID:
+Regenerating the session ID prevents attackers from exploiting a session fixation attack by planting a known session ID in a user's browser before they log in. Laravel's [authentication](authentication.md) regenerates the session ID automatically when a user logs in, but if you build a custom login flow, call `regenerate`. Your existing session data is preserved under the new ID:
 
 ```rust
 session.regenerate()?;
 ```
 
-When a user logs out, `invalidate` removes the session's data and gives it a new ID. Authentication's `logout` calls it for you:
+When a user logs out, call `invalidate` to clear all session data and generate a new session ID in one step. If you're using Laravel's built-in authentication, [`auth.logout()`](authentication.md#logging-out) already calls `invalidate` for you:
 
 ```rust
 session.invalidate()?;
 ```
 
-Both methods also give the session a new CSRF token. With a server-side driver, such as `database`, the old ID stops working. The `cookie` driver keeps no data on the server, so a copy of an old session cookie keeps working until it expires. Use a server-side driver when logging out must end the session everywhere.
-
-<a name="concurrent-requests"></a>
-## Concurrent requests
-
-Each request reads the session when it starts and saves the whole session when it finishes. When two requests for the same session overlap, such as a page's parallel API calls, the request that finishes last overwrites the other's changes. Keep data that overlapping requests change, such as a shopping cart, in your database instead of the session.
+Both `regenerate` and `invalidate` also generate a new CSRF token. With a server-side driver such as `database` or `redis`, the old session ID stops working immediately. Because the `cookie` driver stores no state on the server, a copy of an old session cookie remains valid until it expires, so use a server-side driver when logging out must revoke the session everywhere.
 
 <a name="session-stores-of-your-own"></a>
 ## Session stores of your own
 
-To keep sessions somewhere the built-in drivers don't cover, such as Memcached, implement the `SessionStore` trait:
+If you need to store sessions in a backend that Laravel's built-in drivers don't cover, such as Memcached, implement the `SessionStore` trait:
 
 ```rust
 use std::time::Duration;
@@ -250,27 +278,29 @@ impl SessionStore for MemcachedStore {
 
 Laravel serializes and encrypts the session for you, so your store saves each payload and returns it unchanged:
 
-- `read` returns the payload stored under the ID. It returns `None` when there's none, or when the session has been idle longer than `lifetime`.
-- `write` stores the payload. When `write` is `Write::Existing`, store it only if the session is still stored, so a session that a logout destroyed while the request ran stays destroyed. `identity` holds the user's ID, IP address, and user agent, for stores that keep them.
-- `destroy` deletes a session, such as after its ID is regenerated.
+- `read` returns the payload stored under the ID, or `None` when no session exists or when the session has been idle longer than `lifetime`.
+- `write` stores the payload. When `write` is `Write::Existing`, update the record only if the session still exists so a session destroyed by a logout while the request ran stays destroyed. `identity` holds the user's ID, IP address, and user agent for stores that record them.
+- `destroy` deletes a session, such as after its ID is regenerated or invalidated.
 
-Two more methods are optional. Implement `collect_garbage` to delete expired sessions when your storage doesn't expire them itself. Implement `destroy_others` to delete a user's other sessions when they change their password, if your store can find sessions by user.
+Two additional methods are optional. Implement `collect_garbage` to delete expired sessions when your backend doesn't expire keys automatically, and implement `destroy_others` to delete a user's other sessions when they change their password if your store can look up sessions by user ID.
 
-Then register the store as a driver in `src/app.rs`, and select it with `SESSION_DRIVER=memcached`:
+Once you've implemented the store, register it as a driver in `src/app.rs` and select it with `SESSION_DRIVER=memcached`:
 
 ```rust
+use laravel::prelude::*;
+
 Application::configure()
     .with_services(|app| {
         app.sessions().extend("memcached", |_app| async { Ok(MemcachedStore {}) });
     })
 ```
 
-The factory receives the [container](container.md), so it may resolve services, such as a client you registered as a singleton. A package registers its driver the same way, in its [service provider's](providers.md) `register` method.
+The factory receives the [container](container.md), so it may resolve services such as a client registered as a singleton. A package may register a custom driver by calling `app.sessions().extend(...)` inside its [service provider's](packages.md#service-providers) `register` method.
 
 <a name="testing"></a>
 ## Testing
 
-Tests use the `memory` driver. To start a request with session data, use `with_session`. To check what the request left in the session, including flash data, use `assert_session_has` and `assert_session_missing`:
+Tests use the `memory` session driver by default. To seed a request with session data, call `with_session`. To assert what the request left in the session (including flash data), use `assert_session_has` and `assert_session_missing`:
 
 ```rust
 use laravel::testing::prelude::*;
@@ -285,4 +315,4 @@ async fn placing_an_order_uses_the_coupon(app: Application) {
 }
 ```
 
-[Testing](testing.md#cookies-and-sessions) shows how to carry a session from one request to the next.
+To verify only that a key exists in the session without asserting its exact value, use `assert_session_present`. To learn more about inspecting session values with custom assertions or carrying a session across multiple requests, check out the testing guide's section on [cookies and sessions](testing.md#cookies-and-sessions).

@@ -10,15 +10,15 @@ use crate::html::escape_into;
 /// The URLs that links resolve against when a head renders.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Urls<'a> {
-    /// The root that [`url::to`](crate::url::to) uses, such as `https://example.com`.
-    pub(crate) root: &'a str,
+    /// The origin that [`url::to`](crate::url::to) uses, such as `https://example.com`.
+    pub(crate) origin: &'a str,
     /// The current page, or `None` outside a request.
     pub(crate) page: Option<Page<'a>>,
 }
 
 impl Urls<'_> {
     pub(crate) fn resolve(&self, href: &str) -> String {
-        crate::routing::url::join(self.root, href)
+        crate::routing::url::join(self.origin, href)
     }
 }
 

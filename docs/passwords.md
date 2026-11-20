@@ -1,4 +1,4 @@
-# Resetting passwords
+# Resetting Passwords
 
 - [Introduction](#introduction)
 - [Preparing your application](#preparing-your-application)
@@ -55,7 +55,6 @@ The forgot password page shows a form with an `email` field. When the user submi
 use laravel::auth::Passwords;
 use laravel::inertia::{self, props};
 use laravel::prelude::*;
-use laravel::validation::Valid;
 
 #[laravel::form]
 #[validate(anyone)]
@@ -89,7 +88,6 @@ use laravel::auth::Passwords;
 use laravel::hash::Password;
 use laravel::inertia::{self, props};
 use laravel::prelude::*;
-use laravel::validation::Valid;
 
 #[laravel::form]
 #[validate(anyone)]
@@ -128,7 +126,6 @@ Make the email field read-only, with `autocomplete="username"`, so a password ma
 ```rust
 use laravel::auth::{Auth, Passwords};
 use laravel::prelude::*;
-use laravel::validation::Valid;
 
 pub async fn reset_password(
     passwords: Passwords<User>,
@@ -180,7 +177,6 @@ To send a [mailable](mail.md#writing-mailables) of your own, such as a `ResetYou
 use laravel::auth::Passwords;
 use laravel::mail;
 use laravel::prelude::*;
-use laravel::validation::Valid;
 
 pub async fn send_reset_link(passwords: Passwords<User>, Valid(form): Valid<ForgotPassword>) -> laravel::Result<Redirect> {
     passwords

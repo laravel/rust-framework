@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use super::expr::{
-    Aggregate, Arithmetic, ColumnName, ColumnRef, Comparison, Condition, ConditionKind, Escape, Expr, ExprKind,
+    Aggregate, Arithmetic, Case, ColumnName, ColumnRef, Comparison, Condition, ConditionKind, Escape, Expr, ExprKind,
     Function, JsonKey, JsonPath, List, Order, Raw, RawPart, Search, SearchMode, Source, SourceKind, Target, Values,
 };
 use super::{Direction, JoinKind, Lock, Select, Strength, Wait};
@@ -364,7 +364,7 @@ impl Compiler<'_> {
             ConditionKind::Null(expr) => self.is_null(expr, false),
             ConditionKind::Distinct(left, right) => self.distinct(left, right, false),
             ConditionKind::Between(expr, low, high) => self.between(expr, low, high, false),
-            ConditionKind::Like(expr, pattern, escape) => self.like(expr, pattern, *escape, false),
+            ConditionKind::Like(expr, pattern, escape, case) => self.like(expr, pattern, *escape, *case, false),
             ConditionKind::Exists(query) => self.exists(query, false),
             ConditionKind::JsonContains(expr, value) => self.json_contains(expr, value, group),
             ConditionKind::JsonHasKey(expr) => self.json_has_key(expr),
@@ -410,7 +410,7 @@ impl Compiler<'_> {
             ConditionKind::Null(expr) => self.is_null(expr, true),
             ConditionKind::Distinct(left, right) => self.distinct(left, right, true),
             ConditionKind::Between(expr, low, high) => self.between(expr, low, high, true),
-            ConditionKind::Like(expr, pattern, escape) => self.like(expr, pattern, *escape, true),
+            ConditionKind::Like(expr, pattern, escape, case) => self.like(expr, pattern, *escape, *case, true),
             ConditionKind::Exists(query) => self.exists(query, true),
             _ => {
                 self.sql.push_str("not (");
@@ -496,22 +496,52 @@ impl Compiler<'_> {
         self.operand(high, operand)
     }
 
-    fn like(&mut self, expr: &Expr, pattern: &Expr, escape: Escape, negated: bool) -> Result<()> {
+    fn like(&mut self, expr: &Expr, pattern: &Expr, escape: Escape, case: Case, negated: bool) -> Result<()> {
+        let not = if negated { " not" } else { "" };
         match self.driver {
             Driver::Postgres => {
                 self.cast_operand(expr)?;
-                self.sql.push_str("::text");
-                self.sql.push_str(if negated { " not ilike " } else { " ilike " });
+                let operator = match case {
+                    Case::Insensitive => "ilike",
+                    Case::Sensitive => "like",
+                };
+                let _ = write!(self.sql, "::text{not} {operator} ");
+                self.expr(pattern)?;
             }
-            Driver::MySql | Driver::MariaDb | Driver::Sqlite => {
+            Driver::MySql | Driver::MariaDb => {
                 self.expr(expr)?;
-                self.sql.push_str(if negated { " not like " } else { " like " });
+                let _ = write!(self.sql, "{not} like ");
+                self.expr(pattern)?;
+                if case == Case::Sensitive {
+                    self.sql.push_str(" collate utf8mb4_bin");
+                }
+            }
+            Driver::Sqlite if case == Case::Sensitive => self.glob(expr, pattern, escape, not)?,
+            Driver::Sqlite => {
+                self.expr(expr)?;
+                let _ = write!(self.sql, "{not} like ");
+                self.expr(pattern)?;
+                if escape == Escape::Backslash {
+                    self.sql.push_str(" escape '\\'");
+                }
             }
         }
-        self.expr(pattern)?;
-        if escape == Escape::Backslash && self.driver == Driver::Sqlite {
-            self.sql.push_str(" escape '\\'");
-        }
+
+        Ok(())
+    }
+
+    /// A case-sensitive `like` on SQLite, whose `like` ignores case for every query on a connection
+    /// or for none. `glob` never ignores case, so the pattern becomes a `glob` pattern.
+    fn glob(&mut self, expr: &Expr, pattern: &Expr, escape: Escape, not: &str) -> Result<()> {
+        let Expr(ExprKind::Value(Value::Text(pattern))) = pattern else {
+            return Err(crate::error::fail(
+                "a case-sensitive `like` on SQLite needs a text pattern, not a column or SQL",
+            ));
+        };
+        self.expr(expr)?;
+        let _ = write!(self.sql, "{not} glob ");
+        let glob = pattern.as_deref().map(|pattern| glob_pattern(pattern, escape));
+        self.bind(Value::Text(glob.map(Into::into)));
 
         Ok(())
     }
@@ -1465,6 +1495,29 @@ fn json_each_value(element: serde_json::Value) -> Value<'static> {
         serde_json::Value::String(text) => Value::Text(Some(text.into())),
         json => Value::Text(Some(json.to_string().into())),
     }
+}
+
+/// A `like` pattern as a `glob` pattern: `%` becomes `*`, `_` becomes `?`, and `*`, `?`, and `[`
+/// match only themselves. With `Escape::Backslash`, `\` makes the next character match only itself.
+fn glob_pattern(pattern: &str, escape: Escape) -> String {
+    let literal = |glob: &mut String, character| match character {
+        '*' | '?' | '[' => {
+            let _ = write!(glob, "[{character}]");
+        }
+        character => glob.push(character),
+    };
+    let mut glob = String::with_capacity(pattern.len());
+    let mut characters = pattern.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            '%' => glob.push('*'),
+            '_' => glob.push('?'),
+            '\\' if escape == Escape::Backslash => literal(&mut glob, characters.next().unwrap_or('\\')),
+            character => literal(&mut glob, character),
+        }
+    }
+
+    glob
 }
 
 /// A non-null value that isn't text, which PostgreSQL compares with a JSON path as `jsonb`.

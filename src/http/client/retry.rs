@@ -1,10 +1,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use jiff::ZonedArithmetic;
+use http::StatusCode;
+use jiff::{Timestamp, ZonedDateTimeArithmetic};
 
-use super::Error;
-use crate::clock::exact_duration;
+use super::{Error, Response};
+use crate::clock::{exact_duration, system_now};
 
 /// How long to wait between a request's attempts: the same wait each time, from a span such as
 /// `100.milliseconds()`, or one that doubles with [`exponential`](Self::exponential).
@@ -24,7 +25,7 @@ pub struct Backoff {
 
 impl Backoff {
     /// Wait `base` after the first attempt, then double the wait after each one.
-    pub fn exponential(base: impl Into<ZonedArithmetic>) -> Self {
+    pub fn exponential(base: impl Into<ZonedDateTimeArithmetic>) -> Self {
         Self {
             base: exact_duration(base),
             exponential: true,
@@ -42,7 +43,7 @@ impl Backoff {
 }
 
 /// The same wait after every attempt.
-impl<T: Into<ZonedArithmetic>> From<T> for Backoff {
+impl<T: Into<ZonedDateTimeArithmetic>> From<T> for Backoff {
     fn from(base: T) -> Self {
         Self {
             base: exact_duration(base),
@@ -58,6 +59,26 @@ pub(super) struct Retry {
 }
 
 pub(super) type RetryWhen = Arc<dyn Fn(&Error, u32) -> bool + Send + Sync>;
+
+/// How long a `429` or `503` response asks clients to wait before trying again, from its
+/// `Retry-After` header: a number of seconds, or an HTTP date read against the application's clock.
+pub(super) fn retry_after(response: &Response) -> Option<Duration> {
+    if !matches!(
+        response.status(),
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+    ) {
+        return None;
+    }
+
+    let value = response.header("retry-after")?.trim();
+    if let Ok(seconds) = value.parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let date = jiff::fmt::rfc2822::DateTimeParser::new().parse_timestamp(value).ok()?;
+    let now = Timestamp::try_from(system_now()).ok()?;
+
+    Some(Duration::try_from(date.duration_since(now)).unwrap_or(Duration::ZERO))
+}
 
 #[cfg(test)]
 mod tests {

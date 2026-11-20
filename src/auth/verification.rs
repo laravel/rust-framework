@@ -63,7 +63,7 @@ pub struct InvalidVerificationLink;
 ///
 /// The email field is a `String`. The verification field is an `Option` of a
 /// [`Timestamp`](crate::time::Timestamp), a [`civil::DateTime`](crate::time::civil::DateTime), or a
-/// [`Zoned`](crate::time::Zoned), or a `bool`. Mark fields with other names with `#[auth(email)]`
+/// [`ZonedDateTime`](crate::time::ZonedDateTime), or a `bool`. Mark fields with other names with `#[auth(email)]`
 /// or `#[auth(email_verified_at)]`. The derive is the only way to implement the trait, because it
 /// registers the user type with the session guard, and it doesn't work on generic structs.
 ///

@@ -159,3 +159,16 @@ pub async fn fresh_database(url: &str, name: &str) -> laravel::Result<laravel::c
 
     Ok(ConnectionConfig::new(format!("{server}/{name}")))
 }
+
+/// The message of the panic that `assertion` fails with.
+#[track_caller]
+pub fn failure(assertion: impl FnOnce()) -> String {
+    let panic =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(assertion)).expect_err("the assertion should fail");
+
+    panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(ToString::to_string))
+        .unwrap_or_default()
+}

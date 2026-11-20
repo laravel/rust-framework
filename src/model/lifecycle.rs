@@ -9,6 +9,7 @@ use std::sync::Arc;
 use super::{Column, Model};
 use crate::Result;
 use crate::db::{Expr, IntoExpr, Value, Values};
+use futures_util::future::BoxFuture;
 
 /// Code that runs before a model's writes.
 ///
@@ -575,10 +576,16 @@ pub fn without_events<F: Future>(future: F) -> impl Future<Output = F::Output> {
 }
 
 /// Dispatch a model event, unless `without_events` muted them.
-pub(super) async fn fire<E: Send + Sync + 'static>(event: E) -> Result<()> {
+pub(super) fn fire<E: Send + Sync + 'static>(event: E) -> BoxFuture<'static, Result<()>> {
+    Box::pin(unless_muted(crate::event::dispatch_boxed(event)))
+}
+
+/// Await `dispatch`, unless `without_events` muted model events. It names no event type, so it
+/// compiles once for every model's events.
+async fn unless_muted(dispatch: BoxFuture<'static, Result<()>>) -> Result<()> {
     if MUTED.try_with(|()| ()).is_ok() {
         return Ok(());
     }
 
-    crate::event::dispatch(event).await
+    dispatch.await
 }

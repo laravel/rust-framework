@@ -30,7 +30,7 @@
 //! Module helpers send each request with the application's [`Client`], looked up at send time.
 //! An explicitly constructed client can start requests too, using its own settings and shared
 //! connections. Both work wherever the application's other helpers do, and [`fake`] answers both
-//! in tests. See the [HTTP client guide](https://github.com/laravel/rust-framework/blob/main/docs/http-client.md).
+//! in tests. See the [HTTP client guide](https://github.com/laravel/rust-framework/blob/1.x/docs/http-client.md).
 
 mod attachment;
 mod body;
@@ -40,6 +40,7 @@ mod pending;
 mod request;
 mod response;
 mod retry;
+mod sending;
 mod service;
 mod stream;
 mod template;

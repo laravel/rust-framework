@@ -149,7 +149,7 @@ async fn an_argument_that_cant_be_extracted_responds_with_its_rejection() {
     .create();
 
     let response = app.get("/").await;
-    response.assert_server_error().assert_dont_see("Unreachable");
+    response.assert_internal_server_error().assert_dont_see("Unreachable");
     assert!(
         response.error().unwrap().to_string().contains("there's no"),
         "{:?}",

@@ -59,6 +59,57 @@ impl Attachment {
         }
     }
 
+    /// A file of this many kilobytes, of 1,024 bytes each, for testing an upload's size, such as
+    /// with the `max_kilobytes` rule. Its bytes are zeros, so the application detects no content
+    /// type: to test a rule that checks what a file contains, upload a real file, or a
+    /// [`fake_image`](Self::fake_image).
+    ///
+    /// ```no_run
+    /// use laravel::http::client::Attachment;
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    ///
+    /// app.post("/documents")
+    ///     .attach("document", Attachment::fake("report.pdf", 6_000))
+    ///     .await
+    ///     .assert_invalid(&["document"]);
+    /// # }
+    /// ```
+    pub fn fake(file_name: impl Into<String>, kilobytes: usize) -> Self {
+        Self::from_data(vec![0; kilobytes.saturating_mul(1024)], file_name)
+    }
+
+    /// A PNG image of this many pixels wide and high, for testing image uploads, such as with
+    /// the `image` rule, or code that reads an image's dimensions.
+    ///
+    /// ```no_run
+    /// use laravel::http::client::Attachment;
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    ///
+    /// app.post("/avatar")
+    ///     .attach("avatar", Attachment::fake_image("taylor.png", 640, 480))
+    ///     .await
+    ///     .assert_ok();
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when the file name doesn't end in `.png`, since the image is a PNG.
+    #[track_caller]
+    pub fn fake_image(file_name: impl Into<String>, width: u32, height: u32) -> Self {
+        let file_name = file_name.into();
+        assert!(
+            Path::new(&file_name)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("png")),
+            "a fake image is a PNG, so its name ends in `.png`, not `{file_name}`: upload a fixture with `from_path` for other formats"
+        );
+
+        Self::from_data(png(width, height), file_name)
+    }
+
     /// Send the file with this name instead. A name with a line break or another control
     /// character fails the request with [`Error::Invalid`](super::Error::Invalid).
     pub fn named(mut self, file_name: impl Into<String>) -> Self {
@@ -131,6 +182,69 @@ impl fmt::Debug for Attachment {
             .field("source", &source)
             .finish()
     }
+}
+
+/// A white grayscale PNG, with its image data in uncompressed deflate blocks.
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let row = usize::try_from(width).unwrap_or(usize::MAX).saturating_add(1);
+    let rows = usize::try_from(height).unwrap_or(usize::MAX);
+    let mut pixels = Vec::with_capacity(row.saturating_mul(rows));
+    for _ in 0..rows {
+        // Each row starts with filter type 0, none...
+        pixels.push(0);
+        pixels.resize(pixels.len() + row - 1, 0xff);
+    }
+
+    let mut zlib = vec![0x78, 0x01];
+    let mut blocks = pixels.chunks(usize::from(u16::MAX)).peekable();
+    if blocks.peek().is_none() {
+        zlib.extend_from_slice(&[1, 0, 0, 0xff, 0xff]);
+    }
+    while let Some(block) = blocks.next() {
+        let length = u16::try_from(block.len()).expect("a block is at most `u16::MAX` bytes");
+        zlib.push(u8::from(blocks.peek().is_none()));
+        zlib.extend_from_slice(&length.to_le_bytes());
+        zlib.extend_from_slice(&(!length).to_le_bytes());
+        zlib.extend_from_slice(block);
+    }
+    zlib.extend_from_slice(&adler32(&pixels).to_be_bytes());
+
+    let mut header = Vec::with_capacity(13);
+    header.extend_from_slice(&width.to_be_bytes());
+    header.extend_from_slice(&height.to_be_bytes());
+    // 8-bit grayscale, deflate, adaptive filtering, no interlacing...
+    header.extend_from_slice(&[8, 0, 0, 0, 0]);
+
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    for (kind, data) in [(b"IHDR", header.as_slice()), (b"IDAT", &zlib), (b"IEND", &[])] {
+        let length = u32::try_from(data.len()).expect("a fake image fits in a PNG chunk");
+        png.extend_from_slice(&length.to_be_bytes());
+        png.extend_from_slice(kind);
+        png.extend_from_slice(data);
+        png.extend_from_slice(&crc32(kind.iter().chain(data)).to_be_bytes());
+    }
+    png
+}
+
+fn crc32<'a>(bytes: impl IntoIterator<Item = &'a u8>) -> u32 {
+    let crc = bytes.into_iter().fold(u32::MAX, |crc, &byte| {
+        (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+            if crc & 1 == 1 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            }
+        })
+    });
+    !crc
+}
+
+fn adler32(bytes: &[u8]) -> u32 {
+    let (a, b) = bytes.iter().fold((1_u32, 0_u32), |(a, b), &byte| {
+        let a = (a + u32::from(byte)) % 65_521;
+        (a, (b + a) % 65_521)
+    });
+    (b << 16) | a
 }
 
 #[cfg(test)]

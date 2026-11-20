@@ -555,6 +555,7 @@ fn date_formats_are_checked_at_compile_time_and_date_references_reject_wildcards
         struct Input {
             #[validate(timezone)]
             zone: String,
+            starts_at: String,
             #[validate(date_equals("starts_at"))]
             ends_at: String,
             #[validate(
@@ -562,7 +563,7 @@ fn date_formats_are_checked_at_compile_time_and_date_references_reject_wildcards
                 messages(date_format = "Use :format.")
             )]
             text: String,
-            #[validate(each(timezone, date_equals("date"), date_format("%F")))]
+            #[validate(each(timezone, date_equals("ends_at"), date_format("%F")))]
             values: Vec<String>,
         }
     ))
@@ -1029,5 +1030,39 @@ fn a_sometimes_field_checks_its_value_only_when_present() {
     assert!(
         result.contains("Children :: < String >"),
         "the rules check the type inside `Sometimes`: {result}"
+    );
+}
+
+#[test]
+fn references_name_rust_fields_and_reject_unknown_ones() {
+    let result = expand(syn::parse_quote!(
+        #[serde(rename_all = "camelCase")]
+        struct Input {
+            shipping_country: String,
+            #[validate(required_if("shipping_country", "US"))]
+            phone_number: Option<String>,
+        }
+    ))
+    .unwrap()
+    .to_string();
+    assert!(result.contains("__input_path (\"shipping_country\")"), "{result}");
+    assert!(
+        result.contains("\"shipping_country\" => (\"shippingCountry\""),
+        "{result}"
+    );
+
+    let error = expand(syn::parse_quote!(
+        #[serde(rename_all = "camelCase")]
+        struct Input {
+            shipping_country: String,
+            #[validate(required_if("shippingCountry", "US"))]
+            phone_number: Option<String>,
+        }
+    ))
+    .err()
+    .map(|error| error.to_string());
+    assert_eq!(
+        error.as_deref(),
+        Some("`shippingCountry` isn't a field of this struct; name the Rust field; did you mean `shipping_country`?")
     );
 }

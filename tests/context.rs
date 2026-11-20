@@ -124,7 +124,7 @@ async fn spawned_tasks_take_the_context_along() {
 
 #[tokio::test]
 async fn spawned_tasks_have_no_context_by_default() {
-    app().get("/unscoped").await.assert_server_error();
+    app().get("/unscoped").await.assert_internal_server_error();
 }
 
 fn scoped_app() -> Application {

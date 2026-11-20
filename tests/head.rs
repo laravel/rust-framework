@@ -541,7 +541,7 @@ async fn invalid_schemas_fail_the_render_in_debug_mode() {
 
     app.get("/event")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see("the `Event` schema has an empty string at `name`");
 }
 

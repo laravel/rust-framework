@@ -1,4 +1,4 @@
-# Feature flags
+# Feature Flags
 
 - [Introduction](#introduction)
 - [Configuration](#storage)
@@ -173,7 +173,6 @@ Every check names a feature and a scope, which is the user, team, or other value
 Features work on your user type without any setup. To check a feature in a handler, take the logged-in user as an `Authenticated<User>` argument and call `active`:
 
 ```rust
-use laravel::auth::Authenticated;
 use laravel::prelude::*;
 
 use crate::features;
@@ -502,7 +501,6 @@ This handler sets a flag for the user in its route, such as `PUT /admin/users/{u
 use laravel::feature;
 use laravel::http::NoContent;
 use laravel::prelude::*;
-use laravel::validation::Valid;
 
 #[laravel::form]
 #[validate(anyone)]
@@ -586,7 +584,7 @@ Application::configure()
     })
 ```
 
-A package registers its store the same way, in a [service provider](providers.md)'s `register` method.
+A package registers its store the same way, in a [service provider](packages.md#service-providers)'s `register` method.
 
 <a name="testing"></a>
 ## Testing

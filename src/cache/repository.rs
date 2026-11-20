@@ -3,7 +3,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use jiff::ZonedArithmetic;
+use jiff::ZonedDateTimeArithmetic;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tracing::Instrument;
@@ -199,7 +199,7 @@ impl Repository {
     /// # Panics
     ///
     /// Panics outside an application context.
-    pub async fn put(&self, key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmetic>) -> Result<()> {
+    pub async fn put(&self, key: &str, value: impl Serialize, ttl: impl Into<ZonedDateTimeArithmetic>) -> Result<()> {
         let context = context();
         let ttl = exact_duration(ttl);
         if ttl.is_zero() {
@@ -242,7 +242,7 @@ impl Repository {
     pub async fn put_many<K: AsRef<str>, V: Serialize>(
         &self,
         values: impl IntoIterator<Item = (K, V)>,
-        ttl: impl Into<ZonedArithmetic>,
+        ttl: impl Into<ZonedDateTimeArithmetic>,
     ) -> Result<()> {
         let context = context();
         let ttl = exact_duration(ttl);
@@ -292,7 +292,7 @@ impl Repository {
     /// # Panics
     ///
     /// Panics outside an application context.
-    pub async fn add(&self, key: &str, value: impl Serialize, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
+    pub async fn add(&self, key: &str, value: impl Serialize, ttl: impl Into<ZonedDateTimeArithmetic>) -> Result<bool> {
         let context = context();
         let ttl = exact_duration(ttl);
         if ttl.is_zero() {
@@ -370,7 +370,7 @@ impl Repository {
     /// # Panics
     ///
     /// Panics outside an application context.
-    pub async fn increment_or_add(&self, key: &str, by: i64, ttl: impl Into<ZonedArithmetic>) -> Result<i64> {
+    pub async fn increment_or_add(&self, key: &str, by: i64, ttl: impl Into<ZonedDateTimeArithmetic>) -> Result<i64> {
         let context = context();
         let ttl = exact_duration(ttl);
         if ttl.is_zero() {
@@ -475,7 +475,7 @@ impl Repository {
     /// # Panics
     ///
     /// Panics outside an application context.
-    pub async fn touch(&self, key: &str, ttl: impl Into<ZonedArithmetic>) -> Result<bool> {
+    pub async fn touch(&self, key: &str, ttl: impl Into<ZonedDateTimeArithmetic>) -> Result<bool> {
         let context = context();
         let ttl = exact_duration(ttl);
         if ttl.is_zero() {
@@ -515,7 +515,12 @@ impl Repository {
     /// # Panics
     ///
     /// Panics outside an application context.
-    pub async fn remember<T, F, Fut>(&self, key: &str, ttl: impl Into<ZonedArithmetic>, callback: F) -> Result<T>
+    pub async fn remember<T, F, Fut>(
+        &self,
+        key: &str,
+        ttl: impl Into<ZonedDateTimeArithmetic>,
+        callback: F,
+    ) -> Result<T>
     where
         T: Serialize + DeserializeOwned,
         F: FnOnce() -> Fut,
@@ -570,8 +575,8 @@ impl Repository {
     pub async fn flexible<T, F, Fut>(
         &self,
         key: &str,
-        fresh: impl Into<ZonedArithmetic>,
-        stale: impl Into<ZonedArithmetic>,
+        fresh: impl Into<ZonedDateTimeArithmetic>,
+        stale: impl Into<ZonedDateTimeArithmetic>,
         callback: F,
     ) -> Result<T>
     where
@@ -654,7 +659,7 @@ impl Repository {
     /// # Ok(()) }
     /// ```
     #[must_use]
-    pub fn lock(&self, name: &str, ttl: impl Into<ZonedArithmetic>) -> Lock {
+    pub fn lock(&self, name: &str, ttl: impl Into<ZonedDateTimeArithmetic>) -> Lock {
         Lock::new(Arc::clone(&self.store), name, self.key(name), exact_duration(ttl), None)
     }
 

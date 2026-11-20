@@ -3,7 +3,7 @@
 //! Each database spells `CREATE TABLE` and `ALTER TABLE` a little differently. This module lets a
 //! migration describe a table once, as a [`Blueprint`], and writes the DDL for the connection's
 //! database. Start from a connection or a migration's transaction with `schema()`, describe the
-//! table, and `.await` the change. The [schema guide](https://github.com/laravel/rust-framework/blob/main/docs/schema.md)
+//! table, and `.await` the change. The [schema guide](https://github.com/laravel/rust-framework/blob/1.x/docs/schema.md)
 //! lists the column types and modifiers.
 //!
 //! ```no_run

@@ -5,7 +5,7 @@
 //! handler, which runs the handler only when the input passes. Failed input gets a `422` for JSON
 //! requests and a redirect back with errors and old input for browser forms. [`Rule`] lists the
 //! built-in rules, [`ValidationRule`] lets you write your own, and [`Rules`] builds rules at runtime.
-//! The [validation guide](https://github.com/laravel/rust-framework/blob/main/docs/validation.md)
+//! The [validation guide](https://github.com/laravel/rust-framework/blob/1.x/docs/validation.md)
 //! walks through each step.
 //!
 //! ```no_run
@@ -51,8 +51,10 @@
 //!
 //! Rules that name another field, such as `required_if`, `gte`, and `after`, resolve it relative to
 //! the object that declares the rule, so in a list of objects they stay within the same entry.
-//! Dotted names reach into children, and wildcards don't expand. Use the primary serde name. Declared
-//! aliases of fields in the same struct also resolve, and the primary name wins. `required_if` does
+//! Dotted names reach into children, and wildcards don't expand. In `#[validate(...)]`, name fields
+//! by their Rust names: the derive resolves each name to the field's input name, after serde renames,
+//! and a name that isn't a field of the struct doesn't compile. [`Rules`] built by hand name fields
+//! by their input names. `required_if` does
 //! nothing when the referenced field is missing, while other value conditions treat a missing
 //! reference as null. Numeric and date comparisons fail when the reference is missing, null, or
 //! malformed.
@@ -161,6 +163,11 @@ pub use rule_error::RuleError;
 /// unknown field that serde rejects, and `invalid` for other decoding failures.
 /// Rule errors take precedence over decoding errors for the same field.
 ///
+/// `messages(invalid = ..)` also words every check the field's type implies, unless the field
+/// overrides that check's own message: the type errors above other than `required`, `prohibited`,
+/// and `max_bytes`, and the format rules the derive infers from types such as `Uuid`, `IpAddr`,
+/// `Date`, and `Timestamp`. A rule the field declares, such as `uuid = 7`, keeps its own message.
+///
 /// A bare `#[validate]` requires the field's type to implement `Validate`,
 /// such as a generic type parameter's:
 ///
@@ -208,9 +215,14 @@ pub mod __private {
     pub trait ValidatedChildren {
         fn nested(&self, rules: Rules, name: &'static str) -> Rules;
         fn each(&self, rules: Rules, name: &'static str, nullable_items: bool) -> Rules;
+        fn input_path(&self, path: &str) -> String;
     }
 
     impl<T: Validate> ValidatedChildren for Children<T> {
+        fn input_path(&self, path: &str) -> String {
+            T::__input_path(path)
+        }
+
         fn nested(&self, rules: Rules, name: &'static str) -> Rules {
             rules.nested::<T>(name)
         }
@@ -228,9 +240,14 @@ pub mod __private {
     pub trait UnvalidatedChildren {
         fn nested(&self, rules: Rules, name: &'static str) -> Rules;
         fn each(&self, rules: Rules, name: &'static str, nullable_items: bool) -> Rules;
+        fn input_path(&self, path: &str) -> String;
     }
 
     impl<T> UnvalidatedChildren for &Children<T> {
+        fn input_path(&self, path: &str) -> String {
+            path.to_owned()
+        }
+
         fn nested(&self, rules: Rules, _: &'static str) -> Rules {
             rules
         }
@@ -273,6 +290,15 @@ pub trait Validate {
     fn lenient() -> bool {
         false
     }
+
+    /// The input path of a path of Rust field names, such as `shippingAddress.postalCode` for
+    /// `shipping_address.postal_code` in a type with `#[serde(rename_all = "camelCase")]`. The derive
+    /// uses it to resolve the fields its rules name. A segment it doesn't know stays as written.
+    #[doc(hidden)]
+    #[must_use]
+    fn __input_path(path: &str) -> String {
+        path.to_owned()
+    }
 }
 
 impl<T: Validate> Validate for Box<T> {
@@ -286,6 +312,10 @@ impl<T: Validate> Validate for Box<T> {
 
     fn lenient() -> bool {
         T::lenient()
+    }
+
+    fn __input_path(path: &str) -> String {
+        T::__input_path(path)
     }
 }
 
@@ -381,6 +411,8 @@ pub struct Field<'a> {
     presentation: &'a Presentation,
     request: Option<&'a Request>,
     message_key: Option<&'a str>,
+    /// Whether the rule being checked is one the field's type implies, as for a `Uuid` field.
+    from_type: bool,
 }
 
 impl<'a> Field<'a> {
@@ -429,7 +461,14 @@ impl<'a> Field<'a> {
     }
 
     fn message(&self, message: &Message) -> String {
-        message.render(self.name, self.presentation, None)
+        if self.from_type {
+            message
+                .clone()
+                .implied_by_type()
+                .render(self.name, self.presentation, None)
+        } else {
+            message.render(self.name, self.presentation, None)
+        }
     }
 
     /// Returns another field's submitted value, or `None` when it's missing.
@@ -916,6 +955,7 @@ impl Rules {
                 presentation: &definition.presentation,
                 request,
                 message_key: None,
+                from_type: false,
             };
             if value.is_none() && definition.sometimes {
                 continue;
@@ -985,6 +1025,7 @@ impl Rules {
                             presentation: &definition.item_presentation,
                             request,
                             message_key: None,
+                            from_type: false,
                         };
                         validate_rules(rules, definition.nullable_items, &item, validation).await?;
                     }
@@ -1309,7 +1350,7 @@ where
 /// }
 ///
 /// async fn login(login: ValidRequest<Login>) -> String {
-///     format!("{}|{}", login.email, login.request().ip().map(|ip| ip.to_string()).unwrap_or_default())
+///     format!("{}|{}", login.email, login.request().ip())
 /// }
 /// ```
 #[derive(Debug)]

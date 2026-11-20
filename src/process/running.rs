@@ -4,7 +4,7 @@ use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
 
 use futures_util::{Stream, StreamExt};
-use jiff::ZonedArithmetic;
+use jiff::ZonedDateTimeArithmetic;
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle};
 
@@ -230,7 +230,7 @@ impl RunningProcess {
     ///
     /// Resumes a panic from the [`on_output`](super::Process::on_output) callback.
     #[cfg_attr(not(unix), expect(unused_variables, reason = "Windows has no termination signal"))]
-    pub async fn stop(self, grace: impl Into<ZonedArithmetic>) -> Result<ProcessResult> {
+    pub async fn stop(self, grace: impl Into<ZonedDateTimeArithmetic>) -> Result<ProcessResult> {
         let grace = crate::clock::exact_duration(grace);
         drop(self.chunks);
 

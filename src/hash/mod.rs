@@ -15,7 +15,7 @@
 //! ```
 //!
 //! Hashes use bcrypt's `$2y$` format, and `check` also verifies `$2a$` and `$2b$` hashes. See
-//! [Hashing](https://github.com/laravel/rust-framework/blob/main/docs/hashing.md).
+//! [Hashing](https://github.com/laravel/rust-framework/blob/1.x/docs/hashing.md).
 
 use std::fmt;
 use std::ops::RangeInclusive;

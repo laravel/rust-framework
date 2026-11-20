@@ -4,7 +4,7 @@ use std::iter::Sum;
 use std::ops::{Add, AddAssign, Deref, Sub, SubAssign};
 use std::time::Duration;
 
-use jiff::{SignedDuration, Span, ZonedArithmetic};
+use jiff::{SignedDuration, Span, ZonedDateTimeArithmetic};
 use serde::{Deserialize, Serialize};
 
 /// An exact length of time that the framework reports back, such as a queued job's delay or a
@@ -95,7 +95,7 @@ impl From<ExactDuration> for Duration {
     }
 }
 
-impl From<ExactDuration> for ZonedArithmetic {
+impl From<ExactDuration> for ZonedDateTimeArithmetic {
     fn from(duration: ExactDuration) -> Self {
         duration.0.into()
     }

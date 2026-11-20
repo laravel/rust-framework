@@ -557,9 +557,7 @@ async fn configured_proxies_report_the_client() {
         .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
-                route.get("/ip", |request: Request| async move {
-                    request.ip().map(|ip| ip.to_string()).unwrap_or_default()
-                });
+                route.get("/ip", |request: Request| async move { request.ip().to_string() });
             });
         })
         .with_middleware(|middleware, _| {
@@ -584,9 +582,7 @@ async fn invalid_proxies_are_an_error_that_keeps_the_trusted_proxies() {
         .replace_env(Env::default())
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
-                route.get("/ip", |request: Request| async move {
-                    request.ip().map(|ip| ip.to_string()).unwrap_or_default()
-                });
+                route.get("/ip", |request: Request| async move { request.ip().to_string() });
             });
         })
         .with_middleware(|middleware, _| {

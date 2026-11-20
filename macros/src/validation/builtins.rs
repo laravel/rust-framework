@@ -7,7 +7,7 @@ use syn::parse::{Parse, ParseStream};
 use syn::visit_mut::VisitMut;
 use syn::{Expr, LitInt, LitStr, Token};
 
-use super::entries::Target;
+use super::entries::{Target, closest};
 
 /// A built-in rule.
 pub(super) struct Builtin {
@@ -56,6 +56,10 @@ pub(super) const BUILTINS: &[Builtin] = {
         rule("date_format", DateFormats),
         rule("after", Reference),
         rule("after_or_equal", Reference),
+        rule("after_today", Bare),
+        rule("today_or_after", Bare),
+        rule("before_today", Bare),
+        rule("today_or_before", Bare),
         rule("before", Reference),
         rule("before_or_equal", Reference),
         rule("max_length", Count),
@@ -135,7 +139,6 @@ pub(super) const BUILTINS: &[Builtin] = {
         rule("file", Bare),
         rule("image", Bare),
         rule("mimes", Choices),
-        rule("mime_types", Choices),
         rule("extensions", Choices),
         rule("min_kilobytes", Count),
         rule("max_kilobytes", Count),
@@ -260,7 +263,7 @@ impl Arguments {
             }
             (Self::Reference, Shape::Listed(content)) => {
                 let [other] = strings(&content).map_err(fix)?.try_into().map_err(|_| usage(span))?;
-                check_reference(&other)?;
+                let other = reference(&other, target.fields)?;
                 quote!(#rule::#ident(#other))
             }
             (Self::References, Shape::Listed(content)) => {
@@ -268,7 +271,10 @@ impl Arguments {
                 if others.is_empty() {
                     return Err(usage(span));
                 }
-                others.iter().try_for_each(check_reference)?;
+                let others = others
+                    .iter()
+                    .map(|other| reference(other, target.fields))
+                    .collect::<syn::Result<Vec<_>>>()?;
                 quote!(#rule::#ident([#(#others),*]))
             }
             (Self::Choices, Shape::Listed(content)) => {
@@ -287,7 +293,7 @@ impl Arguments {
                 if !content.is_empty() {
                     return Err(usage(span));
                 }
-                check_reference(&other)?;
+                let other = reference(&other, target.fields)?;
                 quote!(#rule::#ident(#other, #value))
             }
             (Self::Values, Shape::Listed(content)) => {
@@ -650,6 +656,24 @@ fn check_date_format(format: &LitStr) -> syn::Result<()> {
         Ok(())
     };
     check().map_err(|error| syn::Error::new_spanned(format, error.to_string()))
+}
+
+/// A rule's reference to another field: a path of Rust field names, starting with a field of this
+/// struct. It becomes the field's input path when the rules are built, after any serde renames.
+fn reference(name: &LitStr, fields: &[String]) -> syn::Result<TokenStream> {
+    check_reference(name)?;
+    let path = name.value();
+    let first = path.split('.').next().unwrap_or_default();
+    if !fields.iter().any(|field| field == first) {
+        let help = closest(first, fields.iter().map(String::as_str))
+            .map_or_else(String::new, |field| format!("; did you mean `{field}`?"));
+        return Err(syn::Error::new_spanned(
+            name,
+            format!("`{first}` isn't a field of this struct; name the Rust field{help}"),
+        ));
+    }
+
+    Ok(quote!(<Self as ::laravel::validation::Validate>::__input_path(#name)))
 }
 
 fn check_reference(name: &LitStr) -> syn::Result<()> {

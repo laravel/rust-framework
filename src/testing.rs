@@ -28,7 +28,7 @@
 //! # }
 //! ```
 //!
-//! The [testing guide](https://github.com/laravel/rust-framework/blob/main/docs/testing.md)
+//! The [testing guide](https://github.com/laravel/rust-framework/blob/1.x/docs/testing.md)
 //! covers configuration, database refreshing, and fakes.
 
 mod console;
@@ -40,14 +40,17 @@ pub mod prelude;
 mod queue;
 mod request;
 mod response;
+mod workflow;
 
 pub use self::console::{MakesConsoleRequests, TestCommand, TestCommandResult};
 #[cfg(feature = "database")]
 pub use self::database::{DatabaseAssertion, InteractsWithDatabase};
 pub(crate) use self::fake_stack::{FakeGuard, FakeStack};
+pub use self::json::AssertableJson;
 pub use self::queue::{RunsJobs, TestCallback, TestJob, TestJobResult};
 pub use self::request::{MakesHttpRequests, TestRequest};
 pub use self::response::TestResponse;
+pub use self::workflow::{RunsWorkflows, TestRun, TestWorkflow};
 
 use std::future::Future;
 use std::sync::Arc;
@@ -101,7 +104,7 @@ impl Application {
     ///
     /// Panics when the time it arrives at is before 1970 or after 2554.
     #[track_caller]
-    pub fn travel(&self, amount: impl Into<jiff::ZonedArithmetic>) -> &Self {
+    pub fn travel(&self, amount: impl Into<jiff::ZonedDateTimeArithmetic>) -> &Self {
         let Ok(time) = crate::clock::utc(self.clock().now()).checked_add(amount) else {
             panic!("tests can only travel to times between 1970 and 2554");
         };
@@ -110,8 +113,8 @@ impl Application {
     }
 
     /// Move the application's time to the given time, and stop it there. The time is a
-    /// [`Zoned`](crate::time::Zoned), such as one from [`laravel::now`](crate::now), or a
-    /// [`Timestamp`](crate::time::Timestamp). The clock keeps a `Zoned`'s instant but not its
+    /// [`ZonedDateTime`](crate::time::ZonedDateTime), such as one from [`laravel::now`](crate::now), or a
+    /// [`Timestamp`](crate::time::Timestamp). The clock keeps a `ZonedDateTime`'s instant but not its
     /// time zone, so `laravel::now()` stays in UTC.
     ///
     /// # Panics
@@ -127,6 +130,18 @@ impl Application {
     /// Stop the application's time where it is.
     pub fn freeze_time(&self) -> &Self {
         self.travel_to(crate::clock::utc(self.clock().now()))
+    }
+
+    /// Stop the application's time at the start of the current second, so times the test
+    /// compares with a database's, which may keep whole seconds, match exactly.
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "the start of a second of the clock's own time is always a valid timestamp"
+    )]
+    pub fn freeze_second(&self) -> &Self {
+        let second = crate::clock::utc(self.clock().now()).timestamp().as_second();
+
+        self.travel_to(jiff::Timestamp::from_second(second).expect("a whole second of a valid time is valid"))
     }
 
     /// Return to the present, so the application's time is the system's time again.

@@ -1,4 +1,4 @@
-# Request lifecycle
+# Request Lifecycle
 
 - [Introduction](#introduction)
 - [Starting up](#starting-up)
@@ -9,7 +9,7 @@
     - [Global middleware and routing](#global-middleware-and-routing)
     - [The route](#the-route)
     - [Sending the response](#sending-the-response)
-- [Focus on service providers](#focus-on-service-providers)
+- [Where your startup code goes](#focus-on-service-providers)
 
 <a name="introduction"></a>
 ## Introduction
@@ -32,14 +32,14 @@ fn main() -> ExitCode {
 }
 ```
 
-Your tests call `create` instead, through the `app::create` function in `src/app.rs`. Either way, Laravel puts the application together in this order:
+Your tests build the same application through `app::testing::create` in `src/testing.rs`.
 
-1. **Configuration.** Laravel reads your environment variables and `.env` file. [Service providers](providers.md) set their defaults, then your [config files](configuration.md#config-files) run, so your values override a package's.
+Whether your application is serving requests or running a test, Laravel puts it together in this order:
+
+1. **Configuration.** Laravel reads your environment variables and `.env` file. [Service providers](packages.md#service-providers) set their defaults, then your [configuration files](configuration.md#config-files) run, so your values override a package's.
 2. **Providers register.** Each package's provider registers its services and adds its routes, middleware, commands, and other definitions.
-3. **Your application registers.** Laravel finds your [service functions](container.md#service-functions), listeners, and commands. Then your `with_services`, `with_routing`, `with_middleware`, and other callbacks in `src/app.rs` run, after every provider.
-4. **Laravel checks the result.** A mistake such as an invalid environment variable, two routes that conflict, or a task scheduled for a command that doesn't exist stops the application, and the error lists every problem of its kind.
-
-These steps run in every test too, so a mistake in your routes fails your test suite instead of a request in production.
+3. **Your application registers.** Laravel finds your [`#[singleton]` and `#[bind]` services](container.md#service-functions), listeners, and commands. Then your `with_services`, `with_routing`, `with_middleware`, and other callbacks in `src/app.rs` run, after every provider.
+4. **Laravel checks the result.** A mistake such as an invalid environment variable, two routes that conflict, or a task scheduled for a command that doesn't exist stops the application.
 
 <a name="booting"></a>
 ### Booting
@@ -70,18 +70,20 @@ Then the router finds the route that matches the request. If no route matches, L
 
 The matched route runs its middleware, then its handler:
 
-1. **The route file's group.** Routes in your web route file run the `web` group, which decrypts cookies, starts the session, and checks the CSRF token. In the skeleton, the group also shares data with your Inertia pages. Routes in your API route file run the `api` group.
+1. **The route file's middleware group.** Routes in `src/routes/web.rs` run the middleware in the `web` [middleware group](middleware.md#laravels-default-middleware), which decrypt cookies, start the session, and check the CSRF token. Your application also adds `HandleInertiaRequests` to the `web` group, which shares data with your Inertia pages. Routes in `src/routes/api.rs` run the `api` middleware group instead, which has no middleware until you add some, so API routes have no session or cookies.
 2. **The route's own middleware.** These are the [middleware you assign](middleware.md#assigning-middleware-to-routes) to the route or to a route group that contains it, such as `Authenticate`.
 3. **The handler.** It does your application's work and returns a response.
 
 <a name="sending-the-response"></a>
 ### Sending the response
 
-The response travels back out through the route's middleware in reverse order, so each one may inspect or change it. When a handler returns an error or panics, Laravel [renders the error](errors.md) as a response first, so the route's middleware see a finished response, as they would for any other.
+The response travels back out through the route's middleware in reverse order, so each one may inspect or change it. When a handler returns an error or panics, Laravel [renders the error](errors.md) as a response first. The route's middleware then see an ordinary response, such as a `404` or `500` page, the same as when the handler succeeds.
 
-The kernel renders any error or panic that reaches it the same way, so one failing request never takes down the server. Finally, the kernel logs the request with its status and duration and sends the response.
+If a middleware fails or panics instead, the kernel turns that into an error response too. One failing request never takes down the server. Finally, the kernel logs the request with its status and duration and sends the response.
 
 <a name="focus-on-service-providers"></a>
-## Focus on service providers
+## Where your startup code goes
 
-Packages take part in each step above through a service provider, which adds their services, routes, middleware, and commands, and can check its setup when the application boots. Your application doesn't need a provider of its own, because `src/app.rs` has the same hooks, such as `with_services` and `booted`, and they always run after every package's provider. Put your application's own startup code there. [Service providers](providers.md) lists each hook and its `src/app.rs` counterpart.
+Packages take part in each step above through a service provider, which adds their services, routes, middleware, and commands, and can check its setup when the application boots. Your application doesn't need a provider of its own, because `src/app.rs` has the same hooks, such as `with_services` and `booted`, and they always run after every package's provider. Put your application's own startup code there.
+
+If you write a Laravel Rust package that you want to publish and share with the community, you'll use a service provider to set its configuration defaults, add its routes, middleware, and commands, and do anything else your application would do in `src/app.rs`. The [package development guide](packages.md#service-providers) shows you how, and lists each builder with its `src/app.rs` counterpart.

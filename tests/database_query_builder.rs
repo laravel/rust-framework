@@ -433,6 +433,38 @@ fn like_and_date_parts_follow_each_dialect() {
     );
 }
 
+#[cfg(all(feature = "database-postgres", feature = "database-mysql"))]
+#[test]
+fn case_sensitive_like_follows_each_dialect() {
+    let build = |connection: AnyConnection| {
+        connection
+            .table("coupons")
+            .filter(col("code").like_case_sensitive("S*?[_%") & !col("note").like_case_sensitive(None::<String>))
+    };
+
+    assert_sql(
+        &build(postgres()),
+        r#"select * from "coupons" where "code"::text like $1 and "note"::text not like $2"#,
+        &[text("S*?[_%"), Value::Text(None)],
+    );
+    assert_sql(
+        &build(mysql()),
+        "select * from `coupons` where `code` like ? collate utf8mb4_bin and `note` not like ? collate utf8mb4_bin",
+        &[text("S*?[_%"), Value::Text(None)],
+    );
+    assert_sql(
+        &build(sqlite()),
+        "select * from `coupons` where `code` glob ? and `note` not glob ?",
+        &[text("S[*][?][[]?*"), Value::Text(None)],
+    );
+    assert_error(
+        &sqlite()
+            .table("coupons")
+            .filter(col("code").like_case_sensitive(col("prefix"))),
+        "a case-sensitive `like` on SQLite needs a text pattern, not a column or SQL",
+    );
+}
+
 #[cfg(feature = "database-postgres")]
 #[test]
 fn subquery_bindings_follow_their_placeholders_across_clauses() {
@@ -1306,6 +1338,8 @@ async fn execution_contract(definition: ConnectionConfig) -> laravel::Result<()>
         inserts_from_queries().await?;
         rows_as_tuples().await?;
         null_safe_comparisons().await?;
+        case_sensitive_matches().await?;
+        dates_against_the_clock(&app).await?;
         json_paths().await?;
         json_checks().await?;
         joins_and_unions().await?;
@@ -1399,10 +1433,10 @@ async fn custom_column_types() -> laravel::Result<()> {
 
 async fn create_tables() -> laravel::Result<()> {
     let connection = db::default_connection()?;
-    let (id, json) = match connection.driver() {
-        Driver::Postgres => ("BIGSERIAL PRIMARY KEY", "JSONB"),
-        Driver::MySql | Driver::MariaDb => ("BIGINT AUTO_INCREMENT PRIMARY KEY", "JSON"),
-        Driver::Sqlite => ("INTEGER PRIMARY KEY AUTOINCREMENT", "TEXT"),
+    let (id, json, timestamp) = match connection.driver() {
+        Driver::Postgres => ("BIGSERIAL PRIMARY KEY", "JSONB", "TIMESTAMP(0) WITHOUT TIME ZONE"),
+        Driver::MySql | Driver::MariaDb => ("BIGINT AUTO_INCREMENT PRIMARY KEY", "JSON", "TIMESTAMP"),
+        Driver::Sqlite => ("INTEGER PRIMARY KEY AUTOINCREMENT", "TEXT", "DATETIME"),
     };
     for sql in [
         format!(
@@ -1411,6 +1445,10 @@ async fn create_tables() -> laravel::Result<()> {
         format!("CREATE TEMPORARY TABLE qb_posts (id {id}, user_id BIGINT NOT NULL, title VARCHAR(255) NOT NULL)"),
         "CREATE TEMPORARY TABLE qb_names (name VARCHAR(255) NOT NULL, votes BIGINT NOT NULL)".into(),
         format!("CREATE TEMPORARY TABLE qb_tags (position BIGINT NOT NULL, tag_id {id}, name VARCHAR(255) NOT NULL)"),
+        format!("CREATE TEMPORARY TABLE qb_codes (id {id}, code VARCHAR(255) NOT NULL)"),
+        format!(
+            "CREATE TEMPORARY TABLE qb_events (id {id}, name VARCHAR(255) NOT NULL, starts_at {timestamp} NULL, due_on DATE NULL)"
+        ),
     ] {
         connection.query(AssertSqlSafe(sql)).statement().await?;
     }
@@ -1613,6 +1651,111 @@ async fn inserts_from_queries() -> laravel::Result<()> {
         ["Abigail", "Mohamed", "Nuno", "Taylor Otwell"]
     );
     assert_eq!(names().order_by("name").pluck::<i64>("votes").await?, [30, 0, 1, 26]);
+
+    Ok(())
+}
+
+/// `like_case_sensitive` tells case apart on every database, where `like` follows each one's
+/// default, and `*`, `?`, and `[` match only themselves on SQLite too, where it runs as `glob`.
+async fn case_sensitive_matches() -> laravel::Result<()> {
+    let codes = || db::table("qb_codes").order_by("id");
+    codes()
+        .insert(
+            [
+                "SUMMER25",
+                "summer25",
+                "Summer_Sale",
+                "SummerXSale",
+                "Été",
+                "été",
+                "50*OFF",
+                "[VIP]",
+            ]
+            .map(|code| values! { code: code }),
+        )
+        .await?;
+    let matching = async |condition: db::Condition| codes().filter(condition).pluck::<String>("code").await;
+
+    assert_eq!(
+        matching(col("code").like_case_sensitive("SUMMER%")).await?,
+        ["SUMMER25"]
+    );
+    assert_eq!(
+        matching(col("code").like("SUMMER%")).await?,
+        ["SUMMER25", "summer25", "Summer_Sale", "SummerXSale"],
+        "`like` ignores case with each database's defaults"
+    );
+    assert_eq!(
+        matching(!col("code").like_case_sensitive("%summer%")).await?,
+        [
+            "SUMMER25",
+            "Summer_Sale",
+            "SummerXSale",
+            "Été",
+            "été",
+            "50*OFF",
+            "[VIP]"
+        ]
+    );
+    assert_eq!(
+        matching(col("code").like_case_sensitive("Summer_Sale")).await?,
+        ["Summer_Sale", "SummerXSale"],
+        "`_` matches any one character"
+    );
+    assert_eq!(matching(col("code").like_case_sensitive("Été")).await?, ["Été"]);
+    assert_eq!(matching(col("code").like_case_sensitive("50*%")).await?, ["50*OFF"]);
+    assert!(matching(col("code").like_case_sensitive("5*")).await?.is_empty());
+    assert_eq!(matching(col("code").like_case_sensitive("[V%")).await?, ["[VIP]"]);
+    assert!(matching(col("code").like_case_sensitive("_VIP?")).await?.is_empty());
+
+    Ok(())
+}
+
+/// Just after midnight UTC, the date checks put each row on its day in UTC, and the clock moves
+/// them when the test travels.
+async fn dates_against_the_clock(app: &Application) -> laravel::Result<()> {
+    use laravel::time::civil::Date;
+    use laravel::time::{Timestamp, ToSpan};
+
+    let at = |time: &str| time.parse::<Timestamp>().unwrap();
+    let day = |date: &str| date.parse::<Date>().unwrap();
+    let events = || db::table("qb_events").order_by("id");
+    events()
+        .insert([
+            values! { name: "yesterday", starts_at: at("2026-11-14T23:59:59Z"), due_on: day("2026-11-14") },
+            values! { name: "now", starts_at: at("2026-11-15T00:30:00Z"), due_on: day("2026-11-15") },
+            values! { name: "tonight", starts_at: at("2026-11-15T23:59:59Z"), due_on: None::<Date> },
+            values! { name: "tomorrow", starts_at: at("2026-11-16T00:00:00Z"), due_on: day("2026-11-16") },
+            values! { name: "unscheduled", starts_at: None::<Timestamp>, due_on: None::<Date> },
+        ])
+        .await?;
+    let names = async |condition: db::Condition| events().filter(condition).pluck::<String>("name").await;
+    app.travel_to(at("2026-11-15T00:30:00Z"));
+
+    assert_eq!(names(col("starts_at").is_past()).await?, ["yesterday"]);
+    assert_eq!(names(!col("starts_at").is_future()).await?, ["yesterday", "now"]);
+    assert_eq!(names(col("starts_at").is_future()).await?, ["tonight", "tomorrow"]);
+    assert_eq!(
+        names(!col("starts_at").is_past()).await?,
+        ["now", "tonight", "tomorrow"]
+    );
+    assert_eq!(names(col("starts_at").is_today()).await?, ["now", "tonight"]);
+    assert_eq!(names(col("starts_at").is_before_today()).await?, ["yesterday"]);
+    assert_eq!(names(col("starts_at").is_after_today()).await?, ["tomorrow"]);
+    assert_eq!(
+        names(!col("starts_at").is_after_today()).await?,
+        ["yesterday", "now", "tonight"]
+    );
+    assert_eq!(names(col("due_on").is_today()).await?, ["now"]);
+    assert_eq!(names(!col("due_on").is_before_today()).await?, ["now", "tomorrow"]);
+
+    app.travel(1.day());
+    assert_eq!(names(col("starts_at").is_today()).await?, ["tomorrow"]);
+    assert_eq!(
+        names(col("starts_at").is_past()).await?,
+        ["yesterday", "now", "tonight", "tomorrow"]
+    );
+    app.travel_back();
 
     Ok(())
 }

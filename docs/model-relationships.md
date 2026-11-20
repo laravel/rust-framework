@@ -1,4 +1,4 @@
-# Database: model relationships
+# Database: Model Relationships
 
 - [Introduction](#introduction)
 - [Declaring relationships](#declaring-relationships)

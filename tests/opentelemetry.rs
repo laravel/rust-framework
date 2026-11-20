@@ -109,7 +109,26 @@ impl RecordCharge {
     async fn handle(self) {}
 }
 
+#[derive(Queueable)]
+struct Fulfil;
+
+#[laravel::workflow::workflow(name = "orders.fulfil")]
+impl Fulfil {
+    async fn handle(self, run: &laravel::workflow::Run) -> laravel::Result<()> {
+        run.step("reserve stock", async { Ok(()) }).await?;
+
+        run.step("notify warehouse", async {
+            Err(laravel::workflow::fatal(laravel::abort_with(
+                503,
+                "The warehouse is down",
+            )))
+        })
+        .await
+    }
+}
+
 async fn charge() -> laravel::Result<String> {
+    Fulfil.start().on_connection("sync").await?;
     laravel::queue::dispatch(SendReceipt).await?;
     laravel::queue::dispatch(RecordCharge).on_connection("sync").await?;
     laravel::cache::put("order:7", "charging", Duration::from_secs(60)).await?;
@@ -155,7 +174,7 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         .build();
 
     let app = Application::configure()
-        .replace_env(Env::from_iter([("LOG_LEVEL", "warn")]))
+        .replace_env(Env::from_iter([("LOG_LEVEL", "warn"), ("WORKFLOW_STORE", "memory")]))
         .with_config(|config, _| {
             config
                 .queue
@@ -232,6 +251,28 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         "a sync job runs inside the request that dispatched it"
     );
     assert_eq!(attributes_of(in_process)["messaging.system"], Value::from("sync"));
+
+    let advance = find(&spans, "laravel.workflow.advance.v1");
+    assert_eq!(advance.parent_span_id, request.span_context.span_id());
+    let workflow = find(&spans, "workflow orders.fulfil");
+    assert_eq!(workflow.parent_span_id, advance.span_context.span_id());
+    assert_eq!(attributes_of(workflow)["workflow"], Value::from("orders.fulfil"));
+    assert!(
+        matches!(workflow.status, Status::Error { .. }),
+        "the failed run's span failed: {:?}",
+        workflow.status
+    );
+    let reserved = find(&spans, "step reserve stock");
+    assert_eq!(reserved.parent_span_id, workflow.span_context.span_id());
+    assert_eq!(reserved.status, Status::Unset);
+    let attributes = attributes_of(reserved);
+    assert_eq!(attributes["step"], Value::from("reserve stock"));
+    assert_eq!(attributes["try"], Value::I64(1));
+    assert_eq!(attributes["run"], attributes_of(workflow)["run"]);
+    assert!(matches!(
+        find(&spans, "step notify warehouse").status,
+        Status::Error { .. }
+    ));
 
     #[cfg(feature = "database-sqlite")]
     {

@@ -99,7 +99,7 @@ impl Redirect {
     }
 
     /// Redirect back to the previous page: the request's `Referer`, or else the last page the
-    /// session saw, or else the application's root URL.
+    /// session saw, or else the application's URL.
     ///
     /// # Panics
     ///
@@ -113,7 +113,7 @@ impl Redirect {
             .map(str::to_owned)
             .or_else(|| context.session()?.previous_url());
 
-        Self::to(previous.unwrap_or_else(|| format!("{}/", context.root())))
+        Self::to(previous.unwrap_or_else(|| format!("{}/", context.origin())))
     }
 
     /// Respond with the given status, as a number or a [`StatusCode`],

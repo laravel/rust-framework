@@ -1,4 +1,4 @@
-# URL generation
+# URL Generation
 
 - [Introduction](#introduction)
 - [Configuration](#configuration)
@@ -16,12 +16,14 @@
 <a name="introduction"></a>
 ## Introduction
 
-Your application links to itself all the time: a "View post" link in a template, a `Location` header in an API response, an unsubscribe link in an email, a redirect after a form submission. The `laravel::url` module builds these links as absolute URLs.
+The `laravel::url` module provides helpers for generating absolute URLs to your application's routes, paths, and package assets. For example, when you build an API response that links to a post's comments, or send a customer an email with an unsubscribe link, `laravel::url` builds the full URL using the right scheme and host.
+
+You may also generate signed URLs that protect route and query parameters from tampering, or expire automatically after a period of time.
 
 <a name="configuration"></a>
 ## Configuration
 
-During a request, URLs start with the scheme and host the request arrived with. A [queued job](queues.md) or a [console command](console.md) has no request, so its URLs start with `APP_URL` instead. Set it to your application's public URL, or the links in emails that your jobs send point to `http://localhost`:
+During an HTTP request, generated URLs use the scheme and host that the request arrived with. Outside of a request, such as in a [queued job](queues.md) or a [console command](console.md), Laravel uses the `APP_URL` environment variable instead. Make sure to set `APP_URL` to your application's public URL in production so links sent from background jobs don't point to `http://localhost`:
 
 ```ini
 APP_URL=https://example.com
@@ -30,7 +32,9 @@ APP_URL=https://example.com
 <a name="urls-for-routes"></a>
 ## URLs for routes
 
-Routes in Laravel don't have names. Instead, you generate a route's URL from its handler with `url::route`. When you change the route's URI, every link follows it, and when you rename or remove the handler, every link to it fails to compile. For a route registered as `route.get("/users/{user}", users::show)`, a handler may link to user `1` like this:
+You may generate a URL to any of your application's routes by passing its handler function to `url::route`. Because links reference the handler directly, every generated URL updates automatically if you change the route's URI, and renaming or removing a handler produces a compile-time error instead of a broken link.
+
+For example, given a route registered as `route.get("/users/{user}", users::show)`, you may generate the URL for user `1` like this:
 
 ```rust
 use laravel::url;
@@ -38,24 +42,32 @@ use laravel::url;
 let url = url::route(users::show, 1)?; // "http://example.com/users/1"
 ```
 
-`route` returns a `laravel::Result`, because the handler might not handle any route, or a parameter might be missing. In a handler, `?` turns the failure into an [error](errors.md) response.
+`url::route` returns a `laravel::Result` because the handler might not be registered on a route, or a required parameter might be missing. In a handler, `?` turns that failure into an [error](errors.md) response.
 
-Templates can't name a Rust function, so they name the handler's path instead: `{{ route("users::show", user) }}`. See [Templates](templates.md#urls). To redirect to a route, return [`Redirect::route`](responses.md#redirecting-to-routes), which takes the same parameters.
+In a template, pass the handler's path as a string instead, such as `{{ route("users::show", user) }}`. To learn more about generating links in views, check out the templates guide's section on [URLs](templates.md#urls). If you'd like to redirect the user to a route from a handler, return [`Redirect::route`](responses.md#redirecting-to-routes), which accepts the same parameters.
 
 <a name="route-parameters"></a>
 ### Route parameters
 
-Parameters fill the route's `{placeholders}` in order. Pass a single value, a tuple of values, or `()` when the route has none. You may also pass parameters by name, and any named parameter that doesn't match a placeholder goes into the query string:
+Positional parameters fill the route's `{placeholders}` in order. Pass `()` when the route has no parameters, a single value for one parameter, or a tuple for multiple parameters:
 
 ```rust
-url::route(home::show, ())?;                                 // "http://example.com"
-url::route(users::show, 1)?;                                 // "http://example.com/users/1"
-url::route(comments::show, (1, 2))?;                         // "http://example.com/posts/1/comments/2"
-url::route(users::index, [("page", 2)])?;                    // "http://example.com/users?page=2"
-url::route(users::show, [("user", "1"), ("tab", "posts")])?; // "http://example.com/users/1?tab=posts"
+url::route(home::show, ())?;         // "http://example.com"
+url::route(users::show, 1)?;         // "http://example.com/users/1"
+url::route(comments::show, (1, 2))?; // "http://example.com/posts/1/comments/2"
 ```
 
-To leave out trailing [optional parameters](routing.md#optional-parameters), don't pass them. A `None` leaves out its parameter too, so you may pass along the `Option` values your handler received. For a route at `/archive/{year?}/{month?}`:
+You may also pass parameters by name as key-value pairs. Any named parameter that doesn't match a route placeholder is appended to the URL's query string:
+
+```rust
+// "http://example.com/users?page=2"
+url::route(users::index, [("page", 2)])?;
+
+// "http://example.com/users/1?tab=posts"
+url::route(users::show, [("user", "1"), ("tab", "posts")])?;
+```
+
+To omit trailing [optional parameters](routing.md#optional-parameters), leave them out or pass `None`. Passing `None` lets you forward `Option` values that your handler received directly to `url::route`. For a route at `/archive/{year?}/{month?}`:
 
 ```rust
 url::route(archive::show, ())?;                 // "http://example.com/archive"
@@ -66,23 +78,33 @@ url::route(archive::show, (2026, None::<u8>))?; // "http://example.com/archive/2
 <a name="domain-parameters"></a>
 ### Domain parameters
 
-A route in a [domain group](routing.md#domain-routing) takes the URL's host from its domain. Always pass the domain's parameters, because Laravel never takes them from the current request. Positional parameters fill the domain first, then the path. For a route at `/users/{user}` in a `{account}.example.com` group:
+When a route is defined inside a [domain group](routing.md#domain-routing), `url::route` builds the URL's host from that domain. You must always pass the domain's parameters explicitly, because Laravel never infers them from the current request. Positional parameters fill the domain placeholders first, followed by the path placeholders.
+
+For example, given a route at `/users/{user}` inside a `{account}.example.com` group:
 
 ```rust
-url::route(users::show, ("acme", 42))?;                          // "http://acme.example.com/users/42"
-url::route(users::show, [("account", "acme"), ("user", "42")])?; // "http://acme.example.com/users/42"
+// "http://acme.example.com/users/42"
+url::route(users::show, ("acme", 42))?;
+
+// "http://acme.example.com/users/42"
+url::route(users::show, [("account", "acme"), ("user", "42")])?;
 ```
 
 <a name="models-and-your-own-types"></a>
 ### Models and your own types
 
-You'll often link to a [model](models.md), so you may pass the model itself. It fills the parameter with its key, with the field its `route_key` names, or with the field the placeholder names, such as the slug for `{post:slug}`. This API handler returns a post with a link to its comments:
+Since you'll often generate links for a [model](models.md), you may pass a reference to the model itself as a route parameter. Laravel automatically extracts the model's primary key, its custom `route_key`, or the specific column named in the route's placeholder (such as `slug` for `{post:slug}`).
+
+For example, this API handler returns a post along with the URL to its comments:
 
 ```rust
 use laravel::prelude::*;
 use laravel::url;
+use serde_json::{Value, json};
 
-pub async fn show(post: Post) -> laravel::Result<Json<serde_json::Value>> {
+use crate::models::Post;
+
+pub async fn show(post: Post) -> laravel::Result<Json<Value>> {
     Ok(Json(json!({
         "title": post.title,
         "comments_url": url::route(comments::index, &post)?, // "http://example.com/posts/42/comments"
@@ -90,26 +112,36 @@ pub async fn show(post: Post) -> laravel::Result<Json<serde_json::Value>> {
 }
 ```
 
-Strings, integers, UUIDs, and ULIDs work as parameters too. To pass another type of your own, implement `RouteParam`:
+Strings, integers, UUIDs, and ULIDs all work as route parameters out of the box. If you'd like to pass a custom type of your own, such as an enum, implement the `RouteParam` trait:
 
 ```rust
 use laravel::url::{self, RouteParam};
 
-pub struct Slug(pub String);
+pub enum Category {
+    Engineering,
+    Design,
+    Product,
+}
 
-impl RouteParam for Slug {
+impl RouteParam for Category {
     fn to_route_param(&self) -> String {
-        self.0.clone()
+        match self {
+            Self::Engineering => "engineering",
+            Self::Design => "design",
+            Self::Product => "product",
+        }
+        .to_owned()
     }
 }
 
-let url = url::route(posts::show, &Slug("hello-world".to_owned()))?; // "http://example.com/posts/hello-world"
+// "http://example.com/articles/engineering"
+let url = url::route(articles::by_category, Category::Engineering)?;
 ```
 
 <a name="urls-for-paths"></a>
 ## URLs for paths
 
-For a page that isn't a route of yours, such as a static file, `url::to` turns a path into an absolute URL. A full URL, such as `https://laravel.com`, comes back unchanged:
+Sometimes you need an absolute URL for a path that isn't backed by a route handler, such as a static file in your `public` directory. Pass the path to `url::to`, and Laravel prepends your application's scheme and host. If you pass a full URL such as `https://laravel.com`, `url::to` returns it unchanged:
 
 ```rust
 use laravel::url;
@@ -120,45 +152,47 @@ let url = url::to("/about"); // "http://example.com/about"
 <a name="package-assets"></a>
 ### Package assets
 
-A [package](packages.md#assets) may serve its own CSS, JavaScript, and images. `vendor_asset` generates the URL of one of those files, with a hash of the file in the query string. The URL changes whenever the file does, so browsers never use a stale copy:
+A [package](packages.md#assets) may serve its own CSS, JavaScript, and images. To generate the URL for one of those files, call `url::vendor_asset` with the package's asset namespace and the file's path. Laravel appends a hash of the file to the query string so browsers automatically fetch a fresh copy whenever the file changes:
 
 ```rust
-let url = url::vendor_asset("inspire", "inspire.css"); // "http://example.com/vendor/inspire/inspire.css?id=34b6aba934cd2bfe"
+// "http://example.com/vendor/inspire/inspire.css?id=34b6aba934cd2bfe"
+let url = url::vendor_asset("inspire", "inspire.css");
 ```
 
 <a name="the-current-url"></a>
 ## The current URL
 
-The request knows its own URL. A handler may read it with `url` or `full_url`, and the [session](session.md) remembers the last page the user visited:
+To read the URL of the incoming request in a handler, call `url` or `full_url` on the `Request`. To read the last page the user visited, call `previous_url` on the [session](session.md):
 
 ```rust
 use laravel::prelude::*;
 
-pub async fn show(request: Request, session: Session) -> String {
-    let current = request.url();            // "http://example.com/users"
-    let with_query = request.full_url();    // "http://example.com/users?page=2"
-    let previous = session.previous_url();  // Some("http://example.com/dashboard")
+pub async fn show(request: Request) -> laravel::Result<String> {
+    let current = request.url();                       // "http://example.com/users"
+    let with_query = request.full_url();               // "http://example.com/users?page=2"
+    let previous = request.session()?.previous_url();  // Some("http://example.com/dashboard")
 
     // ...
 }
 ```
 
-To link to the current page with one query parameter changed, such as a sort order, see [Requests](requests.md#request-path-host-and-method). To redirect the user to the page they came from, return [`Redirect::back()`](responses.md#redirecting-back).
+To learn more about building a link to the current page with query parameters added or removed, check out the requests guide's section on [request path, host, and method](requests.md#request-path-host-and-method).
 
 <a name="signed-urls"></a>
 ## Signed URLs
 
-Some links act on the user's behalf without asking them to log in, such as an unsubscribe link in a newsletter. Anyone who receives the link may change the user ID in it, so you need to know that the URL is the one you created. A signed URL carries a signature in its query string, and changing any part of the URL breaks the signature.
+Some links act on the user's behalf without asking them to log in, such as an unsubscribe link in a newsletter. Because the route is publicly accessible, you need to verify that nobody tampered with the user ID or other parameters in the URL. A signed URL appends a cryptographic `signature` hash to the query string so Laravel can detect if any part of the URL has been modified.
 
-To create a signed URL, use `signed_route`. It takes the same parameters as `route`:
+To create a signed URL to a route, call `url::signed_route`, which accepts the same parameters as `url::route`:
 
 ```rust
 use laravel::url;
 
-let url = url::signed_route(newsletter::unsubscribe, 1)?; // "http://example.com/unsubscribe/1?signature=…"
+// "http://example.com/unsubscribe/1?signature=…"
+let url = url::signed_route(newsletter::unsubscribe, 1)?;
 ```
 
-For a link that should stop working after a while, such as an invoice download, use `temporary_signed_route`. Give it a span from now, or the [moment](time.md) when the link expires:
+If the link should expire after a period of time, such as a temporary invoice download, use `url::temporary_signed_route`. Pass a duration from now (such as `30.minutes()`) or a specific [moment](time.md) when the link should stop working:
 
 ```rust
 use laravel::prelude::*;
@@ -167,20 +201,22 @@ use laravel::url;
 let url = url::temporary_signed_route(invoices::download, 30.minutes(), 42)?;
 ```
 
-Laravel signs URLs with your application's `APP_KEY`, so signing fails without one. Signed URLs use the `signature` and `expires` query parameters, so don't give your own parameters those names.
+Laravel signs URLs using your application's `APP_KEY`, so signing fails if `APP_KEY` isn't set. Signed URLs also reserve the `signature` and `expires` query parameters, so avoid using those names for your own route or query parameters.
 
 <a name="validating-signed-route-requests"></a>
 ### Validating signed route requests
 
-To reject requests without a valid signature, assign the `ValidateSignature` [middleware](middleware.md#assigning-middleware-to-routes) to the route in your route file. It responds with a `403` when the signature is missing, wrong, or expired:
+To reject requests without a valid signature, assign the `ValidateSignature` [middleware](middleware.md#assigning-middleware-to-routes) to the route in your route file. It responds with a `403` when the signature is missing, invalid, or expired:
 
 ```rust
 use laravel::http::middleware::ValidateSignature;
 
-route.get("/unsubscribe/{user}", newsletter::unsubscribe).middleware(ValidateSignature::new());
+route
+    .get("/unsubscribe/{user}", newsletter::unsubscribe)
+    .middleware(ValidateSignature::new());
 ```
 
-You may also check the signature yourself in a handler, with the request's `has_valid_signature` method:
+If you'd rather verify the signature manually inside a handler, call `has_valid_signature` on the `Request`:
 
 ```rust
 use laravel::prelude::*;
@@ -197,33 +233,41 @@ pub async fn unsubscribe(request: Request) -> laravel::Result<Redirect> {
 > [!WARNING]
 > The signature covers the URL, not the request body. A form or JSON field with the same name as a query parameter replaces it in `request.input`, so read signed values from route parameters or with `request.query`.
 
-Some email providers add tracking parameters, such as `utm_source`, to every link, which breaks the signature. To let the middleware ignore them on one route, list them with `ignore`:
+Some email providers automatically append tracking parameters, such as `utm_source`, to links in outgoing emails, which invalidates the signature. To allow specific query parameters on a single route, pass them to `ValidateSignature::new().ignore(...)`:
 
 ```rust
-ValidateSignature::new().ignore(["utm_source", "utm_campaign"])
+route
+    .get("/unsubscribe/{user}", newsletter::unsubscribe)
+    .middleware(ValidateSignature::new().ignore(["utm_source", "utm_campaign"]));
 ```
 
-To ignore them on every signed URL, list them in `APP_SIGNED_URL_IGNORE` instead. `has_valid_signature` ignores them too:
+To ignore tracking parameters on every signed URL across your application, list them in the `APP_SIGNED_URL_IGNORE` environment variable instead. `request.has_valid_signature()` ignores these parameters as well:
 
 ```ini
 APP_SIGNED_URL_IGNORE=utm_source,utm_campaign,fbclid
 ```
 
-Anyone may change an ignored parameter, so don't trust its value.
+Because ignored parameters aren't covered by the signature, anyone can modify them, so never trust their values.
 
-If your application runs behind a load balancer that terminates TLS, [trust the load balancer](middleware.md#trusting-proxies). Otherwise every request appears to arrive over `http`, and a URL signed for `https` fails its check.
+If your application runs behind a load balancer that terminates TLS, [trust the load balancer](middleware.md#trusting-proxies). Otherwise every request appears to arrive over `http`, and a URL signed for `https` fails its signature check.
 
 <a name="responding-to-invalid-signed-routes"></a>
 ### Responding to invalid signed routes
 
-When someone opens a signed link that has expired or been changed, they see the generic `403` error page. The error is an `InvalidSignature`: `InvalidSignature::Expired` when a temporary link has run out, and `InvalidSignature::Incorrect` otherwise. To offer a fresh link instead, register a [renderer](errors.md#rendering-errors) in `src/app.rs`:
+When someone opens a signed link that has expired or been modified, Laravel responds with a generic `403` error page. The underlying error is an `InvalidSignature`, which distinguishes between `InvalidSignature::Expired` for a temporary link that has run out and `InvalidSignature::Incorrect` for a missing or invalid signature.
+
+To render a custom response, such as offering to send a fresh link when one expires, register an exception [renderer](errors.md#rendering-errors) in `src/app.rs`:
 
 ```rust
 use laravel::url::InvalidSignature;
 
 .with_exceptions(|exceptions, _| {
     exceptions.render(|invalid: &InvalidSignature, _request, status| {
-        (*invalid == InvalidSignature::Expired).then_some((status, "This link has expired. Please request a new one."))
+        if *invalid == InvalidSignature::Expired {
+            return Some((status, "This link has expired. Please request a new one."));
+        }
+
+        None
     });
 })
 ```

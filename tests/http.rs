@@ -472,7 +472,7 @@ async fn urls_need_a_handler_of_one_route_and_its_parameters(#[case] uri: &str, 
     app.get(uri)
         .header("accept", "application/json")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_json(json!({ "message": message }));
 }
 
@@ -507,7 +507,7 @@ async fn errors_hide_their_details_in_production() {
 
     app.get("/broken")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see("Server Error")
         .assert_dont_see("disk");
 }
@@ -528,7 +528,7 @@ async fn errors_show_their_details_in_debug_mode() {
 
     app.get("/broken")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see("the disk is full")
         .assert_see(type_name::<std::io::Error>());
 }
@@ -560,7 +560,7 @@ async fn panics_become_server_errors() {
 
     app.get("/panic")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see("something went very wrong");
 }
 
@@ -713,7 +713,7 @@ async fn missing_config_sections_are_server_errors() {
         .get("/missing")
         .header("accept", "application/json")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_see("isn't set");
 }
 
@@ -880,7 +880,7 @@ async fn json_that_cant_be_serialized_is_a_reported_failure() {
     json_app()
         .get("/api/grid")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_reported::<serde_json::Error>()
         .assert_json(json!({ "message": "Server Error" }));
 }

@@ -57,6 +57,7 @@ use crate::config::database::ConnectionConfig;
 use super::{Backend, Connection, Entry, Literal, QueryInfo, sqlx};
 
 pub use json::JsonElement;
+pub(crate) use query::RowReader;
 pub use query::{AnyQuery, AnyQueryResult, AnyResultSet};
 #[doc(hidden)]
 pub use row::__decode_enum;

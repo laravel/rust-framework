@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
 use cookie::time::{Duration, OffsetDateTime};
-use jiff::{Timestamp, ZonedArithmetic};
+use jiff::{Timestamp, ZonedDateTimeArithmetic};
 
 use crate::config::UnknownValue;
 
@@ -38,14 +38,14 @@ impl Cookie {
     /// Keep the cookie for this long by setting its `Max-Age`, such as `30.days()`. Calendar
     /// units count from [`laravel::now()`](crate::now) in UTC, or from the system's time outside
     /// an application.
-    pub fn max_age(mut self, lifetime: impl Into<ZonedArithmetic>) -> Self {
+    pub fn max_age(mut self, lifetime: impl Into<ZonedDateTimeArithmetic>) -> Self {
         let lifetime = crate::clock::exact_duration(lifetime);
         self.0
             .set_max_age(Duration::try_from(lifetime).unwrap_or(Duration::MAX));
         self
     }
 
-    /// Keep the cookie until a time, such as a [`Zoned`](crate::time::Zoned) from
+    /// Keep the cookie until a time, such as a [`ZonedDateTime`](crate::time::ZonedDateTime) from
     /// [`laravel::now()`](crate::now), by setting its `Expires`, to the second.
     pub fn expires(mut self, at: impl Into<Timestamp>) -> Self {
         let at = OffsetDateTime::from_unix_timestamp(at.into().as_second()).unwrap_or(OffsetDateTime::UNIX_EPOCH);

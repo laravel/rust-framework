@@ -437,7 +437,7 @@ async fn the_error_page_shows_a_missing_models_status() {
                     route.get("/posts/abc", || async {
                         Err::<(), _>(laravel::Error::from(laravel::model::ModelNotFound {
                             model: "Post",
-                            key: "abc".to_owned(),
+                            key: Some("abc".to_owned()),
                         }))
                     });
                 });
@@ -484,7 +484,7 @@ async fn a_failing_prop_renders_as_any_error_does() {
         .header("x-inertia", "true")
         .header("x-inertia-version", "1")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_reported::<CardDeclined>()
         .assert_inertia()
         .component("Error")
@@ -495,7 +495,9 @@ async fn a_failing_prop_renders_as_any_error_does() {
         .header("x-inertia", "true")
         .header("x-inertia-version", "1")
         .await;
-    declined.assert_server_error().assert_reported::<CardDeclined>();
+    declined
+        .assert_internal_server_error()
+        .assert_reported::<CardDeclined>();
     assert_eq!(
         declined.error().map(laravel::Error::type_name),
         Some(std::any::type_name::<CardDeclined>())
@@ -509,7 +511,7 @@ async fn panics_render_as_the_error_page() {
         .header("x-inertia", "true")
         .header("x-inertia-version", "1")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_inertia()
         .component("Error")
         .equals("status", 500)
@@ -736,7 +738,7 @@ async fn failing_to_share_fails_the_request_with_the_plain_error_page() {
         .header("x-inertia", "true")
         .header("x-inertia-version", "1")
         .await
-        .assert_server_error()
+        .assert_internal_server_error()
         .assert_header_missing("x-inertia")
         .assert_reported::<CardDeclined>();
 }
@@ -802,7 +804,7 @@ async fn flash_data_that_cant_be_serialized_fails_the_request() {
         .header("referer", "/")
         .await;
 
-    response.assert_server_error();
+    response.assert_internal_server_error();
     let error = response.error().expect("the request failed").to_string();
     assert!(
         error.contains("the Inertia flash data `positions` can't be serialized"),
@@ -814,7 +816,7 @@ async fn flash_data_that_cant_be_serialized_fails_the_request() {
 async fn helpers_fail_on_routes_without_inertia() {
     let response = app().get("/api/helpers/render").await;
 
-    response.assert_server_error();
+    response.assert_internal_server_error();
     let error = response.error().expect("the request failed").to_string();
     assert!(
         error.contains("`laravel::inertia::render()` needs Inertia's middleware"),

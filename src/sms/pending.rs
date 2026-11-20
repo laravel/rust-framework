@@ -179,7 +179,7 @@ impl IntoFuture for PendingQueue {
 
             self.sms
                 .render(&context, self.message)?
-                .queue(&context, &self.placement)
+                .queue(&context, &self.placement, None)
                 .await
         })
     }
@@ -221,9 +221,15 @@ impl Rendered {
         super::deliver(&self.sender, sender, &self.sms).await
     }
 
-    /// Dispatch a delivery job for the message, or record it in the active fake once the current
-    /// transaction commits.
-    pub(crate) async fn queue(self, context: &Context, placement: &Placement) -> Result<()> {
+    /// Dispatch a delivery job for the message, shown as `display_name` when it has one, such as
+    /// the notification it sends, or record it in the active fake once the current transaction
+    /// commits.
+    pub(crate) async fn queue(
+        self,
+        context: &Context,
+        placement: &Placement,
+        display_name: Option<&'static str>,
+    ) -> Result<()> {
         let (connection, queue) = queue_placement(context, placement)?;
 
         if let Some(recording) = Fakes::of(context).active() {
@@ -240,7 +246,7 @@ impl Rendered {
             sender: self.sender,
             sms: self.sms.encrypt()?,
         };
-        delivery::dispatch(job, connection, queue, placement.delay).await
+        delivery::dispatch(job, display_name, connection, queue, placement.delay).await
     }
 }
 

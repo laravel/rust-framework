@@ -13,6 +13,8 @@ struct Member {
     mode: Option<String>,
     #[validate(required_if("mode", "admin"))]
     code: Option<String>,
+    phone: Option<String>,
+    email: Option<String>,
     #[validate(required_with("phone", "email"))]
     contact: Option<String>,
     #[validate(prohibited_if("mode", "guest"))]
@@ -128,7 +130,7 @@ async fn validated_structs_keep_declared_fields_and_omit_other_submitted_keys() 
     assert_eq!(
         response.json(),
         json!({"members":[{
-            "name":"ok", "mode":null, "code":null, "contact":null,
+            "name":"ok", "mode":null, "code":null, "phone":null, "email":null, "contact":null,
             "secret":null, "password":"secret", "children":null
         }]})
     );

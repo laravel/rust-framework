@@ -16,7 +16,7 @@ use super::QueueManager;
 use super::events::JobOutcome;
 use super::worker::{Processed, Worker};
 use crate::console::markup::clean;
-use crate::console::theme::elapsed;
+use crate::console::theme::{elapsed, type_label};
 use crate::console::{Commands, Console, clap, trap_stop};
 use crate::container::Inject;
 use crate::context::Context;
@@ -207,7 +207,7 @@ fn write(
 /// One line per attempt: the job's name, how it ended, and how long it ran, with the error below.
 fn report(processed: &Processed, console: &mut Console) {
     let duration = console.muted(&elapsed(processed.duration));
-    let name = job_label(&processed.name);
+    let name = type_label(&processed.name);
     let mut line = match processed.outcome {
         JobOutcome::Succeeded => format!("{name}  {duration}"),
         outcome => format!("{name} {outcome}  {duration}"),
@@ -222,11 +222,6 @@ fn report(processed: &Processed, console: &mut Console) {
         JobOutcome::Retrying => console.warn(line),
         JobOutcome::Failed => console.error(line),
     }
-}
-
-/// Shorten a job's type name for display, as `route:list` does for handlers.
-pub(super) fn job_label(name: &str) -> &str {
-    name.strip_prefix("app::").unwrap_or(name)
 }
 
 /// Delete all jobs on a queue.

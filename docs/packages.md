@@ -1,8 +1,9 @@
-# Package development
+# Package Development
 
 - [Introduction](#introduction)
 - [Creating a package](#creating-a-package)
 - [Service providers](#service-providers)
+    - [What a provider can add](#what-a-provider-can-add)
 - [Installing a package](#installing-a-package)
     - [Adding the crate](#adding-the-crate)
     - [Enabling package features](#enabling-package-features)
@@ -15,7 +16,7 @@
 - [Assets](#assets)
     - [Building assets with Vite](#building-assets-with-vite)
 - [Migrations](#migrations)
-- [Commands](#commands)
+- [Commands and scheduled tasks](#commands)
 - [Errors](#errors)
 - [Logging](#logging)
 - [Head metadata](#head-metadata)
@@ -27,7 +28,7 @@
 
 Packages are the main way to add features to Laravel. A package might be a client for a payment provider, or a complete admin panel with its own routes, views, and tables.
 
-Many crates, such as `reqwest` and `chrono`, work in any Rust program, and you add them to `Cargo.toml` as usual. This page covers the other kind: crates built for Laravel, which add configuration, services, routes, and views to an application. Such a package is an ordinary library crate that depends on Laravel and plugs into an application through a [service provider](providers.md). Any application can install it by adding the crate and registering your provider.
+Many crates, such as `reqwest` and `chrono`, work in any Rust program, and you add them to `Cargo.toml` as usual. This page covers the other kind: crates built for Laravel, which add configuration, services, routes, and views to an application. Such a package is an ordinary library crate that depends on Laravel and plugs into an application through a [service provider](#service-providers). Any application can install it by adding the crate and registering your provider.
 
 The examples on this page build `example-package`, a package that serves inspiring quotes. It adds configuration, a service, routes, middleware, a view, and a stylesheet to the applications that install it.
 
@@ -36,12 +37,11 @@ The examples on this page build `example-package`, a package that serves inspiri
 
 Create a library crate with `cargo new --lib`, then add Laravel to its dependencies with the default features turned off:
 
-```toml
-[dependencies]
-laravel-rust = { path = "../rust-framework", default-features = false }
+```shell
+cargo add laravel-rust --no-default-features
 ```
 
-Cargo combines the features that every crate turns on, so a package that keeps the defaults turns on Inertia and MiniJinja in every application that installs it. Enable `inertia` only if your package uses `laravel::inertia`, and `minijinja` only if it uses the MiniJinja engine directly. A package with [migrations](#migrations) needs the `database` feature. For now, packages depend on the framework by path.
+Cargo combines the features that every crate turns on, so a package that keeps the defaults turns on Inertia and MiniJinja in every application that installs it. Enable `inertia` only if your package uses `laravel::inertia`, and `minijinja` only if it uses the MiniJinja engine directly. A package with [migrations](#migrations) needs the `database` feature.
 
 <a name="service-providers"></a>
 ## Service providers
@@ -72,7 +72,37 @@ impl ServiceProvider for InspireServiceProvider {
 }
 ```
 
-Each method is optional. Most of what a package adds goes in `register`, through builders such as `app.routing()` and `app.views()`. The sections below show the builders one at a time, but your provider calls them all from one `register` method. [Service providers](providers.md) covers every builder and the order in which the methods run.
+Each method is optional, so implement only the ones you need. Laravel calls them in this order:
+
+1. **`config`** runs on every provider and sets your package's [configuration](#configuration) defaults. The application's own configuration runs afterwards, so its values win.
+2. **`register`** runs on every provider and adds your package's services, routes, views, and everything else. Configuration is final by now, so you may read `app.config()` to decide what to add.
+3. **`boot`** runs once, when the application boots, before it serves a request or runs a command. It may resolve your services and [check them](#checks-at-boot).
+
+`register` can't resolve services, because Laravel builds each one the first time something uses it. When one of your services needs another, resolve it in the service's factory.
+
+<a name="what-a-provider-can-add"></a>
+### What a provider can add
+
+In `register`, the `Registrar` has a builder for each part of the application. Each one works like the matching callback in an application's `src/app.rs`, so the linked guides apply to packages too:
+
+| Builder | Adds | In `src/app.rs` |
+| --- | --- | --- |
+| `routing()` | [Routes](#routes) and embedded [assets](#assets) | `with_routing` |
+| `middleware()` | Global [middleware](#middleware), or middleware for the `web` and `api` groups | `with_middleware` |
+| `views()` | [View](#views) namespaces, engines, and shared data | `with_views` |
+| `events()` | [Event listeners](events.md) | `with_events` |
+| `commands()` | [Console commands](#commands) | `with_commands` |
+| `schedule()` | [Scheduled tasks](#commands) | `with_schedule` |
+| `ticks()` | [Ticks](tasks.md#ticks), which repeat while the server runs | `with_ticks` |
+| `exceptions()` | How your package's [errors](#errors) are reported and rendered | `with_exceptions` |
+| `logging()` | [`tracing` layers](#logging), such as one for an error tracker | `with_logging` |
+| `head()` | Tags for the page's [`<head>`](#head-metadata) | `with_head` |
+| `migrations()` | Your package's [migrations](#migrations) | `with_migrations` |
+| `sessions()`, `cache()`, `mail()`, `queue()`, `features()` | Drivers, such as a [session store](session.md#session-stores-of-your-own) or a [cache store](cache.md#custom-drivers) | `with_services` |
+
+Packages can't register [authentication guards](authentication.md#registering-a-guard). Only the application registers them, with `with_auth`.
+
+The sections below show the builders packages use most, one at a time, but your provider calls them all from one `register` method.
 
 <a name="installing-a-package"></a>
 ## Installing a package
@@ -126,12 +156,12 @@ Application::configure()
     })
 ```
 
-Your application's own callbacks, such as `with_config` and `with_middleware`, run after every provider, so the application can change anything a package sets up.
+Providers run in the order the application adds them, and when two providers register the same service, the later one wins. The application's own callbacks, such as `with_config` and `with_middleware`, run after every provider, wherever `with_providers` appears, so the application can change or replace anything a package sets up.
 
 <a name="configuration"></a>
 ## Configuration
 
-Most packages have settings that each application chooses, such as an API key or whether a feature is on. Give your package a [config section](configuration.md#your-own-config-sections) of its own, derived the same way an application derives one:
+Most packages have settings that each application chooses, such as an API key or whether a feature is on. Give your package a [configuration section](configuration.md#your-own-config-sections) of its own, derived the same way an application derives one:
 
 ```rust
 use laravel::config::Section;
@@ -196,7 +226,7 @@ fn register(&self, app: &mut Registrar) {
 
 A singleton's factory runs the first time something resolves the service, so it sees the final configuration, including the application's changes.
 
-You may also write the factory as a [service function](container.md#service-functions). `app.discover` registers all of your crate's service functions at once, along with its command functions, listeners, and scheduled tasks:
+You may also register the service with the [`#[singleton]` or `#[bind]` attribute](container.md#service-functions). `app.discover` registers all of your crate's attribute services at once, along with its command functions, listeners, and scheduled tasks:
 
 ```rust
 use laravel::config::Section;
@@ -272,9 +302,8 @@ Your views then take the namespace in their names, as in `view("inspire::quote",
 
 The application's engine renders your `.html` views, so your package doesn't need the `minijinja` feature. Your tests do, so enable it in your dev-dependencies:
 
-```toml
-[dev-dependencies]
-laravel-rust = { path = "../rust-framework", default-features = false, features = ["minijinja"] }
+```shell
+cargo add --dev laravel-rust --no-default-features --features minijinja
 ```
 
 In debug mode, Laravel reads embedded files from your package's directory instead of the binary, so edits to your views show up without a rebuild. A new file still needs one.
@@ -382,7 +411,7 @@ fn main() {
 ```
 
 <a name="commands"></a>
-## Commands
+## Commands and scheduled tasks
 
 A package's [console commands](console.md#writing-commands) take services the same way an application's do:
 
@@ -400,6 +429,16 @@ pub async fn list_quotes(console: &mut Console, quotes: Inject<Quotes>) {
 ```
 
 `app.discover(env!("CARGO_CRATE_NAME"))` registers your command functions, as the [Services](#services) section shows. Register a [command struct](console.md#command-structs) with `app.commands().add::<ListQuotes>()`. An application may replace one of your commands by registering its own command with the same name.
+
+To run one of your commands on a [schedule](scheduling.md), add it through `app.schedule()`. A billing package, for example, might sync its invoices every morning:
+
+```rust
+fn register(&self, app: &mut Registrar) {
+    app.schedule().command("billing:sync-invoices").daily_at("08:00");
+}
+```
+
+The task runs wherever the application runs its scheduler, so the application doesn't add anything for it.
 
 <a name="errors"></a>
 ## Errors
@@ -432,7 +471,7 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-Here, `TelemetryConfig` is the package's config section, and `telemetry_layer` builds its layer. The layer receives every event that the application's log channels receive. See [Sending logs elsewhere](logging.md#sending-logs-elsewhere) for more.
+Here, `TelemetryConfig` is the package's configuration section, and `telemetry_layer` builds its layer. The layer receives every event that the application's log channels receive. The logging guide's [Sending logs elsewhere](logging.md#sending-logs-elsewhere) section shows how to build a layer and filter what it receives.
 
 <a name="head-metadata"></a>
 ## Head metadata
@@ -474,7 +513,7 @@ async fn boot(&self, app: &Container) -> laravel::Result<()> {
 }
 ```
 
-The startup error names your provider, so the developer knows which package to look at.
+The startup error names your provider, so the developer knows which package to look at. Use `boot` only for checks like this one. Routes, views, and everything else your package adds belong in `register`, and a service should be set up in its factory rather than changed in `boot`.
 
 To check paths your package is configured with, such as pages it serves, read the application's routes with `laravel::routing::routes()`.
 
@@ -502,4 +541,4 @@ async fn the_package_route_responds_with_a_quote(app: Application) {
 }
 ```
 
-`#[laravel::test(app = app)]` builds the application with your `app` function, boots it, and runs the test in its context. `for_testing` gives the application a fixed environment, an encryption key, and an in-memory session and cache. To test your package with a setting changed, change it the way an application would, with `with_config`, or with `with_envs([("INSPIRE_HEADER", "false")])`. See [Testing](testing.md) for everything the test client can do.
+`#[laravel::test(app = app)]` builds the application with your `app` function, boots it, and runs the test in its context. `for_testing` gives the application a fixed environment, an encryption key, and an in-memory session and cache. To test your package with a setting changed, change it the way an application would, with `with_config`, or with `with_envs([("INSPIRE_HEADER", "false")])`. The [testing guide](testing.md) shows everything else the test client can do, from acting as a logged-in user to faking HTTP requests.

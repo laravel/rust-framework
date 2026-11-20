@@ -181,13 +181,14 @@ impl Identity {
         });
 
         Self {
-            ip_address: request.ip(),
+            ip_address: Some(request.ip()),
             user_agent,
             user_id: None,
         }
     }
 
-    /// The client's IP address, as [`Request::ip`] reports it, or `None` when it's unknown.
+    /// The client's IP address, as [`Request::ip`] reports it, or `None` for an identity built
+    /// without a request.
     pub fn ip_address(&self) -> Option<IpAddr> {
         self.ip_address
     }
