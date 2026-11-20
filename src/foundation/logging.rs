@@ -736,7 +736,10 @@ mod tests {
         let (writer, guard) = tracing_appender::non_blocking(lines.clone());
         let channel = LogChannel::stderr().format(format);
         let layer = channel_layer(&channel, &Logging::default(), writer, ansi, false);
-        let context = Context::new(crate::context::App::empty(), None);
+        let app = Application::configure()
+            .replace_env(crate::config::Env::default())
+            .create();
+        let context = Context::new(std::sync::Arc::clone(&app.shared), None);
 
         tracing::subscriber::with_default(Registry::default().with(layer), || {
             tracing::info!("before");

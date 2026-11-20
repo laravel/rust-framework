@@ -368,4 +368,17 @@ mod tests {
         assert_eq!(decrypt_value("theme", &value, &encrypter).as_deref(), Some("hello"));
         assert_eq!(decrypt_value("other", &value, &encrypter), None);
     }
+
+    /// The `theme` cookie with the value `dark`, as Laravel Classic's `EncryptCookies` sets it with the key `[7; 32]`.
+    const LARAVEL_COOKIE: &str = "eyJpdiI6InFmNWt0T1ArMnBpRDdmQjZ4eVdzWFE9PSIsInZhbHVlIjoiQzJ1VkMwSmNQSFlvYldrdU1hd1RuVW9ZMTI2S1FGN2JEUlhKaXZxaXBMaEJkOUpnYWg5ZTUxd3VTcDFoS0lrYiIsIm1hYyI6IjQ1OWUzNmM2ZDBkMDFhYWU3YzM5ODAzMjZhYjc2MWY4OGFlODMyMWQyNTU5YTE5Y2Q2MmExZWEwZTQ4ZTQ4NzYiLCJ0YWciOiIifQ==";
+
+    #[test]
+    fn decrypts_laravel_cookies() {
+        let encrypter = Encrypter::new([7; 32], Cipher::Aes256Cbc).unwrap();
+
+        assert_eq!(
+            decrypt_value("theme", LARAVEL_COOKIE, &encrypter).as_deref(),
+            Some("dark")
+        );
+    }
 }

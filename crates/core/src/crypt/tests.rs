@@ -10,8 +10,6 @@ const LARAVEL_AES_256_CBC: &str = "eyJpdiI6Inl5QmRvUE4wQnN0VW9vOUR1TUloRGc9PSIsI
 const LARAVEL_AES_128_CBC: &str = "eyJpdiI6InErUHA2aGU2NmpuUHJRdUJWUkFWVEE9PSIsInZhbHVlIjoiREwxWmhFdlcyTHpjWWl0V2wrN3RHNXpLcDh5VU9SQXJXeE9qejk0QjZPZDRJV1BnYU95bzZLcFd3Nm9nNTZ0WjBsS0FGTTBma05Jdi9UcHhQRUNmc2c9PSIsIm1hYyI6IjVhNGJiMWZiNzZjMDUzZDA5YTJiZjJhYzkxZjQ5NGQ2NzE4ZjU1M2FjOGMwYTMzNmJlNDI3NDQzMTE4YTdmMDAiLCJ0YWciOiIifQ==";
 const LARAVEL_AES_256_GCM: &str = "eyJpdiI6Ii9RY3hCVEtpM0htVFZWVGoiLCJ2YWx1ZSI6ImJUZ0t0a1NtR2ZwbmxJS0RhTExGRUp3SHBtSW5wZXY2Z2tmdmE5OFZCalhUNTNMUURTTFhheVBFL2pnLzE2a1YiLCJtYWMiOiIiLCJ0YWciOiJ2MThIdWVVSXBsaE1oZldyaWFhUFdnPT0ifQ==";
 const LARAVEL_AES_128_GCM: &str = "eyJpdiI6ImpiaVJmaVVvMWhoNzQyN3EiLCJ2YWx1ZSI6IkxGTlhGSDdvc2RLQWFjenRSTktCSm9ZRXhGRENTaTNJZXI1K3J5ay9wNVdjVFRubmlUMEVYTHhOTlJ1ckJWY00iLCJtYWMiOiIiLCJ0YWciOiJrS3luYk11UmVRY3V6NGw1VHZXakhBPT0ifQ==";
-/// The `theme` cookie with the value `dark`, as `EncryptCookies` sets it.
-const LARAVEL_COOKIE: &str = "eyJpdiI6InFmNWt0T1ArMnBpRDdmQjZ4eVdzWFE9PSIsInZhbHVlIjoiQzJ1VkMwSmNQSFlvYldrdU1hd1RuVW9ZMTI2S1FGN2JEUlhKaXZxaXBMaEJkOUpnYWg5ZTUxd3VTcDFoS0lrYiIsIm1hYyI6IjQ1OWUzNmM2ZDBkMDFhYWU3YzM5ODAzMjZhYjc2MWY4OGFlODMyMWQyNTU5YTE5Y2Q2MmExZWEwZTQ4ZTQ4NzYiLCJ0YWciOiIifQ==";
 /// `rotated`, encrypted with the key `[9; 32]`.
 const LARAVEL_PREVIOUS_KEY: &str = "eyJpdiI6IjRnd0dxVjl6djRSN1ZOQzEvRGhOK3c9PSIsInZhbHVlIjoiUE1TS1VDRGZvTXMybjFnd2JkSU00QT09IiwibWFjIjoiMjY0YjcxNzc2YjkwMDJkNjYxNmI1MWU5ZDc1MDE1Yjg1ZWNjMzZiNDM2MmI0NWZkMGM0ODNlMTAwNDFmZWVlYiIsInRhZyI6IiJ9";
 
@@ -35,16 +33,6 @@ fn tamper(payload: &str, change: impl FnOnce(&mut Vec<u8>)) -> String {
 #[case::aes_128_gcm(Cipher::Aes128Gcm, LARAVEL_AES_128_GCM)]
 fn decrypts_laravel_payloads(#[case] cipher: Cipher, #[case] payload: &str) {
     assert_eq!(encrypter(cipher).decrypt_string(payload).as_deref(), Ok(PLAINTEXT));
-}
-
-#[test]
-fn decrypts_laravel_cookies() {
-    let encrypter = encrypter(Cipher::Aes256Cbc);
-
-    assert_eq!(
-        crate::cookie::decrypt_value("theme", LARAVEL_COOKIE, &encrypter).as_deref(),
-        Some("dark")
-    );
 }
 
 #[rstest]
@@ -108,24 +96,6 @@ fn rejects_payloads_encrypted_with_another_key() {
         encrypter(Cipher::Aes256Cbc).decrypt_string(LARAVEL_PREVIOUS_KEY),
         Err(DecryptError::InvalidMac)
     );
-}
-
-#[tokio::test]
-async fn application_encryption_accepts_owned_and_borrowed_values() {
-    let app = crate::Application::configure()
-        .replace_env(crate::config::Env::default())
-        .with_config(|config, _| config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc)))
-        .create();
-
-    app.scope(async || {
-        let values = vec!["Taylor".to_owned(), "Abigail".to_owned()];
-        let borrowed = encrypt(&values).unwrap();
-        let owned = encrypt(values).unwrap();
-        let expected = vec!["Taylor".to_owned(), "Abigail".to_owned()];
-        assert_eq!(decrypt::<Vec<String>>(&borrowed).unwrap(), expected);
-        assert_eq!(decrypt::<Vec<String>>(&owned).unwrap(), expected);
-    })
-    .await;
 }
 
 #[test]

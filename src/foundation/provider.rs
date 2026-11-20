@@ -414,4 +414,37 @@ mod tests {
                 .assert_error_output_contains("internal boot failed");
         }
     }
+
+    #[derive(Clone)]
+    struct DiscoveredSection(&'static str);
+
+    inventory::submit! {
+        crate::config::__Registration {
+            crate_name: "app",
+            name: || "app::Discovered",
+            configure: |config, _env| { config.set(DiscoveredSection("discovered")); },
+        }
+    }
+
+    #[test]
+    fn app_sections_are_set_after_providers_and_before_config_files() {
+        struct Package;
+        impl ServiceProvider for Package {
+            fn config(&self, config: &mut Config, _env: &Env) {
+                config.set(DiscoveredSection("provider"));
+            }
+        }
+        let app = Application::configure()
+            .replace_env(Env::default())
+            .with_providers(|providers| {
+                providers.add(Package);
+            })
+            .with_config(|config, _| {
+                assert_eq!(config.section::<DiscoveredSection>().0, "discovered");
+                config.section_mut::<DiscoveredSection>().0 = "config file";
+            })
+            .create();
+
+        assert_eq!(app.config().section::<DiscoveredSection>().0, "config file");
+    }
 }

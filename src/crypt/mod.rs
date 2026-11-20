@@ -40,3 +40,26 @@ pub use laravel_core::crypt::*;
 pub use self::encrypted::{__KeepCiphertext, __decrypt_json, __encrypt_json, __same_json};
 #[cfg(feature = "database")]
 pub use self::encrypted::{Encryptable, Encrypted};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn application_encryption_accepts_owned_and_borrowed_values() {
+        let app = crate::Application::configure()
+            .replace_env(crate::config::Env::default())
+            .with_config(|config, _| config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc)))
+            .create();
+
+        app.scope(async || {
+            let values = vec!["Taylor".to_owned(), "Abigail".to_owned()];
+            let borrowed = encrypt(&values).unwrap();
+            let owned = encrypt(values).unwrap();
+            let expected = vec!["Taylor".to_owned(), "Abigail".to_owned()];
+            assert_eq!(decrypt::<Vec<String>>(&borrowed).unwrap(), expected);
+            assert_eq!(decrypt::<Vec<String>>(&owned).unwrap(), expected);
+        })
+        .await;
+    }
+}

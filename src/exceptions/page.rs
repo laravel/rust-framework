@@ -125,7 +125,16 @@ fn request_context(request: &Request) -> String {
 /// The first frame of the backtrace in the application's own code, with the file's source.
 fn application_frame(error: &Error, base_path: &Path) -> Option<(PathBuf, u32, String)> {
     let base = base_path.canonicalize().ok()?;
-    let framework = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").canonicalize().ok();
+    // The framework's own crates are in `src` and `crates` when it's a path dependency inside the application...
+    let framework: Vec<PathBuf> = ["src", "crates"]
+        .iter()
+        .filter_map(|directory| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(directory)
+                .canonicalize()
+                .ok()
+        })
+        .collect();
     let mut trace = error.trace.as_deref()?.clone();
     trace.resolve();
 
@@ -141,7 +150,7 @@ fn application_frame(error: &Error, base_path: &Path) -> Option<(PathBuf, u32, S
         };
         if relative.starts_with("vendor")
             || relative.starts_with("target")
-            || framework.as_ref().is_some_and(|framework| path.starts_with(framework))
+            || framework.iter().any(|framework| path.starts_with(framework))
         {
             continue;
         }

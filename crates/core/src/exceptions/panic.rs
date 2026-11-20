@@ -197,7 +197,7 @@ mod tests {
         let panicked = panic::catch_unwind(|| panic!("the handler failed")).unwrap_err();
 
         let message = into_error(&*panicked).to_string();
-        assert!(message.starts_with("panic at src/exceptions/panic.rs:"), "{message}");
+        assert!(message.starts_with(concat!("panic at ", file!(), ":")), "{message}");
         assert!(message.ends_with(": the handler failed"), "{message}");
     }
 }

@@ -272,7 +272,6 @@ pub fn __split(list: &str, separator: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::foundation::ServiceProvider;
 
     #[test]
     fn every_framework_section_can_be_replaced() {
@@ -329,39 +328,6 @@ mod tests {
         sms.__assign(&mut config);
         social.__assign(&mut config);
         workflow.__assign(&mut config);
-    }
-
-    #[derive(Clone)]
-    struct Discovered(&'static str);
-
-    inventory::submit! {
-        __Registration {
-            crate_name: "app",
-            name: || "app::Discovered",
-            configure: |config, _env| { config.set(Discovered("discovered")); },
-        }
-    }
-
-    #[test]
-    fn app_sections_are_set_after_providers_and_before_config_files() {
-        struct Package;
-        impl ServiceProvider for Package {
-            fn config(&self, config: &mut Config, _env: &Env) {
-                config.set(Discovered("provider"));
-            }
-        }
-        let app = crate::Application::configure()
-            .replace_env(Env::default())
-            .with_providers(|providers| {
-                providers.add(Package);
-            })
-            .with_config(|config, _| {
-                assert_eq!(config.section::<Discovered>().0, "discovered");
-                config.section_mut::<Discovered>().0 = "config file";
-            })
-            .create();
-
-        assert_eq!(app.config().section::<Discovered>().0, "config file");
     }
 
     #[test]
