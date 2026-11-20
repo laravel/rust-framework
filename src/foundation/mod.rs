@@ -100,6 +100,7 @@ impl Application {
             booted: Vec::new(),
             providers: Providers::default(),
             framework_providers: provider::framework(),
+            crates: vec!["app"],
         }
     }
 
@@ -303,6 +304,47 @@ type DotEnv = Arc<[(String, String)]>;
 type ConfigFile = Box<dyn FnOnce(&mut Config, &Env)>;
 type Registration = Box<dyn FnOnce(&mut Registrar, &Config)>;
 
+/// The crates that [`ApplicationBuilder::with_crates`] makes part of the application. Build it
+/// with [`crates!`].
+#[derive(Debug)]
+pub struct Crates(Vec<&'static str>);
+
+impl Crates {
+    #[doc(hidden)]
+    pub fn __new(names: Vec<&'static str>) -> Self {
+        Self(names)
+    }
+}
+
+/// Name the crates for [`ApplicationBuilder::with_crates`], by the names that `use` statements
+/// start with.
+///
+/// The macro refers to each crate in code. A misspelled name doesn't compile, and Rust links
+/// every crate named here into the application, including a crate that the application calls
+/// nothing in, such as one that holds only listeners.
+///
+/// ```
+/// # extern crate self as billing;
+/// # extern crate self as blog;
+/// use laravel::foundation::crates;
+///
+/// laravel::Application::configure().with_crates(crates![billing, blog]);
+/// ```
+#[macro_export]
+#[doc(hidden)]
+macro_rules! __crates {
+    ($($name:ident),* $(,)?) => {
+        $crate::foundation::Crates::__new(::std::vec![$({
+            #[expect(unused_imports, reason = "the import links a crate that the application names nowhere else")]
+            use ::$name as _;
+            ::core::stringify!($name)
+        }),*])
+    };
+}
+
+#[doc(inline)]
+pub use crate::__crates as crates;
+
 /// Configures an [`Application`].
 #[must_use = "an application builder does nothing until `.create()` is called"]
 pub struct ApplicationBuilder {
@@ -315,6 +357,8 @@ pub struct ApplicationBuilder {
     booted: Vec<boot::Booted>,
     providers: Providers,
     framework_providers: Providers,
+    /// The library names of the application's crates, which end with `app`.
+    crates: Vec<&'static str>,
 }
 
 impl ApplicationBuilder {
@@ -430,6 +474,30 @@ impl ApplicationBuilder {
     /// run in the order they're added, after the framework's internal providers.
     pub fn with_providers(mut self, configure: impl FnOnce(&mut Providers)) -> Self {
         configure(&mut self.providers);
+        self
+    }
+
+    /// Make other crates part of the application, such as the crates of the workspace that a large
+    /// application is split into. Laravel discovers in each crate what it discovers in the `app`
+    /// crate: [config sections](crate::config::Section), [`#[singleton]`](macro@crate::container::singleton)
+    /// and [`#[bind]`](macro@crate::container::bind) services, [`#[listener]`](crate::event::listener)
+    /// functions, [`#[laravel::auth::page(..)]`](macro@crate::auth::page) handlers,
+    /// [command functions](macro@crate::console::command), [`#[schedule::tasks]`](macro@crate::schedule::tasks)
+    /// functions, and [`#[seeder]`](macro@crate::db::seeder) functions.
+    ///
+    /// Name the crates with [`crates!`]. Laravel discovers them in the order given, and the `app`
+    /// crate after them. The crates need no service provider.
+    ///
+    /// ```
+    /// # extern crate self as billing;
+    /// # extern crate self as blog;
+    /// use laravel::foundation::crates;
+    ///
+    /// laravel::Application::configure().with_crates(crates![billing, blog]);
+    /// ```
+    pub fn with_crates(mut self, crates: Crates) -> Self {
+        let app = self.crates.len() - 1;
+        self.crates.splice(app..app, crates.0);
         self
     }
 
@@ -881,13 +949,14 @@ impl ApplicationBuilder {
             booted,
             providers: application_providers,
             framework_providers: mut providers,
+            crates,
         } = self;
         providers.extend(application_providers.clone());
 
         let mut env = env.unwrap_or_else(Env::from_process);
         env.set(env_vars);
-        let (config, dotenv) = read_config(env, config_files, &providers)?;
-        let registered = register(registrations, &providers, &config)?;
+        let (config, dotenv) = read_config(env, config_files, &providers, &crates)?;
+        let registered = register(registrations, &providers, &crates, &config)?;
 
         assemble(registered, providers, application_providers, booted, config, dotenv)
     }
@@ -897,12 +966,15 @@ fn read_config(
     mut env: Env,
     config_files: Vec<ConfigFile>,
     providers: &Providers,
+    crates: &[&str],
 ) -> Result<(Arc<Config>, DotEnv), StartupError> {
     let mut config = Config::from_env(&env);
     for provider in providers.iter() {
         provider.provider.config(&mut config, &env);
     }
-    config.discover("app", &env);
+    for name in crates {
+        config.discover(name, &env);
+    }
     for configure in config_files {
         configure(&mut config, &env);
     }
@@ -918,6 +990,7 @@ fn read_config(
 fn register(
     registrations: Vec<Registration>,
     providers: &Providers,
+    crates: &[&str],
     config: &Arc<Config>,
 ) -> Result<Registered, StartupError> {
     let mut registrar = Registrar::new(Arc::clone(config));
@@ -926,13 +999,12 @@ fn register(
         provider.provider.register(&mut registrar);
     }
     registrar.provider(None);
-    registrar.discover_services("app");
-    registrar.events.discover("app");
-    registrar.auth.discover("app");
-    registrar.commands.discover("app");
-    registrar.schedule.discover("app", config);
-    #[cfg(feature = "database")]
-    registrar.seeders.discover("app");
+    for name in crates {
+        registrar.discover(name);
+        registrar.auth.discover(name);
+        #[cfg(feature = "database")]
+        registrar.seeders.discover(name);
+    }
     for register in registrations {
         register(&mut registrar, config);
     }

@@ -13,6 +13,11 @@
     - [Console commands and the schedule](#console-commands-and-the-schedule)
     - [Events and listeners](#events-and-listeners)
     - [Adding your own modules](#adding-your-own-modules)
+- [Splitting a large application into crates](#splitting-into-crates)
+    - [Creating the workspace](#creating-the-workspace)
+    - [Moving your models](#moving-your-models)
+    - [Adding a feature crate](#adding-a-feature-crate)
+    - [Testing a split application](#testing-a-split-application)
 
 <a name="introduction"></a>
 ## Introduction
@@ -145,3 +150,163 @@ pub use send_welcome_email::SendWelcomeEmail;
 Declare a module `pub` when your tests need its items, such as a job your test checks was dispatched. Your application keeps `console` private, because tests run commands by name.
 
 Laravel finds your commands, schedule, listeners, jobs, services, feature flags, and config sections by their attributes, so you don't register them in `src/app.rs`. Rust compiles only the modules you declare, though. If you forget a `mod` line, Rust skips the file without a warning, and nothing in it runs.
+
+<a name="splitting-into-crates"></a>
+## Splitting a large application into crates
+
+Rust compiles a crate as one unit. While your application is a single crate, a change to one handler recompiles all of it, so the wait after each save grows with your application. For example, an application with 150 models and 750 routes took about 14 seconds to rebuild after a change to one handler. Split into ten crates, the same application rebuilt in about 3 seconds, because Cargo recompiled only the crate that changed.
+
+A new application doesn't need this. Consider splitting your application once a rebuild after a small change takes more than a few seconds.
+
+A split application keeps everything it has today, and adds a `crates` directory:
+
+| Path | What it holds |
+| --- | --- |
+| `crates/models/` | Your models and their factories, which the other crates share. |
+| `crates/billing/` | One feature of your application: its handlers, forms, jobs, listeners, commands, and services. You'll have one crate like this for each feature. |
+| `src/` | The `app` crate, which puts the crates together. It keeps `src/app.rs`, your route files, your middleware, and your configuration. |
+| `database/`, `resources/`, `tests/` | Your migrations, seeders, frontend, and tests, which stay where they are. |
+
+Each crate may use the crates below it, and never the other way around: `app` uses your feature crates, and your feature crates use `models`. When two feature crates need the same code, move that code into `models` or into another crate that both of them use.
+
+<a name="creating-the-workspace"></a>
+### Creating the workspace
+
+A Cargo workspace is a group of crates that build together and share one `Cargo.lock` and one `target` directory. To make your application a workspace, add these two sections to the end of its `Cargo.toml`:
+
+```toml
+[workspace]
+members = ["crates/*"]
+
+[workspace.dependencies]
+laravel-rust = { version = "1", features = ["database-postgres"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+models = { path = "crates/models" }
+billing = { path = "crates/billing" }
+```
+
+The `[workspace.dependencies]` section holds each dependency's version and features in one place, so every crate builds against the same Laravel. Copy the `laravel-rust` line from your `[dependencies]` section, then point each crate at the shared entry, starting with your application's own `[dependencies]`:
+
+```toml
+[dependencies]
+laravel-rust.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+models.workspace = true
+billing.workspace = true
+```
+
+<a name="moving-your-models"></a>
+### Moving your models
+
+Your feature crates all need your models, so your models move first. Create the crate with `cargo new --lib crates/models`, and give it the dependencies your models use:
+
+```toml
+# crates/models/Cargo.toml
+[dependencies]
+laravel-rust.workspace = true
+serde.workspace = true
+```
+
+Then move the files in `src/models/` to `crates/models/src/`, and rename `mod.rs` to `lib.rs`. In `src/lib.rs`, replace the `pub mod models;` line with a line that exports the crate under the same name:
+
+```rust
+// src/lib.rs
+pub use models;
+```
+
+The rest of your application and your tests keep compiling without changes, because `crate::models::User` and `app::models::User` still name your `User` model.
+
+Every other crate depends on `models`, so a change to a model still recompiles most of your application. If only one feature uses a model, you may keep that model in the feature's crate instead.
+
+<a name="adding-a-feature-crate"></a>
+### Adding a feature crate
+
+Give each feature of your application a crate of its own, such as `billing` for your subscriptions and invoices. Create the crate with `cargo new --lib crates/billing`, then add its dependencies:
+
+```toml
+# crates/billing/Cargo.toml
+[dependencies]
+laravel-rust.workspace = true
+models.workspace = true
+serde.workspace = true
+```
+
+Move the feature's code into the crate, and give each kind of code a module, as `src` does. The code itself doesn't change, except that it names a model as `models::Invoice` where it used to say `crate::models::Invoice`. The crate also needs a public function that defines the feature's routes:
+
+```rust
+// crates/billing/src/lib.rs
+pub mod handlers;
+mod listeners;
+
+use laravel::prelude::*;
+
+pub fn routes(route: &mut Router) {
+    route.get("/invoices", handlers::invoices::index);
+    route.get("/invoices/{invoice}", handlers::invoices::show);
+}
+```
+
+Two changes to the `app` crate add the feature to your application. First, call the crate's `routes` function from `src/routes/web.rs`, or from `src/routes/api.rs` if the feature is part of your API:
+
+```rust
+// src/routes/web.rs
+use laravel::prelude::*;
+
+use crate::http::handlers::welcome;
+
+pub fn routes(route: &mut Router) {
+    route.get("/", welcome::show);
+
+    billing::routes(route);
+
+    route.fallback(async || laravel::abort(404));
+}
+```
+
+Then name the crate in `src/app.rs` with `with_crates` and the `crates!` macro:
+
+```rust
+// src/app.rs
+use laravel::Application;
+use laravel::foundation::{ApplicationBuilder, crates};
+
+pub fn configure() -> ApplicationBuilder {
+    Application::configure()
+        .with_crates(crates![billing])
+        // ...
+}
+```
+
+Laravel then finds the commands, schedule, listeners, jobs, services, seeders, and config sections in `billing` by their attributes, as it does in the `app` crate. Name every feature crate here. Without `with_crates`, Laravel doesn't look in the crate, so a `#[listener]` or a `#[command]` in it never runs.
+
+The `models` crate isn't in the list, because your other crates use its models directly.
+
+Your handlers render pages and views as before. `inertia::render("Invoices/Index", ...)` still renders `resources/js/pages/Invoices/Index.tsx`, and `view("invoices.show", ...)` still renders `resources/views/invoices/show.html`, because Laravel resolves both names from your application's root directory when the handler runs.
+
+`npm run dev` watches the `crates` directory, so the server restarts when you save a file in any crate.
+
+<a name="testing-a-split-application"></a>
+### Testing a split application
+
+Keep your tests in the root `tests` directory. A test there creates the whole application, so it can send a request to a route that any crate defines:
+
+```rust
+// tests/billing.rs
+use app::models::Invoice;
+use laravel::testing::prelude::*;
+
+#[laravel::test]
+async fn invoices_are_listed(app: Application) -> laravel::Result<()> {
+    let invoice = Invoice::factory().create().await?;
+
+    app.get("/invoices").await.assert_ok().assert_see(invoice.number);
+
+    Ok(())
+}
+```
+
+A test may also use a feature crate's public items, such as a job that the test checks was dispatched. Import the job from the crate, as in `use billing::jobs::SendInvoice;`.
+
+`cargo test` runs the tests in the root `tests` directory. If a crate has unit tests of its own, `cargo test --workspace` runs those too.

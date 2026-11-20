@@ -745,6 +745,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_applications_other_crates_are_discovered_without_a_provider() {
+        let app = crate::Application::configure()
+            .replace_env(crate::config::Env::default())
+            .with_crates(crate::foundation::Crates::__new(vec!["example_package"]))
+            .with_services(|services| {
+                services.instance(Counter {
+                    calls: AtomicUsize::new(0),
+                });
+            })
+            .create();
+
+        app.scope(async || dispatch(DependencyEvent).await).await.unwrap();
+
+        assert_eq!(app.resolve::<Counter>().await.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn shutdown_allows_admitted_events_to_finish_and_rejects_new_work() {
         let finished = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());

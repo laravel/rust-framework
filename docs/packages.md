@@ -30,6 +30,8 @@ Packages are the main way to add features to Laravel. A package might be a clien
 
 Many crates, such as `reqwest` and `chrono`, work in any Rust program, and you add them to `Cargo.toml` as usual. This page covers the other kind: crates built for Laravel, which add configuration, services, routes, and views to an application. Such a package is an ordinary library crate that depends on Laravel and plugs into an application through a [service provider](#service-providers). Any application can install it by adding the crate and registering your provider.
 
+A package is for code that other applications install. If you'd like to split your own application into several crates so that it rebuilds faster, you don't need a service provider. To learn more, check out the directory structure guide's section on [splitting a large application into crates](structure.md#splitting-into-crates).
+
 The examples on this page build `example-package`, a package that serves inspiring quotes. It adds configuration, a service, routes, middleware, a view, and a stylesheet to the applications that install it.
 
 <a name="creating-a-package"></a>
