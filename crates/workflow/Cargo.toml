@@ -13,7 +13,6 @@ publish = ["pilot"]
 [lib]
 name = "laravel"
 doc = false
-doctest = false
 
 [features]
 # The stores' contract, for the database store's test in the `laravel-rust` package.
@@ -48,6 +47,9 @@ url = "2"
 uuid = { version = "1", default-features = false, features = ["std", "serde"] }
 
 [dev-dependencies]
+# The examples in this crate's docs use the whole framework, as an application does. `scripts/rustdoc` compiles them
+# against the facade.
+laravel_facade = { package = "laravel-rust", path = "../..", features = ["database-sqlite", "database-postgres", "database-mysql", "redis", "s3", "sqs", "ses", "opentelemetry"] }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["multipart"] }
 hex = "0.4"

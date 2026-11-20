@@ -196,7 +196,7 @@ pub struct PasswordTooLong;
 /// assert!(hash.as_str().starts_with("$2y$12$"));
 /// ```
 #[derive(Clone, PartialEq, Eq)]
-pub struct PasswordHash(pub String);
+pub struct PasswordHash(#[doc(hidden)] pub String);
 
 impl PasswordHash {
     /// The hash, as it's stored.

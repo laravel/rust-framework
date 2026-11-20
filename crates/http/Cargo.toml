@@ -13,7 +13,6 @@ publish = ["pilot"]
 [lib]
 name = "laravel"
 doc = false
-doctest = false
 
 [features]
 s3 = ["dep:aws-sdk-s3", "dep:aws-config", "dep:aws-smithy-http-client"]
@@ -88,6 +87,9 @@ laravel-vite-rust = { path = "../../../vite-rust", version = "0.1.0", registry =
 libc = "0.2"
 
 [dev-dependencies]
+# The examples in this crate's docs use the whole framework, as an application does. `scripts/rustdoc` compiles them
+# against the facade.
+laravel_facade = { package = "laravel-rust", path = "../..", features = ["database-sqlite", "database-postgres", "database-mysql", "redis", "s3", "sqs", "ses", "opentelemetry"] }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["multipart"] }
 hex = "0.4"

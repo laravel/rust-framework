@@ -1227,7 +1227,7 @@ impl Request {
     /// ```no_run
     /// # #[cfg(feature = "database")]
     /// # async fn update(request: laravel::http::Request, team_id: i64) -> laravel::Result<()> {
-    /// use laravel::validation::{Rule, Validate};
+    /// use laravel::validation::{DatabaseRules, Rule, Validate};
     ///
     /// #[derive(serde::Deserialize, Validate)]
     /// #[validate(anyone)]
