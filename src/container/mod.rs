@@ -56,6 +56,7 @@
 //!
 //! See the [service container guide](https://github.com/laravel/rust-framework/blob/1.x/docs/container.md).
 
+mod binding;
 mod callback;
 mod lazy;
 mod registrar;
@@ -378,6 +379,11 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for Inject<T> {
     }
 }
 
+/// Where the route handling a request was registered, which the error of an unregistered
+/// `Inject<T>` argument points to.
+#[derive(Clone, Copy)]
+pub(crate) struct RouteLocation(pub(crate) &'static Location<'static>);
+
 impl<S, T> FromRequestParts<S> for Inject<T>
 where
     S: Send + Sync,
@@ -390,12 +396,14 @@ where
             return Err(unregistered(type_name::<T>(), ""));
         };
 
-        services.resolve().await.map(Inject).map_err(|error| {
-            match parts.extensions.get::<crate::routing::CurrentRoute>() {
-                Some(route) if !services.is_registered(TypeId::of::<T>()) => error.at(route.location()),
+        services
+            .resolve()
+            .await
+            .map(Inject)
+            .map_err(|error| match parts.extensions.get::<RouteLocation>() {
+                Some(RouteLocation(location)) if !services.is_registered(TypeId::of::<T>()) => error.at(location),
                 _ => error,
-            }
-        })
+            })
     }
 }
 

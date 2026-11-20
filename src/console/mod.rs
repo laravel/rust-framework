@@ -55,6 +55,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Write;
+use std::sync::OnceLock;
 
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
@@ -226,7 +227,35 @@ pub trait Command: clap::Parser + Send + 'static {
 #[track_caller]
 #[must_use]
 pub fn commands() -> clap::Command {
-    Context::expect("laravel::console::commands()").console_definition()
+    let context = Context::expect("laravel::console::commands()");
+    let mut definition = context
+        .local::<Running>()
+        .definition
+        .get()
+        .cloned()
+        .unwrap_or_else(|| context.part::<Commands>().definition());
+    definition.build();
+
+    definition
+}
+
+/// The command a context runs: its console definition, with the binary name it was run with, and
+/// its span.
+#[derive(Default)]
+struct Running {
+    definition: OnceLock<clap::Command>,
+    span: OnceLock<tracing::Span>,
+}
+
+/// The span of the command `context` runs, or a disabled span when it runs none or the command is
+/// long-running.
+pub(crate) fn command_span(context: &Context) -> tracing::Span {
+    context
+        .local::<Running>()
+        .span
+        .get()
+        .cloned()
+        .unwrap_or_else(tracing::Span::none)
 }
 
 /// What a command function or a command struct's `handle` method may return.
@@ -530,11 +559,12 @@ impl Commands {
         definition.build();
 
         let context = Context::expect("console command execution");
-        context.set_console_definition(definition);
+        let running = context.local::<Running>();
+        let _ = running.definition.set(definition);
 
         if !registered.long_running {
-            context.set_command_span(tracing::info_span!(
-                target: crate::foundation::logging::COMMAND_TARGET,
+            let _ = running.span.set(tracing::info_span!(
+                target: crate::foundation::telemetry::COMMAND_TARGET,
                 "command",
                 command = %name,
                 otel.name = %name,
@@ -545,7 +575,7 @@ impl Commands {
 
         signals::SignalScope::new(console)
             .run((registered.run)(matches, app, console))
-            .instrument(context.command_span())
+            .instrument(command_span(&context))
             .await?
     }
 }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 
-use crate::http::IntoStatusCode;
+use crate::http::status::IntoStatusCode;
 
 /// A `Result` whose error renders as an HTTP response.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -61,6 +61,8 @@ pub struct Error {
     status: Option<StatusCode>,
     headers: Option<Box<HeaderMap>>,
     location: Option<&'static Location<'static>>,
+    /// Whether the error's message already says what its causes say, as a failed query's does.
+    states_its_causes: bool,
     pub(crate) trace: Option<Arc<backtrace::Backtrace>>,
 }
 
@@ -94,6 +96,7 @@ impl Error {
             status: None,
             headers: None,
             location: Some(Location::caller()),
+            states_its_causes: false,
             trace: crate::context::Context::current()
                 .filter(|context| context.config().app.debug)
                 .map(|_| Arc::new(backtrace::Backtrace::new_unresolved())),
@@ -154,7 +157,7 @@ impl Error {
     #[must_use]
     pub fn status(&self) -> StatusCode {
         self.status
-            .or_else(|| crate::exceptions::derived_status(self).map(|(status, _)| status))
+            .or_else(|| crate::exceptions::report::derived_status(self).map(|(status, _)| status))
             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
     }
 
@@ -275,6 +278,13 @@ impl Error {
         self
     }
 
+    /// Marks the error's message as stating its causes, so `{:#}` doesn't repeat them.
+    #[cfg(feature = "database")]
+    pub(crate) fn stating_its_causes(mut self) -> Self {
+        self.states_its_causes = true;
+        self
+    }
+
     pub(crate) fn without_location(mut self) -> Self {
         self.location = None;
         self.trace = None;
@@ -351,11 +361,7 @@ impl fmt::Display for Error {
             write!(f, "{context}: ")?;
         }
         // A failed query's message leads with the database's reason, which its causes only repeat...
-        #[cfg(feature = "database")]
-        let states_its_causes = self.inner.is::<crate::db::QueryError>();
-        #[cfg(not(feature = "database"))]
-        let states_its_causes = false;
-        if f.alternate() && !states_its_causes {
+        if f.alternate() && !self.states_its_causes {
             return f.write_str(&join_causes(self.inner.chain()));
         }
 
@@ -369,7 +375,7 @@ pub(crate) fn message(error: &(dyn StdError + 'static)) -> String {
     let message = error.to_string();
     #[cfg(feature = "database-postgres")]
     {
-        use crate::db::sqlx::{self, error::DatabaseError, postgres::PgDatabaseError};
+        use sqlx::{self, error::DatabaseError, postgres::PgDatabaseError};
 
         // A SQLx error's source is its boxed database error...
         let database = error
@@ -657,7 +663,7 @@ pub fn report(error: impl Into<Error>) {
 
     match crate::context::Context::current() {
         Some(context) => context.report(error),
-        None => crate::exceptions::log(&error, false),
+        None => crate::exceptions::report::log(&error, false),
     }
 }
 

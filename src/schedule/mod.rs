@@ -253,7 +253,7 @@ impl Schedule {
 
     pub(crate) fn check(&self, app: &App) -> Result<(), String> {
         for task in &self.tasks {
-            task.validate(&app.commands)
+            task.validate(app.part::<crate::console::Commands>())
                 .map_err(|error| format!("scheduled task `{}`: {error}", task.description))?;
             app.services.require(
                 &task.dependencies,

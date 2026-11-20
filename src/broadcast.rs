@@ -638,7 +638,7 @@ fn deliver(
                 )
             })
             .transpose()?;
-        if let Some(recording) = context.broadcast_fakes().active() {
+        if let Some(recording) = context.part::<crate::broadcast::Fakes>().active() {
             let record = Broadcasted {
                 name: message.name,
                 channels: message.channels,

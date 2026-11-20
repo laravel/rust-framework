@@ -203,7 +203,7 @@ impl Tick {
     }
 
     fn span(&self) -> tracing::Span {
-        tracing::info_span!(target: crate::foundation::logging::TICK_TARGET, "tick", tick = self.label())
+        tracing::info_span!(target: crate::foundation::telemetry::TICK_TARGET, "tick", tick = self.label())
     }
 }
 

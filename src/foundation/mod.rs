@@ -20,7 +20,8 @@ pub(crate) mod logging;
 pub(crate) mod opentelemetry;
 mod provider;
 pub(crate) mod reload;
-mod shutdown;
+pub(crate) mod shutdown;
+pub(crate) mod telemetry;
 
 use std::future::Future;
 use std::path::Path;
@@ -52,6 +53,7 @@ use crate::routing::assets::Assets;
 use crate::routing::{RouteTable, Routing, table};
 use crate::schedule::Schedule;
 use crate::task::Ticks;
+use crate::type_map::TypeMap;
 use crate::view::ViewConfig;
 
 /// A built application: its configuration, services, routes, and providers. Clones share them.
@@ -117,7 +119,7 @@ impl Application {
     /// build, or when the default cache store isn't defined after every
     /// provider and `booted` callback has run.
     pub async fn boot(&self) -> Result<()> {
-        self.shared.boot.run().await
+        self.shared.part::<Boot>().run().await
     }
 
     /// Run work inside the application, the way it runs a request.
@@ -236,7 +238,7 @@ impl Application {
     /// The application's routes.
     #[must_use]
     pub fn routes(&self) -> &RouteTable {
-        &self.shared.routes
+        self.shared.part()
     }
 
     /// The application's configuration.
@@ -255,7 +257,7 @@ impl Application {
 
     #[cfg(feature = "inertia")]
     pub(crate) fn head(&self) -> &HeadConfig {
-        &self.shared.head
+        self.shared.part()
     }
 
     #[cfg(test)]
@@ -291,7 +293,7 @@ impl Application {
     /// requests. Console commands run without checking them, so `migrate` works before the pages
     /// exist.
     pub(crate) fn check_auth_pages(&self) -> Result<(), StartupError> {
-        match self.shared.auth_problems.as_slice() {
+        match self.shared.part::<AuthProblems>().0.as_slice() {
             [] => Ok(()),
             problems => Err(StartupError::Auth(problems.to_vec())),
         }
@@ -1055,27 +1057,35 @@ fn assemble(
     .map_err(StartupError::Routes)?;
     auth_problems.extend(auth_pages.check_routes(&table));
 
-    let shared = Arc::new_cyclic(|shared| App {
-        commands,
-        routes: Arc::new(table),
-        services: Services::new(Weak::clone(shared), Arc::clone(&config), bindings),
-        boot: Arc::new(Boot::new(Weak::clone(shared), providers, booted)),
-        encrypter,
-        config,
-        views,
-        assets,
-        exceptions: handler,
-        head,
-        shutdown: Shutdown::new(),
-        clock: Clock::default(),
-        process_fakes: Arc::default(),
-        http_client_fakes: Arc::default(),
-        broadcast_fakes: Arc::default(),
-        feature_fakes: Arc::default(),
-        lottery_draws: crate::lottery::Draws::default(),
+    let shared = Arc::new_cyclic(|shared| {
+        let mut parts = TypeMap::default();
+        parts.insert(commands);
+        parts.insert(table);
+        parts.insert(Boot::new(Weak::clone(shared), providers, booted));
+        parts.insert(views);
+        parts.insert_shared(assets);
+        parts.insert(head);
+        parts.insert(crate::process::Fakes::default());
+        parts.insert(crate::http::client::Fakes::default());
+        parts.insert(crate::broadcast::Fakes::default());
+        parts.insert(crate::feature::Fakes::default());
         #[cfg(feature = "database")]
-        factories: crate::model::Factories::default(),
-        auth_problems,
+        parts.insert(crate::model::Factories::default());
+        parts.insert(AuthProblems(auth_problems));
+
+        App {
+            services: Services::new(Weak::clone(shared), Arc::clone(&config), bindings),
+            reporter: Arc::clone(handler.reporter()),
+            encrypter,
+            config,
+            shutdown: Shutdown::new(),
+            clock: Clock::default(),
+            lottery_draws: crate::lottery::Draws::default(),
+            parts: {
+                parts.insert_shared(handler);
+                parts
+            },
+        }
     });
     if let Some(factories) = cache {
         let manager = CacheManager::new(&shared.config.cache, factories, shared.services.container());
@@ -1121,6 +1131,10 @@ fn assemble(
         dotenv,
     })
 }
+
+/// The problems with the `#[laravel::auth::page(..)]` handlers, which stop the application from
+/// serving requests but not from running console commands.
+struct AuthProblems(Vec<String>);
 
 /// What the providers and the application registered, checked and ready to assemble.
 struct Registered {

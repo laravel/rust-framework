@@ -166,7 +166,7 @@ pub(super) fn framework() -> Providers {
     #[cfg(feature = "database")]
     providers.add(crate::db::DatabaseServiceProvider);
     #[cfg(feature = "redis")]
-    providers.add(crate::redis::RedisServiceProvider);
+    providers.add(RedisServiceProvider);
     providers.add(crate::cache::CacheServiceProvider);
     providers.add(crate::feature::FeatureServiceProvider);
     providers.add(crate::storage::web::StorageServiceProvider);
@@ -201,6 +201,16 @@ impl Providers {
 impl fmt::Debug for Providers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list().entries(self.names()).finish()
+    }
+}
+
+#[cfg(feature = "redis")]
+struct RedisServiceProvider;
+
+#[cfg(feature = "redis")]
+impl ServiceProvider for RedisServiceProvider {
+    fn register(&self, app: &mut Registrar) {
+        app.instance(crate::redis::RedisManager::new(&app.config().redis));
     }
 }
 

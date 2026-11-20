@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use http::{HeaderValue, Method, StatusCode, header};
 use tracing::Instrument;
 
-use super::logging::REQUEST_TARGET;
+use super::telemetry::REQUEST_TARGET;
 use crate::context::{App, Context, InContext, RequestState};
 use crate::exceptions::ResponseBoundary;
 use crate::http::RequestId;
@@ -40,7 +40,7 @@ pub(super) fn wrap(router: axum::Router, kernel: Kernel, boundary: ResponseBound
 }
 
 async fn with_services(mut request: axum::extract::Request, next: Next, app: Arc<App>) -> Response {
-    match app.boot.run().await {
+    match app.part::<super::Boot>().run().await {
         Ok(()) => {
             request.extensions_mut().insert(app.services.clone());
             next.run(request).await
@@ -82,7 +82,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
         url.scheme = origin.split_once("://").map(|(scheme, _)| scheme),
     );
     #[cfg(feature = "opentelemetry")]
-    super::opentelemetry::continue_trace(&span, request.headers());
+    super::telemetry::continue_trace(&span, request.headers());
 
     if let Some(RecordRoot(recorded)) = request.extensions().get::<RecordRoot>() {
         let _ = recorded.set(origin.clone());
@@ -135,7 +135,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     }
 
     let elapsed = started.elapsed();
-    let duration_ms = crate::foundation::logging::duration_ms(elapsed);
+    let duration_ms = crate::foundation::telemetry::duration_ms(elapsed);
     let elapsed = crate::console::theme::elapsed(elapsed);
 
     if is_health_check || is_reload_stream {
@@ -187,7 +187,7 @@ async fn trim_trailing_slashes(request: &mut axum::extract::Request, config: &cr
 }
 
 async fn health(app: &App) -> Response {
-    match app.boot.run().await {
+    match app.part::<super::Boot>().run().await {
         Ok(()) => Html(HEALTHY).into_response(),
         Err(error) => {
             tracing::error!(target: REQUEST_TARGET, %error, "the health check failed: the application can't boot");

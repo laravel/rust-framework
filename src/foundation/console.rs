@@ -113,13 +113,17 @@ impl Application {
                 let result = panic::catch(async {
                     self.boot().await?;
                     default_to_serve(&mut arguments);
-                    let code = self.shared.commands.run(self, program, arguments, console).await?;
+                    let code = self
+                        .shared
+                        .part::<crate::console::Commands>()
+                        .run(self, program, arguments, console)
+                        .await?;
                     console.ensure_written()?;
                     Ok(code)
                 })
                 .await;
 
-                let span = context.command_span().entered();
+                let span = crate::console::command_span(&context).entered();
                 let code = match result {
                     Ok(code) => code,
                     Err(error) => self.command_failed(&error, console),
@@ -129,9 +133,9 @@ impl Application {
                     span.record("otel.status_code", "error");
                 }
                 tracing::debug!(
-                    target: super::logging::COMMAND_TARGET,
+                    target: super::telemetry::COMMAND_TARGET,
                     exit_code = code,
-                    duration_ms = crate::foundation::logging::duration_ms(started.elapsed()),
+                    duration_ms = crate::foundation::telemetry::duration_ms(started.elapsed()),
                     "Command finished",
                 );
 
@@ -153,7 +157,7 @@ impl Application {
             return 141;
         }
 
-        self.shared.exceptions.report_for_console(error);
+        self.shared.reporter.report_for_console(error);
         console.error(clean(&format!("{error:#}")));
         1
     }
@@ -284,11 +288,11 @@ async fn finish(shared: &App, interrupted: impl Future<Output = ()>) {
         biased;
         () = shared.shutdown.background_finished() => true,
         () = tokio::time::sleep_until(deadline) => {
-            tracing::warn!(target: super::logging::COMMAND_TARGET, "Cutting off background work still in progress after {grace}");
+            tracing::warn!(target: super::telemetry::COMMAND_TARGET, "Cutting off background work still in progress after {grace}");
             false
         }
         () = interrupted => {
-            tracing::warn!(target: super::logging::COMMAND_TARGET, "Interrupted: cutting off background work still in progress");
+            tracing::warn!(target: super::telemetry::COMMAND_TARGET, "Interrupted: cutting off background work still in progress");
             false
         }
     };

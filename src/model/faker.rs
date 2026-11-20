@@ -66,7 +66,11 @@ impl Faker {
     #[track_caller]
     pub(crate) fn current() -> Self {
         Self {
-            unique: Arc::clone(&Context::expect("a model factory").factories().unique),
+            unique: Arc::clone(
+                &Context::expect("a model factory")
+                    .part::<crate::model::Factories>()
+                    .unique,
+            ),
         }
     }
 

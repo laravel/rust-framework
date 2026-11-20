@@ -51,9 +51,11 @@ where
 #[track_caller]
 pub(crate) fn route_to(handler: HandlerId, parameters: impl RouteParams) -> Result<String> {
     let context = Context::expect("laravel::url::route()");
-    let destination = context
-        .routes()
-        .destination(handler, parameters.into_params(), context.origin())?;
+    let destination = context.part::<crate::routing::RouteTable>().destination(
+        handler,
+        parameters.into_params(),
+        context.origin(),
+    )?;
 
     Ok(destination.url())
 }
@@ -132,7 +134,10 @@ pub fn vendor_asset(namespace: &str, path: &str) -> String {
         path.trim_start_matches('/')
     );
 
-    match context.assets().hash(namespace, path.trim_start_matches('/')) {
+    match context
+        .part::<crate::routing::assets::Assets>()
+        .hash(namespace, path.trim_start_matches('/'))
+    {
         Some(hash) => format!("{url}?id={hash}"),
         None => url,
     }

@@ -8,7 +8,7 @@ use super::drivers::MailerDefinition;
 use super::{Email, SentMessage};
 use crate::Result;
 use crate::container::LazyDriver;
-use crate::foundation::logging::MAIL_TARGET;
+use crate::foundation::telemetry::MAIL_TARGET;
 
 /// Sends rendered email through a provider: the contract behind every mailer.
 ///

@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use super::app::App;
 use super::{Env, Section, UnknownValue};
-use crate::cookie::SameSite;
+use crate::cookie::same_site::SameSite;
 use crate::lottery::Lottery;
 use crate::time::ExactDuration;
 

@@ -33,7 +33,7 @@ pub(crate) mod request_id;
 mod response;
 pub(crate) mod response_headers;
 pub mod sse;
-mod status;
+pub(crate) mod status;
 mod streamed;
 mod success;
 pub(crate) mod typed;

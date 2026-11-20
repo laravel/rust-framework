@@ -24,7 +24,7 @@ pub(super) fn route(name: &str, parameters: Rest<Value>, named: Kwargs) -> Resul
 
     let context = Context::expect("route()");
     let destination = context
-        .routes()
+        .part::<crate::routing::RouteTable>()
         .destination_named(name, params, context.origin())
         .map_err(|error| Error::new(ErrorKind::InvalidOperation, error.to_string()))?;
 

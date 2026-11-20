@@ -8,8 +8,8 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use futures_util::FutureExt;
-use futures_util::future::BoxFuture;
 
+use super::binding::{Binding, Factory, Kind, Lifetime};
 use super::{Container, Lazy};
 use crate::config::Config;
 use crate::console::Commands;
@@ -25,28 +25,6 @@ use crate::session::Drivers;
 use crate::task::Ticks;
 use crate::type_map::Erased;
 use crate::view::ViewConfig;
-
-pub(super) type Factory = Arc<dyn Fn(Container) -> BoxFuture<'static, Result<Erased>> + Send + Sync>;
-
-pub(super) enum Kind {
-    Instance(Erased),
-    Singleton(Factory, Lazy<Erased>),
-    Transient(Factory),
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Lifetime {
-    Singleton,
-    Transient,
-}
-
-pub(crate) struct Binding {
-    pub(super) type_id: TypeId,
-    pub(super) name: &'static str,
-    /// The provider that registered it, or `None` for the application.
-    pub(super) provider: Option<&'static str>,
-    pub(super) kind: Kind,
-}
 
 /// Registers services and subsystem definitions, such as routes, commands, and drivers.
 ///

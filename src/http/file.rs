@@ -8,8 +8,8 @@ use http::{HeaderValue, Method, header};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
-use super::request::config_of;
 use super::response_headers::PendingHeaders;
+use crate::config::section::config_of;
 
 /// A file from disk, as a response. Its content type comes from its
 /// extension, and it supports conditional and range requests, so browsers

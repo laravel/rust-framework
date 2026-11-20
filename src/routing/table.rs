@@ -137,10 +137,6 @@ impl CurrentRoute {
             .find(|(parameter, _)| parameter == name)
             .map(|(_, field)| field.as_str())
     }
-
-    pub(crate) fn location(&self) -> &'static Location<'static> {
-        self.route.location
-    }
 }
 
 /// A route as `route:list` lists it, from [`RouteTable`].
@@ -736,11 +732,12 @@ async fn with_current_route(
     span.record("route", route.uri.as_str());
     span.record("http.route", route.uri.as_str());
     #[cfg(feature = "opentelemetry")]
-    crate::foundation::opentelemetry::rename(&span, format!("{} {}", parts.method, route.uri));
+    crate::foundation::telemetry::rename(&span, format!("{} {}", parts.method, route.uri));
     // Before the route's middleware run, so pages and errors they render see the route's metadata...
     if let (Some(head), Some(context)) = (&route.head, Context::current()) {
-        context.change_head(|request| request.route = Some(Arc::clone(head)));
+        crate::head::change(&context, |request| request.route = Some(Arc::clone(head)));
     }
+    parts.extensions.insert(crate::container::RouteLocation(route.location));
     parts.extensions.insert(CurrentRoute { route, params });
     if !limits.is_empty() {
         parts.extensions.insert(RouteLimits(limits));

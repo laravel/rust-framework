@@ -121,7 +121,10 @@ fn sign_route(
         params.named.push((EXPIRES.to_owned(), Box::new(unix_seconds(expires))));
     }
 
-    let Destination { origin, path } = context.routes().destination(handler, params, context.origin())?;
+    let Destination { origin, path } =
+        context
+            .part::<crate::routing::RouteTable>()
+            .destination(handler, params, context.origin())?;
     sign_path(&context.config().app, &origin, &path)
 }
 

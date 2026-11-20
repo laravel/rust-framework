@@ -45,13 +45,14 @@
 //!
 //! [mail guide]: https://github.com/laravel/rust-framework/blob/1.x/docs/mail.md
 
-mod address;
+pub(crate) mod address;
 mod attachment;
 mod drivers;
 mod email;
 mod fake;
 mod message;
 mod pending;
+mod recipients;
 pub mod resend;
 #[cfg(feature = "ses")]
 mod ses;
@@ -67,13 +68,14 @@ use crate::config::mail::{Mail as MailConfig, MailerConfig};
 use crate::container::{Container, Inject};
 use crate::context::Context;
 
-pub use self::address::{Address, Recipients};
+pub use self::address::Address;
 pub use self::attachment::Attachment;
 pub(crate) use self::drivers::Factories;
 pub use self::drivers::{Drivers, MailerDefinition};
 pub use self::email::{Email, SentMessage, TransportOption};
 pub use self::fake::{MailFake, QueuedEmail, SentEmail, fake};
 pub use self::message::{Body, Mailable, Message};
+pub use self::recipients::Recipients;
 
 pub(crate) use self::fake::Built;
 pub use self::pending::{PendingMail, PendingQueue, PendingSend};

@@ -1,7 +1,7 @@
 use std::error::Error as StdError;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, FromRequest, OriginalUri};
@@ -17,6 +17,7 @@ use sync_wrapper::SyncWrapper;
 use super::input::{self, Transforms};
 use super::upload::{self, Files, UploadedFile};
 use crate::config::Config;
+use crate::config::section::config_of;
 use crate::crypt::Encrypter;
 use crate::error::{Error, Result};
 use crate::http::middleware::{TrustedClient, limits};
@@ -26,13 +27,6 @@ use crate::str::Str;
 use crate::url::InvalidSignature;
 use crate::validation::messages::Message;
 use crate::validation::{InvalidInput, PASSWORD_FIELDS};
-
-static DEFAULT_CONFIG: LazyLock<Arc<Config>> = LazyLock::new(Arc::default);
-
-/// The configuration of the application handling a request.
-pub fn config_of(extensions: &http::Extensions) -> &Arc<Config> {
-    extensions.get::<Arc<Config>>().unwrap_or(&DEFAULT_CONFIG)
-}
 
 /// An incoming request: its URL, headers, cookies, input, uploaded files, session, and route.
 ///

@@ -279,10 +279,10 @@ impl Client {
             server.port = url.port_or_known_default().map(i64::from),
         );
         #[cfg(feature = "opentelemetry")]
-        crate::foundation::opentelemetry::propagate(&span, &mut request.head.headers);
+        crate::foundation::telemetry::propagate(&span, &mut request.head.headers);
 
         let outcome = request
-            .send(self, context.http_client_fakes())
+            .send(self, context.part::<crate::http::client::Fakes>())
             .instrument(span.clone())
             .await;
         if outcome.as_ref().map_or(true, StreamedResponse::failed) {

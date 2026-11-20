@@ -2,19 +2,25 @@ use std::any::{Any, TypeId, type_name};
 use std::fmt;
 use std::ops::Deref;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use axum::extract::FromRequestParts;
 use http::request::Parts;
 
 use crate::error::Error;
-use crate::http::request::config_of;
 
 use super::{Config, Env};
 use crate::type_map::TypeMap;
 
 pub(super) type Sections = TypeMap;
+
+static DEFAULT_CONFIG: LazyLock<Arc<Config>> = LazyLock::new(Arc::default);
+
+/// The configuration of the application handling a request.
+pub(crate) fn config_of(extensions: &http::Extensions) -> &Arc<Config> {
+    extensions.get::<Arc<Config>>().unwrap_or(&DEFAULT_CONFIG)
+}
 
 /// A config section as a handler argument: one of the application's own, or one of the
 /// framework's, such as [`App`](super::app::App).

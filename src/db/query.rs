@@ -272,7 +272,7 @@ impl<'c, DB: Backend> Query<'c, DB> {
             Driver::Sqlite => "sqlite",
         };
         let span = tracing::debug_span!(
-            target: crate::foundation::logging::DB_TARGET,
+            target: crate::foundation::telemetry::DB_TARGET,
             "db_query",
             otel.name = system,
             otel.kind = "client",

@@ -355,9 +355,25 @@ impl From<Channel> for LiveChannel {
     }
 }
 
+/// The Inertia instance of the request a context belongs to, while Inertia's middleware runs.
+#[derive(Default)]
+struct Current(Mutex<Option<Inertia>>);
+
+fn bound(context: &Context) -> Option<Inertia> {
+    let current = context.request_local::<Current>()?;
+
+    current.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+fn bind(context: &Context, inertia: Option<Inertia>) {
+    if let Some(current) = context.request_local::<Current>() {
+        *current.0.lock().unwrap_or_else(PoisonError::into_inner) = inertia;
+    }
+}
+
 #[track_caller]
 fn current(helper: &str) -> Result<Inertia> {
-    Context::expect(helper).inertia().ok_or_else(|| {
+    bound(&Context::expect(helper)).ok_or_else(|| {
         crate::error::fail(format!(
             "`{helper}` needs Inertia's middleware: use it in routes of the `web` group, which has it"
         ))
@@ -406,7 +422,7 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
                         .cloned()
                         .expect("InertiaLayer installs Inertia before calling its handler");
                     if let Some(context) = Context::current() {
-                        context.set_inertia(Some(inertia.clone()));
+                        bind(&context, Some(inertia.clone()));
                         share_head(&inertia, &context, false);
                     }
 
@@ -439,7 +455,7 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
             )
             .await;
         if let Some(context) = Context::current() {
-            context.set_inertia(None);
+            bind(&context, None);
         }
 
         // Inertia's root view can't return an error, so defer failures to the normal exception boundary...
@@ -470,7 +486,7 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
 /// render, since Inertia's client adds the head prop's strings to the document head as markup.
 /// An error page, which `rescue` renders, takes the head over such a prop instead, so it renders.
 fn share_head(inertia: &Inertia, context: &Context, rescue: bool) {
-    let name = context.head_config().inertia_prop_name().to_owned();
+    let name = context.part::<crate::head::HeadConfig>().inertia_prop_name().to_owned();
 
     inertia.before_render(move |shared, page| {
         if !rescue {
@@ -529,7 +545,9 @@ async fn render_prop_failure<M: Middleware>(
         share_head(inertia, &context, true);
     }
 
-    context.exceptions().respond(error, &request)
+    context
+        .part::<crate::exceptions::ExceptionHandler>()
+        .respond(error, &request)
 }
 
 struct AppRootView<M> {

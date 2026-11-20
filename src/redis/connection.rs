@@ -351,7 +351,7 @@ impl Connection {
     /// named by the command, such as `GET`. Arguments are left out, since they may hold secrets.
     fn span(&self, cmd: Option<&Cmd>) -> tracing::Span {
         let span = tracing::debug_span!(
-            target: crate::foundation::logging::REDIS_TARGET,
+            target: crate::foundation::telemetry::REDIS_TARGET,
             "redis",
             otel.name = tracing::field::Empty,
             otel.kind = "client",
@@ -370,15 +370,15 @@ impl Connection {
     /// Log a command, or a pipeline when there's no command, at `debug`. Arguments are left out, since they may
     /// hold secrets.
     fn log(&self, cmd: Option<&Cmd>, commands: usize, error: impl FnOnce() -> Option<String>, started: Instant) {
-        if !tracing::enabled!(target: crate::foundation::logging::REDIS_TARGET, tracing::Level::DEBUG) {
+        if !tracing::enabled!(target: crate::foundation::telemetry::REDIS_TARGET, tracing::Level::DEBUG) {
             return;
         }
 
         let command = cmd.map_or_else(|| "PIPELINE".to_owned(), command_name);
-        let duration_ms = crate::foundation::logging::duration_ms(started.elapsed());
+        let duration_ms = crate::foundation::telemetry::duration_ms(started.elapsed());
         match error() {
             None => tracing::debug!(
-                target: crate::foundation::logging::REDIS_TARGET,
+                target: crate::foundation::telemetry::REDIS_TARGET,
                 connection = %self.0.name,
                 command,
                 commands,
@@ -386,7 +386,7 @@ impl Connection {
                 "Redis command executed",
             ),
             Some(error) => tracing::debug!(
-                target: crate::foundation::logging::REDIS_TARGET,
+                target: crate::foundation::telemetry::REDIS_TARGET,
                 connection = %self.0.name,
                 command,
                 commands,

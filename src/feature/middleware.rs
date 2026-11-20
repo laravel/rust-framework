@@ -194,7 +194,7 @@ impl<U: Authenticatable> Middleware for ShareFeatures<U> {
         let externals = check::externals(&[check::key_of(user.as_ref()), ().feature_key()]).await?;
         let features = check::values(registered(user.as_ref()).chain(registered(Some(&()))), externals).await?;
         Context::expect("laravel::feature::ShareFeatures")
-            .shared_features()
+            .local::<crate::feature::Shared>()
             .publish(features);
 
         Ok(next.run(request).await)
@@ -226,7 +226,7 @@ impl Shared {
 #[cfg(feature = "minijinja")]
 pub(crate) fn shared(name: &str) -> std::result::Result<Json, String> {
     let features = Context::current()
-        .and_then(|context| context.shared_features().get())
+        .and_then(|context| context.local::<crate::feature::Shared>().get())
         .ok_or_else(|| {
             "`feature()` reads the features `ShareFeatures` shares: add `ShareFeatures::<User>::new()` to the `web` group"
                 .to_owned()

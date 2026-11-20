@@ -31,8 +31,7 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::Result;
 use crate::config::redis::{ConnectionConfig, Redis as RedisConfig};
-use crate::container::{Inject, Registrar};
-use crate::foundation::ServiceProvider;
+use crate::container::Inject;
 
 pub use self::connection::Connection;
 pub use self::message::Message;
@@ -188,14 +187,6 @@ pub(crate) fn milliseconds(lifetime: std::time::Duration) -> u64 {
     u64::try_from(lifetime.as_millis())
         .unwrap_or(u64::MAX)
         .clamp(1, LONGEST)
-}
-
-pub(crate) struct RedisServiceProvider;
-
-impl ServiceProvider for RedisServiceProvider {
-    fn register(&self, app: &mut Registrar) {
-        app.instance(RedisManager::new(&app.config().redis));
-    }
 }
 
 #[cfg(test)]

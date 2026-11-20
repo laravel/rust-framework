@@ -48,6 +48,7 @@ use crate::config::social::{Credentials, Social};
 use crate::context::Context;
 use crate::http::Redirect;
 use crate::http::client::Client;
+use crate::session::Session;
 use crate::time::Timestamp;
 
 static CLIENT: LazyLock<Client> = LazyLock::new(Client::for_provider);
@@ -271,8 +272,8 @@ impl PendingRedirect {
         }
 
         let social = &context.config().social;
-        let credentials = social.credentials(provider).ok_or_else(|| not_configured(provider))?;
-        let session = context.session().ok_or_else(|| {
+        let credentials = credentials(social, provider).ok_or_else(|| not_configured(provider))?;
+        let session = Session::of(&context).ok_or_else(|| {
             crate::error::fail("social login needs a session: use it in routes of the `web` group, which start one")
         })?;
         let login = PendingLogin {
@@ -342,10 +343,7 @@ pub async fn user(provider: Provider) -> Result<User, Error> {
     }
 
     let config = context.config();
-    let credentials = config
-        .social
-        .credentials(provider)
-        .ok_or_else(|| not_configured(provider))?;
+    let credentials = credentials(&config.social, provider).ok_or_else(|| not_configured(provider))?;
     let (login, code) = callback(&context, provider)?;
 
     let response = exchange(provider, &config.social, credentials, &login, &code).await?;
@@ -355,11 +353,11 @@ pub async fn user(provider: Provider) -> Result<User, Error> {
 /// Check the callback's query against the session's pending login, which it pulls so each state
 /// works once, and return the login with the callback's code.
 fn callback(context: &Context, provider: Provider) -> Result<(PendingLogin, String), Error> {
-    let Some(session) = context.session() else {
+    let Some(session) = Session::of(&context) else {
         panic!("social login needs a session: use it in routes of the `web` group, which start one");
     };
     let login: Option<PendingLogin> = session.pull(&session_key(provider));
-    let query: HashMap<String, String> = context.page().map_or_else(HashMap::new, |(_, query)| {
+    let query: HashMap<String, String> = context.request_url().map_or_else(HashMap::new, |(_, _, query)| {
         url::form_urlencoded::parse(query.as_bytes()).into_owned().collect()
     });
 
@@ -479,6 +477,17 @@ struct PendingLogin {
     state: String,
     verifier: String,
     callback_url: String,
+}
+
+fn credentials(
+    social: &crate::config::social::Social,
+    provider: Provider,
+) -> Option<&crate::config::social::Credentials> {
+    match provider {
+        Provider::Google => social.google.as_ref(),
+        Provider::GitHub => social.github.as_ref(),
+        Provider::Microsoft => social.microsoft.as_ref(),
+    }
 }
 
 fn not_configured(provider: Provider) -> Error {

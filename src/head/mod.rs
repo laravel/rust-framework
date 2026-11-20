@@ -43,6 +43,8 @@ mod resolve;
 pub mod schema;
 mod testing;
 
+use std::sync::{Mutex, PoisonError};
+
 use indexmap::IndexMap;
 
 pub use self::config::HeadConfig;
@@ -476,7 +478,7 @@ pub fn merge(head: impl Into<Head>) {
     // The conversion is application code, so it runs before the head's lock is taken...
     let head = head.into();
 
-    let merged = context.change_head(|request| {
+    let merged = change(&context, |request| {
         let runtime = std::mem::take(&mut request.runtime);
         request.runtime = runtime.overlay(head);
     });
@@ -522,16 +524,31 @@ pub(crate) fn inertia_head(keyed: &[String], ssr: &[String]) -> String {
     elements.join("\n")
 }
 
+/// Changes the head of the request `context` belongs to, and returns whether it belongs to one.
+pub(crate) fn change(context: &Context, change: impl FnOnce(&mut RequestHead)) -> bool {
+    let Some(head) = context.request_local::<Mutex<RequestHead>>() else {
+        return false;
+    };
+
+    change(&mut head.lock().unwrap_or_else(PoisonError::into_inner));
+    true
+}
+
 fn document(context: &Context) -> Result<Document> {
-    let request = context.head_snapshot().unwrap_or_default();
-    let page = context.page();
+    let request = context
+        .request_local::<Mutex<RequestHead>>()
+        .map(|head| head.lock().unwrap_or_else(PoisonError::into_inner).clone())
+        .unwrap_or_default();
+    let page = context
+        .request_url()
+        .map(|(origin, path, query)| (crate::routing::url::join(origin, path), query));
     let urls = Urls {
         origin: context.origin(),
         page: page.as_ref().map(|(url, query)| Page { url, query }),
     };
     let config = context.config();
 
-    let resolved = resolve::resolve(context.head_config(), &config.app.name, request);
+    let resolved = resolve::resolve(context.part::<crate::head::HeadConfig>(), &config.app.name, request);
     let (document, problems) = render::render(&resolved, &urls);
 
     for problem in problems {

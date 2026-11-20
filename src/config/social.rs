@@ -4,7 +4,6 @@
 use std::fmt;
 
 use super::Env;
-use crate::auth::social::Provider;
 
 /// Social login: each provider's OAuth client, and the Microsoft tenant users log in through.
 ///
@@ -63,14 +62,6 @@ impl Social {
             github: Credentials::from_env(env, "GITHUB"),
             microsoft: Credentials::from_env(env, "MICROSOFT"),
             microsoft_tenant: env.get("MICROSOFT_TENANT").unwrap_or_else(|| "common".to_owned()),
-        }
-    }
-
-    pub(crate) fn credentials(&self, provider: Provider) -> Option<&Credentials> {
-        match provider {
-            Provider::Google => self.google.as_ref(),
-            Provider::GitHub => self.github.as_ref(),
-            Provider::Microsoft => self.microsoft.as_ref(),
         }
     }
 }

@@ -15,7 +15,7 @@ use super::{Email, MailManager, Mailable, Recipients, SentMessage};
 use crate::Result;
 use crate::context::Context;
 use crate::foundation::Background;
-use crate::foundation::logging::MAIL_TARGET;
+use crate::foundation::telemetry::MAIL_TARGET;
 use crate::queue::{Attempt, Job, JobOptions, Placement, delivery};
 use crate::time::Moment;
 

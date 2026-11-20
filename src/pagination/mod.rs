@@ -161,9 +161,9 @@ impl Urls {
     /// URLs from the current request's URL, or from the application's URL outside a request.
     fn current(name: &str) -> Self {
         let context = Context::current();
-        let (path, request_query) = match context.as_ref().and_then(Context::page) {
-            Some((url, query)) => (
-                url,
+        let (path, request_query) = match context.as_ref().and_then(Context::request_url) {
+            Some((origin, path, query)) => (
+                crate::routing::url::join(origin, path),
                 serde_urlencoded::from_str::<Vec<(String, String)>>(query).unwrap_or_default(),
             ),
             None => (context.as_ref().map_or("/", Context::origin).to_owned(), Vec::new()),

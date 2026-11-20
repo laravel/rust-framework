@@ -47,7 +47,7 @@ mod jinja;
 use std::borrow::Cow;
 use std::fmt;
 use std::panic::Location;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::http::{IntoResponse, Response};
 #[cfg(feature = "minijinja")]
@@ -112,7 +112,7 @@ pub fn view(name: impl Into<String>, data: impl IntoViewData) -> View {
 #[track_caller]
 pub fn exists(name: &str) -> bool {
     Context::expect("laravel::view::exists()")
-        .views()
+        .part::<crate::view::Views>()
         .finder
         .find(name)
         .is_ok()
@@ -237,8 +237,8 @@ impl View {
     #[track_caller]
     pub fn render(&self) -> Result<Html> {
         let context = Context::expect("laravel::view()");
-        let session = context.session();
-        let shared = context.view_data();
+        let session = Session::of(&context);
+        let shared = shared(&context);
 
         // Point every failure at the `view()` call that made the view, not at the framework...
         request_data(&shared, session.as_ref())
@@ -262,7 +262,7 @@ impl View {
         request: &Map<String, Value>,
         session: Option<&Session>,
     ) -> Result<Html> {
-        let views = context.views();
+        let views = context.part::<crate::view::Views>();
         let data = self.data.values()?;
         let (file, engine) = views.find(&self.name)?;
 
@@ -285,7 +285,7 @@ impl View {
         tracing::debug!(
             target: "laravel::view",
             view = %self.name,
-            duration_ms = crate::foundation::logging::duration_ms(started.elapsed()),
+            duration_ms = crate::foundation::telemetry::duration_ms(started.elapsed()),
             "View rendered",
         );
 
@@ -507,7 +507,27 @@ pub mod __private {
 /// Panics outside of the application.
 #[track_caller]
 pub fn share(name: &str, value: impl Serialize) {
-    Context::expect("laravel::view::share()").share_with_views(name, value);
+    let context = Context::expect("laravel::view::share()");
+    // Serialize before locking because serialization may share data itself...
+    let value = serde_json::to_value(value);
+
+    let shared = context.local::<Shared>();
+    let mut data = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+    Arc::make_mut(&mut data).insert_serialized(name.to_owned(), value);
+}
+
+/// The data a context shares with every view it renders.
+#[derive(Default)]
+struct Shared(Mutex<Arc<ViewData>>);
+
+fn shared(context: &Context) -> Arc<ViewData> {
+    Arc::clone(
+        &context
+            .local::<Shared>()
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+    )
 }
 
 /// The `<script>` and `<link>` tags for Vite entry points, such as

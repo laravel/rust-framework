@@ -37,7 +37,7 @@ use tracing::Instrument;
 use crate::Result;
 use crate::config::Config;
 use crate::config::sms::SenderConfig;
-use crate::foundation::logging::SMS_TARGET;
+use crate::foundation::telemetry::SMS_TARGET;
 
 pub(crate) use self::fake::Fakes;
 pub use self::fake::{QueuedSms, SmsFake, fake};

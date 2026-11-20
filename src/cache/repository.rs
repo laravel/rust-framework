@@ -13,9 +13,9 @@ use super::store::ErasedStore;
 use crate::clock::exact_duration;
 use crate::context::Context;
 use crate::error::{Error, Result};
-use crate::foundation::logging::duration_ms;
+use crate::foundation::telemetry::duration_ms;
 
-const TARGET: &str = crate::foundation::logging::CACHE_TARGET;
+const TARGET: &str = crate::foundation::telemetry::CACHE_TARGET;
 
 /// One named cache store, with typed values. [`laravel::cache::store`](super::store) returns it.
 ///
@@ -632,7 +632,7 @@ impl Repository {
         let context = context();
         let started = Instant::now();
         self.store.flush().instrument(self.span("cache.flush", None)).await?;
-        context.cache_memos().clear(self.id);
+        context.local::<crate::cache::Memos>().clear(self.id);
 
         tracing::debug!(
             target: TARGET,
@@ -710,7 +710,7 @@ impl Repository {
         let memos = self.memos(context());
         if let Some(value) = memos
             .as_ref()
-            .and_then(|context| context.cache_memos().get(self.id, &prefixed))
+            .and_then(|context| context.local::<crate::cache::Memos>().get(self.id, &prefixed))
         {
             return Ok(value);
         }
@@ -722,7 +722,9 @@ impl Repository {
         self.retrieved(key, value.is_some(), started.elapsed());
 
         if let Some(context) = memos {
-            context.cache_memos().remember(self.id, prefixed, value.clone());
+            context
+                .local::<crate::cache::Memos>()
+                .remember(self.id, prefixed, value.clone());
         }
 
         Ok(value)
@@ -736,7 +738,7 @@ impl Repository {
             .map(|key| {
                 memos
                     .as_ref()
-                    .and_then(|context| context.cache_memos().get(self.id, key))
+                    .and_then(|context| context.local::<crate::cache::Memos>().get(self.id, key))
             })
             .collect();
 
@@ -757,7 +759,7 @@ impl Repository {
                 }
                 if let Some(context) = &memos {
                     context
-                        .cache_memos()
+                        .local::<crate::cache::Memos>()
                         .remember(self.id, prefixed[index].clone(), value.clone());
                 }
                 values[index] = Some(value);
@@ -772,7 +774,7 @@ impl Repository {
     }
 
     fn forget_memoized<'a>(&self, context: &Context, keys: impl IntoIterator<Item = &'a str>) {
-        context.cache_memos().forget(self.id, keys);
+        context.local::<crate::cache::Memos>().forget(self.id, keys);
     }
 
     fn span(&self, operation: &'static str, key: Option<&str>) -> tracing::Span {

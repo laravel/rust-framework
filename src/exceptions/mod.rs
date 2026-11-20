@@ -57,6 +57,7 @@
 mod boundary;
 mod page;
 pub(crate) mod panic;
+pub(crate) mod report;
 
 use std::error::Error as StdError;
 use std::fmt;
@@ -113,26 +114,11 @@ pub(crate) use self::boundary::ResponseBoundary;
 /// ```
 pub use laravel_rust_macros::Status;
 
-#[doc(hidden)]
-#[derive(Debug)]
-pub struct __Status {
-    pub of: fn(&Error) -> Option<(StatusCode, &(dyn StdError + 'static))>,
-}
-inventory::collect!(__Status);
-
-/// The status an error's type derives with `#[status(..)]`, and the error of that type.
-pub(crate) fn derived_status(error: &Error) -> Option<(StatusCode, &(dyn StdError + 'static))> {
-    inventory::iter::<__Status>
-        .into_iter()
-        .find_map(|status| (status.of)(error))
-}
+pub use self::report::__Status;
+use self::report::{Find, Matches, Report};
+pub(crate) use self::report::{RecordReports, Reporter};
 
 type Renderer = Arc<dyn Fn(&Error, &Request, StatusCode) -> Option<Response> + Send + Sync>;
-type Reporter = Arc<dyn Fn(&Error) + Send + Sync>;
-/// Whether an error is of a type, as [`Error::is`] tells.
-type Matches = fn(&Error) -> bool;
-/// The error of a type inside an error, as [`Error::downcast_ref`] finds it.
-type Find = fn(&Error) -> Option<&(dyn StdError + 'static)>;
 type Responder = Arc<dyn Fn(crate::http::Response, &Error, &Request) -> crate::http::Response + Send + Sync>;
 
 /// How the application reports and renders errors, configured with
@@ -172,7 +158,7 @@ type Responder = Arc<dyn Fn(crate::http::Response, &Error, &Request) -> crate::h
 pub struct Exceptions {
     statuses: Vec<(Find, StatusCode)>,
     renderers: Vec<Renderer>,
-    reporters: Vec<Reporter>,
+    reporters: Vec<Report>,
     ignored: Vec<Matches>,
     responders: Vec<Responder>,
     dont_flash: Vec<String>,
@@ -381,12 +367,28 @@ impl fmt::Debug for Exceptions {
 #[derive(Debug)]
 pub(crate) struct ExceptionHandler {
     exceptions: Exceptions,
+    reporter: Arc<Reporter>,
     debug: bool,
 }
 
 impl ExceptionHandler {
-    pub(crate) const fn new(exceptions: Exceptions, debug: bool) -> Self {
-        Self { exceptions, debug }
+    pub(crate) fn new(mut exceptions: Exceptions, debug: bool) -> Self {
+        let reporter = Arc::new(Reporter::new(
+            std::mem::take(&mut exceptions.statuses),
+            std::mem::take(&mut exceptions.ignored),
+            std::mem::take(&mut exceptions.reporters),
+        ));
+
+        Self {
+            exceptions,
+            reporter,
+            debug,
+        }
+    }
+
+    /// The half of the handler that reports errors, which the context shares.
+    pub(crate) fn reporter(&self) -> &Arc<Reporter> {
+        &self.reporter
     }
 
     pub(crate) fn dont_flash(&self) -> &[String] {
@@ -394,9 +396,9 @@ impl ExceptionHandler {
     }
 
     pub(crate) fn respond(&self, error: Error, request: &Request) -> Response {
-        let (status, cause) = self.status_of(&error);
+        let (status, cause) = self.reporter.status_of(&error);
         record_status(status);
-        let reported = self.report_with(&error, status, false);
+        let reported = self.reporter.report_with(&error, status, false);
 
         let rendered = self
             .exceptions
@@ -433,16 +435,16 @@ impl ExceptionHandler {
     }
 
     pub(super) fn render_failed_renderer(&self, failed: &Error, request: &Request) -> Response {
-        let (status, cause) = self.status_of(failed);
+        let (status, cause) = self.reporter.status_of(failed);
         record_status(status);
-        self.report_with(failed, status, false);
+        self.reporter.report_with(failed, status, false);
 
         self.render(failed, status, cause, request)
     }
 
     pub(crate) fn render_panic(&self, panic: Error, request: &Request) -> Response {
         let status = StatusCode::INTERNAL_SERVER_ERROR;
-        let reported = self.report_with(&panic, status, false);
+        let reported = self.reporter.report_with(&panic, status, false);
 
         let mut response = if self.debug {
             (status, axum::Json(json!({ "message": panic.to_string() }))).into_response()
@@ -456,47 +458,6 @@ impl ExceptionHandler {
             reported,
         });
         response
-    }
-
-    /// The status the error responds with, and the error whose type gave it, when its type did.
-    fn status_of<'e>(&self, error: &'e Error) -> (StatusCode, Option<&'e (dyn StdError + 'static)>) {
-        if let Some(status) = error.given_status() {
-            return (status, None);
-        }
-
-        self.exceptions
-            .statuses
-            .iter()
-            .rev()
-            .find_map(|(find, status)| Some((*status, find(error)?)))
-            .or_else(|| derived_status(error))
-            .map_or((StatusCode::INTERNAL_SERVER_ERROR, None), |(status, cause)| {
-                (status, Some(cause))
-            })
-    }
-
-    fn report_with(&self, error: &Error, status: StatusCode, console_rendered: bool) -> bool {
-        if !status.is_server_error() || self.exceptions.ignored.iter().any(|ignored| ignored(error)) {
-            return false;
-        }
-
-        for report in &self.exceptions.reporters {
-            // A reporter's panic would escape every error boundary, so log it instead...
-            if let Err(panicked) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| report(error))) {
-                log(&panic::into_error(&*panicked), false);
-            }
-        }
-        log(error, console_rendered);
-
-        true
-    }
-
-    pub(crate) fn report(&self, error: &Error) -> bool {
-        self.report_with(error, self.status_of(error).0, false)
-    }
-
-    pub(crate) fn report_for_console(&self, error: &Error) {
-        self.report_with(error, self.status_of(error).0, true);
     }
 
     fn render(
@@ -562,7 +523,7 @@ impl ExceptionHandler {
 /// Give the request's head the error page's metadata, whichever renderer draws the page.
 fn record_status(status: StatusCode) {
     if let Some(context) = crate::context::Context::current() {
-        context.change_head(|request| request.status = Some(status));
+        crate::head::change(&context, |request| request.status = Some(status));
     }
 }
 
@@ -574,18 +535,6 @@ fn origin(error: &Error) -> Option<(&str, u32)> {
     let location = error.downcast_ref::<panic::Panic>()?.location()?;
 
     Some((&location.file, location.line))
-}
-
-pub(crate) fn log(error: &Error, console_rendered: bool) {
-    let causes: Vec<String> = error.chain().skip(1).map(crate::error::message).collect();
-    tracing::error!(
-        error = %error,
-        r#type = error.type_name(),
-        location = error.location().map(tracing::field::display),
-        ?causes,
-        console_rendered,
-        "error reported"
-    );
 }
 
 fn error_view(status: StatusCode, message: &str) -> Option<crate::view::Html> {
@@ -616,10 +565,6 @@ pub(crate) struct Handled {
     pub(crate) error: Arc<Error>,
     pub(crate) reported: bool,
 }
-
-// Not `Debug`, since formatting the reports under their lock would format application errors...
-#[derive(Clone, Default)]
-pub(crate) struct RecordReports(pub(crate) Arc<std::sync::Mutex<Vec<Arc<Error>>>>);
 
 pub(super) fn append_missing(headers: &HeaderMap, response: &mut HeaderMap, skipped: &[HeaderName]) {
     for name in headers.keys() {

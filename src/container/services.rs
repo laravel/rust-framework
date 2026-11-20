@@ -8,7 +8,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
-use super::registrar::{Binding, Factory, Kind, Lifetime};
+use super::binding::{Binding, Factory, Kind, Lifetime};
 use super::{Requirement, unregistered};
 use crate::config::Config;
 use crate::context::{self, Context};

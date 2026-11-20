@@ -86,7 +86,7 @@ impl Worker {
         };
         let span = payload.span(run.place);
         #[cfg(feature = "opentelemetry")]
-        crate::foundation::opentelemetry::continue_from(&span, &payload.trace);
+        crate::foundation::telemetry::continue_from(&span, &payload.trace);
 
         async {
             let (outcome, context) = run.attempt().await;
@@ -211,7 +211,7 @@ impl Run<'_> {
         if let Some(error) = exhausted(self.job, self.payload, &self.options, self.errors.as_ref()).await {
             return (Outcome::Failed { error, retry: false }, None);
         }
-        let renewals = heartbeat(Arc::clone(self.job)).instrument(crate::foundation::logging::untraced());
+        let renewals = heartbeat(Arc::clone(self.job)).instrument(crate::foundation::telemetry::untraced());
         let heartbeat = AbortOnDrop(crate::task::spawn(renewals));
 
         let ran = match tokio::time::timeout(self.timeout, self.payload.attempt(self.place)).await {

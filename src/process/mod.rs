@@ -346,7 +346,7 @@ impl Process {
             let context = Context::expect_for("laravel::process::Process::run()", caller);
             let (invocation, sink) = self.prepare(&context, None);
 
-            if let Some(faked) = context.process_fakes().intercept(&invocation) {
+            if let Some(faked) = context.part::<crate::process::Fakes>().intercept(&invocation) {
                 return sink.replay(&invocation, &faked?);
             }
 
@@ -387,7 +387,7 @@ impl Process {
         let (chunks, receiver) = mpsc::unbounded_channel();
         let (invocation, sink) = self.prepare(&context, Some(chunks));
 
-        if let Some(faked) = context.process_fakes().intercept(&invocation) {
+        if let Some(faked) = context.part::<crate::process::Fakes>().intercept(&invocation) {
             let result = sink.replay(&invocation, &faked?);
             return Ok(RunningProcess::faked(invocation.command, result, receiver));
         }

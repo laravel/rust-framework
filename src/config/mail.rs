@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::app::App;
 use super::queue::AwsCredentials;
 use super::{DriverSettings, Env};
-use crate::mail::Address;
+use crate::mail::address::Address;
 use crate::time::ExactDuration;
 
 /// Mail: the default sender and any number of named mailers, each using a transport.

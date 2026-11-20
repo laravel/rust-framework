@@ -21,32 +21,28 @@
 //! See the [context guide](https://github.com/laravel/rust-framework/blob/1.x/docs/context.md).
 
 mod body;
+mod locals;
 mod once;
 mod values;
 
 use std::fmt;
 use std::panic::Location;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-
-use serde::Serialize;
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub(crate) use self::body::InContext;
+use self::locals::Locals;
 use self::once::Memos;
 pub use self::once::{once, once_for};
 pub(crate) use self::values::Values;
 pub use self::values::{add, add_hidden, all, forget, forget_hidden, get, get_hidden, has};
 use crate::clock::Clock;
 use crate::config::Config;
-use crate::console::{Commands, clap};
 use crate::container::{BuildScope, Services};
 use crate::crypt::{Encrypter, KeyError};
 use crate::error::Result;
-use crate::exceptions::{ExceptionHandler, RecordReports};
-use crate::foundation::{Background, Boot, Shutdown};
-use crate::head::{HeadConfig, RequestHead};
-use crate::routing::RouteTable;
-use crate::session::Session;
-use crate::view::{ViewData, Views};
+use crate::exceptions::report::{RecordReports, Reporter};
+use crate::foundation::shutdown::{Background, Shutdown};
+use crate::type_map::TypeMap;
 
 tokio::task_local! {
     static CURRENT: Context;
@@ -72,44 +68,27 @@ pub struct Context {
 
 struct State {
     app: Arc<App>,
-    console_definition: OnceLock<clap::Command>,
-    command_span: OnceLock<tracing::Span>,
     memos: Memos,
-    cache_memos: crate::cache::Memos,
-    feature_memos: crate::feature::Memos,
-    shared_features: crate::feature::Shared,
     #[cfg(feature = "database")]
     database_routing: crate::db::routing::States,
-    view_data: Mutex<Arc<ViewData>>,
     values: Mutex<Arc<Values>>,
+    locals: Locals,
     request: Option<RequestState>,
 }
 
 /// The application-wide half of the context, which every request and command of one application shares.
 #[derive(Debug)]
 pub(crate) struct App {
-    pub(crate) commands: Commands,
-    pub(crate) routes: Arc<RouteTable>,
     pub(crate) config: Arc<Config>,
     pub(crate) encrypter: Result<Encrypter, KeyError>,
     pub(crate) services: Services,
-    pub(crate) boot: Arc<Boot>,
-    pub(crate) views: Views,
-    pub(crate) assets: Arc<crate::routing::assets::Assets>,
-    pub(crate) exceptions: Arc<ExceptionHandler>,
-    pub(crate) head: HeadConfig,
+    pub(crate) reporter: Arc<Reporter>,
     pub(crate) shutdown: Shutdown,
     pub(crate) clock: Clock,
-    pub(crate) process_fakes: Arc<crate::process::Fakes>,
-    pub(crate) http_client_fakes: Arc<crate::http::client::Fakes>,
-    pub(crate) broadcast_fakes: Arc<crate::broadcast::Fakes>,
-    pub(crate) feature_fakes: Arc<crate::feature::Fakes>,
     pub(crate) lottery_draws: crate::lottery::Draws,
-    #[cfg(feature = "database")]
-    pub(crate) factories: crate::model::Factories,
-    /// The problems with the `#[laravel::auth::page(..)]` handlers, which stop the application from
-    /// serving requests but not from running console commands.
-    pub(crate) auth_problems: Vec<String>,
+    /// What the rest of the framework builds for the application, one value per type, such as its
+    /// route table and its views. [`Context::part`] reads them.
+    pub(crate) parts: TypeMap,
 }
 
 pub(crate) struct RequestState {
@@ -122,12 +101,9 @@ pub(crate) struct RequestState {
     broadcast_socket: Option<String>,
     /// Whether the request has the `X-Inertia` header.
     inertia_visit: bool,
-    session: Mutex<Option<Session>>,
-    #[cfg(feature = "inertia")]
-    inertia: Mutex<Option<crate::inertia::Inertia>>,
     input: Mutex<Option<Arc<serde_json::Map<String, serde_json::Value>>>>,
-    head: Mutex<RequestHead>,
     reports: Option<RecordReports>,
+    locals: Locals,
 }
 
 impl RequestState {
@@ -147,12 +123,9 @@ impl RequestState {
                 .get("x-socket-id")
                 .map(|value| value.to_str().unwrap_or_default().to_owned()),
             inertia_visit: headers.contains_key("x-inertia"),
-            session: Mutex::default(),
-            #[cfg(feature = "inertia")]
-            inertia: Mutex::default(),
             input: Mutex::default(),
-            head: Mutex::default(),
             reports: request.extensions().get::<RecordReports>().cloned(),
+            locals: Locals::default(),
         }
     }
 }
@@ -162,16 +135,11 @@ impl Context {
         Self {
             state: Arc::new(State {
                 app,
-                console_definition: OnceLock::new(),
-                command_span: OnceLock::new(),
                 memos: Memos::default(),
-                cache_memos: crate::cache::Memos::default(),
-                feature_memos: crate::feature::Memos::default(),
-                shared_features: crate::feature::Shared::default(),
                 #[cfg(feature = "database")]
                 database_routing: crate::db::routing::States::default(),
-                view_data: Mutex::default(),
                 values: Mutex::default(),
+                locals: Locals::default(),
                 request,
             }),
             building: None,
@@ -299,7 +267,7 @@ impl Context {
     }
 
     pub(crate) fn report(&self, error: crate::Error) {
-        let reported = self.state.app.exceptions.report(&error);
+        let reported = self.state.app.reporter.report(&error);
 
         if reported
             && let Some(RecordReports(reports)) =
@@ -314,11 +282,33 @@ impl Context {
 
     /// Report an error the console has already shown, so console log channels skip it.
     pub(crate) fn report_rendered(&self, error: &crate::Error) {
-        self.state.app.exceptions.report_for_console(error);
+        self.state.app.reporter.report_for_console(error);
     }
 
-    pub(crate) fn exceptions(&self) -> &ExceptionHandler {
-        &self.state.app.exceptions
+    /// What the framework built for the application under the type `T`, such as its route table.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the application wasn't built with a `T`, which is a bug in the framework.
+    pub(crate) fn part<T: Send + Sync + 'static>(&self) -> &T {
+        self.state.app.part()
+    }
+
+    /// The application's `T`, shared, for a value that outlives the borrow of the context.
+    pub(crate) fn shared_part<T: Send + Sync + 'static>(&self) -> Arc<T> {
+        self.state.app.parts.shared().unwrap_or_else(|| App::missing::<T>())
+    }
+
+    /// The context's own `T`, created the first time it's asked for. The cache keeps its memoized
+    /// values here, for example.
+    pub(crate) fn local<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
+        self.state.locals.get()
+    }
+
+    /// The request's own `T`, created the first time it's asked for, or `None` outside a request.
+    /// The session keeps the request's session here, for example.
+    pub(crate) fn request_local<T: Default + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        Some(self.state.request.as_ref()?.locals.get())
     }
 
     pub(crate) fn background(&self) -> Option<Background> {
@@ -345,65 +335,12 @@ impl Context {
         self.state.request.is_some()
     }
 
-    pub(crate) fn routes(&self) -> &RouteTable {
-        &self.state.app.routes
-    }
-
-    pub(crate) fn set_console_definition(&self, definition: clap::Command) {
-        let _ = self.state.console_definition.set(definition);
-    }
-
-    pub(crate) fn console_definition(&self) -> clap::Command {
-        let mut definition = self
-            .state
-            .console_definition
-            .get()
-            .cloned()
-            .unwrap_or_else(|| self.state.app.commands.definition());
-        definition.build();
-
-        definition
-    }
-
-    pub(crate) fn set_command_span(&self, span: tracing::Span) {
-        let _ = self.state.command_span.set(span);
-    }
-
-    pub(crate) fn command_span(&self) -> tracing::Span {
-        self.state
-            .command_span
-            .get()
-            .cloned()
-            .unwrap_or_else(tracing::Span::none)
-    }
-
     pub(crate) fn clock(&self) -> &Clock {
         &self.state.app.clock
     }
 
-    pub(crate) fn process_fakes(&self) -> &Arc<crate::process::Fakes> {
-        &self.state.app.process_fakes
-    }
-
-    pub(crate) fn http_client_fakes(&self) -> &Arc<crate::http::client::Fakes> {
-        &self.state.app.http_client_fakes
-    }
-
-    pub(crate) fn broadcast_fakes(&self) -> &Arc<crate::broadcast::Fakes> {
-        &self.state.app.broadcast_fakes
-    }
-
-    pub(crate) fn feature_fakes(&self) -> &crate::feature::Fakes {
-        &self.state.app.feature_fakes
-    }
-
     pub(crate) fn lottery_draws(&self) -> &crate::lottery::Draws {
         &self.state.app.lottery_draws
-    }
-
-    #[cfg(feature = "database")]
-    pub(crate) fn factories(&self) -> &crate::model::Factories {
-        &self.state.app.factories
     }
 
     pub(crate) fn broadcast_socket(&self) -> Option<&str> {
@@ -417,42 +354,6 @@ impl Context {
 
     pub(crate) fn config(&self) -> &Arc<Config> {
         &self.state.app.config
-    }
-
-    pub(crate) fn views(&self) -> &Views {
-        &self.state.app.views
-    }
-
-    pub(crate) fn assets(&self) -> &crate::routing::assets::Assets {
-        &self.state.app.assets
-    }
-
-    pub(crate) fn share_with_views(&self, name: &str, value: impl Serialize) {
-        // Serialize before locking because serialization may share data itself...
-        let value = serde_json::to_value(value);
-
-        let mut data = self.state.view_data.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::make_mut(&mut data).insert_serialized(name.to_owned(), value);
-    }
-
-    pub(crate) fn view_data(&self) -> Arc<ViewData> {
-        Arc::clone(&self.state.view_data.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-
-    pub(crate) fn session(&self) -> Option<Session> {
-        self.state
-            .request
-            .as_ref()?
-            .session
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    pub(crate) fn set_session(&self, session: Session) {
-        if let Some(request) = &self.state.request {
-            *request.session.lock().unwrap_or_else(PoisonError::into_inner) = Some(session);
-        }
     }
 
     pub(crate) fn form_input(&self) -> Option<Arc<serde_json::Map<String, serde_json::Value>>> {
@@ -471,24 +372,6 @@ impl Context {
         }
     }
 
-    #[cfg(feature = "inertia")]
-    pub(crate) fn inertia(&self) -> Option<crate::inertia::Inertia> {
-        self.state
-            .request
-            .as_ref()?
-            .inertia
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    #[cfg(feature = "inertia")]
-    pub(crate) fn set_inertia(&self, inertia: Option<crate::inertia::Inertia>) {
-        if let Some(request) = &self.state.request {
-            *request.inertia.lock().unwrap_or_else(PoisonError::into_inner) = inertia;
-        }
-    }
-
     pub(crate) fn origin(&self) -> &str {
         self.state
             .request
@@ -497,36 +380,15 @@ impl Context {
     }
 
     /// The current page's URL without its query, and its query, or `None` outside a request.
-    pub(crate) fn page(&self) -> Option<(String, &str)> {
+    /// The request's origin, its path, and its query, still percent-encoded and without its `?`.
+    pub(crate) fn request_url(&self) -> Option<(&str, &str, &str)> {
         let request = self.state.request.as_ref()?;
 
-        Some((
-            crate::routing::url::join(&request.origin, &request.path),
-            &request.query,
-        ))
-    }
-
-    pub(crate) fn head_config(&self) -> &HeadConfig {
-        &self.state.app.head
+        Some((&request.origin, &request.path, &request.query))
     }
 
     /// Change the request's head layers, returning whether this is a request's context.
-    pub(crate) fn change_head(&self, change: impl FnOnce(&mut RequestHead)) -> bool {
-        let Some(request) = &self.state.request else {
-            return false;
-        };
-
-        change(&mut request.head.lock().unwrap_or_else(PoisonError::into_inner));
-        true
-    }
-
     /// A copy of the request's head layers, to resolve outside the lock.
-    pub(crate) fn head_snapshot(&self) -> Option<RequestHead> {
-        let request = self.state.request.as_ref()?;
-
-        Some(request.head.lock().unwrap_or_else(PoisonError::into_inner).clone())
-    }
-
     pub(crate) fn referer(&self) -> Option<&str> {
         self.state.request.as_ref()?.referer.as_deref()
     }
@@ -543,18 +405,6 @@ impl Context {
         &self.state.memos
     }
 
-    pub(crate) fn cache_memos(&self) -> &crate::cache::Memos {
-        &self.state.cache_memos
-    }
-
-    pub(crate) fn feature_memos(&self) -> &crate::feature::Memos {
-        &self.state.feature_memos
-    }
-
-    pub(crate) fn shared_features(&self) -> &crate::feature::Shared {
-        &self.state.shared_features
-    }
-
     #[cfg(feature = "database")]
     pub(crate) fn database_routing(&self, id: u64) -> Arc<crate::db::routing::RoutingState> {
         self.state.database_routing.get(id)
@@ -567,35 +417,34 @@ impl Context {
     }
 }
 
+impl App {
+    pub(crate) fn part<T: Send + Sync + 'static>(&self) -> &T {
+        self.parts.get().unwrap_or_else(|| Self::missing::<T>())
+    }
+
+    #[cold]
+    fn missing<T>() -> ! {
+        panic!(
+            "the application was built without its `{}`, which is a bug in Laravel",
+            std::any::type_name::<T>()
+        )
+    }
+}
+
 #[cfg(test)]
 impl App {
+    /// An application with nothing registered, for unit tests of the context.
     pub(crate) fn empty() -> Arc<Self> {
         let config = Arc::new(Config::default());
 
         Arc::new_cyclic(|shared| Self {
-            commands: Commands::default(),
-            routes: Arc::default(),
             encrypter: Err(KeyError::Missing),
             services: Services::new(std::sync::Weak::clone(shared), Arc::clone(&config), Vec::new()),
-            boot: Arc::new(Boot::new(
-                std::sync::Weak::clone(shared),
-                crate::foundation::Providers::default(),
-                Vec::new(),
-            )),
-            views: crate::view::ViewConfig::new(&config).build(&config),
-            assets: Arc::new(crate::routing::assets::Assets::new(Vec::new(), false)),
-            exceptions: Arc::new(ExceptionHandler::new(crate::exceptions::Exceptions::default(), false)),
-            head: HeadConfig::default(),
+            reporter: Arc::default(),
             shutdown: Shutdown::new(),
             clock: Clock::default(),
-            process_fakes: Arc::default(),
-            http_client_fakes: Arc::default(),
-            broadcast_fakes: Arc::default(),
-            feature_fakes: Arc::default(),
             lottery_draws: crate::lottery::Draws::default(),
-            #[cfg(feature = "database")]
-            factories: crate::model::Factories::default(),
-            auth_problems: Vec::new(),
+            parts: TypeMap::default(),
             config,
         })
     }

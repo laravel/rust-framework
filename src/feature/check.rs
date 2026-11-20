@@ -149,7 +149,7 @@ pub(super) async fn values<'s>(
 
     let mut missing_externals = Vec::new();
     for (name, key) in externals {
-        match context.feature_memos().get(name, &key) {
+        match context.local::<crate::feature::Memos>().get(name, &key) {
             Some(json) => {
                 values.insert(name.to_owned(), json);
             }
@@ -193,7 +193,7 @@ pub(super) async fn load<'s, F: Feature>(scopes: impl IntoIterator<Item = &'s F:
     let missing: Vec<(&F::Scope, ScopeKey)> = scopes
         .into_iter()
         .map(|scope| (scope, scope.feature_key()))
-        .filter(|(_, key)| !context.feature_memos().has(F::NAME, key))
+        .filter(|(_, key)| !context.local::<crate::feature::Memos>().has(F::NAME, key))
         .collect();
     if missing.is_empty() {
         return Ok(());
@@ -213,7 +213,7 @@ pub(super) async fn load<'s, F: Feature>(scopes: impl IntoIterator<Item = &'s F:
 /// Decide the value without the store, from a fake, the `before` hook, the guest rule, or this
 /// context's memo, in that order.
 pub(super) fn lookup<F: Feature>(context: &Context, scope: Option<&F::Scope>) -> Lookup<F::Value> {
-    match context.feature_fakes().get(F::NAME) {
+    match context.part::<crate::feature::Fakes>().get(F::NAME) {
         Some(Fake::Value(json)) => {
             if let Some(value) = F::Value::from_json(&json) {
                 return Lookup::Decided(value);
@@ -236,7 +236,7 @@ pub(super) fn lookup<F: Feature>(context: &Context, scope: Option<&F::Scope>) ->
 
     let key = key_of(scope);
     match context
-        .feature_memos()
+        .local::<crate::feature::Memos>()
         .get(F::NAME, &key)
         .as_ref()
         .and_then(F::Value::from_json)
@@ -286,7 +286,7 @@ pub(super) async fn settle<F: Feature>(
 /// Memoize the value, unless a concurrent check in this context got there first.
 fn publish<V: Sealed>(context: &Context, feature: &'static str, key: ScopeKey, value: V, json: Json) -> V {
     context
-        .feature_memos()
+        .local::<crate::feature::Memos>()
         .remember(feature, key, json)
         .and_then(|earlier| V::from_json(&earlier))
         .unwrap_or(value)
@@ -308,11 +308,11 @@ pub(super) async fn write<F: Feature>(scope: Option<&F::Scope>, value: Option<F:
         Some(value) => {
             let json = value.to_json()?;
             store.set(F::NAME, &key, &json.to_string()).await?;
-            context.feature_memos().put(F::NAME, key, json);
+            context.local::<crate::feature::Memos>().put(F::NAME, key, json);
         }
         None => {
             store.forget(F::NAME, &key).await?;
-            context.feature_memos().forget(F::NAME, &key);
+            context.local::<crate::feature::Memos>().forget(F::NAME, &key);
         }
     }
 
@@ -327,7 +327,7 @@ pub(super) async fn write_everyone<F: Feature>(value: Option<F::Value>) -> Resul
         Some(value) => store.update_all(F::NAME, &value.to_json()?.to_string()).await?,
         None => store.purge(&[F::NAME]).await?,
     }
-    context.feature_memos().forget_feature(F::NAME);
+    context.local::<crate::feature::Memos>().forget_feature(F::NAME);
 
     Ok(())
 }
@@ -336,7 +336,7 @@ pub(super) async fn write_everyone<F: Feature>(value: Option<F::Value>) -> Resul
 /// when the store has none. The application never decides one, so nothing is stored.
 pub(super) async fn external_value(name: &'static str, key: ScopeKey) -> Result<Json> {
     let context = Context::expect("laravel::feature");
-    if let Some(json) = context.feature_memos().get(name, &key) {
+    if let Some(json) = context.local::<crate::feature::Memos>().get(name, &key) {
         return Ok(json);
     }
 
@@ -355,7 +355,7 @@ fn settle_external(context: &Context, name: &'static str, key: ScopeKey, stored:
         .unwrap_or(Json::Bool(false));
 
     context
-        .feature_memos()
+        .local::<crate::feature::Memos>()
         .remember(name, key, json.clone())
         .unwrap_or(json)
 }
@@ -367,11 +367,11 @@ pub(super) async fn external_write(name: &'static str, key: ScopeKey, value: Opt
     match value {
         Some(json) => {
             store.set(name, &key, &json.to_string()).await?;
-            context.feature_memos().put(name, key, json);
+            context.local::<crate::feature::Memos>().put(name, key, json);
         }
         None => {
             store.forget(name, &key).await?;
-            context.feature_memos().forget(name, &key);
+            context.local::<crate::feature::Memos>().forget(name, &key);
         }
     }
 
@@ -386,7 +386,7 @@ pub(super) async fn external_write_everyone(name: &'static str, value: Option<Js
         Some(json) => store.update_all(name, &json.to_string()).await?,
         None => store.purge(&[name]).await?,
     }
-    context.feature_memos().forget_feature(name);
+    context.local::<crate::feature::Memos>().forget_feature(name);
 
     Ok(())
 }

@@ -211,7 +211,7 @@ async fn diagnostic(mut response: StreamedResponse) -> StreamedResponse {
 
 fn log(request: &Request, outcome: Result<StatusCode, &Error>, started: Instant) {
     let elapsed = started.elapsed();
-    let duration_ms = crate::foundation::logging::duration_ms(elapsed);
+    let duration_ms = crate::foundation::telemetry::duration_ms(elapsed);
     let (method, url) = (&request.method, redact(&request.url));
 
     match outcome {

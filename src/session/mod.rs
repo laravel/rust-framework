@@ -52,6 +52,7 @@ pub use self::middleware::StartSession;
 use self::store::FileStore;
 pub use self::store::{Identity, MemoryStore, SessionStore, Write};
 use crate::config::Config;
+use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::str::try_random;
 
@@ -85,6 +86,27 @@ const ID_LENGTH: usize = 40;
 #[derive(Clone)]
 pub struct Session {
     store: Arc<Mutex<Store>>,
+}
+
+/// The session of the request a context belongs to, once the session middleware has started it.
+#[derive(Default)]
+struct Current(Mutex<Option<Session>>);
+
+impl Session {
+    /// The session of the request `context` belongs to, or `None` when the request has no session
+    /// or `context` isn't a request's.
+    pub(crate) fn of(context: &Context) -> Option<Self> {
+        let current = context.request_local::<Current>()?;
+
+        current.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Makes this session the session of the request `context` belongs to.
+    pub(crate) fn bind(&self, context: &Context) {
+        if let Some(current) = context.request_local::<Current>() {
+            *current.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(self.clone());
+        }
+    }
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Session {
@@ -491,8 +513,8 @@ fn child<'a>(value: &'a mut Value, segment: &str) -> &'a mut Value {
 /// Panics outside of the application.
 #[track_caller]
 pub fn csrf_token() -> Result<String> {
-    let context = crate::context::Context::expect("laravel::session::csrf_token()");
-    context.session().map(|session| session.token()).ok_or_else(|| {
+    let context = Context::expect("laravel::session::csrf_token()");
+    Session::of(&context).map(|session| session.token()).ok_or_else(|| {
         crate::error::fail("`csrf_token()` needs a session: use it in routes of the `web` group, which start one")
     })
 }

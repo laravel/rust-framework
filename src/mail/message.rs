@@ -395,12 +395,12 @@ fn check_addresses(
     cc: &[Address],
     bcc: &[Address],
 ) -> Result<()> {
-    from.check("sender")?;
+    super::recipients::check(from, "sender")?;
     for address in reply_to {
-        address.check("reply-to")?;
+        super::recipients::check(address, "reply-to")?;
     }
     for address in to.iter().chain(cc).chain(bcc) {
-        address.check("recipient")?;
+        super::recipients::check(address, "recipient")?;
     }
 
     Ok(())

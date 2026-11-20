@@ -8,7 +8,7 @@ use super::response_headers::PendingHeaders;
 use crate::context::Context;
 use crate::error::Result;
 use crate::routing::RouteHandler;
-use crate::session::Flash;
+use crate::session::{Flash, Session};
 use crate::url::{RouteParams, route};
 use crate::validation::InvalidInput;
 
@@ -88,8 +88,7 @@ impl Redirect {
     where
         H: RouteHandler<T>,
     {
-        let intended = Context::expect("Redirect::intended()")
-            .session()
+        let intended = Session::of(&Context::expect("Redirect::intended()"))
             .and_then(|session| session.pull::<String>(crate::auth::INTENDED));
 
         match intended {
@@ -111,7 +110,7 @@ impl Redirect {
         let previous = context
             .referer()
             .map(str::to_owned)
-            .or_else(|| context.session()?.previous_url());
+            .or_else(|| Session::of(&context)?.previous_url());
 
         Self::to(previous.unwrap_or_else(|| format!("{}/", context.origin())))
     }
@@ -175,7 +174,7 @@ impl Redirect {
             input.remove(name);
         }
         if let Some(context) = crate::context::Context::current() {
-            for path in context.exceptions().dont_flash() {
+            for path in context.part::<crate::exceptions::ExceptionHandler>().dont_flash() {
                 crate::http::input::forget(&mut input, path);
             }
         }

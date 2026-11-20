@@ -210,7 +210,7 @@ impl Invocation {
     /// Run one task, returning its progress line and whether the task or a listener failed.
     async fn attempt(self, index: usize) -> Result<(Option<Progress>, bool)> {
         let task = &self.schedule.tasks[index];
-        let span = tracing::info_span!(target: crate::foundation::logging::SCHEDULE_TARGET, "scheduled_task", task = %task.description, otel.name = %task.description);
+        let span = tracing::info_span!(target: crate::foundation::telemetry::SCHEDULE_TARGET, "scheduled_task", task = %task.description, otel.name = %task.description);
         self.app
             .scope(async || {
                 crate::context::add("scheduled_task", &task.description);

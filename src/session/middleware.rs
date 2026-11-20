@@ -68,7 +68,7 @@ impl Middleware for StartSession {
 
         request.extensions_mut().insert(session.clone());
         if let Some(context) = Context::current() {
-            context.set_session(session.clone());
+            session.bind(&context);
         }
 
         let remember = *request.method() == Method::GET

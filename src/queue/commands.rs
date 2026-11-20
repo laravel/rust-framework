@@ -20,7 +20,7 @@ use crate::console::theme::{elapsed, type_label};
 use crate::console::{Commands, Console, clap, trap_stop};
 use crate::container::Inject;
 use crate::context::Context;
-use crate::foundation::logging::untraced;
+use crate::foundation::telemetry::untraced;
 use crate::{Error, Result};
 
 pub(crate) fn register(commands: &mut Commands) {

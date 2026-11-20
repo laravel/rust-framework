@@ -174,10 +174,11 @@ impl ResumeUrl {
         T: TakesResume,
     {
         let context = Context::expect("laravel::workflow::ResumeUrl::respond()");
-        let Destination { origin, path } =
-            context
-                .routes()
-                .destination(HandlerId::of(handler), parameters.into_params(), context.origin())?;
+        let Destination { origin, path } = context.part::<crate::routing::RouteTable>().destination(
+            HandlerId::of(handler),
+            parameters.into_params(),
+            context.origin(),
+        )?;
         self.origin = origin;
         self.path = path;
 

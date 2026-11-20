@@ -671,7 +671,7 @@ impl Drop for Building {
 pub(super) fn hash(password: String) -> BoxFuture<'static, Result<PasswordHash>> {
     let shared = Building::current().and_then(|_| Context::current()).map(|context| {
         let mut passwords = context
-            .factories()
+            .part::<crate::model::Factories>()
             .passwords
             .lock()
             .unwrap_or_else(PoisonError::into_inner);

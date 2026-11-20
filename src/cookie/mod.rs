@@ -26,6 +26,7 @@
 //! ```
 
 mod builder;
+pub(crate) mod same_site;
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -34,7 +35,8 @@ use hmac::{Hmac, KeyInit, Mac};
 use http::{HeaderMap, HeaderValue, header};
 use sha1::Sha1;
 
-pub use self::builder::{Cookie, Removal, SameSite};
+pub use self::builder::{Cookie, Removal};
+pub use self::same_site::SameSite;
 use crate::crypt::Encrypter;
 use crate::error::Result;
 use crate::http::{Middleware, Next};

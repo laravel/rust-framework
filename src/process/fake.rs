@@ -41,7 +41,7 @@ pub fn fake() -> ProcessFake {
     let context = Context::expect("laravel::process::fake()");
 
     ProcessFake {
-        recording: context.process_fakes().push(),
+        recording: context.shared_part::<crate::process::Fakes>().push(),
     }
 }
 

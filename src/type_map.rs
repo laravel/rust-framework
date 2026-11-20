@@ -25,6 +25,11 @@ impl TypeMap {
         self.0.insert(TypeId::of::<T>(), (type_name::<T>(), Arc::new(value)));
     }
 
+    /// Inserts a value that something else shares too.
+    pub(crate) fn insert_shared<T: Send + Sync + 'static>(&mut self, value: Arc<T>) {
+        self.0.insert(TypeId::of::<T>(), (type_name::<T>(), value));
+    }
+
     pub(crate) fn remove<T: 'static>(&mut self) -> Option<Erased> {
         Some(self.0.remove(&TypeId::of::<T>())?.1)
     }

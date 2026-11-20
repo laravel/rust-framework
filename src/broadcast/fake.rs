@@ -61,7 +61,9 @@ pub struct Broadcasted {
 #[track_caller]
 pub fn fake() -> BroadcastFake {
     BroadcastFake {
-        recording: Context::expect("laravel::broadcast::fake()").broadcast_fakes().push(),
+        recording: Context::expect("laravel::broadcast::fake()")
+            .shared_part::<crate::broadcast::Fakes>()
+            .push(),
     }
 }
 

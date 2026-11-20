@@ -101,7 +101,7 @@ impl Payload {
             chain: Chain::default(),
             batch: None,
             #[cfg(feature = "opentelemetry")]
-            trace: crate::foundation::opentelemetry::job_trace(&tracing::Span::current()),
+            trace: crate::foundation::telemetry::job_trace(&tracing::Span::current()),
             dispatched: job.dispatched,
         }
     }

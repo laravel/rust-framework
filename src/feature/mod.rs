@@ -829,7 +829,7 @@ pub fn fake<F: Feature>(feature: F, value: F::Value) {
         .unwrap_or_else(|error| panic!("the fake value of the `{}` feature doesn't serialize: {error}", F::NAME));
 
     Context::expect("laravel::feature::fake()")
-        .feature_fakes()
+        .part::<crate::feature::Fakes>()
         .insert(F::NAME, check::Fake::Value(json));
 }
 
@@ -862,7 +862,7 @@ pub fn fake_using<F: Feature>(feature: F, using: impl for<'a> Fn(F::__Input<'a>)
     let using: check::Using<F> = Box::new(using);
 
     Context::expect("laravel::feature::fake_using()")
-        .feature_fakes()
+        .part::<crate::feature::Fakes>()
         .insert(F::NAME, check::Fake::Using(std::sync::Arc::new(using)));
 }
 
