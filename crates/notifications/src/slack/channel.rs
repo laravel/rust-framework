@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 
 use super::Message;
 use crate::http::client::{self, Client};
-use crate::notification::Slack;
 use crate::queue::delivery::Refused;
 use crate::{Error, Result};
 
@@ -95,18 +94,11 @@ impl fmt::Debug for Route {
     }
 }
 
-#[laravel_rust_queue_macros::notification_channel(name = "laravel.slack.deliver.v1")]
-impl Slack {
-    #[doc(hidden)]
-    pub async fn send(route: Route, message: Message) -> Result<()> {
-        match route.0 {
-            Destination::Channel { channel, token } => post_message(channel, token, &message).await,
-            Destination::Webhook { url } => post_webhook(&url, &message).await,
-        }
-    }
-
-    fn check(message: &Message) -> Result<()> {
-        message.check()
+/// Send the message to the route: post it as the bot, or to the webhook.
+pub(crate) async fn send(route: Route, message: Message) -> Result<()> {
+    match route.0 {
+        Destination::Channel { channel, token } => post_message(channel, token, &message).await,
+        Destination::Webhook { url } => post_webhook(&url, &message).await,
     }
 }
 

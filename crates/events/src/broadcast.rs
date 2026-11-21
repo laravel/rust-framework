@@ -8,7 +8,6 @@ pub mod reverb;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::fmt;
-use std::future::IntoFuture;
 use std::panic::Location;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -120,16 +119,13 @@ impl<E: Broadcast> PendingBroadcast<E> {
     }
 }
 
-impl<E: Broadcast> IntoFuture for PendingBroadcast<E> {
-    type Output = Result<()>;
-    type IntoFuture = BoxFuture<'static, Self::Output>;
+impl<E> PendingBroadcast<E> {
+    /// The event and the options to dispatch it with, once the socket to leave out is known.
+    pub(crate) fn into_dispatch(mut self) -> Result<(E, Options)> {
+        let context = Context::expect_for("laravel::broadcast::event()", self.caller);
+        self.options.socket = self.exclude.resolve(&context)?;
 
-    fn into_future(mut self) -> Self::IntoFuture {
-        Box::pin(async move {
-            let context = Context::expect_for("laravel::broadcast::event()", self.caller);
-            self.options.socket = self.exclude.resolve(&context)?;
-            crate::event::dispatch_with(self.event, self.options).await
-        })
+        Ok((self.event, self.options))
     }
 }
 

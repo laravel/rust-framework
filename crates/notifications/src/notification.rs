@@ -1,6 +1,7 @@
 //! `laravel::notification`, which the `laravel-rust` package documents.
 
 mod fake;
+mod slack;
 
 use std::any::{TypeId, type_name};
 use std::fmt;

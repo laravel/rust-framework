@@ -1,5 +1,6 @@
 //! `laravel::event`, which the `laravel-rust` package documents.
 
+mod broadcast;
 mod fake;
 mod queued;
 
@@ -419,7 +420,7 @@ pub fn dispatch_erased_event(
 }
 
 #[track_caller]
-pub(crate) fn dispatch_with<E: Send + Sync + 'static>(
+fn dispatch_with<E: Send + Sync + 'static>(
     event: E,
     options: crate::broadcast::Options,
 ) -> impl Future<Output = Result<()>> + Send {

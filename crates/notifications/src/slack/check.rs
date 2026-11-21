@@ -8,7 +8,7 @@ use crate::Result;
 
 impl Message {
     /// Check the message against Slack's limits.
-    pub(super) fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         let mut check = Check {
             place: "the message".into(),
             problems: Vec::new(),
