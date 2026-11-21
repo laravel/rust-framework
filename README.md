@@ -110,7 +110,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 The examples in the internal crates' docs use `laravel::` paths that reach the whole framework, as application code does. `.cargo/config.toml` runs rustdoc through `scripts/rustdoc`, which compiles those examples against `laravel-rust`. Run Cargo from inside this repository so that it reads that file.
 
-A test in an internal crate can't build an application, because `Application` lives in the root package. Put a test that needs an application in the root package: in `tests/`, or in `src/moved_tests/` beside the unit tests that moved there with the split.
+A test in an internal crate can't build an application, because `Application` lives in the root package. Put a test that needs an application in the root package. A test that uses only what an application can use goes in `tests/`. A test of an internal item goes in `src/tests/`, in a file named after the module it tests, such as `src/tests/mail_pending.rs`.
 
 Some database tests run against real PostgreSQL and MySQL/MariaDB servers and are skipped by default. To run them, point `OMEGA_TEST_POSTGRES_URL` and `OMEGA_TEST_MYSQL_URL` at **dedicated, disposable databases**. The tests create and replace `omega_*` tables, functions and procedures, and the PostgreSQL cancellation tests need an endpoint that accepts non-TLS TCP connections:
 

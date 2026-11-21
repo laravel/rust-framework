@@ -125,7 +125,7 @@ pub mod view;
 pub mod workflow;
 
 #[cfg(test)]
-mod moved_tests;
+mod tests;
 
 pub use axum;
 #[doc(hidden)]
