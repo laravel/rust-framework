@@ -32,8 +32,11 @@
 #[cfg(feature = "database")]
 mod database;
 
+pub(crate) use laravel_http::session::*;
 #[doc(inline)]
-pub use laravel_http::session::*;
+pub use laravel_http::session::{
+    Drivers, Identity, MemoryStore, Session, SessionStore, StartSession, Write, csrf_field, csrf_token,
+};
 
 /// Register the `database` session driver, which sits above the sessions.
 pub(crate) fn register_database_driver(app: &mut crate::container::Bindings) -> crate::Result<()> {

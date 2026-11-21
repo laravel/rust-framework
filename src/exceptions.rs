@@ -54,5 +54,6 @@
 //! response body is sent comes after the status, so the exception handler
 //! reports it and ends the response abruptly instead.
 
+pub(crate) use laravel_http::exceptions::*;
 #[doc(inline)]
-pub use laravel_http::exceptions::*;
+pub use laravel_http::exceptions::{__Status, Exceptions, Status};

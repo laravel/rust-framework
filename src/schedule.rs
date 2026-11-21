@@ -41,5 +41,8 @@
 //! prefix, and a callback by its path. `has_mutex` says whether the task's overlap lock is held.
 //! A task with no occurrence in the next four years makes `--json` fail.
 
+pub(crate) use laravel_schedule::schedule::*;
 #[doc(inline)]
-pub use laravel_schedule::schedule::*;
+pub use laravel_schedule::schedule::{
+    __Registration, FilterResult, Schedule, Task, TaskInfo, TaskResult, events, tasks,
+};

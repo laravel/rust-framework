@@ -48,5 +48,9 @@
 //! [`RunningProcess::wait_until`] can miss text split across two chunks. A started fake has already
 //! finished when `start` returns.
 
+pub(crate) use laravel_schedule::process::*;
 #[doc(inline)]
-pub use laravel_schedule::process::*;
+pub use laravel_schedule::process::{
+    Chunks, FakeHandler, FakeResult, FakeSequence, Invocation, Output, OutputKind, Process, ProcessFailed, ProcessFake,
+    ProcessResult, ProcessTimedOut, RunningProcess, fake, result, run, sequence,
+};

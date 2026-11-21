@@ -27,5 +27,8 @@
 //!
 //! [SMS guide]: https://github.com/laravel/rust-framework/blob/1.x/docs/sms.md
 
+pub(crate) use laravel_notifications::sms::*;
 #[doc(inline)]
-pub use laravel_notifications::sms::*;
+pub use laravel_notifications::sms::{
+    Message, PendingQueue, PendingSend, PendingSms, PhoneNumber, QueuedSms, SentSms, Sms, SmsFake, fake, to,
+};

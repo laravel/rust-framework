@@ -56,5 +56,10 @@
 //!
 //! [notifications guide]: https://github.com/laravel/rust-framework/blob/1.x/docs/notifications.md
 
+pub(crate) use laravel_notifications::notification::*;
 #[doc(inline)]
-pub use laravel_notifications::notification::*;
+pub use laravel_notifications::notification::{
+    __Deliver, Channel, Channels, Delivers, Mail, Notifiables, Notification, NotificationFake, NotifiedBy,
+    PendingNotification, PendingQueue, PendingSend, Receives, ReceivesMail, ReceivesSlack, ReceivesSms, Selected,
+    SentNotification, Slack, Sms, ToChannel, ToMail, ToSms, channel, fake, to,
+};

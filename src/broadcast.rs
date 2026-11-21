@@ -55,5 +55,10 @@
 //! with `Display`, and may name a private field. Broadcast events are structs with named fields,
 //! or unit structs, without generic parameters.
 
+pub(crate) use laravel_queue::broadcast::*;
 #[doc(inline)]
-pub use laravel_queue::broadcast::*;
+pub use laravel_queue::broadcast::{
+    __Event, __Registration, __placeholder, __serde_json, Broadcast, BroadcastFake, Broadcasted, Channel,
+    ChannelHandler, ChannelKind, Channels, Member, PendingBroadcast, PendingChannel, PendingSend, event, fake,
+    presence, private, public,
+};

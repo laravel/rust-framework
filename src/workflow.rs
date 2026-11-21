@@ -48,5 +48,11 @@
 //! [workflows guide](https://github.com/laravel/rust-framework/blob/1.x/docs/workflows.md) describes
 //! replays, determinism rules, and testing.
 
+pub(crate) use laravel_workflow::workflow::*;
 #[doc(inline)]
-pub use laravel_workflow::workflow::*;
+pub use laravel_workflow::workflow::{
+    __Registration, __WorkflowResult, CurrentStep, Drivers, Inbox, PendingCancel, PendingStart, Resume, ResumeUrl,
+    Resumed, Run, RunId, RunInfo, Sleep, Started, Status, Step, StepFailed, StepInfo, StoreDefinition, TakesResume,
+    TimedWait, Token, Wait, Workflow, WorkflowFake, cancel, current_step, events, fake, fatal, find, resume,
+    resume_url, retry_after, store, waiting_for, webhook_url, workflow,
+};

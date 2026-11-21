@@ -37,4 +37,7 @@
 //! metadata.
 
 #[doc(inline)]
-pub use laravel_http::head::*;
+pub use laravel_http::head::{
+    AssertableHead, Feed, Head, HeadConfig, Icon, ImagePreview, ImageType, Link, Media, Meta, OgAudio, OgImage, OgType,
+    OgVideo, Preload, Robots, TwitterCard, TwitterImage, merge, render, schema,
+};

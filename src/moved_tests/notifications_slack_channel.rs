@@ -8,7 +8,7 @@ use crate::slack::Message;
 use serde_json::json;
 
 use crate::config::Env;
-use crate::slack::channel::*;
+use laravel_notifications::slack::channel::*;
 
 #[tokio::test]
 async fn only_lasting_refusals_are_undeliverable() {

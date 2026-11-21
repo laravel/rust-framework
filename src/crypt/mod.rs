@@ -29,8 +29,16 @@
 //!
 //! See [Encryption](https://github.com/laravel/rust-framework/blob/1.x/docs/encryption.md).
 
+pub(crate) use laravel_database::crypt::*;
+#[cfg(feature = "database")]
 #[doc(inline)]
-pub use laravel_database::crypt::*;
+pub use laravel_database::crypt::{
+    __KeepCiphertext, __decrypt_json, __encrypt_json, __same_json, Encryptable, Encrypted,
+};
+#[doc(inline)]
+pub use laravel_database::crypt::{
+    Cipher, DecryptError, EncryptError, Encrypter, KeyError, decrypt, decrypt_string, encrypt, encrypt_string,
+};
 
 #[cfg(test)]
 mod tests {

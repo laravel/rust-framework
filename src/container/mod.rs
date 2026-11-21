@@ -58,8 +58,11 @@
 
 mod registrar;
 
+pub(crate) use laravel_core::container::*;
 #[doc(inline)]
-pub use laravel_core::container::*;
+pub use laravel_core::container::{
+    __Dependency, __Injectable, Callback, CallbackResult, Container, Inject, Requirement, bind, resolve, singleton,
+};
 
 pub use self::registrar::Registrar;
 #[doc(hidden)]

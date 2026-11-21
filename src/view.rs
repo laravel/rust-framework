@@ -37,5 +37,13 @@
 //! Packages add engines for other kinds of templates, and views of their own, through
 //! [`ViewConfig`].
 
+pub(crate) use laravel_http::view::*;
 #[doc(inline)]
-pub use laravel_http::view::*;
+pub use laravel_http::view::{
+    __private, AttributeValue, Attributes, DataLayers, Engine, Html, IntoViewData, Template, TemplateError, View,
+    ViewConfig, ViewData, ViewError, ViewFile, ViewFinder, ViewSource, data, exists, js, share, view, vite,
+    vite_react_refresh,
+};
+#[cfg(feature = "minijinja")]
+#[doc(inline)]
+pub use laravel_http::view::{MiniJinja, minijinja};

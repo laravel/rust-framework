@@ -20,5 +20,8 @@
 //! The [pagination guide](https://github.com/laravel/rust-framework/blob/1.x/docs/pagination.md)
 //! covers rendering the links and paginating for Inertia.
 
+#[cfg(feature = "database")]
 #[doc(inline)]
-pub use laravel_database::pagination::*;
+pub use laravel_database::pagination::{CursorPaginator, IntoCursor, Paginate};
+#[doc(inline)]
+pub use laravel_database::pagination::{Paginator, SimplePaginator, current_page};

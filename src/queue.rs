@@ -75,5 +75,14 @@
 //! resume a queue paused by name, and `queue:continue emails` doesn't resume `emails` while every
 //! queue is paused. A `--stop-when-empty` worker whose queues are all paused stops.
 
+pub(crate) use laravel_queue::queue::*;
 #[doc(inline)]
-pub use laravel_queue::queue::*;
+pub use laravel_queue::queue::{
+    __CallbackRegistration, __Registration, __queueable, Attempt, Batch, BatchId, Callback, CallbackList, Catch,
+    ChainCatch, ChainDispatched, ConnectionDefinition, Driver, Drivers, Failed, Finally, HEARTBEAT, IntoBatchJob,
+    IntoBatchJobs, IntoJobs, IntoMiddleware, Job, JobId, JobList, JobOptions, JobResult, JobTimedOut, JobTypes, LEASE,
+    Middleware, MiddlewareGroup, MissingModels, Next, ParseIdError, PendingBatch, PendingBulk, PendingChain,
+    PendingDispatch, Pushed, PushedBatch, QueueFake, QueueManager, QueueSizes, Queueable, Reservation, ReservedJob,
+    Then, batch, bulk, callback, cancel_batch, chain, dispatch, dispatch_sync, events, fake, find_batch, job, manager,
+    middleware,
+};

@@ -25,5 +25,6 @@
 //! }
 //! ```
 
+pub(crate) use laravel_http::cookie::*;
 #[doc(inline)]
-pub use laravel_http::cookie::*;
+pub use laravel_http::cookie::{Cookie, EncryptCookies, Removal, SameSite};

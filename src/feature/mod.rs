@@ -53,8 +53,14 @@
 //! The [feature flags guide](https://github.com/laravel/rust-framework/blob/1.x/docs/feature-flags.md)
 //! covers setup, the features table, and rollouts.
 
+pub(crate) use laravel_feature::feature::*;
 #[doc(inline)]
-pub use laravel_feature::feature::*;
+pub use laravel_feature::feature::{
+    __Activate, __ActivateWith, __ApplicationWide, __Flag, __For, __Global, __Outcome, __Registration, __RequestScope,
+    AnyFlag, Drivers, EnsureFeatureIsActive, Everyone, Feature, FeatureStore, Features, HasFeatures, ScopeKey,
+    ShareFeatures, StoredValues, Value, activate, activate_with, active, all, deactivate, defined, everyone, fake,
+    fake_using, find, flag, forget, guest, load, value,
+};
 
 mod provider;
 
