@@ -40,6 +40,7 @@ It also adds methods to types you already use:
 - `or_abort` on options
 - `can` and `authorize` for [authorization](authorization.md#checking-abilities)
 - `features` for [feature flags](feature-flags.md#checking-features)
+- `Rule::unique` and `Rule::exists` for [rules that check the database](validation.md#database-records)
 - [String helpers](strings.md) such as `snake`, and [date helpers](time.md) such as `is_past`
 - Spans such as `5.minutes()`
 - `with_cookie` and `without_cookie` on responses

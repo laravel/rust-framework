@@ -519,7 +519,9 @@ pub async fn rename(Params(team): Params<i64>, request: Request) -> laravel::Res
 
 The closure receives the type's rules and returns them. `field` adds to the field's rules, so `required` and `max_length` run first. Before it validates, `validate_with` also runs the type's `authorize` function. If validation fails, Laravel redirects a browser back to the form with the errors and the user's input, and gives an API client a `422` JSON response that lists the errors.
 
-`Rule::unique` and `Rule::exists` return builders, so you may add options such as `ignore` and `filter` to them. A builder has a different type from the other rules, so to list one with other rules, use a tuple instead of an array:
+`Rule::unique` and `Rule::exists` come from the `DatabaseRules` trait, which the [prelude](prelude.md) imports. In a file without the prelude, import the trait with `use laravel::validation::DatabaseRules`.
+
+Both functions return builders, so you may add options such as `ignore` and `filter` to them. A builder has a different type from the other rules, so to list one with other rules, use a tuple instead of an array:
 
 ```rust
 rules.field("name", (Rule::max_length(100), Rule::unique(Team::name).ignore(team)))

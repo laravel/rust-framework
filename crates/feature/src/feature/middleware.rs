@@ -191,8 +191,12 @@ impl<U> fmt::Debug for ShareFeatures<U> {
 impl<U: Authenticatable> Middleware for ShareFeatures<U> {
     async fn handle(&self, request: Request, next: Next) -> Result<Response> {
         let user = request.user::<U>().await?;
-        let externals = check::externals(&[check::key_of(user.as_ref()), ().feature_key()]).await?;
-        let features = check::values(registered(user.as_ref()).chain(registered(Some(&()))), externals).await?;
+        let externals = check::externals(&[check::key_of(user.as_ref()), super::Global.feature_key()]).await?;
+        let features = check::values(
+            registered(user.as_ref()).chain(registered(Some(&super::Global))),
+            externals,
+        )
+        .await?;
         Context::expect("laravel::feature::ShareFeatures")
             .local::<crate::feature::Shared>()
             .publish(features);
@@ -260,8 +264,8 @@ fn shared(name: &str) -> std::result::Result<Json, String> {
     })
 }
 
-/// A scope that [`EnsureFeatureIsActive`] finds in the request: the request's user, or `()` for an
-/// application-wide feature.
+/// A scope that [`EnsureFeatureIsActive`] finds in the request: the request's user, or
+/// [`Global`](super::Global) for an application-wide feature.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`EnsureFeatureIsActive` can't find a `{Self}` in the request",
@@ -274,8 +278,14 @@ pub trait __RequestScope: HasFeatures {
 }
 
 #[diagnostic::do_not_recommend]
-impl<S: crate::auth::__FeatureScope> __RequestScope for S {
+impl<U: Authenticatable> __RequestScope for U {
     fn of(request: &Request) -> impl Future<Output = Result<Option<Self>>> + Send {
-        <S as crate::auth::__FeatureScope>::of(request)
+        request.user::<U>()
+    }
+}
+
+impl __RequestScope for super::Global {
+    async fn of(_request: &Request) -> Result<Option<Self>> {
+        Ok(Some(Self))
     }
 }

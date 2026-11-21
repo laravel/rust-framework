@@ -15,6 +15,7 @@ use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::auth::Authenticatable;
 use crate::context::Context;
 use crate::error::Result;
 
@@ -162,7 +163,7 @@ pub trait Feature: Copy + Send + Sync + 'static {
     /// The stored name, which is the function's name unless `#[flag(name = "..")]` sets another.
     const NAME: &'static str;
 
-    /// What the feature is checked for. It's the type the function borrows, or `()` when the
+    /// What the feature is checked for. It's the type the function borrows, or [`Global`] when the
     /// function takes no scope.
     type Scope: HasFeatures;
 
@@ -437,8 +438,8 @@ where
 /// }
 /// ```
 ///
-/// Laravel also implements it for `()`, the scope of application-wide features. The
-/// prelude imports it, for `features`.
+/// [`Global`] is the scope of application-wide features. The prelude imports this trait, for
+/// `features`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` doesn't have features",
     note = "implement `laravel::feature::HasFeatures` for `{Self}`, with its `feature_key`"
@@ -468,17 +469,42 @@ pub trait HasFeatures: Sized + Send + Sync + 'static {
     }
 }
 
-/// A user's key is its type's name and ID, and the application's is a fixed one.
-#[diagnostic::do_not_recommend]
-impl<S: crate::auth::__FeatureScope> HasFeatures for S {
+/// A user's key is its type's name and ID, as `User|42`.
+impl<U: Authenticatable> HasFeatures for U {
     /// # Panics
     ///
     /// Panics when the user's ID doesn't serialize to JSON.
     fn feature_key(&self) -> ScopeKey {
-        match self.identity() {
-            Some((type_name, id)) => ScopeKey::new(short_type_name(type_name), id),
-            None => ScopeKey("__laravel_global".to_owned()),
-        }
+        let id = crate::auth::id_string(&self.auth_id())
+            .unwrap_or_else(|error| panic!("the user's ID doesn't serialize: {error}"));
+
+        ScopeKey::new(short_type_name(std::any::type_name::<U>()), id)
+    }
+}
+
+/// The scope of application-wide features: the ones whose function takes no scope, such as
+/// `fn maintenance_banner() -> bool`. The free functions, such as [`active`], check them, so
+/// you name this type only to ask whether a flag is application-wide.
+///
+/// ```
+/// use laravel::feature::{self, Global, flag};
+///
+/// #[flag]
+/// fn maintenance_banner() -> bool {
+///     false
+/// }
+///
+/// let application_wide: Vec<&str> = feature::defined()
+///     .filter(|flag| flag.is_for::<Global>())
+///     .map(|flag| flag.name())
+///     .collect();
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Global;
+
+impl HasFeatures for Global {
+    fn feature_key(&self) -> ScopeKey {
+        ScopeKey("__laravel_global".to_owned())
     }
 }
 
@@ -499,8 +525,8 @@ pub trait __ApplicationWide: HasFeatures {
     const SCOPE: &'static Self;
 }
 
-impl __ApplicationWide for () {
-    const SCOPE: &'static Self = &();
+impl __ApplicationWide for Global {
+    const SCOPE: &'static Self = &Global;
 }
 
 /// How the store identifies a scope, by its kind and ID, as `User|42`.
@@ -679,7 +705,7 @@ where
 ///
 /// Panics outside the application.
 pub async fn all() -> Result<serde_json::Map<String, serde_json::Value>> {
-    ().features().all().await
+    Global.features().all().await
 }
 
 /// Features for a visitor who isn't logged in, of the scope type `S`. A feature that takes

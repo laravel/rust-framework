@@ -80,7 +80,7 @@ impl AnyFlag {
     }
 
     /// Whether the flag is checked for the scope type `S`, such as `User`. Application-wide flags
-    /// are for `()`. An external flag is for every scope type, since its store found it for a
+    /// are for [`Global`](super::Global). An external flag is for every scope type, since its store found it for a
     /// scope.
     ///
     /// ```no_run
@@ -256,5 +256,5 @@ impl<I: Into<Input<Json>>> __ActivateWith<I> for AnyFlag {
 }
 
 impl __Global for AnyFlag {
-    type Scope = ();
+    type Scope = super::Global;
 }

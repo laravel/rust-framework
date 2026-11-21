@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::messages::Message;
-use super::{__RuleColumn, DatabaseRule, Field, Rule};
+use super::{DatabaseRule, Field, Rule};
 use crate::db::identifier::{is_identifier_path, quote};
 use crate::db::sqlx::AssertSqlSafe;
 use crate::db::{self, Condition, Driver, Expr, IntoCondition, IntoExpr, col};
@@ -402,36 +402,84 @@ fn id_text(id: &Value) -> crate::Result<String> {
     }
 }
 
-/// Marks this crate's implementation of the columns that [`Rule::unique`] and [`Rule::exists`]
-/// take. The rules sit above the models and the validator, so the validator finds them through
-/// the marker.
-#[doc(hidden)]
-#[derive(Debug)]
-pub struct DatabaseColumns;
-
-impl<M, C> __RuleColumn<DatabaseColumns> for crate::model::Column<M, C>
-where
-    M: Model,
-    C: DeserializeOwned + Into<db::Value<'static>>,
-{
-    type Unique = Unique;
-    type Exists = Exists;
-
-    #[track_caller]
-    fn unique(self) -> Unique {
-        Unique::new::<C>(M::META.table.to_owned(), self.name().to_owned(), M::META.connection)
-    }
-
-    #[track_caller]
-    fn exists(self) -> Exists {
-        Exists::new::<C>(M::META.table.to_owned(), self.name().to_owned(), M::META.connection)
-    }
-}
-
-/// The `unique` and `exists` rules for a table without a model: [`Rule::unique_in`] and
-/// [`Rule::exists_in`]. The prelude imports it.
+/// The rules that query the database: [`Rule::unique`](DatabaseRules::unique) and
+/// [`Rule::exists`](DatabaseRules::exists) for a model's column, and
+/// [`Rule::unique_in`](DatabaseRules::unique_in) and [`Rule::exists_in`](DatabaseRules::exists_in)
+/// for a table without a model. The prelude imports it.
+///
+/// ```
+/// use laravel::validation::{DatabaseRules, Rule};
+///
+/// let rule = Rule::unique_in::<String>("users", "email");
+/// ```
 pub trait DatabaseRules {
-    /// [`Rule::unique`] for a table without a model. Either name may include a schema, as in
+    /// Require a value that no row of the model's table has in `column`, such as an email address
+    /// that no other user has. The rule queries the model's connection.
+    ///
+    /// The rule decodes the submitted value as the column's type and binds it, so form text like
+    /// `"42"` matches an integer column. In a derive attribute, the rule decodes the value as the
+    /// field's type instead, and a field whose type doesn't compare with the column's type doesn't
+    /// compile. If the value doesn't decode, the rule passes, and the field reports its type error. A value the database can't store, such as
+    /// a `u64` above `i64::MAX` on PostgreSQL, matches no row, so `unique` passes and `exists` fails
+    /// without a query. Text comparisons follow the column's collation.
+    ///
+    /// In a derive attribute, `unique(User::email, ignore = user)` calls
+    /// [`ignore_user`](Unique::ignore_user), and `unique(Team::name, ignore = route("team"))`
+    /// calls [`ignore_route`](Unique::ignore_route) for the column's model. `ignore = user("uuid")`
+    /// also calls [`ignore_column`](Unique::ignore_column).
+    ///
+    /// The constructor returns the [`Unique`](Unique) builder, so you can choose a row to
+    /// skip and filter the rows it checks. To list it with other rules, pass the rules as a tuple.
+    ///
+    /// ```no_run
+    /// # use laravel::model::model;
+    /// # #[model] pub struct User { pub id: i64, pub email: String }
+    /// use laravel::validation::{DatabaseRules, Rule, Rules};
+    ///
+    /// let rules = Rules::new().field(
+    ///     "email",
+    ///     (Rule::required(), Rule::email(), Rule::unique(User::email).ignore_user()),
+    /// );
+    /// ```
+    #[track_caller]
+    fn unique<M, C>(column: crate::model::Column<M, C>) -> Unique
+    where
+        M: Model,
+        C: DeserializeOwned + Into<db::Value<'static>>;
+
+    /// Require a value that a row of the model's table has in `column`, such as the ID of a
+    /// category that exists. The rule queries the model's connection and decodes the value as the
+    /// column's type, as for [`Rule::unique`](DatabaseRules::unique).
+    ///
+    /// The constructor returns the [`Exists`](Exists) builder, so you can filter the rows it
+    /// accepts. To list it with other rules, pass the rules as a tuple.
+    ///
+    /// ```no_run
+    /// # use laravel::model::model;
+    /// # #[model] pub struct Category { pub id: i64 }
+    /// use laravel::validation::{DatabaseRules, Rule, Rules};
+    ///
+    /// let rules = Rules::new().field("category_id", (Rule::required(), Rule::exists(Category::id)));
+    /// ```
+    ///
+    /// In a derive attribute, a field of another type than the column doesn't compile:
+    ///
+    /// ```compile_fail
+    /// # use laravel::model::model;
+    /// # #[model] pub struct Category { pub id: i64 }
+    /// #[derive(serde::Deserialize, laravel::validation::Validate)]
+    /// struct StorePost {
+    ///     #[validate(exists(Category::id))]
+    ///     category_id: String,
+    /// }
+    /// ```
+    #[track_caller]
+    fn exists<M, C>(column: crate::model::Column<M, C>) -> Exists
+    where
+        M: Model,
+        C: DeserializeOwned + Into<db::Value<'static>>;
+
+    /// [`Rule::unique`](DatabaseRules::unique) for a table without a model. Either name may include a schema, as in
     /// `"app.users"`. The rule queries the default connection. `T` is the field's Rust type, which the
     /// rule decodes the submitted value as. It isn't checked against the column's type. A table or
     /// column name that isn't a plain identifier fails validation with a `500`.
@@ -450,8 +498,8 @@ pub trait DatabaseRules {
     where
         T: DeserializeOwned + Into<db::Value<'static>>;
 
-    /// [`Rule::exists`] for a table without a model. Either name may include a schema, as in
-    /// `"app.categories"`. The rule queries the default connection, as for [`Rule::unique_in`].
+    /// [`Rule::exists`](DatabaseRules::exists) for a table without a model. Either name may include a schema, as in
+    /// `"app.categories"`. The rule queries the default connection, as for [`Rule::unique_in`](DatabaseRules::unique_in).
     ///
     /// ```
     /// use laravel::validation::{DatabaseRules, Rule, Rules};
@@ -465,6 +513,24 @@ pub trait DatabaseRules {
 }
 
 impl DatabaseRules for Rule {
+    #[track_caller]
+    fn unique<M, C>(column: crate::model::Column<M, C>) -> Unique
+    where
+        M: Model,
+        C: DeserializeOwned + Into<db::Value<'static>>,
+    {
+        Unique::new::<C>(M::META.table.to_owned(), column.name().to_owned(), M::META.connection)
+    }
+
+    #[track_caller]
+    fn exists<M, C>(column: crate::model::Column<M, C>) -> Exists
+    where
+        M: Model,
+        C: DeserializeOwned + Into<db::Value<'static>>,
+    {
+        Exists::new::<C>(M::META.table.to_owned(), column.name().to_owned(), M::META.connection)
+    }
+
     #[track_caller]
     fn unique_in<T>(table: impl Into<String>, column: impl Into<String>) -> Unique
     where

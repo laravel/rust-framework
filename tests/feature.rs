@@ -1001,7 +1001,7 @@ fn find_knows_only_defined_names() {
     assert!(button.is_for::<Member>());
     assert!(!button.is_for::<Team>());
     assert!(!flag("new_api").is_rich());
-    assert!(flag("maintenance_banner").is_for::<()>());
+    assert!(flag("maintenance_banner").is_for::<laravel::feature::Global>());
 }
 
 #[tokio::test]
@@ -1087,7 +1087,7 @@ async fn flags_of_another_scope_or_kind_are_server_errors() -> laravel::Result<(
         "the `billing_v2` flag is checked for `integration::feature::Team`, not `integration::feature::Member`",
         "the `purchase-button` flag has a rich value, so it activates with `activate_with`",
         "the `new_api` flag is a `bool`, so it activates with `activate`",
-        "the `new_api` flag is checked for `integration::feature::Member`, not `()`",
+        "the `new_api` flag is checked for `integration::feature::Member`, not `laravel::feature::Global`",
     ];
     for (error, expected) in errors.into_iter().zip(expected) {
         let error = error.unwrap_err();
@@ -1298,7 +1298,10 @@ async fn stores_can_define_flags_the_code_doesnt() -> laravel::Result<()> {
             ("new-onboarding".to_owned(), ScopeKey::new("members", 3)),
             r#""v2""#.to_owned(),
         ),
-        (("dark-mode".to_owned(), ().feature_key()), "true".to_owned()),
+        (
+            ("dark-mode".to_owned(), laravel::feature::Global.feature_key()),
+            "true".to_owned(),
+        ),
     ]);
     let registered = store.clone();
     let app = configure()

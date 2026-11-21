@@ -912,78 +912,6 @@ impl Rule {
         Self(Kind::Declined)
     }
 
-    /// Require a value that no row of the model's table has in `column`, such as an email address
-    /// that no other user has. The rule queries the model's connection.
-    ///
-    /// The rule decodes the submitted value as the column's type and binds it, so form text like
-    /// `"42"` matches an integer column. In a derive attribute, the rule decodes the value as the
-    /// field's type instead, and a field whose type doesn't compare with the column's type doesn't
-    /// compile. If the value doesn't decode, the rule passes, and the field reports its type error. A value the database can't store, such as
-    /// a `u64` above `i64::MAX` on PostgreSQL, matches no row, so `unique` passes and `exists` fails
-    /// without a query. Text comparisons follow the column's collation.
-    ///
-    /// In a derive attribute, `unique(User::email, ignore = user)` calls
-    /// [`ignore_user`](super::Unique::ignore_user), and `unique(Team::name, ignore = route("team"))`
-    /// calls [`ignore_route`](super::Unique::ignore_route) for the column's model. `ignore = user("uuid")`
-    /// also calls [`ignore_column`](super::Unique::ignore_column).
-    ///
-    /// The constructor returns the [`Unique`](super::Unique) builder, so you can choose a row to
-    /// skip and filter the rows it checks. To list it with other rules, pass the rules as a tuple.
-    ///
-    /// ```no_run
-    /// # use laravel::model::model;
-    /// # #[model] pub struct User { pub id: i64, pub email: String }
-    /// use laravel::validation::{Rule, Rules};
-    ///
-    /// let rules = Rules::new().field(
-    ///     "email",
-    ///     (Rule::required(), Rule::email(), Rule::unique(User::email).ignore_user()),
-    /// );
-    /// ```
-    #[cfg(feature = "database")]
-    #[track_caller]
-    pub fn unique<Column, Rules>(column: Column) -> Column::Unique
-    where
-        Column: __RuleColumn<Rules>,
-    {
-        column.unique()
-    }
-
-    /// Require a value that a row of the model's table has in `column`, such as the ID of a
-    /// category that exists. The rule queries the model's connection and decodes the value as the
-    /// column's type, as for [`Rule::unique`].
-    ///
-    /// The constructor returns the [`Exists`](super::Exists) builder, so you can filter the rows it
-    /// accepts. To list it with other rules, pass the rules as a tuple.
-    ///
-    /// ```no_run
-    /// # use laravel::model::model;
-    /// # #[model] pub struct Category { pub id: i64 }
-    /// use laravel::validation::{Rule, Rules};
-    ///
-    /// let rules = Rules::new().field("category_id", (Rule::required(), Rule::exists(Category::id)));
-    /// ```
-    ///
-    /// In a derive attribute, a field of another type than the column doesn't compile:
-    ///
-    /// ```compile_fail
-    /// # use laravel::model::model;
-    /// # #[model] pub struct Category { pub id: i64 }
-    /// #[derive(serde::Deserialize, laravel::validation::Validate)]
-    /// struct StorePost {
-    ///     #[validate(exists(Category::id))]
-    ///     category_id: String,
-    /// }
-    /// ```
-    #[cfg(feature = "database")]
-    #[track_caller]
-    pub fn exists<Column, Rules>(column: Column) -> Column::Exists
-    where
-        Column: __RuleColumn<Rules>,
-    {
-        column.exists()
-    }
-
     /// A rule that queries the database, such as the `unique` and `exists` rules.
     #[doc(hidden)]
     pub fn __database(rule: impl DatabaseRule) -> Self {
@@ -1432,27 +1360,6 @@ impl ValidationRule for Rule {
 pub trait DatabaseRule: fmt::Debug + Send + Sync + 'static {
     /// The message of the failed check, or `None` when the value passes.
     fn check<'a>(&'a self, field: &'a Field<'a>) -> BoxFuture<'a, crate::Result<Option<Message>>>;
-}
-
-/// A column that [`Rule::unique`] and [`Rule::exists`] take: a model's, such as `User::email`.
-/// `Rules` only marks the crate that implements the trait, so the rules can sit above both the
-/// models and the validator.
-#[doc(hidden)]
-#[diagnostic::on_unimplemented(
-    message = "`{Self}` isn't a model's column",
-    note = "pass a column, such as `User::email`, or name a table with `Rule::unique_in` or `Rule::exists_in`"
-)]
-pub trait __RuleColumn<Rules> {
-    /// The `unique` rule for the column.
-    type Unique;
-    /// The `exists` rule for the column.
-    type Exists;
-
-    #[track_caller]
-    fn unique(self) -> Self::Unique;
-
-    #[track_caller]
-    fn exists(self) -> Self::Exists;
 }
 
 /// Matches the compiled pattern anywhere in the text, as [`Rule::regex`] does, for a [`Regex`]

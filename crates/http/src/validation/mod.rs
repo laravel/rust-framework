@@ -40,7 +40,7 @@ use messages::Presentation;
 /// yourself to pass to `Rule::from`, and naming its errors.
 pub use regex;
 #[doc(hidden)]
-pub use rules::{__RuleColumn, DatabaseRule};
+pub use rules::DatabaseRule;
 pub use rules::{Rule, RuleValue};
 
 mod rule_error;

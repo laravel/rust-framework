@@ -5,7 +5,6 @@ mod middleware;
 #[doc(hidden)]
 pub mod pages;
 mod policy;
-mod scope;
 mod verification;
 
 use std::any::{Any, type_name};
@@ -30,8 +29,6 @@ pub use self::pages::Pages;
 #[doc(hidden)]
 pub use self::pages::{__Page, __PageKind};
 pub use self::policy::{Ability, Access, Authorizable, Decision};
-#[doc(hidden)]
-pub use self::scope::__FeatureScope;
 #[doc(hidden)]
 pub use self::verification::__VerifiedUser;
 pub use self::verification::MustVerifyEmail;

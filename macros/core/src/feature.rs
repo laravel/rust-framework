@@ -175,7 +175,7 @@ pub(crate) fn expand(args: Args, mut function: ItemFn) -> syn::Result<TokenStrea
         .name
         .unwrap_or_else(|| LitStr::new(&ident.unraw().to_string(), ident.span()));
     let (scope_type, argument) = match &scope {
-        ScopeParam::None => (quote!(()), quote!(let _ = __laravel_scope;)),
+        ScopeParam::None => (quote!(::laravel::feature::Global), quote!(let _ = __laravel_scope;)),
         ScopeParam::Required(scope) => (quote!(#scope), quote!(let __laravel_argument = __laravel_scope?;)),
         ScopeParam::Guests(scope) => (quote!(#scope), quote!(let __laravel_argument = __laravel_scope;)),
     };
@@ -430,7 +430,7 @@ mod tests {
             (
                 "fn maintenance_banner(flags: Section<Flags>) -> bool { true }",
                 [
-                    "type Scope = () ;",
+                    "type Scope = :: laravel :: feature :: Global ;",
                     "async move { let __laravel_dependency_0 : Section < Flags > = < Section < Flags > as :: laravel :: container :: __Injectable > :: resolve (< Self as :: laravel :: feature :: Feature > :: NAME) . await ? ;",
                     "maintenance_banner (__laravel_dependency_0)",
                 ],

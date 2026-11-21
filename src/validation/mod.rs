@@ -151,7 +151,7 @@ pub use laravel_rust_validation_macros::Validate;
 
 #[doc(hidden)]
 #[cfg(feature = "database")]
-pub use self::database::{__exists_field, __unique_field, DatabaseColumns};
+pub use self::database::{__exists_field, __unique_field};
 #[cfg(feature = "database")]
 pub use self::database::{DatabaseRules, Exists, Unique};
 
