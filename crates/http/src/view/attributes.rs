@@ -58,7 +58,7 @@ impl Attributes {
     /// Fails with a `500` when the name isn't a valid attribute name, such as one with a space
     /// or a quote. Names can't be escaped, so such a name could add attributes of its own.
     pub fn insert(&mut self, name: &str, value: impl Into<AttributeValue>) -> Result<()> {
-        if !crate::http::html::is_attribute_name(name) {
+        if !crate::html::is_attribute_name(name) {
             return Err(crate::error::fail(format!("`{name}` isn't a valid attribute name")));
         }
         let value = value.into();

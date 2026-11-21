@@ -93,6 +93,7 @@ mod model_relations;
 mod model_through;
 #[cfg(feature = "database-sqlite")]
 mod models;
+mod module_layers;
 mod notifications;
 mod once_attribute;
 #[cfg(feature = "database-sqlite")]

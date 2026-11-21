@@ -419,7 +419,7 @@ impl Link {
 #[track_caller]
 fn attribute_name(name: &str) -> String {
     assert!(
-        crate::http::html::is_attribute_name(name),
+        crate::html::is_attribute_name(name),
         "`{name}` can't be an HTML attribute name"
     );
 

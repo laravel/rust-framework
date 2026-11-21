@@ -166,6 +166,19 @@ fn character(name: &str) -> Option<char> {
     })
 }
 
+/// Whether a name is an attribute name, as HTML defines it. The name may hold
+/// anything except controls, spaces, quotes, `>`, `/`, `=` and noncharacters.
+pub fn is_attribute_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|character| {
+            let code = character as u32;
+            !character.is_control()
+                && !matches!(character, ' ' | '"' | '\'' | '>' | '/' | '=')
+                && !(0xFDD0..=0xFDEF).contains(&code)
+                && code & 0xFFFE != 0xFFFE
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

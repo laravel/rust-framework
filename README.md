@@ -88,13 +88,15 @@ Three rules keep the split invisible to applications:
 
 Each internal crate's `src/lib.rs` re-exports the modules of the crates it depends on, each from the highest crate that defines it, so `crate::queue::…` means the same in every crate. When you add a module, a feature, or a dependency between internal crates, run `cargo test --all-features --test integration workspace_layout`. It fails with the line to add to a `lib.rs` or a `Cargo.toml`. The same test lists the dependencies between the framework's packages in `GRAPH`. A new dependency makes a clean build compile one package after another, so the test fails until you add the dependency to `GRAPH` on purpose.
 
+Inside a crate, the modules form layers, and a module names only the modules below it. `tests/module_layers.rs` lists each crate's modules in `LAYERS`, lowest first. Run `cargo test --all-features --test integration module_layers` after you add a module or a `use` across modules. It fails with the file and line of each path that names a module above. When a method of a low type needs a higher module, define the method in the higher module, in its own `impl` block. `Redirect::back` reads the session, so `session/redirect.rs` defines it. Two places aren't layered. In `laravel-rust-core`, the `Context` carries the configuration, the container, the clock, and the encrypter, and the helpers of those modules read the context, so `LAYERS` lists them as one layer. The root package assembles the application, so its modules name each other.
+
 An item's visibility says who may use it:
 
 - `laravel`'s API is what the modules in `src/` name. Each module lists the items it re-exports from an internal crate, as `src/context.rs` does with `pub use laravel_core::context::{Context, add, get, …};`. To make an item public, add its name to that list. The `pub(crate) use laravel_core::context::*;` line beside the list gives the root package the module's other items.
 - In an internal crate, `pub` means that another crate of the framework uses the item, and `pub(crate)` means that only its own crate does. Neither makes the item part of `laravel`'s API.
 - When `laravel` exports a type and only the framework's crates may call some of its methods, put those methods in a trait that `laravel` doesn't export. `Context` does so with `context::Internals`, which holds `config`, `services`, and `expect`. An application can't import the trait, so it can't call the methods. Framework code imports it with `use crate::context::{Context, Internals};`.
 - Mark a `pub` field, or a method that can't move to such a trait, as `#[doc(hidden)]`. An application can still use a hidden member, so keep them few.
-- A subsystem that adds methods to another module's type writes them in its own `impl` block. `Request::user` is in `auth/request.rs` and `Request::validate` is in `validation/request.rs`, so `http/request.rs` names no subsystem.
+- A subsystem that adds methods to another module's type writes them in its own `impl` block. `Request::user` is in `auth/request.rs` and `Request::validate` is in `validation/request.rs`, so `http/request.rs` names no subsystem. The module layers above depend on this rule.
 
 Run the checks from the repository root:
 
