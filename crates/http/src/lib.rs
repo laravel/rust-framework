@@ -1,5 +1,5 @@
 //! The HTTP layer of Laravel for Rust: requests and responses, routing, validation, sessions, views,
-//! authentication, the cache, and file storage.
+//! authentication, and file storage.
 //!
 //! This crate is internal. The `laravel-rust` package re-exports all of it, and applications depend
 //! on that package. Its library is named `laravel`, as every crate of the framework is, so type

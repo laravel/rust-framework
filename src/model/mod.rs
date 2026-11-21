@@ -377,7 +377,7 @@ pub use laravel_rust_model_macros::join_row;
 /// itself. Every column serializes, so mark the ones that must stay on the server
 /// `#[serde(skip)]`. Derive `Deserialize` when you read the model back, such as from a cache.
 ///
-/// The macro implements [`Model`], [`Hooks`] unless the model has `hooks`, [`FromRow`], and
+/// The macro implements [`Model`], [`Hooks`] unless the model has `hooks`, [`FromRow`](crate::db::FromRow), and
 /// [`RouteModel`](crate::routing::RouteModel), and a handler can take the model as an argument.
 /// It adds a [`Column`] constant per field, such as `Person::slug`, and the methods `query`,
 /// `all`, `find`, `find_or_fail`, `find_many`, `first_where`, `create`, `destroy`,

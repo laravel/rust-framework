@@ -50,11 +50,8 @@ async fn the_database_store_keeps_the_contract() {
             .services()
             .built::<crate::db::DatabaseManager>()
             .unwrap();
-        let store = crate::workflow::store::database::DatabaseStore::new(
-            database,
-            &crate::config::workflow::DatabaseStore::new(),
-        )
-        .unwrap();
+        let store =
+            crate::workflow::DatabaseStore::new(database, &crate::config::workflow::DatabaseStore::new()).unwrap();
 
         contract(&store).await;
     })

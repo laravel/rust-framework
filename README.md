@@ -50,17 +50,35 @@ Cargo compiles crates that don't depend on each other at the same time, which is
 
 | Crate | Holds | Builds after |
 | --- | --- | --- |
-| `laravel-rust-macros` (`macros/`) | The proc macros | |
-| `laravel-rust-core` | Configuration, the container, the context, errors, hashing, encryption, time, and the types the other crates share | macros |
+| `laravel-rust-core` | Configuration, the container, the context, errors, hashing, encryption, time, and the types the other crates share | |
 | `laravel-rust-console` | Console commands, output, and prompts | core |
-| `laravel-rust-database` | Connections, the query builder, models, and pagination | core |
-| `laravel-rust-http` | Requests, responses, routing, validation, sessions, views, authentication, the cache, and file storage | core |
-| `laravel-rust-queue` | The queue, events, and broadcasting | console, database, http |
-| `laravel-rust-notifications` | Mail, notifications, SMS, and Slack | queue |
-| `laravel-rust-workflow` | Workflows | queue |
-| `laravel-rust-schedule` | The scheduler and processes | queue |
-| `laravel-rust-feature` | Feature flags | queue |
+| `laravel-rust-cache` | The cache and rate limiting | core |
+| `laravel-rust-client` | The HTTP client | core |
+| `laravel-rust-database` | Connections, the query builder, the schema builder, migrations, models, and pagination | core |
+| `laravel-rust-http` | Requests, responses, routing, validation, sessions, views, authentication, and file storage | core, cache, client |
+| `laravel-rust-queue` | Jobs, the queue drivers, the worker, batches, and chains | console, cache, client, database |
+| `laravel-rust-events` | Events, listeners, and broadcasting | database, http, queue |
+| `laravel-rust-notifications` | Mail, notifications, SMS, and Slack | http, queue |
+| `laravel-rust-workflow` | Workflows | console, database, http, queue |
+| `laravel-rust-schedule` | The scheduler and processes | console, cache, events |
+| `laravel-rust-feature` | Feature flags | database, http |
 | `laravel-rust` | The application, service providers, the framework's commands, and the testing helpers | every crate above |
+
+Each crate lists only the internal crates that its code names. To see what a new dependency costs, run `cargo build --timings` in an application and read when each crate starts.
+
+The proc macros live in `macros/`, in one crate per group of macros that build together:
+
+| Crate | Macros | Used by |
+| --- | --- | --- |
+| `laravel-rust-macro-support` (`macros/support`) | A library, not a proc-macro crate: the parsing helpers the macro crates share | every macro crate |
+| `laravel-rust-macros` (`macros/core`) | The container, configuration, the console, feature flags, the scheduler, and tests | core and the crates above it |
+| `laravel-rust-database-macros` | `query!`, `raw!`, `migrations!`, `#[seeder]`, and the derives for column types | database |
+| `laravel-rust-model-macros` | `#[model]`, `#[factory]`, `Fill`, `create!`, and `update!` | the root package |
+| `laravel-rust-http-macros` | Authentication, middleware, forms, and routing | http |
+| `laravel-rust-validation-macros` | The `Validate` derive | the root package |
+| `laravel-rust-queue-macros` | Jobs, events, mail, notifications, Slack, and workflows | queue and the crates above it |
+
+An internal crate waits for each macro crate it depends on, and a macro crate waits for its own dependencies. The model macros need `pluralizer`, and the `Validate` derive needs `regex` and `jiff`. Cargo builds those late, so no internal crate depends on these two macro crates. The root package re-exports their macros and holds their docs, in `src/model/mod.rs` and `src/validation/mod.rs`. Keep a dependency that takes seconds to build out of the other macro crates, or give the macro that needs it a crate of its own.
 
 Three rules keep the split invisible to applications:
 
@@ -73,8 +91,6 @@ An item's visibility says who may use it:
 - `laravel`'s API is what the modules in `src/` name. Each module lists the items it re-exports from an internal crate, as `src/context.rs` does with `pub use laravel_core::context::{Context, add, get, …};`. To make an item public, add its name to that list. The `pub(crate) use laravel_core::context::*;` line beside the list gives the root package the module's other items.
 - In an internal crate, `pub` means that another crate of the framework uses the item, and `pub(crate)` means that only its own crate does. Neither makes the item part of `laravel`'s API.
 - Mark a `pub` method or field as `#[doc(hidden)]` when `laravel` exports its type and only the framework's crates may use the member. An application can still call such a member, so keep them few.
-
-`laravel-rust-core` and `laravel-rust-http` follow the last two rules. The other internal crates still mark every item that only the framework uses as `#[doc(hidden)]`.
 
 Run the checks from the repository root:
 

@@ -93,8 +93,6 @@ pub use laravel_http::validation::{
     Validate, ValidatesRequest, ValidationError, ValidationRule, regex,
 };
 
-#[doc(hidden)]
-#[cfg(feature = "database")]
 /// Derives [`Validate`] from `#[validate(..)]` attributes on a named struct's fields.
 ///
 /// `String` fields accept only strings, and `Option` fields accept null. The derive reads serde's
@@ -151,6 +149,8 @@ pub use laravel_http::validation::{
 /// ```
 pub use laravel_rust_validation_macros::Validate;
 
+#[doc(hidden)]
+#[cfg(feature = "database")]
 pub use self::database::{__exists_field, __unique_field, DatabaseColumns};
 #[cfg(feature = "database")]
 pub use self::database::{DatabaseRules, Exists, Unique};

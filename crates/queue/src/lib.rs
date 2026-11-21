@@ -1,4 +1,4 @@
-//! Part of Laravel for Rust: the queue, events, and broadcasting.
+//! Part of Laravel for Rust: jobs, the queue drivers, the worker, batches, and chains.
 //!
 //! This crate is internal. The `laravel-rust` package re-exports all of it, and applications depend
 //! on that package. Its library is named `laravel`, as every crate of the framework is, so type

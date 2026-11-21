@@ -46,6 +46,8 @@ pub use self::run::{
 };
 pub use self::start::{PendingStart, Started};
 use self::store::ErasedStore;
+#[cfg(feature = "database")]
+pub use self::store::database::DatabaseStore;
 pub use self::token::Token;
 #[doc(hidden)]
 pub use self::url::TakesResume;

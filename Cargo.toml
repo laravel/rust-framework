@@ -58,7 +58,7 @@ inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia", "laravel_database
 ## The built-in view engine: MiniJinja, for `.html` views in Jinja's syntax.
 minijinja = ["dep:minijinja", "laravel_http/minijinja", "laravel_feature/minijinja"]
 ## Named, lazy database connections: `laravel::db`. Enable it through a driver feature below.
-database = ["dep:sqlx", "dep:sqlx-core", "dep:chrono", "dep:fake", "laravel_core/database", "laravel_database/database", "laravel_cache/database", "laravel_http/database", "laravel_queue/database", "laravel_events/database", "laravel_notifications/database", "laravel_workflow/database", "laravel_schedule/database", "laravel_feature/database"]
+database = ["dep:sqlx", "dep:sqlx-core", "dep:chrono", "dep:fake", "dep:laravel-rust-database-macros", "dep:laravel-rust-model-macros", "laravel_core/database", "laravel_database/database", "laravel_cache/database", "laravel_http/database", "laravel_queue/database", "laravel_events/database", "laravel_notifications/database", "laravel_workflow/database", "laravel_schedule/database", "laravel_feature/database"]
 ## SQLite database connections.
 database-sqlite = ["database", "sqlx/sqlite", "laravel_core/database-sqlite", "laravel_database/database-sqlite", "laravel_cache/database-sqlite", "laravel_http/database-sqlite", "laravel_queue/database-sqlite", "laravel_events/database-sqlite", "laravel_notifications/database-sqlite", "laravel_workflow/database-sqlite", "laravel_schedule/database-sqlite", "laravel_feature/database-sqlite"]
 ## PostgreSQL database connections.
@@ -137,8 +137,8 @@ mime_guess = "2"
 multer = "3"
 minijinja = { version = "2", optional = true, features = ["loader", "json", "urlencode", "loop_controls", "preserve_order"] }
 laravel-rust-macros = { path = "macros/core", version = "0.1.0", registry = "pilot" }
-laravel-rust-database-macros = { path = "macros/database", version = "0.1.0", registry = "pilot" }
-laravel-rust-model-macros = { path = "macros/model", version = "0.1.0", registry = "pilot" }
+laravel-rust-database-macros = { path = "macros/database", version = "0.1.0", registry = "pilot", optional = true }
+laravel-rust-model-macros = { path = "macros/model", version = "0.1.0", registry = "pilot", optional = true }
 laravel-rust-http-macros = { path = "macros/http", version = "0.1.0", registry = "pilot" }
 laravel-rust-validation-macros = { path = "macros/validation", version = "0.1.0", registry = "pilot" }
 laravel-rust-queue-macros = { path = "macros/queue", version = "0.1.0", registry = "pilot" }

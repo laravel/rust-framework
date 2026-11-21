@@ -28,8 +28,7 @@ use super::{RunId, Status};
 use crate::Result;
 
 #[cfg(feature = "database")]
-#[doc(hidden)]
-pub mod database;
+pub(super) mod database;
 pub(super) mod lazy;
 pub(super) mod memory;
 

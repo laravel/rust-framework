@@ -31,7 +31,6 @@
 //! });
 //! ```
 
-#[cfg(feature = "database")]
 pub(crate) use laravel_events::event::*;
 #[doc(hidden)]
 pub use laravel_events::event::{__AtDispatch, __Queued, __Registration};
