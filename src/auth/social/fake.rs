@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::{Email, Error, Provider, Token, User};
 use crate::context::{Context, Internals};
@@ -30,7 +30,8 @@ use crate::testing::{FakeGuard, FakeStack};
 /// Panics outside an application context.
 #[track_caller]
 pub fn fake() -> SocialFake {
-    let fakes = Fakes::of(&Context::expect("laravel::auth::social::fake()"));
+    let context = Context::expect("laravel::auth::social::fake()");
+    let fakes = Fakes::of(&context);
 
     SocialFake {
         recording: fakes.push(),
@@ -171,11 +172,8 @@ impl std::ops::Deref for Fakes {
 }
 
 impl Fakes {
-    pub(super) fn of(context: &Context) -> Arc<Self> {
-        context
-            .services()
-            .built()
-            .expect("the application registers its social login fakes as an instance")
+    pub(super) fn of(context: &Context) -> &Self {
+        context.part()
     }
 }
 

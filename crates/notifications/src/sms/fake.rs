@@ -1,6 +1,6 @@
 use std::fmt;
 use std::ops::Deref;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::Sms;
@@ -33,7 +33,8 @@ use crate::time::ExactDuration;
 /// Panics outside an application context.
 #[track_caller]
 pub fn fake() -> SmsFake {
-    let fakes = Fakes::of(&Context::expect("laravel::sms::fake()"));
+    let context = Context::expect("laravel::sms::fake()");
+    let fakes = Fakes::of(&context);
 
     SmsFake {
         recording: fakes.push(),
@@ -236,11 +237,8 @@ impl std::ops::Deref for Fakes {
 }
 
 impl Fakes {
-    pub(super) fn of(context: &Context) -> Arc<Self> {
-        context
-            .services()
-            .built()
-            .expect("the application registers its SMS fakes as an instance")
+    pub(super) fn of(context: &Context) -> &Self {
+        context.part()
     }
 }
 

@@ -1084,6 +1084,10 @@ fn assemble(
         parts.insert(crate::http::client::Fakes::default());
         parts.insert(crate::broadcast::Fakes::default());
         parts.insert(crate::feature::Fakes::default());
+        parts.insert(crate::sms::Fakes::default());
+        parts.insert(crate::notification::Fakes::default());
+        parts.insert(crate::workflow::Fakes::default());
+        parts.insert(crate::auth::social::Fakes::default());
         #[cfg(feature = "database")]
         parts.insert(crate::model::Factories::default());
         parts.insert(laravel_core::event::Dispatch(crate::event::dispatch_erased_event));
@@ -1114,9 +1118,6 @@ fn assemble(
     }
     let mail = crate::mail::MailManager::new(&shared.config.mail, &mail, &shared.services.container());
     shared.services.insert(Arc::new(mail));
-    shared.services.insert(Arc::new(crate::sms::Fakes::default()));
-    shared.services.insert(Arc::new(crate::auth::social::Fakes::default()));
-    shared.services.insert(Arc::new(crate::notification::Fakes::default()));
     if !queue_bound {
         let manager = crate::queue::QueueManager::new(
             &shared.config.queue,
@@ -1128,7 +1129,6 @@ fn assemble(
     }
     let workflows = crate::workflow::Manager::new(&shared.config.workflow, workflow, shared.services.container());
     shared.services.insert(Arc::new(workflows));
-    shared.services.insert(Arc::new(crate::workflow::Fakes::default()));
     crate::task::ticks::check_dependencies(&shared).map_err(StartupError::Ticks)?;
     shared
         .services

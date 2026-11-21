@@ -1,5 +1,5 @@
 use std::any::type_name;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
 
@@ -36,7 +36,8 @@ use crate::testing::fake_stack::{FakeGuard, FakeStack};
 /// Panics outside an application context.
 #[track_caller]
 pub fn fake() -> WorkflowFake {
-    let fakes = Fakes::of(&Context::expect("laravel::workflow::fake()"));
+    let context = Context::expect("laravel::workflow::fake()");
+    let fakes = Fakes::of(&context);
 
     WorkflowFake {
         recording: fakes.push(),
@@ -160,11 +161,8 @@ impl std::ops::Deref for Fakes {
 }
 
 impl Fakes {
-    pub(super) fn of(context: &Context) -> Arc<Self> {
-        context
-            .services()
-            .built()
-            .expect("the application registers its workflow fakes as an instance")
+    pub(super) fn of(context: &Context) -> &Self {
+        context.part()
     }
 
     /// Record a start in the active fake, if there is one.

@@ -48,7 +48,8 @@ use crate::testing::fake_stack::{FakeGuard, FakeStack};
 /// Panics outside an application context.
 #[track_caller]
 pub fn fake() -> NotificationFake {
-    let fakes = Fakes::of(&Context::expect("laravel::notification::fake()"));
+    let context = Context::expect("laravel::notification::fake()");
+    let fakes = Fakes::of(&context);
 
     NotificationFake {
         recording: fakes.push(),
@@ -362,11 +363,8 @@ impl std::ops::Deref for Fakes {
 }
 
 impl Fakes {
-    pub(super) fn of(context: &Context) -> Arc<Self> {
-        context
-            .services()
-            .built()
-            .expect("the application registers its notification fakes as an instance")
+    pub(super) fn of(context: &Context) -> &Self {
+        context.part()
     }
 }
 
