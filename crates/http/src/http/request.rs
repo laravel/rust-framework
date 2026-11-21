@@ -10,11 +10,10 @@ use http::request::Parts;
 use http::{HeaderMap, Method, StatusCode, Uri, header};
 use http_body_util::LengthLimitError;
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use sync_wrapper::SyncWrapper;
 
-use super::input::{self, Transforms};
+use super::input::{self, PASSWORD_FIELDS, Transforms};
 use super::upload::{self, Files, UploadedFile};
 use crate::config::Config;
 use crate::config::config_of;
@@ -22,12 +21,7 @@ use crate::context::Internals;
 use crate::crypt::Encrypter;
 use crate::error::{Error, Result};
 use crate::http::middleware::{TrustedClient, limits};
-use crate::routing::{CurrentRoute, Group, RouteHandler, signed};
-use crate::session::Session;
 use crate::str::Str;
-use crate::url::InvalidSignature;
-use crate::validation::messages::Message;
-use crate::validation::{InvalidInput, PASSWORD_FIELDS};
 
 /// An incoming request: its URL, headers, cookies, input, uploaded files, session, and route.
 ///
@@ -56,7 +50,7 @@ pub struct Request {
     parts: Parts,
     body: SyncWrapper<Body>,
     loaded: Option<Loaded>,
-    input: Map<String, Value>,
+    input: Arc<Map<String, Value>>,
     files: Files,
     /// The input paths that validation found holding passwords...
     passwords: Mutex<Vec<String>>,
@@ -140,7 +134,7 @@ impl Loaded {
 #[derive(Clone)]
 struct LoadedInput {
     body: Loaded,
-    input: Map<String, Value>,
+    input: Arc<Map<String, Value>>,
     files: Files,
 }
 
@@ -157,7 +151,7 @@ impl Request {
             if let Some(transforms) = Transforms::of(&parts.extensions) {
                 transforms.apply(&mut input);
             }
-            (input, None, Files::default())
+            (Arc::new(input), None, Files::default())
         };
 
         Self {
@@ -172,7 +166,7 @@ impl Request {
 
     fn redacted_input(&self) -> Map<String, Value> {
         let passwords = self.passwords.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let mut input = self.input.clone();
+        let mut input = Map::clone(&self.input);
         for path in PASSWORD_FIELDS.into_iter().chain(passwords.iter().map(String::as_str)) {
             if let Some(value) = input::get_mut(&mut input, path) {
                 *value = Value::from(REDACTED);
@@ -183,7 +177,7 @@ impl Request {
 
     /// Treat the input at these paths, and their confirmations, as passwords: `Debug` redacts them,
     /// and a validation redirect doesn't flash them as old input.
-    fn hide_passwords(&self, paths: Vec<String>) {
+    pub(crate) fn hide_passwords(&self, paths: Vec<String>) {
         if paths.is_empty() {
             return;
         }
@@ -200,20 +194,25 @@ impl Request {
     }
 
     /// Publish the input, without its passwords, for a validation redirect to flash as old input.
+    /// The context shares the input until something marks passwords in it.
     fn publish_form_input(&self) {
-        if self.expects_json() || self.session().is_err() {
-            return;
-        }
         let Some(context) = crate::context::Context::current() else {
             return;
         };
-        let mut input = self.input.clone();
-        for path in self.passwords.lock().unwrap_or_else(PoisonError::into_inner).iter() {
-            input::forget(&mut input, path);
-        }
-        if let Some(request) = context.request() {
-            request.set_form_input(input);
-        }
+        let Some(request) = context.request() else {
+            return;
+        };
+        let passwords = self.passwords.lock().unwrap_or_else(PoisonError::into_inner);
+        let input = if passwords.is_empty() {
+            Arc::clone(&self.input)
+        } else {
+            let mut input = Map::clone(&self.input);
+            for path in passwords.iter() {
+                input::forget(&mut input, path);
+            }
+            Arc::new(input)
+        };
+        request.set_form_input(input);
     }
 
     /// Turn back into an HTTP request. Body input already read stays with it, so a later
@@ -330,7 +329,7 @@ impl Request {
             transforms.apply(&mut body);
         }
 
-        self.input.extend(body);
+        Arc::make_mut(&mut self.input).extend(body);
         self.publish_form_input();
     }
 
@@ -358,7 +357,7 @@ impl Request {
     /// Transforms run in the order they were added, so middleware that run first transform
     /// first. They also apply to [`query`](Self::query).
     pub fn transform_input(&mut self, transform: impl Fn(&mut Map<String, Value>) + Send + Sync + 'static) {
-        transform(&mut self.input);
+        transform(Arc::make_mut(&mut self.input));
         self.publish_form_input();
 
         self.parts
@@ -383,7 +382,7 @@ impl Request {
     pub async fn merge(&mut self, input: impl Serialize) -> Result<()> {
         let input = object(input)?;
         self.load_input().await?;
-        self.input.extend(input);
+        Arc::make_mut(&mut self.input).extend(input);
         self.publish_form_input();
         Ok(())
     }
@@ -398,7 +397,7 @@ impl Request {
     pub async fn replace(&mut self, input: impl Serialize) -> Result<()> {
         let input = object(input)?;
         self.load_input().await?;
-        self.input = input;
+        self.input = Arc::new(input);
         self.publish_form_input();
         Ok(())
     }
@@ -504,24 +503,6 @@ impl Request {
     /// `request.resembles("admin/*")`. Leading and trailing slashes don't matter.
     pub fn resembles(&self, pattern: &str) -> bool {
         self.path().trim_matches('/').resembles(pattern.trim_matches('/'))
-    }
-
-    /// Whether the request's URL is [signed](crate::url::signed_route) by the
-    /// application, and hasn't expired.
-    pub fn has_valid_signature(&self) -> bool {
-        self.validate_signature(&[]).is_ok()
-    }
-
-    #[doc(hidden)]
-    pub fn validate_signature(&self, ignore: &[String]) -> std::result::Result<(), InvalidSignature> {
-        signed::verify(
-            &config_of(&self.parts.extensions).app,
-            &self.origin(),
-            self.path(),
-            self.uri().query(),
-            ignore,
-            crate::clock::system_now(),
-        )
     }
 
     /// A request header's value. `None` when the header is missing, or its value isn't visible
@@ -675,146 +656,6 @@ impl Request {
         })
     }
 
-    /// Whether a JSON response is expected: the request is for a route in
-    /// the `api` group, the client asked for JSON, or it made an
-    /// `XMLHttpRequest` preferring no type in particular, such as with
-    /// `Accept: */*`.
-    pub fn expects_json(&self) -> bool {
-        if self
-            .current_route()
-            .is_some_and(|route| route.group() == Some(Group::Api))
-        {
-            return true;
-        }
-
-        let accepts_anything = self
-            .acceptable_types()
-            .first()
-            .is_none_or(|preferred| preferred == "*/*" || preferred == "*");
-        let is_inertia = self.header("x-inertia").is_some();
-
-        self.wants_json() || (self.ajax() && !is_inertia && accepts_anything)
-    }
-
-    /// The request's [`Inertia`](crate::inertia::Inertia), on routes that
-    /// run Inertia's middleware, such as the `web` group's in the skeleton.
-    /// It's how an error renderer renders a page:
-    /// `request.inertia()?.render("Billing/CardDeclined", props)`.
-    #[cfg(feature = "inertia")]
-    pub fn inertia(&self) -> Option<crate::inertia::Inertia> {
-        self.extension::<crate::inertia::Inertia>().cloned()
-    }
-
-    /// The request's session, available on routes in the `web` group:
-    ///
-    /// ```no_run
-    /// use laravel::http::{Redirect, Request};
-    ///
-    /// async fn store(request: Request) -> laravel::Result<Redirect> {
-    ///     request.session()?.flash("status", "Saved!");
-    ///
-    ///     Ok(Redirect::back())
-    /// }
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Fails with a server error when the request has no session. Only
-    /// routes in the `web` group have one, which
-    /// [`StartSession`](crate::session::StartSession) starts. Global middleware
-    /// run first, so they don't see it either.
-    pub fn session(&self) -> Result<&Session> {
-        self.extension::<Session>().ok_or_else(crate::session::missing)
-    }
-
-    /// The logged-in user, or `None` for a guest. It's the user that [`Auth`](crate::auth::Auth)
-    /// returns, loaded once per request, so it's the same whether you ask here, through `Auth`,
-    /// or through [`Authenticated`](crate::auth::Authenticated):
-    ///
-    /// ```no_run
-    /// # use laravel::auth::Authenticatable;
-    /// # #[derive(Clone)] struct User;
-    /// # impl Authenticatable for User {
-    /// #     type Id = u64;
-    /// #     fn auth_id(&self) -> u64 { 1 }
-    /// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
-    /// #     fn remember_token(&self) -> Option<&str> { None }
-    /// # }
-    /// # async fn example(request: laravel::http::Request) -> laravel::Result<()> {
-    /// let user: Option<User> = request.user().await?;
-    /// # Ok(()) }
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Fails as [`Auth::user`](crate::auth::Auth::user) does, or when no guard authenticates `U`.
-    pub async fn user<U: crate::auth::Authenticatable>(&self) -> Result<Option<U>> {
-        crate::auth::Auth::<U>::of(&self.parts).await?.user().await
-    }
-
-    /// Whether a user is logged in: one that a [request guard](crate::auth::RequestGuard)
-    /// authenticated, or else the session guard's. Unlike [`user`](Self::user), it doesn't need the
-    /// user's type.
-    ///
-    /// ```no_run
-    /// # async fn example(request: laravel::http::Request) -> laravel::Result<()> {
-    /// if request.authenticated().await? {
-    ///     // ...
-    /// }
-    /// # Ok(()) }
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Fails when the session guard can't load the user, such as when its provider's query fails.
-    pub async fn authenticated(&self) -> Result<bool> {
-        Ok(crate::auth::request_user_id(self).await?.is_some())
-    }
-
-    /// Whether the policy method allows the request's user the action, as
-    /// [`Authorizable::can`](crate::auth::Authorizable::can) does. A guest is denied unless the
-    /// method takes an `Option<&User>`.
-    ///
-    /// ```no_run
-    /// # use laravel::auth::{Authorizable, policy};
-    /// # #[derive(Clone, laravel::auth::Authenticatable)]
-    /// # pub struct User { id: i64, password: Option<laravel::hash::PasswordHash>, remember_token: Option<laravel::auth::RememberToken> }
-    /// # pub struct PostPolicy;
-    /// # #[policy] impl PostPolicy { pub fn create(user: &User) -> bool { user.id > 0 } }
-    /// # async fn example(request: laravel::http::Request) -> laravel::Result<()> {
-    /// let allowed = request.can(PostPolicy::create, ()).await?;
-    /// # Ok(()) }
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Fails as [`user`](Self::user) does, or when the method fails.
-    pub async fn can<U: crate::auth::Authenticatable, Args: Send, M>(
-        &self,
-        ability: impl crate::auth::Ability<U, Args, M>,
-        args: Args,
-    ) -> Result<bool> {
-        crate::auth::Auth::<U>::of(&self.parts).await?.can(ability, args).await
-    }
-
-    /// `Ok` when the policy method allows the request's user the action, or else the HTTP error
-    /// for the denial, as [`Authorizable::authorize`](crate::auth::Authorizable::authorize) does.
-    /// A guest gets a `403` unless the method takes an `Option<&User>`.
-    ///
-    /// # Errors
-    ///
-    /// The denial's HTTP error, or the error of [`user`](Self::user) or the method.
-    pub async fn authorize<U: crate::auth::Authenticatable, Args: Send, M>(
-        &self,
-        ability: impl crate::auth::Ability<U, Args, M>,
-        args: Args,
-    ) -> Result<()> {
-        crate::auth::Auth::<U>::of(&self.parts)
-            .await?
-            .authorize(ability, args)
-            .await
-    }
-
     pub(crate) fn shared_config(&self) -> Arc<Config> {
         Arc::clone(config_of(&self.parts.extensions))
     }
@@ -824,117 +665,6 @@ impl Request {
     /// [`RequestId`](crate::http::RequestId).
     pub fn id(&self) -> Option<&str> {
         self.extension::<super::RequestId>().map(super::RequestId::as_str)
-    }
-
-    /// The matched route, once the request has been routed. `None` before routing, such as in
-    /// global middleware, or when no route matched.
-    ///
-    /// ```
-    /// # fn inspect(request: laravel::http::Request) {
-    /// if let Some(route) = request.current_route() {
-    ///     let uri = route.uri();
-    ///     let domain = route.domain();
-    ///     # let _ = (uri, domain);
-    /// }
-    /// # }
-    /// ```
-    pub fn current_route(&self) -> Option<&CurrentRoute> {
-        self.extension::<CurrentRoute>()
-    }
-
-    /// Whether the matched route's handler is the given one, as in `route_is(users::show)`.
-    /// `false` before routing. To match several routes, match their paths with
-    /// [`resembles`](Self::resembles).
-    pub fn route_is<H, T>(&self, handler: H) -> bool
-    where
-        H: RouteHandler<T>,
-    {
-        self.current_route().is_some_and(|route| route.is(handler))
-    }
-
-    /// A domain or path parameter of the matched route, such as `user` in `/users/{user}`. `None`
-    /// when the parameter is absent or no route has matched.
-    ///
-    /// ```
-    /// # fn inspect(request: laravel::http::Request) {
-    /// let account = request.route("account");
-    /// let user = request.route("user");
-    /// # let _ = (account, user);
-    /// # }
-    /// ```
-    pub fn route(&self, name: &str) -> Option<&str> {
-        self.current_route()?.param(name)
-    }
-
-    /// A domain or path parameter of the matched route, parsed into a type, as
-    /// [`Params`](crate::routing::Params) parses a handler's parameters.
-    ///
-    /// ```no_run
-    /// # async fn rules(request: &laravel::http::Request) -> laravel::Result<()> {
-    /// let team: i64 = request.route_as("team")?;
-    /// let month: Option<u8> = request.route_as("month")?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// Read an optional parameter as an `Option`, which is `None` when the parameter is absent.
-    ///
-    /// # Errors
-    ///
-    /// Fails with a `404` when the parameter doesn't parse, such as `/teams/omega` for an `i64`,
-    /// because the URL names no such page. Fails with a `500` when no route has matched, or when
-    /// the route has no such parameter and `T` isn't an `Option`.
-    #[track_caller]
-    pub fn route_as<T: DeserializeOwned>(&self, name: &str) -> Result<T> {
-        let caller = std::panic::Location::caller();
-        let route = self.current_route().ok_or_else(|| {
-            crate::error::fail(format!("can't read the `{name}` route parameter: no route has matched")).at(caller)
-        })?;
-        let param: Vec<(String, String)> = route.params().iter().filter(|(key, _)| key == name).cloned().collect();
-
-        crate::routing::parse_params(&param, |error| {
-            if param.is_empty() {
-                format!("the route has no `{name}` parameter; read an optional parameter as an `Option`")
-            } else {
-                format!(
-                    "the `{name}` route parameter doesn't fit `{}`: {error}",
-                    std::any::type_name::<T>()
-                )
-            }
-        })
-    }
-
-    /// The record that a route parameter names, found with its
-    /// [`RouteModel`](crate::routing::RouteModel) implementation:
-    ///
-    /// ```no_run
-    /// # #[derive(Clone)] pub struct Post;
-    /// # impl laravel::routing::RouteModel for Post {
-    /// #     const PARAMETER: &'static str = "post";
-    /// #     type Key = i64;
-    /// #     async fn find(_: i64) -> laravel::Result<Option<Self>> { Ok(None) }
-    /// # }
-    /// # async fn authorize(request: &laravel::http::Request) -> laravel::Result<()> {
-    /// let post: Post = request.model("post").await?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// The request finds each record once, so a later `model` call or
-    /// [`Bound`](crate::routing::Bound) argument for the same parameter gets a copy without another
-    /// lookup.
-    ///
-    /// # Errors
-    ///
-    /// Fails with a `404` when the parameter doesn't parse as the key, or no record has the key.
-    /// Fails with a `500` when the route has no such parameter, and with the lookup's error when
-    /// the record can't be looked up.
-    ///
-    /// # Panics
-    ///
-    /// Panics outside an application context, as [`laravel::once`](fn@crate::once) does.
-    pub async fn model<T: crate::routing::RouteModel>(&self, name: &str) -> Result<T> {
-        crate::routing::find_model(&self.parts, name).await
     }
 
     /// A value from the request extensions by its type, such as one an earlier middleware added.
@@ -971,24 +701,8 @@ impl Request {
         }
     }
 
-    /// The body as JSON, deserialized into a type, whatever its shape: an
-    /// object, a list such as a batch of items, or a single value. Input
-    /// only holds objects, so this is how a handler reads the others.
-    ///
-    /// ```no_run
-    /// # #[derive(serde::Deserialize)] struct Item { sku: String }
-    /// async fn import(request: laravel::http::Request) -> laravel::Result<String> {
-    ///     let items: Vec<Item> = request.json()?;
-    ///     Ok(format!("{} items", items.len()))
-    /// }
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Fails with a `400` when the body isn't JSON or is a multipart form, and with a `422`
-    /// naming the field when it doesn't fit the type, as [`parse`](Self::parse) does. Fails with
-    /// a `500` in middleware that hasn't read the body with [`load_input`](Self::load_input).
-    pub fn json<T: DeserializeOwned>(&self) -> Result<T> {
+    /// The body as JSON, whatever its shape, with the request's input transforms applied to an object.
+    pub(crate) fn json_body(&self) -> Result<Value> {
         let bytes = match &self.loaded {
             Some(Loaded::Bytes(bytes)) => bytes,
             Some(Loaded::Multipart { .. }) => {
@@ -1010,7 +724,7 @@ impl Request {
             transforms.apply(body);
         }
 
-        super::typed::deserialize(&value, &[]).map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
+        Ok(value)
     }
 
     /// A file uploaded with a `multipart/form-data` form, by its input
@@ -1040,8 +754,12 @@ impl Request {
         self.files.iter()
     }
 
+    pub(crate) const fn uploads(&self) -> &Files {
+        &self.files
+    }
+
     /// All input: query string parameters, merged with the body's.
-    pub const fn all(&self) -> &Map<String, Value> {
+    pub fn all(&self) -> &Map<String, Value> {
         &self.input
     }
 
@@ -1050,20 +768,6 @@ impl Request {
     /// fields nested more than 64 levels deep are ignored.
     pub fn input(&self, path: &str) -> Option<&Value> {
         input::get(&self.input, path)
-    }
-
-    /// Input flashed for this request after a previous form submission, by dot-notation path.
-    /// Reading it doesn't consume it. `None` when the field was absent, its value isn't a `T`,
-    /// or this request has no session.
-    ///
-    /// ```
-    /// # fn form(request: laravel::http::Request) {
-    /// let name: Option<String> = request.old("name");
-    /// let tags = request.old::<Vec<String>>("tags").unwrap_or_default();
-    /// # }
-    /// ```
-    pub fn old<T: DeserializeOwned>(&self, path: &str) -> Option<T> {
-        self.extension::<Session>()?.old(path)
     }
 
     /// An input value as a string. `None` when it's missing or isn't a string, such as a JSON
@@ -1149,195 +853,6 @@ impl Request {
         }
         input::get(&query, key).and_then(Value::as_str).map(str::to_owned)
     }
-
-    /// An input value, deserialized into a type, such as a date, an enum, a float, or a list.
-    /// It's `None` when the input is missing, `null`, or an empty string.
-    ///
-    /// ```no_run
-    /// # async fn search(request: laravel::http::Request) -> laravel::Result<()> {
-    /// #[derive(serde::Deserialize)]
-    /// #[serde(rename_all = "snake_case")]
-    /// enum Status { Active, Archived }
-    ///
-    /// let status: Option<Status> = request.get("status")?;
-    /// let price: f64 = request.get("max_price")?.unwrap_or(100.0);
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// Forms and query strings send every value as text, so numbers and
-    /// booleans are read from it: `?max_price=9.99` is an `f64`. Numbers must fit the requested
-    /// type, and floats must be finite.
-    ///
-    /// # Errors
-    ///
-    /// Fails with a `422` naming the field when the value doesn't fit the type, as
-    /// [`parse`](Self::parse) does.
-    pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<Option<T>> {
-        let Some(value) = self
-            .input(path)
-            .filter(|value| !value.is_null() && value.as_str() != Some(""))
-        else {
-            return Ok(None);
-        };
-
-        let path: Vec<String> = path.split('.').map(str::to_owned).collect();
-        super::typed::deserialize(value, &path)
-            .map(Some)
-            .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
-    }
-
-    /// Decode and validate input with the rules declared on `T`.
-    ///
-    /// First, `T`'s [`authorize`](crate::validation::ValidatesRequest::authorize) runs. Then validation
-    /// uses the rules that `T`'s [`rules`](crate::validation::ValidatesRequest::rules) returns. Both rule
-    /// and decoding errors are collected, even when another field prevents the type from being
-    /// constructed.
-    ///
-    /// # Errors
-    ///
-    /// Fails with [`ValidationError::Invalid`](crate::validation::ValidationError::Invalid) when
-    /// fields don't pass. As a response, it's a `422` for JSON and API requests, and for browser
-    /// requests with a session, a redirect back with the errors and old input, without passwords.
-    /// Fails with [`ValidationError::Failed`](crate::validation::ValidationError::Failed) holding
-    /// a `403` when `authorize` returns `false`, or the error of `authorize`, `rules`, or an async
-    /// rule that couldn't run. Match `Invalid` to render the form yourself, or use `?` for the
-    /// standard responses.
-    ///
-    /// ```no_run
-    /// # async fn store(request: laravel::http::Request) -> laravel::Result<()> {
-    /// #[derive(serde::Deserialize, laravel::validation::Validate)]
-    /// #[validate(anyone)]
-    /// struct Input { #[validate(bail, required)] name: String }
-    /// let input: Input = request.validate().await?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn validate<T: DeserializeOwned + crate::validation::ValidatesRequest>(
-        &self,
-    ) -> impl std::future::Future<Output = Result<T, crate::validation::ValidationError>> + Send + '_ {
-        self.validate_with(|rules| rules)
-    }
-
-    /// Decode and validate input with the rules declared on `T`, plus rules the handler adds, for
-    /// a rule that needs a value only the handler has. The closure receives `T`'s rules and
-    /// returns them. Added rules run after the field's declared rules.
-    ///
-    /// # Errors
-    ///
-    /// Fails as [`validate`](Self::validate) does, with the same responses.
-    ///
-    /// ```no_run
-    /// # #[cfg(feature = "database")]
-    /// # async fn update(request: laravel::http::Request, team_id: i64) -> laravel::Result<()> {
-    /// use laravel::validation::{DatabaseRules, Rule, Validate};
-    ///
-    /// #[derive(serde::Deserialize, Validate)]
-    /// #[validate(anyone)]
-    /// struct UpdateTeam {
-    ///     #[validate(required, max_length = 255)]
-    ///     name: String,
-    /// }
-    ///
-    /// let team: UpdateTeam = request
-    ///     .validate_with(|rules| {
-    ///         rules.field("name", [Rule::unique_in::<String>("teams", "name").ignore(team_id)])
-    ///     })
-    ///     .await?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn validate_with<'a, T: DeserializeOwned + crate::validation::ValidatesRequest>(
-        &'a self,
-        rules: impl FnOnce(crate::validation::Rules) -> crate::validation::Rules + Send + 'a,
-    ) -> impl std::future::Future<Output = Result<T, crate::validation::ValidationError>> + Send + 'a {
-        use crate::validation::ValidationError;
-
-        let input = &self.input;
-        async move {
-            if !T::authorize(self).await.map_err(ValidationError::Failed)? {
-                return Err(ValidationError::Failed(crate::abort_with(
-                    403,
-                    "This action is unauthorized.",
-                )));
-            }
-            let rules = rules(
-                T::rules(self, T::declared_rules())
-                    .await
-                    .map_err(ValidationError::Failed)?,
-            );
-            self.hide_passwords(rules.password_paths(input));
-            let validation = rules
-                .validate_input(input, Some(self))
-                .await
-                .map_err(ValidationError::Failed)?;
-            let decoded = std::cell::Cell::new(None);
-            decode_validated(
-                &self.files,
-                input,
-                &rules,
-                validation,
-                T::lenient(),
-                &|input, message| {
-                    decoded.set(Some(super::typed::deserialize_input_with::<T>(input, message)?));
-                    Ok(())
-                },
-            )
-            .map_err(|errors| ValidationError::Invalid(errors.for_form(T::form())))?;
-
-            Ok(decoded
-                .into_inner()
-                .unwrap_or_else(|| unreachable!("input that decodes sets the decoded value")))
-        }
-    }
-
-    /// Deserialize all input into a type. Forms send every value as text,
-    /// so numbers and booleans are read from it: `age=42` is a `u32`, and a
-    /// checkbox's `on` is `true`.
-    ///
-    /// Nested fields such as `address[city]` or `items[0][sku]` deserialize into nested structs
-    /// and lists. A list holds its entries in index order, even when the form sends `items[1]`
-    /// before `items[0]`. A `null` field counts as missing unless its type is an `Option`.
-    ///
-    /// # Errors
-    ///
-    /// Fails with [`InvalidInput`](crate::validation::InvalidInput), a `422 Unprocessable
-    /// Content`, naming each field that doesn't match the type: a missing
-    /// `email` is "The email field is required." The error names at most 1,000 fields. In input
-    /// of more than about a thousand values, it names only the first missing fields.
-    pub fn parse<T: DeserializeOwned>(&self) -> Result<T> {
-        super::typed::deserialize_input(&self.input)
-            .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
-    }
-}
-
-/// The message for a value at a path that doesn't decode.
-type DecodingMessage<'a> = dyn Fn(&[String], &Message) -> String + 'a;
-
-/// Decodes input into a value that the caller keeps, given the message for a value that doesn't decode.
-type Decode<'a> = dyn Fn(&Map<String, Value>, &DecodingMessage<'_>) -> Result<(), InvalidInput> + 'a;
-
-/// Decode validated `input` with `decode`, which takes the input and the message for a value that
-/// doesn't decode. A lenient decode leaves out each field that failed. It names no type to decode
-/// into, so it compiles once for every validated type.
-fn decode_validated(
-    files: &Files,
-    input: &Map<String, Value>,
-    rules: &crate::validation::Rules,
-    validation: crate::validation::Validation,
-    lenient: bool,
-    decode: &Decode<'_>,
-) -> Result<(), InvalidInput> {
-    files.decode(input, |input| {
-        let decode =
-            |input: &Map<String, Value>| decode(input, &|path, message| validation.decoding_message(path, message));
-        if lenient {
-            validation.without_failed_fields(rules, input, decode)
-        } else {
-            let decoded = decode(input);
-            validation.finish(decoded)
-        }
-    })
 }
 
 impl<S: Send + Sync> FromRequest<S> for Request {
@@ -1479,34 +994,6 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-
-    #[test]
-    fn old_input_reads_the_requests_session_without_context_or_consuming_values() {
-        let mut request = Request::from_http(http::Request::get("/?name=Current").body(Body::empty()).unwrap());
-        assert_eq!(request.old::<String>("name"), None);
-
-        let session = Session::start("old-input-test".to_owned(), Map::new(), crate::session::Write::New).unwrap();
-        request.extensions_mut().insert(session.clone());
-        assert_eq!(request.old::<String>("name"), None);
-        session.flash(
-            "_old_input",
-            serde_json::json!({
-                "name": "Previous",
-                "users": {"7": {"name": "Sparse"}},
-                "tags": ["rust"],
-                "blank": null,
-            }),
-        );
-
-        assert_eq!(request.old("name"), Some("Previous".to_owned()));
-        assert_eq!(request.old("name"), Some("Previous".to_owned()));
-        assert_eq!(request.input("name"), Some(&Value::from("Current")));
-        assert_eq!(request.old("users.7.name"), Some("Sparse".to_owned()));
-        assert_eq!(request.old("tags"), Some(vec!["rust".to_owned()]));
-        assert_eq!(request.old::<u32>("name"), None);
-        assert_eq!(request.old("blank"), Some(Value::Null));
-        assert_eq!(request.old::<Value>("missing"), None);
-    }
 
     #[rstest]
     #[case::name("example.com", true)]

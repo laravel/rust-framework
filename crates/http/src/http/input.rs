@@ -5,6 +5,10 @@ use serde_json::{Map, Value};
 
 use crate::error::Error;
 
+/// The input names that always hold passwords: `Debug` redacts them, and nothing flashes them as
+/// old input.
+pub(crate) const PASSWORD_FIELDS: [&str; 3] = ["password", "password_confirmation", "current_password"];
+
 type Transform = Arc<dyn Fn(&mut Map<String, Value>) + Send + Sync>;
 
 #[derive(Clone, Default)]

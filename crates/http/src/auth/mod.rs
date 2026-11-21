@@ -5,6 +5,7 @@ mod middleware;
 #[doc(hidden)]
 pub mod pages;
 mod policy;
+mod request;
 mod verification;
 
 use std::any::{Any, type_name};

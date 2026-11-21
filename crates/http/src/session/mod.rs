@@ -5,6 +5,7 @@ mod drivers;
 pub mod middleware;
 #[cfg(feature = "redis")]
 mod redis;
+mod request;
 #[doc(hidden)]
 pub mod store;
 

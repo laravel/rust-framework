@@ -153,8 +153,8 @@ impl RequestState {
         self.input.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    pub fn set_form_input(&self, input: serde_json::Map<String, serde_json::Value>) {
-        *self.input.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(input));
+    pub fn set_form_input(&self, input: Arc<serde_json::Map<String, serde_json::Value>>) {
+        *self.input.lock().unwrap_or_else(PoisonError::into_inner) = Some(input);
     }
 
     /// The request's own `T`, created the first time it's asked for. The session keeps the

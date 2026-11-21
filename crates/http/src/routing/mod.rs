@@ -11,6 +11,7 @@ mod params;
 mod params_de;
 mod pattern;
 mod redirect;
+mod request;
 mod resource;
 mod router;
 #[doc(hidden)]

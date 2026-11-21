@@ -5,7 +5,8 @@ use indexmap::IndexMap;
 use serde::de::{self, DeserializeOwned, DeserializeSeed, Visitor};
 use serde_json::{Map, Value};
 
-use crate::validation::{InvalidInput, Sometimes, messages::Message};
+use super::messages::Message;
+use super::{InvalidInput, Sometimes};
 
 const MAX_READINGS: usize = 256;
 

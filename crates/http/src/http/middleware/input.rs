@@ -5,9 +5,9 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use crate::error::Result;
+use crate::http::input::PASSWORD_FIELDS;
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
-use crate::validation::PASSWORD_FIELDS;
 
 /// Trims leading and trailing whitespace from string input, except passwords and the fields you
 /// name.

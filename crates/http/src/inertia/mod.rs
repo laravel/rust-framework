@@ -689,6 +689,16 @@ impl ::inertia::Session for crate::session::Session {
     }
 }
 
+impl Request {
+    /// The request's [`Inertia`](Inertia), on routes that
+    /// run Inertia's middleware, such as the `web` group's in the skeleton.
+    /// It's how an error renderer renders a page:
+    /// `request.inertia()?.render("Billing/CardDeclined", props)`.
+    pub fn inertia(&self) -> Option<Inertia> {
+        self.extension::<Inertia>().cloned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

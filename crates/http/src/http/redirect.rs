@@ -171,7 +171,7 @@ impl Redirect {
     /// given to [`Exceptions::dont_flash`](crate::exceptions::Exceptions::dont_flash).
     pub fn with_input(self, input: &serde_json::Map<String, Value>) -> Self {
         let mut input = input.clone();
-        for name in crate::validation::PASSWORD_FIELDS {
+        for name in super::input::PASSWORD_FIELDS {
             input.remove(name);
         }
         if let Some(context) = crate::context::Context::current() {

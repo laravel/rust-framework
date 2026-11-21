@@ -32,8 +32,11 @@ pub mod messages;
 mod numeric;
 pub use numeric::Number;
 mod presence;
+mod request;
 mod rules;
 mod text;
+#[doc(hidden)]
+pub mod typed;
 pub use messages::Message;
 use messages::Presentation;
 /// The [regex](https://docs.rs/regex) crate behind [`Rule::regex`], for compiling a pattern
@@ -1254,6 +1257,3 @@ where
         Ok(Self { input, request })
     }
 }
-
-/// The input fields that hold passwords, which are never flashed or shown.
-pub(crate) const PASSWORD_FIELDS: [&str; 3] = ["password", "password_confirmation", "current_password"];

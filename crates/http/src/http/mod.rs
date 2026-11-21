@@ -19,8 +19,6 @@ pub use laravel_client::http::client;
 pub(crate) use laravel_core::http::status;
 mod streamed;
 mod success;
-#[doc(hidden)]
-pub mod typed;
 pub(crate) mod upload;
 
 pub use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
