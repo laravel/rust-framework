@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::{Mutex, PoisonError};
 
-use crate::context::Context;
+use crate::context::{Context, Internals};
 
 /// Odds of `wins` in `out_of`. `Lottery { wins: 2, out_of: 100 }`, or `Lottery::odds(2, 100)`, is
 /// 2 in 100. Odds of zero wins, or out of zero, never win. Odds whose `wins` is at least `out_of`

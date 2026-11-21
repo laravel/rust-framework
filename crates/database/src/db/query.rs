@@ -15,6 +15,7 @@ use sqlx::{
 use tracing::Instrument;
 
 use crate::Result;
+use crate::context::Internals;
 
 use super::pools::Lease;
 use super::routing::RoutingState;

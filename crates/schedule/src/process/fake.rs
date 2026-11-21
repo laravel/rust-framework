@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::Invocation;
 use crate::Result;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::str::Str;
 use crate::testing::fake_stack::{FakeGuard, FakeStack};
 

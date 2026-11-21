@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::Encrypter;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::db::{AnyRow, Decode, Nullable, Value};
 use crate::model::FillValue;
 

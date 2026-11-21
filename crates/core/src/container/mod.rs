@@ -28,7 +28,7 @@ use std::sync::Arc;
 use axum::extract::FromRequestParts;
 use http::request::Parts;
 
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::error::{Error, Result};
 
 /// Registers a singleton service: an async function as the factory of the service it returns, or

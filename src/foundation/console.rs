@@ -7,7 +7,7 @@ use super::{Application, LoggingError, shutdown_signal};
 use crate::config::dotenv;
 use crate::console::Console;
 use crate::console::markup::clean;
-use crate::context::{App, Context};
+use crate::context::{App, Context, Internals};
 use crate::exceptions::panic;
 use futures_util::{FutureExt, future::FusedFuture};
 

@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 
 use sqlx::pool::PoolConnection;
 
+use crate::context::Internals;
 use crate::{Error, Result};
 
 use super::callbacks::Enclosing;

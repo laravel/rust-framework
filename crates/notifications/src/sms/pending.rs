@@ -9,7 +9,7 @@ use super::fake::{Delivery, Fakes, QueuedSms};
 use super::{Message, PhoneNumber, SentSms, Sms};
 use crate::Result;
 use crate::config::sms::SenderConfig;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::queue::{Attempt, Job, JobOptions, Placement, delivery};
 use crate::time::Moment;
 

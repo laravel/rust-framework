@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::exceptions::panic;
 use crate::{Error, Result};
 

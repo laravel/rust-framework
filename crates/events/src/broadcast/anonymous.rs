@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use super::{Channel, Exclude, Message, Options, deliver};
 use crate::Result;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 
 /// A public channel to send a message on that isn't an event, such as an export's progress.
 /// An invalid channel name fails the send when it's awaited.

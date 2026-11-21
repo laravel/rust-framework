@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::sealed::{Delivery, Prepared, Route};
 use super::{Channel, NotifiedBy};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::mail::{Built, Email, Mailable};
 use crate::sms::Sms;
 use crate::testing::fake_stack::{FakeGuard, FakeStack};

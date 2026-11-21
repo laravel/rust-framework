@@ -32,7 +32,7 @@ pub use self::jinja::MiniJinja;
 #[cfg(feature = "minijinja")]
 pub use self::jinja::json_value;
 use crate::config::Config;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::error::Result;
 use crate::http::response_headers::PendingHeaders;
 use crate::session::Session;

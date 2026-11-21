@@ -8,6 +8,7 @@ use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared, WeakShared};
 
 use super::Context;
+use crate::context::Internals;
 
 /// Computes a value once per [context](Context) and returns a clone of it.
 ///

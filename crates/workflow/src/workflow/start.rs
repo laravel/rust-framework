@@ -9,7 +9,7 @@ use super::advance::{self, encode_context};
 use super::store::NewRun;
 use super::{Fakes, Manager, RunId, Workflow};
 use crate::Result;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::queue::__queueable::ModelRows;
 use crate::queue::QueueManager;
 use crate::time::Moment;

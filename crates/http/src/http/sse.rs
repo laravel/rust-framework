@@ -16,7 +16,7 @@ use http::HeaderValue;
 use jiff::ZonedDateTimeArithmetic;
 
 use super::response_headers::PendingHeaders;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::view::{Html, View};
 
 /// A stream of server-sent events, as a response.

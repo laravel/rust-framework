@@ -11,7 +11,7 @@ use tracing::Instrument;
 use super::lock::Lock;
 use super::store::ErasedStore;
 use crate::clock::exact_duration;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::error::{Error, Result};
 use crate::foundation::telemetry::duration_ms;
 

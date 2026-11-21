@@ -9,6 +9,8 @@ use std::fmt;
 use std::panic::Location;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use serde_json::{Map, Value};
+
 #[doc(hidden)]
 pub use self::body::InContext;
 use self::locals::Locals;
@@ -116,29 +118,53 @@ impl RequestState {
             locals: Locals::default(),
         }
     }
+
+    /// The request's origin, such as `https://example.com`.
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    /// The request's path, without its query or a trailing slash.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The request's query, still percent-encoded and without its `?`.
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    pub fn referer(&self) -> Option<&str> {
+        self.referer.as_deref()
+    }
+
+    /// The `X-Socket-ID` header, which names the browser's broadcast connection.
+    pub fn broadcast_socket(&self) -> Option<&str> {
+        self.broadcast_socket.as_deref()
+    }
+
+    /// Whether the request is an Inertia visit, which fetches responses in the background.
+    pub const fn is_inertia_visit(&self) -> bool {
+        self.inertia_visit
+    }
+
+    /// The input the request's form was validated from, which a failed validation flashes.
+    pub fn form_input(&self) -> Option<Arc<serde_json::Map<String, serde_json::Value>>> {
+        self.input.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn set_form_input(&self, input: serde_json::Map<String, serde_json::Value>) {
+        *self.input.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(input));
+    }
+
+    /// The request's own `T`, created the first time it's asked for. The session keeps the
+    /// request's session here, for example.
+    pub fn local<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
+        self.locals.get()
+    }
 }
 
 impl Context {
-    #[doc(hidden)]
-    pub fn new(app: Arc<App>, request: Option<RequestState>) -> Self {
-        Self {
-            state: Arc::new(State {
-                app,
-                memos: Memos::default(),
-                #[cfg(feature = "database")]
-                database_routing: crate::db::routing::States::default(),
-                values: Mutex::default(),
-                locals: Locals::default(),
-                request,
-            }),
-            building: None,
-            #[cfg(feature = "database")]
-            transaction: None,
-            #[cfg(feature = "database")]
-            database_defaults: crate::db::defaults::Defaults::default(),
-        }
-    }
-
     /// The context a factory runs in. A transient belongs to the one resolution that builds it, so
     /// it runs in the resolving context, such as a request. A singleton outlives that context, so
     /// it runs in one of its own.
@@ -159,18 +185,6 @@ impl Context {
         self.building.as_ref().filter(|scope| scope.active())
     }
 
-    /// A new context for the same application, in this context's database transaction, so a job
-    /// run now with `dispatch_sync` sees its caller's rows.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn fresh(&self) -> Self {
-        Self {
-            #[cfg(feature = "database")]
-            transaction: self.transaction.clone(),
-            ..Self::new(Arc::clone(&self.state.app), None)
-        }
-    }
-
     pub(crate) fn without_factory(mut self) -> Self {
         self.building = None;
         self
@@ -187,22 +201,6 @@ impl Context {
             context
         });
         context
-    }
-
-    #[track_caller]
-    #[doc(hidden)]
-    pub fn expect(helper: &str) -> Self {
-        // Avoid `unwrap_or_else` so panics report the caller's location...
-        let Some(context) = Self::current() else {
-            Self::missing(helper, None)
-        };
-
-        context
-    }
-
-    #[doc(hidden)]
-    pub fn expect_for(helper: &str, caller: &'static Location<'static>) -> Self {
-        Self::current().unwrap_or_else(|| Self::missing(helper, Some(caller)))
     }
 
     #[cold]
@@ -250,90 +248,6 @@ impl Context {
         CURRENT.scope(self, future)
     }
 
-    #[doc(hidden)]
-    pub fn sync_scope<R>(self, function: impl FnOnce() -> R) -> R {
-        #[cfg(feature = "database")]
-        return crate::db::defaults::sync_scope(self.database_defaults.clone(), || {
-            crate::db::callbacks::sync_restore(self.transaction.clone(), || CURRENT.sync_scope(self, function))
-        });
-        #[cfg(not(feature = "database"))]
-        CURRENT.sync_scope(self, function)
-    }
-
-    #[doc(hidden)]
-    pub fn report(&self, error: crate::Error) {
-        let reported = self.state.app.reporter.report(&error);
-
-        if reported
-            && let Some(RecordReports(reports)) =
-                self.state.request.as_ref().and_then(|request| request.reports.as_ref())
-        {
-            reports
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(Arc::new(error));
-        }
-    }
-
-    /// Report an error the console has already shown, so console log channels skip it.
-    #[doc(hidden)]
-    pub fn report_rendered(&self, error: &crate::Error) {
-        self.state.app.reporter.report_for_console(error);
-    }
-
-    /// A new context of the same application, outside any request, as `Application::scope` makes.
-    /// The scheduler runs each task in one.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn of_application(&self) -> Self {
-        Self::new(Arc::clone(&self.state.app), None)
-    }
-
-    /// What the framework built for the application under the type `T`, such as its route table.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the application wasn't built with a `T`, which is a bug in the framework.
-    #[doc(hidden)]
-    pub fn part<T: Send + Sync + 'static>(&self) -> &T {
-        self.state.app.part()
-    }
-
-    /// The context's own `T`, created the first time it's asked for. The cache keeps its memoized
-    /// values here, for example.
-    #[doc(hidden)]
-    pub fn local<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
-        self.state.locals.get()
-    }
-
-    /// The request's own `T`, created the first time it's asked for, or `None` outside a request.
-    /// The session keeps the request's session here, for example.
-    #[doc(hidden)]
-    pub fn request_local<T: Default + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
-        Some(self.state.request.as_ref()?.locals.get())
-    }
-
-    #[doc(hidden)]
-    pub fn background(&self) -> Option<Background> {
-        self.state.app.shutdown.background()
-    }
-
-    #[cfg(feature = "database")]
-    #[doc(hidden)]
-    pub fn committed_work(&self) -> Option<Background> {
-        self.state.app.shutdown.committed()
-    }
-
-    #[doc(hidden)]
-    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static {
-        self.state.app.shutdown.begun()
-    }
-
-    #[doc(hidden)]
-    pub fn cutting_off(&self) -> impl Future<Output = ()> + Send + 'static {
-        self.state.app.shutdown.cutting_off()
-    }
-
     /// Returns whether this context belongs to an HTTP request, rather than to a command, a job, or
     /// [`Application::scope`](crate::Application::scope).
     #[must_use]
@@ -349,90 +263,251 @@ impl Context {
         &self.state.app.lottery_draws
     }
 
-    #[doc(hidden)]
-    pub fn broadcast_socket(&self) -> Option<&str> {
-        self.state.request.as_ref()?.broadcast_socket.as_deref()
+    pub(crate) fn memos(&self) -> &Memos {
+        &self.state.memos
     }
+}
 
-    /// Whether the current request is an Inertia visit, which fetches responses in the background.
-    #[doc(hidden)]
-    pub fn is_inertia_visit(&self) -> bool {
-        self.state.request.as_ref().is_some_and(|request| request.inertia_visit)
-    }
+/// What Laravel's own crates read from a [`Context`] and do with one.
+///
+/// The `laravel` crate doesn't export this trait, so an application can't call these methods. It
+/// reaches the same things through helpers, such as `laravel::config()` and `laravel::resolve`.
+pub trait Internals: Sized {
+    /// A context of the application `app`, for the request `request` or outside any request.
+    fn new(app: Arc<App>, request: Option<RequestState>) -> Self;
 
-    #[doc(hidden)]
-    pub fn config(&self) -> &Arc<Config> {
-        &self.state.app.config
-    }
+    /// A new context for the same application, in this context's database transaction, so a job
+    /// run now with `dispatch_sync` sees its caller's rows.
+    #[must_use]
+    fn fresh(&self) -> Self;
 
-    #[doc(hidden)]
-    pub fn form_input(&self) -> Option<Arc<serde_json::Map<String, serde_json::Value>>> {
-        self.state
-            .request
-            .as_ref()?
-            .input
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
+    /// A new context of the same application, outside any request, as `Application::scope` makes.
+    /// The scheduler runs each task in one.
+    #[must_use]
+    fn of_application(&self) -> Self;
 
-    #[doc(hidden)]
-    pub fn set_form_input(&self, input: serde_json::Map<String, serde_json::Value>) {
-        if let Some(request) = &self.state.request {
-            *request.input.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(input));
+    /// The context of the current task.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside the application, with a message that names `helper`.
+    #[track_caller]
+    fn expect(helper: &str) -> Self;
+
+    /// The context of the current task, for a helper that `caller` called.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside the application, with a message that names `helper` and `caller`.
+    fn expect_for(helper: &str, caller: &'static Location<'static>) -> Self;
+
+    /// Runs `function` in this context, so helpers work inside it. This is [`Context::scope`] for
+    /// code that isn't a future.
+    fn sync_scope<R>(self, function: impl FnOnce() -> R) -> R;
+
+    /// This context outside its database transaction, for work that outlives the code that opened it.
+    #[cfg(feature = "database")]
+    #[must_use]
+    fn without_database_transaction(self) -> Self;
+
+    /// The application's configuration.
+    fn config(&self) -> &Arc<Config>;
+
+    /// The application's encrypter.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the application's key is missing or invalid.
+    fn encrypter(&self) -> Result<&Encrypter>;
+
+    /// The application's container.
+    fn services(&self) -> &Services;
+
+    /// What the framework built for the application under the type `T`, such as its route table.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the application wasn't built with a `T`, which is a bug in the framework.
+    fn part<T: Send + Sync + 'static>(&self) -> &T;
+
+    /// Reports `error` to the application's reporter, and records it for the request's test response.
+    fn report(&self, error: crate::Error);
+
+    /// Report an error the console has already shown, so console log channels skip it.
+    fn report_rendered(&self, error: &crate::Error);
+
+    /// A guard for background work, which shutdown waits for. `None` once shutdown no longer waits.
+    fn background(&self) -> Option<Background>;
+
+    /// A guard for work that runs after a database transaction commits, which shutdown waits for.
+    #[cfg(feature = "database")]
+    fn committed_work(&self) -> Option<Background>;
+
+    /// Resolves once the application starts shutting down.
+    fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static;
+
+    /// Resolves at the shutdown deadline, when handlers and response bodies must stop.
+    fn cutting_off(&self) -> impl Future<Output = ()> + Send + 'static;
+
+    /// The state of the request this context belongs to, or `None` outside a request.
+    fn request(&self) -> Option<&RequestState>;
+
+    /// The request's origin, such as `https://example.com`, or the configured `app.url` outside a request.
+    fn origin(&self) -> &str;
+
+    /// The context's own `T`, created the first time it's asked for. The cache keeps its memoized
+    /// values here, for example.
+    fn local<T: Default + Send + Sync + 'static>(&self) -> Arc<T>;
+
+    /// The values the context carries, which `laravel::context::add` and its siblings change.
+    fn values(&self) -> Arc<Values>;
+
+    /// Replaces the values the context carries, as a queued job does with the values of its dispatcher.
+    fn restore_values(&self, logged: Map<String, Value>, hidden: Map<String, Value>);
+
+    /// The context's read and write routing for the database connection `id`.
+    #[cfg(feature = "database")]
+    fn database_routing(&self, id: u64) -> Arc<crate::db::routing::RoutingState>;
+}
+
+impl Internals for Context {
+    fn new(app: Arc<App>, request: Option<RequestState>) -> Self {
+        Self {
+            state: Arc::new(State {
+                app,
+                memos: Memos::default(),
+                #[cfg(feature = "database")]
+                database_routing: crate::db::routing::States::default(),
+                values: Mutex::default(),
+                locals: Locals::default(),
+                request,
+            }),
+            building: None,
+            #[cfg(feature = "database")]
+            transaction: None,
+            #[cfg(feature = "database")]
+            database_defaults: crate::db::defaults::Defaults::default(),
         }
     }
 
-    #[doc(hidden)]
-    pub fn origin(&self) -> &str {
+    fn fresh(&self) -> Self {
+        Self {
+            #[cfg(feature = "database")]
+            transaction: self.transaction.clone(),
+            ..Self::new(Arc::clone(&self.state.app), None)
+        }
+    }
+
+    fn of_application(&self) -> Self {
+        Self::new(Arc::clone(&self.state.app), None)
+    }
+
+    #[track_caller]
+    fn expect(helper: &str) -> Self {
+        // Avoid `unwrap_or_else` so panics report the caller's location...
+        let Some(context) = Self::current() else {
+            Self::missing(helper, None)
+        };
+
+        context
+    }
+
+    fn expect_for(helper: &str, caller: &'static Location<'static>) -> Self {
+        Self::current().unwrap_or_else(|| Self::missing(helper, Some(caller)))
+    }
+
+    fn sync_scope<R>(self, function: impl FnOnce() -> R) -> R {
+        #[cfg(feature = "database")]
+        return crate::db::defaults::sync_scope(self.database_defaults.clone(), || {
+            crate::db::callbacks::sync_restore(self.transaction.clone(), || CURRENT.sync_scope(self, function))
+        });
+        #[cfg(not(feature = "database"))]
+        CURRENT.sync_scope(self, function)
+    }
+
+    #[cfg(feature = "database")]
+    fn without_database_transaction(mut self) -> Self {
+        self.transaction = None;
+        self
+    }
+
+    fn config(&self) -> &Arc<Config> {
+        &self.state.app.config
+    }
+
+    fn encrypter(&self) -> Result<&Encrypter> {
+        Ok(self.state.app.encrypter.as_ref().map_err(Clone::clone)?)
+    }
+
+    fn services(&self) -> &Services {
+        &self.state.app.services
+    }
+
+    fn part<T: Send + Sync + 'static>(&self) -> &T {
+        self.state.app.part()
+    }
+
+    fn report(&self, error: crate::Error) {
+        let reported = self.state.app.reporter.report(&error);
+
+        if reported
+            && let Some(RecordReports(reports)) =
+                self.state.request.as_ref().and_then(|request| request.reports.as_ref())
+        {
+            reports
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(Arc::new(error));
+        }
+    }
+
+    fn report_rendered(&self, error: &crate::Error) {
+        self.state.app.reporter.report_for_console(error);
+    }
+
+    fn background(&self) -> Option<Background> {
+        self.state.app.shutdown.background()
+    }
+
+    #[cfg(feature = "database")]
+    fn committed_work(&self) -> Option<Background> {
+        self.state.app.shutdown.committed()
+    }
+
+    fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static {
+        self.state.app.shutdown.begun()
+    }
+
+    fn cutting_off(&self) -> impl Future<Output = ()> + Send + 'static {
+        self.state.app.shutdown.cutting_off()
+    }
+
+    fn request(&self) -> Option<&RequestState> {
+        self.state.request.as_ref()
+    }
+
+    fn origin(&self) -> &str {
         self.state
             .request
             .as_ref()
             .map_or(&self.state.app.config.app.url, |request| &request.origin)
     }
 
-    /// The current page's URL without its query, and its query, or `None` outside a request.
-    /// The request's origin, its path, and its query, still percent-encoded and without its `?`.
-    #[doc(hidden)]
-    pub fn request_url(&self) -> Option<(&str, &str, &str)> {
-        let request = self.state.request.as_ref()?;
-
-        Some((&request.origin, &request.path, &request.query))
+    fn local<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
+        self.state.locals.get()
     }
 
-    /// Change the request's head layers, returning whether this is a request's context.
-    /// A copy of the request's head layers, to resolve outside the lock.
-    #[doc(hidden)]
-    pub fn referer(&self) -> Option<&str> {
-        self.state.request.as_ref()?.referer.as_deref()
+    fn values(&self) -> Arc<Values> {
+        Arc::clone(&self.state.values.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    #[doc(hidden)]
-    pub fn encrypter(&self) -> Result<&Encrypter> {
-        Ok(self.state.app.encrypter.as_ref().map_err(Clone::clone)?)
-    }
-
-    #[doc(hidden)]
-    pub fn services(&self) -> &Services {
-        &self.state.app.services
-    }
-
-    pub(crate) fn memos(&self) -> &Memos {
-        &self.state.memos
+    fn restore_values(&self, logged: Map<String, Value>, hidden: Map<String, Value>) {
+        self.change_values(|values| *values = Values { logged, hidden });
     }
 
     #[cfg(feature = "database")]
-    #[doc(hidden)]
-    pub fn database_routing(&self, id: u64) -> Arc<crate::db::routing::RoutingState> {
+    fn database_routing(&self, id: u64) -> Arc<crate::db::routing::RoutingState> {
         self.state.database_routing.get(id)
-    }
-
-    #[cfg(feature = "database")]
-    #[doc(hidden)]
-    #[must_use]
-    pub fn without_database_transaction(mut self) -> Self {
-        self.transaction = None;
-        self
     }
 }
 
@@ -473,7 +548,7 @@ impl fmt::Debug for Context {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Context")
             .field("origin", &self.origin())
-            .field("referer", &self.referer())
+            .field("referer", &self.request().and_then(RequestState::referer))
             .finish_non_exhaustive()
     }
 }

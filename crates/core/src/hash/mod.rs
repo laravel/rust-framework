@@ -6,7 +6,7 @@ use std::str::FromStr;
 
 use bcrypt::{HashParts, Version};
 
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::error::Error;
 
 /// The rounds bcrypt accepts.

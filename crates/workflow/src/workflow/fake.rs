@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde_json::Value;
 
 use super::Workflow;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::queue::__queueable::ModelRows;
 use crate::testing::fake_stack::{FakeGuard, FakeStack};
 

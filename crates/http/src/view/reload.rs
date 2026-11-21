@@ -6,7 +6,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 
-use crate::context::Context;
+use crate::context::{Context, Internals};
 
 pub const PATH: &str = "/_laravel/reload";
 

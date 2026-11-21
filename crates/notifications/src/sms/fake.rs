@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::Sms;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::testing::fake_stack::{FakeGuard, FakeStack};
 use crate::time::ExactDuration;
 

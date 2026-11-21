@@ -2,6 +2,7 @@
 
 #![cfg(feature = "database-sqlite")]
 
+use crate::context::Internals;
 use crate::workflow::RunId;
 use crate::workflow::store_contract::contract;
 

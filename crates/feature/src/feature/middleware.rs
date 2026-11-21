@@ -7,7 +7,7 @@ use serde_json::{Map, Value as Json};
 
 use super::{Feature, Features, HasFeatures, check, registered};
 use crate::auth::Authenticatable;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::error::Result;
 use crate::http::{Middleware, Next, Request, Response};
 use crate::routing::Handler;

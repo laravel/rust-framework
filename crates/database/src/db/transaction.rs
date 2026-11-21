@@ -10,6 +10,7 @@ use futures_util::future::BoxFuture;
 use sqlx_core::transaction::TransactionManager;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+use crate::context::Internals;
 use crate::{Error, Result};
 
 use super::callbacks::{self, Frame};

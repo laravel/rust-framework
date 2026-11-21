@@ -17,7 +17,7 @@ use super::sending::Prepared;
 use super::stream::StreamedResponse;
 use super::{Error, InvalidRequest, PendingRequest, Request, Response};
 use crate::clock::exact_duration;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 
 type BeforeSending = Arc<dyn Fn(PendingRequest) -> PendingRequest + Send + Sync>;
 type AfterResponse = Arc<dyn Fn(&Response) + Send + Sync>;

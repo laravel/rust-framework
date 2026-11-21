@@ -13,7 +13,7 @@ use super::message::Envelope;
 use super::transport::Mailer;
 use super::{Email, MailManager, Mailable, Recipients, SentMessage};
 use crate::Result;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::foundation::shutdown::Background;
 use crate::foundation::telemetry::MAIL_TARGET;
 use crate::queue::{Attempt, Job, JobOptions, Placement, delivery};

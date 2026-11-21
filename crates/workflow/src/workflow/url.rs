@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use super::{Resumed, Token};
 use crate::config::Config;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::error::{Error, Result};
 use crate::http::Request;
 use crate::routing::table::Destination;

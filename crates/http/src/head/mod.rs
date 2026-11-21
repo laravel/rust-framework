@@ -21,7 +21,7 @@ use self::render::{Document, Page, Urls};
 pub(crate) use self::resolve::RequestHead;
 use self::schema::{Schema, SchemaEntry};
 pub use self::testing::AssertableHead;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::error::Result;
 use crate::view::Html;
 
@@ -490,29 +490,34 @@ pub(crate) fn inertia_head(keyed: &[String], ssr: &[String]) -> String {
 
 /// Changes the head of the request `context` belongs to, and returns whether it belongs to one.
 pub(crate) fn change(context: &Context, change: impl FnOnce(&mut RequestHead)) -> bool {
-    let Some(head) = context.request_local::<Mutex<RequestHead>>() else {
+    let Some(request) = context.request() else {
         return false;
     };
 
+    let head = request.local::<Mutex<RequestHead>>();
     change(&mut head.lock().unwrap_or_else(PoisonError::into_inner));
     true
 }
 
 fn document(context: &Context) -> Result<Document> {
-    let request = context
-        .request_local::<Mutex<RequestHead>>()
+    let request = context.request();
+    let head = request
+        .map(|request| request.local::<Mutex<RequestHead>>())
         .map(|head| head.lock().unwrap_or_else(PoisonError::into_inner).clone())
         .unwrap_or_default();
-    let page = context
-        .request_url()
-        .map(|(origin, path, query)| (laravel_core::http::url::join(origin, path), query));
+    let page = request.map(|request| {
+        (
+            laravel_core::http::url::join(request.origin(), request.path()),
+            request.query(),
+        )
+    });
     let urls = Urls {
         origin: context.origin(),
         page: page.as_ref().map(|(url, query)| Page { url, query }),
     };
     let config = context.config();
 
-    let resolved = resolve::resolve(context.part::<crate::head::HeadConfig>(), &config.app.name, request);
+    let resolved = resolve::resolve(context.part::<crate::head::HeadConfig>(), &config.app.name, head);
     let (document, problems) = render::render(&resolved, &urls);
 
     for problem in problems {

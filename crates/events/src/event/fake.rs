@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{Dispatcher, Event, Kind, Payload};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::testing::fake_stack::{FakeGuard, FakeStack};
 
 /// Record this application's events without broadcasting them or running their listeners.

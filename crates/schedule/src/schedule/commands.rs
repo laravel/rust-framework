@@ -18,7 +18,7 @@ use crate::console::markup::clean;
 use crate::console::theme::elapsed;
 use crate::console::{Commands, Console, Invoke, clap, trap_stop};
 use crate::container::Inject;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::event;
 use crate::exceptions::panic;
 

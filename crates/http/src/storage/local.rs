@@ -2,6 +2,7 @@ use super::disk::TEMPORARY_PREFIX;
 use super::{ByteStream, EntryStream, Metadata, ReadFile, error};
 use crate::Result;
 use crate::config::filesystems::LocalDisk;
+use crate::context::Internals;
 use bytes::Bytes;
 use cap_std::{
     ambient_authority,

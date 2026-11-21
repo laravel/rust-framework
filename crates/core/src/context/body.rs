@@ -7,6 +7,7 @@ use http_body::{Body as HttpBody, Frame, SizeHint};
 use tracing::Span;
 
 use super::Context;
+use crate::context::Internals;
 
 pub struct InContext {
     body: Body,

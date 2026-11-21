@@ -7,6 +7,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::context::Internals;
 use crate::error::Error;
 use crate::exceptions::Status;
 use crate::http::{Redirect, Request};
@@ -157,7 +158,7 @@ pub(crate) fn render(error: &Error, request: &Request, status: StatusCode) -> Op
         return None;
     }
 
-    let input = crate::context::Context::current().and_then(|context| context.form_input());
+    let input = crate::context::Context::current().and_then(|context| context.request()?.form_input());
     let input = input.as_deref().unwrap_or_else(|| request.all());
     let errors = match input.get("_form").and_then(Value::as_str) {
         Some(form) if !form.is_empty() => Cow::Owned(invalid.clone().for_form(form)),

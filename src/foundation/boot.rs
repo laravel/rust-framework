@@ -7,7 +7,7 @@ use futures_util::future::{BoxFuture, Shared};
 use super::provider::Providers;
 use crate::cache::CacheManager;
 use crate::container::Container;
-use crate::context::{self, Context};
+use crate::context::{self, Context, Internals};
 use crate::error::Result;
 use crate::exceptions::panic;
 

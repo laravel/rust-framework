@@ -20,7 +20,7 @@ use super::registration::__Registration;
 use super::run::{Ending, Run};
 use super::store::{Claim, ErasedStore, Outcome, RunRecord};
 use super::{Manager, RunId};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::exceptions::panic;
 use crate::queue::{Attempt, Job, JobOptions, QueueManager};
 use crate::{Error, Result};

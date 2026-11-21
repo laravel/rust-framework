@@ -10,7 +10,7 @@ use super::{Manager, RunId, Status};
 use crate::Result;
 use crate::console::theme::{Tone, type_label};
 use crate::console::{Commands, Console, clap};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 
 pub fn register(commands: &mut Commands) {
     commands

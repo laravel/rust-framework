@@ -8,7 +8,7 @@ use jiff::ZonedDateTimeArithmetic;
 
 use super::store::ErasedStore;
 use crate::clock::exact_duration;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::error::{Error, Result};
 use crate::time::ExactDuration;
 

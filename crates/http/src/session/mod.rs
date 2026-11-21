@@ -23,7 +23,7 @@ pub use self::middleware::StartSession;
 use self::store::FileStore;
 pub use self::store::{Identity, MemoryStore, SessionStore, Write};
 use crate::config::Config;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::error::{Error, Result};
 use crate::str::try_random;
 
@@ -68,14 +68,15 @@ impl Session {
     /// or `context` isn't a request's.
     #[doc(hidden)]
     pub fn of(context: &Context) -> Option<Self> {
-        let current = context.request_local::<Current>()?;
+        let current = context.request()?.local::<Current>();
 
         current.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Makes this session the session of the request `context` belongs to.
     pub(crate) fn bind(&self, context: &Context) {
-        if let Some(current) = context.request_local::<Current>() {
+        if let Some(request) = context.request() {
+            let current = request.local::<Current>();
             *current.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(self.clone());
         }
     }

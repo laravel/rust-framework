@@ -7,6 +7,7 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 
 use super::Console;
+use crate::context::Internals;
 
 mod menu;
 

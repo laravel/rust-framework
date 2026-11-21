@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::Result;
 use crate::config::workflow::{StoreConfig, Workflow as WorkflowConfig};
 use crate::container::{Container, Services};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 
 mod advance;
 #[doc(hidden)]

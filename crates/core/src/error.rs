@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 
+use crate::context::Internals;
 use crate::http::status::IntoStatusCode;
 
 /// A `Result` whose error renders as an HTTP response.

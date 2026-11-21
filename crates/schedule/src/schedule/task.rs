@@ -19,7 +19,7 @@ use crate::config::Config;
 use crate::console::Invoke;
 use crate::console::{Commands, Console};
 use crate::container::{Callback, CallbackResult, Requirement};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::event::{Event, Listener};
 use crate::exceptions::panic;
 

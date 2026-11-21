@@ -12,7 +12,7 @@ use fake::faker::lorem::en::{Paragraph, Sentence, Word};
 use fake::faker::name::en::{FirstName, LastName, Name};
 use fake::faker::phone_number::en::PhoneNumber;
 
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::str::Uuid;
 use crate::time::{Timestamp, ZonedDateTimeArithmetic};
 

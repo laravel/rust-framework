@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde_json::Value;
 
 use super::Broadcast;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::testing::fake_stack::{FakeGuard, FakeStack};
 
 /// A broadcast that a [`BroadcastFake`] recorded.

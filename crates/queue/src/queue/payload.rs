@@ -12,7 +12,7 @@ use super::fake::Dispatched;
 use super::job::__Registration;
 use super::queueable::{MissingModels, Undecodable};
 use super::{Attempt, JobId};
-use crate::context::{Context, Values};
+use crate::context::{Context, Internals, Values};
 use crate::exceptions::panic;
 use crate::{Error, Result};
 

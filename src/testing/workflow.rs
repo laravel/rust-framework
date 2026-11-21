@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::Application;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::queue::__queueable::ModelRows;
 use crate::queue::QueueManager;
 use crate::workflow::store::{EntryStatus, Kind, NewRun};

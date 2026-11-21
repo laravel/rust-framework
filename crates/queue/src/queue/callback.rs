@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::fake::Dispatched;
 use super::queueable::ModelRows;
 use super::{Batch, Queueable};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::exceptions::panic;
 use crate::{Error, Result};
 

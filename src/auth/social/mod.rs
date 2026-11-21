@@ -45,7 +45,7 @@ use url::Url;
 pub(crate) use self::fake::Fakes;
 pub use self::fake::{FakeUser, SocialFake, fake};
 use crate::config::social::{Credentials, Social};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::http::Redirect;
 use crate::http::client::Client;
 use crate::session::Session;
@@ -328,7 +328,7 @@ impl PendingRedirect {
 /// follow a redirect to another site, so it gets a `409` with `X-Inertia-Location`, which Inertia's
 /// client answers with a full page load.
 fn leave_for(context: &Context, url: String) -> Redirect {
-    if context.is_inertia_visit() {
+    if context.request().is_some_and(|request| request.is_inertia_visit()) {
         return Redirect::to(url.clone())
             .status(409)
             .with_header("x-inertia-location", url);
@@ -372,8 +372,10 @@ fn callback(context: &Context, provider: Provider) -> Result<(PendingLogin, Stri
         panic!("social login needs a session: use it in routes of the `web` group, which start one");
     };
     let login: Option<PendingLogin> = session.pull(&session_key(provider));
-    let query: HashMap<String, String> = context.request_url().map_or_else(HashMap::new, |(_, _, query)| {
-        url::form_urlencoded::parse(query.as_bytes()).into_owned().collect()
+    let query: HashMap<String, String> = context.request().map_or_else(HashMap::new, |request| {
+        url::form_urlencoded::parse(request.query().as_bytes())
+            .into_owned()
+            .collect()
     });
 
     if let Some(error) = query.get("error") {

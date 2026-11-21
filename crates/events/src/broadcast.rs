@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use crate::Result;
 use crate::config::broadcasting::ConnectionConfig;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::queue::{Attempt, Job, JobOptions, Placement, delivery};
 
 pub use anonymous::{PendingChannel, PendingSend, presence, private, public};
@@ -154,7 +154,10 @@ impl Exclude {
     fn resolve(self, context: &Context) -> Result<Option<String>> {
         let socket = match self {
             Self::None => None,
-            Self::Others => context.broadcast_socket().map(str::to_owned),
+            Self::Others => context
+                .request()
+                .and_then(|request| request.broadcast_socket())
+                .map(str::to_owned),
             Self::Socket(socket) => Some(socket),
         };
         if let Some(socket) = &socket {

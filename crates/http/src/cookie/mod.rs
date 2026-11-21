@@ -12,6 +12,7 @@ use sha1::Sha1;
 
 pub use self::builder::{Cookie, Removal};
 pub use self::same_site::SameSite;
+use crate::context::Internals;
 use crate::crypt::Encrypter;
 use crate::error::Result;
 use crate::http::{Middleware, Next};

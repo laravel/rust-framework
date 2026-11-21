@@ -11,7 +11,7 @@ use serde_json::{Map, Value as Json};
 use super::sealed::Sealed;
 use super::store::Store;
 use super::{__Registration, Erased, Feature, HasFeatures, ScopeKey};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::error::Result;
 
 /// The values one context read or resolved, by feature and scope, so a request sees one value

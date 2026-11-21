@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::config::app::App;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 
 /// Encrypt a string with the application's key, as [`Encrypter::encrypt_string`] does.
 ///

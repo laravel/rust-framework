@@ -12,7 +12,7 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::exceptions::panic;
 use crate::foundation::shutdown::Background;
 use crate::{Error, Result};

@@ -19,7 +19,7 @@ use futures_util::future::BoxFuture;
 
 use crate::Result;
 use crate::container::{__Injectable, CallbackResult, Inject, Services};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 
 /// Mark an async function as an event listener.
 ///

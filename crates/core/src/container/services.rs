@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use super::binding::{Binding, Factory, Kind, Lifetime};
 use super::{Requirement, unregistered};
 use crate::config::Config;
-use crate::context::{self, Context};
+use crate::context::{self, Context, Internals};
 use crate::error::{Error, Result};
 use crate::exceptions::panic;
 use crate::type_map::Erased;

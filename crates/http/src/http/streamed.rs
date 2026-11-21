@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use tracing::Instrument;
 
 use super::response_headers::PendingHeaders;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::error::{Error, Result};
 use crate::exceptions::panic;
 

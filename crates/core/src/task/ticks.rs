@@ -9,7 +9,7 @@ use tracing::Instrument;
 
 use crate::Result;
 use crate::container::{self, BoxedCall, Callback, CallbackResult, Requirement};
-use crate::context::{App, Context};
+use crate::context::{App, Context, Internals};
 use crate::exceptions::panic;
 use crate::time::ExactDuration;
 

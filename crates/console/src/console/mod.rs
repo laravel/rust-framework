@@ -9,7 +9,7 @@ use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
 use tracing::Instrument;
 
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::error::Result;
 use crate::exceptions::panic::catch_quietly;
 

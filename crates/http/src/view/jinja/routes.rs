@@ -1,7 +1,7 @@
 use minijinja::value::{Kwargs, Rest, ValueKind};
 use minijinja::{Error, ErrorKind, Value};
 
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::routing::url::{Param, Params};
 use crate::url::RouteParam;
 

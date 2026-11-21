@@ -41,7 +41,7 @@ use crate::clock::Clock;
 use crate::config::{Config, Env, InvalidEnv};
 use crate::console::Commands;
 use crate::container::{CallbackResult, Container, Inject, Registrar, Services};
-use crate::context::{App, Context};
+use crate::context::{App, Context, Internals};
 use crate::crypt::{Cipher, Encrypter, KeyError};
 use crate::error::Result;
 use crate::event::Dispatcher;

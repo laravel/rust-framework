@@ -18,6 +18,7 @@ use super::input::{self, Transforms};
 use super::upload::{self, Files, UploadedFile};
 use crate::config::Config;
 use crate::config::config_of;
+use crate::context::Internals;
 use crate::crypt::Encrypter;
 use crate::error::{Error, Result};
 use crate::http::middleware::{TrustedClient, limits};
@@ -210,7 +211,9 @@ impl Request {
         for path in self.passwords.lock().unwrap_or_else(PoisonError::into_inner).iter() {
             input::forget(&mut input, path);
         }
-        context.set_form_input(input);
+        if let Some(request) = context.request() {
+            request.set_form_input(input);
+        }
     }
 
     /// Turn back into an HTTP request. Body input already read stays with it, so a later

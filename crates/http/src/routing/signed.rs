@@ -4,7 +4,7 @@ use super::handler::{HandlerId, RouteHandler};
 use super::table::Destination;
 use super::url::RouteParams;
 use crate::config::app::App;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::crypt::hmac;
 use crate::error::Result;
 use crate::time::Moment;

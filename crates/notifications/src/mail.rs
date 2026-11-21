@@ -25,7 +25,7 @@ use std::sync::Arc;
 use crate::Result;
 use crate::config::mail::{Mail as MailConfig, MailerConfig};
 use crate::container::{Container, Inject};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 
 pub use self::address::{Address, Recipients};
 pub use self::attachment::Attachment;

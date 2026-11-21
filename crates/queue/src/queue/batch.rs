@@ -17,7 +17,7 @@ use super::callback::{Catch, EncodedCallback, Finally, Point, Then};
 use super::chain::{Chain, IntoJobs, Iterable, Link};
 use super::payload::Payload;
 use super::{Job, JobId, ParseIdError, QueueManager};
-use crate::context::{Context, Values};
+use crate::context::{Context, Internals, Values};
 use crate::{Error, Result};
 
 #[cfg(feature = "database")]

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 
 use crate::Result;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 
 /// An event with its type erased.
 pub type Payload = Arc<dyn Any + Send + Sync>;

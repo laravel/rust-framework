@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use crate::Result;
 use crate::config::database::{ConnectionConfig, Database as DatabaseConfig};
 use crate::container::Inject;
+use crate::context::Internals;
 
 use self::diagnostics::Diagnostics;
 use self::migrations::refresh::Refresh;

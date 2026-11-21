@@ -19,7 +19,7 @@ use crate::console::markup::clean;
 use crate::console::theme::{elapsed, type_label};
 use crate::console::{Commands, Console, clap, trap_stop};
 use crate::container::Inject;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::foundation::telemetry::untraced;
 use crate::{Error, Result};
 

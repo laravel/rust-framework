@@ -9,7 +9,7 @@ use http::{HeaderValue, Method, StatusCode, header};
 use tracing::Instrument;
 
 use super::telemetry::REQUEST_TARGET;
-use crate::context::{App, Context, InContext, RequestState};
+use crate::context::{App, Context, InContext, Internals, RequestState};
 use crate::exceptions::ResponseBoundary;
 use crate::http::RequestId;
 use crate::http::middleware::TrustProxies;

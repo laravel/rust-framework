@@ -14,7 +14,7 @@ use super::fake::Dispatched;
 use super::payload::Payload;
 use super::queueable::ModelRows;
 use super::{Job, JobId, QueueManager};
-use crate::context::{Context, Values};
+use crate::context::{Context, Internals, Values};
 use crate::time::Moment;
 use crate::{Error, Result};
 

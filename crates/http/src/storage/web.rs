@@ -9,7 +9,7 @@ use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use super::disk::{Backend, Store, normalize};
 use super::{ByteStream, Disk, error};
 use crate::config::filesystems::{DiskConfig, Filesystems, LocalDisk};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::http::file::content_disposition;
 use crate::routing::{signed, url::encode_segment};
 use crate::time::Moment;

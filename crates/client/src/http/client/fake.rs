@@ -8,7 +8,7 @@ use http::{HeaderMap, StatusCode};
 use serde::Serialize;
 
 use super::{ConnectionError, Error, InvalidRequest, Request, Response};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::http::status::IntoStatusCode;
 use crate::str::Str;
 use crate::testing::fake_stack::{FakeGuard, FakeStack};

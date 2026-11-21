@@ -1,7 +1,7 @@
 use std::fmt::Write;
 
 use super::handler::{HandlerId, RouteHandler};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::error::Result;
 
 /// The absolute URL of the route a handler handles.

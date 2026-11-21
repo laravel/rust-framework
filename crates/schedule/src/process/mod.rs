@@ -25,7 +25,7 @@ use jiff::ZonedDateTimeArithmetic;
 use tokio::sync::mpsc;
 
 use crate::Result;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::time::ExactDuration;
 use driver::Sink;
 

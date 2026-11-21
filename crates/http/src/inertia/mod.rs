@@ -21,7 +21,7 @@ pub use ::inertia::{
 };
 
 use crate::broadcast::{Broadcast, Channel, ChannelKind};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::error::{Error, Result};
 use crate::exceptions::{ErrorPages, RenderRequest};
 use crate::http::{IntoMiddleware, MiddlewareGroup, Next, Request};
@@ -314,13 +314,14 @@ impl From<Channel> for LiveChannel {
 struct Current(Mutex<Option<Inertia>>);
 
 fn bound(context: &Context) -> Option<Inertia> {
-    let current = context.request_local::<Current>()?;
+    let current = context.request()?.local::<Current>();
 
     current.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
 fn bind(context: &Context, inertia: Option<Inertia>) {
-    if let Some(current) = context.request_local::<Current>() {
+    if let Some(request) = context.request() {
+        let current = request.local::<Current>();
         *current.0.lock().unwrap_or_else(PoisonError::into_inner) = inertia;
     }
 }

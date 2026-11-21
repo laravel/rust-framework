@@ -3,7 +3,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{Email, Error, Provider, Token, User};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::testing::{FakeGuard, FakeStack};
 
 /// Skip the providers in tests: [`redirect`](super::redirect) records the provider and sends the

@@ -11,7 +11,7 @@ use super::payload::Payload;
 use super::{Job, JobId, QueueManager};
 use crate::Result;
 use crate::container::Inject;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::time::Moment;
 
 /// A job on its way to the queue. Await it to push the job, after choosing where it goes.

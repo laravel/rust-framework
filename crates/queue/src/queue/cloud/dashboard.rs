@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Events, timestamp};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::{Error, Result};
 
 impl Events {

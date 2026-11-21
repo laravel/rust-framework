@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Result;
 use crate::auth::Authenticated;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::mail::{Address, Mailable};
 use crate::queue::{Attempt, Job, JobOptions, Placement, delivery};
 use crate::sms::PhoneNumber;
@@ -787,7 +787,7 @@ mod sealed {
 
     use super::{Mail, Receives, ReceivesMail, ReceivesSms, Selected, Sms, ToChannel, ToMail, ToSms};
     use crate::Result;
-    use crate::context::Context;
+    use crate::context::{Context, Internals};
     use crate::queue::Placement;
     use crate::time::Moment;
 

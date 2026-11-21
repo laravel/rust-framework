@@ -22,7 +22,7 @@ use super::telemetry::{
     TICK_TARGET, UNTRACED_TARGET,
 };
 use crate::config::logging::{Destination, LogChannel, LogFormat, Logging};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 
 pub(super) type BoxedLayer = Box<dyn Layer<Registry> + Send + Sync>;
 

@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use super::IntoStatusCode;
 use super::response_headers::PendingHeaders;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::error::Result;
 use crate::routing::RouteHandler;
 use crate::session::{Flash, Session};
@@ -108,7 +108,8 @@ impl Redirect {
         let context = Context::expect("Redirect::back()");
 
         let previous = context
-            .referer()
+            .request()
+            .and_then(|request| request.referer())
             .map(str::to_owned)
             .or_else(|| Session::of(&context)?.previous_url());
 

@@ -5,13 +5,14 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use super::Context;
+use crate::context::Internals;
 
 /// A context's values, both those its log lines carry and hidden ones.
 #[derive(Debug, Clone, Default)]
 pub struct Values {
     #[doc(hidden)]
     pub logged: Map<String, Value>,
-    hidden: Map<String, Value>,
+    pub(super) hidden: Map<String, Value>,
 }
 
 /// Adds a value to the current context, such as the user or tenant a request
@@ -148,23 +149,12 @@ pub fn all() -> Map<String, Value> {
 }
 
 impl Values {
-    #[doc(hidden)]
     pub const fn hidden(&self) -> &Map<String, Value> {
         &self.hidden
     }
 }
 
 impl Context {
-    #[doc(hidden)]
-    pub fn restore_values(&self, logged: Map<String, Value>, hidden: Map<String, Value>) {
-        self.change_values(|values| *values = Values { logged, hidden });
-    }
-
-    #[doc(hidden)]
-    pub fn values(&self) -> Arc<Values> {
-        Arc::clone(&self.state.values.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-
     fn add_value(&self, key: &str, value: impl Serialize, hidden: bool) {
         // Serialize before locking because serialization may log and read these values...
         let value = match serde_json::to_value(value) {
@@ -190,7 +180,7 @@ impl Context {
         T::deserialize(values.get(key)?).ok()
     }
 
-    fn change_values<R>(&self, change: impl FnOnce(&mut Values) -> R) -> R {
+    pub(super) fn change_values<R>(&self, change: impl FnOnce(&mut Values) -> R) -> R {
         let mut values = self.state.values.lock().unwrap_or_else(PoisonError::into_inner);
 
         change(Arc::make_mut(&mut values))

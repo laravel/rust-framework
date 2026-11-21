@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::auth::Authenticatable;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::error::Result;
 
 pub use self::any::{AnyFlag, defined, find};
