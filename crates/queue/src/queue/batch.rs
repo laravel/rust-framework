@@ -2,7 +2,7 @@
 #[doc(hidden)]
 pub mod store;
 
-use super::ManagerInternals as _;
+use super::QueueManagerInternals as _;
 use std::fmt;
 use std::future::IntoFuture;
 use std::panic::Location;

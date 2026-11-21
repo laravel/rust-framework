@@ -296,6 +296,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 ulid = { version = "1", default-features = false, features = ["std", "serde"] }
 url = "2"
 uuid = { version = "1", default-features = false, features = ["std", "serde"] }
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 
 [profile.dev]
 debug = "line-tables-only"

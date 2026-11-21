@@ -22,7 +22,7 @@ mod provider;
 mod providers;
 pub(crate) use laravel_core::foundation::{shutdown, telemetry};
 
-use crate::cache::ManagerInternals as _;
+use crate::cache::CacheManagerInternals as _;
 use crate::console::ConsoleInternals as _;
 use crate::schedule::ScheduleInternals as _;
 use std::future::Future;
@@ -51,7 +51,7 @@ use crate::event::Dispatcher;
 use crate::exceptions::{ExceptionHandler, Exceptions, ResponseBoundary};
 use crate::head::HeadConfig;
 use crate::http::MiddlewareConfig;
-use crate::queue::ManagerInternals as _;
+use crate::queue::QueueManagerInternals as _;
 use crate::routing::assets::Assets;
 use crate::routing::{RouteTable, Routing, table};
 use crate::schedule::Schedule;
@@ -499,7 +499,7 @@ impl ApplicationBuilder {
     /// });
     /// ```
     pub fn with_auth(self, configure: impl FnOnce(&mut crate::auth::AuthConfig, &Config) + 'static) -> Self {
-        self.registration(|app, config| configure(app.auth(), config))
+        self.registration(|app, config| configure(&mut app.auth, config))
     }
 
     /// Validate shared services and initialize integrations when the
@@ -628,7 +628,7 @@ impl ApplicationBuilder {
     /// ```
     #[cfg(feature = "database")]
     pub fn with_seeders(self, configure: impl FnOnce(&mut crate::db::Seeders, &Config) + 'static) -> Self {
-        self.registration(|app, config| configure(app.seeders(), config))
+        self.registration(|app, config| configure(&mut app.seeders, config))
     }
 
     /// Append scheduled tasks after every provider's and the application's
@@ -931,12 +931,12 @@ fn register(
     }
     registrar.provider(None);
     registrar.discover_services("app");
-    registrar.events().discover("app");
-    registrar.auth().discover("app");
-    registrar.commands().discover("app");
-    registrar.schedule().discover("app", config);
+    registrar.events.discover("app");
+    registrar.auth.discover("app");
+    registrar.commands.discover("app");
+    registrar.schedule.discover("app", config);
     #[cfg(feature = "database")]
-    registrar.seeders().discover("app");
+    registrar.seeders.discover("app");
     for register in registrations {
         register(&mut registrar, config);
     }
@@ -946,8 +946,7 @@ fn register(
         )));
     }
 
-    let (auth, auth_problems) = registrar
-        .take_extension::<crate::auth::AuthConfig>()
+    let (auth, auth_problems) = std::mem::take(&mut registrar.auth)
         .finish()
         .map_err(StartupError::Auth)?;
     let auth_pages = auth.pages;
@@ -957,44 +956,38 @@ fn register(
 
     #[cfg(feature = "database")]
     crate::session::database::validate(&config.session).map_err(|error| StartupError::Session(error.to_string()))?;
-    registrar
-        .take_extension::<crate::session::Drivers>()
+    std::mem::take(&mut registrar.sessions)
         .register(&mut registrar.services)
         .map_err(|error| StartupError::Session(error.to_string()))?;
-    registrar
-        .take_extension::<crate::feature::Drivers>()
+    std::mem::take(&mut registrar.features)
         .register(&mut registrar.services)
         .map_err(|error| StartupError::Features(error.to_string()))?;
-    let cache_drivers = registrar
-        .take_extension::<crate::cache::Drivers>()
+    let cache_drivers = std::mem::take(&mut registrar.cache)
         .register(&registrar.services)
         .map_err(|error| StartupError::Cache(error.to_string()))?;
-    let queue_drivers = registrar
-        .take_extension::<crate::queue::Drivers>()
+    let queue_drivers = std::mem::take(&mut registrar.queue)
         .register(&registrar.services)
         .map_err(StartupError::Queue)?;
     crate::queue::validate(&config.queue).map_err(StartupError::Queue)?;
-    let workflow_drivers = registrar
-        .take_extension::<crate::workflow::Drivers>()
+    let workflow_drivers = std::mem::take(&mut registrar.workflow)
         .register(config)
         .map_err(StartupError::Workflow)?;
     crate::broadcast::validate(config).map_err(StartupError::Broadcast)?;
-    let mail_drivers = registrar
-        .take_extension::<crate::mail::Drivers>()
+    let mail_drivers = std::mem::take(&mut registrar.mail)
         .register(config)
         .map_err(StartupError::Mail)?;
     crate::sms::validate(config).map_err(StartupError::Sms)?;
     crate::hash::valid_rounds(config.hashing.rounds).map_err(StartupError::Hashing)?;
 
-    registrar.commands().validate().map_err(StartupError::Commands)?;
-    let schedule: Schedule = registrar.take_extension();
+    registrar.commands.validate().map_err(StartupError::Commands)?;
+    let schedule = std::mem::take(&mut registrar.schedule);
     registrar.instance(schedule);
-    registrar.ticks().validate().map_err(StartupError::Ticks)?;
-    let ticks: Ticks = registrar.take_extension();
+    registrar.ticks.validate().map_err(StartupError::Ticks)?;
+    let ticks = std::mem::take(&mut registrar.ticks);
     registrar.instance(ticks);
     #[cfg(feature = "database")]
     {
-        let migrations: crate::db::Migrations = registrar.take_extension();
+        let migrations = std::mem::take(&mut registrar.migrations);
         migrations.validate().map_err(StartupError::Migrations)?;
         registrar.instance(migrations);
         let refreshes = registrar.is_bound::<crate::db::migrations::refresh::RefreshDatabase>();
@@ -1004,7 +997,7 @@ fn register(
         if !refreshes && registrar.is_bound::<crate::db::seeders::SeedOnce>() {
             return Err(StartupError::SeedOnce);
         }
-        let seeders: crate::db::seeders::Seeders = registrar.take_extension();
+        let seeders = std::mem::take(&mut registrar.seeders);
         seeders.validate().map_err(StartupError::Seeders)?;
         registrar.instance(seeders);
     }
@@ -1030,7 +1023,7 @@ fn assemble(
     dotenv: DotEnv,
 ) -> Result<Application, StartupError> {
     let Registered {
-        mut registrar,
+        registrar,
         auth_pages,
         mut auth_problems,
         cache,
@@ -1039,15 +1032,15 @@ fn assemble(
         workflow,
     } = registered;
     let queue_bound = registrar.is_bound::<crate::queue::QueueManager>();
-    let middleware: MiddlewareConfig = registrar.take_extension();
-    let mut routing: Routing = registrar.take_extension();
-    let views: ViewConfig = registrar.take_required_extension();
-    let log_layers: LogLayers = registrar.take_extension();
-    let exceptions: Exceptions = registrar.take_extension();
-    let head: HeadConfig = registrar.take_extension();
-    let commands: Commands = registrar.take_extension();
     let Registrar {
         services: crate::container::Bindings { bindings, .. },
+        middleware,
+        mut routing,
+        views,
+        logging: log_layers,
+        exceptions,
+        head,
+        commands,
         mut parts,
         ..
     } = registrar;
@@ -1060,6 +1053,7 @@ fn assemble(
     let health_path = routing.health.clone();
     let assets = Arc::new(Assets::new(std::mem::take(&mut routing.assets), config.app.debug));
     crate::storage::web::validate(&config.filesystems).map_err(StartupError::Routes)?;
+    routing.routes(crate::workflow::routes);
     let files = routing.collect();
     let serving = table::Serving {
         boundary: &|route| route.route_layer(boundary.clone()),

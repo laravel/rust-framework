@@ -1,4 +1,4 @@
-use crate::cache::ManagerInternals as _;
+use crate::cache::CacheManagerInternals as _;
 use std::fmt;
 use std::sync::Weak;
 

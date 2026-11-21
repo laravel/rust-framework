@@ -321,7 +321,7 @@ impl<V: Value> __Outcome for Result<V> {
 /// A flag that the [`feature`](self) functions take: a `#[flag]`, checked when it compiles, or an
 /// [`AnyFlag`], checked when it runs.
 #[doc(hidden)]
-pub trait __Flag: Copy + Send + Sync + 'static {
+pub trait __Flag: Send + Sync {
     /// The flag's [`Value`], or its JSON for an `AnyFlag`.
     type Value: Send;
 
@@ -344,13 +344,13 @@ pub trait __For<S: HasFeatures>: __Flag {
 /// A flag that `activate` stores `true` for.
 #[doc(hidden)]
 pub trait __Activate: __Flag {
-    fn __active(self) -> Result<Self::Value>;
+    fn __active(&self) -> Result<Self::Value>;
 }
 
 /// A flag that `activate_with` stores a `T` for.
 #[doc(hidden)]
 pub trait __ActivateWith<T>: __Flag {
-    fn __with(self, value: T) -> Result<Self::Value>;
+    fn __with(&self, value: T) -> Result<Self::Value>;
 }
 
 /// A flag that the application-wide functions, such as [`active`], take.
@@ -386,7 +386,7 @@ impl<S: HasFeatures, F: Feature<Scope = S>> __For<S> for F {
 }
 
 impl<F: Feature<Value = bool>> __Activate for F {
-    fn __active(self) -> Result<bool> {
+    fn __active(&self) -> Result<bool> {
         Ok(true)
     }
 }
@@ -406,7 +406,7 @@ impl<T: Clone> From<&T> for Input<T> {
 }
 
 impl<T: Send + Sync, I: Into<Input<T>>, F: Feature<Value = Option<T>>> __ActivateWith<I> for F {
-    fn __with(self, value: I) -> Result<Option<T>> {
+    fn __with(&self, value: I) -> Result<Option<T>> {
         Ok(Some(value.into().0))
     }
 }
@@ -494,9 +494,9 @@ impl<U: Authenticatable> HasFeatures for U {
 ///     false
 /// }
 ///
-/// let application_wide: Vec<&str> = feature::defined()
+/// let application_wide: Vec<String> = feature::defined()
 ///     .filter(|flag| flag.is_for::<Global>())
-///     .map(|flag| flag.name())
+///     .map(|flag| flag.name().to_owned())
 ///     .collect();
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -882,7 +882,8 @@ impl<S: HasFeatures> Features<'_, S> {
     ///
     /// Panics outside the application.
     pub async fn activate<F: __For<S> + __Activate>(&self, feature: F) -> Result<()> {
-        feature.__write(self.scope, Some(feature.__active()?)).await
+        let value = feature.__active()?;
+        feature.__write(self.scope, Some(value)).await
     }
 
     /// Store `Some(value)` for this scope.
@@ -898,7 +899,8 @@ impl<S: HasFeatures> Features<'_, S> {
     where
         F: __For<S> + __ActivateWith<T>,
     {
-        feature.__write(self.scope, Some(feature.__with(value)?)).await
+        let value = feature.__with(value)?;
+        feature.__write(self.scope, Some(value)).await
     }
 
     /// Store the inactive value, `false` or `None`, for this scope.
@@ -987,7 +989,7 @@ impl<S: HasFeatures> Features<'_, S> {
         Ok(defined
             .into_iter()
             .find(|defined| defined == name)
-            .map(|name| AnyFlag::external(any::intern(name))))
+            .map(AnyFlag::external))
     }
 }
 
@@ -1008,7 +1010,8 @@ impl Everyone {
     ///
     /// Panics outside the application.
     pub async fn activate<F: __Activate>(&self, feature: F) -> Result<()> {
-        feature.__write_everyone(Some(feature.__active()?)).await
+        let value = feature.__active()?;
+        feature.__write_everyone(Some(value)).await
     }
 
     /// Store `Some(value)` over every stored value.
@@ -1021,7 +1024,8 @@ impl Everyone {
     ///
     /// Panics outside the application.
     pub async fn activate_with<F: __ActivateWith<T>, T>(&self, feature: F, value: T) -> Result<()> {
-        feature.__write_everyone(Some(feature.__with(value)?)).await
+        let value = feature.__with(value)?;
+        feature.__write_everyone(Some(value)).await
     }
 
     /// Store the inactive value, `false` or `None`, over every stored value.

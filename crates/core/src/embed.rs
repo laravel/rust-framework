@@ -45,7 +45,7 @@ impl Embedded {
 /// What Laravel's own crates read from an [`Embedded`] directory.
 ///
 /// The `laravel` crate doesn't export this trait, so applications can't call these methods.
-pub trait Internals {
+pub trait EmbeddedInternals {
     /// Every embedded file, as `(path, bytes)`.
     fn files(&self) -> impl ExactSizeIterator<Item = (&'static str, &'static [u8])>;
 
@@ -59,7 +59,7 @@ pub trait Internals {
     fn path(&self, path: &str) -> PathBuf;
 }
 
-impl Internals for Embedded {
+impl EmbeddedInternals for Embedded {
     fn files(&self) -> impl ExactSizeIterator<Item = (&'static str, &'static [u8])> {
         self.files.iter().copied()
     }

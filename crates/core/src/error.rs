@@ -55,7 +55,12 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// ```
 #[must_use = "an error does nothing unless it's returned: use `laravel::abort!(403)`, or `return Err(..)`"]
 #[derive(Clone)]
-pub struct Error {
+pub struct Error(Arc<Inner>);
+
+const _: () = assert!(size_of::<Error>() == size_of::<usize>());
+
+#[derive(Clone)]
+struct Inner {
     inner: Arc<anyhow::Error>,
     context: Vec<Message>,
     type_name: &'static str,
@@ -64,8 +69,7 @@ pub struct Error {
     location: Option<&'static Location<'static>>,
     /// Whether the error's message already says what its causes say, as a failed query's does.
     states_its_causes: bool,
-    #[doc(hidden)]
-    pub trace: Option<Arc<backtrace::Backtrace>>,
+    trace: Option<Arc<backtrace::Backtrace>>,
 }
 
 impl Error {
@@ -80,10 +84,9 @@ impl Error {
     where
         E: Into<anyhow::Error>,
     {
-        Self {
-            status: Some(status.into_status_code()),
-            ..Self::from_error(error)
-        }
+        let mut error = Self::from_error(error);
+        Arc::make_mut(&mut error.0).status = Some(status.into_status_code());
+        error
     }
 
     #[track_caller]
@@ -91,7 +94,7 @@ impl Error {
     where
         E: Into<anyhow::Error>,
     {
-        Self {
+        Self(Arc::new(Inner {
             inner: Arc::new(error.into()),
             context: Vec::new(),
             type_name: type_name::<E>(),
@@ -102,7 +105,7 @@ impl Error {
             trace: crate::context::Context::current()
                 .filter(|context| context.config().app.debug)
                 .map(|_| Arc::new(backtrace::Backtrace::new_unresolved())),
-        }
+        }))
     }
 
     /// Send a header with the error's response, such as `Retry-After` with
@@ -145,7 +148,10 @@ impl Error {
             }
         };
 
-        self.headers.get_or_insert_default().append(name, value);
+        Arc::make_mut(&mut self.0)
+            .headers
+            .get_or_insert_default()
+            .append(name, value);
 
         self
     }
@@ -158,21 +164,22 @@ impl Error {
     /// mapped status instead of the one this returns.
     #[must_use]
     pub fn status(&self) -> StatusCode {
-        self.status
+        self.0
+            .status
             .or_else(|| crate::exceptions::report::derived_status(self).map(|(status, _)| status))
             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
     }
 
-    pub(crate) const fn given_status(&self) -> Option<StatusCode> {
-        self.status
+    pub(crate) fn given_status(&self) -> Option<StatusCode> {
+        self.0.status
     }
 
     /// The error's diagnostic type name as it was converted. An error from
     /// anyhow is an `anyhow::Error`. As with [`std::any::type_name`], the exact
     /// spelling can change between Rust versions. Use [`Self::is`] to check the type.
     #[must_use]
-    pub const fn type_name(&self) -> &'static str {
-        self.type_name
+    pub fn type_name(&self) -> &'static str {
+        self.0.type_name
     }
 
     /// Whether the error is of the given type. Context added with anyhow
@@ -182,7 +189,7 @@ impl Error {
     where
         E: StdError + Send + Sync + 'static,
     {
-        self.inner.is::<E>() || self.boxed().is_some_and(|error| error.is::<E>())
+        self.0.inner.is::<E>() || self.boxed().is_some_and(|error| error.is::<E>())
     }
 
     /// The error as the given type, if it is one, as with [`is`](Self::is).
@@ -191,12 +198,12 @@ impl Error {
     where
         E: StdError + Send + Sync + 'static,
     {
-        self.inner.downcast_ref().or_else(|| self.boxed()?.downcast_ref())
+        self.0.inner.downcast_ref().or_else(|| self.boxed()?.downcast_ref())
     }
 
     /// The error inside a boxed error, which anyhow downcasts only as the box.
     fn boxed(&self) -> Option<&(dyn StdError + Send + Sync + 'static)> {
-        let boxed = self.inner.downcast_ref::<Box<dyn StdError + Send + Sync>>()?;
+        let boxed = self.0.inner.downcast_ref::<Box<dyn StdError + Send + Sync>>()?;
 
         Some(&**boxed)
     }
@@ -204,11 +211,12 @@ impl Error {
     /// The error and the errors that caused it, outermost first, starting
     /// with any [context](Self::context).
     pub fn chain(&self) -> impl Iterator<Item = &(dyn StdError + 'static)> {
-        self.context
+        self.0
+            .context
             .iter()
             .rev()
             .map(|context| context as &(dyn StdError + 'static))
-            .chain(self.inner.chain())
+            .chain(self.0.inner.chain())
     }
 
     /// Say what the application was doing when the error happened, for the
@@ -233,7 +241,7 @@ impl Error {
     /// the message of the error that set its status, and a server error shows
     /// the context only on the debug page.
     pub fn context(mut self, context: impl fmt::Display) -> Self {
-        self.context.push(Message(context.to_string()));
+        Arc::make_mut(&mut self.0).context.push(Message(context.to_string()));
 
         self
     }
@@ -245,14 +253,15 @@ impl Error {
     /// An error from a handler's panic has no location, since the panic
     /// message says where it happened.
     #[must_use]
-    pub const fn location(&self) -> Option<&'static Location<'static>> {
-        self.location
+    pub fn location(&self) -> Option<&'static Location<'static>> {
+        self.0.location
     }
 
     #[doc(hidden)]
     pub fn at(mut self, location: &'static Location<'static>) -> Self {
-        self.location = Some(location);
-        self.trace = None;
+        let inner = Arc::make_mut(&mut self.0);
+        inner.location = Some(location);
+        inner.trace = None;
 
         self
     }
@@ -261,7 +270,7 @@ impl Error {
     /// `RUST_LIB_BACKTRACE` environment variable enables backtraces.
     #[must_use]
     pub fn backtrace(&self) -> Option<&Backtrace> {
-        let backtrace = self.inner.backtrace();
+        let backtrace = self.0.inner.backtrace();
 
         (backtrace.status() == BacktraceStatus::Captured).then_some(backtrace)
     }
@@ -279,6 +288,12 @@ pub trait ErrorInternals: Sized {
 
     /// Any response headers attached to the error.
     fn headers(&self) -> Option<&HeaderMap>;
+
+    /// The unresolved debug backtrace captured when the error was created, if any.
+    fn trace(&self) -> Option<&Arc<backtrace::Backtrace>>;
+
+    /// Replace the error's unresolved debug backtrace.
+    fn set_trace(&mut self, trace: Option<Arc<backtrace::Backtrace>>);
 
     /// The error, with context, as a startup failure: a server error without headers, whatever its status.
     #[must_use]
@@ -300,34 +315,44 @@ pub trait ErrorInternals: Sized {
 
 impl ErrorInternals for Error {
     fn is_abort(&self) -> bool {
-        self.inner.is::<HttpError>()
+        self.0.inner.is::<HttpError>()
     }
 
     fn without_context(&self) -> &anyhow::Error {
-        &self.inner
+        &self.0.inner
     }
 
     fn headers(&self) -> Option<&HeaderMap> {
-        self.headers.as_deref()
+        self.0.headers.as_deref()
+    }
+
+    fn trace(&self) -> Option<&Arc<backtrace::Backtrace>> {
+        self.0.trace.as_ref()
+    }
+
+    fn set_trace(&mut self, trace: Option<Arc<backtrace::Backtrace>>) {
+        Arc::make_mut(&mut self.0).trace = trace;
     }
 
     fn for_boot(self, context: impl fmt::Display) -> Self {
         let mut error = self.context(context);
-        error.status = Some(StatusCode::INTERNAL_SERVER_ERROR);
-        error.headers = None;
+        let inner = Arc::make_mut(&mut error.0);
+        inner.status = Some(StatusCode::INTERNAL_SERVER_ERROR);
+        inner.headers = None;
 
         error
     }
 
     #[cfg(feature = "database")]
     fn stating_its_causes(mut self) -> Self {
-        self.states_its_causes = true;
+        Arc::make_mut(&mut self.0).states_its_causes = true;
         self
     }
 
     fn without_location(mut self) -> Self {
-        self.location = None;
-        self.trace = None;
+        let inner = Arc::make_mut(&mut self.0);
+        inner.location = None;
+        inner.trace = None;
 
         self
     }
@@ -336,10 +361,11 @@ impl ErrorInternals for Error {
     fn from_boxed(error: Box<dyn StdError + Send + Sync>, type_name: &'static str) -> Self {
         match error.downcast::<Boxed>() {
             Ok(boxed) => boxed.0,
-            Err(error) => Self {
-                type_name,
-                ..Self::from_error(anyhow::Error::from_boxed(error)).without_location()
-            },
+            Err(error) => {
+                let mut wrapped = Self::from_error(anyhow::Error::from_boxed(error)).without_location();
+                Arc::make_mut(&mut wrapped.0).type_name = type_name;
+                wrapped
+            }
         }
     }
 }
@@ -378,21 +404,21 @@ impl fmt::Display for Boxed {
 
 impl StdError for Boxed {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        self.0.inner.source()
+        self.0.0.inner.source()
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for context in self.context.iter().rev() {
+        for context in self.0.context.iter().rev() {
             write!(f, "{context}: ")?;
         }
         // A failed query's message leads with the database's reason, which its causes only repeat...
-        if f.alternate() && !self.states_its_causes {
-            return f.write_str(&join_causes(self.inner.chain()));
+        if f.alternate() && !self.0.states_its_causes {
+            return f.write_str(&join_causes(self.0.inner.chain()));
         }
 
-        f.write_str(&message(&**self.inner))
+        f.write_str(&message(&**self.0.inner))
     }
 }
 
@@ -443,10 +469,10 @@ impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Error")
             .field("status", &self.status())
-            .field("type", &self.type_name)
-            .field("context", &self.context)
-            .field("error", &self.inner)
-            .field("location", &self.location)
+            .field("type", &self.0.type_name)
+            .field("context", &self.0.context)
+            .field("error", &self.0.inner)
+            .field("location", &self.0.location)
             .finish()
     }
 }

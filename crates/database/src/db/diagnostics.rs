@@ -59,9 +59,9 @@ impl QueryInfo {
 
     /// Points `error` at the application's query while keeping its trace for the debug page's application frame.
     pub(super) fn locate(&self, error: crate::Error) -> crate::Error {
-        let trace = error.trace.clone();
+        let trace = error.trace().cloned();
         let mut error = error.at(self.location);
-        error.trace = trace;
+        error.set_trace(trace);
 
         error
     }

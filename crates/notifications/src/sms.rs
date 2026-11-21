@@ -35,7 +35,6 @@ pub fn to(number: impl Into<PhoneNumber>) -> PendingSms {
 }
 
 /// Check that the default sender is defined and the SMS queue connection exists, at startup.
-/// Validate the SMS configuration.
 ///
 /// # Errors
 ///

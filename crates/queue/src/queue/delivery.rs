@@ -1,7 +1,7 @@
 //! The job tail that email, text messages, and notification channel messages share when queued:
 //! where the job goes, how often it retries, and which errors end it.
 
-use super::ManagerInternals as _;
+use super::QueueManagerInternals as _;
 use std::fmt;
 use std::future::Future;
 use std::time::Duration;

@@ -64,6 +64,7 @@ tracing-subscriber.workspace = true
 url.workspace = true
 ulid.workspace = true
 uuid.workspace = true
+zeroize.workspace = true
 bcrypt.workspace = true
 
 [dev-dependencies]

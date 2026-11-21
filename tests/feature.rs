@@ -964,22 +964,22 @@ async fn flags_found_by_name_change_a_users_value() -> laravel::Result<()> {
     let app = app();
     let new_api_by_name = flag("new_api");
 
-    app.scope(async || Member { id: 3 }.features().activate(new_api_by_name).await)
+    app.scope(async || Member { id: 3 }.features().activate(&new_api_by_name).await)
         .await?;
     assert!(
         app.scope(async || Member { id: 3 }.features().active(new_api).await)
             .await?
     );
     assert_eq!(
-        app.scope(async || Member { id: 3 }.features().value(new_api_by_name).await)
+        app.scope(async || Member { id: 3 }.features().value(&new_api_by_name).await)
             .await?,
         json!(true)
     );
 
-    app.scope(async || Member { id: 3 }.features().deactivate(new_api_by_name).await)
+    app.scope(async || Member { id: 3 }.features().deactivate(&new_api_by_name).await)
         .await?;
     assert!(
-        !app.scope(async || Member { id: 3 }.features().active(new_api_by_name).await)
+        !app.scope(async || Member { id: 3 }.features().active(&new_api_by_name).await)
             .await?
     );
     assert_eq!(resolutions(&app).await, 0, "writes by name store without resolving");
@@ -1012,13 +1012,13 @@ async fn rich_values_by_name_are_decoded_into_the_flags_type() -> laravel::Resul
     app.scope(async || {
         Member { id: 1 }
             .features()
-            .activate_with(button, json!("tart-orange"))
+            .activate_with(&button, json!("tart-orange"))
             .await
     })
     .await?;
 
     assert_eq!(
-        app.scope(async || Member { id: 1 }.features().value(button).await)
+        app.scope(async || Member { id: 1 }.features().value(&button).await)
             .await?,
         json!("tart-orange")
     );
@@ -1028,7 +1028,7 @@ async fn rich_values_by_name_are_decoded_into_the_flags_type() -> laravel::Resul
         Some(ButtonColor::TartOrange)
     );
     assert_eq!(
-        app.scope(async || Member { id: 7 }.features().value(button).await)
+        app.scope(async || Member { id: 7 }.features().value(&button).await)
             .await?,
         json!(false),
         "inactive is `false`"
@@ -1051,7 +1051,7 @@ async fn a_value_that_doesnt_fit_is_a_422_and_stores_nothing() -> laravel::Resul
 
     for value in [json!("magenta"), json!(false), json!({ "color": "blue-sapphire" })] {
         let error = app
-            .scope(async || Member { id: 1 }.features().activate_with(button, value.clone()).await)
+            .scope(async || Member { id: 1 }.features().activate_with(&button, value.clone()).await)
             .await
             .unwrap_err();
         assert_eq!(error.status(), 422, "{value}: {error}");
@@ -1121,21 +1121,21 @@ async fn everyone_and_application_wide_functions_take_flags_by_name() -> laravel
     }
 
     let banner = flag("maintenance_banner");
-    app.scope(async || feature::deactivate(banner).await).await?;
+    app.scope(async || feature::deactivate(&banner).await).await?;
     assert!(!app.scope(async || feature::active(maintenance_banner).await).await?);
-    assert_eq!(app.scope(async || feature::value(banner).await).await?, json!(false));
+    assert_eq!(app.scope(async || feature::value(&banner).await).await?, json!(false));
 
     Ok(())
 }
 
 #[test]
 fn defined_lists_flags_by_stored_name() {
-    let names: Vec<&str> = feature::defined().map(feature::AnyFlag::name).collect();
+    let names: Vec<String> = feature::defined().map(|flag| flag.name().to_owned()).collect();
     assert!(names.is_sorted(), "{names:?}");
 
-    let members: Vec<&str> = feature::defined()
+    let members: Vec<String> = feature::defined()
         .filter(|flag| flag.is_for::<Member>())
-        .map(feature::AnyFlag::name)
+        .map(|flag| flag.name().to_owned())
         .collect();
     assert_eq!(
         members,
@@ -1320,7 +1320,7 @@ async fn stores_can_define_flags_the_code_doesnt() -> laravel::Result<()> {
         assert!(Member { id: 2 }.features().find("new-onboarding").await?.is_none());
         let flag = member.features().find("new-onboarding").await?.or_abort(404)?;
         assert!(flag.is_external());
-        assert_eq!(member.features().value(flag).await?, json!("v2"));
+        assert_eq!(member.features().value(&flag).await?, json!("v2"));
         assert_eq!(member.features().all().await?["new-onboarding"], json!("v2"));
         assert_eq!(feature::all().await?["dark-mode"], json!(true));
         assert!(
@@ -1331,10 +1331,10 @@ async fn stores_can_define_flags_the_code_doesnt() -> laravel::Result<()> {
                 .is_some_and(|flag| !flag.is_external())
         );
 
-        member.features().activate_with(flag, json!("v3")).await?;
-        assert_eq!(member.features().value(flag).await?, json!("v3"));
-        member.features().deactivate(flag).await?;
-        assert!(!member.features().active(flag).await?);
+        member.features().activate_with(&flag, json!("v3")).await?;
+        assert_eq!(member.features().value(&flag).await?, json!("v3"));
+        member.features().deactivate(&flag).await?;
+        assert!(!member.features().active(&flag).await?);
         Ok::<_, laravel::Error>(())
     })
     .await?;

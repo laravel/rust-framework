@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use http::StatusCode;
 
 use super::panic::Panic;
-use crate::error::Error;
+use crate::error::{Error, ErrorInternals as _};
 use crate::html::escape;
 use crate::http::Request;
 
@@ -137,7 +137,7 @@ fn application_frame(error: &Error, base_path: &Path) -> Option<(PathBuf, u32, S
                 .ok()
         })
         .collect();
-    let mut trace = error.trace.as_deref()?.clone();
+    let mut trace = error.trace()?.as_ref().clone();
     trace.resolve();
 
     for symbol in trace.frames().iter().flat_map(backtrace::BacktraceFrame::symbols) {

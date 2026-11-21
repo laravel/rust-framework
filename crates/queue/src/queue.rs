@@ -309,7 +309,7 @@ pub struct QueueManager {
 /// What Laravel's own crates construct and query on [`QueueManager`].
 ///
 /// The `laravel` crate doesn't export this trait, so applications can't call these methods.
-pub trait ManagerInternals: Sized {
+pub trait QueueManagerInternals: Sized {
     /// Build a queue manager from configuration, registered drivers, and the container.
     fn new(config: &QueueConfig, drivers: Factories, services: Container, testing: bool) -> Self;
 
@@ -331,7 +331,7 @@ pub trait ManagerInternals: Sized {
     fn runs_inline(&self, connection: &str) -> Result<bool>;
 }
 
-impl ManagerInternals for QueueManager {
+impl QueueManagerInternals for QueueManager {
     fn new(config: &QueueConfig, drivers: Factories, services: Container, testing: bool) -> Self {
         Self {
             config: config.clone(),

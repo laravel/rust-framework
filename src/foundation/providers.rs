@@ -50,7 +50,6 @@ pub(crate) struct WorkflowServiceProvider;
 impl ServiceProvider for WorkflowServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.part(crate::workflow::Fakes::default());
-        app.routing().routes(crate::workflow::routes);
     }
 }
 

@@ -2677,6 +2677,7 @@ dependencies = [
  "ulid",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

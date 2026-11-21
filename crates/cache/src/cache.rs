@@ -73,7 +73,7 @@ impl Slot {
 /// What Laravel's own crates construct and validate on [`CacheManager`].
 ///
 /// The `laravel` crate doesn't export this trait, so applications can't call these methods.
-pub trait ManagerInternals: Sized {
+pub trait CacheManagerInternals: Sized {
     /// Build a cache manager from configuration, registered drivers, and the container.
     fn new(
         config: &CacheConfig,
@@ -90,7 +90,7 @@ pub trait ManagerInternals: Sized {
     fn check_default_store(&self) -> Result<()>;
 }
 
-impl ManagerInternals for CacheManager {
+impl CacheManagerInternals for CacheManager {
     fn new(
         config: &CacheConfig,
         drivers: Factories,

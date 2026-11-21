@@ -1,4 +1,4 @@
-use super::ManagerInternals as _;
+use super::QueueManagerInternals as _;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 

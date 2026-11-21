@@ -1,7 +1,6 @@
 //! Registering services: the bindings that providers and the application declare, and discovery.
 
 use crate::schedule::ScheduleInternals as _;
-use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
@@ -63,8 +62,27 @@ use crate::view::ViewConfig;
 /// ```
 pub struct Registrar {
     pub(crate) services: Bindings,
-    /// Per-subsystem registration builders (routes, middleware, drivers, commands, etc.), keyed by type.
-    extensions: HashMap<TypeId, Box<dyn Any>>,
+    pub(crate) events: Dispatcher,
+    pub(crate) sessions: Drivers,
+    pub(crate) features: crate::feature::Drivers,
+    pub(crate) cache: crate::cache::Drivers,
+    pub(crate) mail: crate::mail::Drivers,
+    pub(crate) queue: crate::queue::Drivers,
+    pub(crate) workflow: crate::workflow::Drivers,
+    pub(crate) routing: Routing,
+    pub(crate) middleware: MiddlewareConfig,
+    pub(crate) views: ViewConfig,
+    pub(crate) logging: LogLayers,
+    pub(crate) exceptions: Exceptions,
+    pub(crate) head: HeadConfig,
+    pub(crate) auth: crate::auth::AuthConfig,
+    pub(crate) commands: Commands,
+    pub(crate) schedule: Schedule,
+    pub(crate) ticks: Ticks,
+    #[cfg(feature = "database")]
+    pub(crate) migrations: crate::db::Migrations,
+    #[cfg(feature = "database")]
+    pub(crate) seeders: crate::db::seeders::Seeders,
     /// Runtime application parts registered by framework providers, inserted into `App::parts` during assembly.
     pub(crate) parts: TypeMap,
     /// The crates whose services have been discovered.
@@ -73,46 +91,32 @@ pub struct Registrar {
 
 impl Registrar {
     pub(crate) fn new(config: Arc<Config>) -> Self {
-        let mut extensions: HashMap<TypeId, Box<dyn Any>> = HashMap::new();
-        extensions.insert(TypeId::of::<ViewConfig>(), Box::new(ViewConfig::new(&config)));
-
         Self {
+            views: ViewConfig::new(&config),
             services: Bindings::new(config),
-            extensions,
+            events: Dispatcher::default(),
+            sessions: Drivers::default(),
+            features: crate::feature::Drivers::default(),
+            cache: crate::cache::Drivers::default(),
+            mail: crate::mail::Drivers::default(),
+            queue: crate::queue::Drivers::default(),
+            workflow: crate::workflow::Drivers::default(),
+            routing: Routing::default(),
+            middleware: MiddlewareConfig::default(),
+            logging: LogLayers::default(),
+            exceptions: Exceptions::default(),
+            head: HeadConfig::default(),
+            auth: crate::auth::AuthConfig::default(),
+            commands: Commands::default(),
+            schedule: Schedule::default(),
+            ticks: Ticks::default(),
+            #[cfg(feature = "database")]
+            migrations: crate::db::Migrations::default(),
+            #[cfg(feature = "database")]
+            seeders: crate::db::seeders::Seeders::default(),
             parts: TypeMap::default(),
             discovered_crates: HashSet::new(),
         }
-    }
-
-    /// Return the subsystem builder of type `T`, creating it with `T::default()` on first access.
-    pub(crate) fn extension<T: Default + 'static>(&mut self) -> &mut T {
-        extension_in(&mut self.extensions)
-    }
-
-    fn required_extension<T: 'static>(&mut self) -> &mut T {
-        self.extensions
-            .get_mut(&TypeId::of::<T>())
-            .expect("required extension was inserted in `Registrar::new`")
-            .downcast_mut()
-            .expect("extension type matches its `TypeId`")
-    }
-
-    /// Take the subsystem builder of type `T`, or `T::default()` if nothing registered with it.
-    pub(crate) fn take_extension<T: Default + 'static>(&mut self) -> T {
-        self.extensions
-            .remove(&TypeId::of::<T>())
-            .map(|boxed| *boxed.downcast().expect("extension type matches its `TypeId`"))
-            .unwrap_or_default()
-    }
-
-    /// Take a pre-inserted subsystem builder of type `T` that doesn't implement `Default`.
-    pub(crate) fn take_required_extension<T: 'static>(&mut self) -> T {
-        *self
-            .extensions
-            .remove(&TypeId::of::<T>())
-            .expect("required extension was inserted in `Registrar::new`")
-            .downcast()
-            .expect("extension type matches its `TypeId`")
     }
 
     /// Register a runtime part to be stored in `App::parts` when the application is assembled.
@@ -130,17 +134,8 @@ impl Registrar {
     }
 
     pub(crate) fn register_events(&mut self) {
-        let events: Dispatcher = self.take_extension();
+        let events = std::mem::take(&mut self.events);
         self.instance(events);
-    }
-
-    pub(crate) fn auth(&mut self) -> &mut crate::auth::AuthConfig {
-        self.extension()
-    }
-
-    #[cfg(feature = "database")]
-    pub(crate) fn seeders(&mut self) -> &mut crate::db::seeders::Seeders {
-        self.extension()
     }
 
     /// Returns the application's final configuration, after every config file has run.
@@ -151,20 +146,20 @@ impl Registrar {
 
     /// Returns the event dispatcher, to register listeners. These listeners register before the
     /// application's discovered listeners and its `with_events` callbacks.
-    pub fn events(&mut self) -> &mut Dispatcher {
-        self.extension()
+    pub const fn events(&mut self) -> &mut Dispatcher {
+        &mut self.events
     }
 
     /// Returns the session drivers, to register a named session factory. Only the configured
     /// driver's factory runs, when a request first uses the session.
-    pub fn sessions(&mut self) -> &mut Drivers {
-        self.extension()
+    pub const fn sessions(&mut self) -> &mut Drivers {
+        &mut self.sessions
     }
 
     /// Returns the feature store drivers, to register a named driver. Only the configured driver's
     /// factory runs, when the application boots.
-    pub fn features(&mut self) -> &mut crate::feature::Drivers {
-        self.extension()
+    pub const fn features(&mut self) -> &mut crate::feature::Drivers {
+        &mut self.features
     }
 
     /// Returns the cache drivers, to register a named driver. The driver's factory creates each
@@ -179,8 +174,8 @@ impl Registrar {
     ///     }
     /// }
     /// ```
-    pub fn cache(&mut self) -> &mut crate::cache::Drivers {
-        self.extension()
+    pub const fn cache(&mut self) -> &mut crate::cache::Drivers {
+        &mut self.cache
     }
 
     /// Returns the workflow store drivers, to register a named store that keeps workflow runs. The
@@ -224,8 +219,8 @@ impl Registrar {
     ///     }
     /// }
     /// ```
-    pub fn workflow(&mut self) -> &mut crate::workflow::Drivers {
-        self.extension()
+    pub const fn workflow(&mut self) -> &mut crate::workflow::Drivers {
+        &mut self.workflow
     }
 
     /// Returns the mail drivers, to register a named transport. The driver's factory creates the
@@ -252,51 +247,51 @@ impl Registrar {
     ///     }
     /// }
     /// ```
-    pub fn mail(&mut self) -> &mut crate::mail::Drivers {
-        self.extension()
+    pub const fn mail(&mut self) -> &mut crate::mail::Drivers {
+        &mut self.mail
     }
 
     /// Returns the queue drivers, to register a named driver. The driver's factory creates the
     /// driver of each connection that uses it, when a job is first pushed to the connection or a
     /// worker first works it. See [`Drivers`](crate::queue::Drivers) for writing a driver.
-    pub fn queue(&mut self) -> &mut crate::queue::Drivers {
-        self.extension()
+    pub const fn queue(&mut self) -> &mut crate::queue::Drivers {
+        &mut self.queue
     }
 
     /// Returns the routing definition, to register routes and package assets. These register
     /// before the application's routing callbacks.
-    pub fn routing(&mut self) -> &mut Routing {
-        self.extension()
+    pub const fn routing(&mut self) -> &mut Routing {
+        &mut self.routing
     }
 
     /// Returns the middleware configuration. Changes made here apply before the application's
     /// middleware callbacks.
-    pub fn middleware(&mut self) -> &mut MiddlewareConfig {
-        self.extension()
+    pub const fn middleware(&mut self) -> &mut MiddlewareConfig {
+        &mut self.middleware
     }
 
     /// Returns the view configuration, to register view engines, namespaces, and shared data.
     /// These register before the application's view callbacks.
-    pub fn views(&mut self) -> &mut ViewConfig {
-        self.required_extension()
+    pub const fn views(&mut self) -> &mut ViewConfig {
+        &mut self.views
     }
 
     /// Returns the log layers, to register `tracing` layers. These register before the
     /// application's logging callbacks.
-    pub fn logging(&mut self) -> &mut LogLayers {
-        self.extension()
+    pub const fn logging(&mut self) -> &mut LogLayers {
+        &mut self.logging
     }
 
     /// Returns the exception configuration, to register how errors are reported and rendered.
     /// These register before the application's exception callbacks.
-    pub fn exceptions(&mut self) -> &mut Exceptions {
-        self.extension()
+    pub const fn exceptions(&mut self) -> &mut Exceptions {
+        &mut self.exceptions
     }
 
     /// Returns the head configuration, to set head defaults and error page metadata. The
     /// application's head callbacks run later, so their settings win.
-    pub fn head(&mut self) -> &mut HeadConfig {
-        self.extension()
+    pub const fn head(&mut self) -> &mut HeadConfig {
+        &mut self.head
     }
 
     /// Returns the console commands, to register commands. These register before the
@@ -317,8 +312,8 @@ impl Registrar {
     ///     }
     /// }
     /// ```
-    pub fn commands(&mut self) -> &mut Commands {
-        self.extension()
+    pub const fn commands(&mut self) -> &mut Commands {
+        &mut self.commands
     }
 
     /// Returns the schedule, to add scheduled tasks. These come before the application's schedule
@@ -333,8 +328,8 @@ impl Registrar {
     ///     }
     /// }
     /// ```
-    pub fn schedule(&mut self) -> &mut Schedule {
-        self.extension()
+    pub const fn schedule(&mut self) -> &mut Schedule {
+        &mut self.schedule
     }
 
     /// Returns the ticks, to add work that repeats while the application serves. These come before
@@ -350,8 +345,8 @@ impl Registrar {
     ///     }
     /// }
     /// ```
-    pub fn ticks(&mut self) -> &mut Ticks {
-        self.extension()
+    pub const fn ticks(&mut self) -> &mut Ticks {
+        &mut self.ticks
     }
 
     /// Returns the migrations, to register a package's migrations. They run with the application's,
@@ -364,8 +359,8 @@ impl Registrar {
     /// }
     /// ```
     #[cfg(feature = "database")]
-    pub fn migrations(&mut self) -> &mut crate::db::Migrations {
-        self.extension()
+    pub const fn migrations(&mut self) -> &mut crate::db::Migrations {
+        &mut self.migrations
     }
 
     /// Registers a service that's already built. Everything that resolves `T` shares it.
@@ -567,10 +562,9 @@ impl Registrar {
     /// ```
     pub fn discover(&mut self, crate_name: &str) -> &mut Self {
         self.discover_services(crate_name);
-        self.events().discover(crate_name);
-        self.commands().discover(crate_name);
-        let config = self.services.config();
-        extension_in::<Schedule>(&mut self.extensions).discover(crate_name, config);
+        self.events.discover(crate_name);
+        self.commands.discover(crate_name);
+        self.schedule.discover(crate_name, self.services.config());
 
         self
     }
@@ -617,14 +611,6 @@ impl Registrar {
             service: PhantomData,
         }
     }
-}
-
-fn extension_in<T: Default + 'static>(extensions: &mut HashMap<TypeId, Box<dyn Any>>) -> &mut T {
-    extensions
-        .entry(TypeId::of::<T>())
-        .or_insert_with(|| Box::new(T::default()))
-        .downcast_mut()
-        .expect("extension type matches its `TypeId`")
 }
 
 impl fmt::Debug for Registrar {

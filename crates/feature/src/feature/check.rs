@@ -1,6 +1,7 @@
 //! The one read path and the one write path that every feature function uses.
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fmt;
@@ -18,24 +19,26 @@ use crate::error::Result;
 /// per feature and scope, and checks it once. Holds stored values only, because fakes and `before`
 /// hooks apply on every check.
 #[derive(Debug, Default)]
-pub struct Memos(Mutex<HashMap<(&'static str, ScopeKey), Json>>);
+pub struct Memos(Mutex<HashMap<Cow<'static, str>, HashMap<ScopeKey, Json>>>);
 
 impl Memos {
-    fn values(&self) -> MutexGuard<'_, HashMap<(&'static str, ScopeKey), Json>> {
+    fn values(&self) -> MutexGuard<'_, HashMap<Cow<'static, str>, HashMap<ScopeKey, Json>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn get(&self, feature: &'static str, scope: &ScopeKey) -> Option<Json> {
-        self.values().get(&(feature, scope.clone())).cloned()
+    fn get(&self, feature: &str, scope: &ScopeKey) -> Option<Json> {
+        self.values().get(feature)?.get(scope).cloned()
     }
 
-    fn has(&self, feature: &'static str, scope: &ScopeKey) -> bool {
-        self.values().contains_key(&(feature, scope.clone()))
+    fn has(&self, feature: &str, scope: &ScopeKey) -> bool {
+        self.values()
+            .get(feature)
+            .is_some_and(|scopes| scopes.contains_key(scope))
     }
 
     /// Keep the value unless the context already has one, and return the one it had.
-    fn remember(&self, feature: &'static str, scope: ScopeKey, value: Json) -> Option<Json> {
-        match self.values().entry((feature, scope)) {
+    fn remember(&self, feature: impl Into<Cow<'static, str>>, scope: ScopeKey, value: Json) -> Option<Json> {
+        match self.values().entry(feature.into()).or_default().entry(scope) {
             Entry::Occupied(earlier) => Some(earlier.get().clone()),
             Entry::Vacant(entry) => {
                 entry.insert(value);
@@ -44,16 +47,18 @@ impl Memos {
         }
     }
 
-    fn put(&self, feature: &'static str, scope: ScopeKey, value: Json) {
-        self.values().insert((feature, scope), value);
+    fn put(&self, feature: impl Into<Cow<'static, str>>, scope: ScopeKey, value: Json) {
+        self.values().entry(feature.into()).or_default().insert(scope, value);
     }
 
-    fn forget(&self, feature: &'static str, scope: &ScopeKey) {
-        self.values().remove(&(feature, scope.clone()));
+    fn forget(&self, feature: &str, scope: &ScopeKey) {
+        if let Some(scopes) = self.values().get_mut(feature) {
+            scopes.remove(scope);
+        }
     }
 
-    fn forget_feature(&self, feature: &'static str) {
-        self.values().retain(|(name, _), _| *name != feature);
+    fn forget_feature(&self, feature: &str) {
+        self.values().remove(feature);
     }
 }
 
@@ -136,7 +141,7 @@ pub(super) async fn value<F: Feature>(scope: Option<&F::Scope>) -> Result<F::Val
 /// stored name.
 pub(super) async fn values<'s>(
     features: impl IntoIterator<Item = (&'static __Registration, Erased<'s>)>,
-    externals: Vec<(&'static str, ScopeKey)>,
+    externals: Vec<(String, ScopeKey)>,
 ) -> Result<Map<String, Json>> {
     let context = Context::expect("laravel::feature");
     let mut features: Vec<_> = features.into_iter().collect();
@@ -155,9 +160,9 @@ pub(super) async fn values<'s>(
 
     let mut missing_externals = Vec::new();
     for (name, key) in externals {
-        match context.local::<crate::feature::Memos>().get(name, &key) {
+        match context.local::<crate::feature::Memos>().get(&name, &key) {
             Some(json) => {
-                values.insert(name.to_owned(), json);
+                values.insert(name, json);
             }
             None => missing_externals.push((name, key)),
         }
@@ -168,7 +173,7 @@ pub(super) async fn values<'s>(
         let names: Vec<&str> = missing
             .iter()
             .map(|(feature, _, _)| feature.name)
-            .chain(missing_externals.iter().map(|(name, _)| *name))
+            .chain(missing_externals.iter().map(|(name, _)| name.as_str()))
             .collect();
         let mut keys: Vec<ScopeKey> = missing
             .iter()
@@ -184,8 +189,9 @@ pub(super) async fn values<'s>(
             values.insert(feature.name.to_owned(), value);
         }
         for (name, key) in missing_externals {
-            let stored = stored.remove(&(name.to_owned(), key.clone()));
-            values.insert(name.to_owned(), settle_external(&context, name, key, stored));
+            let stored = stored.remove(&(name.clone(), key.clone()));
+            let value = settle_external(&context, name.clone(), key, stored);
+            values.insert(name, value);
         }
     }
     values.sort_keys();
@@ -340,7 +346,7 @@ pub(super) async fn write_everyone<F: Feature>(value: Option<F::Value>) -> Resul
 
 /// An external flag's value for a scope: this context's memo, or the stored value, or `false`
 /// when the store has none. The application never decides one, so nothing is stored.
-pub(super) async fn external_value(name: &'static str, key: ScopeKey) -> Result<Json> {
+pub(super) async fn external_value(name: &str, key: ScopeKey) -> Result<Json> {
     let context = Context::expect("laravel::feature");
     if let Some(json) = context.local::<crate::feature::Memos>().get(name, &key) {
         return Ok(json);
@@ -352,10 +358,10 @@ pub(super) async fn external_value(name: &'static str, key: ScopeKey) -> Result<
         .await?
         .remove(&(name.to_owned(), key.clone()));
 
-    Ok(settle_external(&context, name, key, stored))
+    Ok(settle_external(&context, name.to_owned(), key, stored))
 }
 
-fn settle_external(context: &Context, name: &'static str, key: ScopeKey, stored: Option<String>) -> Json {
+fn settle_external(context: &Context, name: String, key: ScopeKey, stored: Option<String>) -> Json {
     let json = stored
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or(Json::Bool(false));
@@ -367,13 +373,13 @@ fn settle_external(context: &Context, name: &'static str, key: ScopeKey, stored:
 }
 
 /// Store `Some(value)`, or delete the stored value, of an external flag for a scope.
-pub(super) async fn external_write(name: &'static str, key: ScopeKey, value: Option<Json>) -> Result<()> {
+pub(super) async fn external_write(name: &str, key: ScopeKey, value: Option<Json>) -> Result<()> {
     let context = Context::expect("laravel::feature");
     let store = crate::resolve::<Store>().await?;
     match value {
         Some(json) => {
             store.set(name, &key, &json.to_string()).await?;
-            context.local::<crate::feature::Memos>().put(name, key, json);
+            context.local::<crate::feature::Memos>().put(name.to_owned(), key, json);
         }
         None => {
             store.forget(name, &key).await?;
@@ -385,7 +391,7 @@ pub(super) async fn external_write(name: &'static str, key: ScopeKey, value: Opt
 }
 
 /// Store `Some(value)` over every stored value of an external flag, or delete them all.
-pub(super) async fn external_write_everyone(name: &'static str, value: Option<Json>) -> Result<()> {
+pub(super) async fn external_write_everyone(name: &str, value: Option<Json>) -> Result<()> {
     let context = Context::expect("laravel::feature::everyone()");
     let store = crate::resolve::<Store>().await?;
     match value {
@@ -398,13 +404,13 @@ pub(super) async fn external_write_everyone(name: &'static str, value: Option<Js
 }
 
 /// The external flags the store defines for these scopes, which the code doesn't define.
-pub(super) async fn externals(keys: &[ScopeKey]) -> Result<Vec<(&'static str, ScopeKey)>> {
+pub(super) async fn externals(keys: &[ScopeKey]) -> Result<Vec<(String, ScopeKey)>> {
     let store = crate::resolve::<Store>().await?;
     let mut externals = Vec::new();
     for key in keys {
         for name in store.defined_for(key).await? {
             if super::find(&name).is_none() {
-                externals.push((super::any::intern(name), key.clone()));
+                externals.push((name, key.clone()));
             }
         }
     }

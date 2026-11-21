@@ -14,6 +14,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::config::app::App;
 use crate::context::{Context, Internals};
@@ -138,11 +139,11 @@ impl Cipher {
     }
 
     /// The key's bytes, decoded when the key is `base64:...`, once they're the cipher's key size.
-    fn parse_key(self, key: &[u8]) -> Result<Vec<u8>, KeyError> {
-        let key = match key.strip_prefix(b"base64:") {
+    fn parse_key(self, key: &[u8]) -> Result<Zeroizing<Vec<u8>>, KeyError> {
+        let key = Zeroizing::new(match key.strip_prefix(b"base64:") {
             Some(encoded) => BASE64.decode(encoded).map_err(|_| KeyError::InvalidEncoding)?,
             None => key.to_vec(),
-        };
+        });
 
         if key.len() != self.key_size() {
             return Err(KeyError::InvalidLength {
@@ -186,8 +187,8 @@ impl fmt::Display for Cipher {
 /// Its debug output shows the cipher, never the keys.
 #[derive(Clone)]
 pub struct Encrypter {
-    /// The current key, then the previous keys.
-    keys: Arc<[Vec<u8>]>,
+    /// The current key, then the previous keys, zeroized when the last clone drops.
+    keys: Arc<[Zeroizing<Vec<u8>>]>,
     cipher: Cipher,
 }
 
@@ -243,23 +244,23 @@ impl Encrypter {
     /// Panics when the operating system can't provide random bytes.
     #[must_use]
     pub fn generate_key(cipher: Cipher) -> String {
-        let mut key = vec![0; cipher.key_size()];
+        let mut key = Zeroizing::new(vec![0; cipher.key_size()]);
         getrandom::fill(&mut key).unwrap_or_else(|error| {
             panic!("couldn't generate an application key: the operating system couldn't provide random bytes ({error})")
         });
 
-        format!("base64:{}", BASE64.encode(key))
+        format!("base64:{}", BASE64.encode(&*key))
     }
 
     /// The current key.
     #[must_use]
     pub fn key(&self) -> &[u8] {
-        &self.keys[0]
+        self.keys[0].as_slice()
     }
 
     /// The current key, then the previous keys.
     pub fn keys(&self) -> impl Iterator<Item = &[u8]> {
-        self.keys.iter().map(Vec::as_slice)
+        self.keys.iter().map(|key| key.as_slice())
     }
 
     /// The cipher.

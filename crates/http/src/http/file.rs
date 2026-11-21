@@ -124,7 +124,7 @@ impl File {
             response.headers_mut().insert(header::CONTENT_DISPOSITION, disposition);
         }
         if self.delete_after_send && !is_head && response.status().is_success() {
-            response = response.map(|body| Body::new(DeleteAfterSend { body, path }));
+            response = response.map(|body| Body::new(DeleteAfterSend::new(body, path)));
         }
 
         Some(Response::from_http(response))
@@ -143,8 +143,23 @@ impl File {
 }
 
 struct DeleteAfterSend {
-    body: Body,
+    state: DeleteState,
     path: PathBuf,
+}
+
+enum DeleteState {
+    Streaming(Body),
+    Deleting(std::pin::Pin<Box<dyn Future<Output = ()> + Send>>),
+    Done,
+}
+
+impl DeleteAfterSend {
+    fn new(body: Body, path: PathBuf) -> Self {
+        Self {
+            state: DeleteState::Streaming(body),
+            path,
+        }
+    }
 }
 
 impl http_body::Body for DeleteAfterSend {
@@ -155,24 +170,70 @@ impl http_body::Body for DeleteAfterSend {
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
-        std::pin::Pin::new(&mut self.get_mut().body).poll_frame(cx)
+        let this = self.get_mut();
+        loop {
+            match &mut this.state {
+                DeleteState::Streaming(body) => match std::pin::Pin::new(body).poll_frame(cx) {
+                    std::task::Poll::Ready(None) => {
+                        let path = std::mem::take(&mut this.path);
+                        this.state = DeleteState::Deleting(Box::pin(async move {
+                            if let Err(error) = tokio::fs::remove_file(&path).await
+                                && error.kind() != std::io::ErrorKind::NotFound
+                            {
+                                tracing::warn!(
+                                    path = %path.display(),
+                                    %error,
+                                    "a file sent with `delete_after_send` couldn't be deleted"
+                                );
+                            }
+                        }));
+                    }
+                    other => return other,
+                },
+                DeleteState::Deleting(future) => match future.as_mut().poll(cx) {
+                    std::task::Poll::Ready(()) => {
+                        this.state = DeleteState::Done;
+                        return std::task::Poll::Ready(None);
+                    }
+                    std::task::Poll::Pending => return std::task::Poll::Pending,
+                },
+                DeleteState::Done => return std::task::Poll::Ready(None),
+            }
+        }
     }
 
     fn is_end_stream(&self) -> bool {
-        self.body.is_end_stream()
+        matches!(self.state, DeleteState::Done)
     }
 
     fn size_hint(&self) -> http_body::SizeHint {
-        self.body.size_hint()
+        match &self.state {
+            DeleteState::Streaming(body) => body.size_hint(),
+            DeleteState::Deleting(_) | DeleteState::Done => http_body::SizeHint::with_exact(0),
+        }
     }
 }
 
 impl Drop for DeleteAfterSend {
     fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_file(&self.path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(path = %self.path.display(), %error, "a file sent with `delete_after_send` couldn't be deleted");
+        let path = std::mem::take(&mut self.path);
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        let delete = move || {
+            if let Err(error) = std::fs::remove_file(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(path = %path.display(), %error, "a file sent with `delete_after_send` couldn't be deleted");
+            }
+        };
+
+        // Avoid blocking a Tokio worker thread if the response body is dropped early.
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn_blocking(delete);
+            }
+            Err(_) => delete(),
         }
     }
 }
