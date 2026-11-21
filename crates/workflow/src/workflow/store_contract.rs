@@ -8,7 +8,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 
 use super::store::{PURGED_INPUT, *};
-use super::{RunId, Status};
+use super::{ErasedStore, RunId, Status};
 
 fn new_run(id: RunId, now: Timestamp) -> NewRun {
     NewRun {

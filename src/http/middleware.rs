@@ -8,8 +8,7 @@
 //! [`laravel::http`](super). See the
 //! [middleware guide](https://github.com/laravel/rust-framework/blob/1.x/docs/middleware.md).
 
-#[doc(hidden)]
-pub use laravel_http::http::middleware::TrustProxies;
+pub(crate) use laravel_http::http::middleware::TrustProxies;
 #[doc(inline)]
 pub use laravel_http::http::middleware::{
     CacheHeaders, ConvertEmptyStringsToNull, HandleCors, InvalidProxy, LimitBody, LimitUploads, SpoofMethods, Throttle,

@@ -146,7 +146,7 @@ impl<W: Workflow> IntoFuture for TestWorkflow<W> {
     }
 }
 
-fn store(context: &Context) -> std::sync::Arc<dyn crate::workflow::store::ErasedStore> {
+fn store(context: &Context) -> std::sync::Arc<dyn crate::workflow::ErasedStore> {
     Manager::of(context.services())
         .store()
         .unwrap_or_else(|error| panic!("the workflow store isn't available: {error}"))

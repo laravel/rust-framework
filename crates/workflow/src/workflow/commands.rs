@@ -22,7 +22,7 @@ pub fn register(commands: &mut Commands) {
         .add::<Prune>();
 }
 
-fn store() -> Result<std::sync::Arc<dyn super::store::ErasedStore>> {
+fn store() -> Result<std::sync::Arc<dyn super::ErasedStore>> {
     Manager::of(Context::expect("a workflow command").services()).store()
 }
 

@@ -249,6 +249,110 @@ fn packages_depend_only_on_the_packages_the_graph_lists() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// How many methods, fields, and associated items of each internal crate are `#[doc(hidden)]`
+/// without a `__` name: the members that only the framework's crates use.
+///
+/// A crate can't hide a member of a type that `laravel` exports from applications, so an
+/// application can call these. Each number may only go down. Before you add a member here, put a
+/// method in a trait that `laravel` doesn't export, as `context::Internals` is, or write a
+/// function beside the type. A member that a macro's output names starts with `__` and isn't
+/// counted.
+const FRAMEWORK_ONLY_MEMBERS: &[(&str, usize)] = &[
+    ("cache", 6),
+    ("client", 5),
+    ("console", 22),
+    ("core", 33),
+    ("database", 31),
+    ("events", 6),
+    ("feature", 3),
+    ("http", 34),
+    ("notifications", 7),
+    ("queue", 20),
+    ("schedule", 3),
+    ("workflow", 3),
+];
+
+#[test]
+fn framework_only_members_of_exported_types_stay_few() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates");
+    let mut problems = Vec::new();
+    for (name, budget) in FRAMEWORK_ONLY_MEMBERS {
+        let members = framework_only_members(&crates.join(name).join("src"));
+        if members.len() > *budget {
+            problems.push(format!(
+                "`crates/{name}` has {} framework-only members, and `FRAMEWORK_ONLY_MEMBERS` allows {budget}. An \
+                 application can call a hidden member, so move the new one to a trait that `laravel` doesn't export, \
+                 or to a function. They are:\n  {}",
+                members.len(),
+                members.join("\n  ")
+            ));
+        }
+        if members.len() < *budget {
+            problems.push(format!(
+                "`crates/{name}` has {} framework-only members: lower its number in `FRAMEWORK_ONLY_MEMBERS` from \
+                 {budget}",
+                members.len()
+            ));
+        }
+    }
+
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The `#[doc(hidden)]` members under `directory` whose names don't start with `__`, each as its
+/// file and declaration.
+fn framework_only_members(directory: &Path) -> Vec<String> {
+    let mut members = Vec::new();
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(directory)
+        .expect("a source directory")
+        .map(|entry| entry.expect("a directory entry").path())
+        .collect();
+    entries.sort();
+
+    for path in entries {
+        if path.is_dir() {
+            members.extend(framework_only_members(&path));
+            continue;
+        }
+        if path.extension().is_none_or(|extension| extension != "rs") {
+            continue;
+        }
+
+        let source = std::fs::read_to_string(&path).expect("a source file");
+        let lines: Vec<&str> = source.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            // A member is indented. An item of the crate isn't, and the facade decides who sees it.
+            if line.trim() != "#[doc(hidden)]" || !line.starts_with(' ') {
+                continue;
+            }
+            let declaration = lines[index + 1..]
+                .iter()
+                .map(|line| line.trim())
+                .find(|line| !line.is_empty() && !line.starts_with("#[") && !line.starts_with("//"))
+                .unwrap_or_default();
+            let name = declaration
+                .split(|character: char| !character.is_alphanumeric() && character != '_')
+                .find(|word| {
+                    !matches!(
+                        *word,
+                        "" | "pub" | "crate" | "super" | "const" | "async" | "unsafe" | "fn" | "type" | "mod" | "use"
+                    )
+                })
+                .unwrap_or_default();
+            if !name.starts_with("__") {
+                members.push(format!(
+                    "{}: {declaration}",
+                    path.strip_prefix(env!("CARGO_MANIFEST_DIR"))
+                        .expect("a file in the repository")
+                        .display()
+                ));
+            }
+        }
+    }
+
+    members
+}
+
 /// Each package of the repository, with the repository's packages that it depends on outside tests.
 fn dependencies() -> BTreeMap<String, BTreeSet<String>> {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));

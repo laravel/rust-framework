@@ -5,9 +5,10 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 
-use super::{Claim, Entry, ErasedStore, Filter, NewRun, Outcome, RunRecord};
+use super::{Claim, Entry, Filter, NewRun, Outcome, RunRecord};
 use crate::Result;
 use crate::container::LazyDriver;
+use crate::workflow::ErasedStore;
 use crate::workflow::{RunId, StoreDefinition};
 
 pub(crate) type LazyStore = LazyDriver<StoreDefinition, Arc<dyn ErasedStore>>;

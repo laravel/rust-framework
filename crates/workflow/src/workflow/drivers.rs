@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 
-use super::store::{ErasedStore, Store};
+use super::ErasedStore;
+use super::store::Store;
 use crate::config::workflow::{CustomStore, StoreConfig};
 use crate::config::{Config, DriverSettings};
 use crate::container::Container;

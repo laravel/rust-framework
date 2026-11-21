@@ -14,6 +14,7 @@ mod advance;
 #[doc(hidden)]
 pub mod commands;
 mod drivers;
+mod erased_store;
 pub mod events;
 mod fake;
 mod id;
@@ -33,6 +34,7 @@ pub use self::advance::{advance, encode_context, now};
 #[doc(hidden)]
 pub use self::drivers::Factories;
 pub use self::drivers::{Drivers, StoreDefinition};
+pub use self::erased_store::ErasedStore;
 #[doc(hidden)]
 pub use self::fake::Fakes;
 pub use self::fake::{WorkflowFake, fake};
@@ -45,7 +47,6 @@ pub use self::run::{
     CurrentStep, Inbox, Run, Sleep, Step, StepFailed, TimedWait, Wait, current_step, fatal, retry_after,
 };
 pub use self::start::{PendingStart, Started};
-use self::store::ErasedStore;
 #[cfg(feature = "database")]
 pub use self::store::database::DatabaseStore;
 pub use self::token::Token;

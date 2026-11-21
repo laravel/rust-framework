@@ -11,7 +11,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tracing::Instrument;
 
-use super::store::{Entry, EntryStatus, ErasedStore, Kind};
+use super::ErasedStore;
+use super::store::{Entry, EntryStatus, Kind};
 use super::{RunId, Token};
 use crate::exceptions::panic;
 use crate::time::Moment;
