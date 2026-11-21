@@ -3,15 +3,13 @@
 mod drivers;
 mod failover;
 mod lazy;
-#[doc(hidden)]
-pub mod lock;
+mod lock;
 mod memo;
 mod memory;
 #[cfg(feature = "redis")]
 mod redis;
 mod repository;
-#[doc(hidden)]
-pub mod store;
+mod store;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -27,17 +25,15 @@ use crate::Result;
 use crate::config::cache::{Cache as CacheConfig, StoreConfig};
 use crate::container::{Container, Inject};
 
-use self::store::ErasedStore;
-
 #[doc(hidden)]
 pub use self::drivers::Factories;
 pub use self::drivers::{Drivers, StoreDefinition};
-pub use self::lock::{Block, Lock, LockTimeout};
+pub use self::lock::{Block, Lock, LockTimeout, owner_token};
 #[doc(hidden)]
 pub use self::memo::Memos;
 pub use self::memory::MemoryStore;
 pub use self::repository::Repository;
-pub use self::store::{DiscardStore, Store};
+pub use self::store::{DiscardStore, ErasedStore, Store, add_to_integer};
 
 /// The application's cache stores, by name. Looking a store up never opens its backend.
 ///

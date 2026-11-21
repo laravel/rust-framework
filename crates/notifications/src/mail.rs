@@ -5,8 +5,7 @@ pub(crate) use laravel_core::mail::address;
 pub mod attachment;
 mod drivers;
 mod email;
-#[doc(hidden)]
-pub mod fake;
+mod fake;
 #[doc(hidden)]
 pub mod message;
 #[doc(hidden)]

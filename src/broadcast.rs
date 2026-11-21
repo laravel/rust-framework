@@ -6,7 +6,7 @@
 //! `#[event(broadcast)]` and implement [`Broadcast`] when the channels or the payload need code.
 //! [`event`] dispatches with options such as [`to_others`](PendingBroadcast::to_others), and
 //! [`private`] and its siblings publish a message that isn't an event. [`Channels`] authorizes
-//! subscriptions to private and presence channels, and [`fake`] records broadcasts in tests.
+//! subscriptions to private and presence channels, and [`fake`](fake()) records broadcasts in tests.
 //!
 //! ```no_run
 //! use laravel::event::Event;

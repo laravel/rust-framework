@@ -23,7 +23,7 @@
 //! Each send runs in an `sms.send` span with the sender's name, its driver, the message's ID, and
 //! the provider's message ID. A successful send logs `SMS sent` at `debug`. Both use the
 //! `laravel::sms` target. The [SMS guide] covers configuration, phone numbers, and testing with
-//! [`fake`].
+//! [`fake`](fake()).
 //!
 //! [SMS guide]: https://github.com/laravel/rust-framework/blob/1.x/docs/sms.md
 

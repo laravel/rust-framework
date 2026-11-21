@@ -16,8 +16,7 @@ mod morph;
 pub mod query;
 mod queued;
 mod relation;
-#[doc(hidden)]
-pub mod update;
+mod update;
 #[doc(hidden)]
 pub mod write;
 
@@ -88,6 +87,8 @@ pub use self::relation::{
 pub use self::relation::{
     Eager, ForeignKey, IntoAggregate, IntoCount, IntoEager, IntoHas, ModelList, Relation, RelationQuery,
 };
+#[doc(hidden)]
+pub use self::update::save;
 #[doc(hidden)]
 pub use self::update::{__update_values, MassUpdateBuilder, UpdateBuilder, Updates};
 #[doc(hidden)]

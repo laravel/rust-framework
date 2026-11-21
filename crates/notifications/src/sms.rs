@@ -1,7 +1,6 @@
 //! `laravel::sms`, which the `laravel-rust` package documents.
 
-#[doc(hidden)]
-pub mod fake;
+mod fake;
 mod message;
 #[doc(hidden)]
 pub mod pending;

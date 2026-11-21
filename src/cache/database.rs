@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, UNIX_EPOCH};
 
-use super::store::{Store, add_to_integer};
+use super::{Store, add_to_integer};
 use crate::config::cache::DatabaseStore as DatabaseStoreConfig;
 use crate::container::Container;
 use crate::db::{AnyConnection, Builder, DatabaseManager, Driver, Values, col, values};
@@ -25,7 +25,7 @@ pub(super) struct DatabaseStore {
 const PRUNE_BATCH: u64 = 1000;
 
 /// Create the database store for the cache manager, which sits below the database.
-pub(super) fn create(services: &Container, config: &DatabaseStoreConfig) -> Result<Arc<dyn super::store::ErasedStore>> {
+pub(super) fn create(services: &Container, config: &DatabaseStoreConfig) -> Result<Arc<dyn super::ErasedStore>> {
     let Some(database) = services.built::<DatabaseManager>() else {
         return Err(crate::error::fail(
             "the database cache store needs the database manager",
@@ -118,7 +118,7 @@ impl DatabaseStore {
 
     async fn prune_once_per_interval(&self, interval: Duration) -> Result<()> {
         let name = format!("laravel:cache:prune:{}", self.table);
-        if !self.acquire_lock(&name, &super::lock::owner_token(), interval).await? {
+        if !self.acquire_lock(&name, &super::owner_token(), interval).await? {
             return Ok(());
         }
 

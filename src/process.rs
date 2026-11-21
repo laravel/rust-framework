@@ -2,7 +2,7 @@
 //!
 //! [`run`] runs a command and waits for its [`ProcessResult`]. [`Process`] sets options first,
 //! and [`Process::start`] returns a [`RunningProcess`] you can read from, signal, or stop while it
-//! runs. [`fake`] replaces processes in tests. The
+//! runs. [`fake`](fake()) replaces processes in tests. The
 //! [processes guide](https://github.com/laravel/rust-framework/blob/1.x/docs/processes.md)
 //! walks through each of these.
 //!

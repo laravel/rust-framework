@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::Changes;
 use super::Model;
 use super::query::{__query, key_is, query_of};
-use super::update::save;
+use super::save;
 use super::write::key_of;
 use crate::Result;
 use crate::auth::__private::DerivedAuthenticatable;

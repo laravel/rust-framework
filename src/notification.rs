@@ -52,7 +52,7 @@
 //! A method that can fail to build its message, such as one that links to a route, returns a
 //! `laravel::Result` of it instead. The traits always return a `Result`, and the attribute wraps
 //! the message of a method that doesn't. The [notifications guide] covers notifiables, choosing
-//! channels for each notifiable, package channels, and testing with [`fake`].
+//! channels for each notifiable, package channels, and testing with [`fake`](fake()).
 //!
 //! [notifications guide]: https://github.com/laravel/rust-framework/blob/1.x/docs/notifications.md
 

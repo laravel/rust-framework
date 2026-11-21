@@ -28,7 +28,7 @@
 //! Each send renders the message into an [`Email`] before it returns, so a view that fails to
 //! render or an invalid address fails the send. Named mailers choose the transport. The
 //! `MAIL_MAILER` variable selects the default. The [mail guide] covers configuration, mail views,
-//! and testing with [`fake`].
+//! and testing with [`fake`](fake()).
 //!
 //! # Tracing
 //!
