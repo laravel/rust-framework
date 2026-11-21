@@ -166,7 +166,6 @@ impl Exclude {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[doc(hidden)]
 pub struct Message {
     pub(crate) name: String,
     pub(crate) channels: Vec<String>,
@@ -248,7 +247,6 @@ async fn publish(connection: &ConnectionConfig, message: &Message) -> Result<()>
     }
 }
 
-#[doc(hidden)]
 pub fn validate(config: &crate::config::Config) -> std::result::Result<(), String> {
     config.broadcasting.connection(&config.broadcasting.default)?;
     if let Some(connection) = &config.broadcasting.queue_connection

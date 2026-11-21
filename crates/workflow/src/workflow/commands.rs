@@ -12,7 +12,6 @@ use crate::console::theme::{Tone, type_label};
 use crate::console::{Commands, Console, clap};
 use crate::context::Context;
 
-#[doc(hidden)]
 pub fn register(commands: &mut Commands) {
     commands
         .add::<List>()

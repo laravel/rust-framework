@@ -120,8 +120,7 @@ impl __Registration {
         self.name
     }
 
-    #[doc(hidden)]
-    pub fn advance(
+    pub(crate) fn advance(
         &self,
         input: Value,
         run: Arc<Run>,

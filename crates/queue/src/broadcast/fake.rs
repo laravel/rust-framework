@@ -184,11 +184,9 @@ impl fmt::Debug for BroadcastFake {
     }
 }
 
-#[doc(hidden)]
 pub type Fakes = FakeStack<Recording>;
 
 #[derive(Debug, Default)]
-#[doc(hidden)]
 pub struct Recording(Mutex<Vec<(Option<TypeId>, Broadcasted)>>);
 
 impl Recording {

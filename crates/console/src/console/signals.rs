@@ -202,16 +202,13 @@ fn finished() -> io::Error {
 type Received = io::Result<(Signal, Listener)>;
 
 #[derive(Clone, Debug, Default)]
-#[doc(hidden)]
 pub struct ScriptedSignals(Arc<Mutex<VecDeque<Signal>>>);
 
 impl ScriptedSignals {
-    #[doc(hidden)]
     pub fn expect(&self, signals: Vec<Signal>) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = signals.into_iter().map(Signal::canonical).collect();
     }
 
-    #[doc(hidden)]
     pub fn unmet(&self) -> Option<String> {
         let remaining = self.0.lock().unwrap_or_else(PoisonError::into_inner).clone();
 
@@ -328,7 +325,6 @@ impl SignalScope {
 }
 
 /// A Tokio receiver whose lifetime also controls the untrapped signal fallback.
-#[doc(hidden)]
 pub struct Listener {
     signal: Signal,
     #[cfg(unix)]
@@ -516,7 +512,6 @@ impl Console {
     }
 }
 
-#[doc(hidden)]
 pub fn trap_stop(console: &Console) -> std::io::Result<tokio::sync::watch::Receiver<bool>> {
     let mut signals = vec![Signal::Interrupt];
     #[cfg(unix)]

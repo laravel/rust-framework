@@ -330,8 +330,7 @@ impl<M> Deref for QueuedEmail<M> {
 
 /// How the fake recorded an email: sent, or queued with its delivery job's placement.
 #[derive(Debug, Clone)]
-#[doc(hidden)]
-pub enum Delivery {
+pub(crate) enum Delivery {
     Sent,
     Queued {
         connection: String,
@@ -340,12 +339,10 @@ pub enum Delivery {
     },
 }
 
-#[doc(hidden)]
-pub type Fakes = FakeStack<Recording>;
+pub(crate) type Fakes = FakeStack<Recording>;
 
 #[derive(Debug, Default)]
-#[doc(hidden)]
-pub struct Recording(Mutex<Vec<Record>>);
+pub(crate) struct Recording(Mutex<Vec<Record>>);
 
 #[derive(Debug)]
 struct Record {
@@ -357,8 +354,7 @@ struct Record {
 
 /// The mailable that built an email, kept so the fake can hand it to assertions.
 #[derive(Clone)]
-#[doc(hidden)]
-pub struct Built {
+pub(crate) struct Built {
     value: Arc<dyn Any + Send + Sync>,
     name: &'static str,
 }

@@ -204,7 +204,6 @@ struct Running {
 
 /// The span of the command `context` runs, or a disabled span when it runs none or the command is
 /// long-running.
-#[doc(hidden)]
 pub fn command_span(context: &Context) -> tracing::Span {
     context
         .local::<Running>()
@@ -536,7 +535,6 @@ impl Commands {
 /// Runs a command line in the application that runs the current command, as its binary does, and
 /// returns the exit status. The scheduler runs a task's command through it, because the
 /// application sits above the console.
-#[doc(hidden)]
 #[derive(Clone)]
 pub struct Invoke(pub Arc<InvokeFn>);
 
@@ -549,7 +547,6 @@ impl std::fmt::Debug for Invoke {
 }
 
 /// The running command's [`Invoke`], which the application sets before it runs a command.
-#[doc(hidden)]
 #[derive(Debug, Default)]
 pub struct Invoker(pub std::sync::OnceLock<Invoke>);
 

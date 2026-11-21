@@ -10,7 +10,6 @@ use super::Model;
 use crate::Result;
 
 /// A value that holds models of one type.
-#[doc(hidden)]
 #[expect(private_bounds, reason = "sealed: only the three shapes below hold models")]
 pub trait __Models: Sized + Sealed + 'static {
     /// The model it holds.

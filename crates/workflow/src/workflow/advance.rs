@@ -33,7 +33,6 @@ const HELD_RETRY: Duration = Duration::from_secs(10);
 
 /// How one advance of a run ended.
 #[derive(Debug)]
-#[doc(hidden)]
 pub enum Advanced {
     /// Another advance holds the run.
     Held,
@@ -59,7 +58,6 @@ pub enum Advanced {
 
 /// Advance a run once. `replacements` are step outputs, as JSON, that a test gives in place of
 /// running the steps.
-#[doc(hidden)]
 pub async fn advance(id: RunId, replacements: HashMap<String, String>) -> Result<Advanced> {
     let context = Context::expect("a workflow advance");
     let store = Manager::of(context.services()).store()?;
@@ -351,13 +349,11 @@ pub(super) async fn schedule(
 }
 
 /// The time on the application's clock, which runs keep their times by.
-#[doc(hidden)]
 pub fn now() -> Timestamp {
     Timestamp::try_from(crate::clock::system_now()).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
 /// The context values a run starts with, as its store keeps them.
-#[doc(hidden)]
 pub fn encode_context(context: &Context) -> Result<String> {
     let values = context.values();
 

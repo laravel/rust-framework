@@ -92,8 +92,7 @@ pub struct Message {
 
 /// The recipients a send adds to a message, from `mail::to`, `cc`, and `bcc`.
 #[derive(Debug, Default)]
-#[doc(hidden)]
-pub struct Envelope {
+pub(crate) struct Envelope {
     pub(super) to: Vec<Address>,
     pub(super) cc: Vec<Address>,
     pub(super) bcc: Vec<Address>,

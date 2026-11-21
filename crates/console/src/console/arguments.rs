@@ -216,7 +216,6 @@ fn verbose_option() -> clap::Arg {
         .action(clap::ArgAction::Count)
 }
 
-#[doc(hidden)]
 pub fn is_global_option(argument: &std::ffi::OsStr) -> bool {
     let Some(argument) = argument.to_str() else {
         return false;

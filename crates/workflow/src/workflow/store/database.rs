@@ -73,7 +73,6 @@ type EntryRow = (
 ///
 /// Every statement commits by itself. `wait` and `resume` depend on that: each writes its own row
 /// and then reads the other's, so at least one of them sees the other.
-#[doc(hidden)]
 #[derive(Debug)]
 pub struct DatabaseStore {
     database: Arc<DatabaseManager>,

@@ -376,8 +376,7 @@ pub(crate) enum Target {
 }
 
 impl Target {
-    #[doc(hidden)]
-    pub fn parse(text: &str) -> Self {
+    pub(crate) fn parse(text: &str) -> Self {
         let mut segments = text.split("->");
         let base = segments.next().unwrap_or_default();
         let keys: Vec<JsonKey> = segments.flat_map(parse_json_segment).collect();

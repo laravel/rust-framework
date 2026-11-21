@@ -268,7 +268,6 @@ pub enum Failed {
     Lost,
 }
 
-#[doc(hidden)]
 pub trait ErasedDriver: Send + Sync {
     fn push<'a>(&'a self, queue: &'a str, payload: String, delay: Duration) -> BoxFuture<'a, Result<()>>;
     fn reserve<'a>(&'a self, queues: &'a [String]) -> BoxFuture<'a, Result<Option<Arc<dyn ErasedJob>>>>;
@@ -302,7 +301,6 @@ impl<D: Driver> ErasedDriver for D {
     }
 }
 
-#[doc(hidden)]
 pub trait ErasedJob: Send + Sync {
     fn queue(&self) -> &str;
     fn payload(&self) -> &str;
@@ -346,7 +344,6 @@ impl<J: ReservedJob> ErasedJob for J {
 pub(crate) type Factory =
     Arc<dyn Fn(Container, ConnectionDefinition) -> BoxFuture<'static, Result<Arc<dyn ErasedDriver>>> + Send + Sync>;
 
-#[doc(hidden)]
 pub struct Factories(pub(super) HashMap<String, Factory>);
 
 impl std::fmt::Debug for Factories {

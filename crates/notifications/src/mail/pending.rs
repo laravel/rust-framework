@@ -395,11 +395,8 @@ pub(super) fn render<M: Mailable>(context: &Context, mailable: &M, envelope: Env
 
 /// The queued job that sends an encrypted email through a named mailer.
 #[derive(Debug, Serialize, Deserialize)]
-#[doc(hidden)]
 pub struct Deliver {
-    #[doc(hidden)]
     pub mailer: String,
-    #[doc(hidden)]
     pub email: String,
 }
 

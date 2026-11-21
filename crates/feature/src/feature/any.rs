@@ -157,7 +157,6 @@ pub(super) fn intern(name: String) -> &'static str {
 
 /// The defined name that differs from `name` only by `-` and `_`, such as `holiday_banner` for
 /// `holiday-banner`, for errors about an unknown name.
-#[doc(hidden)]
 pub fn similar(name: &str) -> Option<&'static str> {
     let unify = |name: &str| name.replace('-', "_");
     let wanted = unify(name);

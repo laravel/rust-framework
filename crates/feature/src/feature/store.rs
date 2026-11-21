@@ -167,7 +167,6 @@ pub trait FeatureStore: Send + Sync + 'static {
     }
 }
 
-#[doc(hidden)]
 pub trait ErasedStore: Send + Sync {
     fn get_many<'a>(&'a self, features: &'a [&'a str], scopes: &'a [ScopeKey]) -> BoxFuture<'a, Result<StoredValues>>;
     fn add<'a>(
@@ -224,7 +223,6 @@ impl<S: FeatureStore> ErasedStore for S {
 }
 
 /// The application's feature store, whichever driver it uses.
-#[doc(hidden)]
 pub struct Store(Box<dyn ErasedStore>);
 
 impl std::fmt::Debug for Store {

@@ -6,7 +6,6 @@ pub(super) mod palette;
 
 /// The colors a stream can show. Captured, redirected, `NO_COLOR`, and `TERM=dumb` output is plain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[doc(hidden)]
 pub enum Colors {
     Plain,
     Ansi,
@@ -63,7 +62,6 @@ impl Colors {
     }
 
     /// The colors a stream supports. Captured, redirected, `NO_COLOR`, and `TERM=dumb` output is plain.
-    #[doc(hidden)]
     pub fn detect(terminal: &console::Term, styled: bool) -> Self {
         let allowed = std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
             && std::env::var_os("TERM").is_none_or(|value| value != "dumb");

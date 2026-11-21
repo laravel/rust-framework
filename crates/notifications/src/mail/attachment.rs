@@ -63,7 +63,6 @@ pub mod list {
 
     use super::{Attachment, Wire};
 
-    #[doc(hidden)]
     pub fn serialize<S: Serializer>(attachments: &[Attachment], serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         struct Item<'a>(#[serde(serialize_with = "Wire::serialize")] &'a Attachment);
@@ -71,7 +70,6 @@ pub mod list {
         serializer.collect_seq(attachments.iter().map(Item))
     }
 
-    #[doc(hidden)]
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Attachment>, D::Error> {
         #[derive(Deserialize)]
         struct Item(#[serde(with = "Wire")] Attachment);
@@ -83,7 +81,6 @@ pub mod list {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "from", rename_all = "snake_case")]
-#[doc(hidden)]
 pub enum Source {
     Bytes {
         #[serde(with = "base64_bytes")]

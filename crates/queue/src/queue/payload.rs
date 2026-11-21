@@ -19,7 +19,6 @@ use crate::{Error, Result};
 const VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[doc(hidden)]
 pub struct Payload {
     pub(crate) version: u32,
     pub(crate) id: JobId,
@@ -39,12 +38,10 @@ pub struct Payload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) deduplication_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[doc(hidden)]
     pub debounce_id: Option<String>,
     #[serde(default, skip_serializing_if = "Chain::is_empty")]
     pub(crate) chain: Chain,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[doc(hidden)]
     pub batch: Option<BatchId>,
     /// The W3C Trace Context fields of the span that pushed the job, which its runs continue.
     #[cfg(feature = "opentelemetry")]
@@ -56,16 +53,11 @@ pub struct Payload {
 }
 
 #[derive(Debug)]
-#[doc(hidden)]
 pub struct Ran {
-    #[doc(hidden)]
     pub outcome: Outcome,
-    #[doc(hidden)]
     pub chain: Chain,
-    #[doc(hidden)]
     pub batch: BatchChanges,
-    #[doc(hidden)]
-    pub context: Option<ContextValues>,
+    pub(crate) context: Option<ContextValues>,
 }
 
 pub(crate) type ContextValues = (Map<String, Value>, Map<String, Value>);
@@ -80,25 +72,19 @@ impl Ran {
         }
     }
 
-    #[doc(hidden)]
     pub fn failed(error: Error) -> Self {
         Self::ended(Outcome::Failed { error, retry: false })
     }
 }
 
 #[derive(Debug, Clone, Copy)]
-#[doc(hidden)]
 pub struct Place<'a> {
-    #[doc(hidden)]
     pub connection: &'a str,
-    #[doc(hidden)]
     pub queue: &'a str,
-    #[doc(hidden)]
     pub number: u32,
 }
 
 impl Payload {
-    #[doc(hidden)]
     pub fn new(job: EncodedJob, values: &Values) -> Self {
         Self {
             version: VERSION,
@@ -142,7 +128,6 @@ impl Payload {
         }
     }
 
-    #[doc(hidden)]
     pub async fn run(&self, place: Place<'_>) -> Ran {
         if self.version != VERSION {
             return Ran::failed(crate::error::fail(format!(
@@ -274,7 +259,6 @@ impl Payload {
         .await
     }
 
-    #[doc(hidden)]
     pub fn span(&self, place: Place<'_>) -> tracing::Span {
         let manager = Context::current().map(|context| super::QueueManager::of(context.services()));
         tracing::info_span!(
@@ -374,7 +358,6 @@ fn is_unrestorable(error: &Error) -> bool {
 }
 
 #[derive(Debug)]
-#[doc(hidden)]
 pub enum Outcome {
     Succeeded,
     Released(Duration),

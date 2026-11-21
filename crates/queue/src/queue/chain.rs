@@ -37,7 +37,6 @@ impl EncodedJob {
         clippy::needless_pass_by_value,
         reason = "dispatch takes the job, and only its payload outlives it"
     )]
-    #[doc(hidden)]
     pub fn new<J: Job>(job: J) -> Result<Self> {
         let debounce_id = J::options().debounce_for.map(|_| job.debounce_id());
         let mut rows = ModelRows::new();
@@ -163,7 +162,6 @@ pub(super) mod sealed {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Chain {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[doc(hidden)]
     pub jobs: Vec<Link>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) connection: Option<String>,

@@ -12,19 +12,14 @@ use crate::{Error, Result};
 /// Where a delivery job goes and how long it waits, as `on_connection`, `on_queue`, and `delay`
 /// set them. A sender's own defaults, such as `MAIL_QUEUE`, fill in what they leave out.
 #[derive(Debug, Default)]
-#[doc(hidden)]
 pub struct Placement {
-    #[doc(hidden)]
     pub connection: Option<String>,
-    #[doc(hidden)]
     pub queue: Option<String>,
-    #[doc(hidden)]
     pub delay: Option<Moment>,
 }
 
 impl Placement {
     /// The connection and queue: these, then the given defaults, then the queue's own defaults.
-    #[doc(hidden)]
     pub fn resolve(
         &self,
         services: &crate::container::Services,
@@ -39,7 +34,6 @@ impl Placement {
 }
 
 /// A delivery job's options: three tries, 10 seconds and then a minute apart.
-#[doc(hidden)]
 pub fn options() -> JobOptions {
     JobOptions::new()
         .tries(3)
@@ -48,7 +42,6 @@ pub fn options() -> JobOptions {
 
 /// End a delivery attempt. An error that [`refused`] picks out fails the job for good, and any
 /// other error retries it.
-#[doc(hidden)]
 pub fn settle<T>(attempt: &Attempt, delivered: Result<T>) -> Result<()> {
     match delivered {
         Ok(_) => Ok(()),
@@ -62,7 +55,6 @@ pub fn settle<T>(attempt: &Attempt, delivered: Result<T>) -> Result<()> {
 
 /// Whether a provider refused the message in a way that retrying can't change: a [`Refused`], or
 /// a 4xx response other than a timeout, a conflict, or a rate limit.
-#[doc(hidden)]
 pub fn refused(error: &Error) -> bool {
     error.chain().any(|source| {
         source.is::<Refused>()
@@ -76,7 +68,6 @@ pub fn refused(error: &Error) -> bool {
 /// email over the size limit or Slack's `channel_not_found`. A queued delivery fails without
 /// another attempt.
 #[derive(Debug)]
-#[doc(hidden)]
 pub struct Refused(#[doc(hidden)] pub String);
 
 impl fmt::Display for Refused {
@@ -88,7 +79,6 @@ impl fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 /// Push a delivery job to `connection` and `queue`, after `delay`, shown as what it delivers.
-#[doc(hidden)]
 pub async fn dispatch<J: Job>(
     job: J,
     display_name: Option<&str>,
@@ -109,7 +99,6 @@ pub async fn dispatch<J: Job>(
 
 /// Record a faked delivery when a real one would reach the queue: once the active transaction
 /// commits.
-#[doc(hidden)]
 pub async fn record<F, Fut>(record: F) -> Result<()>
 where
     F: FnOnce() -> Fut + Send + 'static,

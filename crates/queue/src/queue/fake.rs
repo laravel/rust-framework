@@ -689,8 +689,7 @@ fn dispatched<Q: Queueable>(dispatched: &Dispatched, data: Value, kind: &str) ->
 
 /// The application's active fakes.
 #[derive(Debug, Default)]
-#[doc(hidden)]
-pub struct Fakes(FakeStack<Recording>);
+pub(crate) struct Fakes(FakeStack<Recording>);
 
 impl std::ops::Deref for Fakes {
     type Target = FakeStack<Recording>;
@@ -752,8 +751,7 @@ impl Fakes {
 }
 
 #[derive(Default)]
-#[doc(hidden)]
-pub struct Recording(Mutex<State>);
+pub(crate) struct Recording(Mutex<State>);
 
 impl Recording {
     fn state(&self) -> MutexGuard<'_, State> {

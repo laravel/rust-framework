@@ -138,8 +138,7 @@ impl ProgressUpdate {
         self.state.presentation.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    #[doc(hidden)]
-    pub fn advance(&self, amount: u64) {
+    pub(crate) fn advance(&self, amount: u64) {
         if let Some(length) = self.state.length {
             let position = self.position().saturating_add(amount).min(length);
             self.state.position.store(position, Ordering::Relaxed);

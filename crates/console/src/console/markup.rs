@@ -95,7 +95,6 @@ pub(crate) fn render(text: &str, colors: Colors) -> String {
     output
 }
 
-#[doc(hidden)]
 pub fn clean(text: &str) -> String {
     console::strip_ansi_codes(text)
         .chars()

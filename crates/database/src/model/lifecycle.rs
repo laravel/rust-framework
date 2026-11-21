@@ -581,7 +581,6 @@ pub fn without_events<F: Future>(future: F) -> impl Future<Output = F::Output> {
 
 /// How a model's events reach the event dispatcher, which the application registers. The models
 /// sit below the dispatcher, so they hand it the event with its type erased.
-#[doc(hidden)]
 #[derive(Debug)]
 pub struct Events(pub fn(TypeId, &'static str, Payload, &'static Location<'static>) -> BoxFuture<'static, Result<()>>);
 

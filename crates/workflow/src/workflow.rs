@@ -382,7 +382,6 @@ impl std::future::IntoFuture for PendingCancel {
 
 /// The application's workflow store: the default store of `config.workflow`, created when a run
 /// first needs it.
-#[doc(hidden)]
 pub struct Manager {
     name: String,
     config: StoreConfig,
@@ -392,7 +391,6 @@ pub struct Manager {
 }
 
 impl Manager {
-    #[doc(hidden)]
     pub fn new(config: &WorkflowConfig, drivers: Factories, services: Container) -> Self {
         Self {
             name: config.default.clone(),
@@ -407,7 +405,6 @@ impl Manager {
         }
     }
 
-    #[doc(hidden)]
     pub fn of(services: &Services) -> Arc<Self> {
         services
             .built()
@@ -415,7 +412,6 @@ impl Manager {
     }
 
     /// The default store. The first call creates it, and later calls share it.
-    #[doc(hidden)]
     pub fn store(&self) -> Result<Arc<dyn ErasedStore>> {
         if let Some(store) = &*self.store.lock().unwrap_or_else(PoisonError::into_inner) {
             return Ok(Arc::clone(store));

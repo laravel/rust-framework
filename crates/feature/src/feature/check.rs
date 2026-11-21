@@ -18,7 +18,6 @@ use crate::error::Result;
 /// per feature and scope, and checks it once. Holds stored values only, because fakes and `before`
 /// hooks apply on every check.
 #[derive(Debug, Default)]
-#[doc(hidden)]
 pub struct Memos(Mutex<HashMap<(&'static str, ScopeKey), Json>>);
 
 impl Memos {
@@ -61,7 +60,6 @@ impl Memos {
 /// `feature::fake` and `feature::fake_using` fakes, by feature, for every context of one
 /// application.
 #[derive(Debug, Default)]
-#[doc(hidden)]
 pub struct Fakes(Mutex<HashMap<&'static str, Fake>>);
 
 #[derive(Clone)]
@@ -101,8 +99,7 @@ impl Fakes {
 }
 
 /// What a check found before reading the store.
-#[doc(hidden)]
-pub enum Lookup<V> {
+pub(crate) enum Lookup<V> {
     /// A fake, the `before` hook, the guest rule, or this context's memo decided the value.
     Decided(V),
     /// The value is in the store under this key, or the feature's function resolves it.

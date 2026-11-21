@@ -237,14 +237,12 @@ impl<'a, T: Clone + Eq + Send + 'static> IntoFuture for MultiselectPrompt<'a, T>
     }
 }
 
-#[doc(hidden)]
 pub struct ChoiceAnswer {
     value: Box<dyn Any + Send>,
     name: &'static str,
 }
 
 impl ChoiceAnswer {
-    #[doc(hidden)]
     pub fn new<T: Send + 'static>(value: T) -> Self {
         Self {
             value: Box::new(value),

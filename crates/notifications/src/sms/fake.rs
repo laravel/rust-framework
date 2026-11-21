@@ -218,15 +218,13 @@ impl Deref for QueuedSms {
 }
 
 #[derive(Debug, Clone)]
-#[doc(hidden)]
-pub enum Delivery {
+pub(crate) enum Delivery {
     Sent(Sms),
     Queued(QueuedSms),
 }
 
 /// The application's active fakes.
 #[derive(Debug, Default)]
-#[doc(hidden)]
 pub struct Fakes(FakeStack<Recording>);
 
 impl std::ops::Deref for Fakes {
@@ -247,7 +245,6 @@ impl Fakes {
 }
 
 #[derive(Debug, Default)]
-#[doc(hidden)]
 pub struct Recording(Mutex<Vec<Record>>);
 
 #[derive(Debug)]

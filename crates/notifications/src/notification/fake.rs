@@ -351,7 +351,6 @@ impl<T> Clone for SentNotification<T> {
 /// The application's active notification fakes, newest last.
 /// The application's active fakes.
 #[derive(Debug, Default)]
-#[doc(hidden)]
 pub struct Fakes(FakeStack<Recording>);
 
 impl std::ops::Deref for Fakes {
@@ -372,7 +371,6 @@ impl Fakes {
 }
 
 #[derive(Debug, Default)]
-#[doc(hidden)]
 pub struct Recording(Mutex<Vec<Record>>);
 
 #[derive(Debug)]

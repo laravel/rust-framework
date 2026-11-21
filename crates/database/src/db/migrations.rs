@@ -145,21 +145,15 @@ pub enum Step {
 }
 
 /// A row of the `migrations` table.
-#[doc(hidden)]
 #[derive(Debug)]
 pub struct Ran {
-    #[doc(hidden)]
     pub name: String,
-    #[doc(hidden)]
     pub batch: i64,
 }
 
 /// Runs migrations on one connection and records them in its `migrations` table.
-#[doc(hidden)]
 pub struct Migrator<'m> {
-    #[doc(hidden)]
     pub connection: AnyConnection,
-    #[doc(hidden)]
     pub migrations: &'m Migrations,
 }
 
@@ -191,7 +185,6 @@ impl<'m> Migrator<'m> {
 
     /// The connection's database, when it doesn't exist, as on a new machine.
     #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
-    #[doc(hidden)]
     pub async fn missing_database(&self) -> Result<Option<MissingDatabase>> {
         let Err(error) = self.table_exists().await else {
             return Ok(None);
@@ -204,7 +197,6 @@ impl<'m> Migrator<'m> {
 
     /// Run the pending migrations in one batch, after the latest, calling `starting` with each
     /// one's name before it runs. Returns how many ran.
-    #[doc(hidden)]
     pub async fn migrate(&self, mut starting: impl FnMut(&str)) -> Result<usize> {
         self.create_table().await?;
         let ran = self.ran().await?;
@@ -218,7 +210,6 @@ impl<'m> Migrator<'m> {
     }
 
     /// The recorded migrations, oldest first. Without a `migrations` table, nothing has run.
-    #[doc(hidden)]
     pub async fn ran(&self) -> Result<Vec<Ran>> {
         if !self.table_exists().await? {
             return Ok(Vec::new());

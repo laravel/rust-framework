@@ -8,11 +8,9 @@ use crate::db::{AnyConnection, Backend, DatabaseManager, Driver};
 use crate::{Error, Result};
 
 /// A connection whose PostgreSQL or MySQL database doesn't exist, and the way to create it.
-#[doc(hidden)]
 #[derive(Debug)]
 pub struct MissingDatabase {
     /// The database's name.
-    #[doc(hidden)]
     pub name: String,
     driver: Driver,
     /// The same server and credentials, connecting to a database that always exists.
@@ -76,7 +74,6 @@ impl MissingDatabase {
     }
 
     /// Create the database on its server.
-    #[doc(hidden)]
     pub async fn create(self, manager: &DatabaseManager) -> Result<()> {
         let sql = match self.driver {
             Driver::Postgres => format!("CREATE DATABASE \"{}\"", self.name.replace('"', "\"\"")),

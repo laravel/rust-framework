@@ -212,7 +212,6 @@ fn check_token(value: &str, what: &str) -> Result<()> {
 
 /// The application's mailers, by name, built at startup. A custom driver's factory runs on its
 /// mailer's first send.
-#[doc(hidden)]
 pub struct MailManager {
     default: String,
     mailers: BTreeMap<String, Mailer>,
@@ -220,7 +219,6 @@ pub struct MailManager {
 }
 
 impl MailManager {
-    #[doc(hidden)]
     pub fn new(config: &MailConfig, drivers: &Factories, services: &Container) -> Self {
         let mut mailers = BTreeMap::new();
         for name in config.mailers.keys() {

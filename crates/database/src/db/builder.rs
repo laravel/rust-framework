@@ -131,7 +131,6 @@ impl<M> fmt::Debug for Builder<M> {
 
 /// Where a query runs.
 #[derive(Clone, Debug)]
-#[doc(hidden)]
 pub enum On {
     /// Resolve the default connection when the query runs.
     Default,

@@ -402,7 +402,6 @@ impl fmt::Debug for FakeHandler {
 
 /// The application's active fakes.
 #[derive(Debug, Default)]
-#[doc(hidden)]
 pub struct Fakes(FakeStack<Recording>);
 
 impl std::ops::Deref for Fakes {
@@ -467,7 +466,6 @@ impl FakeHandler {
 }
 
 #[derive(Default)]
-#[doc(hidden)]
 pub struct Recording(Mutex<State>);
 
 impl std::fmt::Debug for Recording {

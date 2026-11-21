@@ -296,8 +296,7 @@ type Failed = for<'a> fn(Value, &'a Error, &'a Attempt) -> BoxFuture<'a, Result<
 #[derive(Debug)]
 pub struct __Registration {
     name: &'static str,
-    #[doc(hidden)]
-    pub type_name: fn() -> &'static str,
+    pub(crate) type_name: fn() -> &'static str,
     options: fn() -> JobOptions,
     run: Run,
     failed: Failed,
@@ -415,7 +414,6 @@ pub(crate) fn check_names() -> Result<(), String> {
     )
 }
 
-#[doc(hidden)]
 pub fn duplicate_names<'a>(
     kind: &str,
     rename: &str,

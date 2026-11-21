@@ -10,7 +10,6 @@ use crate::http::client::{self, Client};
 static CLIENT: LazyLock<Client> = LazyLock::new(Client::for_provider);
 
 #[derive(Serialize)]
-#[doc(hidden)]
 pub struct Event<'a> {
     #[doc(hidden)]
     pub name: &'a str,
@@ -29,7 +28,6 @@ impl<'a> std::fmt::Debug for Event<'a> {
     }
 }
 
-#[doc(hidden)]
 pub async fn publish(settings: &Reverb, message: &super::Message) -> crate::Result<()> {
     let path = format!("/apps/{}/events", settings.app_id);
     let endpoint = format!("{}{path}", settings.endpoint.trim_end_matches('/'));
@@ -65,7 +63,6 @@ fn failed(error: client::Error, reason: impl std::fmt::Display + Send + Sync + '
     crate::Error::new(500, anyhow::Error::new(error).context(reason))
 }
 
-#[doc(hidden)]
 pub fn signed_query(settings: &Reverb, path: &str, body: &[u8], timestamp: i64) -> Vec<(&'static str, String)> {
     let mut query = vec![
         ("auth_key", settings.key.clone()),

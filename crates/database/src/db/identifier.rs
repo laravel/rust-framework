@@ -1,7 +1,6 @@
 use super::Driver;
 
 /// Quote an identifier, optionally schema-qualified, for the driver. Check it with [`is_identifier_path`] first.
-#[doc(hidden)]
 pub fn quote(driver: Driver, identifier: &str) -> String {
     let mut quoted = String::with_capacity(identifier.len() + 2);
     for (index, part) in identifier.split('.').enumerate() {
@@ -23,8 +22,7 @@ pub(crate) struct TableName {
 }
 
 impl TableName {
-    #[doc(hidden)]
-    pub fn parse(table: &str) -> Self {
+    pub(crate) fn parse(table: &str) -> Self {
         match table.rsplit_once('.') {
             Some((schema, name)) => Self {
                 schema: Some(schema.to_owned()),
@@ -86,7 +84,6 @@ pub(crate) fn push_quoted(sql: &mut String, driver: Driver, name: &str) {
     sql.push(quote);
 }
 
-#[doc(hidden)]
 pub fn is_identifier_path(table: &str) -> bool {
     let is_identifier = |part: &str| {
         part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')

@@ -149,7 +149,6 @@ impl WorkflowFake {
 
 /// The application's active fakes.
 #[derive(Debug, Default)]
-#[doc(hidden)]
 pub struct Fakes(FakeStack<Recording>);
 
 impl std::ops::Deref for Fakes {
@@ -193,7 +192,6 @@ impl Fakes {
 }
 
 #[derive(Debug, Default)]
-#[doc(hidden)]
 pub struct Recording(Mutex<Vec<Start>>);
 
 #[derive(Debug)]

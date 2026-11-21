@@ -586,6 +586,7 @@ pub trait Store: Send + Sync + 'static {
     fn prune_resumes(&self, before: Timestamp) -> impl Future<Output = Result<u64>> + Send;
 }
 
+/// A [`Store`] behind `dyn`. Hidden because `laravel` exports this whole module.
 #[doc(hidden)]
 pub trait ErasedStore: Send + Sync + 'static {
     fn create(&self, run: NewRun) -> BoxFuture<'_, Result<Option<RunId>>>;

@@ -327,11 +327,8 @@ pub(crate) struct Reached {
 }
 
 #[derive(Debug, Default)]
-#[doc(hidden)]
 pub struct BatchChanges {
-    #[doc(hidden)]
     pub added: Vec<Chain>,
-    #[doc(hidden)]
     pub cancel: bool,
     pub(crate) chained: Vec<uuid::Uuid>,
 }

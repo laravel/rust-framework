@@ -404,7 +404,6 @@ pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Resu
 
 /// Dispatch an event whose type the caller erased. The models dispatch theirs this way, because
 /// they sit below the dispatcher.
-#[doc(hidden)]
 pub fn dispatch_erased_event(
     id: TypeId,
     name: &'static str,

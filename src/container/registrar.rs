@@ -59,8 +59,7 @@ use crate::view::ViewConfig;
 /// }
 /// ```
 pub struct Registrar {
-    #[doc(hidden)]
-    pub services: Bindings,
+    pub(crate) services: Bindings,
     pub(crate) events: Dispatcher,
     pub(crate) sessions: Drivers,
     pub(crate) features: crate::feature::Drivers,

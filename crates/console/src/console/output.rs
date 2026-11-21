@@ -72,11 +72,9 @@ enum Output {
 
 #[derive(Debug, thiserror::Error)]
 #[error("the console's output was closed")]
-#[doc(hidden)]
 pub struct OutputClosed;
 
 impl OutputClosed {
-    #[doc(hidden)]
     pub fn is(error: &crate::Error) -> bool {
         error
             .downcast_ref::<io::Error>()

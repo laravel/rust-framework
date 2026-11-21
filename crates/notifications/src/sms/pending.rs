@@ -265,11 +265,8 @@ pub(crate) fn queue_placement(context: &Context, placement: &Placement) -> Resul
 
 /// The queued job that sends an encrypted text message through a named sender.
 #[derive(Debug, Serialize, Deserialize)]
-#[doc(hidden)]
 pub struct Deliver {
-    #[doc(hidden)]
     pub sender: String,
-    #[doc(hidden)]
     pub sms: String,
 }
 

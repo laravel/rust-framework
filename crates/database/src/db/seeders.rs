@@ -124,14 +124,10 @@ struct Run {
 }
 
 /// A seeder that finished, for the console to show.
-#[doc(hidden)]
 #[derive(Debug)]
 pub struct Finished {
-    #[doc(hidden)]
     pub name: &'static str,
-    #[doc(hidden)]
     pub duration: Duration,
-    #[doc(hidden)]
     pub failed: bool,
 }
 
@@ -178,7 +174,6 @@ pub async fn __seed(name: &'static str, without_events: bool, body: impl Future<
 ///
 /// The seeder's future is boxed, because seeders' futures are large in debug builds, and a run nests
 /// inside the boot, command, and test futures, which a test thread's 2 MiB stack can't hold.
-#[doc(hidden)]
 pub async fn run(
     seeder: BoxFuture<'static, Result<()>>,
     ran: BTreeSet<String>,
@@ -202,7 +197,6 @@ pub async fn run(
 ///
 /// Fails without [`refresh_database`](crate::foundation::ApplicationBuilder::refresh_database), so a
 /// test never seeds a development database, or when the seeder fails.
-#[doc(hidden)]
 pub async fn seed_test(manager: &DatabaseManager, seeder: BoxFuture<'static, Result<()>>) -> Result<()> {
     let Some(seeded) = manager.seeded() else {
         return Err(crate::error::fail(
@@ -214,7 +208,6 @@ pub async fn seed_test(manager: &DatabaseManager, seeder: BoxFuture<'static, Res
 }
 
 /// The registration of a [`#[seeder]`](crate::db::seeder) function, found by its type.
-#[doc(hidden)]
 pub fn registered<S>(_: &S) -> Option<&'static __Seeder> {
     let path = std::any::type_name::<S>();
     inventory::iter::<__Seeder>
@@ -224,6 +217,5 @@ pub fn registered<S>(_: &S) -> Option<&'static __Seeder> {
 
 /// The seeder that seeds each test database once, set by
 /// [`ApplicationBuilder::seed_once`](crate::foundation::ApplicationBuilder::seed_once).
-#[doc(hidden)]
 #[derive(Debug)]
 pub struct SeedOnce(pub &'static __Seeder);

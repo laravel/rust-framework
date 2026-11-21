@@ -519,7 +519,6 @@ impl MissingModels {
 
 /// The error restoring the value of the job, listener or callback named `name` failed with:
 /// `MissingModels` and query errors pass through, and a payload that doesn't decode names it.
-#[doc(hidden)]
 pub fn restore_error(kind: &str, name: &str, error: crate::Error) -> crate::Error {
     match error.downcast_ref::<Undecodable>() {
         Some(Undecodable(message)) => Undecodable(format!("the {kind} `{name}` couldn't be decoded: {message}")).into(),
@@ -529,7 +528,6 @@ pub fn restore_error(kind: &str, name: &str, error: crate::Error) -> crate::Erro
 
 /// Encode `value` for a payload, naming the job, listener or callback when it fails, and record
 /// its models in `rows`.
-#[doc(hidden)]
 pub fn store<Q: Queueable>(kind: &str, name: &str, value: &Q, rows: &mut ModelRows) -> Result<Value> {
     value
         .__store(rows)

@@ -1037,22 +1037,14 @@ pub struct __Registration {
     pub name: &'static str,
     #[doc(hidden)]
     pub type_name: fn() -> &'static str,
-    #[doc(hidden)]
-    pub scope: fn() -> TypeId,
-    #[doc(hidden)]
-    pub scope_name: fn() -> &'static str,
-    #[doc(hidden)]
-    pub rich: bool,
-    #[doc(hidden)]
-    pub lookup: fn(&Context, Erased<'_>) -> Result<check::Lookup<serde_json::Value>>,
-    #[doc(hidden)]
-    pub settle: Settle,
-    #[doc(hidden)]
-    pub value: for<'a> fn(Erased<'a>) -> BoxFuture<'a, Result<serde_json::Value>>,
-    #[doc(hidden)]
-    pub write: for<'a> fn(Erased<'a>, Option<serde_json::Value>) -> BoxFuture<'a, Result<()>>,
-    #[doc(hidden)]
-    pub write_everyone: fn(Option<serde_json::Value>) -> BoxFuture<'static, Result<()>>,
+    pub(crate) scope: fn() -> TypeId,
+    pub(crate) scope_name: fn() -> &'static str,
+    pub(crate) rich: bool,
+    pub(crate) lookup: fn(&Context, Erased<'_>) -> Result<check::Lookup<serde_json::Value>>,
+    pub(crate) settle: Settle,
+    pub(crate) value: for<'a> fn(Erased<'a>) -> BoxFuture<'a, Result<serde_json::Value>>,
+    pub(crate) write: for<'a> fn(Erased<'a>, Option<serde_json::Value>) -> BoxFuture<'a, Result<()>>,
+    pub(crate) write_everyone: fn(Option<serde_json::Value>) -> BoxFuture<'static, Result<()>>,
 }
 
 /// [`check::settle`] for one feature, with its value as JSON.

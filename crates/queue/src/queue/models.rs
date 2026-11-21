@@ -185,7 +185,6 @@ fn columns<M: Model>(stored: Vec<String>) -> Result<Vec<&'static str>> {
     label = "`Deleted<{Self}>` can't be stored on the queue",
     note = "listen without `queued`, and dispatch a job with the values the work needs"
 )]
-#[doc(hidden)]
 pub trait __RowIsGone {}
 
 impl<M: Model + __RowIsGone> Queueable for Deleted<M> {

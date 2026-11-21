@@ -109,7 +109,6 @@ pub(crate) fn table_of<M: Model>() -> Builder {
 }
 
 /// A query of `M` on the connection `model` was read from, for the model's own writes and reloads.
-#[doc(hidden)]
 pub fn query_of<M: Model>(model: &M) -> Builder<M> {
     let mut query = __query::<M>();
     if let Some(name) = &model.__connection().0 {
@@ -149,7 +148,6 @@ fn select_joined_orders<M: Model>(query: &mut Builder<M>) {
 }
 
 /// The condition that matches the row with `key`.
-#[doc(hidden)]
 pub fn key_is<M: Model>(key: impl IntoExpr) -> Condition {
     M::META.key.expr().eq(key)
 }

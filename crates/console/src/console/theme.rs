@@ -7,7 +7,6 @@ use super::color::{Code, Colors};
 
 /// A role in console output, each with one Tailwind shade.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[doc(hidden)]
 pub enum Tone {
     /// Neutral status, such as `●` messages and 3xx statuses.
     Info,
@@ -55,7 +54,6 @@ impl Tone {
     }
 
     /// `text` in this tone, or unchanged for plain output.
-    #[doc(hidden)]
     pub fn paint(self, text: impl Display, colors: Colors) -> String {
         if matches!(colors, Colors::Plain) {
             return text.to_string();
@@ -85,7 +83,6 @@ impl Tone {
     }
 
     /// This tone as a table cell color, for listings.
-    #[doc(hidden)]
     pub fn table(self, colors: Colors) -> comfy_table::Color {
         match self.code(colors) {
             Code::Rgb([r, g, b]) => comfy_table::Color::Rgb { r, g, b },
@@ -132,13 +129,11 @@ impl Status {
 
 /// An application type's name for display, without its `app::` prefix, as `route:list` shortens
 /// handlers.
-#[doc(hidden)]
 pub fn type_label(name: &str) -> &str {
     name.strip_prefix("app::").unwrap_or(name)
 }
 
 /// How long something took, as `12.3ms` or `1.25s`.
-#[doc(hidden)]
 pub fn elapsed(duration: std::time::Duration) -> String {
     if duration < std::time::Duration::from_secs(1) {
         format!("{:.1}ms", duration.as_secs_f64() * 1000.0)

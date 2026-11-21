@@ -54,7 +54,6 @@ type SetParent<M> = Box<dyn FnOnce(&mut M) -> Result<()> + Send>;
 
 /// A column that an update adds to or subtracts from in the database, with the value it gave the
 /// model's field.
-#[doc(hidden)]
 #[derive(Debug)]
 pub struct Arithmetic {
     column: &'static str,
@@ -432,7 +431,6 @@ fn single_table<M: Model>(query: Builder<M>) -> Builder<M> {
 /// Write the columns whose values differ from `before`, after the `updating` hook, with
 /// `updated_at` unless the update or the hook set it, and dispatch `Updated`. A column of
 /// `arithmetic` is written as its expression instead, unless the hook changed the column's value.
-#[doc(hidden)]
 pub async fn save<M: Model>(
     model: &mut M,
     key: M::Key,

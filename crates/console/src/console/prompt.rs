@@ -640,7 +640,6 @@ impl Input<bool> for Confirmation {
     }
 }
 
-#[doc(hidden)]
 pub enum Answer {
     Text(String),
     Secret(String),
@@ -682,7 +681,6 @@ pub(crate) enum ExpectedKind {
     Multiselect,
 }
 
-#[doc(hidden)]
 pub struct ExpectedPrompt {
     pub question: String,
     pub answer: Answer,

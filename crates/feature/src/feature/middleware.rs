@@ -224,7 +224,6 @@ impl Shared {
 /// Add the `feature(name)` template function to the views, the way a package adds a function of
 /// its own.
 #[cfg(feature = "minijinja")]
-#[doc(hidden)]
 pub fn add_template_function(views: &mut crate::view::ViewConfig) {
     use crate::view::minijinja::{Error, ErrorKind};
 

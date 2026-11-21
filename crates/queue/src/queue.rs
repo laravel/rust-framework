@@ -567,7 +567,6 @@ impl fmt::Debug for QueueManager {
     }
 }
 
-#[doc(hidden)]
 pub fn validate(config: &QueueConfig) -> Result<(), String> {
     if !config.connections.contains_key(&config.default) {
         return Err(format!(
