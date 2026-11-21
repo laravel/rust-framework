@@ -29,4 +29,4 @@
 //! the memory, database, and Redis stores can.
 
 #[doc(inline)]
-pub use laravel_http::rate_limit::{Limit, Quota, TooManyAttempts, attempt, check, clear, hit};
+pub use laravel_cache::rate_limit::{Limit, Quota, TooManyAttempts, attempt, check, clear, hit};

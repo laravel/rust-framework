@@ -17,6 +17,7 @@ use super::input;
 use super::middleware::limits;
 use super::request::{BodyKind, is_over_limit};
 use crate::error::{Error, Result};
+use crate::http::client::Attachment;
 
 /// A file uploaded with a `multipart/form-data` form. Get one with
 /// [`Request::file`](crate::http::Request::file), or as a field of a validated struct.
@@ -558,6 +559,35 @@ impl Peeking {
                 Poll::Ready(None) => return Poll::Ready(None),
                 Poll::Pending => return Poll::Pending,
             }
+        }
+    }
+}
+
+/// A file the application received, streamed from where it was uploaded to. It's sent with its
+/// original name, and with the content type its bytes show, when they're recognized.
+///
+/// ```no_run
+/// use laravel::OrAbort;
+/// use laravel::http::{Request, client};
+///
+/// async fn store(request: Request) -> laravel::Result<&'static str> {
+///     let photo = request.file("photo").or_abort(422)?;
+///
+///     client::post("https://example.com/photos")
+///         .attach("photo", photo)
+///         .ensure_successful()
+///         .await?;
+///
+///     Ok("stored")
+/// }
+/// ```
+impl From<&UploadedFile> for Attachment {
+    fn from(file: &UploadedFile) -> Self {
+        let attachment = Self::from_path(file.path()).named(file.client_name());
+
+        match file.content_type() {
+            Some(mime) => attachment.mime(mime),
+            None => attachment,
         }
     }
 }

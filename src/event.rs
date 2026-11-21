@@ -32,10 +32,10 @@
 //! ```
 
 #[cfg(feature = "database")]
-pub(crate) use laravel_queue::event::*;
+pub(crate) use laravel_events::event::*;
 #[doc(hidden)]
-pub use laravel_queue::event::{__AtDispatch, __Queued, __Registration};
+pub use laravel_events::event::{__AtDispatch, __Queued, __Registration};
 #[doc(inline)]
-pub use laravel_queue::event::{
+pub use laravel_events::event::{
     Dispatcher, Event, EventFake, Listener, Queued, QueuedListener, dispatch, dispatch_background, fake, listener,
 };

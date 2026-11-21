@@ -50,8 +50,6 @@ pub use self::faker::{FakeInteger, Faker, Unique};
 pub use self::join_row::{IntoJoinValue, JoinRow, JoinValues, Joined, JoinedQuery};
 #[doc(hidden)]
 pub use self::join_row::{JoinColumn, JoinItem};
-#[doc(hidden)]
-pub use self::lifecycle::Events as __Events;
 pub use self::lifecycle::{Change, Changes, Created, Deleted, Draft, Hooks, Updated, without_events};
 pub(crate) use self::lifecycle::{Creates, Entries};
 pub use self::loaded::{

@@ -15,18 +15,20 @@ name = "laravel"
 doc = false
 
 [features]
-s3 = ["dep:aws-sdk-s3", "dep:aws-config", "dep:aws-smithy-http-client"]
+database = ["laravel_core/database", "laravel_cache/database"]
+database-mysql = ["database", "laravel_core/database-mysql", "laravel_cache/database-mysql"]
+database-postgres = ["database", "laravel_core/database-postgres", "laravel_cache/database-postgres"]
+database-sqlite = ["database", "laravel_core/database-sqlite", "laravel_cache/database-sqlite"]
 inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia"]
 minijinja = ["dep:minijinja"]
-database = ["laravel_core/database"]
-database-sqlite = ["database", "laravel_core/database-sqlite"]
-database-postgres = ["database", "laravel_core/database-postgres"]
-database-mysql = ["database", "laravel_core/database-mysql"]
-redis = ["dep:redis", "laravel_core/redis"]
-opentelemetry = ["laravel_core/opentelemetry"]
+opentelemetry = ["laravel_core/opentelemetry", "laravel_client/opentelemetry"]
+redis = ["dep:redis", "laravel_core/redis", "laravel_cache/redis"]
+s3 = ["dep:aws-sdk-s3", "dep:aws-config", "dep:aws-smithy-http-client"]
 
 [dependencies]
 laravel_core = { package = "laravel-rust-core", path = "../core", version = "0.1.0", registry = "pilot", default-features = false }
+laravel_cache = { package = "laravel-rust-cache", path = "../cache", version = "0.1.0", registry = "pilot", default-features = false }
+laravel_client = { package = "laravel-rust-client", path = "../client", version = "0.1.0", registry = "pilot", default-features = false }
 anyhow = "1"
 async-stream = { version = "0.3" }
 aws-config = { version = "1.13", optional = true, default-features = false, features = ["rt-tokio", "credentials-process", "sso"] }

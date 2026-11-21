@@ -1,6 +1,5 @@
 //! `laravel::http`, which the `laravel-rust` package documents.
 
-pub mod client;
 mod download;
 pub(crate) mod file;
 pub(crate) mod input;
@@ -16,6 +15,7 @@ mod response;
 #[doc(hidden)]
 pub mod response_headers;
 pub mod sse;
+pub use laravel_client::http::client;
 pub(crate) use laravel_core::http::status;
 mod streamed;
 mod success;

@@ -15,15 +15,15 @@ name = "laravel"
 doc = false
 
 [features]
-inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia"]
 database = ["dep:async-stream", "dep:sqlx", "dep:sqlx-core", "dep:chrono", "dep:fake", "laravel_core/database"]
-database-sqlite = ["database", "sqlx/sqlite", "laravel_core/database-sqlite"]
-database-postgres = ["database", "sqlx/postgres", "laravel_core/database-postgres"]
 database-mysql = ["database", "sqlx/mysql", "laravel_core/database-mysql"]
+database-postgres = ["database", "sqlx/postgres", "laravel_core/database-postgres"]
+database-sqlite = ["database", "sqlx/sqlite", "laravel_core/database-sqlite"]
+inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia"]
 
 [dependencies]
-inertia-laravel-rust = { path = "../../../inertia-laravel-rust", version = "0.1.0", registry = "pilot", default-features = false, optional = true }
 laravel_core = { package = "laravel-rust-core", path = "../core", version = "0.1.0", registry = "pilot", default-features = false }
+inertia-laravel-rust = { path = "../../../inertia-laravel-rust", version = "0.1.0", registry = "pilot", default-features = false, optional = true }
 laravel-rust-macros = { path = "../../macros", version = "0.1.0", registry = "pilot" }
 anyhow = "1"
 async-stream = { version = "0.3", optional = true }

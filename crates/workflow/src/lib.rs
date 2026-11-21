@@ -9,6 +9,10 @@ extern crate self as laravel;
 pub mod workflow;
 
 #[doc(hidden)]
+pub use laravel_cache::cache;
+#[doc(hidden)]
+pub use laravel_cache::rate_limit;
+#[doc(hidden)]
 pub use laravel_console::console;
 #[doc(hidden)]
 pub use laravel_core::*;
@@ -23,11 +27,13 @@ pub use laravel_database::model;
 #[doc(hidden)]
 pub use laravel_database::pagination;
 #[doc(hidden)]
+pub use laravel_events::broadcast;
+#[doc(hidden)]
+pub use laravel_events::event;
+#[doc(hidden)]
 pub use laravel_http::auth;
 #[doc(hidden)]
 pub use laravel_http::axum;
-#[doc(hidden)]
-pub use laravel_http::cache;
 #[doc(hidden)]
 pub use laravel_http::cookie;
 #[doc(hidden)]
@@ -40,8 +46,6 @@ pub use laravel_http::http;
 #[doc(hidden)]
 pub use laravel_http::inertia;
 #[doc(hidden)]
-pub use laravel_http::rate_limit;
-#[doc(hidden)]
 pub use laravel_http::routing;
 #[doc(hidden)]
 pub use laravel_http::session;
@@ -53,9 +57,5 @@ pub use laravel_http::url;
 pub use laravel_http::validation;
 #[doc(hidden)]
 pub use laravel_http::view;
-#[doc(hidden)]
-pub use laravel_queue::broadcast;
-#[doc(hidden)]
-pub use laravel_queue::event;
 #[doc(hidden)]
 pub use laravel_queue::queue;

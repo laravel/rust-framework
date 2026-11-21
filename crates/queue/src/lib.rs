@@ -6,10 +6,14 @@
 
 extern crate self as laravel;
 
-pub mod broadcast;
-pub mod event;
 pub mod queue;
 
+#[doc(hidden)]
+pub use laravel_cache::cache;
+#[doc(hidden)]
+pub use laravel_cache::rate_limit;
+#[doc(hidden)]
+pub use laravel_client::http;
 #[doc(hidden)]
 pub use laravel_console::console;
 #[doc(hidden)]
@@ -24,34 +28,3 @@ pub use laravel_database::db;
 pub use laravel_database::model;
 #[doc(hidden)]
 pub use laravel_database::pagination;
-#[doc(hidden)]
-pub use laravel_http::auth;
-#[doc(hidden)]
-pub use laravel_http::axum;
-#[doc(hidden)]
-pub use laravel_http::cache;
-#[doc(hidden)]
-pub use laravel_http::cookie;
-#[doc(hidden)]
-pub use laravel_http::exceptions;
-#[doc(hidden)]
-pub use laravel_http::head;
-#[doc(hidden)]
-pub use laravel_http::http;
-#[cfg(feature = "inertia")]
-#[doc(hidden)]
-pub use laravel_http::inertia;
-#[doc(hidden)]
-pub use laravel_http::rate_limit;
-#[doc(hidden)]
-pub use laravel_http::routing;
-#[doc(hidden)]
-pub use laravel_http::session;
-#[doc(hidden)]
-pub use laravel_http::storage;
-#[doc(hidden)]
-pub use laravel_http::url;
-#[doc(hidden)]
-pub use laravel_http::validation;
-#[doc(hidden)]
-pub use laravel_http::view;

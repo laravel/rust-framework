@@ -52,37 +52,40 @@ path = "tests/feature_names.rs"
 [features]
 default = ["inertia", "minijinja"]
 ## S3-compatible object storage, with the AWS default credential chain.
-s3 = ["dep:aws-sdk-s3", "dep:aws-config", "dep:aws-smithy-http-client", "laravel_http/s3", "laravel_notifications/s3", "laravel_queue/s3"]
+s3 = ["dep:aws-sdk-s3", "dep:aws-config", "dep:aws-smithy-http-client", "laravel_http/s3", "laravel_queue/s3", "laravel_notifications/s3"]
 ## First-party Inertia support: `laravel::inertia`.
-inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia", "laravel_database/inertia", "laravel_http/inertia", "laravel_feature/inertia", "laravel_notifications/inertia", "laravel_queue/inertia", "laravel_schedule/inertia", "laravel_workflow/inertia"]
+inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia", "laravel_database/inertia", "laravel_http/inertia", "laravel_queue/inertia", "laravel_events/inertia", "laravel_notifications/inertia", "laravel_workflow/inertia", "laravel_schedule/inertia", "laravel_feature/inertia"]
 ## The built-in view engine: MiniJinja, for `.html` views in Jinja's syntax.
 minijinja = ["dep:minijinja", "laravel_http/minijinja", "laravel_feature/minijinja"]
 ## Named, lazy database connections: `laravel::db`. Enable it through a driver feature below.
-database = ["dep:sqlx", "dep:sqlx-core", "dep:chrono", "dep:fake", "laravel_core/database", "laravel_database/database", "laravel_http/database", "laravel_feature/database", "laravel_notifications/database", "laravel_queue/database", "laravel_schedule/database", "laravel_workflow/database"]
+database = ["dep:sqlx", "dep:sqlx-core", "dep:chrono", "dep:fake", "laravel_core/database", "laravel_database/database", "laravel_cache/database", "laravel_http/database", "laravel_queue/database", "laravel_events/database", "laravel_notifications/database", "laravel_workflow/database", "laravel_schedule/database", "laravel_feature/database"]
 ## SQLite database connections.
-database-sqlite = ["database", "sqlx/sqlite", "laravel_core/database-sqlite", "laravel_database/database-sqlite", "laravel_queue/database-sqlite", "laravel_workflow/database-sqlite", "laravel_feature/database-sqlite", "laravel_http/database-sqlite", "laravel_notifications/database-sqlite", "laravel_schedule/database-sqlite"]
+database-sqlite = ["database", "sqlx/sqlite", "laravel_core/database-sqlite", "laravel_database/database-sqlite", "laravel_cache/database-sqlite", "laravel_http/database-sqlite", "laravel_queue/database-sqlite", "laravel_events/database-sqlite", "laravel_notifications/database-sqlite", "laravel_workflow/database-sqlite", "laravel_schedule/database-sqlite", "laravel_feature/database-sqlite"]
 ## PostgreSQL database connections.
-database-postgres = ["database", "sqlx/postgres", "laravel_core/database-postgres", "laravel_database/database-postgres", "laravel_feature/database-postgres", "laravel_http/database-postgres", "laravel_notifications/database-postgres", "laravel_queue/database-postgres", "laravel_schedule/database-postgres", "laravel_workflow/database-postgres"]
+database-postgres = ["database", "sqlx/postgres", "laravel_core/database-postgres", "laravel_database/database-postgres", "laravel_cache/database-postgres", "laravel_http/database-postgres", "laravel_queue/database-postgres", "laravel_events/database-postgres", "laravel_notifications/database-postgres", "laravel_workflow/database-postgres", "laravel_schedule/database-postgres", "laravel_feature/database-postgres"]
 ## MySQL and MariaDB database connections.
-database-mysql = ["database", "sqlx/mysql", "laravel_core/database-mysql", "laravel_database/database-mysql", "laravel_feature/database-mysql", "laravel_http/database-mysql", "laravel_notifications/database-mysql", "laravel_queue/database-mysql", "laravel_schedule/database-mysql", "laravel_workflow/database-mysql"]
+database-mysql = ["database", "sqlx/mysql", "laravel_core/database-mysql", "laravel_database/database-mysql", "laravel_cache/database-mysql", "laravel_http/database-mysql", "laravel_queue/database-mysql", "laravel_events/database-mysql", "laravel_notifications/database-mysql", "laravel_workflow/database-mysql", "laravel_schedule/database-mysql", "laravel_feature/database-mysql"]
 ## Named, lazy Redis connections: `laravel::redis`, and the `redis` cache store, session driver and queue driver.
-redis = ["dep:redis", "laravel_core/redis", "laravel_http/redis", "laravel_queue/redis"]
+redis = ["dep:redis", "laravel_core/redis", "laravel_cache/redis", "laravel_http/redis", "laravel_queue/redis"]
 ## Queue connections on Amazon SQS and Laravel Cloud's managed queues: the `sqs` and `cloud` queue drivers.
-sqs = ["dep:aws-config", "dep:aws-sdk-sqs", "dep:aws-smithy-http-client", "laravel_notifications/sqs", "laravel_queue/sqs"]
+sqs = ["dep:aws-config", "dep:aws-sdk-sqs", "dep:aws-smithy-http-client", "laravel_queue/sqs", "laravel_notifications/sqs"]
 ## Sending email through Amazon SES: the `ses` mail transport.
-ses = ["dep:aws-config", "dep:aws-sdk-sesv2", "dep:aws-smithy-http-client", "laravel_notifications/ses", "laravel_queue/ses"]
+ses = ["dep:aws-config", "dep:aws-sdk-sesv2", "dep:aws-smithy-http-client", "laravel_queue/ses", "laravel_notifications/ses"]
 ## Export traces to OpenTelemetry over OTLP, configured by the standard `OTEL_*` variables.
-opentelemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "laravel_core/opentelemetry", "laravel_http/opentelemetry", "laravel_queue/opentelemetry"]
+opentelemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "laravel_core/opentelemetry", "laravel_client/opentelemetry", "laravel_http/opentelemetry", "laravel_queue/opentelemetry"]
 
 [dependencies]
 laravel_feature = { package = "laravel-rust-feature", path = "crates/feature", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_schedule = { package = "laravel-rust-schedule", path = "crates/schedule", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_workflow = { package = "laravel-rust-workflow", path = "crates/workflow", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_notifications = { package = "laravel-rust-notifications", path = "crates/notifications", version = "0.1.0", registry = "pilot", default-features = false }
+laravel_events = { package = "laravel-rust-events", path = "crates/events", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_queue = { package = "laravel-rust-queue", path = "crates/queue", version = "0.1.0", registry = "pilot", default-features = false }
-laravel_console = { package = "laravel-rust-console", path = "crates/console", version = "0.1.0", registry = "pilot", default-features = false }
-laravel_database = { package = "laravel-rust-database", path = "crates/database", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_http = { package = "laravel-rust-http", path = "crates/http", version = "0.1.0", registry = "pilot", default-features = false }
+laravel_client = { package = "laravel-rust-client", path = "crates/client", version = "0.1.0", registry = "pilot", default-features = false }
+laravel_cache = { package = "laravel-rust-cache", path = "crates/cache", version = "0.1.0", registry = "pilot", default-features = false }
+laravel_database = { package = "laravel-rust-database", path = "crates/database", version = "0.1.0", registry = "pilot", default-features = false }
+laravel_console = { package = "laravel-rust-console", path = "crates/console", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_core = { package = "laravel-rust-core", path = "crates/core", version = "0.1.0", registry = "pilot", default-features = false }
 aes = "0.9"
 aes-gcm = "0.11"

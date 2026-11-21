@@ -9,14 +9,12 @@ extern crate self as laravel;
 
 pub mod auth;
 pub mod broadcast;
-pub mod cache;
 pub mod cookie;
 pub mod exceptions;
 pub mod head;
 pub mod http;
 #[cfg(feature = "inertia")]
 pub mod inertia;
-pub mod rate_limit;
 pub mod routing;
 pub mod session;
 pub mod storage;
@@ -25,6 +23,10 @@ pub mod validation;
 pub mod view;
 
 pub use axum;
+#[doc(hidden)]
+pub use laravel_cache::cache;
+#[doc(hidden)]
+pub use laravel_cache::rate_limit;
 #[doc(hidden)]
 pub use laravel_core::*;
 

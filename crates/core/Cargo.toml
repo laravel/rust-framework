@@ -16,12 +16,12 @@ doc = false
 
 [features]
 database = ["dep:sqlx"]
-database-sqlite = ["database", "sqlx/sqlite"]
-database-postgres = ["database", "sqlx/postgres"]
 database-mysql = ["database", "sqlx/mysql"]
+database-postgres = ["database", "sqlx/postgres"]
+database-sqlite = ["database", "sqlx/sqlite"]
 inertia = []
-redis = ["dep:redis"]
 opentelemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:tracing-opentelemetry"]
+redis = ["dep:redis"]
 
 [dependencies]
 aes = "0.9"

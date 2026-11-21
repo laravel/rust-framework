@@ -3,8 +3,6 @@ use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
 
-use crate::http::UploadedFile;
-
 /// A file to [attach](super::PendingRequest::attach) to a request, sent in a multipart form.
 /// The test client's [`attach`](crate::testing::TestRequest::attach) takes one too.
 ///
@@ -141,34 +139,6 @@ impl Attachment {
                 .essence_str()
                 .to_owned()
         })
-    }
-}
-
-/// A file the application received, streamed from where it was uploaded to. It's sent with its
-/// original name, and with the content type its bytes show, when they're recognized.
-///
-/// ```no_run
-/// use laravel::OrAbort;
-/// use laravel::http::{Request, client};
-///
-/// async fn store(request: Request) -> laravel::Result<&'static str> {
-///     let photo = request.file("photo").or_abort(422)?;
-///
-///     client::post("https://example.com/photos")
-///         .attach("photo", photo)
-///         .ensure_successful()
-///         .await?;
-///
-///     Ok("stored")
-/// }
-/// ```
-impl From<&UploadedFile> for Attachment {
-    fn from(file: &UploadedFile) -> Self {
-        Self {
-            file_name: file.client_name().to_owned(),
-            mime: file.content_type().map(str::to_owned),
-            source: Source::Path(file.path().to_owned()),
-        }
     }
 }
 

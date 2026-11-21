@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use super::{ConnectionError, Error, InvalidRequest, Request, Response};
 use crate::context::Context;
-use crate::http::IntoStatusCode;
+use crate::http::status::IntoStatusCode;
 use crate::str::Str;
 use crate::testing::fake_stack::{FakeGuard, FakeStack};
 

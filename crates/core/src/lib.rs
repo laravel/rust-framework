@@ -22,6 +22,8 @@ pub mod embed;
 #[doc(hidden)]
 pub mod error;
 #[doc(hidden)]
+pub mod event;
+#[doc(hidden)]
 pub mod exceptions;
 #[doc(hidden)]
 pub mod foundation;

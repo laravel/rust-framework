@@ -15,21 +15,24 @@ name = "laravel"
 doc = false
 
 [features]
-database = ["laravel_core/database", "laravel_database/database", "laravel_http/database", "laravel_queue/database"]
-database-mysql = ["database", "laravel_core/database-mysql", "laravel_database/database-mysql", "laravel_http/database-mysql", "laravel_queue/database-mysql"]
-database-postgres = ["database", "laravel_core/database-postgres", "laravel_database/database-postgres", "laravel_http/database-postgres", "laravel_queue/database-postgres"]
-database-sqlite = ["database", "laravel_core/database-sqlite", "laravel_database/database-sqlite", "laravel_http/database-sqlite", "laravel_queue/database-sqlite"]
-inertia = ["laravel_core/inertia", "laravel_database/inertia", "laravel_http/inertia", "laravel_queue/inertia"]
+database = ["laravel_core/database", "laravel_database/database", "laravel_cache/database", "laravel_http/database", "laravel_queue/database", "laravel_events/database"]
+database-mysql = ["database", "laravel_core/database-mysql", "laravel_database/database-mysql", "laravel_cache/database-mysql", "laravel_http/database-mysql", "laravel_queue/database-mysql", "laravel_events/database-mysql"]
+database-postgres = ["database", "laravel_core/database-postgres", "laravel_database/database-postgres", "laravel_cache/database-postgres", "laravel_http/database-postgres", "laravel_queue/database-postgres", "laravel_events/database-postgres"]
+database-sqlite = ["database", "laravel_core/database-sqlite", "laravel_database/database-sqlite", "laravel_cache/database-sqlite", "laravel_http/database-sqlite", "laravel_queue/database-sqlite", "laravel_events/database-sqlite"]
+inertia = ["laravel_core/inertia", "laravel_database/inertia", "laravel_http/inertia", "laravel_queue/inertia", "laravel_events/inertia"]
 s3 = ["dep:aws-config", "dep:aws-smithy-http-client", "laravel_http/s3", "laravel_queue/s3"]
 ses = ["dep:aws-config", "dep:aws-sdk-sesv2", "dep:aws-smithy-http-client", "laravel_queue/ses"]
 sqs = ["dep:aws-config", "dep:aws-smithy-http-client", "laravel_queue/sqs"]
 
 [dependencies]
 laravel_core = { package = "laravel-rust-core", path = "../core", version = "0.1.0", registry = "pilot", default-features = false }
-laravel_database = { package = "laravel-rust-database", path = "../database", version = "0.1.0", registry = "pilot", default-features = false }
-laravel_http = { package = "laravel-rust-http", path = "../http", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_console = { package = "laravel-rust-console", path = "../console", version = "0.1.0", registry = "pilot", default-features = false }
+laravel_database = { package = "laravel-rust-database", path = "../database", version = "0.1.0", registry = "pilot", default-features = false }
+laravel_cache = { package = "laravel-rust-cache", path = "../cache", version = "0.1.0", registry = "pilot", default-features = false }
+laravel_client = { package = "laravel-rust-client", path = "../client", version = "0.1.0", registry = "pilot", default-features = false }
+laravel_http = { package = "laravel-rust-http", path = "../http", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_queue = { package = "laravel-rust-queue", path = "../queue", version = "0.1.0", registry = "pilot", default-features = false }
+laravel_events = { package = "laravel-rust-events", path = "../events", version = "0.1.0", registry = "pilot", default-features = false }
 anyhow = "1"
 aws-config = { version = "1.13", optional = true, default-features = false, features = ["rt-tokio", "credentials-process", "sso"] }
 aws-sdk-sesv2 = { version = "1.143", optional = true, default-features = false, features = ["rt-tokio"] }

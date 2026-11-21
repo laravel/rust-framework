@@ -93,11 +93,13 @@ impl Limit {
         Self { max, millis }
     }
 
-    pub(crate) const fn max(self) -> u32 {
+    #[doc(hidden)]
+    pub const fn max(self) -> u32 {
         self.max
     }
 
-    pub(crate) const fn millis(self) -> u64 {
+    #[doc(hidden)]
+    pub const fn millis(self) -> u64 {
         self.millis
     }
 }
@@ -149,7 +151,8 @@ impl TooManyAttempts {
     }
 
     /// The headers of the error's response.
-    pub(crate) fn headers(&self) -> HeaderMap {
+    #[doc(hidden)]
+    pub fn headers(&self) -> HeaderMap {
         let seconds = self.retry_after.as_millis().div_ceil(1_000).max(1);
         let now = crate::clock::system_now()
             .duration_since(UNIX_EPOCH)
@@ -253,7 +256,8 @@ const TRIES: u32 = 100;
 /// `span / max`. The cache keeps the time at which the bucket will be full again, in nanoseconds
 /// since the Unix epoch, as the generic cell rate algorithm (GCRA) does. A key without a value
 /// has a full bucket.
-pub(crate) struct Bucket {
+#[derive(Debug)]
+pub struct Bucket {
     key: String,
     rate: Rate,
 }
@@ -270,7 +274,7 @@ enum Take {
 }
 
 impl Bucket {
-    pub(crate) fn new(key: &str, limit: Limit) -> Self {
+    pub fn new(key: &str, limit: Limit) -> Self {
         Self {
             key: cache_key(key),
             rate: Rate::of(limit),
@@ -279,7 +283,7 @@ impl Bucket {
 
     /// Take an attempt from the bucket when it's within the limit, and return the bucket, so the
     /// caller can [give the attempt back](Self::give_back).
-    pub(crate) async fn attempt(self) -> Result<Result<(Quota, Self), TooManyAttempts>> {
+    pub async fn attempt(self) -> Result<Result<(Quota, Self), TooManyAttempts>> {
         Ok(self.take(Take::IfAllowed).await?.map(|quota| (quota, self)))
     }
 
@@ -323,7 +327,7 @@ impl Bucket {
     }
 
     /// Give back an attempt that [`attempt`](Self::attempt) took.
-    pub(crate) async fn give_back(&self) -> Result<()> {
+    pub async fn give_back(&self) -> Result<()> {
         let cache = cache::manager().default_store()?;
 
         for lost in 0..TRIES {
