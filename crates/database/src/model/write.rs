@@ -5,8 +5,9 @@ use std::borrow::{Borrow, Cow};
 use std::marker::PhantomData;
 use std::panic::Location;
 
+use super::Entries;
 use super::create::{CreateBuilder, IntoCreate, IntoRow, PASS_PARENTS};
-use super::lifecycle::{Deleted, Draft, Entries, fire};
+use super::lifecycle::{Deleted, Draft, fire};
 use super::query::{__query, key_is, query_of, table_of};
 use super::update::Updates;
 use super::{Column, ColumnsOf, Model};

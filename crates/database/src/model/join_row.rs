@@ -12,8 +12,9 @@ use futures_util::TryStreamExt;
 use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
+use super::Loader;
 use super::query::key_is;
-use super::relation::{Loader, load_all};
+use super::relation::load_all;
 use super::{Column, Model, ModelNotFound};
 use crate::Result;
 use crate::db::{AnyRow, Builder, Expr, FromRow, IntoExpr, Selection, Values, col};

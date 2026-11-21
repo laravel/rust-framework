@@ -181,7 +181,7 @@ pub const fn __prefixed_names<const N: usize>(bytes: &'static [u8], prefix: &str
 #[macro_export]
 macro_rules! __column_names {
     ($prefix:literal, $columns:ty) => {{
-        const NAMES: &[&str] = <$columns as $crate::db::Embed>::__NAMES;
+        const NAMES: &[&str] = <$columns as $crate::model::Embed>::__NAMES;
         const LENGTH: usize = $crate::model::__prefixed_len($prefix, NAMES);
         const BYTES: [u8; LENGTH] = $crate::model::__prefixed_bytes::<LENGTH>($prefix, NAMES);
         const STORED: &[u8] = &BYTES;

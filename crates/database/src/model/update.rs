@@ -452,7 +452,7 @@ pub async fn save<M: Model>(
         .updated_at
         .filter(|stamp| !changes.changed_by(model, stamp.name))
         .map(|stamp| {
-            let now = super::now();
+            let now = super::Timestamps::now();
             (stamp.set)(model, now);
             (stamp.name, now)
         });

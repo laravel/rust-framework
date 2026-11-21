@@ -1,14 +1,10 @@
 //! What runs around a model's writes: hooks and events.
 
-use std::any::Any;
 use std::fmt;
-use std::marker::PhantomData;
-use std::panic::Location;
-use std::sync::Arc;
 
-use super::{Column, Model};
+use super::{Column, Entries, Model};
 use crate::Result;
-use crate::db::{Expr, IntoExpr, Value, Values};
+use crate::db::{IntoExpr, Value, Values};
 use futures_util::future::BoxFuture;
 
 /// Code that runs before a model's writes.
@@ -97,24 +93,13 @@ pub trait Hooks: Sized + Send + Sync + 'static {
 /// model is created through a relation, such as `user.posts().create()`.
 pub struct Draft<M>(Entries<M>);
 
-/// Values for columns, by name, such as the foreign key that `create` through a relation sets.
-pub(crate) struct Entries<M>(Vec<Entry<M>>);
-
-struct Entry<M> {
-    column: &'static str,
-    /// The Rust value, which `Draft::get` reads, or `()` when only the expression is known.
-    value: Arc<dyn Any + Send + Sync>,
-    expr: Expr,
-    model: PhantomData<fn() -> M>,
-}
-
 impl<M> Draft<M> {
     /// The value the insert gives `column`, or `None` when it doesn't insert the column. A value
     /// from a find-or-create's condition counts when a typed column compared it, as in
     /// `User::email.eq(email)`, and not when `col(..)` or `db::raw!` did.
     #[must_use]
     pub fn get<T: 'static>(&self, column: Column<M, T>) -> Option<&T> {
-        self.0.find(column.name()).and_then(|entry| entry.value.downcast_ref())
+        self.0.value(column.name())
     }
 
     /// Insert `value` into `column`, replacing a value the draft already has.
@@ -126,137 +111,12 @@ impl<M> Draft<M> {
     }
 
     pub(crate) fn values(&self) -> Values {
-        self.0.0.iter().fold(Values::new(), |values, entry| {
-            values.set(entry.column, entry.expr.clone())
-        })
+        self.0.values()
     }
 
     /// Set each column of `entries`, replacing a column the draft already has.
     pub(crate) fn merge(&mut self, entries: Entries<M>) {
         self.0.extend(entries);
-    }
-}
-
-impl<M> Entries<M> {
-    pub(crate) fn put<T: IntoExpr + Clone + Send + Sync + 'static>(&mut self, column: &'static str, value: T) {
-        self.insert(Entry {
-            column,
-            expr: value.clone().into_expr(),
-            value: Arc::new(value),
-            model: PhantomData,
-        });
-    }
-
-    /// Set `column` to `expr`, with `value`, its Rust value, when it's known.
-    pub(crate) fn put_expr(&mut self, column: &'static str, expr: Expr, value: Option<Arc<dyn Any + Send + Sync>>) {
-        self.insert(Entry {
-            column,
-            value: value.unwrap_or_else(|| Arc::new(())),
-            expr,
-            model: PhantomData,
-        });
-    }
-
-    /// Set each column of `entries`, replacing a column these entries already have.
-    pub(crate) fn extend(&mut self, entries: Self) {
-        for entry in entries.0 {
-            self.insert(entry);
-        }
-    }
-
-    /// Whether these entries set `column`.
-    pub(crate) fn has(&self, column: &str) -> bool {
-        self.find(column).is_some()
-    }
-
-    fn find(&self, column: &str) -> Option<&Entry<M>> {
-        self.0.iter().find(|entry| entry.column == column)
-    }
-
-    fn insert(&mut self, entry: Entry<M>) {
-        match self.0.iter_mut().find(|existing| existing.column == entry.column) {
-            Some(existing) => *existing = entry,
-            None => self.0.push(entry),
-        }
-    }
-}
-
-/// What a create through a query sets: the columns of the relation the query belongs to, such as
-/// its foreign key, or nothing, because the query is a through relation's, which only reads.
-pub(crate) enum Creates<M> {
-    Sets(Entries<M>),
-    /// The query of `relation`, a `#[has_many_through]` or `#[has_one_through]` relation, whose
-    /// rows a create through `create_through`, the intermediate model's relation, sets up.
-    ReadOnly {
-        relation: &'static str,
-        create_through: &'static str,
-    },
-}
-
-impl<M> Creates<M> {
-    /// Add what `other` sets, replacing a column these already set. A through relation's query
-    /// can't create, whatever else it sets.
-    pub(crate) fn extend(&mut self, other: Self) {
-        match other {
-            Self::Sets(other) => {
-                if let Self::Sets(entries) = self {
-                    entries.extend(other);
-                }
-            }
-            read_only @ Self::ReadOnly { .. } => *self = read_only,
-        }
-    }
-
-    /// Whether a create through the query sets `column`.
-    pub(crate) fn has(&self, column: &str) -> bool {
-        matches!(self, Self::Sets(entries) if entries.has(column))
-    }
-
-    /// The columns to set.
-    ///
-    /// # Errors
-    /// Fails for a through relation's query, naming the relation that creates its rows.
-    pub(crate) fn columns(self, location: &'static Location<'static>) -> crate::Result<Entries<M>> {
-        match self {
-            Self::Sets(entries) => Ok(entries),
-            Self::ReadOnly {
-                relation,
-                create_through,
-            } => {
-                let message = format!("`{relation}` only reads, so it can't create; create through `{create_through}`");
-                Err(crate::error::fail(message).at(location))
-            }
-        }
-    }
-}
-
-impl<M> Default for Creates<M> {
-    fn default() -> Self {
-        Self::Sets(Entries::default())
-    }
-}
-
-impl<M> Clone for Creates<M> {
-    fn clone(&self) -> Self {
-        match self {
-            Self::Sets(entries) => Self::Sets(entries.clone()),
-            Self::ReadOnly {
-                relation,
-                create_through,
-            } => Self::ReadOnly {
-                relation,
-                create_through,
-            },
-        }
-    }
-}
-
-impl<M> fmt::Debug for Creates<M> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Sets(entries) => entries.fmt(formatter),
-            Self::ReadOnly { relation, .. } => formatter.debug_tuple("ReadOnly").field(relation).finish(),
-        }
     }
 }
 
@@ -266,40 +126,9 @@ impl<M> Default for Draft<M> {
     }
 }
 
-impl<M> Default for Entries<M> {
-    fn default() -> Self {
-        Self(Vec::new())
-    }
-}
-
-impl<M> Clone for Entries<M> {
-    fn clone(&self) -> Self {
-        Self(
-            self.0
-                .iter()
-                .map(|entry| Entry {
-                    column: entry.column,
-                    value: Arc::clone(&entry.value),
-                    expr: entry.expr.clone(),
-                    model: PhantomData,
-                })
-                .collect(),
-        )
-    }
-}
-
 impl<M> fmt::Debug for Draft<M> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
-    }
-}
-
-impl<M> fmt::Debug for Entries<M> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_list()
-            .entries(self.0.iter().map(|entry| entry.column))
-            .finish()
     }
 }
 

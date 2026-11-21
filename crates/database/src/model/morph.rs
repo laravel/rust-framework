@@ -14,10 +14,11 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::Loader;
 use super::join_row::JoinRow;
 use super::loaded::{Aggregates, RelationKeys, deserialize_entries, not_loaded, serialize_entries};
 use super::query::{__Connection, __query};
-use super::relation::{__RelationMethod, CHUNK, IntoEager, IntoHas, Loader, RelatedQuery, add, correlated, load_all};
+use super::relation::{__RelationMethod, CHUNK, IntoEager, IntoHas, RelatedQuery, add, correlated, load_all};
 use super::{Column, ForeignKey, Model, ModelKey};
 use crate::Result;
 use crate::db::{AnyRow, Builder, Condition, Decode, IntoCondition, IntoExpr, Nullable, Value};

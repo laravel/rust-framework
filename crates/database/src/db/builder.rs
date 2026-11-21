@@ -3,6 +3,7 @@
 mod compile;
 mod execute;
 mod expr;
+mod model;
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -10,7 +11,6 @@ use std::panic::Location;
 use std::sync::Arc;
 
 use super::AnyConnection;
-use crate::model::{Creates, Loader, Timestamps};
 
 pub use self::compile::Sql;
 pub(crate) use self::compile::{Fragment, Parameters, render, search_language, sql_name};
@@ -20,6 +20,7 @@ pub use self::expr::{
     OrderColumn, Raw, Search, Selection, Source, Values, Vector, all, any, col, excluded, exists, expr, random, search,
     vector,
 };
+pub(crate) use self::model::{Creates, Entries, Loader, Timestamps};
 
 pub(crate) use self::expr::{ColumnName, ExprKind, Requalify, SourceKind, row_number};
 

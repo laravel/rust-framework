@@ -221,7 +221,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         let own = columns.len();
         let counts = embeds
             .iter()
-            .map(|Embed { ty, .. }| quote!(<#ty as ::laravel::db::Embed>::__NAMES.len()));
+            .map(|Embed { ty, .. }| quote!(<#ty as ::laravel::model::Embed>::__NAMES.len()));
         quote!(&::laravel::model::__concat_fields::<Self, { #own #(+ #counts)* }>(&[#(#parts),*]))
     };
     let created_at = stamp(&columns, "created_at");
@@ -236,7 +236,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         .chain(embeds.iter().map(|embed| {
             let Embed { ident, ty, .. } = embed;
             let names = embed.names();
-            quote_spanned!(ty.span()=> #ident: <#ty as ::laravel::db::Embed>::__decode(__laravel_row, Self::#names)?)
+            quote_spanned!(ty.span()=> #ident: <#ty as ::laravel::model::Embed>::__decode(__laravel_row, Self::#names)?)
         }))
         .chain(relations.iter().map(|relation| relation.unloaded(name)))
         .chain([quote!(__connection: ::core::default::Default::default())]);
@@ -417,7 +417,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             const #names: &'static [&'static str] = ::laravel::__column_names!(#prefix, #ty);
             #[doc = #doc]
             #[expect(non_upper_case_globals, reason = "a column's constant is named after its field")]
-            #vis const #ident: <#ty as ::laravel::db::Embed>::Of<Self> =
+            #vis const #ident: <#ty as ::laravel::model::Embed>::Of<Self> =
                 <#ty>::__columns::<Self, #embedded>(#table, Self::#names);
         };
         let access = quote_spanned! {ty.span()=>

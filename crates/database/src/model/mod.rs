@@ -27,8 +27,9 @@ use std::hash::Hash;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::db::{Decode, FromRow, IntoExpr, Value, Values};
-use crate::time::{RoundMode, Timestamp, TimestampRound, Unit};
+pub(crate) use crate::db::{Creates, Entries, Loader, Timestamps};
+use crate::db::{Decode, FromRow, IntoExpr, Value};
+use crate::time::Timestamp;
 
 pub use self::aggregate::{Numeric, Ordered, RelationCount};
 #[doc(hidden)]
@@ -39,7 +40,7 @@ pub use self::create::{__Related, __create_many, __require_columns, CreateBuilde
 pub use self::create::{CreateMany, IntoCreate, IntoParent, IntoRow, Replica};
 #[doc(hidden)]
 pub use self::embed::{
-    __Embed, __Embedded, __concat_fields, __prefixed_bytes, __prefixed_len, __prefixed_names, ColumnsOf,
+    __Embed, __Embedded, __concat_fields, __prefixed_bytes, __prefixed_len, __prefixed_names, ColumnsOf, Embed,
 };
 #[doc(hidden)]
 pub use self::factory::Factories;
@@ -51,7 +52,6 @@ pub use self::join_row::{IntoJoinValue, JoinRow, JoinValues, Joined, JoinedQuery
 #[doc(hidden)]
 pub use self::join_row::{JoinColumn, JoinItem};
 pub use self::lifecycle::{Change, Changes, Created, Deleted, Draft, Hooks, Updated, without_events};
-pub(crate) use self::lifecycle::{Creates, Entries};
 pub use self::loaded::{
     BelongsTo, BelongsToMany, HasMany, HasManyThrough, HasOne, HasOneThrough, MorphMany, MorphOne, MorphToMany,
     MorphedByMany,
@@ -76,7 +76,6 @@ pub use self::query::{__Connection, __is, __query};
 pub use self::queued::__Models;
 #[doc(hidden)]
 pub use self::relation::__Counts;
-pub(crate) use self::relation::Loader;
 #[doc(hidden)]
 pub use self::relation::{
     __BelongsTo, __Has, __HasMany, __PicksOrOwns, __Reaches, __ReachesRows, __RelationMethod, __hop, __load,
@@ -196,63 +195,13 @@ pub struct Stamp<M> {
     pub set: fn(&mut M, Timestamp),
 }
 
-/// The time that writes set timestamp columns to: now, truncated to whole seconds, the precision of
-/// the columns that `timestamps()` defines.
-pub(crate) fn now() -> Timestamp {
-    let now = crate::now().timestamp();
-    now.round(TimestampRound::new().smallest(Unit::Second).mode(RoundMode::Trunc))
-        .expect("truncating a timestamp to seconds stays in range")
-}
-
-/// The timestamp columns of a model's table, which inserts and the model's query writes set.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Timestamps {
-    created_at: Option<&'static str>,
-    updated_at: Option<&'static str>,
-}
-
 impl Timestamps {
+    /// The timestamp columns of a model's table.
     pub(crate) fn of<M: Model>() -> Self {
-        Self {
-            created_at: M::META.created_at.map(|stamp| stamp.name),
-            updated_at: M::META.updated_at.map(|stamp| stamp.name),
-        }
-    }
-
-    /// Set each timestamp of each row to now, unless the row sets it.
-    pub(crate) fn inserting(self, rows: &mut [Values]) {
-        let columns = [self.created_at, self.updated_at];
-        if columns.iter().all(Option::is_none) {
-            return;
-        }
-
-        let now = now();
-        for row in rows {
-            for column in columns.into_iter().flatten() {
-                if row.get(column).is_none() {
-                    *row = std::mem::take(row).set(column, now);
-                }
-            }
-        }
-    }
-
-    /// Set `updated_at` to now, unless `values` sets it.
-    pub(crate) fn updating(self, values: &mut Values) {
-        if let Some(column) = self.updated_at
-            && values.get(column).is_none()
-        {
-            *values = std::mem::take(values).set(column, now());
-        }
-    }
-
-    /// Set `updated_at` to the inserted row's value when an upsert updates a row, unless `updates`
-    /// sets it.
-    pub(crate) fn upserting(self, updates: &mut Values) {
-        if let Some(column) = self.updated_at
-            && updates.get(column).is_none()
-        {
-            *updates = std::mem::take(updates).set(column, crate::db::excluded(column));
-        }
+        Self::new(
+            M::META.created_at.map(|stamp| stamp.name),
+            M::META.updated_at.map(|stamp| stamp.name),
+        )
     }
 }
 

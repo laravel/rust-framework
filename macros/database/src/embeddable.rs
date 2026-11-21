@@ -120,7 +120,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             }
         }
 
-        impl ::laravel::db::Embed for #name {
+        impl ::laravel::model::Embed for #name {
             type Of<M: 'static> = #columns<M>;
 
             const __NAMES: &'static [&'static str] = &[#(#names),*];

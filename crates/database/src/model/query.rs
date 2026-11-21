@@ -8,7 +8,8 @@ use futures_util::TryStreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 
-use super::relation::{Loader, load_all};
+use super::Loader;
+use super::relation::load_all;
 use super::{Column, Model, ModelNotFound, QueryTable, Timestamps};
 use crate::Result;
 use crate::db::{Builder, ColumnName, Condition, Decode, ExprKind, IntoExpr, col};

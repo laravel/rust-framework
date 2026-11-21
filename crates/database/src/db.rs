@@ -44,6 +44,7 @@ pub use self::builder::{
     Source, Sql, Values, Vector, all, any, col, excluded, exists, expr, random, search, sub, table, vector,
 };
 pub(crate) use self::builder::{ColumnName, ExprKind, On, Requalify, SourceKind, row_number};
+pub(crate) use self::builder::{Creates, Entries, Loader, Timestamps};
 pub use self::callbacks::{AfterCommitError, after_commit};
 pub use self::connection::Connection;
 pub use self::diagnostics::{Binding, QueryError, QueryInfo, is_lost_connection, is_unique_violation};
@@ -63,8 +64,7 @@ pub use self::query::{Query, ResultSet};
 pub use self::seeders::{__Seeder, __seed, Seeders};
 pub use self::transaction::Transaction;
 pub use crate::__db_values as values;
-pub use crate::model::embed::Embed;
-/// Derive [`Embed`] for a struct whose fields are columns of a model's table, such as a `Money`
+/// Derive [`Embed`](crate::model::Embed) for a struct whose fields are columns of a model's table, such as a `Money`
 /// stored in `amount` and `currency`, so a model field marked `#[embed]` holds it.
 ///
 /// ```no_run

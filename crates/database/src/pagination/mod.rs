@@ -15,6 +15,8 @@ use crate::context::{Context, Internals};
 
 #[cfg(feature = "database")]
 mod cursor;
+#[cfg(feature = "database")]
+mod query;
 
 #[cfg(feature = "database")]
 pub(crate) use self::cursor::cursor_paginate;

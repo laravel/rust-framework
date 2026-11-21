@@ -17,7 +17,7 @@ use super::loaded::Slot;
 use super::morph::{JoinMorphPath, MorphPair, MorphType, Variant, fill_morph};
 use super::query::__query;
 use super::write::attributes;
-use super::{Column, CreateBuilder, Creates, Entries, ManyToMany, Model, Parent, QueryTable};
+use super::{Column, CreateBuilder, Creates, Entries, Loader, ManyToMany, Model, Parent, QueryTable};
 use crate::Result;
 use crate::db::identifier::TableName;
 use crate::db::{AnyRow, Builder, Condition, Decode, Expr, FromRow, IntoCondition, IntoExpr, Requalify, Source};
@@ -535,23 +535,6 @@ tuple_eager!(A a, B b, C c, D d, E e);
 tuple_eager!(A a, B b, C c, D d, E e, F f);
 tuple_eager!(A a, B b, C c, D d, E e, F f, G g);
 tuple_eager!(A a, B b, C c, D d, E e, F f, G g, H h);
-
-/// Puts what one `with` or `with_count` asked for into the models a query returned.
-pub(crate) trait Loader<M>: Send + Sync {
-    fn load<'a>(&'a self, models: &'a mut [&mut M], location: &'static Location<'static>) -> BoxFuture<'a, Result<()>>;
-
-    /// What `load` puts into the models, put only into the models that don't hold it yet.
-    fn load_missing<'a>(
-        &'a self,
-        models: &'a mut [&mut M],
-        location: &'static Location<'static>,
-    ) -> BoxFuture<'a, Result<()>>;
-
-    /// One loader that does what this loader and `later` do, when both load the same relation.
-    fn merge(&self, later: &dyn Loader<M>) -> Option<Arc<dyn Loader<M>>>;
-
-    fn as_any(&self) -> &dyn Any;
-}
 
 /// Add `loader` to `loaders`, merged into an earlier loader of the same relation.
 pub(super) fn add<M>(loaders: &mut Vec<Arc<dyn Loader<M>>>, loader: Arc<dyn Loader<M>>) {

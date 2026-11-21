@@ -217,10 +217,7 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
 
     /// The join row's timestamp columns, which inserts and updates set when the values don't.
     const fn timestamps(&self) -> Timestamps {
-        Timestamps {
-            created_at: self.table.created_at,
-            updated_at: self.table.updated_at,
-        }
+        Timestamps::new(self.table.created_at, self.table.updated_at)
     }
 
     /// Delete the join rows of `related`, and return how many were deleted.

@@ -55,6 +55,10 @@ pub use laravel_database::db::{
     random, raw, schema, search, seeder, sqlx, sub, table, transaction, transaction_with_attempts, using_connection,
     vector,
 };
+/// A struct whose fields are columns of a model's table. The model layer defines it, and it's named here beside
+/// its derive.
+#[doc(inline)]
+pub use laravel_database::model::Embed;
 
 /// Compile a directory of migrations into the binary, returning [`Migrations`].
 ///

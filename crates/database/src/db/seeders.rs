@@ -131,17 +131,10 @@ pub struct Finished {
     pub failed: bool,
 }
 
-/// Run a seeder's body once per run, muting model events if it asked to. Outside a run, such as when
+/// Run a seeder's body once per run. Outside a run, such as when
 /// a command calls a seeder, the body runs every time.
 #[doc(hidden)]
-pub async fn __seed(name: &'static str, without_events: bool, body: impl Future<Output = Result<()>>) -> Result<()> {
-    let body = async {
-        if without_events {
-            crate::model::without_events(body).await
-        } else {
-            body.await
-        }
-    };
+pub async fn __seed(name: &'static str, body: impl Future<Output = Result<()>>) -> Result<()> {
     let Ok(run) = RUN.try_with(Arc::clone) else {
         return body.await;
     };
