@@ -31,6 +31,7 @@
 mod fake;
 mod providers;
 
+use crate::session::SessionInternals as _;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::LazyLock;
@@ -45,9 +46,10 @@ use url::Url;
 pub(crate) use self::fake::Fakes;
 pub use self::fake::{FakeUser, SocialFake, fake};
 use crate::config::social::{Credentials, Social};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::http::Redirect;
 use crate::http::client::Client;
+use crate::session::Session;
 use crate::time::Timestamp;
 
 static CLIENT: LazyLock<Client> = LazyLock::new(Client::for_provider);
@@ -141,6 +143,21 @@ pub struct Token {
     pub expires_at: Option<Timestamp>,
     /// The scopes the provider granted.
     pub scopes: Vec<String>,
+}
+
+#[cfg(feature = "database")]
+impl crate::crypt::Encryptable for Token {
+    fn __encrypt(&self, encrypter: &crate::crypt::Encrypter) -> crate::Result<String> {
+        crate::crypt::__encrypt_json(self, encrypter)
+    }
+
+    fn __decrypt(payload: &str, encrypter: &crate::crypt::Encrypter) -> crate::Result<(Self, bool)> {
+        crate::crypt::__decrypt_json(payload, encrypter)
+    }
+
+    fn __same(&self, other: &Self) -> bool {
+        crate::crypt::__same_json(self, other)
+    }
 }
 
 impl fmt::Debug for Token {
@@ -271,8 +288,8 @@ impl PendingRedirect {
         }
 
         let social = &context.config().social;
-        let credentials = social.credentials(provider).ok_or_else(|| not_configured(provider))?;
-        let session = context.session().ok_or_else(|| {
+        let credentials = credentials(social, provider).ok_or_else(|| not_configured(provider))?;
+        let session = Session::of(&context).ok_or_else(|| {
             crate::error::fail("social login needs a session: use it in routes of the `web` group, which start one")
         })?;
         let login = PendingLogin {
@@ -312,7 +329,7 @@ impl PendingRedirect {
 /// follow a redirect to another site, so it gets a `409` with `X-Inertia-Location`, which Inertia's
 /// client answers with a full page load.
 fn leave_for(context: &Context, url: String) -> Redirect {
-    if context.is_inertia_visit() {
+    if context.request().is_some_and(|request| request.is_inertia_visit()) {
         return Redirect::to(url.clone())
             .status(409)
             .with_header("x-inertia-location", url);
@@ -342,10 +359,7 @@ pub async fn user(provider: Provider) -> Result<User, Error> {
     }
 
     let config = context.config();
-    let credentials = config
-        .social
-        .credentials(provider)
-        .ok_or_else(|| not_configured(provider))?;
+    let credentials = credentials(&config.social, provider).ok_or_else(|| not_configured(provider))?;
     let (login, code) = callback(&context, provider)?;
 
     let response = exchange(provider, &config.social, credentials, &login, &code).await?;
@@ -355,12 +369,14 @@ pub async fn user(provider: Provider) -> Result<User, Error> {
 /// Check the callback's query against the session's pending login, which it pulls so each state
 /// works once, and return the login with the callback's code.
 fn callback(context: &Context, provider: Provider) -> Result<(PendingLogin, String), Error> {
-    let Some(session) = context.session() else {
+    let Some(session) = Session::of(context) else {
         panic!("social login needs a session: use it in routes of the `web` group, which start one");
     };
     let login: Option<PendingLogin> = session.pull(&session_key(provider));
-    let query: HashMap<String, String> = context.page().map_or_else(HashMap::new, |(_, query)| {
-        url::form_urlencoded::parse(query.as_bytes()).into_owned().collect()
+    let query: HashMap<String, String> = context.request().map_or_else(HashMap::new, |request| {
+        url::form_urlencoded::parse(request.query().as_bytes())
+            .into_owned()
+            .collect()
     });
 
     if let Some(error) = query.get("error") {
@@ -479,6 +495,17 @@ struct PendingLogin {
     state: String,
     verifier: String,
     callback_url: String,
+}
+
+fn credentials(
+    social: &crate::config::social::Social,
+    provider: Provider,
+) -> Option<&crate::config::social::Credentials> {
+    match provider {
+        Provider::Google => social.google.as_ref(),
+        Provider::GitHub => social.github.as_ref(),
+        Provider::Microsoft => social.microsoft.as_ref(),
+    }
 }
 
 fn not_configured(provider: Provider) -> Error {

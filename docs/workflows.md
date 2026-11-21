@@ -92,7 +92,7 @@ Workflows need a [queue worker](queues.md#running-the-worker) on a connection th
 <a name="the-workflow-tables"></a>
 ### The workflow tables
 
-The `database` store keeps runs in five tables on your default database connection, which the skeleton doesn't create. Create them in a [migration](migrations.md) before you start a run:
+The `database` store keeps runs in five tables on your default database connection, which new applications do not create by default. Create them in a [migration](migrations.md) before starting a run:
 
 ```rust
 // database/migrations/2026_01_01_000000_create_workflow_tables.rs
@@ -204,7 +204,7 @@ fn workflow(env: &Env) -> Workflow {
 <a name="defining-workflows"></a>
 ## Defining workflows
 
-A workflow is a struct that derives `Queueable`, as a [job](queues.md#creating-jobs) does, with a `#[workflow]` impl. Keep each workflow in its own file in `src/workflows/`.
+A workflow is a struct deriving `Queueable` (like a [job](queues.md#creating-jobs)) paired with a `#[workflow]` impl. Keep each workflow in its own file under `src/workflows/`.
 
 The struct's fields are the run's input. Laravel stores them when the run starts, and gives `handle` a fresh copy on each advance. A model field is stored as its key and read again on each advance, as it is for a job, so it holds the row as it is now, not as it was when the run started. Branch on a model's columns only inside a step, whose result the run records, and carry IDs rather than models when the row may change while the run sleeps.
 
@@ -219,7 +219,7 @@ The struct's fields are the run's input. Laravel stores them when the run starts
 
 Runs in flight find their workflow by name, so moving or renaming a struct without a `name` orphans them. Give a workflow a name before it has runs in production.
 
-A workflow may also have a `failed` method, which runs once when the run fails for good, with the error and the same kinds of services as `handle`. It returns `()` or `laravel::Result<()>`, and Laravel reports an error it returns. `failed` receives the workflow restored from its input, so it doesn't run when a model field's row is gone. Listen for [`RunFailed`](#events) to handle every failure:
+A workflow may also define a `failed` method that runs once when the run fails permanently. It receives `&laravel::Error` along with any `Inject<T>` services or `Section<T>` config sections, returning `()` or `laravel::Result<()>`, and Laravel reports any error it returns. Because `failed` restores the workflow from its stored input, it does not run if a model field's row was deleted. Listen for [`RunFailed`](#events) to observe every failure:
 
 ```rust
 use laravel::container::Inject;
@@ -328,7 +328,7 @@ A run keeps its input, its steps' outputs, and its output until `workflow:prune`
 let run_id = VerifyBankAccount { account_id }.start().purge_when_finished().await?;
 ```
 
-The run keeps its ID, status, attributes, and its steps' names and times, so `workflow:list` and `workflow:show` still show it, with its input as `<data deleted>`. `RunInfo::purged()` returns `true`, and `output()` returns `None`, so a run whose result you need must save the result itself in a step. A purged run that failed can't be retried.
+The run keeps its ID, status, attributes, and step names and timestamps, so `workflow:list` and `workflow:show` still display it (showing `<data deleted>` for its input). `RunInfo::purged()` returns `true` and `output()` returns `None`, so persist any needed workflow output inside a step. A purged run that failed cannot be retried.
 
 <a name="steps"></a>
 ## Steps
@@ -431,7 +431,7 @@ async fn charge_card(&self) -> laravel::Result<Receipt> {
 }
 ```
 
-A step that is out of tries, or returned `fatal`, makes `run.step(..).await` return an error holding a `workflow::StepFailed`, with the step's name and its last error. With `?`, the run fails. The step returns the same error on every later advance, so a branch on it goes the same way each time.
+When a step runs out of tries or returns `fatal`, `run.step(..).await` returns a `workflow::StepFailed` error containing the step's name and last error. Propagating it with `?` fails the run. On every subsequent replay, the step returns that recorded error so branching behaves identically across replays.
 
 That's how you undo work. A workflow that books a trip cancels the flight when the hotel fails:
 
@@ -445,7 +445,7 @@ if let Err(error) = run.step("book hotel", self.book_hotel()).await {
 }
 ```
 
-"cancel flight" is a step, so it's retried and recorded like any other.
+`"cancel flight"` is a regular workflow step, so it is retried and recorded like `"book flight"` and `"book hotel"`.
 
 <a name="parallel-steps"></a>
 ### Parallel steps
@@ -522,13 +522,13 @@ pub async fn approve(Params(expense_id): Params<i64>) -> laravel::Result<Redirec
 }
 ```
 
-A token is a name, not a secret. Anyone who may call the route may resume the run, so protect the route as you would any other, with a [policy](authorization.md) or a [signed URL](urls.md#signed-urls).
+A wait token is an identifier, not a secret. Anyone who can reach the route can resume the run, so protect the route using a [policy](authorization.md) or a [signed URL](urls.md#signed-urls).
 
-`.timeout(span)` makes the wait return `Option<T>`, with `None` when the time passes first. The [introduction's](#introduction) example uses it to end a trial.
+`.timeout(span)` makes the wait return `Option<T>`, resolving to `None` if the duration elapses first. The [introduction](#introduction) shows this pattern to end a trial.
 
-To check a run before you resume it, such as that the signed-in user manages the expense the run is for, `workflow::waiting_for(token)` returns the runs waiting for the token now, as `RunInfo`s with their attributes. A run that hasn't reached its wait yet isn't among them.
+To inspect waiting runs before resuming (for example, verifying that the signed-in user manages that expense), call `workflow::waiting_for(token)`, which returns `RunInfo` entries (with attributes) currently waiting on that wait token. Runs that have not yet reached their wait are not included.
 
-`workflow::resume` returns `Resumed::Delivered` when a waiting run took the value, and `Resumed::Kept` when no run waits for the token. A resume that arrives before the run reaches its wait, such as a fast payment webhook, is kept until the run asks for it. When several resumes arrive first, the wait takes the earliest. A run that already took a value for the token, or that ended, doesn't take another, so a stale click on an approval link returns `Kept`. Check it when your handler tells the user what happened. A resume inside `db::transaction` happens when the transaction commits and returns `Resumed::Pending`.
+`workflow::resume` returns `Resumed::Delivered` when a waiting run consumes the value, or `Resumed::Kept` when no run is currently waiting on that wait token. A resume that arrives early (such as a fast payment webhook) is stored until the run reaches its wait, and multiple early resumes are delivered in arrival order. A run that already consumed a value or finished ignores subsequent resumes, so a stale link click returns `Kept`. Inside `db::transaction`, `resume` executes on commit and returns `Resumed::Pending`.
 
 <a name="typed-tokens"></a>
 ### Typed tokens
@@ -543,7 +543,7 @@ pub fn decision(expense_id: i64) -> Token<Decision> {
 }
 ```
 
-The workflow waits for the token, with no turbofish, and the route resumes it:
+The workflow waits on the typed token without a turbofish, and the route resumes it:
 
 ```rust
 // In the workflow...
@@ -599,9 +599,9 @@ run.step("email the manager", self.ask_manager(approve)).await?;
 let decision = decision.timeout(3.days()).await?;
 ```
 
-`decision.webhook_url()` makes a webhook URL the same way, and `decision.token()` returns the token, such as for `workflow::resume`. Waits without a token are numbered in the order the run makes them, so adding one before another changes the other's token, and a link that a run in flight already sent no longer reaches it. When you may change the workflow while runs wait, or another part of your application must find the wait, use `run.wait_for` with a token of your own. In a test, the first wait without a token has the token `format!("{}.1", run.id())`.
+`decision.webhook_url()` builds a webhook URL from the wait, and `decision.token()` returns its generated wait token for use with `workflow::resume`. Anonymous waits are numbered in the order `handle` creates them, so inserting a new anonymous wait before an existing one shifts its wait token and invalidates links already sent by in-flight runs. When a workflow may change while runs are waiting, or external code needs to locate the wait, use `run.wait_for` with an explicit wait token. In tests, the first anonymous wait uses `format!("{}.1", run.id())`.
 
-The URL is signed with your application's key, so nobody can change the token or the value in it. A `GET` or a `POST` resumes the run at once. A `HEAD` request, which some link checkers send, resumes nothing. `.expires(span)` stops the link working after a while. Without it, the link never expires, though once the run has taken a value, a later request changes nothing. Build the URL in the step that sends it, so `.expires` counts from when the link went out. Building it reads and records nothing, so a replay that builds it again changes nothing.
+The URL is signed with `APP_KEY` so neither the wait token nor its payload can be tampered with. A `GET` or `POST` resumes the run immediately, while `HEAD` requests (sent by some link scanners) do nothing. `.expires(span)` limits how long the link remains valid; without it, the link never expires, though once a run consumes a value, later requests have no effect. Build the URL inside the step that sends it so `.expires` counts from send time. Building the URL performs no I/O, so replays remain side-effect-free.
 
 Laravel serves the URL itself and answers `202 Accepted`. To answer with your own page, JSON, or redirect, pass `respond` one of your routes' handlers and its parameters. The URL then points at that route, and the handler takes a `workflow::Resume<T>` as its last argument:
 
@@ -633,7 +633,7 @@ A webhook URL's body that isn't JSON gets a `400`, and the run keeps waiting. Th
 <a name="inboxes"></a>
 ### Inboxes
 
-Some waits need more than one value. A large expense may need two approvers, and a support conversation goes back and forth until someone closes it. `run.inbox_for::<T>(token)` is a wait that takes many values. Each `.next()` suspends the run until a value arrives, and the values come back in the order they arrived, so the run loops over them:
+When a workflow needs to receive multiple messages over time (such as collecting two approvals for a large expense or tracking a support conversation), use `run.inbox_for::<T>(token)`. Each `.next()` suspends the run until another message arrives, yielding messages in arrival order:
 
 ```rust
 use std::collections::HashSet;
@@ -686,11 +686,11 @@ impl ApproveLargeExpense {
 }
 ```
 
-Each approver's vote reaches the inbox the same way a wait's value does, through `workflow::resume(format!("expenses.{expense_id}.votes"), vote)` in a route. The loop ends when your code returns or breaks, or when `.timeout(span)` passes with no value and `next()` returns `None`. The timeout counts from each read, and a value that arrives after a read timed out goes to the next read.
+Each approver's vote is delivered via `workflow::resume(format!("expenses.{expense_id}.votes"), vote)` in a route handler. The loop exits when your code returns or breaks, or when `.timeout(span)` elapses and `next()` returns `None`. The timeout applies per read, and any message arriving after a timed-out read is delivered to the next read.
 
-`run.inbox::<T>()` makes the token for you, as `run.wait::<T>()` does, and `votes.resume_url(value)` and `votes.webhook_url()` build its [URLs](#resume-urls). Build them before the first read and send them in a step. Each request adds a value, so a link clicked twice sends two votes. Count what the loop has seen, as the set does above, rather than the values themselves.
+`run.inbox::<T>()` generates a wait token automatically like `run.wait::<T>()`, and `votes.resume_url(value)` and `votes.webhook_url()` build its [URLs](#resume-urls). Build those URLs before the first read and send them inside a step. Because every request appends another message, clicking a link twice sends two votes; deduplicate by approver ID (as the `HashSet` above does) rather than counting raw messages.
 
-An inbox sees the values that arrived before the run reached it, and every run that reads a token reads all of its values. Every value replays on every advance, so a run reads one inbox at most 1,000 times and fails after that. For a conversation that may run longer, end the run and start a new one. `workflow:show` lists each read as the token and its number, such as `expenses.42.votes #2`.
+An inbox delivers messages that arrived before the run reached it, and every run reading that wait token sees all of its messages. Because messages replay on every advance, a run may read from a single inbox at most 1,000 times before failing. For longer conversations, finish the run and start a new one. `workflow:show` displays each inbox read using its wait token and sequence number, such as `expenses.42.votes #2`.
 
 <a name="rules-for-handle"></a>
 ## Rules for `handle`
@@ -710,7 +710,7 @@ A sleeping run wakes up on whatever code is deployed, and names keep most change
 
 | The change | What a run in flight does |
 | --- | --- |
-| Add a step | Runs it when the run reaches it |
+| Add a step | Executes the new step when reached |
 | Remove a step | Ignores what it recorded |
 | Rename a step | Runs it again under the new name, so don't rename a step with side effects |
 | Change a step's output type | Fails with an error that names the step, unless the recorded JSON still decodes. `#[serde(default)]` and `#[serde(alias)]` help |
@@ -719,7 +719,7 @@ A sleeping run wakes up on whatever code is deployed, and names keep most change
 <a name="inspecting-and-cancelling-runs"></a>
 ## Inspecting and cancelling runs
 
-`workflow::find` reads a run by its ID, with its status, its steps, and its output or error. The result serializes, so a handler may return it for a progress page:
+`workflow::find` loads a run by ID, returning its status, steps, and output or error. `RunInfo` implements `Serialize`, so a handler can return it directly as JSON for a progress page:
 
 ```rust
 use laravel::prelude::*;
@@ -779,7 +779,7 @@ fn schedule(schedule: &mut Schedule) {
 <a name="events"></a>
 ### Events
 
-Laravel dispatches `RunCompleted` when a run's workflow returns, `RunFailed` when a run fails for good, after the `failed` method, and `RunCancelled`, with its `reason`, when a run is cancelled. They're in `laravel::workflow::events`. A failed run is also reported to your exception handler, as a failed job is, and a step try that will run again logs a warning on the `laravel::workflow` target. Listeners see the run's context values:
+Laravel dispatches events from `laravel::workflow::events`: `RunCompleted` when a workflow finishes, `RunFailed` after a permanent failure (following `failed`), and `RunCancelled` (including its `reason`) when cancelled. Failed runs are also reported to your exception handler, and retrying steps log warnings on the `laravel::workflow` target. Listeners inherit the run's context values:
 
 ```rust
 use laravel::Application;
@@ -793,7 +793,7 @@ Application::configure().with_events(|events, _| {
 });
 ```
 
-Each advance of a run is a [tracing](tracing.md) span named after the workflow, such as `workflow users.onboard`, inside the span of the queued job that advanced it. Each step try is a span inside it, such as `step charge card`, with the run's ID, the step's name, and the try's number. Both are marked as failed when the run or the try fails. The job that starts or resumes a run continues the trace of the code that queued it, so the request that started a run and its first advance share one trace.
+Each advance of a run creates a [tracing](tracing.md) span named after the workflow (such as `workflow users.onboard`) nested inside the queued job's span. Each step attempt creates a child span (such as `step charge card`) recording the run ID, step name, and attempt number. Both spans are marked failed on error, and jobs that start or resume a run continue the caller's trace so the triggering request and first advance appear in one trace.
 
 <a name="writing-a-store"></a>
 ## Writing a store

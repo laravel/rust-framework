@@ -25,14 +25,14 @@
 
 When you test your application or seed your database, you need rows to work with. A test that checks that users can delete their own posts needs a user and a post, and a demo database needs fifty users with a few posts each. Writing out every column in every test makes each test name values it doesn't care about, and a new required column breaks all of them.
 
-A model factory gives each model a default row. Your tests and seeders then ask for the rows they need, and name only the values they check:
+A model factory gives each model a default row so your tests and seeders only specify the columns they care about:
 
 ```rust
 let user = User::factory().create().await?;
 let posts = Post::factory().count(3).for_(Post::user, &user).create().await?;
 ```
 
-The skeleton defines a factory for its `User` model, below the model:
+New applications include a factory for the `User` model right below the model definition:
 
 ```rust
 // src/models/user.rs
@@ -85,7 +85,7 @@ A factory is a create builder with defaults. `User::factory().create()` returns 
 <a name="where-factories-live"></a>
 ### Where factories live
 
-Define each model's factory in the model's file, below the model, as the skeleton does for `User`. Export the factory from `src/models/mod.rs` next to its model:
+Define each model's factory in the model's file below the model (matching `User`), and export it from `src/models/mod.rs` next to the model:
 
 ```rust
 // src/models/mod.rs
@@ -123,7 +123,7 @@ impl PostFactory {
 
 The user is created with the post, in its transaction. When an override, [`for_`](#belongs-to), or [`has`](#has-one-and-has-many) gives the post its user, the definition's `User::factory()` never runs.
 
-A [`#[morph_to]`](model-relationships.md#polymorphic-relationships) relationship takes a factory the same way, so a comment's definition may set `commentable: Post::factory()`, and an override such as `create!(Comment::factory() { commentable: &video })` puts the comment on a video instead.
+[`#[morph_to]`](model-relationships.md#polymorphic-relationships) relationships also accept a factory, so a comment's definition may set `commentable: Post::factory()` while an override like `create!(Comment::factory() { commentable: &video })` attaches the comment to a video instead.
 
 <a name="factory-states"></a>
 ### Factory states
@@ -261,7 +261,7 @@ let user = User::factory().has(User::posts, Post::factory().published().count(3)
 assert_eq!(user.posts.len(), 3);
 ```
 
-Each post's `user_id` is the new user's key. The models a factory creates come back holding the relationships it wrote, so `user.posts` reads the three posts without a `load` query, and each post's `user` reads the new user. A child created through a `#[morph_one]` or `#[morph_many]` holds its parent in its `#[morph_to]` field the same way, so each comment of `Post::factory().has(Post::comments, ..)` reads its post from `commentable`. `has` nests, and it works after `count`:
+Each post's `user_id` is set to the new user's key. Models returned by a factory already hold the relationships it created, so `user.posts` reads the three posts without a `load` query and each post's `user` holds the new user. Children created through `#[morph_one]` or `#[morph_many]` also populate their `#[morph_to]` field, so each comment from `Post::factory().has(Post::comments, ..)` reads its post from `commentable`. `has` nests and works after `count`:
 
 ```rust
 let users = User::factory()
@@ -321,12 +321,12 @@ let user = User::factory()
 
 The factory doesn't read the join rows back, so call `load(User::roles)` before you read them.
 
-`has` works the same way through [`#[morph_to_many]` and `#[morphed_by_many]`](model-relationships.md#many-to-many-polymorphic-relationships) relationships, and writes the type column of each join row. A relationship declared with a join row, such as `MorphToMany<Tag, Tagging>`, doesn't hold the tags it created either, so call `load(Post::tags)` before you read them.
+`has` also works across [`#[morph_to_many]` and `#[morphed_by_many]`](model-relationships.md#many-to-many-polymorphic-relationships) relationships and populates the type column on each join row. Relationships declared with a join row (such as `MorphToMany<Tag, Tagging>`) do not hydrate the created tags automatically, so call `load(Post::tags)` before reading them.
 
 <a name="recycling-models"></a>
 ### Recycling models
 
-A comment belongs to a post and a user, and the post belongs to a user too. Without help, `Comment::factory().create()` creates two users: the comment's author and the post's author. `recycle` gives every factory in the create, including nested parents and children, an existing model wherever it would create one of that model:
+When a comment references both a post and a user, and the post also references a user, `Comment::factory().create()` would normally create two separate users. `recycle` reuses an existing model across every factory in the create tree (including nested parents and children) wherever that model type would otherwise be created:
 
 ```rust
 let user = User::factory().create().await?;
@@ -334,7 +334,7 @@ let user = User::factory().create().await?;
 let comments = Comment::factory().count(3).recycle(&user).create().await?;
 ```
 
-Every comment and every post belong to `user`. `recycle` also reaches the factory that you pass to `for_`, so `Comment::factory().for_(Comment::post, Post::factory()).recycle(&user)` creates one post for `user`. It also takes a list, such as `&users`, and picks one of its models at random for each parent.
+Every comment and every post is now associated with `user`. `recycle` also reaches factories passed to `for_`, so `Comment::factory().for_(Comment::post, Post::factory()).recycle(&user)` creates one post for `user`. You may also pass a slice such as `&users` to pick one model at random for each parent.
 
 `recycle` works on a create with overrides too, before or after the braces:
 
@@ -345,7 +345,7 @@ let comment = create!(Comment::factory() { body: "Thanks!" }).recycle(&user).awa
 <a name="after-creating-callbacks"></a>
 ## After creating callbacks
 
-Some rows need work that isn't a column or a related model of this factory, such as linking a role that other users share. `after_creating` runs a closure with each model the factory creates, inside the create's transaction:
+When creating a row requires extra work beyond its columns or direct relationships (such as attaching a shared role), use `after_creating` to run a closure with each created model inside the factory's transaction:
 
 ```rust
 // src/models/user.rs
@@ -405,7 +405,7 @@ For a column with a unique index, such as `email`, call `unique()` first. Its va
 create!(User { name: fake.name(), email: fake.unique().email(), password: "password" })
 ```
 
-When a value repeats a few times in a row, `unique()` adds a number to it, as in `ayla.hirthe.2@example.net`, so it doesn't run out. `unique().number(..)` and `unique().alphanumeric(..)` can't add a number, so they panic once they've given out nearly every value they can make. `unique()` knows only the values it made, not the rows already in the table.
+When a generated value repeats several times in a row, `unique()` appends a number (such as `ayla.hirthe.2@example.net`) so it never runs out. `unique().number(..)` and `unique().alphanumeric(..)` cannot append a suffix and panic once their range is nearly exhausted. Note that `unique()` only tracks values generated in memory, not existing rows already in the database table.
 
 <a name="passwords"></a>
 ### Passwords

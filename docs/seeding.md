@@ -18,7 +18,7 @@
 
 A fresh database is empty, so a new teammate who clones your application has nothing to log in with, and every page that lists posts shows an empty state. A seeder fills the database with the rows you need to work: a user to log in as, a few dozen posts, the roles your application expects.
 
-A seeder is an async function marked `#[seeder]`. The skeleton's seeders live in `database/seeders`, and its `database` seeder runs when you seed without naming one:
+A seeder is an async function marked `#[seeder]`. New applications keep seeders in `database/seeders`, and the default `database` seeder runs when you seed without naming one:
 
 ```rust
 // database/seeders/mod.rs
@@ -81,7 +81,7 @@ let importer = laravel::resolve::<CatalogImporter>().await?;
 <a name="where-seeders-live"></a>
 ### Where seeders live
 
-The skeleton mounts `database/seeders` as the `seeders` module in `src/lib.rs`:
+New applications mount `database/seeders` as the `seeders` module in `src/lib.rs`:
 
 ```rust
 // src/lib.rs
@@ -170,12 +170,12 @@ When you need the same rows several times with different values, such as two tea
 <a name="muting-model-events"></a>
 ### Muting model events
 
-Seeding fifty users shouldn't send fifty welcome emails. `#[seeder(without_events)]` mutes [model events](models.md#muting-events) while the seeder runs, including in every seeder it calls, so listeners for `Created<User>` don't run. Hooks still run, so a slug that `creating` sets is still written. The skeleton's `database` seeder mutes events this way.
+Seeding fifty users shouldn't send fifty welcome emails. `#[seeder(without_events)]` mutes [model events](models.md#muting-events) while the seeder runs, including in every seeder it calls, so listeners for `Created<User>` don't run. Hooks still run, so a slug that `creating` sets is still written. The default `database` seeder mutes events this way.
 
 <a name="seeders-you-can-run-again"></a>
 ### Seeders you can run again
 
-Running the skeleton's seeder twice fails on the `email` column's unique index, because the test user already exists. During development, that's rarely a problem: `migrate:fresh --seed` starts from an empty database. A seeder you run in production, such as one that adds new roles, should be safe to run again. Find or create its rows with [`first_or_create`](models.md#finding-or-creating-models), `update_or_create`, or `upsert`, as the `roles` seeder above does with `upsert`.
+Running the default seeder twice fails on the `email` column's unique index, because the test user already exists. During development, that's rarely a problem: `migrate:fresh --seed` starts from an empty database. A seeder you run in production, such as one that adds new roles, should be safe to run again. Find or create its rows with [`first_or_create`](models.md#finding-or-creating-models), `update_or_create`, or `upsert`, as the `roles` seeder above does with `upsert`.
 
 When the new row comes from a factory, set the columns you search by in the factory too:
 

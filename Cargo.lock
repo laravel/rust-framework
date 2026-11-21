@@ -2456,35 +2456,356 @@ dependencies = [
 name = "laravel-rust"
 version = "0.1.0"
 dependencies = [
- "aes",
- "aes-gcm",
  "anyhow",
  "async-stream",
  "async-trait",
- "aws-config",
  "aws-sdk-s3",
- "aws-sdk-sesv2",
  "aws-sdk-sqs",
  "aws-smithy-http-client",
  "axum",
+ "base64 0.23.1",
+ "bcrypt",
+ "bytes",
+ "clap",
+ "comfy-table",
+ "console",
+ "cookie",
+ "fake",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hex",
+ "hmac",
+ "http",
+ "http-body",
+ "http-body-util",
+ "inertia-laravel-rust",
+ "inventory",
+ "jiff 1.0.0",
+ "laravel-rust-cache",
+ "laravel-rust-client",
+ "laravel-rust-console",
+ "laravel-rust-core",
+ "laravel-rust-database",
+ "laravel-rust-database-macros",
+ "laravel-rust-events",
+ "laravel-rust-feature",
+ "laravel-rust-http",
+ "laravel-rust-http-macros",
+ "laravel-rust-macros",
+ "laravel-rust-model-macros",
+ "laravel-rust-notifications",
+ "laravel-rust-queue",
+ "laravel-rust-queue-macros",
+ "laravel-rust-redis",
+ "laravel-rust-schedule",
+ "laravel-rust-validation-macros",
+ "laravel-rust-workflow",
+ "laravel-vite-rust",
+ "libc",
+ "log",
+ "md-5",
+ "minijinja",
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
+ "percent-encoding",
+ "regex",
+ "reqwest",
+ "rstest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sha1 0.11.0",
+ "sha2 0.11.0",
+ "shlex",
+ "signal-hook",
+ "sqlx",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-appender",
+ "tracing-log",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
+ "ulid",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "laravel-rust-cache"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hex",
+ "hmac",
+ "http",
+ "jiff 1.0.0",
+ "laravel-rust",
+ "laravel-rust-core",
+ "laravel-rust-redis",
+ "redis",
+ "rstest",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sha2 0.11.0",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "laravel-rust-client"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "hex",
+ "hmac",
+ "http",
+ "jiff 1.0.0",
+ "laravel-rust",
+ "laravel-rust-core",
+ "mime_guess",
+ "percent-encoding",
+ "reqwest",
+ "rstest",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sha2 0.11.0",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "laravel-rust-console"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "clap",
+ "cliclack",
+ "comfy-table",
+ "console",
+ "futures-util",
+ "hex",
+ "hmac",
+ "http",
+ "indexmap",
+ "inventory",
+ "laravel-rust",
+ "laravel-rust-core",
+ "laravel-rust-macros",
+ "log",
+ "rstest",
+ "serde_urlencoded",
+ "sha2 0.11.0",
+ "signal-hook",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "laravel-rust-core"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "anyhow",
+ "async-trait",
+ "axum",
+ "axum-core",
  "backtrace",
  "base64 0.23.1",
  "bcrypt",
  "bigdecimal",
  "bytes",
- "cap-std",
  "cbc",
- "chrono",
- "clap",
- "cliclack",
- "comfy-table",
- "console",
  "cookie",
- "cronexpr",
  "deunicode",
  "dotenvy",
- "email_address",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hex",
+ "hmac",
+ "http",
+ "http-body",
+ "idna",
+ "indexmap",
+ "inventory",
+ "jiff 1.0.0",
+ "laravel-rust",
+ "laravel-rust-macros",
+ "log",
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "pluralizer",
+ "regex",
+ "rstest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sha2 0.11.0",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
+ "ulid",
+ "url",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "laravel-rust-database"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-stream",
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "bigdecimal",
+ "chrono",
  "fake",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hex",
+ "hmac",
+ "http",
+ "inertia-laravel-rust",
+ "inventory",
+ "jiff 1.0.0",
+ "laravel-rust",
+ "laravel-rust-core",
+ "laravel-rust-database-macros",
+ "percent-encoding",
+ "rstest",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sha2 0.11.0",
+ "sqlx",
+ "sqlx-core",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "ulid",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "laravel-rust-database-macros"
+version = "0.1.0"
+dependencies = [
+ "laravel-rust-macro-support",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "laravel-rust-events"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "futures-util",
+ "hex",
+ "hmac",
+ "inertia-laravel-rust",
+ "inventory",
+ "laravel-rust",
+ "laravel-rust-core",
+ "laravel-rust-database",
+ "laravel-rust-http",
+ "laravel-rust-queue",
+ "laravel-rust-queue-macros",
+ "md-5",
+ "rstest",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "laravel-rust-feature"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "futures-util",
+ "hex",
+ "hmac",
+ "inventory",
+ "laravel-rust",
+ "laravel-rust-core",
+ "laravel-rust-database",
+ "laravel-rust-http",
+ "laravel-rust-macros",
+ "rstest",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "laravel-rust-http"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-stream",
+ "async-trait",
+ "aws-config",
+ "aws-sdk-s3",
+ "aws-smithy-http-client",
+ "axum",
+ "backtrace",
+ "base64 0.23.1",
+ "bytes",
+ "cap-std",
+ "cookie",
+ "deunicode",
+ "email_address",
  "futures-util",
  "getrandom 0.4.3",
  "hex",
@@ -2499,36 +2820,28 @@ dependencies = [
  "inventory",
  "ipnet",
  "jiff 1.0.0",
+ "laravel-rust",
+ "laravel-rust-cache",
+ "laravel-rust-client",
+ "laravel-rust-core",
+ "laravel-rust-http-macros",
  "laravel-rust-macros",
+ "laravel-rust-redis",
  "laravel-vite-rust",
- "libc",
- "log",
- "mail-builder",
  "matchit",
- "md-5",
  "mime_guess",
  "minijinja",
  "multer",
  "num-bigint 0.5.1",
- "opentelemetry",
- "opentelemetry-otlp",
- "opentelemetry_sdk",
  "percent-encoding",
- "pluralizer",
  "redis",
  "regex",
- "reqwest",
  "rstest",
- "rustls",
  "serde",
  "serde_json",
  "serde_urlencoded",
  "sha1 0.11.0",
  "sha2 0.11.0",
- "shlex",
- "signal-hook",
- "sqlx",
- "sqlx-core",
  "subtle",
  "sync_wrapper",
  "tempfile",
@@ -2537,25 +2850,229 @@ dependencies = [
  "tower",
  "tower-http 0.7.1",
  "tracing",
- "tracing-appender",
- "tracing-log",
- "tracing-opentelemetry",
- "tracing-subscriber",
  "ulid",
  "url",
  "uuid",
 ]
 
 [[package]]
+name = "laravel-rust-http-macros"
+version = "0.1.0"
+dependencies = [
+ "laravel-rust-macro-support",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "laravel-rust-macro-support"
+version = "0.1.0"
+dependencies = [
+ "laravel-rust-macro-support",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "laravel-rust-macros"
 version = "0.1.0"
 dependencies = [
- "jiff 1.0.0",
+ "laravel-rust-macro-support",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "laravel-rust-model-macros"
+version = "0.1.0"
+dependencies = [
+ "laravel-rust-macro-support",
  "pluralizer",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "laravel-rust-notifications"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "aws-config",
+ "aws-sdk-sesv2",
+ "aws-smithy-http-client",
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "hex",
+ "hmac",
+ "inventory",
+ "laravel-rust",
+ "laravel-rust-core",
+ "laravel-rust-http",
+ "laravel-rust-queue",
+ "laravel-rust-queue-macros",
+ "mail-builder",
+ "mime_guess",
+ "percent-encoding",
+ "rstest",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "laravel-rust-queue"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "aws-config",
+ "aws-sdk-sqs",
+ "aws-smithy-http-client",
+ "axum",
+ "clap",
+ "comfy-table",
+ "futures-util",
+ "hex",
+ "hmac",
+ "inventory",
+ "jiff 1.0.0",
+ "laravel-rust",
+ "laravel-rust-cache",
+ "laravel-rust-client",
+ "laravel-rust-console",
+ "laravel-rust-core",
+ "laravel-rust-database",
+ "laravel-rust-queue-macros",
+ "laravel-rust-redis",
+ "redis",
+ "reqwest",
+ "rstest",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sha2 0.11.0",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "laravel-rust-queue-macros"
+version = "0.1.0"
+dependencies = [
+ "laravel-rust-macro-support",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "laravel-rust-redis"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "laravel-rust",
+ "laravel-rust-core",
+ "redis",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "laravel-rust-schedule"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "clap",
+ "comfy-table",
+ "cronexpr",
+ "futures-util",
+ "hex",
+ "hmac",
+ "inventory",
+ "jiff 1.0.0",
+ "laravel-rust",
+ "laravel-rust-cache",
+ "laravel-rust-console",
+ "laravel-rust-core",
+ "laravel-rust-events",
+ "laravel-rust-macros",
+ "libc",
+ "rstest",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sha2 0.11.0",
+ "shlex",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "laravel-rust-validation-macros"
+version = "0.1.0"
+dependencies = [
+ "jiff 1.0.0",
+ "laravel-rust-macro-support",
  "proc-macro2",
  "quote",
  "regex",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "laravel-rust-workflow"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "clap",
+ "comfy-table",
+ "futures-util",
+ "hex",
+ "hmac",
+ "http",
+ "inventory",
+ "jiff 1.0.0",
+ "laravel-rust",
+ "laravel-rust-console",
+ "laravel-rust-core",
+ "laravel-rust-database",
+ "laravel-rust-http",
+ "laravel-rust-queue",
+ "laravel-rust-queue-macros",
+ "rstest",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sha2 0.11.0",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]

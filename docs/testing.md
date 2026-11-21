@@ -44,12 +44,12 @@ async fn the_application_returns_a_successful_response(app: Application) {
 
 `get` makes a `GET` request, and `assert_ok` asserts a `200` status code. The request goes through middleware, routing, and error handling, as a request from a browser does. Most of your tests should look like this one, because a test that makes a request checks your routes, middleware, and handlers together.
 
-`laravel::testing::prelude` imports everything in the [prelude](prelude.md), plus the traits that add the test client's methods to `Application` and the `json!` macro for JSON bodies and assertions. The examples on this page assume it.
+`laravel::testing::prelude` imports everything in the [prelude](prelude.md), plus the traits that add test client methods to `Application` and the `json!` macro for JSON bodies and assertions.
 
 <a name="unit-and-application-tests"></a>
 ## Writing tests
 
-Put your tests in the `tests/` directory, as the skeleton does, and mark each one with `#[laravel::test]`. A test's arguments say what it needs, so a test without arguments runs without an application, as a unit test:
+Place integration tests in the `tests/` directory and annotate each test function with `#[laravel::test]`. A test's parameters declare what it needs, so a test with no parameters runs as a lightweight unit test without booting an application:
 
 ```rust
 use laravel::testing::prelude::*;
@@ -76,7 +76,7 @@ fn secrets_can_be_decrypted(_app: Application) -> laravel::Result<()> {
 }
 ```
 
-A test may be `async`, and may return a `Result` so that it can use `?`. Each test gets its own services, clock, and memoized values, so one test can't change what another sees.
+A test may be `async` and return a `Result` so you can use `?`. Each test runs with isolated services, clock, and memoized values so concurrent tests never interfere.
 
 <a name="running-tests"></a>
 ### Running tests
@@ -89,12 +89,12 @@ cargo test
 cargo test invitations
 ```
 
-Cargo runs your tests in parallel, and `cargo nextest run` works too. Each test has its own application and, when you [refresh the database](#refreshing-the-database), its own database, so tests don't wait for each other.
+Cargo runs your tests in parallel, and `cargo nextest run` works too. Each test runs with an isolated application and (when using [`refresh_database`](#refreshing-the-database)) an isolated database, so tests never wait on each other.
 
 <a name="configuring-your-tests"></a>
 ## Configuring your tests
 
-Application tests call `app::testing::create`, which the skeleton defines in `src/testing.rs`. It builds your application with `for_testing`, which ignores your `.env` file and your shell's environment, and sets these variables instead:
+Application tests call `app::testing::create`, defined in `src/testing.rs`. It builds your application with `for_testing`, which ignores `.env` and your shell environment and sets these defaults instead:
 
 | Variable | Value |
 | --- | --- |
@@ -360,7 +360,7 @@ The test client follows each redirect with a `GET` and carries the cookies along
 <a name="redirecting-back"></a>
 ### Redirecting back
 
-A form that fails validation sends the browser back to the page it came from, with the errors and the input it sent. The test client doesn't know which page that was until you tell it, so send the request `from` the page, then check the redirect with `assert_redirect_back_with_errors`:
+A form that fails validation redirects back to the previous page carrying the validation errors and flashed input. Tell the test client which page the request originated from using `from`, then verify the redirect with `assert_redirect_back_with_errors`:
 
 ```rust
 use laravel::testing::prelude::*;
@@ -546,12 +546,12 @@ app.get("/users/1")
     .missing("user.password");
 ```
 
-[Testing pages](inertia.md#testing-pages) lists every page assertion, and shows how to test partial reloads.
+For the full list of Inertia page assertions and partial reload testing, check out [testing pages](inertia.md#testing-pages) in the Inertia guide.
 
 <a name="testing-views"></a>
 ## Testing views
 
-A response that rendered a [view](views.md) remembers the view's name and the data it received:
+A response that rendered a [view](views.md) records the view's name and the template data passed to it:
 
 ```rust
 use laravel::model::create;
@@ -584,7 +584,7 @@ app.get("/posts/1")
     .missing("robots");
 ```
 
-[Testing the head](head.md#testing-the-head) lists every assertion.
+For the full list of `<head>` assertions, check out [testing the head](head.md#testing-the-head) in the head metadata guide.
 
 <a name="testing-errors"></a>
 ## Testing errors
@@ -609,7 +609,7 @@ A test that signs a user up or places an order needs a database with your tables
 <a name="refreshing-the-database"></a>
 ### Refreshing the database
 
-To give each test a database that your [migrations](migrations.md) built, call `refresh_database` in `src/testing.rs`, as the skeleton does. Point `DATABASE_URL` at a database for your tests:
+To give each test a clean database built from your [migrations](migrations.md), call `refresh_database` in `src/testing.rs`. Point `DATABASE_URL` at a dedicated test database:
 
 ```rust
 use laravel::foundation::ApplicationBuilder;
@@ -719,8 +719,6 @@ async fn cancelling_an_import_fails_it(app: Application) {
 To read a connection other than the default, name it with `connection`, as in `app.assert_database_count("audits", 1).connection("reporting").await`.
 
 <a name="testing-events"></a>
-<a name="testing-processes"></a>
-<a name="faking-http-requests"></a>
 ## Faking events, processes, and HTTP requests
 
 Your tests shouldn't call another site's API or run real programs, and sometimes you only want to know that your application dispatched an event, without running its listeners. A fake takes the real thing's place and records what your application asked of it, so you can assert on it afterward.
@@ -859,7 +857,7 @@ async fn invitations_expire_after_a_day(app: Application) {
 - `freeze_second()` stops time at the start of the current second, so a time your test compares with one the database stored to the second matches exactly.
 - `travel_back()` returns to the present.
 
-Each test's application has its own clock, so tests running at the same time don't move each other's clocks. In your own code, read the time with [`laravel::now()`](time.md#the-current-time), not `ZonedDateTime::now()` or `SystemTime::now()`, so tests can move it.
+Each test application maintains an isolated clock, so concurrent tests never shift each other's time. Read the current time with [`laravel::now()`](time.md#the-current-time) rather than `ZonedDateTime::now()` or `SystemTime::now()` so tests can control it.
 
 <a name="testing-without-requests"></a>
 ## Testing without requests

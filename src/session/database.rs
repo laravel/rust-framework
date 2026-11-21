@@ -1,12 +1,13 @@
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use super::middleware::Backend;
 use super::{Identity, SessionStore, Write};
+use crate::config::session::{Driver, Session as SessionConfig};
 use crate::container::Registrar;
 use crate::db::identifier::is_identifier_path;
 use crate::db::{self, Builder, DatabaseManager, Value, col, values};
 use crate::error::Result;
+use crate::foundation::ServiceProvider;
 
 struct DatabaseStore {
     database: Arc<DatabaseManager>,
@@ -14,26 +15,31 @@ struct DatabaseStore {
     table: String,
 }
 
-pub(super) fn register(app: &mut Registrar) -> Result<()> {
-    let config = &app.config().session;
-    let (connection, table) = (config.connection.clone(), config.table.clone());
-    if !is_identifier_path(&table) {
+/// Adds the `database` session driver, the way a package adds a driver of its own.
+pub(crate) struct DatabaseSessionServiceProvider;
+
+impl ServiceProvider for DatabaseSessionServiceProvider {
+    fn register(&self, app: &mut Registrar) {
+        app.sessions().extend("database", |app| async move {
+            let config = &app.config().session;
+
+            Ok(DatabaseStore {
+                database: app.resolve::<DatabaseManager>().await?,
+                connection: config.connection.clone(),
+                table: config.table.clone(),
+            })
+        });
+    }
+}
+
+/// Check the table's name when the application starts, since the store writes it into its queries.
+pub(crate) fn validate(config: &SessionConfig) -> Result<()> {
+    if matches!(config.driver, Driver::Database) && !is_identifier_path(&config.table) {
         return Err(crate::error::fail(format!(
-            "the session table `{table}` must be letters, digits and underscores, optionally schema-qualified"
+            "the session table `{}` must be letters, digits and underscores, optionally schema-qualified",
+            config.table
         )));
     }
-
-    app.singleton(move |app| {
-        let (connection, table) = (connection.clone(), table.clone());
-        async move {
-            let database = app.resolve::<DatabaseManager>().await?;
-            Ok(Backend::Store(Box::new(DatabaseStore {
-                database,
-                connection,
-                table,
-            })))
-        }
-    });
 
     Ok(())
 }

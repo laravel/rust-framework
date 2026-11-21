@@ -74,12 +74,12 @@ pub async fn send_reset_link(passwords: Passwords<User>, Valid(form): Valid<Forg
 }
 ```
 
-When no user has the email, `send_reset_link` sends nothing and returns the same result, so the response doesn't tell anyone who has an account. Word your status message the same way. If the user asks again within 60 seconds of their last link, `send_reset_link` sends nothing. Otherwise, the new link replaces their previous one.
+When no user matches the email, `send_reset_link` sends nothing and returns the same outcome so the response never reveals whether an account exists. Keep your status message identical in both cases. If the user requests another link within 60 seconds, `send_reset_link` skips sending; otherwise, the new link replaces the previous one.
 
 <a name="resetting-the-password"></a>
 ## Resetting the password
 
-The link in the email opens the handler that you [mark](authentication.md#marking-pages) with `#[laravel::auth::page(reset_password)]`. The token is in the route's `{token}` parameter and the email is in the query string, as in `https://acme.test/reset-password/4Fq…?email=taylor%40laravel.com`.
+The link in the email opens the handler you [marked](authentication.md#marking-pages) with `#[laravel::auth::page(reset_password)]`. The reset token arrives in the `{token}` route parameter and the email address arrives in the query string, as in `https://acme.test/reset-password/4Fq…?email=taylor%40laravel.com`.
 
 The reset page shows a form with the email, a new password and its confirmation, and the token in a hidden field. When the user submits it, pass the form's values to `reset`:
 
@@ -116,7 +116,7 @@ pub async fn reset_password(passwords: Passwords<User>, Valid(form): Valid<Reset
 
 Make the email field read-only, with `autocomplete="username"`, so a password manager saves the new password for that account.
 
-`reset` checks the token, stores the new password, and returns the user. A token works once, for 60 minutes. When the token is wrong or has expired, `reset` returns a validation error, with "This password reset token is invalid." on the `email` field, so show that field's errors. Like [changing a password](authentication.md#changing-a-password), a reset logs the user out on every device.
+`reset` verifies the reset token, stores the new password, and returns the user. Each reset token is single-use and valid for 60 minutes. If a reset token is invalid or expired, `reset` returns a validation error on the `email` field ("This password reset token is invalid."), so display errors for that field. Like [changing a password](authentication.md#changing-a-password), a reset logs the user out on every device.
 
 <a name="logging-in-after-a-reset"></a>
 ### Logging the user in after a reset
@@ -143,7 +143,7 @@ pub async fn reset_password(
 <a name="checking-a-link"></a>
 ### Checking a link before showing the form
 
-A user may open a link that has expired, or one they already used. To tell them before they type a new password, check the link with `validate` on the reset page. It returns the user the token belongs to, or `None`, and leaves the token working:
+A user may open an expired or already-used link. To notify them before they enter a new password, call `validate` on the reset page. It returns the matching user (or `None`) without consuming the reset token:
 
 ```rust
 use laravel::auth::Passwords;
@@ -169,9 +169,9 @@ pub async fn show_reset_password(
 <a name="customizing-the-reset-email"></a>
 ## Customizing the reset email
 
-The reset email is `laravel::auth::ResetPasswordEmail`, with the subject "Reset your password". It uses the [mail components](mail.md#mail-components). To change its wording or layout, copy the framework's `resources/views/auth/reset-password.html` to `resources/views/vendor/laravel/auth/reset-password.html` in your application, and edit your copy. The view receives `url`, the link, and `minutes`, how long the link works.
+The reset email is `laravel::auth::ResetPasswordEmail` using the subject "Reset your password" and the [mail components](mail.md#mail-components). To customize its wording or layout, copy `resources/views/auth/reset-password.html` to `resources/views/vendor/laravel/auth/reset-password.html` in your application and edit it. The template receives `url` (the reset link) and `minutes` (the expiration window).
 
-To send a [mailable](mail.md#writing-mailables) of your own, such as a `ResetYourPassword` email that greets the user by name, call `send_reset_link_with` instead. It makes the token and passes the user and the token to your closure, which builds the link and queues the email. The token works only with the email you passed in, so put that same email in the link:
+To send a custom [mailable](mail.md#writing-mailables) (such as a `ResetYourPassword` email greeting the user by name), call `send_reset_link_with`. It generates a reset token and passes both the user and reset token to your closure so you can build the link and queue the email. Because each reset token is bound to the email address passed in, include that same email address in the link:
 
 ```rust
 use laravel::auth::Passwords;
@@ -191,12 +191,12 @@ pub async fn send_reset_link(passwords: Passwords<User>, Valid(form): Valid<Forg
 }
 ```
 
-The token resets the user's password, so keep it out of places that store data in plain text. Queue the email with `mail::to(..).queue(..)`, which encrypts it on the queue. Don't put the token in a [job](queues.md) of your own, because the queue doesn't encrypt other jobs.
+Because a reset token allows changing the user's password, keep it out of unencrypted storage. Queue the email via `mail::to(..).queue(..)` (which encrypts queued mail) rather than placing the reset token in a plain [queued job](queues.md).
 
 <a name="testing"></a>
 ## Testing
 
-To test a reset, [fake mail](mail.md#testing), take the token from the link in the queued `ResetPasswordEmail`, and submit the reset form with it:
+To test a password reset, [fake mail](mail.md#testing), extract the reset token from the link in the queued `ResetPasswordEmail`, and submit the reset form with it:
 
 ```rust
 use laravel::auth::ResetPasswordEmail;

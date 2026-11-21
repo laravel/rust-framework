@@ -94,7 +94,7 @@ tx.schema()
     .await?;
 ```
 
-SQLite can't make some changes in place, such as changing a column or adding a foreign key. For those, Laravel rebuilds the table for you, with its rows and indexes.
+SQLite cannot perform some alterations in place, such as changing a column type or adding a foreign key. For those operations, Laravel rebuilds the table automatically while preserving its rows and indexes.
 
 <a name="renaming-and-dropping-tables"></a>
 ### Renaming and dropping tables
@@ -140,7 +140,7 @@ Each column type is a blueprint method that takes the column's name:
 | `boolean` | A boolean |
 | `char`, `string` | Text of up to 255 characters. Set another length with `.length(n)` |
 | `tiny_text`, `text`, `medium_text`, `long_text` | Longer text. Only MySQL and MariaDB distinguish the sizes |
-| `enumeration(name, ["draft", "published"])` | Text that must be one of the values |
+| `enumeration(name, ["draft", "published"])` | Text restricted to the listed allowed values |
 | `set(name, values)` | A MySQL and MariaDB `set` |
 | `json`, `jsonb` | A JSON document. Only PostgreSQL distinguishes `jsonb` |
 | `date`, `time`, `time_tz`, `date_time`, `date_time_tz`, `timestamp`, `timestamp_tz` | Dates and times. Only PostgreSQL stores the time zone of the `_tz` types |
@@ -152,7 +152,7 @@ Each column type is a blueprint method that takes the column's name:
 | `foreign_id`, `foreign_uuid`, `foreign_ulid` | A key of another table, ready for [a foreign key](#foreign-keys) |
 | `ip_address`, `mac_address` | A network address, stored as text |
 | `geometry`, `geography` | A spatial value. PostgreSQL needs the PostGIS extension |
-| `vector(name, dimensions)` | An embedding. See [Vector columns](#vector-columns) |
+| `vector(name, dimensions)` | Fixed-length embedding ([vector columns](#vector-columns)) |
 | `morphs`, `uuid_morphs`, `ulid_morphs`, and their `nullable_` forms | `{name}_type` and `{name}_id` columns with an index on both |
 | `remember_token()` | A nullable `remember_token` of 100 characters |
 
@@ -194,10 +194,10 @@ tx.schema()
 | Modifier | Effect |
 | --- | --- |
 | `.nullable()` | Allows NULL |
-| `.default(value)` | Sets the value an insert gets when it doesn't set the column. See [Defaults](#defaults) |
+| `.default(value)` | Sets a column's [default value](#defaults) when omitted on insert |
 | `.use_current()` | Defaults a date or time column to the current time |
 | `.use_current_on_update()` | On MySQL and MariaDB, sets a timestamp to the current time whenever its row changes |
-| `.stored_as(expr)`, `.virtual_as(expr)` | Generates the column. See [Generated columns](#generated-columns) |
+| `.stored_as(expr)`, `.virtual_as(expr)` | Defines a [generated column](#generated-columns) |
 | `.unsigned()` | Makes an integer unsigned on MySQL and MariaDB |
 | `.auto_increment()` | Makes an integer auto-incrementing, which also makes it the primary key |
 | `.starting_value(1000)` | Sets the first value of an auto-incrementing column on PostgreSQL, MySQL, and MariaDB |
@@ -207,10 +207,10 @@ tx.schema()
 | `.charset(name)`, `.collation(name)` | Sets a text column's character set on MySQL and MariaDB, or its collation |
 | `.after(column)`, `.first()` | Places a new column on MySQL and MariaDB |
 | `.invisible()` | Leaves the column out of `select *` on MySQL and MariaDB |
-| `.instant()`, `.lock(Lock::None)` | On MySQL and MariaDB, adds or changes the column without copying the table, or without blocking writes. See [Changing large tables](#changing-large-tables) |
-| `.primary()`, `.unique()`, `.index()`, `.full_text()`, `.spatial_index()` | Adds an index on the column. See [Indexes](#indexes) |
+| `.instant()`, `.lock(Lock::None)` | On MySQL and MariaDB, alters [large tables](#changing-large-tables) without copying rows or blocking writes |
+| `.primary()`, `.unique()`, `.index()`, `.full_text()`, `.spatial_index()` | Adds an [index](#indexes) on the column |
 
-To place several new columns after one column on MySQL and MariaDB, add them in `table.after(column, |table| { .. })`. Each one follows the one before it:
+To place several new columns after a given column on MySQL and MariaDB, add them inside `table.after(column, |table| { .. })`, where each column is placed immediately after the previous column:
 
 ```rust
 table.after("password", |table| {
@@ -329,7 +329,7 @@ tx.schema()
 | `index(columns)` | An index |
 | `full_text(columns)` | A full-text index for [`db::search`](queries.md#full-text-search), on PostgreSQL, MySQL, and MariaDB |
 | `spatial_index(columns)` | A spatial index, except on SQLite |
-| `vector_index(column)` | A cosine-distance index. See [Vector columns](#vector-columns) |
+| `vector_index(column)` | Cosine-distance index for [vector columns](#vector-columns) |
 
 Laravel names an index `{table}_{columns}_{kind}`, such as `users_email_unique` or `users_team_id_created_at_index`. Give it another name with `.name(..)`:
 
@@ -461,7 +461,7 @@ tx.schema()
 <a name="changing-large-tables"></a>
 ## Changing large tables
 
-A change that's instant on a new table can block a busy production table for minutes, because the database may copy every row or block writes until the change finishes. Each database has its own way to keep the table available.
+A change that completes instantly on a new table can block a busy production table for minutes if the database rewrites rows or locks writes. Each database engine provides specific options to keep tables available during alterations.
 
 On PostgreSQL, building an index blocks writes to the table until the index is built. `.online()` builds it `concurrently`, so writes continue. PostgreSQL can't build an index that way inside a transaction, so put it in a [migration without one](migrations.md#running-a-migration-without-a-transaction), which takes the connection as `db`. Other databases ignore `.online()`:
 

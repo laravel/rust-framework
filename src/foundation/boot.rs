@@ -1,3 +1,4 @@
+use crate::cache::CacheManagerInternals as _;
 use std::fmt;
 use std::sync::Weak;
 
@@ -7,8 +8,8 @@ use futures_util::future::{BoxFuture, Shared};
 use super::provider::Providers;
 use crate::cache::CacheManager;
 use crate::container::Container;
-use crate::context::{self, Context};
-use crate::error::Result;
+use crate::context::{self, Context, Internals};
+use crate::error::{ErrorInternals as _, Result};
 use crate::exceptions::panic;
 
 pub type Booted = Box<dyn FnOnce(Container) -> BoxFuture<'static, Result<()>> + Send>;

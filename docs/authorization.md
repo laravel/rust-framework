@@ -86,7 +86,7 @@ The response a denied user gets depends on the constructor:
 | `Access::allow()` | Nothing. The action is allowed. |
 | `Access::deny("...")` | A `403` with the message. |
 | `Access::deny_as_not_found()` | A `404`, as if the record didn't exist. |
-| `Access::deny_with_status(401)` | The status, with the status's own message. |
+| `Access::deny_with_status(401)` | Returns the given status code using its standard reason phrase. |
 
 Use `deny_as_not_found` to hide records from users who shouldn't know they exist, such as another team's projects.
 
@@ -162,7 +162,7 @@ To decide by ability, take the ability's name as a second argument, as in `fn be
 <a name="asynchronous-checks"></a>
 ### Asynchronous checks
 
-Some decisions need a query. A policy method may be async and return a `laravel::Result`, so it can read the database with `?`. This one lets authors delete a post only until someone comments on it:
+When an authorization check needs to query the database, make the policy method `async` and return `laravel::Result`. For example, this policy allows authors to delete a post only while it has no comments:
 
 ```rust
 use laravel::auth::{Access, policy};

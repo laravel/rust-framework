@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::{Email, Error, Provider, Token, User};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::testing::{FakeGuard, FakeStack};
 
 /// Skip the providers in tests: [`redirect`](super::redirect) records the provider and sends the
@@ -30,7 +30,8 @@ use crate::testing::{FakeGuard, FakeStack};
 /// Panics outside an application context.
 #[track_caller]
 pub fn fake() -> SocialFake {
-    let fakes = Fakes::of(&Context::expect("laravel::auth::social::fake()"));
+    let context = Context::expect("laravel::auth::social::fake()");
+    let fakes = Fakes::of(&context);
 
     SocialFake {
         recording: fakes.push(),
@@ -158,14 +159,21 @@ impl From<FakeUser> for User {
     }
 }
 
-pub(crate) type Fakes = FakeStack<Recording>;
+/// The application's active fakes.
+#[derive(Debug, Default)]
+pub(crate) struct Fakes(FakeStack<Recording>);
+
+impl std::ops::Deref for Fakes {
+    type Target = FakeStack<Recording>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
 
 impl Fakes {
-    pub(super) fn of(context: &Context) -> Arc<Self> {
-        context
-            .services()
-            .built()
-            .expect("the application registers its social login fakes as an instance")
+    pub(super) fn of(context: &Context) -> &Self {
+        context.part()
     }
 }
 

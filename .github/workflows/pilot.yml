@@ -17,11 +17,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      # Every build gets its own patch version, so `^0.1.0` requirements pick up each one.
-      - run: perl -0pi -e 's/^version = "(\d+)\.(\d+)\.[^"]+"/version = "$1.$2.$ENV{RUN}"/m' Cargo.toml macros/Cargo.toml
+      # Every build gets its own patch version in `[workspace.package]`, so `^0.1.0` requirements pick up each one.
+      - run: perl -0pi -e 's/^version = "(\d+)\.(\d+)\.[^"]+"/version = "$1.$2.$ENV{RUN}"/m' Cargo.toml
         env:
           RUN: ${{ github.run_number }}
-      # CI only checks out this repo, so sibling crates come from Pilot instead of `../`.
-      - run: perl -pi -e 's/path = "\.\.\/[^"]+",\s*//g' Cargo.toml
-      - run: cargo publish --registry pilot --allow-dirty --manifest-path macros/Cargo.toml
-      - run: cargo publish --registry pilot --allow-dirty
+      # The framework's crates and macro crates use each other's internals, so each requires the others at exactly
+      # this build's version in `[workspace.dependencies]`. An application then can't resolve `laravel-rust` with an
+      # internal crate from another build.
+      - run: perl -pi -e 's/((?:package = "laravel-rust-[a-z-]+"|^laravel-rust-[a-z-]+ = \{ path = "[^"]+"), (?:path = "[^"]+", )?version = ")(\d+)\.(\d+)\.[^"]+"/$1=$2.$3.$ENV{RUN}"/g' Cargo.toml
+        env:
+          RUN: ${{ github.run_number }}
+      # CI only checks out this repo, so sibling crates come from Pilot instead of `../`. The paths of this
+      # repository's own crates stay: Cargo publishes them first and replaces each path with its version.
+      - run: perl -pi -e 's/path = "\.\.\/(inertia-laravel-rust|vite-rust)",\s*//g' Cargo.toml
+      # Publishes the macro crates, the internal crates and `laravel-rust`, in dependency order.
+      - run: cargo publish --workspace --registry pilot --allow-dirty

@@ -8,8 +8,8 @@ use axum::response::{IntoResponse, Response};
 use http::{HeaderValue, Method, StatusCode, header};
 use tracing::Instrument;
 
-use super::logging::REQUEST_TARGET;
-use crate::context::{App, Context, InContext, RequestState};
+use super::telemetry::REQUEST_TARGET;
+use crate::context::{App, Context, InContext, Internals, RequestState};
 use crate::exceptions::ResponseBoundary;
 use crate::http::RequestId;
 use crate::http::middleware::TrustProxies;
@@ -40,7 +40,7 @@ pub(super) fn wrap(router: axum::Router, kernel: Kernel, boundary: ResponseBound
 }
 
 async fn with_services(mut request: axum::extract::Request, next: Next, app: Arc<App>) -> Response {
-    match app.boot.run().await {
+    match app.part::<super::Boot>().run().await {
         Ok(()) => {
             request.extensions_mut().insert(app.services.clone());
             next.run(request).await
@@ -82,7 +82,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
         url.scheme = origin.split_once("://").map(|(scheme, _)| scheme),
     );
     #[cfg(feature = "opentelemetry")]
-    super::opentelemetry::continue_trace(&span, request.headers());
+    super::telemetry::continue_trace(&span, request.headers());
 
     if let Some(RecordRoot(recorded)) = request.extensions().get::<RecordRoot>() {
         let _ = recorded.set(origin.clone());
@@ -93,12 +93,12 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     let is_health_check =
         (method == Method::GET || method == Method::HEAD) && kernel.health.as_deref() == Some(path.as_str());
 
-    let is_reload_stream = kernel.app.config.app.debug && method == Method::GET && path == super::reload::PATH;
+    let is_reload_stream = kernel.app.config.app.debug && method == Method::GET && path == crate::view::reload::PATH;
 
     let mut response = if is_health_check {
         health(&kernel.app).instrument(span.clone()).await
     } else if is_reload_stream {
-        super::reload::stream(&context)
+        crate::view::reload::stream(&context)
     } else {
         let cut_off = context.cutting_off();
         let handled = context.clone().scope(next.run(request)).instrument(span.clone());
@@ -135,7 +135,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     }
 
     let elapsed = started.elapsed();
-    let duration_ms = crate::foundation::logging::duration_ms(elapsed);
+    let duration_ms = crate::foundation::telemetry::duration_ms(elapsed);
     let elapsed = crate::console::theme::elapsed(elapsed);
 
     if is_health_check || is_reload_stream {
@@ -187,7 +187,7 @@ async fn trim_trailing_slashes(request: &mut axum::extract::Request, config: &cr
 }
 
 async fn health(app: &App) -> Response {
-    match app.boot.run().await {
+    match app.part::<super::Boot>().run().await {
         Ok(()) => Html(HEALTHY).into_response(),
         Err(error) => {
             tracing::error!(target: REQUEST_TARGET, %error, "the health check failed: the application can't boot");
@@ -201,3 +201,178 @@ const HEALTHY: &str = r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf
 
 const UNHEALTHY: &str = r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Application down</title>
 <style>html{min-height:100%;background:linear-gradient(oklch(70.4% 0.191 22.216),#fff)}</style></head><body></body></html>"#;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::sync::Notify;
+
+    use std::pin::Pin;
+    use std::task::{self, Poll};
+
+    use axum::body::{Body, Bytes};
+    use http_body::{Body as HttpBody, Frame, SizeHint};
+
+    use crate::Application;
+    use crate::context::Context;
+    use crate::routing::Router;
+    use crate::testing::MakesHttpRequests;
+
+    struct Lazy(bool);
+
+    impl HttpBody for Lazy {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _cx: &mut task::Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+            if std::mem::replace(&mut self.get_mut().0, true) {
+                return Poll::Ready(None);
+            }
+            let read_in = if Context::current().is_some() { "ctx" } else { "no!" };
+            Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(read_in.as_bytes())))))
+        }
+
+        fn size_hint(&self) -> SizeHint {
+            SizeHint::with_exact(3)
+        }
+    }
+
+    #[derive(Default)]
+    struct Gate {
+        started: Notify,
+        released: Notify,
+    }
+
+    fn app(gate: &Arc<Gate>) -> Application {
+        let gate = Arc::clone(gate);
+
+        Application::configure()
+            .replace_env(crate::config::Env::from_iter([("APP_KEY", "")]))
+            .with_routing(|routing, _| {
+                routing.api(move |route: &mut Router| {
+                    route.get("/lazy", || async { Body::new(Lazy(false)) });
+                    route.get("/empty", || async { http::StatusCode::NO_CONTENT });
+                    route.get("/held", move || {
+                        let gate = Arc::clone(&gate);
+                        async move {
+                            gate.started.notify_one();
+                            gate.released.notified().await;
+                            "finished"
+                        }
+                    });
+                    route.get("/pending-body", || async {
+                        Body::from_stream(futures_util::stream::pending::<Result<Bytes, std::io::Error>>())
+                    });
+                    route.get("/panicking-body", || async {
+                        let chunks = futures_util::stream::iter([false, true]);
+                        crate::http::Streamed::new(futures_util::StreamExt::map(chunks, |fail| {
+                            assert!(!fail, "the stream broke");
+                            "partial"
+                        }))
+                    });
+                });
+            })
+            .create()
+    }
+
+    fn get(uri: &str) -> http::Request<Body> {
+        http::Request::get(uri)
+            .header("host", "localhost")
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn bodies_keep_their_length_and_end() {
+        let router = app(&Arc::default()).into_router();
+
+        let lazy = tower::ServiceExt::oneshot(router.clone(), get("/api/lazy"))
+            .await
+            .unwrap();
+        assert_eq!(lazy.body().size_hint().exact(), Some(3));
+        assert!(!lazy.body().is_end_stream());
+
+        let empty = tower::ServiceExt::oneshot(router, get("/api/empty")).await.unwrap();
+        assert!(empty.body().is_end_stream());
+    }
+
+    #[tokio::test]
+    async fn bodies_of_known_length_are_read_in_the_context() {
+        app(&Arc::default())
+            .get("/api/lazy")
+            .await
+            .assert_ok()
+            .assert_see("ctx");
+    }
+
+    #[tokio::test]
+    async fn a_body_that_panics_is_reported_and_fails() {
+        let reports = crate::exceptions::RecordReports::default();
+        let mut request = get("/api/panicking-body");
+        request.extensions_mut().insert(reports.clone());
+
+        let response = tower::ServiceExt::oneshot(app(&Arc::default()).into_router(), request)
+            .await
+            .unwrap();
+        let body = http_body_util::BodyExt::collect(response.into_body()).await;
+
+        assert!(body.is_err(), "the client can tell the response was cut short");
+        let reports = reports.0.lock().unwrap();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        let message = reports[0].to_string();
+        assert!(message.starts_with(concat!("panic at ", file!(), ":")), "{message}");
+        assert!(message.ends_with(": the stream broke"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn requests_running_when_the_server_begins_to_stop_finish() {
+        let gate = Arc::default();
+        let app = app(&gate);
+
+        let stop = async {
+            gate.started.notified().await;
+            app.begin_shutdown();
+            gate.released.notify_one();
+        };
+        let (response, ()) = tokio::join!(app.get("/api/held"), stop);
+
+        response.assert_ok().assert_see("finished");
+    }
+
+    #[tokio::test]
+    async fn requests_still_running_are_cut_off() {
+        let gate = Arc::default();
+        let app = app(&gate);
+
+        let cut_off = async {
+            gate.started.notified().await;
+            app.cut_off_requests();
+        };
+        let handled = tokio::time::timeout(Duration::from_secs(5), app.get("/api/held"));
+        let (response, ()) = tokio::join!(handled, cut_off);
+
+        response.expect("the request is cut off").assert_status(503);
+    }
+
+    #[tokio::test]
+    async fn bodies_still_streaming_are_cut_off() {
+        let app = app(&Arc::default());
+        let response = tower::ServiceExt::oneshot(app.clone().into_router(), get("/api/pending-body"))
+            .await
+            .unwrap();
+
+        app.cut_off_requests();
+        let body = tokio::time::timeout(
+            Duration::from_secs(5),
+            http_body_util::BodyExt::collect(response.into_body()),
+        )
+        .await;
+
+        assert!(body.expect("the body is cut off").is_err());
+    }
+}

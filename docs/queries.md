@@ -62,7 +62,7 @@ let total = active.count().await?;
 let users: Vec<User> = active.order_by("id").limit(20).get().await?;
 ```
 
-A query maps its rows with [`db::FromRow`](database.md#mapping-rows-to-structs), which every [model](models.md) implements, so a query that selects every column of `users` returns `User` values. When you select only some columns, map them into a struct of your own that derives `db::FromRow`. The examples on the rest of this page use `User` and the imports above.
+A query maps its rows with [`db::FromRow`](database.md#mapping-rows-to-structs), which every [model](models.md) implements, so a query that selects every column of `users` returns `User` values. When you select only a subset of columns, map them into a struct of your own that derives `db::FromRow`.
 
 <a name="running-queries"></a>
 ## Running queries
@@ -259,7 +259,7 @@ select * from "posts" where "published" = $1 and ("status" = $2 or ("votes" >= $
 
 Each `filter` call adds a condition that must also hold, in its own parentheses. An `or` in one call can't loosen a condition from another, so a filter that a shared function adds later always applies.
 
-A condition is a value, so you may name it, pass it to a function, and build it in a loop. `db::any` and `db::all` combine a list of conditions, and `filter` skips a `None`. Together they suit a search form whose fields are all optional:
+A condition is a value, so you may name it, pass it to a function, and build it in a loop. `db::any` and `db::all` combine a list of conditions, and `filter` skips `None` values, making it straightforward to build search forms with optional filters:
 
 ```rust
 use laravel::db::{self, Condition, col};
@@ -457,7 +457,7 @@ MySQL can't search rows that aren't committed yet, so a test that inserts rows i
 <a name="vector-similarity"></a>
 ### Vector similarity
 
-Vector search finds rows by meaning rather than by matching words. You store an embedding for each row, such as the one an AI model returns for a piece of text, and then look for the rows closest to another embedding. Vector queries run on PostgreSQL with the [pgvector](https://github.com/pgvector/pgvector) extension, and on MariaDB 11.7 or later.
+Vector search finds rows by meaning rather than exact word matches. Store a vector embedding for each row (such as an embedding returned by an AI model) and query for the rows closest to a target embedding. Vector queries run on PostgreSQL with the [pgvector](https://github.com/pgvector/pgvector) extension and on MariaDB 11.7 or later.
 
 To store an embedding, wrap it in `db::vector`:
 
@@ -574,7 +574,7 @@ let count = published(db::table("posts")).filter(col("user_id").eq(42)).count().
 <a name="joins"></a>
 ## Joins
 
-`join`, `left_join`, and `right_join` take a table and a condition. The condition is like any other, so it may compare columns, compare with values, and group:
+`join`, `left_join`, and `right_join` take a table and a join condition. Join conditions support the full condition API, including comparing columns, comparing against values, and grouping:
 
 ```rust
 let lines = db::table("orders as o")
@@ -646,7 +646,7 @@ db::table("posts").select([db::raw!(AssertSqlSafe(format!("{function}(created_at
 
 The inserts on this page take a `db::table` query. A model inserts its rows with [`create!`, `insert`, and `upsert`](models.md#creating-models), which check the columns and set the timestamps.
 
-`db::values!` describes a row, with one `column: value` pair per column. Use a string key for a name that isn't a Rust identifier:
+`db::values!` describes a row using `column: value` pairs. Use a string key when a column name is not a valid Rust identifier:
 
 ```rust
 use laravel::db::{self, values};

@@ -1,3 +1,4 @@
+use crate::console::ConsoleInternals as _;
 use std::ffi::OsString;
 use std::future::{Future, IntoFuture};
 use std::panic::Location;

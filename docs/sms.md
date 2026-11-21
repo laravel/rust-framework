@@ -49,7 +49,6 @@ Telnyx needs to know which number a message comes from, so set `SMS_FROM`, `TELN
 `send` returns once Telnyx accepts a message, but a carrier may still refuse to deliver it. US carriers, for example, block messages from numbers that aren't registered for 10DLC. You'll find those failures in the message's status in the Telnyx portal, not in an error from `send`.
 
 <a name="adding-senders"></a>
-<a name="choosing-a-sender"></a>
 ### Adding senders
 
 Your application may need a second Telnyx account or messaging profile, say to keep on-call alerts apart from customer messages. You may add a named sender for it in `src/app.rs`:
@@ -70,7 +69,7 @@ Application::configure()
     })
 ```
 
-A sender's `from` replaces `SMS_FROM` for its messages. Without one, the sender sends from `SMS_FROM`. A message that [sets its own number](#sending-messages) wins over both.
+A sender's `from` number replaces `SMS_FROM` for its messages, falling back to `SMS_FROM` when unset. Setting a number [on the message itself](#sending-messages) overrides both.
 
 To send through the `alerts` sender, name it with `sender`. It works with `send` and `queue`:
 
@@ -117,7 +116,7 @@ Laravel checks the message before it sends anything, so an invalid number or an 
 <a name="phone-numbers"></a>
 ### Phone numbers
 
-A recipient is a phone number in E.164 form, with its leading `+` and country code, such as `+15555550123`. `to` accepts a `&str`, a `String`, or a `PhoneNumber`. Laravel removes spaces, dashes, dots, and parentheses, so `+1 (555) 555-0123` works too.
+A recipient is a phone number in E.164 format including a leading `+` and country code, such as `+15555550123`. `to` accepts `&str`, `String`, or `PhoneNumber`. Laravel strips spaces, dashes, dots, and parentheses, so `+1 (555) 555-0123` works too.
 
 A number without a country code, such as `555-0123`, fails the send, because the same national number exists in many countries. Store numbers in E.164 form when users enter them, rather than fixing them up when you send.
 

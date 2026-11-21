@@ -8,9 +8,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::Application;
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::queue::__queueable::ModelRows;
-use crate::queue::QueueManager;
+use crate::queue::{QueueManager, QueueManagerInternals as _};
 use crate::workflow::store::{EntryStatus, Kind, NewRun};
 use crate::workflow::{Manager, RunId, RunInfo, Status, Token, Workflow};
 
@@ -108,19 +108,14 @@ impl<W: Workflow> TestWorkflow<W> {
                     .unwrap_or_else(|error| panic!("the workflow doesn't encode: {error}"));
                 let id = RunId::generate();
                 let now = crate::workflow::now();
-                let run = NewRun {
+                let run = NewRun::__starting(
                     id,
-                    workflow: W::NAME.to_owned(),
-                    input: input.to_string(),
-                    context: crate::workflow::encode_context(&context).unwrap_or_default(),
-                    connection,
-                    queue,
-                    created_at: now,
-                    wake_at: now,
-                    attributes: std::collections::BTreeMap::new(),
-                    unique: None,
-                    purge: false,
-                };
+                    W::NAME.to_owned(),
+                    input.to_string(),
+                    crate::workflow::encode_context(&context).unwrap_or_default(),
+                    (connection, queue),
+                    now,
+                );
                 store(&context)
                     .create(run)
                     .await
@@ -151,7 +146,7 @@ impl<W: Workflow> IntoFuture for TestWorkflow<W> {
     }
 }
 
-fn store(context: &Context) -> std::sync::Arc<dyn crate::workflow::store::ErasedStore> {
+fn store(context: &Context) -> std::sync::Arc<dyn crate::workflow::ErasedStore> {
     Manager::of(context.services())
         .store()
         .unwrap_or_else(|error| panic!("the workflow store isn't available: {error}"))

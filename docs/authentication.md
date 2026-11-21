@@ -33,12 +33,12 @@ Once you know who the user is, [authorization](authorization.md) decides what th
 <a name="setting-up"></a>
 ## Setting up
 
-The skeleton already sets up authentication, with a `User` model, a migration for the `users` table, and the session guard. The sections below explain each one, in case you need to change them, such as to log users in by username.
+New applications come with authentication preconfigured, including a `User` model, a `users` migration, and the session guard. The sections below walk through each piece so you can customize them (for example, to sign users in by username).
 
 <a name="your-user-type"></a>
 ### Your user type
 
-Your user is a [model](models.md) that derives `Authenticatable`. The derive reads the user's ID, password hash, and remember token from the `id`, `password`, and `remember_token` fields. The skeleton's `User`, in `src/models/user.rs`, looks like this:
+Your user is a [model](models.md) that derives `Authenticatable`. The derive reads the user's ID, password hash, and remember token from the `id`, `password`, and `remember_token` fields. The default `User` model in `src/models/user.rs` looks like this:
 
 ```rust
 use laravel::auth::{Authenticatable, RememberToken};
@@ -62,11 +62,11 @@ pub struct User {
 }
 ```
 
-Neither `PasswordHash` nor `RememberToken` implements `Serialize`, so `User` compiles only once you skip both fields. That way, the hash and the token never reach a page or a JSON response.
+Neither `PasswordHash` nor `RememberToken` implements `Serialize`, so `User` compiles only once you skip both fields. That way, neither the password hash nor the remember token can leak into a page or JSON response.
 
 Users log in with their email address. To log them in by another column, such as a username, mark its field with `#[auth(username)]`.
 
-The `users` table needs a `password` column and a nullable `remember_token` column. The skeleton's migration creates them:
+The `users` table needs a `password` column and a nullable `remember_token` column. The default migration creates both:
 
 ```rust
 tx.schema()
@@ -83,7 +83,6 @@ tx.schema()
 ```
 
 <a name="registering-a-guard"></a>
-<a name="your-user-provider"></a>
 ### Registering the session guard
 
 The session guard keeps the logged-in user's ID in the session, and asks a provider for the user on each request. When your users are a model, the provider is `model::Users`, which finds them with the model's queries. Register the guard with it in `src/app.rs`:
@@ -181,7 +180,7 @@ Many applications show a "remember me" checkbox on their login form. Pass its va
 <a name="logging-in-a-user-you-already-have"></a>
 ### Logging in a user you already have
 
-To log in a user without checking a password, such as one who just signed up, pass them to `login`:
+To log in a user without checking a password, such as immediately after registration, pass them to `login`:
 
 ```rust
 use laravel::auth::Auth;
@@ -311,7 +310,7 @@ pub fn routes(route: &mut Router) {
 <a name="redirecting-guests"></a>
 ### Redirecting guests
 
-`Authenticate` sends a guest to the [login page](#marking-pages). If the guest was visiting a page with `GET`, the session remembers it, so `Redirect::intended` can send them there once they log in. A request that expects JSON, or an application without a login page, gets a `401` instead.
+`Authenticate` sends a guest to the [login page](#marking-pages). If the guest was visiting a page with `GET`, the session stores that URL so `Redirect::intended` can redirect them back after logging in. A request expecting JSON, or an application without a login page, receives a `401` instead.
 
 <a name="pages-for-guests-only"></a>
 ### Pages for guests only
@@ -386,7 +385,6 @@ pub async fn logout_other_devices(auth: Auth<User>, Valid(form): Valid<LogoutOth
 
 The [`current_password`](validation.md#current-password) rule rejects the form when the field doesn't match the logged-in user's password.
 
-<a name="passwords"></a>
 <a name="changing-a-password"></a>
 ## Changing a password
 
@@ -481,9 +479,9 @@ async fn mark_email_as_verified(&self, user: &User) -> laravel::Result<()> {
 <a name="request-guards"></a>
 ## Authenticating requests without a session
 
-An API client, such as a mobile app or another server, sends a token with each request instead of a session cookie. To authenticate those requests, implement `RequestGuard` for a [service](container.md). Its `user` method returns the user that the request's token belongs to, or `None`.
+An API client, such as a mobile app or another server, sends a bearer token with each request instead of a session cookie. To authenticate those requests, implement `RequestGuard` on a [service](container.md). Its `user` method resolves the user matching the request's bearer token, or returns `None`.
 
-Store a hash of each token, not the token itself, so a leaked database doesn't leak working tokens. Say your `users` table has an `api_token` column that holds the token's SHA-256 hash, which you compute with the [`sha2`](https://docs.rs/sha2) and [`hex`](https://docs.rs/hex) crates. Add them with `cargo add sha2 hex`. This guard, in `src/http/guards.rs`, reads the token from the `Authorization: Bearer` header:
+Store a hash of each API token rather than the plaintext token so a database leak does not expose live credentials. Suppose your `users` table has an `api_token` column holding the SHA-256 hash computed with the [`sha2`](https://docs.rs/sha2) and [`hex`](https://docs.rs/hex) crates (`cargo add sha2 hex`). This guard, in `src/http/guards.rs`, reads the bearer token from the `Authorization: Bearer` header:
 
 ```rust
 use laravel::auth::RequestGuard;

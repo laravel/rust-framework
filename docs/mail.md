@@ -46,7 +46,6 @@ The mail configuration names the default mailer, the sender, and the mailers the
 | `MAIL_LOGO_URL` | The image in the [email header](#mail-views) | None, so the header shows `APP_NAME` |
 
 <a name="mailers"></a>
-<a name="choosing-a-mailer"></a>
 ### Mailers
 
 Each mailer sends email through a transport:
@@ -56,7 +55,7 @@ Each mailer sends email through a transport:
 | `resend` | Through [Resend's API](#resend). |
 | `ses` | Through [Amazon SES](#amazon-ses). Needs the `ses` feature. |
 | `log` | Nowhere. It writes each email to the log. |
-| `failover` | Through the first of several other mailers that works. See [Failing over](#failing-over). |
+| `failover` | Sends through the first working mailer when [failing over](#failing-over). |
 
 The `log` mailer is the default, so a new application sends nothing until you choose a provider. Keep it for local development. It logs each email's sender, recipients, and subject at `info`, and the bodies at `debug`, so you can read what your application would have sent.
 
@@ -103,7 +102,7 @@ A Resend template supplies the body, so the first message has no `view`, `html`,
 To send through Amazon SES, enable Laravel's `ses` feature in your `Cargo.toml`:
 
 ```toml
-laravel-rust = { path = "../rust-framework", features = ["ses"] }
+laravel-rust = { version = "1", features = ["ses"] }
 ```
 
 The `ses` mailer reads `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN`. Without them, it uses the AWS SDK's defaults, such as a server's IAM role. `SES_CONFIGURATION_SET` sends every email with that configuration set:
@@ -321,7 +320,7 @@ Every mail view can read `app_name`, `app_url`, and `mail_logo`, from `APP_NAME`
 <a name="plain-text-versions"></a>
 ### Plain text versions
 
-Some people read email as plain text, and spam filters trust an email more when it has a text body. `view` generates a text body for every email. It renders the view a second time with simpler markup for each component, then converts the result to text. The order email above becomes:
+Some people read email as plain text, and spam filters trust an email more when it has a text body. `view` generates a text body for every email by rendering the template with simplified component markup and converting that HTML into plain text. The order email above becomes:
 
 ```text
 Acme: https://acme.test
@@ -646,7 +645,7 @@ impl Transport for PostmarkTransport {
 }
 ```
 
-The transport receives an email that Laravel has already rendered and checked. Return the provider's errors from `send`, and a queue worker retries a queued email. A `4xx` response from `ensure_successful`, other than `408`, `409`, or `429`, fails the email without a retry, because sending it again would fail the same way.
+The transport receives an email that Laravel has already rendered and validated. Return provider errors from `send` so queue workers retry failed deliveries. A `4xx` response from `ensure_successful` (other than `408`, `409`, or `429`) fails the email immediately without retrying because repeating the request would receive the same rejection.
 
 Register the transport as a driver from a [service provider](packages.md#service-providers). The provider reads the token into a config section, and the driver's factory builds the transport on the mailer's first send:
 

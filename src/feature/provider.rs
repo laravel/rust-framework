@@ -10,6 +10,9 @@ pub(crate) struct FeatureServiceProvider;
 impl ServiceProvider for FeatureServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.commands().add::<Purge>();
+        app.part(crate::feature::Fakes::default());
+        #[cfg(feature = "minijinja")]
+        crate::feature::add_template_function(app.views());
     }
 
     async fn boot(&self, app: &Container) -> Result<()> {

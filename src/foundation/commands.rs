@@ -1,3 +1,4 @@
+use crate::console::ConsoleInternals as _;
 use std::path::Path;
 
 use comfy_table::Cell;
@@ -27,9 +28,9 @@ impl ServiceProvider for ConsoleServiceProvider {
         crate::queue::commands::register(commands);
         crate::workflow::commands::register(commands);
         #[cfg(feature = "database")]
-        crate::db::migrations::register_commands(commands);
+        crate::db::register_commands(commands);
         #[cfg(feature = "database")]
-        crate::db::seeders::register(commands);
+        crate::db::register_seed_command(commands);
     }
 }
 

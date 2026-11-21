@@ -100,7 +100,7 @@ now.plus(2.hours().minutes(30));
 now.plus(1.month());                    // A month after January 31 is February 28
 ```
 
-Days, weeks, and months follow the date's timezone, so adding a day across a daylight saving change keeps the same time of day. For a span that comes from user input, use Jiff's `checked_add` and `checked_sub` instead. They return an error where `plus` and `minus` panic, when the result falls outside the years -9999 to 9999.
+Days, weeks, and months follow the date's timezone, so adding a day across a daylight saving change preserves the same time of day. For spans from user input, use Jiff's `checked_add` and `checked_sub` instead, which return an error rather than panicking when the computed date falls outside the years -9999 to 9999.
 
 To move a date to the start or end of a period, such as to count the orders placed today, use these Jiff methods. Each returns a `Result`:
 
@@ -204,7 +204,7 @@ To build a date from its parts, such as a meeting a user booked for 2:30 PM thei
 let meeting = civil::date(2026, 10, 5).at(14, 30, 0, 0).in_tz("America/Chicago")?;
 ```
 
-Request [input](requests.md#typed-input-values) deserializes into these types like any other value. In a [validated form](validation.md#calendar-dates), a `civil::Date` field checks that the value is a real calendar date, and a `Timestamp` field checks that it's a [timestamp with a UTC offset](validation.md#date-times). For other formats, use [`date_format`](validation.md#date-formats) on a `String` field, then parse it with `civil::Date::strptime("%d/%m/%Y", &input)?`.
+Request [input](requests.md#typed-input-values) deserializes directly into these types. In a [validated form](validation.md#calendar-dates), a `civil::Date` field validates calendar dates and a `Timestamp` field validates [timestamps with a UTC offset](validation.md#date-times). For custom formats, apply [`date_format`](validation.md#date-formats) to a `String` field and parse it with `civil::Date::strptime("%d/%m/%Y", &input)?`.
 
 <a name="storing-and-serializing-dates"></a>
 ## Storing dates
@@ -228,7 +228,7 @@ let recent: Vec<Post> = db::table("posts")
     .await?;
 ```
 
-Jiff's types support Serde. A `Timestamp` serializes as RFC 3339 text, such as `"2026-10-05T19:30:00Z"`, so it round-trips through JSON and your [Inertia](inertia.md) props. See [Dates, timestamps, and decimals](database.md#dates-timestamps-and-decimals) for how each database stores them.
+Jiff's types support Serde. A `Timestamp` serializes as RFC 3339 text, such as `"2026-10-05T19:30:00Z"`, so it round-trips cleanly through JSON and [Inertia](inertia.md) props. To learn how each database engine stores dates and timestamps, check out [dates, timestamps, and decimals](database.md#dates-timestamps-and-decimals) in the database guide.
 
 <a name="testing"></a>
 ## Testing
@@ -257,4 +257,4 @@ async fn the_dashboard_redirects_to_billing_after_the_trial(app: Application) ->
 }
 ```
 
-[Time travel](testing.md#time-travel) covers the other ways to move the clock, and how it stands still between calls.
+For additional clock helpers and details on freezing time between calls, check out [time travel](testing.md#time-travel) in the testing guide.

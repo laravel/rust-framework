@@ -47,7 +47,7 @@ impl Deployed {
 }
 ```
 
-You send it like any other notification, as in `notification::to(&team).send(deployed)`, once you've [set up a Slack app](#setting-up-a-slack-app) and given the team a [Slack route](#routing-notifications).
+Send it through `notification::to(&team).send(deployed)` once you've [set up a Slack app](#setting-up-a-slack-app) and given the team a [Slack route](#routing-notifications).
 
 <a name="setting-up-a-slack-app"></a>
 ## Setting up a Slack app
@@ -62,7 +62,7 @@ Before you send Slack messages, create a Slack app. The app is the bot that post
 
 To post to any public channel without an invitation, add the `chat:write.public` scope too. Private channels always need the invitation.
 
-When your messages have buttons or menus, you'll also set `SLACK_SIGNING_SECRET`, as [Receiving interactions](#receiving-interactions) describes. An application that posts only to its customers' workspaces stores a token for each workspace instead, and may leave `SLACK_BOT_TOKEN` unset. See [Posting to your users' workspaces](#posting-to-your-users-workspaces).
+When your messages include buttons or menus, also configure `SLACK_SIGNING_SECRET` for [receiving interactions](#receiving-interactions). Applications that post exclusively to customers' workspaces store per-workspace tokens and leave `SLACK_BOT_TOKEN` unset; configure those under [posting to your users' workspaces](#posting-to-your-users-workspaces).
 
 <a name="routing-notifications"></a>
 ## Routing notifications
@@ -84,7 +84,7 @@ When `slack_route` returns `None`, as it does here for a team that hasn't picked
 
 `Route::channel` takes a channel ID, such as `C0123ABCDEF`, or a name, such as `#ops`. Prefer IDs, because they still work after someone renames the channel. You'll find a channel's ID at the bottom of its details in Slack. A user ID, such as `U0123ABCDEF`, posts to the user's direct messages with your app, once you turn on the **Messages Tab** under **App Home**.
 
-`Route::webhook(url)` posts to an [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks) instead, which needs no token. Each webhook posts to the one channel you chose when you created it.
+`Route::webhook(url)` posts to an [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks) without requiring a bot token. Each webhook delivers to the specific channel selected when you created it.
 
 <a name="writing-messages"></a>
 ## Writing messages
@@ -106,7 +106,7 @@ To send mentions, links, and dates, build `slack::Markdown`, which Laravel sends
 
 | Function | Returns |
 | --- | --- |
-| `slack::markdown!("*{}* paid", name)` | Markdown formatted like `format!`, with each argument escaped unless it's `Markdown` |
+| `slack::markdown!("*{}* paid", name)` | Markdown formatted like `format!` that escapes interpolated arguments unless they are `Markdown` |
 | `slack::mention(user_id)` | A mention that notifies the user, as in `<@U0123ABCDEF>` |
 | `slack::link(url, label)` | A link with an escaped label |
 | `slack::date(timestamp)` | A date and time that each reader sees in their own time zone |
@@ -329,7 +329,7 @@ pub struct SlackApp {
 
 Two handlers add the app: one that sends the customer to Slack, and one that Slack sends them back to. The first stores a random `state` in the session, and the second checks it, so another site can't connect its own workspace to your customer's team.
 
-Say each user belongs to a team through a `team_id` column, and your teams table has nullable `slack_channel_id` and `slack_bot_token` columns. The callback stores the channel the customer picked and the bot token, encrypted:
+Suppose each user has a `team_id` column and your `teams` table has nullable `slack_channel_id` and `slack_bot_token` columns. The callback stores the selected channel and encrypted bot token:
 
 ```rust
 use laravel::auth::Authenticated;

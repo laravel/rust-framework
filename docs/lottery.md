@@ -91,6 +91,6 @@ Lottery::fix([true, false]);
 Lottery::determine_results_normally();
 ```
 
-Each test gets its own application, so one test's `always_win` doesn't change the draws in another test running in parallel.
+Each test runs with an isolated application, so calling `always_win` in one test never affects draws in tests running in parallel.
 
 `Lottery::fix` gives its results to the application's draws in order, whichever code makes them. In an HTTP test, the session middleware draws for cleanup before your handler runs, and middleware such as [`ShareFeatures`](feature-flags.md#sharing-features-with-pages) may draw too. To decide a handler's draw, use `always_win` or `always_lose`. To pin one feature's value, use [`feature::fake`](feature-flags.md#testing).

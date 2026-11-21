@@ -19,6 +19,8 @@ const DASHED: (&str, &str) = ("resources/views/dashed.html", r#"{{ feature("earl
 
 const TEAM: (&str, &str) = ("resources/views/team.html", r#"{{ feature("billing_v2") }}"#);
 
+const LIMIT: (&str, &str) = ("resources/views/limit.html", r#"{{ feature("upload-limit") + 1 }}"#);
+
 fn app(root: &TempDir) -> Application {
     configure()
         .with_env("APP_BASE_PATH", root.to_str().unwrap())
@@ -33,6 +35,7 @@ fn app(root: &TempDir) -> Application {
                 route.get("/typo", || async { view("typo", ()) });
                 route.get("/dashed", || async { view("dashed", ()) });
                 route.get("/team", || async { view("team", ()) });
+                route.get("/limit", || async { view("limit", ()) });
             });
             routing.api(|route| {
                 route.get("/banner", || async { view("banner", ()) });
@@ -42,7 +45,7 @@ fn app(root: &TempDir) -> Application {
 }
 
 fn views() -> TempDir {
-    TempDir::with_files("feature-templates", &[BANNER, TYPO, DASHED, TEAM])
+    TempDir::with_files("feature-templates", &[BANNER, TYPO, DASHED, TEAM, LIMIT])
 }
 
 #[tokio::test]
@@ -59,6 +62,16 @@ async fn templates_read_the_users_and_application_wide_flags() {
 
     let guest = app.get("/banner").await;
     assert_eq!(guest.text(), "tour read-only", "guest-aware flags run for guests");
+}
+
+#[tokio::test]
+async fn a_flag_with_a_numeric_value_is_a_number_in_a_template() {
+    let root = views();
+
+    let limit = app(&root).get("/limit").await;
+
+    limit.assert_ok();
+    assert_eq!(limit.text(), "26");
 }
 
 #[tokio::test]

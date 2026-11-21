@@ -574,7 +574,7 @@ impl TestResponse {
         if let Err(invalid) = signature {
             let problem = match invalid {
                 InvalidSignature::Expired => "expired",
-                InvalidSignature::Incorrect => "invalid",
+                _ => "invalid",
             };
             panic!(
                 "expected a redirect to a signed URL, but its signature is {problem}: {location}\n\n{}",

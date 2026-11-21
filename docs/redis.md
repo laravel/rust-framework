@@ -22,7 +22,7 @@ Redis support is the `redis` Cargo feature, which is off by default. Enable it i
 
 ```toml
 [dependencies]
-laravel-rust = { path = "../rust-framework", features = ["redis"] }
+laravel-rust = { version = "1", features = ["redis"] }
 ```
 
 Without the feature, the `laravel::redis` module doesn't exist. The feature also lets the [cache](cache.md#the-redis-store), [sessions](session.md#redis-sessions), and [queues](queues.md#redis) keep their data in Redis.
@@ -30,7 +30,7 @@ Without the feature, the `laravel::redis` module doesn't exist. The feature also
 <a name="configuration"></a>
 ## Configuration
 
-Your application's Redis settings live in `config.redis`. It defines two connections: `default`, which most code uses, and `cache`, which the cache store uses. Both read the same environment variables, and the defaults suit a local Redis server:
+Your application's Redis settings live in `config.redis`, which is also fully compatible with Valkey (including managed Laravel Valkey on [Laravel Cloud](https://laravel.com/cloud)). It defines two connections: `default`, which most code uses, and `cache`, which the cache store uses. Both read the same environment variables, with defaults preconfigured for a local Redis server:
 
 | Connection | URL | Database, when the URL doesn't name one |
 | --- | --- | --- |
@@ -295,7 +295,6 @@ let upload: Option<[String; 2]> = worker.blpop("uploads", 5.0).await?;
 
 When Redis restarts or fails over, the next command opens a new connection, so you don't reconnect yourself. A read such as `GET` that was running when the connection dropped runs once more. A write fails instead, because it may already have run. Handle errors from writes where retrying matters.
 
-<a name="managing-connections-at-runtime"></a>
 <a name="adding-connections-at-runtime"></a>
 ## Adding connections at runtime
 

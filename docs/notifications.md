@@ -17,9 +17,9 @@
 <a name="introduction"></a>
 ## Introduction
 
-Your application often needs to tell users that something happened. When a customer pays an invoice, you might email them, send them a short text message, and post the payment to their team's Slack channel. A notification describes that event once, with one message for each channel, and Laravel delivers each message to each user or team you name.
+Your application often needs to notify users when something happens. When a customer pays an invoice, you might email them, send a text message, and post the payment to their team's Slack channel. A notification describes that event once and builds a message for each channel, and Laravel delivers those messages to every user or team you specify.
 
-Laravel sends notifications by email, by text message, to Slack, and through [channels that packages add](#package-channels), such as Discord. Email goes through [mail](mail.md) and text messages through [SMS](sms.md), with the configuration and queues those pages describe, so set up the channels you use there first. Laravel has no database or broadcast channels.
+Laravel delivers notifications over email, SMS, Slack, and [custom package channels](#package-channels) such as Discord. Email uses [mail](mail.md) and text messages use [SMS](sms.md), inheriting the configuration and queues from those guides, so configure each channel you plan to use first.
 
 Keep notifications short and informational. To send one email with its own layout and attachments, such as an order receipt, send a [mailable](mail.md) directly.
 
@@ -112,7 +112,7 @@ impl InvoicePaid {
 }
 ```
 
-The message goes to the team's [Slack route](#notifiables). See [Slack](slack.md) to set up your Slack app and to run your code when someone clicks a button.
+The message goes to the team's [Slack route](#notifiables). To set up your Slack app and handle button clicks, check out the [Slack guide](slack.md).
 
 <a name="notifiables"></a>
 ## Notifiables
@@ -263,7 +263,7 @@ impl Receives<Discord> for User {
 }
 ```
 
-A `channels` method adds a package channel like any other, as in `channels.add(Discord)`.
+A `channels` method registers a package channel using `channels.add(Discord)`.
 
 <a name="writing-a-channel"></a>
 ### Writing a channel
@@ -370,4 +370,4 @@ The fake has these assertions:
 
 The fake records sent and queued notifications alike. `SentNotification::queued()` tells them apart.
 
-While the notification fake is active, notifications don't reach the [mail fake](mail.md#testing) or the [SMS fake](sms.md#testing). Without it, those fakes record each notification's messages like any other email or text message.
+While the notification fake is active, notifications do not reach the [mail fake](mail.md#testing) or [SMS fake](sms.md#testing). Without it, those fakes record notification messages alongside regular emails and text messages.

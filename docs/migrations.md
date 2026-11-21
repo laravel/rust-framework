@@ -173,7 +173,7 @@ Migration                                  Batch  Status
 <a name="dropping-all-tables"></a>
 ### Dropping all tables
 
-While you develop, you'll sometimes want to start over from an empty database. `migrate:fresh` drops every table and view in the database, then runs every migration:
+During development, you may want to rebuild your database from scratch. `migrate:fresh` drops every table and view in the database, then runs all migrations from the beginning:
 
 ```shell
 cargo run -- migrate:fresh
@@ -210,7 +210,7 @@ If you deploy to several servers, run `migrate` from only one of them. `migrate`
 <a name="registering-migrations"></a>
 ## Registering migrations
 
-The skeleton registers its `database/migrations` directory in `src/app.rs`, so every migration you add there runs without more setup:
+New applications register their `database/migrations` directory in `src/app.rs`, so every migration you add there runs automatically:
 
 ```rust
 use laravel::Application;
@@ -228,7 +228,7 @@ pub fn configure() -> ApplicationBuilder {
 <a name="rebuilding-after-adding-a-migration"></a>
 ### Rebuilding after adding a migration
 
-Cargo rebuilds your application when you edit a migration, but it doesn't notice an added or deleted one on its own. The skeleton's `build.rs` tells Cargo to watch the migrations directory:
+Cargo rebuilds your application when you edit a migration, but it doesn't notice added or deleted files on its own. Your application's `build.rs` tells Cargo to watch the migrations directory:
 
 ```rust
 // build.rs
@@ -252,9 +252,9 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
-The path is relative to the package's `Cargo.toml`, and the package needs the same `build.rs` as the skeleton, as [Packages](packages.md#migrations) shows.
+The path is relative to the package's `Cargo.toml`, and the package needs a `build.rs` watching `database/migrations`, as covered in the [package development guide](packages.md#migrations).
 
 <a name="testing"></a>
 ## Testing
 
-Tests that call [`refresh_database`](testing.md#refreshing-the-database), as the skeleton's do, build their database from your migrations. They run the migrations again whenever one changes, so you don't need to rebuild the test database after you edit or add a migration.
+Tests that call [`refresh_database`](testing.md#refreshing-the-database) build their test database from your migrations and re-run them automatically whenever a migration changes.

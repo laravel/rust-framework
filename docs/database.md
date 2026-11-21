@@ -39,7 +39,7 @@ Most of your application's queries will go through models and the query builder.
 <a name="configuration"></a>
 ## Configuration
 
-Database settings live in `src/config/database.rs`. The skeleton defines one connection, named `postgres`. `DB_CONNECTION` names the default connection, and `DATABASE_URL` sets that connection's URL:
+Database settings live in `src/config/database.rs`. New applications define one connection, named `postgres`. `DB_CONNECTION` names the default connection, and `DATABASE_URL` sets that connection's URL:
 
 ```ini
 DB_CONNECTION=postgres
@@ -51,11 +51,11 @@ The URL's scheme picks the driver: `postgres://`, `mysql://`, `mariadb://`, or `
 <a name="drivers"></a>
 ### Drivers
 
-Each driver is a Cargo feature on `laravel-rust`, and no driver is on by default. The skeleton enables `database-postgres`. To add a driver, list its feature in `Cargo.toml`:
+Each driver is a Cargo feature on `laravel-rust`, and no driver is enabled by default. New applications enable `database-postgres`. To add a driver, list its feature in `Cargo.toml`:
 
 ```toml
 [dependencies]
-laravel-rust = { path = "../rust-framework", features = ["database-postgres", "database-sqlite"] }
+laravel-rust = { version = "1", features = ["database-postgres", "database-sqlite"] }
 ```
 
 | Feature | Databases |
@@ -69,7 +69,7 @@ Without a driver feature, the `laravel::db` module doesn't exist, and the databa
 <a name="sqlite"></a>
 ### SQLite
 
-SQLite keeps the whole database in one file, which suits local development and small applications. To use it instead of PostgreSQL, replace `database-postgres` with `database-sqlite` in `Cargo.toml`, then point both variables at the file:
+SQLite keeps the entire database in a single file with no separate server to run, making it convenient for local development and small applications. To use it instead of PostgreSQL, replace `database-postgres` with `database-sqlite` in `Cargo.toml`, then point both variables at the file:
 
 ```ini
 DB_CONNECTION=sqlite
@@ -109,7 +109,7 @@ Each connection keeps a pool of up to 10 open connections, which is fine for mos
 DB_MAX_CONNECTIONS=20
 ```
 
-For other connections, set `max_connections` on their `ConnectionConfig`, as the `reporting` connection above does. A query waits up to 30 seconds for a connection before it fails. To return an error sooner when the database is busy or unreachable, call `acquire_timeout` on the `ConnectionConfig`, as in `.acquire_timeout(5.seconds())`. `idle_timeout` and `max_lifetime` take spans the same way, and set how long the pool keeps unused and old connections.
+For other connections, set `max_connections` on their `ConnectionConfig`, as the `reporting` connection above does. A query waits up to 30 seconds for a connection before it fails. To return an error sooner when the database is busy or unreachable, call `acquire_timeout` on `ConnectionConfig`, as in `.acquire_timeout(5.seconds())`. `idle_timeout` and `max_lifetime` also accept durations to control how long the pool keeps idle and aged connections.
 
 Laravel opens a connection the first time a query needs one, so a database that's down doesn't stop your application from booting, unless your own boot code queries it.
 
@@ -144,7 +144,7 @@ fn database(env: &Env) -> Database {
 }
 ```
 
-`ConnectionConfig::mysql`, `ConnectionConfig::mariadb`, and `ConnectionConfig::sqlite` work the same way. Leave out the call to `apply_env` here, or `DATABASE_URL` replaces these options with its URL. Without that call, `DB_MAX_CONNECTIONS` doesn't apply either, so set `max_connections` on the configuration instead.
+`ConnectionConfig::mysql`, `ConnectionConfig::mariadb`, and `ConnectionConfig::sqlite` accept the same builder options. Leave out `apply_env` here, or `DATABASE_URL` replaces these options with its URL. Without `apply_env`, `DB_MAX_CONNECTIONS` does not apply either, so set `max_connections` on the configuration directly.
 
 <a name="raw-queries"></a>
 ## Running queries
@@ -362,7 +362,7 @@ Without `_as`, the methods return rows that you read with `try_get`. PostgreSQL 
 <a name="json-collections-and-identifiers"></a>
 ### JSON columns
 
-To store one of your own types as JSON, derive `db::Json` along with Serde's traits. Bind it like any other value, and read it back with `try_get` or as a `FromRow` field:
+To store a custom Rust type as JSON, derive `db::Json` alongside Serde's traits. Bind it in queries as a standard parameter and read it back with `try_get` or as a `FromRow` field:
 
 ```rust
 use laravel::db;
@@ -542,7 +542,7 @@ db::transaction(async |tx| {
 
 The closure may borrow your variables and return a value, which `db::transaction` returns after the commit. To run a transaction on another connection, call `transaction` on that connection: `db::connection("reporting")?.transaction(async |tx| { .. })`.
 
-Inside the closure, every query on the transaction's connection joins the transaction, even one that doesn't go through `tx`. A function you call can run a plain `db::query!`, or a model query, and still see the rows you just wrote, and its writes roll back with yours. The database session, cache, and queue stores, the `unique` and `exists` [validation rules](validation.md#database-records), and listeners you dispatch and await all join the same way.
+Inside the closure, every query on the transaction's connection joins the transaction, even queries that don't go through `tx`. A helper function can run a plain `db::query!` or a model query and still see uncommitted rows, and its writes roll back with yours. The database session, cache, and queue stores, the `unique` and `exists` [validation rules](validation.md#database-records), and awaited listeners all participate in the active transaction.
 
 Calling `db::transaction` inside another transaction's closure creates a savepoint. When the inner closure fails, only its writes roll back, and the outer transaction carries on. A function may wrap its own writes in `db::transaction`, and it works the same whether or not you call it inside your transaction.
 
@@ -709,7 +709,7 @@ database.add_connection("postgres", postgres);
 
 Laravel routes each query by the method that runs it. `select`, `select_one`, `scalar`, and cursors read from a replica. Writes, the returning methods, and every query in a transaction use the writer. Raw queries, the query builder, and models all follow these rules.
 
-Replicas can lag a moment behind the writer. With `sticky` on, once a request or console command writes to the connection, its later reads use the writer, so it reads its own writes. To read from the writer for a single query, such as one that must see a row another request just wrote, call `use_write_connection`:
+Replicas can lag briefly behind the writer. With `sticky` enabled, once a request or console command writes to the connection, subsequent reads use the writer so it reads its own writes. To force a single query onto the writer (for example, to see a row written by another request), call `use_write_connection`:
 
 ```rust
 use laravel::db;
@@ -742,7 +742,7 @@ use laravel::time::ToSpan;
 })
 ```
 
-The listener sees every successful query on every connection, with its SQL, its connection's name, how long it ran, and where your code built it. It sees each binding's type, but not its value, so passwords and tokens stay out of your logs. To show a binding's value, bind it with `bind_visible`.
+The listener receives every successful query across all connections, exposing the SQL string, connection name, execution duration, and call-site location. It receives each binding's type rather than its value so passwords and tokens stay out of your logs. To expose a binding's value, bind it with `bind_visible`.
 
 <a name="native-sqlx-access"></a>
 ## Native SQLx access
@@ -780,4 +780,4 @@ Queries you run on a native connection skip Laravel's query listeners and sticky
 <a name="testing"></a>
 ## Testing
 
-Tests that touch the database need tables to query and a clean slate each time. Call [`refresh_database`](testing.md#refreshing-the-database) in `src/testing.rs`, as the skeleton does, so each test starts from your migrations and its rows disappear when it ends. To check what a request wrote, use `assert_database_has` and the other [database assertions](testing.md#database-assertions).
+Tests that touch the database need tables to query and a clean slate each time. Call [`refresh_database`](testing.md#refreshing-the-database) in `src/testing.rs` (configured by default in new applications) so each test starts from your migrations and rolls back when it ends. To check what a request wrote, use `assert_database_has` and the other [database assertions](testing.md#database-assertions).

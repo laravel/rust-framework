@@ -1,13 +1,15 @@
+use crate::console::ConsoleInternals as _;
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use super::{Application, LoggingError};
+use super::{Application, LoggingError, shutdown_signal};
 use crate::config::dotenv;
-use crate::console::Console;
 use crate::console::markup::clean;
-use crate::context::{App, Context};
+use crate::console::{CommandsInternals as _, Console};
+use crate::context::{App, Context, Internals};
+use crate::error::ErrorInternals as _;
 use crate::exceptions::panic;
 use futures_util::{FutureExt, future::FusedFuture};
 
@@ -113,13 +115,19 @@ impl Application {
                 let result = panic::catch(async {
                     self.boot().await?;
                     default_to_serve(&mut arguments);
-                    let code = self.shared.commands.run(self, program, arguments, console).await?;
+                    let _ = context.local::<CommandApplication>().0.set(self.clone());
+                    let _ = context.local::<crate::console::Invoker>().0.set(self.invoke());
+                    let code = self
+                        .shared
+                        .part::<crate::console::Commands>()
+                        .run(program, arguments, console)
+                        .await?;
                     console.ensure_written()?;
                     Ok(code)
                 })
                 .await;
 
-                let span = context.command_span().entered();
+                let span = crate::console::command_span(&context).entered();
                 let code = match result {
                     Ok(code) => code,
                     Err(error) => self.command_failed(&error, console),
@@ -129,9 +137,9 @@ impl Application {
                     span.record("otel.status_code", "error");
                 }
                 tracing::debug!(
-                    target: super::logging::COMMAND_TARGET,
+                    target: super::telemetry::COMMAND_TARGET,
                     exit_code = code,
-                    duration_ms = crate::foundation::logging::duration_ms(started.elapsed()),
+                    duration_ms = crate::foundation::telemetry::duration_ms(started.elapsed()),
                     "Command finished",
                 );
 
@@ -153,7 +161,7 @@ impl Application {
             return 141;
         }
 
-        self.shared.exceptions.report_for_console(error);
+        self.shared.reporter.report_for_console(error);
         console.error(clean(&format!("{error:#}")));
         1
     }
@@ -284,11 +292,11 @@ async fn finish(shared: &App, interrupted: impl Future<Output = ()>) {
         biased;
         () = shared.shutdown.background_finished() => true,
         () = tokio::time::sleep_until(deadline) => {
-            tracing::warn!(target: super::logging::COMMAND_TARGET, "Cutting off background work still in progress after {grace}");
+            tracing::warn!(target: super::telemetry::COMMAND_TARGET, "Cutting off background work still in progress after {grace}");
             false
         }
         () = interrupted => {
-            tracing::warn!(target: super::logging::COMMAND_TARGET, "Interrupted: cutting off background work still in progress");
+            tracing::warn!(target: super::telemetry::COMMAND_TARGET, "Interrupted: cutting off background work still in progress");
             false
         }
     };
@@ -319,39 +327,6 @@ fn default_to_serve(arguments: &mut Vec<OsString>) {
 }
 
 const CLOSING: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// Wait for Ctrl+C, or for `SIGTERM` on platforms with signals.
-pub async fn shutdown_signal() {
-    #[cfg(unix)]
-    let interrupt = async {
-        if let Ok(interrupt) = crate::console::signals::Listener::new(crate::console::Signal::Interrupt) {
-            let _ = interrupt.receive().await;
-        }
-    };
-
-    #[cfg(not(unix))]
-    let interrupt = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-
-    #[cfg(unix)]
-    let terminate = async {
-        match crate::console::signals::Listener::new(crate::console::Signal::Terminate) {
-            Ok(terminate) => {
-                let _ = terminate.receive().await;
-            }
-            Err(_) => std::future::pending().await,
-        }
-    };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        () = interrupt => {}
-        () = terminate => {}
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -1110,5 +1085,39 @@ mod tests {
             let expected: &[&str] = if complete { &["held", "final"] } else { &[] };
             assert_eq!(*events.lock().unwrap(), expected);
         }
+    }
+}
+
+/// The application a command runs in, for a command that takes `&Application`.
+#[derive(Default)]
+struct CommandApplication(std::sync::OnceLock<Application>);
+
+impl Application {
+    /// How a command runs another command in this application, as the scheduler does.
+    fn invoke(&self) -> crate::console::Invoke {
+        let app = self.clone();
+
+        crate::console::Invoke(Arc::new(move |arguments, console| {
+            let app = app.clone();
+            Box::pin(async move { app.run_command(OsString::from("app"), arguments, console).await })
+        }))
+    }
+
+    /// The application of the running command, which `#[command]` passes to a handler that takes
+    /// `&Application`.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a console command.
+    #[doc(hidden)]
+    #[must_use]
+    #[track_caller]
+    pub fn __of_command() -> Self {
+        Context::expect("a command's `&Application` argument")
+            .local::<CommandApplication>()
+            .0
+            .get()
+            .cloned()
+            .expect("a command takes `&Application` only when the application runs it")
     }
 }

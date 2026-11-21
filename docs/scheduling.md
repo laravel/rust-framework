@@ -31,7 +31,7 @@ Laravel's scheduler lets you define your schedule in your application's code, ne
 <a name="defining-schedules"></a>
 ## Defining schedules
 
-The skeleton defines its schedule in the `schedule` function in `src/console/mod.rs`. Laravel finds the `#[schedule::tasks]` function in your application on its own, so you don't register it anywhere. To get started, this schedule calls an async function every day at midnight to clear a table:
+New applications define their schedule in the `schedule` function in `src/console/mod.rs`. Laravel discovers the `#[schedule::tasks]` function automatically without manual registration. To get started, this schedule calls an async function every day at midnight to clear a table:
 
 ```rust
 use laravel::db;
@@ -60,7 +60,7 @@ Besides callbacks, you may schedule your own [console commands](console.md#writi
 schedule.command("emails:send Taylor --force").daily_at("08:00");
 ```
 
-When your code computes an argument, such as a value from configuration, pass it with `args` instead. `args` adds its values after the command line's own arguments, exactly as given, so spaces, quotes, and `$` need no escaping. `exec` runs another program and takes its arguments the same way:
+When your code computes an argument, such as a value from configuration, pass it with `args` instead. `args` appends values after the command line's arguments verbatim so spaces, quotes, and `$` need no escaping. `exec` runs external programs and accepts arguments with `args` as well:
 
 ```rust
 use laravel::config::Config;
@@ -212,7 +212,7 @@ schedule.command("emails:send").every_minute().without_overlapping();
 
 `without_overlapping` helps most with tasks whose run time varies, when you can't predict how long a run will take. It holds a lock in your [cache](cache.md) while the task runs. Each `schedule:run` is its own process, so the lock needs a store that every process shares, such as `database` or `redis`. The default `memory` store keeps the lock inside one process, where the next minute's `schedule:run` can't see it.
 
-If your default store isn't shared, choose another for the scheduler with `use_cache`, which applies to every task in the schedule. The `database` store needs its [lock table](cache.md#the-database-lock-table):
+If your default store isn't shared, choose another for the scheduler with `use_cache`, which applies to every task in the schedule. The `database` store needs its [lock table](cache.md#the-database-store):
 
 ```rust
 #[schedule::tasks]

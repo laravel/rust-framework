@@ -47,7 +47,7 @@ pub async fn index() -> laravel::Result<Json<Paginator<Subscriber>>> {
 }
 ```
 
-`paginate` runs a second query to count the matching rows, so it knows how many pages there are. If you only show "Previous" and "Next" links, you don't need that count. `simple_paginate` skips it, which saves counting every matching row of a large table, and returns a `SimplePaginator`:
+`paginate` runs a second query to count matching rows so it can compute total pages. If you only show "Previous" and "Next" links, skip that count query with `simple_paginate`, which avoids counting every matching row on large tables and returns a `SimplePaginator`:
 
 ```rust
 let subscribers = db::table("subscribers").order_by("id").simple_paginate::<Subscriber>(15).await?;
@@ -56,7 +56,7 @@ let subscribers = db::table("subscribers").order_by("id").simple_paginate::<Subs
 <a name="paginating-models"></a>
 ### Paginating models
 
-Model queries paginate the same way, with no type annotation, because each row is a model. The examples on the rest of this page use this `Post` model:
+Model queries also support `paginate`, requiring no type annotation because each row is already typed to the model:
 
 ```rust
 use laravel::model::model;
@@ -221,7 +221,7 @@ pub async fn search(Json(search): Json<Search>) -> laravel::Result<Json<Paginato
 <a name="manually-creating-a-paginator"></a>
 ### Manually creating a paginator
 
-Sometimes your items come from somewhere a query builder can't reach, such as raw SQL or an external API. Fetch one page of them yourself, then build a `Paginator` from the page's items, the total count, the page size, and the current page. `pagination::current_page` reads the page from the request the same way `paginate` does:
+Sometimes items come from a source outside the query builder, such as raw SQL or an external API. Fetch one page of items yourself, then construct a `Paginator` from the page's items, total count, page size, and current page. `pagination::current_page` reads the current page number from the request query string:
 
 ```rust
 use laravel::db;
@@ -340,7 +340,7 @@ export default function Index({ posts }) {
 }
 ```
 
-See [Inertia's infinite scroll docs](https://inertiajs.com/docs/v3/data-props/infinite-scroll) for manual loading, loading states, and tables.
+For manual loading, loading states, and table layouts, check out [Inertia's infinite scroll documentation](https://inertiajs.com/docs/v3/data-props/infinite-scroll).
 
 <a name="rendering-links-in-views"></a>
 ### Rendering links in views

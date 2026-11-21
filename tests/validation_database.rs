@@ -6,7 +6,7 @@ use laravel::http::{Json, Request};
 use laravel::model::model;
 use laravel::routing::Params;
 use laravel::testing::prelude::*;
-use laravel::validation::{Rule, Rules, Valid, Validate, ValidationError};
+use laravel::validation::{DatabaseRules, Rule, Rules, Valid, Validate, ValidationError};
 use serde::Deserialize;
 use serde_json::{Value, json};
 

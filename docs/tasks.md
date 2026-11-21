@@ -12,30 +12,34 @@
 <a name="introduction"></a>
 ## Introduction
 
-Sometimes a request needs to do several slow things that don't depend on one another, such as counting the users and the orders for a dashboard. Running them at the same time makes the response as slow as the slowest one, rather than all of them added together. Other work doesn't need to hold up the response at all, such as notifying a webhook after an order ships.
+Requests often need to perform several independent operations, such as counting both users and orders for a dashboard. Running those operations concurrently makes the response only as slow as the slowest query rather than the sum of all of them. Other work, such as notifying a webhook after an order ships, doesn't need to delay the HTTP response at all.
 
-The `laravel::task` module runs work concurrently and in the background. Use its helpers rather than `tokio::spawn`. They carry the application's context and tracing span into the work, so `resolve`, `config`, the HTTP client, and logging keep working there.
+The `laravel::task` module provides helpers for running work concurrently and in the background. Prefer these helpers over `tokio::spawn`: they propagate the application's context and tracing span into the spawned work so `resolve`, `config`, the HTTP client, and logging continue working as expected.
 
 <a name="concurrent-operations"></a>
 ## Running operations concurrently
 
-To run a few operations at the same time and wait for all of them, use `try_join!`. It returns every value in the order you wrote the operations, or the first error. This dashboard handler counts the users and the orders at once:
+To run multiple operations concurrently and wait for all of them to finish, use `task::try_join!`. It returns each output in the order you passed the operations, or short-circuits on the first error. For example, this dashboard handler counts users and orders in parallel:
 
 ```rust
 use laravel::db;
 use laravel::prelude::*;
 use laravel::task;
+use serde_json::json;
 
 pub async fn show() -> laravel::Result<Json<serde_json::Value>> {
-    let (users, orders) = task::try_join!(db::table("users").count(), db::table("orders").count())?;
+    let (users, orders) = task::try_join!(
+        db::table("users").count(),
+        db::table("orders").count(),
+    )?;
 
     Ok(Json(json!({ "users": users, "orders": orders })))
 }
 ```
 
-Pass the operations without `.await`, because the macro awaits them for you. When the operations don't return a `Result`, use `join!` instead, which takes the same arguments and waits for every one.
+Pass the futures without `.await`, since the macro awaits them for you. When the operations do not return a `Result`, use `task::join!` instead.
 
-To wait for whichever of several operations finishes first, use `select!`. It runs the branch of the first operation to finish and drops the others, which cancels them. This handler asks two rate services and uses the first answer:
+To race several operations and continue as soon as the first one finishes, use `task::select!`. It executes the winning branch and drops the remaining futures, cancelling them. For example, this handler queries two exchange-rate providers and returns whichever responds first:
 
 ```rust
 use laravel::http::client;
@@ -51,56 +55,66 @@ pub async fn rates() -> laravel::Result<String> {
 }
 ```
 
-These are Tokio's own macros. They run the operations within the current task, so the operations may borrow the handler's local values. The operations share one thread, and one runs while the others wait, which suits database queries and HTTP requests. Code that blocks the thread blocks the other operations too, so move it to [`spawn_blocking`](#blocking-work).
+These are re-exports of Tokio's macros. Because they run within the current task, the operations can borrow local variables from your handler. They share one thread and interleave while waiting on I/O, which works well for database queries and HTTP requests. Code that blocks the thread stalls the other operations too, so move blocking work to [`spawn_blocking`](#blocking-work).
 
 <a name="time-limits-and-pauses"></a>
 ## Time limits and pauses
 
-A handler that calls another service waits as long as that service takes, and a slow service can hold up your response for a long time. To give an operation a time limit, pass the limit and the operation to `timeout`. The operation's own `Result` comes back inside the timeout's, so write `??`:
+An outgoing request waits as long as the remote service takes, which can tie up your handler if an upstream service hangs. To enforce a deadline, pass a duration and a future to `task::timeout`. Because the operation's own `Result` is nested inside the timeout's `Result`, unwrap both with `??`:
 
 ```rust
 use laravel::http::client;
+use laravel::prelude::*;
 use laravel::task;
-use laravel::time::ToSpan;
 
 pub async fn rates() -> laravel::Result<String> {
-    let response = task::timeout(3.seconds(), client::get("https://rates.example.com/latest")).await??;
+    let response = task::timeout(
+        3.seconds(),
+        client::get("https://rates.example.com/latest"),
+    )
+    .await??;
 
     Ok(response.text().into_owned())
 }
 ```
 
-When the operation doesn't finish in time, `timeout` cancels it and fails with `task::TimedOut`, which responds with a `504`. The outer `Result` fails only when time runs out, so you may match on it to fall back instead, such as to the last rates you cached:
+If the operation does not finish in time, `timeout` cancels it and returns a `task::TimedOut` error, which Laravel renders as a `504 Gateway Timeout` response. Since the outer `Result` only fails on timeout, you can match on it to fall back cleanly, such as returning cached rates:
 
 ```rust
 use laravel::cache;
 use laravel::http::client;
+use laravel::prelude::*;
 use laravel::task;
-use laravel::time::ToSpan;
 
 pub async fn rates() -> laravel::Result<String> {
-    match task::timeout(3.seconds(), client::get("https://rates.example.com/latest")).await {
+    let request = client::get("https://rates.example.com/latest");
+
+    match task::timeout(3.seconds(), request).await {
         Ok(response) => Ok(response?.text().into_owned()),
         Err(_) => Ok(cache::get::<String>("rates").await?.unwrap_or_default()),
     }
 }
 ```
 
-To pause, such as between calls to an API that limits how often you may call it, await `sleep`. It doesn't block the thread, so other requests keep running while it waits:
+To pause execution without blocking the thread (for example, between rate-limited API calls), await `task::sleep`. Other requests continue running while the task sleeps:
 
 ```rust
+use laravel::prelude::*;
+use laravel::task;
+
 task::sleep(500.milliseconds()).await;
 ```
 
 <a name="managed-background-work"></a>
 ## Background work
 
-When the user doesn't need to wait for some work, run it with `background`. The work starts right away, and the handler returns without waiting for it. This handler marks an order as shipped, then notifies a webhook in the background:
+When the user does not need to wait for an operation to finish, run it with `task::background`. The task starts immediately while your handler returns its response. For example, this handler marks an order as shipped and notifies a webhook in the background:
 
 ```rust
 use laravel::http::client;
 use laravel::prelude::*;
 use laravel::task;
+use serde_json::json;
 
 pub async fn ship(Params(id): Params<u64>) -> laravel::Result<Redirect> {
     // Mark the order as shipped...
@@ -118,22 +132,23 @@ pub async fn ship(Params(id): Params<u64>) -> laravel::Result<Redirect> {
 }
 ```
 
-The work returns a `laravel::Result<()>`, and Laravel [reports](errors.md#reporting-errors) its errors and panics as it does a handler's. Capture what the work needs, such as IDs, with `async move`. Don't read the request or the session inside the work, because it may still be running after the response is sent. `background` itself fails only once the application has begun to shut down, so pass its error on with `?`.
+The future returns `laravel::Result<()>`, and Laravel [reports](errors.md#reporting-errors) any errors or panics as it does for handlers. Capture owned values such as IDs with `async move`, and avoid reading the request or session inside the task since it may outlive the HTTP response. `background` itself only returns an error if the application has already started shutting down, so propagate it with `?`.
 
-When the server stops, it waits for background work to finish, up to `SERVER_SHUTDOWN_TIMEOUT`. Console commands wait the same way once they finish, so you may start background work from a [command](console.md#background-work) or a [scheduled](scheduling.md) callback too.
+During graceful shutdown, the server waits for in-flight background work to complete, up to `SERVER_SHUTDOWN_TIMEOUT`. Console commands also wait for background work before exiting, so you may use `task::background` inside [commands](console.md#background-work) and [scheduled](scheduling.md) callbacks as well.
 
 > [!WARNING]
-> Background work isn't a [queue](queues.md). It doesn't retry, and work that hasn't finished is lost when the process exits. For work that must happen, such as charging a card or sending a receipt, dispatch a queued job instead.
+> Background work is not a replacement for a [queue](queues.md). Tasks are not retried on failure and any unfinished work is lost if the process exits unexpectedly. For work that must succeed reliably, such as charging a card or sending a receipt, dispatch a queued job instead.
 
 <a name="spawned-tasks"></a>
 ## Spawned tasks
 
-Sometimes you want to start an operation, do other work, and collect the result later in the same handler. `spawn` starts the operation as a task of its own, which may run on another thread, and gives you a handle to await. Like the other helpers, it carries the current context and tracing span into the task. This handler starts counting the orders, then counts the users while the task runs:
+Sometimes you want to kick off an operation, perform other work in the meantime, and collect its output later in the same handler. `task::spawn` starts the future as an independent task that may run on another worker thread and returns a handle you can await. Like the other helpers in `laravel::task`, it carries the current application context and tracing span into the new task:
 
 ```rust
 use laravel::db;
 use laravel::prelude::*;
 use laravel::task;
+use serde_json::json;
 
 pub async fn show() -> laravel::Result<Json<serde_json::Value>> {
     let orders = task::spawn(async { db::table("orders").count().await });
@@ -145,14 +160,14 @@ pub async fn show() -> laravel::Result<Json<serde_json::Value>> {
 }
 ```
 
-The task must own what it uses, so capture values with `async move`. Awaiting the handle fails if the task panicked, and otherwise gives you the task's output. When that output is a `Result` too, `??` unwraps both. Nothing reports a spawned task's errors for you, so return them from your handler or [report](errors.md#reporting-errors) them.
+A spawned task must own any data it uses, so capture values with `async move`. Awaiting the handle fails if the task panicked; otherwise it returns the task's output. When that output is itself a `Result`, `??` unwraps both layers. Spawned task errors are not reported automatically, so return them from your handler or [report](errors.md#reporting-errors) them directly.
 
-Dropping the handle doesn't stop the task. It keeps running, but when the server stops, it doesn't wait for the task. Use [`background`](#managed-background-work) for work that shutdown should wait for.
+Dropping the handle does not cancel the task; it continues running in the background, though server shutdown will not wait for it. Use [`task::background`](#managed-background-work) for work that graceful shutdown should wait for.
 
 <a name="blocking-work"></a>
 ## Blocking work
 
-Some code blocks its thread until it's done, such as a synchronous library that resizes images, or a long computation. While it runs, the other requests on that thread wait. Run it with `spawn_blocking`, which moves it to a thread set aside for blocking work. Like `spawn`, it carries the context and tracing span, and returns a handle. This handler builds a CSV export:
+CPU-intensive work or synchronous libraries (such as image resizing or building a large export) block their OS thread until finished, delaying other requests sharing that thread. Offload blocking code with `task::spawn_blocking`, which runs the closure on a dedicated blocking thread pool while preserving your application context and tracing span:
 
 ```rust
 use laravel::task;
@@ -168,15 +183,17 @@ pub async fn export() -> laravel::Result<String> {
 }
 ```
 
-Database queries and HTTP requests are already async, so they don't need `spawn_blocking`. Once blocking work starts, it runs to the end. A `timeout` around the handle stops the wait, not the work.
+Database queries and HTTP client requests are already async and do not need `spawn_blocking`. Once a blocking closure starts running, it cannot be cancelled mid-flight; wrapping its handle in `task::timeout` stops waiting for the output, but the closure itself still runs to completion.
 
 <a name="ticks"></a>
 ## Ticks
 
-Some state lives in each server's memory, such as view counts you buffer so that you don't write to the database on every request. A tick runs a callback at an interval inside each server process, which lets you flush that state on a schedule. Define ticks with `with_ticks` in `src/app.rs`:
+Sometimes each server process maintains in-memory state, such as buffered view counts that you flush periodically instead of writing to the database on every request. A tick runs an async callback on a repeating interval inside each running server process. Register ticks with `with_ticks` in `src/app.rs`:
 
 ```rust
 use laravel::prelude::*;
+
+use crate::services::ViewCounts;
 
 async fn flush_view_counts(counts: Inject<ViewCounts>) -> laravel::Result<()> {
     counts.flush().await
@@ -184,30 +201,33 @@ async fn flush_view_counts(counts: Inject<ViewCounts>) -> laravel::Result<()> {
 
 Application::configure()
     .with_ticks(|ticks, _| {
-        ticks.every(10.seconds(), flush_view_counts).name("flush-view-counts").run_on_shutdown();
+        ticks
+            .every(10.seconds(), flush_view_counts)
+            .name("flush-view-counts")
+            .run_on_shutdown();
     })
 ```
 
-`ViewCounts` stands for a [service](container.md) of your own. A tick's callback is an async function or closure that returns `()` or `laravel::Result<()>`, and may take `Inject<T>` services and `Section<T>` [config sections](configuration.md#your-own-config-sections). Each tick runs in its own context, where `resolve`, `config`, and `once` work as they do in a request. Laravel reports a tick's errors and panics, and the next tick runs as usual. A [service provider](packages.md#service-providers) adds ticks with `app.ticks()` in `register`.
+A tick callback is an async function or closure returning `()` or `laravel::Result<()>`, and may inject `Inject<T>` [services](container.md) and `Section<T>` [config sections](configuration.md#your-own-config-sections). Each tick runs in its own application context where `resolve`, `config`, and `once` work like they do in a request. Laravel reports any errors or panics from a tick and continues scheduling future ticks. A [service provider](packages.md#service-providers) can register ticks via `app.ticks()` inside `register`.
 
-The interval counts from when the previous tick finishes, so ticks never overlap. You may adjust a tick with these methods:
+Each interval starts after the previous tick finishes, so ticks never overlap. You may configure a tick with the following methods:
 
 | Method | Effect |
 | --- | --- |
-| `name("flush-view-counts")` | Names the tick for its log lines and for [testing](#testing-ticks) |
-| `immediately()` | Runs the first tick as soon as the server starts, rather than one interval later |
-| `jitter(2.seconds())` | Waits up to 2 seconds longer or shorter than the interval, at random, so servers started together don't tick at once |
-| `run_on_shutdown()` | Runs the tick once more when the server stops, after the requests in progress finish, so what they buffered isn't lost |
+| `name("flush-view-counts")` | Names the tick for log output and [testing](#testing-ticks). |
+| `immediately()` | Runs the first tick as soon as the server boots instead of waiting one interval. |
+| `jitter(2.seconds())` | Randomizes each wait by up to the given duration so servers started together don't tick in lockstep. |
+| `run_on_shutdown()` | Runs the tick one final time during shutdown after in-flight requests finish, flushing any remaining buffered state. |
 
-Only `serve` runs ticks. Console commands, the scheduler, and tests don't.
+Only the HTTP server (`serve`) runs ticks; console commands, the scheduler, and tests do not run them automatically.
 
 > [!NOTE]
-> Every server process runs every tick. For work that should run once across all your servers, or at a time of day, use the [scheduler](scheduling.md) instead.
+> Every server process runs every tick independently. For work that should run once across your entire fleet or at a specific time of day, use the [scheduler](scheduling.md) instead.
 
 <a name="testing-ticks"></a>
 ### Testing ticks
 
-Tests don't run ticks on their own. To run one, call `tick` with its name. It returns the callback's result:
+Tests do not run ticks on a timer. To execute a named tick inside a test, call `app.tick` and assert on its effects:
 
 ```rust
 use laravel::testing::prelude::*;

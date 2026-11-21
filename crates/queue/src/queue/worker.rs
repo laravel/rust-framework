@@ -1,0 +1,525 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+use tracing::Instrument;
+
+#[cfg(feature = "database")]
+use super::database::{self, FailedJob};
+use super::events::{JobFailed, JobInfo, JobOutcome, JobProcessed};
+use super::job::__Registration;
+use super::payload::{ContextValues, Outcome, Payload, Place, Ran, unix_now};
+use super::{ErasedDriver, ErasedJob, Failed, HEARTBEAT, JobId, JobOptions, JobTimedOut, QueueManager, Reservation};
+use crate::context::{Context, Internals};
+use crate::exceptions::panic;
+use crate::rate_limit::TooManyAttempts;
+use crate::{Error, Result};
+
+const DEFAULT_TRIES: u32 = 1;
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+
+const ERRORS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+#[derive(Debug)]
+pub(crate) struct Processed {
+    pub(crate) name: String,
+    pub(crate) outcome: JobOutcome,
+    pub(crate) duration: Duration,
+    /// Why a failed or retrying attempt failed.
+    pub(crate) error: Option<String>,
+}
+
+pub(crate) type Reserved = Arc<dyn ErasedJob>;
+
+pub(crate) struct Worker {
+    connection: String,
+    driver: Arc<dyn ErasedDriver>,
+    #[cfg(feature = "database")]
+    failed: Option<database::Failed>,
+}
+
+impl Worker {
+    pub(crate) async fn new(manager: &QueueManager, connection: &str) -> Result<Self> {
+        let driver = manager.driver(connection).await?;
+        #[cfg_attr(
+            not(feature = "database"),
+            expect(unused_variables, reason = "failed jobs need a database")
+        )]
+        let failed = manager.failed()?;
+
+        Ok(Self {
+            connection: connection.to_owned(),
+            driver,
+            #[cfg(feature = "database")]
+            failed,
+        })
+    }
+
+    pub(crate) async fn reserve(&self, queues: &[String]) -> Result<Option<Reserved>> {
+        self.driver.reserve(queues).await
+    }
+
+    pub(crate) async fn process(&self, job: Reserved) -> Result<Processed> {
+        let started = Instant::now();
+        let payload = match Payload::decode(job.payload()) {
+            Ok(payload) => payload,
+            Err(error) => return self.unreadable(&job, error, started).await,
+        };
+        let options = __Registration::find(&payload.job)
+            .map(|registered| registered.options())
+            .unwrap_or_default();
+        let run = Run {
+            worker: self,
+            job: &job,
+            payload: &payload,
+            place: Place {
+                connection: &self.connection,
+                queue: job.queue(),
+                number: job.attempts(),
+            },
+            timeout: options.timeout.map_or(DEFAULT_TIMEOUT, Duration::from),
+            errors: options.max_errors.map(|max| Errors::new(payload.id, max)),
+            options,
+        };
+        let span = payload.span(run.place);
+        #[cfg(feature = "opentelemetry")]
+        crate::foundation::telemetry::continue_from(&span, &payload.trace);
+
+        async {
+            let (outcome, context) = run.attempt().await;
+            let error = match &outcome {
+                Outcome::Failed { error, .. } | Outcome::Settled(error) => Some(error.to_string()),
+                _ => None,
+            };
+            let outcome = run.settle(outcome, context.as_ref()).await;
+            if matches!(outcome, Err(_) | Ok(JobOutcome::Failed | JobOutcome::Retrying)) {
+                tracing::Span::current().record("otel.status_code", "error");
+            }
+            let outcome = outcome?;
+            let duration = started.elapsed();
+
+            payload
+                .in_context_with(context.as_ref(), async {
+                    tracing::debug!(target: "laravel::queue", %outcome, duration_ms = duration.as_millis(), "Job processed");
+                    emit(JobProcessed {
+                        job: info(&payload, run.place),
+                        outcome,
+                        duration: duration.into(),
+                    })
+                    .await;
+                })
+                .await;
+
+            Ok(Processed {
+                name: payload.display_name.clone().unwrap_or_else(|| payload.job.clone()),
+                outcome,
+                duration,
+                error,
+            })
+        }
+        .instrument(span)
+        .await
+    }
+
+    async fn unreadable(&self, job: &Reserved, error: Error, started: Instant) -> Result<Processed> {
+        let stored: Option<Value> = serde_json::from_str(job.payload()).ok();
+        let field = |name: &str| {
+            stored
+                .as_ref()
+                .and_then(|stored| stored.get(name)?.as_str().map(str::to_owned))
+        };
+        let name = field("display_name")
+            .or_else(|| field("job"))
+            .unwrap_or_else(|| "an unreadable job".to_owned());
+
+        let failed = job.fail(&error).await?;
+        if failed == Failed::Removed {
+            let id = field("id")
+                .and_then(|id| id.parse().ok())
+                .unwrap_or_else(JobId::generate);
+            self.record(job, id, &error).await;
+        }
+        let reservation = match failed {
+            Failed::Lost => Reservation::Lost,
+            Failed::Removed | Failed::Kept => Reservation::Held,
+        };
+        let message = error.to_string();
+        if self.finish(reservation) {
+            Context::expect("a queue worker").report_rendered(&error);
+        }
+
+        Ok(Processed {
+            name,
+            outcome: JobOutcome::Failed,
+            duration: started.elapsed(),
+            error: Some(message),
+        })
+    }
+
+    #[cfg(feature = "database")]
+    async fn record(&self, job: &Reserved, id: JobId, error: &Error) {
+        let Some(failed) = &self.failed else {
+            return;
+        };
+        let record = FailedJob {
+            id,
+            connection: self.connection.clone(),
+            queue: job.queue().to_owned(),
+            payload: job.payload().to_owned(),
+            error: error.to_string(),
+            failed_at: unix_now(),
+        };
+
+        if let Err(error) = failed.record(&record).await {
+            Context::expect("a queue worker").report(error);
+        }
+    }
+
+    #[cfg(not(feature = "database"))]
+    #[expect(clippy::unused_async, reason = "the same signature as with a database")]
+    async fn record(&self, _job: &Reserved, _id: JobId, _error: &Error) {}
+
+    fn finish(&self, reservation: Reservation) -> bool {
+        if reservation == Reservation::Lost {
+            tracing::warn!(
+                target: "laravel::queue",
+                connection = %self.connection,
+                "A job's reservation lapsed before it finished, and another worker took it over"
+            );
+        }
+
+        reservation == Reservation::Held
+    }
+}
+
+/// One reserved job on its way through the worker: its attempt, then how the worker settles it.
+struct Run<'a> {
+    worker: &'a Worker,
+    job: &'a Reserved,
+    payload: &'a Payload,
+    place: Place<'a>,
+    options: JobOptions,
+    timeout: Duration,
+    errors: Option<Errors>,
+}
+
+impl Run<'_> {
+    async fn attempt(&self) -> (Outcome, Option<ContextValues>) {
+        if let Some(error) = exhausted(self.job, self.payload, &self.options, self.errors.as_ref()).await {
+            return (Outcome::Failed { error, retry: false }, None);
+        }
+        let renewals = heartbeat(Arc::clone(self.job)).instrument(crate::foundation::telemetry::untraced());
+        let heartbeat = AbortOnDrop(crate::task::spawn(renewals));
+
+        let ran = match tokio::time::timeout(self.timeout, self.payload.attempt(self.place)).await {
+            Ok(Ran {
+                outcome,
+                chain,
+                batch,
+                context,
+            }) => {
+                // The job stays queued until its batch and chain have it, so neither is lost...
+                let outcome = match self.payload.finish(&outcome, chain, batch, context.as_ref()).await {
+                    Ok(()) => outcome,
+                    Err(error) if matches!(outcome, Outcome::Failed { .. }) => {
+                        self.payload.report(error, context.as_ref()).await;
+                        outcome
+                    }
+                    Err(error) => Outcome::Failed { error, retry: true },
+                };
+                (outcome, context)
+            }
+            Err(_) => (
+                Outcome::Failed {
+                    error: JobTimedOut::new(self.timeout).into(),
+                    retry: true,
+                },
+                None,
+            ),
+        };
+        drop(heartbeat);
+        if let Some(errors) = &self.errors {
+            errors.finished().await;
+        }
+
+        ran
+    }
+
+    async fn settle(&self, outcome: Outcome, context: Option<&ContextValues>) -> Result<JobOutcome> {
+        let outcome = match outcome {
+            Outcome::Succeeded => self.delete(JobOutcome::Succeeded).await?,
+            Outcome::Deleted | Outcome::Skipped | Outcome::MissingModels => self.delete(JobOutcome::Deleted).await?,
+            Outcome::Debounced => self.delete(JobOutcome::Debounced).await?,
+            Outcome::Settled(_) => self.delete(JobOutcome::Failed).await?,
+            Outcome::Released(delay) => {
+                self.worker.finish(self.job.release(delay).await?);
+                return Ok(JobOutcome::Released);
+            }
+            Outcome::Failed { error, retry: true } if error.is::<TooManyAttempts>() => {
+                let delay = error
+                    .downcast_ref::<TooManyAttempts>()
+                    .map_or(Duration::ZERO, |too_many| too_many.retry_after().into());
+                if expires_within(self.payload, &self.options, delay) {
+                    self.fail(error, context).await?
+                } else {
+                    self.worker.finish(self.job.release(delay).await?);
+                    return Ok(JobOutcome::Released);
+                }
+            }
+            Outcome::Failed { error, retry } => {
+                if !retry || self.out_of_retries().await {
+                    self.fail(error, context).await?
+                } else {
+                    self.payload
+                        .in_context_with(context, async {
+                            Context::expect("a failed job").report_rendered(&error);
+                        })
+                        .await;
+                    let delay = backoff(&self.options.backoff, self.job.attempts());
+                    self.worker.finish(self.job.release(delay).await?);
+                    return Ok(JobOutcome::Retrying);
+                }
+            }
+        };
+        if let Some(errors) = &self.errors {
+            errors.forget().await;
+        }
+
+        Ok(outcome)
+    }
+
+    async fn delete(&self, outcome: JobOutcome) -> Result<JobOutcome> {
+        self.worker.finish(self.job.delete().await?);
+
+        Ok(outcome)
+    }
+
+    async fn out_of_retries(&self) -> bool {
+        let out_of_tries = match self.options.retry_for {
+            Some(_) => expired(self.payload, &self.options),
+            None => self.job.attempts() >= self.options.tries.unwrap_or(DEFAULT_TRIES),
+        };
+        if out_of_tries {
+            return true;
+        }
+
+        match &self.errors {
+            Some(errors) => errors.exceeded().await,
+            None => false,
+        }
+    }
+
+    async fn fail(&self, error: Error, context: Option<&ContextValues>) -> Result<JobOutcome> {
+        let (job, payload, place) = (self.job, self.payload, self.place);
+        match job.fail(&error).await? {
+            Failed::Lost => {
+                self.worker.finish(Reservation::Lost);
+                return Ok(JobOutcome::Failed);
+            }
+            Failed::Removed => self.worker.record(job, payload.id, &error).await,
+            Failed::Kept => {}
+        }
+        if tokio::time::timeout(self.timeout, payload.run_failed_hook(place, &error, context))
+            .await
+            .is_err()
+        {
+            payload.report(JobTimedOut::new(self.timeout).into(), context).await;
+        }
+        payload
+            .in_context_with(context, async {
+                emit(JobFailed {
+                    job: info(payload, place),
+                    error: error.clone(),
+                })
+                .await;
+                Context::expect("a failed job").report_rendered(&error);
+            })
+            .await;
+
+        Ok(JobOutcome::Failed)
+    }
+}
+
+async fn heartbeat(job: Reserved) {
+    let mut interval = tokio::time::interval_at(Instant::now() + HEARTBEAT, HEARTBEAT);
+    loop {
+        interval.tick().await;
+        match job.renew().await {
+            Ok(Reservation::Held) => {}
+            Ok(Reservation::Lost) => {
+                tracing::warn!(
+                    target: "laravel::queue",
+                    "Another worker took over this job after its reservation lapsed, so it may run twice"
+                );
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(target: "laravel::queue", %error, "The job's reservation couldn't be renewed")
+            }
+        }
+    }
+}
+
+struct AbortOnDrop<T>(JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn exhausted(job: &Reserved, payload: &Payload, options: &JobOptions, errors: Option<&Errors>) -> Option<Error> {
+    let tries = options.tries.unwrap_or(DEFAULT_TRIES);
+    if expired(payload, options) {
+        return Some(crate::error::fail(format!(
+            "`{}` has run past its `retry_for`",
+            payload.job
+        )));
+    }
+    if options.retry_for.is_none() && job.attempts() > tries {
+        return Some(crate::error::fail(format!(
+            "`{}` has been attempted more than its {tries} `tries` allow",
+            payload.job
+        )));
+    }
+
+    let errors = errors?;
+    if errors.started().await {
+        return None;
+    }
+    tracing::warn!(
+        target: "laravel::queue",
+        job = %payload.job,
+        "The worker running this job stopped before it finished, which counts as an error"
+    );
+    errors.exceeded().await.then(|| {
+        crate::error::fail(format!(
+            "`{}` stopped its worker, and that was the last of its {} `max_errors`",
+            payload.job, errors.max
+        ))
+    })
+}
+
+fn expired(payload: &Payload, options: &JobOptions) -> bool {
+    expires_within(payload, options, Duration::ZERO)
+}
+
+/// Whether the job's `retry_for` ends within `delay` from now, so a release for `delay` would only
+/// fail it when it comes back.
+fn expires_within(payload: &Payload, options: &JobOptions, delay: Duration) -> bool {
+    options.retry_for.is_some_and(|window| {
+        let window = i64::try_from(window.as_secs()).unwrap_or(i64::MAX);
+        let delay = i64::try_from(delay.as_secs()).unwrap_or(i64::MAX);
+        payload.dispatched_at.saturating_add(window) <= unix_now().saturating_add(delay)
+    })
+}
+
+struct Errors {
+    max: u32,
+    count: String,
+    running: String,
+}
+
+impl Errors {
+    fn new(id: JobId, max: u32) -> Self {
+        Self {
+            max,
+            count: format!("laravel:job-errors:{id}"),
+            running: format!("laravel:job-running:{id}"),
+        }
+    }
+
+    async fn started(&self) -> bool {
+        let added = async {
+            crate::cache::manager()
+                .default_store()?
+                .add(&self.running, true, ERRORS_TTL)
+                .await
+        };
+
+        added.await.unwrap_or_else(|error| {
+            cache_failed(&error);
+            true
+        })
+    }
+
+    async fn finished(&self) {
+        let forgotten = async { crate::cache::manager().default_store()?.forget(&self.running).await };
+        if let Err(error) = forgotten.await {
+            cache_failed(&error);
+        }
+    }
+
+    async fn exceeded(&self) -> bool {
+        let counted = async {
+            crate::cache::manager()
+                .default_store()?
+                .increment_or_add(&self.count, 1, ERRORS_TTL)
+                .await
+        };
+
+        match counted.await {
+            Ok(count) => count >= i64::from(self.max),
+            Err(error) => {
+                cache_failed(&error);
+                false
+            }
+        }
+    }
+
+    async fn forget(&self) {
+        for key in [&self.count, &self.running] {
+            let forgotten = async { crate::cache::manager().default_store()?.forget(key).await };
+            if let Err(error) = forgotten.await {
+                cache_failed(&error);
+            }
+        }
+    }
+}
+
+fn cache_failed(error: &Error) {
+    tracing::warn!(target: "laravel::queue", %error, "A job's errors couldn't be counted in the cache");
+}
+
+fn backoff(delays: &[crate::time::ExactDuration], attempt: u32) -> Duration {
+    let index = usize::try_from(attempt.saturating_sub(1)).unwrap_or(usize::MAX);
+
+    delays
+        .get(index)
+        .or_else(|| delays.last())
+        .map_or(Duration::ZERO, |delay| **delay)
+}
+
+fn info(payload: &Payload, place: Place<'_>) -> JobInfo {
+    JobInfo {
+        id: payload.id,
+        name: payload.job.clone(),
+        connection: place.connection.to_owned(),
+        queue: place.queue.to_owned(),
+        attempt: place.number,
+    }
+}
+
+async fn emit<E: Send + Sync + 'static>(event: E) {
+    if let Err(error) = panic::catch(crate::event::dispatch(event)).await {
+        Context::expect("a queue event").report(error);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_follows_the_delays_and_repeats_the_last() {
+        let delays = [Duration::from_secs(10).into(), Duration::from_secs(60).into()];
+
+        assert_eq!(backoff(&delays, 1), Duration::from_secs(10));
+        assert_eq!(backoff(&delays, 2), Duration::from_secs(60));
+        assert_eq!(backoff(&delays, 5), Duration::from_secs(60));
+        assert_eq!(backoff(&[], 3), Duration::ZERO);
+    }
+}

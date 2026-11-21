@@ -1,0 +1,309 @@
+use std::fmt;
+use std::panic::Location;
+use std::sync::Arc;
+use std::time::Duration;
+
+use jiff::ZonedDateTimeArithmetic;
+use tokio::task::JoinHandle;
+use tracing::Instrument;
+
+use crate::Result;
+use crate::container::{self, BoxedCall, Callback, CallbackResult, Requirement};
+use crate::context::{App, Context, Internals};
+use crate::exceptions::panic;
+use crate::time::ExactDuration;
+
+/// The ticks the application runs while it serves: callbacks that repeat
+/// at an interval in each server process, such as flushing counters
+/// buffered in memory or refreshing feature flags.
+///
+/// Define ticks with [`ApplicationBuilder::with_ticks`](crate::foundation::ApplicationBuilder::with_ticks)
+/// or [`Registrar::ticks`](crate::container::Registrar::ticks). Only `serve`
+/// runs them. Console commands and tests don't, and a test runs one with
+/// [`Application::tick`](crate::Application::tick).
+///
+/// Each tick runs in a context of its own, where `resolve`, `config`, and `once` work as they do
+/// in a request, and its log lines carry a `tick` span with the tick's name, whatever the log
+/// level. Creating the application fails with `StartupError::Ticks` for a zero interval, a jitter
+/// as long as the interval, an empty name, two ticks with one name, or an unregistered service.
+///
+/// When the server stops, it stops starting ticks, waits for the requests, background work, and
+/// ticks in progress, and then runs the [`run_on_shutdown`](Tick::run_on_shutdown) ticks. At the
+/// shutdown deadline, it cuts off any tick still running.
+///
+/// ```
+/// use laravel::container::Inject;
+/// use laravel::time::ToSpan;
+/// # pub struct ViewCounts;
+/// # impl ViewCounts { async fn flush(&self) -> laravel::Result<()> { Ok(()) } }
+///
+/// async fn flush_view_counts(counts: Inject<ViewCounts>) -> laravel::Result<()> {
+///     counts.flush().await
+/// }
+///
+/// laravel::Application::configure().with_ticks(|ticks, _| {
+///     ticks.every(10.seconds(), flush_view_counts).name("flush-view-counts").run_on_shutdown();
+/// });
+/// ```
+#[derive(Default)]
+pub struct Ticks {
+    ticks: Vec<Tick>,
+}
+
+/// A callback that repeats at an interval while the application serves,
+/// added with [`Ticks::every`].
+pub struct Tick {
+    name: Option<String>,
+    description: String,
+    interval: Duration,
+    jitter: Duration,
+    immediately: bool,
+    run_on_shutdown: bool,
+    dependencies: Vec<Requirement>,
+    call: BoxedCall,
+}
+
+impl Ticks {
+    /// Run a callback every `interval`, such as `10.seconds()` with
+    /// [`ToSpan`](crate::time::ToSpan) in scope, counted from when the
+    /// previous tick finishes, so ticks never overlap.
+    ///
+    /// The callback is an async function or closure that returns `()` or
+    /// `laravel::Result<()>`, and may take `Inject<T>` services and `Section<T>` config
+    /// sections, which are resolved on each tick. The exception handler reports its errors and
+    /// panics, and the next tick runs as usual. Returns the [`Tick`], to name and configure it.
+    #[track_caller]
+    pub fn every<H, Args>(&mut self, interval: impl Into<ZonedDateTimeArithmetic>, callback: H) -> &mut Tick
+    where
+        H: Callback<Args>,
+        H::Output: CallbackResult,
+    {
+        self.ticks.push_mut(Tick {
+            name: None,
+            description: container::describe::<H>(Location::caller()),
+            interval: crate::clock::exact_duration(interval),
+            jitter: Duration::ZERO,
+            immediately: false,
+            run_on_shutdown: false,
+            dependencies: H::dependencies(),
+            call: container::boxed(callback),
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn validate(&self) -> Result<(), String> {
+        for (index, tick) in self.ticks.iter().enumerate() {
+            tick.validate()
+                .map_err(|error| format!("tick `{}`: {error}", tick.label()))?;
+
+            if let Some(name) = &tick.name
+                && self.ticks[..index]
+                    .iter()
+                    .any(|other| other.name.as_ref() == Some(name))
+            {
+                return Err(format!("two ticks are named `{name}`: give each a name of its own"));
+            }
+        }
+        Ok(())
+    }
+
+    fn named(&self, name: &str) -> Option<&Tick> {
+        self.ticks.iter().find(|tick| tick.name.as_deref() == Some(name))
+    }
+}
+
+impl Tick {
+    /// Name the tick, for its log lines and for [`Application::tick`](crate::Application::tick).
+    /// Without a name, a function tick is known by its path, and a closure tick by where it's
+    /// added. Two ticks with the same name stop the application from starting, so a package
+    /// should start its ticks' names with the package's name, as in `flags:refresh`.
+    pub fn name(&mut self, name: impl Into<String>) -> &mut Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Run the first tick as soon as the server starts, rather than one interval later.
+    /// The server takes requests without waiting for it.
+    pub const fn immediately(&mut self) -> &mut Self {
+        self.immediately = true;
+        self
+    }
+
+    /// Wait up to this much longer or shorter than the interval, at random,
+    /// before each tick, so servers started together don't all tick at once.
+    /// It must be shorter than the interval.
+    pub fn jitter(&mut self, jitter: impl Into<ZonedDateTimeArithmetic>) -> &mut Self {
+        self.jitter = crate::clock::exact_duration(jitter);
+        self
+    }
+
+    /// Run the tick once more when the server stops, after the requests in
+    /// progress and their background work finish, so what they buffered isn't
+    /// lost. The server's shutdown timeout bounds it.
+    pub const fn run_on_shutdown(&mut self) -> &mut Self {
+        self.run_on_shutdown = true;
+        self
+    }
+
+    fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.description)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.name.as_deref() == Some("") {
+            return Err("its name must not be empty".to_owned());
+        }
+        if self.interval.is_zero() {
+            return Err("its interval must be longer than zero".to_owned());
+        }
+        if self.jitter >= self.interval {
+            return Err(format!(
+                "its jitter of {} must be shorter than its interval of {}",
+                ExactDuration::from(self.jitter),
+                ExactDuration::from(self.interval)
+            ));
+        }
+        Ok(())
+    }
+
+    fn wait(&self) -> Duration {
+        let jitter = u64::try_from(self.jitter.as_millis()).unwrap_or(u64::MAX);
+        if jitter == 0 {
+            return self.interval;
+        }
+
+        let offset = getrandom::u64().unwrap_or_default() % (2 * jitter + 1);
+        self.interval
+            .saturating_add(Duration::from_millis(offset))
+            .saturating_sub(self.jitter)
+    }
+
+    async fn run(&self, app: &Arc<App>) -> Result<()> {
+        Context::new(Arc::clone(app), None)
+            .scope(self.invoke())
+            .instrument(self.span())
+            .await
+    }
+
+    async fn run_and_report(&self, app: &Arc<App>) {
+        let context = Context::new(Arc::clone(app), None);
+
+        context
+            .clone()
+            .scope(async {
+                if let Err(error) = self.invoke().await {
+                    context.report(error);
+                }
+            })
+            .instrument(self.span())
+            .await;
+    }
+
+    async fn invoke(&self) -> Result<()> {
+        panic::catch((self.call)()).await
+    }
+
+    fn span(&self) -> tracing::Span {
+        tracing::info_span!(target: crate::foundation::telemetry::TICK_TARGET, "tick", tick = self.label())
+    }
+}
+
+impl fmt::Debug for Ticks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(&self.ticks).finish()
+    }
+}
+
+impl fmt::Debug for Tick {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Tick")
+            .field("name", &self.label())
+            .field("interval", &self.interval)
+            .field("jitter", &self.jitter)
+            .field("immediately", &self.immediately)
+            .field("run_on_shutdown", &self.run_on_shutdown)
+            .finish_non_exhaustive()
+    }
+}
+
+pub fn check_dependencies(app: &App) -> Result<(), String> {
+    let ticks = app
+        .services
+        .built::<Ticks>()
+        .expect("the application registers its ticks");
+
+    for tick in &ticks.ticks {
+        app.services
+            .require(&tick.dependencies, &format!("the tick `{}`", tick.label()))?;
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+pub struct Running {
+    ticks: Arc<Ticks>,
+    loops: Vec<JoinHandle<()>>,
+}
+
+pub fn start(app: &Arc<App>) -> Running {
+    let ticks = app
+        .services
+        .built::<Ticks>()
+        .expect("the application registers its ticks");
+    let loops = (0..ticks.ticks.len())
+        .map(|index| tokio::spawn(repeat(Arc::clone(&ticks), index, Arc::clone(app))))
+        .collect();
+
+    Running { ticks, loops }
+}
+
+impl Running {
+    pub async fn finish(self, app: &Arc<App>) {
+        let last = self.ticks.ticks.iter().filter(|tick| tick.run_on_shutdown);
+        futures_util::future::join_all(last.map(|tick| tick.run_and_report(app))).await;
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        for repeating in &self.loops {
+            repeating.abort();
+        }
+    }
+}
+
+async fn repeat(ticks: Arc<Ticks>, index: usize, app: Arc<App>) {
+    let tick = &ticks.ticks[index];
+    let stopping = app.shutdown.begun();
+    tokio::pin!(stopping);
+
+    let mut wait = if tick.immediately { Duration::ZERO } else { tick.wait() };
+    loop {
+        tokio::select! {
+            biased;
+            () = &mut stopping => return,
+            () = tokio::time::sleep(wait) => {}
+        }
+
+        let Some(_work) = app.shutdown.background() else {
+            return;
+        };
+        tokio::select! {
+            biased;
+            () = app.shutdown.cutting_off() => return,
+            () = tick.run_and_report(&app) => {}
+        }
+
+        wait = tick.wait();
+    }
+}
+
+pub async fn run_named(app: &Arc<App>, name: &str) -> Option<Result<()>> {
+    let ticks = app
+        .services
+        .built::<Ticks>()
+        .expect("the application registers its ticks");
+    let tick = ticks.named(name)?;
+
+    Some(tick.run(app).await)
+}

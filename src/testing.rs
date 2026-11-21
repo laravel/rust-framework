@@ -34,7 +34,7 @@
 mod console;
 #[cfg(feature = "database")]
 mod database;
-mod fake_stack;
+use laravel_core::testing::fake_stack;
 mod json;
 pub mod prelude;
 mod queue;
@@ -238,6 +238,7 @@ impl Application {
     where
         E: Send + Sync + 'static,
     {
-        self.scope(async || listener.call(Event(Arc::new(event))).await).await
+        self.scope(async || listener.call(Event::__new(Arc::new(event))).await)
+            .await
     }
 }

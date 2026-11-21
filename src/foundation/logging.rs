@@ -17,8 +17,12 @@ use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{Layer, Registry};
 
 use super::Application;
+use super::telemetry::{
+    CACHE_TARGET, COMMAND_TARGET, DB_TARGET, MAIL_TARGET, REDIS_TARGET, REQUEST_TARGET, SCHEDULE_TARGET, SMS_TARGET,
+    TICK_TARGET, UNTRACED_TARGET,
+};
 use crate::config::logging::{Destination, LogChannel, LogFormat, Logging};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 
 pub(super) type BoxedLayer = Box<dyn Layer<Registry> + Send + Sync>;
 
@@ -601,38 +605,6 @@ fn is_operation_span(metadata: &Metadata<'_>) -> bool {
         )
 }
 
-pub(crate) fn untraced() -> tracing::Span {
-    let span = tracing::debug_span!(target: UNTRACED_TARGET, "untraced");
-    #[cfg(feature = "opentelemetry")]
-    super::opentelemetry::suppress(&span);
-
-    span
-}
-
-pub(crate) fn duration_ms(elapsed: std::time::Duration) -> f64 {
-    (elapsed.as_secs_f64() * 1_000_000.0).round() / 1000.0
-}
-
-pub(crate) const REQUEST_TARGET: &str = "laravel::request";
-
-pub(crate) const TICK_TARGET: &str = "laravel::tick";
-
-pub(crate) const COMMAND_TARGET: &str = "laravel::console";
-
-pub(crate) const SCHEDULE_TARGET: &str = "laravel::schedule";
-
-pub(crate) const DB_TARGET: &str = "laravel::db";
-
-pub(crate) const CACHE_TARGET: &str = "laravel::cache";
-
-pub(crate) const REDIS_TARGET: &str = "laravel::redis";
-
-pub(crate) const MAIL_TARGET: &str = "laravel::mail";
-
-pub(crate) const SMS_TARGET: &str = "laravel::sms";
-
-const UNTRACED_TARGET: &str = "laravel::untraced";
-
 #[cfg(test)]
 mod tests {
     use std::io;
@@ -764,7 +736,10 @@ mod tests {
         let (writer, guard) = tracing_appender::non_blocking(lines.clone());
         let channel = LogChannel::stderr().format(format);
         let layer = channel_layer(&channel, &Logging::default(), writer, ansi, false);
-        let context = Context::new(crate::context::App::empty(), None);
+        let app = Application::configure()
+            .replace_env(crate::config::Env::default())
+            .create();
+        let context = Context::new(std::sync::Arc::clone(&app.shared), None);
 
         tracing::subscriber::with_default(Registry::default().with(layer), || {
             tracing::info!("before");

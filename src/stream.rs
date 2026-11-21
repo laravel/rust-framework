@@ -20,4 +20,5 @@
 //! # }
 //! ```
 
-pub use futures_util::stream::{Stream, StreamExt, TryStreamExt, empty, iter, once};
+#[doc(inline)]
+pub use laravel_core::stream::{Stream, StreamExt, TryStreamExt, empty, iter, once};

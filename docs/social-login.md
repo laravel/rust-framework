@@ -71,12 +71,12 @@ The **Supported account types** you pick must match `MICROSOFT_TENANT`:
 | `consumers` | Anyone with a personal Microsoft account |
 | A tenant ID | Only people in that one organization |
 
-Under **Token configuration**, add the `xms_edov` optional claim to the ID token. The claim tells Laravel whether a work or school account's email address belongs to the person logging in. Without it, Laravel reports those addresses as unverified, and your application can't [link the accounts](#linking-existing-accounts) to existing users. Personal Microsoft accounts don't need the claim.
+Under **Token configuration**, add the `xms_edov` optional claim to the ID token. This claim confirms that a work or school account's email address is verified by Microsoft; without it, Laravel treats those addresses as unverified and will not [link the accounts](#linking-existing-accounts) to existing users. Personal Microsoft accounts do not need this claim.
 
 <a name="preparing-your-users-table"></a>
 ## Preparing your users table
 
-Your users table needs to record which provider account belongs to each user, so add `provider` and `provider_id` columns. Users who sign up through a provider have no password, so make the `password` column nullable too. This migration changes the skeleton's `users` table:
+Your `users` table needs `provider` and `provider_id` columns to store each user's linked social account, and a nullable `password` column for users who sign up without a password. This migration updates the default `users` table:
 
 ```rust
 // database/migrations/2026_11_06_120000_add_social_login_to_users_table.rs
@@ -159,7 +159,7 @@ pub async fn redirect(Params(provider): Params<Provider>) -> laravel::Result<Red
 }
 ```
 
-`Params<Provider>` accepts `google`, `github`, and `microsoft`, so a request for any other provider gets a `404`. A provider whose client ID and secret you haven't set gets a `404` too, and a warning in your log names the variables to set.
+`Params<Provider>` accepts `google`, `github`, and `microsoft`; unknown provider names return `404`. A provider whose client ID and secret are not configured also returns `404` and logs a warning naming the missing environment variables.
 
 Link to the redirect route from your login page. Inertia's `<Link>` works as well as a plain `<a>` tag. For a `<Link>` visit, `social::redirect` tells Inertia to leave your application with a full page load, since a background request can't follow the redirect to the provider:
 
@@ -173,7 +173,7 @@ import { Link } from "@inertiajs/react";
 <a name="logging-the-user-in"></a>
 ### Logging the user in
 
-When the user approves your application, the provider sends them back to your callback route. There, `social::user` checks that the callback belongs to a login this user's session started, then asks the provider who the user is. This callback handler, in the same file, creates the user's account on their first visit and logs them in:
+When the user approves your application, the provider redirects them back to your callback route. `social::user` verifies that the callback state matches the current session's login attempt and fetches the user's profile from the provider. This callback handler creates the account on first login and signs the user in:
 
 ```rust
 use laravel::auth::Auth;
@@ -241,7 +241,7 @@ The provider confirmed the new user's email address, so the handler marks it ver
 
 Someone who signed up with a password may later click **Continue with Google**. The handler above finds their account by email address, links it to their Google account, and logs them in.
 
-Before it links an account whose email address your application never verified, the handler removes the account's password. Without that step, an attacker could sign up with someone else's address and a password of their choosing, wait for the address's owner to log in with Google, and then log in to the owner's account with that password. Removing the password also logs out every session and remember cookie made with it. The provider just proved who owns the address, so the handler marks it verified. If the owner wants a password, they can set one with a [password reset](passwords.md).
+Before linking an account whose email address was never verified, the handler clears the account's password. Without that step, an attacker could register with someone else's email and a chosen password, wait for the real owner to sign in with Google, and then sign in using that password. Clearing the password also invalidates all existing sessions and remember cookies. Because the provider has verified ownership of the email address, the handler marks it verified; if the user later wants a password, they can set one via [password reset](passwords.md).
 
 Only link accounts by an email address that `verified_email` returns. It returns the address only when the provider confirmed that the user controls it. An unverified address could be anyone's. For example, the administrator of any Microsoft organization can give one of their accounts your user's email address. Linking by that address would let them log in as your user.
 
@@ -260,7 +260,7 @@ let profile = match social::user(provider).await {
 };
 ```
 
-You may return the other errors with `?`. `Error::InvalidState`, a `403`, means the callback doesn't belong to a login from this session, such as when someone opens an old callback URL again. `Error::Provider`, a `502`, means the provider failed or sent a response that Laravel doesn't trust. Laravel reports it, so you'll find the reason in your logs.
+Propagate the remaining errors with `?`. `Error::InvalidState` (`403`) means the callback state does not match a login started in this session (such as re-opening an old callback URL). `Error::Provider` (`502`) means the provider returned an error or an untrusted response; Laravel reports the details to your logs.
 
 <a name="access-scopes-and-optional-parameters"></a>
 ### Access scopes and optional parameters
@@ -300,7 +300,7 @@ Social login sets `state`, `scope`, `redirect_uri`, and a few other parameters i
 | `token` | `Token` | The access token, for calling the provider's API on the user's behalf |
 | `raw` | `serde_json::Value` | Everything the provider said about the user |
 
-The token's `access` field is the token itself. `refresh` and `expires_at` are set when the provider sends them, and `scopes` lists the scopes the user granted. If you call the provider's API later, store the `Token` in an encrypted column, as [Lists and structs](encryption.md#encrypted-lists-and-structs) shows.
+`Token::access` holds the OAuth access token, `refresh` and `expires_at` are populated when provided, and `scopes` lists the granted scopes. If you need to call the provider's API later, store the `Token` in an encrypted column as covered in [encrypted lists and structs](encryption.md#encrypted-lists-and-structs).
 
 For anything else the provider sends, read `raw` in your callback. For Google and Microsoft, `raw` holds the claims of the user's ID token. For GitHub, it holds the response of GitHub's `/user` API, which includes the user's company:
 

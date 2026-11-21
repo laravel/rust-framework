@@ -24,7 +24,7 @@ Most applications rarely call the module directly. [Authentication](authenticati
 BCRYPT_ROUNDS=12
 ```
 
-Tests that use [`for_testing`](testing.md#configuring-your-tests), as the skeleton's do, hash with fewer rounds to stay fast.
+Tests using [`for_testing`](testing.md#configuring-your-tests) automatically hash with fewer rounds to stay fast.
 
 <a name="basic-usage"></a>
 ## Basic usage
@@ -66,7 +66,7 @@ A model write hashes for you, so the handler may skip `make` and pass `password:
 
 Declare password fields in your forms as `Password` rather than `String`. Its debug output is `Password([redacted])`, so the plain-text password stays out of your logs.
 
-`Password` also enforces bcrypt's length limit. Bcrypt uses only the first 72 bytes of a password, so `make` refuses a longer one with a `422` error. A `Password` field fails validation instead, with a message on the field that you can show the user.
+`Password` also enforces bcrypt's length limit. Bcrypt uses only the first 72 bytes of a password, so `make` rejects longer inputs with a `422` error. A `Password` field instead fails validation and attaches an error message to that field for display to the user.
 
 <a name="storing-hashes"></a>
 ### Storing hashes

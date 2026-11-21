@@ -23,7 +23,7 @@
     - [Logging](logging.md)
     - [Tracing](tracing.md)
 - ## Frontend
-    - [Inertia](inertia.md)
+    - [Inertia (React / Vue / Svelte)](inertia.md)
     - [Views](views.md)
     - [Templates](templates.md)
     - [Head Metadata](head.md)

@@ -30,14 +30,14 @@
 <a name="introduction"></a>
 ## Introduction
 
-Most applications call other services' APIs, to fetch a user's GitHub profile, charge a card through a payment provider, or post to a customer's webhook. Laravel's HTTP client gives every request a timeout, retries a request when you ask it to, and turns failures into errors you can return with `?`. In your tests, you may fake every response so that your test suite never touches the network.
+Most applications communicate with external APIs to fetch GitHub profiles, charge cards through a payment provider, or deliver webhooks. Laravel's HTTP client provides a clean, expressive API built on [reqwest](https://docs.rs/reqwest) with sensible timeouts, configurable retries, and first-class error handling. In tests, you can fake outgoing responses so your suite never touches the network.
 
-The client is in the `laravel::http::client` module, and is built on [reqwest](https://docs.rs/reqwest).
+All client functions and types live in the `laravel::http::client` module.
 
 <a name="making-requests"></a>
 ## Making requests
 
-To make a request, start it with `get`, `post`, `put`, `patch`, `delete`, or `head`, chain any options, and await it:
+Start a request with `get`, `post`, `put`, `patch`, `delete`, or `head`, chain any options, and await it:
 
 ```rust
 use laravel::http::client;
@@ -45,32 +45,33 @@ use laravel::http::client;
 let response = client::get("https://example.com/users").await?;
 ```
 
-Awaiting sends the request and reads the whole response. You get the response back whatever its status, so a `404` isn't an error. The `?` fails only when the request couldn't be sent or never got a response. [Error handling](#error-handling) shows how to treat a failed status as an error.
+Awaiting sends the request and reads the entire response body. HTTP error statuses such as `404` or `500` still return `Ok(response)`; `?` fails only when the request could not be sent or timed out. To turn non-2xx statuses into errors automatically, see [error handling](#error-handling).
 
-You may send requests anywhere your application's code runs, such as handlers, commands, jobs, and listeners. In a task you start yourself, start it with [`laravel::task::spawn`](tasks.md#spawned-tasks) rather than `tokio::spawn`, so that the request can find your application's client. Without it, the request panics.
+You may send requests from handlers, console commands, queued jobs, and listeners. Inside tasks you spawn yourself, use [`laravel::task::spawn`](tasks.md#spawned-tasks) rather than `tokio::spawn` so the task inherits your application's HTTP client context.
 
 <a name="responses"></a>
 ### Responses
 
-A `Response` has these methods for inspecting it:
+`Response` provides the following methods for inspecting the server's reply:
 
 | Method | Returns |
 | --- | --- |
-| `status()` | The `StatusCode`, which compares with numbers, as in `response.status() == 404` |
-| `successful()` | Whether the status is 2xx |
-| `redirect()` | Whether the status is 3xx |
-| `failed()` | Whether the status is 4xx or 5xx |
-| `client_error()`, `server_error()` | Whether the status is 4xx, or 5xx |
-| `header("x-name")` | The header's value, as an `Option<&str>` |
-| `headers()` | Every header, as a `&HeaderMap` |
-| `url()` | The URL, after any redirects |
-| `bytes()`, `text()` | The body, as `&Bytes` or as text |
-| `json::<T>()` | The body decoded as JSON, as a `Result<T, Error>` |
+| `status()` | The `StatusCode`, which compares directly with integers (`response.status() == 404`). |
+| `successful()` | `true` for 2xx status codes. |
+| `redirect()` | `true` for 3xx status codes. |
+| `failed()` | `true` for 4xx or 5xx status codes. |
+| `client_error()`, `server_error()` | `true` for 4xx or 5xx status codes respectively. |
+| `header("x-name")` | The header value as `Option<&str>`. |
+| `headers()` | All response headers as `&HeaderMap`. |
+| `url()` | The final URL after following redirects. |
+| `bytes()`, `text()` | The response body as `&Bytes` or `&str`. |
+| `json::<T>()` | The body deserialized from JSON as `Result<T, Error>`. |
 
-The client has already read the body, so `json` and `text` don't need an `.await`. You may decode JSON into a type of your own, or into a `serde_json::Value` when you need only a field or two:
+Because the body is already buffered when the request resolves, `json()` and `text()` are synchronous. Decode JSON into your own struct or into `serde_json::Value` when you only need a few fields:
 
 ```rust
 use laravel::http::client;
+use serde::Deserialize;
 
 #[derive(Deserialize)]
 pub struct GitHubUser {
@@ -78,28 +79,36 @@ pub struct GitHubUser {
     pub name: String,
 }
 
-let user: GitHubUser = client::get("https://api.github.com/users/taylorotwell").await?.json()?;
+let user: GitHubUser = client::get("https://api.github.com/users/taylorotwell")
+    .await?
+    .json()?;
 
-let user: serde_json::Value = client::get("https://api.github.com/users/taylorotwell").await?.json()?;
-let name = &user["name"];
+let raw: serde_json::Value = client::get("https://api.github.com/users/taylorotwell")
+    .await?
+    .json()?;
+
+let name = &raw["name"];
 ```
 
 <a name="request-data"></a>
 ### Request data
 
-To send a JSON body, use `json`, which takes anything Serde can serialize:
+Use `json` to send any `Serialize` value as a JSON request body:
 
 ```rust
 use laravel::http::client;
+use serde_json::json;
 
 client::post("https://example.com/users")
     .json(json!({ "name": "Steve", "role": "Network Administrator" }))
     .await?;
 ```
 
-To add query parameters, pass `query` a list of pairs, or a struct that derives `Serialize`. The client leaves out a struct's `None` fields:
+Use `query` to append query string parameters from either key-value pairs or a `Serialize` struct (omitting `None` fields automatically):
 
 ```rust
+use serde::Serialize;
+
 client::get("https://example.com/users")
     .query([("name", "Taylor"), ("role", "admin")])
     .await?;
@@ -112,20 +121,26 @@ struct Search {
 }
 
 client::get("https://example.com/search")
-    .query(Search { q: "laravel".into(), page: 2, sort: None })
+    .query(Search {
+        q: "laravel".into(),
+        page: 2,
+        sort: None,
+    })
     .await?;
 ```
 
-A list's pairs must all have the same type, so `("page", 2)` can't share a list with `("name", "Taylor")`. Call `query` once for each instead, since each call adds to the parameters: `.query([("name", "Taylor")]).query([("page", 2)])`.
+Because Rust arrays require uniform element types, chain multiple `.query(..)` calls when mixing value types: `.query([("name", "Taylor")]).query([("page", 2)])`.
 
-To send a form instead of JSON, use `form`, which takes the same pairs and structs. For a raw body of any content type, use `body`. To send a file from disk without reading it into memory, use `body_file`:
+Use `form` to send URL-encoded form bodies, `body` to send a raw body with an explicit content type, or `body_file` to stream a file directly from disk without buffering it in memory:
 
 ```rust
 client::post("https://example.com/users")
     .form([("name", "Sara"), ("role", "Privacy Consultant")])
     .await?;
 
-client::put("https://example.com/notes/1").body("Remember the milk.", "text/plain").await?;
+client::put("https://example.com/notes/1")
+    .body("Remember the milk.", "text/plain")
+    .await?;
 
 client::put("https://example.com/backups/latest")
     .body_file("storage/app/backup.zip", "application/zip")
@@ -135,7 +150,7 @@ client::put("https://example.com/backups/latest")
 <a name="attaching-files"></a>
 ### Attaching files
 
-To upload files as a multipart form, give `attach` the form field's name and an `Attachment`. The client sends any `form` fields alongside the files:
+Send multipart file uploads with `attach`, passing the form field name and an `Attachment`. Any `form` fields are included alongside the attached files:
 
 ```rust
 use laravel::http::client::{self, Attachment};
@@ -146,13 +161,15 @@ client::post("https://example.com/reports")
     .await?;
 ```
 
-`Attachment::from_path` streams a file from disk, and resolves a relative path against your application's base path. `Attachment::from_data(bytes, "avatar.png")` sends contents you already have in memory, with the file name to send. The client guesses each file's content type from its name. To send another name or content type, use `named` and `mime`:
+`Attachment::from_path` streams a file from disk, resolving relative paths against your application's base path. `Attachment::from_data(bytes, "avatar.png")` sends in-memory bytes under the given filename. Content types are inferred from the filename unless you override the filename or MIME type using `named` and `mime`:
 
 ```rust
-Attachment::from_path("storage/app/exports/1234.tmp").named("export.csv").mime("text/csv")
+Attachment::from_path("storage/app/exports/1234.tmp")
+    .named("export.csv")
+    .mime("text/csv")
 ```
 
-To forward a file that a user uploaded, attach it as it is. This handler passes an uploaded photo on to a storage service:
+You can also forward an incoming `UploadedFile` directly from a handler:
 
 ```rust
 use laravel::http::client;
@@ -161,21 +178,24 @@ use laravel::prelude::*;
 pub async fn store(request: Request) -> laravel::Result<Redirect> {
     let photo = request.file("photo").or_abort(422)?;
 
-    client::post("https://storage.example.com/photos").attach("photo", photo).await?;
+    client::post("https://storage.example.com/photos")
+        .attach("photo", photo)
+        .await?;
 
     Ok(Redirect::back())
 }
 ```
 
-Send the file while you handle the request it came with, not from a job or a spawned task, because Laravel [deletes uploads](requests.md#keeping-uploaded-files) once that request is done.
+Forward uploaded files inside the request handler itself rather than in a queued job or background task, because Laravel [cleans up temporary uploads](requests.md#keeping-uploaded-files) once the request completes.
 
 <a name="headers"></a>
 ### Headers
 
-To add a header, use `header`. To add several at once, use `headers`. Each header replaces any earlier header with the same name:
+Add individual headers with `header` or multiple headers at once with `headers`. Setting a header replaces any earlier header of the same name:
 
 ```rust
 use laravel::http::client;
+use serde_json::json;
 
 client::post("https://example.com/users")
     .headers([("x-tenant", "acme"), ("x-locale", "en")])
@@ -184,7 +204,7 @@ client::post("https://example.com/users")
     .await?;
 ```
 
-To say what content type you expect back, use `accept`, or `accept_json` for JSON:
+Set the `Accept` header using `accept` or the `accept_json` shorthand:
 
 ```rust
 client::get("https://example.com/users").accept_json().await?;
@@ -193,7 +213,7 @@ client::get("https://example.com/users").accept_json().await?;
 <a name="authentication"></a>
 ### Authentication
 
-Most APIs ask for a key or a token with each request. Keep these out of your code, in [a config section of your own](configuration.md#your-own-config-sections). This section reads a GitHub token from the `GITHUB_TOKEN` environment variable:
+Keep API keys and tokens out of your source code by storing them in a [custom config section](configuration.md#your-own-config-sections):
 
 ```rust
 // src/config/services.rs
@@ -206,14 +226,18 @@ pub struct GitHub {
 }
 ```
 
-To send a bearer token, use `token`. This handler accepts the section as an argument and sends its token to GitHub:
+Attach a bearer token with `token`:
 
 ```rust
 use laravel::config::Section;
 use laravel::http::client;
 
+use crate::config::services::GitHub;
+
 pub async fn show(github: Section<GitHub>) -> laravel::Result<String> {
-    let response = client::get("https://api.github.com/user").token(&github.token).await?;
+    let response = client::get("https://api.github.com/user")
+        .token(&github.token)
+        .await?;
 
     Ok(response.text().into_owned())
 }
@@ -230,11 +254,15 @@ client::get("https://example.com/user")
 <a name="base-urls-and-reusable-requests"></a>
 ### Base URLs and reusable requests
 
-When you call the same API from several places, configure it once. A request without a URL is a template. Set its base URL, token, and other options, then start each request from it with a verb. The client resolves relative URLs against the base URL:
+When calling the same API from multiple places, build a reusable `PendingRequest` template with `client::base_url`. Configure shared headers, tokens, and error handling once, then call `get`, `post`, and other verb methods with relative paths:
 
 ```rust
 use laravel::config::Section;
 use laravel::http::client::{self, PendingRequest};
+use laravel::prelude::*;
+use serde_json::json;
+
+use crate::config::services::GitHub;
 
 fn github(config: &GitHub) -> PendingRequest {
     client::base_url("https://api.github.com")
@@ -247,18 +275,23 @@ pub async fn show(config: Section<GitHub>) -> laravel::Result<Json<serde_json::V
     let github = github(&config);
 
     let user: serde_json::Value = github.get("/user").await?.json()?;
-    let repositories: serde_json::Value = github.get("/user/repos").query([("per_page", 100)]).await?.json()?;
+
+    let repositories: serde_json::Value = github
+        .get("/user/repos")
+        .query([("per_page", 100)])
+        .await?
+        .json()?;
 
     Ok(Json(json!({ "user": user, "repositories": repositories })))
 }
 ```
 
-To give an API methods of its own, keep a template in one of your [services](container.md). `client::fake()` still answers the template's requests in your [tests](#testing).
+You can also store a reusable template inside a [service](container.md) to expose domain-specific methods. `client::fake()` intercepts requests made through templates automatically in your [tests](#testing).
 
 <a name="url-parameters"></a>
 ### URL parameters
 
-Don't build a URL from user input with `format!`, because a value such as `../admin` changes the path you request. Write `{name}` placeholders in the URL instead, and give their values to `url_parameters`. The client encodes each value as a single path segment:
+Avoid interpolating user input into URLs with `format!`, since values like `../admin` can alter the target path. Instead, use `{name}` placeholders and pass values via `url_parameters`, which percent-encodes each parameter as a single path segment:
 
 ```rust
 use laravel::http::client;
@@ -268,12 +301,12 @@ client::get("https://api.github.com/repos/{owner}/{repo}")
     .await?;
 ```
 
-`url_parameters` takes pairs or a struct, as `query` does. To insert a value without encoding it, such as a whole base URL, write `{+name}`.
+`url_parameters` accepts pairs or a `Serialize` struct like `query`. Use `{+name}` to expand a parameter without path-segment encoding, such as a full base URL.
 
 <a name="timeouts"></a>
 ### Timeouts
 
-By default, a request waits up to 30 seconds for its whole response, and up to 10 seconds to connect. To change one request's limit, use `timeout`:
+By default, requests wait up to 30 seconds for the full response and 10 seconds to establish a connection. Override the limit on a single request with `timeout`:
 
 ```rust
 use laravel::http::client;
@@ -282,16 +315,17 @@ use laravel::prelude::*;
 client::get("https://example.com").timeout(3.seconds()).await?;
 ```
 
-A request that times out returns an `Error::Connection`, whose `is_timeout()` method returns `true`. To change either default for every request, [configure the client](#configuring-the-client).
+A timed-out request returns `Error::Connection` where `error.is_timeout()` is `true`. To change defaults application-wide, [configure the client](#configuring-the-client).
 
 <a name="retries"></a>
 ### Retries
 
-Services sometimes fail for a moment, such as during a deploy or under heavy load, and the same request succeeds a second later. To try a request again when it can't connect, or when it gets a status outside `2xx`, use `retry`. Give it the number of attempts to make, and how long to wait between them:
+Transient failures happen during deployments or traffic spikes. Use `retry` to retry failed connections and non-2xx responses, passing the total number of attempts and a fixed or exponential backoff:
 
 ```rust
 use laravel::http::client::{self, Backoff};
 use laravel::prelude::*;
+use serde_json::json;
 
 client::post("https://example.com/webhooks")
     .json(json!({ "event": "order.shipped" }))
@@ -303,11 +337,11 @@ client::get("https://example.com")
     .await?;
 ```
 
-When every attempt fails, the request returns the last attempt's error.
+If every attempt fails, the client returns the final attempt's error.
 
-A rate-limited or overloaded service often says when to come back. When a `429` or `503` response has a `Retry-After` header, the client waits at least that long before the next attempt, whether the header gives a number of seconds or a date. The client waits only when the wait fits: within the request's [timeout](#timeouts), or, with a `total_timeout`, before the total time runs out. Otherwise it stops retrying and returns that response's error, so you may read the header and try again later, such as from a queued job. A request without a timeout never waits longer than its backoff would.
+When a `429` or `503` response includes a `Retry-After` header (either seconds or an HTTP date), Laravel waits at least that long before retrying, provided the wait fits within the request's [timeout](#timeouts) or `total_timeout`. If the requested delay exceeds the remaining budget, the client stops retrying immediately and returns the error so you can handle it or re-queue the work.
 
-Each attempt has its own [timeout](#timeouts), so five attempts that each take up to 10 seconds, plus the waits between them, can keep a page waiting for over a minute. To limit the attempts and the waits together, use `total_timeout`. Each attempt then gets the time that's left when that's shorter than its timeout, and the request stops retrying when the next wait wouldn't end in time:
+Because each attempt uses its own [timeout](#timeouts), multiple retries can exceed your handler's latency budget. Use `total_timeout` to cap the combined duration of all attempts and backoff delays:
 
 ```rust
 use laravel::http::client::{self, Backoff};
@@ -320,15 +354,13 @@ client::get("https://api.github.com/users/taylorotwell")
     .await?;
 ```
 
-With `total_timeout(5.seconds())`, a `Retry-After` of 3 seconds is honored when 3 seconds are left, even though each attempt may take only 2, and a `Retry-After` of 24 hours returns the error at once.
+With `total_timeout(5.seconds())`, a 3-second `Retry-After` is honored when 3 seconds remain even though each individual attempt is capped at 2 seconds, while a 24-hour `Retry-After` fails immediately.
 
-> [!WARNING]
-> A retry sends the same request again. Retry only requests that are safe to repeat, such as a payment with an idempotency key.
-
-To choose which failures to retry, use `retry_when`. Its closure receives the failed attempt's error and the attempt's number, counting from 1. This request retries only when it can't connect:
+To retry only specific errors, pass a predicate to `retry_when` (attempts are 1-indexed):
 
 ```rust
 use laravel::http::client::{self, Error};
+use laravel::prelude::*;
 
 client::get("https://example.com")
     .retry(3, 100.milliseconds())
@@ -336,10 +368,13 @@ client::get("https://example.com")
     .await?;
 ```
 
+> [!WARNING]
+> Retrying resends the same HTTP request. Only retry idempotent operations or requests protected by an idempotency key.
+
 <a name="error-handling"></a>
 ### Error handling
 
-A `4xx` or `5xx` response isn't an error by itself. To treat one as an error, call `ensure_successful` on the request. Awaiting the request then returns an `Error::Status` for any status outside `2xx`:
+By default, 4xx and 5xx responses return `Ok(response)`. Call `ensure_successful` to convert any non-2xx status into `Error::Status`:
 
 ```rust
 use laravel::http::client;
@@ -350,23 +385,26 @@ let user: serde_json::Value = client::get("https://api.github.com/users/taylorot
     .json()?;
 ```
 
-You may also call `ensure_successful()?` on a response you already have.
+You may also call `response.ensure_successful()?` after inspecting a response.
 
-The client's `Error` tells you why a request failed:
+`client::Error` classifies failures into four variants:
 
-| Variant | When |
+| Variant | Cause |
 | --- | --- |
-| `Error::Connection` | No response arrived, because the host couldn't be reached, TLS failed, or the request timed out |
-| `Error::Status` | The status was outside `2xx`, with `ensure_successful` or `retry`. `error.response()` returns the response |
-| `Error::Decode` | `json` couldn't decode the body as the type you asked for |
-| `Error::Invalid` | The request couldn't be sent, such as for an invalid URL or header |
+| `Error::Connection` | No response arrived (unreachable host, TLS failure, or timeout). |
+| `Error::Status` | Non-2xx status returned with `ensure_successful` or `retry`. Call `error.response()` to inspect it. |
+| `Error::Decode` | `json()` could not deserialize the body into the target type. |
+| `Error::Invalid` | Request could not be constructed (invalid URL or header). |
 
-To handle particular failures, match on the error:
+Match on `client::Error` to handle specific failure cases:
 
 ```rust
 use laravel::http::client::{self, Error};
 
-match client::get("https://api.github.com/users/taylorotwell").ensure_successful().await {
+let request = client::get("https://api.github.com/users/taylorotwell")
+    .ensure_successful();
+
+match request.await {
     Ok(response) => {
         // ...
     }
@@ -380,7 +418,7 @@ match client::get("https://api.github.com/users/taylorotwell").ensure_successful
 }
 ```
 
-With `?`, the error converts into a `laravel::Error`. When one reaches a handler, Laravel [reports](errors.md) it and responds with a `500`. The report names the URL and the start of the body:
+When converted via `?` into `laravel::Error` and returned from a handler, Laravel [reports](errors.md) the failure and responds with `500`, logging the URL and beginning of the response body:
 
 ```text
 the HTTP request to https://api.example.com/users returned 404 Not Found: {"message":"Not found"}
@@ -389,7 +427,7 @@ the HTTP request to https://api.example.com/users returned 404 Not Found: {"mess
 <a name="concurrent-requests"></a>
 ## Concurrent requests
 
-Sometimes you need several responses that don't depend on each other, such as a repository and its latest release. Sending them one after another makes your user wait for each in turn. Requests are futures, so you may send them at once with [`task::try_join!`](tasks.md#concurrent-operations). Call `send()` to get each request's future:
+When you need responses from multiple independent endpoints, send them concurrently with [`task::try_join!`](tasks.md#concurrent-operations) by calling `.send()` to obtain each request's future:
 
 ```rust
 use laravel::http::client;
@@ -401,13 +439,18 @@ let (repository, release) = task::try_join!(
 )?;
 ```
 
-To send many requests with a limit on how many run at once, turn them into a stream and use `buffered`. The responses come back in the order of the stream:
+To bound concurrency across many requests, wrap them in a stream with `.buffered(limit)`, which preserves input order:
 
 ```rust
+use laravel::http::client;
 use laravel::stream::{self, StreamExt};
 
 let responses: Vec<_> = stream::iter(["laravel", "symfony", "rust-lang"])
-    .map(|org| client::get("https://api.github.com/orgs/{org}").url_parameters([("org", org)]).send())
+    .map(|org| {
+        client::get("https://api.github.com/orgs/{org}")
+            .url_parameters([("org", org)])
+            .send()
+    })
     .buffered(5)
     .collect()
     .await;
@@ -416,36 +459,44 @@ let responses: Vec<_> = stream::iter(["laravel", "symfony", "rust-lang"])
 <a name="streaming-responses"></a>
 ## Streaming responses
 
-Awaiting a request reads the whole body into memory. For a large download, or an API that answers in pieces, such as an AI model that streams its reply, end the request with `stream()` instead. You get a `StreamedResponse` as soon as the headers arrive, and read its body as it comes in. This writes a large export to your [`local` disk](filesystem.md) without holding all of it in memory:
+For large downloads or streaming APIs (such as AI chat completions), call `stream()` instead of awaiting the full body into memory. `stream()` resolves to a `StreamedResponse` as soon as response headers arrive:
 
 ```rust
 use laravel::http::client;
 use laravel::storage;
 use laravel::stream::TryStreamExt;
 
-let response = client::get("https://example.com/exports/orders.csv").ensure_successful().stream().await?;
+let response = client::get("https://example.com/exports/orders.csv")
+    .ensure_successful()
+    .stream()
+    .await?;
 
 let chunks = response.chunks().map_err(laravel::Error::from);
 
-storage::disk("local")?.write_stream("exports/orders.csv", Box::pin(chunks)).await?;
+storage::disk("local")?
+    .write_stream("exports/orders.csv", Box::pin(chunks))
+    .await?;
 ```
 
-`StreamedResponse` has the same `status`, `header`, and status checks as `Response`. You may read its body once, with `chunks()` for raw bytes, `events()` for [server-sent events](#server-sent-events), or `into_response()` to read the rest into an ordinary `Response`.
+`StreamedResponse` exposes the same `status()`, `header()`, and status helpers as `Response`. Consume its body once using `chunks()` for raw bytes, `events()` for [server-sent events](#server-sent-events), or `into_response()` to buffer the remainder into a regular `Response`.
 
-When you stream, the [timeout](#timeouts) limits each wait for more of the body rather than the whole body, so a long stream that keeps sending never times out.
+While streaming, the request [timeout](#timeouts) applies per chunk read rather than to the entire stream, so active long-lived streams do not time out.
 
 <a name="server-sent-events"></a>
 ### Server-sent events
 
-Many AI APIs stream their replies as [server-sent events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events). `events()` gives you each event once it's complete. Each event has its `data()`, and `json()` decodes the data.
+Many AI and realtime APIs stream responses as [server-sent events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events). Calling `events()` yields each completed event, exposing `data()` and `json()`.
 
-This handler passes a reply from OpenAI on to the browser as an [`EventStream`](responses.md) response. It reads the API key from an `OpenAi` config section with a `key` field, which you define as you did the [GitHub section](#authentication):
+For example, this handler proxies a streaming OpenAI completion to the browser as an [`EventStream`](responses.md#event-streams) response:
 
 ```rust
 use laravel::config::Section;
 use laravel::http::client;
 use laravel::http::sse::EventStream;
 use laravel::stream::StreamExt;
+use serde_json::json;
+
+use crate::config::services::OpenAi;
 
 pub async fn chat(openai: Section<OpenAi>) -> laravel::Result<EventStream> {
     let events = client::post("https://api.openai.com/v1/chat/completions")
@@ -461,11 +512,15 @@ pub async fn chat(openai: Section<OpenAi>) -> laravel::Result<EventStream> {
         .events();
 
     let pieces = events
-        .take_while(|event| std::future::ready(!matches!(event, Ok(event) if event.data() == "[DONE]")))
+        .take_while(|event| {
+            std::future::ready(!matches!(event, Ok(event) if event.data() == "[DONE]"))
+        })
         .filter_map(async |event| {
             let delta: serde_json::Value = event.ok()?.json().ok()?;
 
-            delta["choices"][0]["delta"]["content"].as_str().map(str::to_owned)
+            delta["choices"][0]["delta"]["content"]
+                .as_str()
+                .map(str::to_owned)
         });
 
     Ok(EventStream::new(pieces))
@@ -475,15 +530,15 @@ pub async fn chat(openai: Section<OpenAi>) -> laravel::Result<EventStream> {
 <a name="configuring-the-client"></a>
 ## Configuring the client
 
-Requests that you start with `client::get`, `client::post`, and the other module functions use your application's `Client`. The `Client` holds the request defaults, the hooks that see each request, and the connections that requests share. Its defaults are fine for most applications:
+Top-level functions in `laravel::http::client` use your application's shared `Client`, which holds default timeouts, request hooks, and pooled connections:
 
 | Setting | Default |
 | --- | --- |
 | `timeout` | 30 seconds |
 | `connect_timeout` | 10 seconds |
-| `user_agent` | `Laravel-Rust/` and the framework's version |
+| `user_agent` | `Laravel-Rust/<version>` |
 
-To change them, register your own client with `app.instance` in `src/app.rs`. It replaces the framework's client:
+To customize these defaults, register your own `Client` with `app.instance` in `src/app.rs`:
 
 ```rust
 use laravel::http::client::Client;
@@ -496,18 +551,23 @@ Application::configure()
                 .timeout(10.seconds())
                 .user_agent("Acme/1.0")
                 .before_sending(|request| request.header("x-tenant", "acme"))
-                .after_response(|response| tracing::debug!(status = %response.status(), "API response")),
+                .after_response(|response| {
+                    tracing::debug!(status = %response.status(), "API response");
+                }),
         );
     })
 ```
 
-Register the client with `instance`, not `singleton`, so that requests work in other services' factories too.
+Register the client with `instance` rather than `singleton` so other service factories can send requests during boot.
 
-A `before_sending` hook may change every request before the client sends it, and an `after_response` hook sees every response, including each retried attempt's. To limit a hook to one API, such as a hook that adds credentials, check the request's `url()`:
+`before_sending` hooks can modify outgoing requests before dispatch, and `after_response` hooks observe every response including retries. Inspect `request.url()` to scope a hook to a specific host:
 
 ```rust
 Client::new().before_sending(|request| {
-    if request.url().is_ok_and(|url| url.host_str() == Some("api.example.com")) {
+    if request
+        .url()
+        .is_ok_and(|url| url.host_str() == Some("api.example.com"))
+    {
         request.token("secret")
     } else {
         request
@@ -518,7 +578,7 @@ Client::new().before_sending(|request| {
 <a name="transport-options"></a>
 ### Transport options
 
-For options such as a private certificate authority, mutual TLS, a proxy, or a redirect policy, use `configure_transport`. Its closure receives reqwest's `ClientBuilder`. Name reqwest's types through `laravel::http::client::reqwest`, so that they match the client's version of reqwest:
+For low-level transport configuration such as custom CA certificates, mutual TLS, proxies, or redirect policies, call `configure_transport`. The closure receives reqwest's `ClientBuilder`; import reqwest types from `laravel::http::client::reqwest` so versions always match:
 
 ```rust
 use laravel::http::client::{Client, reqwest};
@@ -528,12 +588,12 @@ Client::new().configure_transport(|transport| {
 })
 ```
 
-You may also call `configure_transport` on one request. That request then gets connections of its own, and the client's shared connections stay as they are.
+You may also call `configure_transport` on an individual request, which creates an isolated connection pool for that request without affecting the shared client.
 
 <a name="dedicated-clients"></a>
 ### Dedicated clients
 
-To give one integration its own settings and connections without changing the application's client, build a `Client` and start requests from it. It has the same `get`, `post`, and other methods, and its `base_url` starts a [template](#base-urls-and-reusable-requests):
+To give one integration isolated settings and connection pooling without modifying the default client, construct a dedicated `Client`:
 
 ```rust
 use laravel::http::client::Client;
@@ -543,23 +603,22 @@ let reports = Client::new().user_agent("Acme Reports/1.0");
 let response = reports.get("https://reports.example.com/monthly").await?;
 ```
 
-Keep a dedicated client in one of your [services](container.md), so that its requests reuse their connections. `client::fake()` still answers its requests in your tests.
+Register dedicated clients as [services](container.md) so requests reuse pooled connections. `client::fake()` still intercepts requests sent through dedicated clients in tests.
 
 <a name="logging"></a>
 ## Logging
 
-Each request logs a `debug` line on the `laravel::http::client` target, with its method, URL, status, and `duration_ms`, or the reason it failed. To see these lines, set `RUST_LOG=laravel::http::client=debug`. URLs in logs and error messages leave out credentials and the query string, where API keys often appear.
+The HTTP client emits a `debug` log entry on the `laravel::http::client` target for every outgoing request, recording the method, URL, status, and `duration_ms` (or failure reason). Enable it with `LOG_LEVEL=info,laravel::http::client=debug`. Credentials and query strings are automatically stripped from logged URLs and error messages so API keys are never leaked.
 
-When you [export traces](tracing.md#traces-across-services), each request runs in an `http_client` span and sends the W3C `traceparent` header, so that the service you call can join the trace.
+When [distributed tracing](tracing.md#traces-across-services) is enabled, every request creates an `http_client` span and propagates the W3C `traceparent` header automatically.
 
 <a name="testing"></a>
 ## Testing
 
 <a name="faking-responses"></a>
-<a name="fake-lifetime-and-isolation"></a>
 ### Faking responses
 
-Your tests shouldn't wait on another service, or charge a real card. `client::fake()` answers your application's requests with fake responses, and records each request for your assertions. By default, every request gets an empty `200`:
+Call `client::fake()` in your tests to intercept outgoing requests and return fake responses without touching the network. By default, every request receives an empty `200` response:
 
 ```rust
 use laravel::http::client;
@@ -575,36 +634,47 @@ async fn shows_a_github_profile(app: Application) {
 }
 ```
 
-Keep the handle that `client::fake()` returns alive while you exercise your application. When you drop it, requests reach the network again. Each test's fake covers only its own application, so tests that run at the same time never share a fake.
+Keep the returned fake handle alive while exercising your application; dropping it restores live network requests. Each test's fake is isolated to its application, so concurrent tests never interfere.
 
-To fake specific URLs, pass URL patterns to `with`. A pattern may match anywhere in the URL, and `*` matches anything. Each request gets the fake of the first pattern that matches it. A fake may be a status number, a string body, a JSON value, or a response built with `client::response()`:
+Pass URL patterns to `.with(..)` to return custom responses. Patterns match anywhere in the URL and support `*` wildcards, matching in registration order. Responses can be status codes, strings, JSON values, or `client::response()` builders:
 
 ```rust
+use serde_json::json;
+
 let http = client::fake()
-    .with("api.github.com/users/*", json!({ "login": "taylorotwell", "name": "Taylor Otwell" }))
-    .with("api.stripe.com/*", client::response().status(402).json(json!({ "error": "card_declined" })))
+    .with(
+        "api.github.com/users/*",
+        json!({ "login": "taylorotwell", "name": "Taylor Otwell" }),
+    )
+    .with(
+        "api.stripe.com/*",
+        client::response()
+            .status(402)
+            .json(json!({ "error": "card_declined" })),
+    )
     .with("example.com/health", 503)
     .with("*", "Hello World");
 ```
 
-To test what happens when a host can't be reached, use `client::failed_connection()`. Requests that match its pattern return an `Error::Connection`:
+Simulate network failures with `client::failed_connection()`, which returns `Error::Connection`:
 
 ```rust
 let http = client::fake().with("api.github.com/*", client::failed_connection());
 ```
 
-Faked requests go through the client's hooks and retries as real requests do, but don't wait between retries.
+Faked requests still execute client hooks and retry logic, without sleeping between retries.
 
 > [!NOTE]
-> The fake answers requests sent with `laravel::http::client`. It doesn't fake libraries that make their own requests, such as an SDK with its own HTTP client. Give those libraries a fake of their own, or point them at a local server.
+> `client::fake()` intercepts requests sent through `laravel::http::client`. Third-party SDKs that create their own internal HTTP client bypass this fake.
 
 <a name="response-sequences"></a>
 ### Response sequences
 
-To give a URL different responses in turn, such as failing twice and then succeeding, use a `client::sequence()`. Each request gets the next response:
+Return a sequence of different responses for the same URL pattern using `client::sequence()`, which is useful for testing retries:
 
 ```rust
 use laravel::http::client;
+use serde_json::json;
 
 let http = client::fake().with(
     "api.github.com/*",
@@ -615,25 +685,29 @@ let http = client::fake().with(
 );
 ```
 
-Once a sequence runs out, its requests fail with `Error::Invalid`. To keep returning a response instead, use `when_empty`, as in `client::sequence().push("Hello World").when_empty(404)`.
+Once a sequence is exhausted, further requests fail with `Error::Invalid` unless you provide a fallback using `when_empty`, such as `client::sequence().push("Hello World").when_empty(404)`.
 
 <a name="fake-callbacks"></a>
 ### Fake callbacks
 
-When the response depends on the request, pass a closure. It receives the request and returns any fake that `with` accepts:
+When the fake response depends on the incoming request, pass a closure to `with`:
 
 ```rust
 use laravel::http::client::{self, Request};
 
 let http = client::fake().with("api.example.com/*", |request: &Request| {
-    if request.has_header("authorization", "Bearer secret") { 200 } else { 401 }
+    if request.has_header("authorization", "Bearer secret") {
+        200
+    } else {
+        401
+    }
 });
 ```
 
 <a name="faking-streamed-responses"></a>
 ### Faking streamed responses
 
-When your code calls `stream()`, a fake response's body arrives one line at a time. To fake a stream of server-sent events, give the response a body in the event stream format. This test fakes OpenAI's reply for the [chat handler](#server-sent-events):
+When code calls `stream()`, fake response bodies arrive line by line. For example, this test fakes an OpenAI server-sent events stream for the [chat handler](#server-sent-events):
 
 ```rust
 use laravel::http::client;
@@ -643,21 +717,27 @@ use laravel::testing::prelude::*;
 async fn chat_replies_stream(app: Application) {
     let http = client::fake().with(
         "api.openai.com/*",
-        client::response().header("content-type", "text/event-stream").body(concat!(
-            "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
-            "data: {\"choices\":[{\"delta\":{\"content\":\"lo!\"}}]}\n\n",
-            "data: [DONE]\n\n",
-        )),
+        client::response()
+            .header("content-type", "text/event-stream")
+            .body(concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"lo!\"}}]}\n\n",
+                "data: [DONE]\n\n",
+            )),
     );
 
-    app.get("/chat").await.assert_ok().assert_see("data: Hel").assert_see("data: lo!");
+    app.get("/chat")
+        .await
+        .assert_ok()
+        .assert_see("data: Hel")
+        .assert_see("data: lo!");
 }
 ```
 
 <a name="inspecting-requests"></a>
 ### Inspecting requests
 
-The fake records every request your application sends while the fake is active, including each retry. `assert_sent` takes a closure that receives each request, and passes when the closure returns `true` for one of them:
+The fake records every outgoing request while active, including retries. Use `assert_sent` to verify that at least one recorded request matches a predicate:
 
 ```rust
 use laravel::http::Method;
@@ -674,13 +754,13 @@ http.assert_sent_count(5);
 http.assert_nothing_sent();
 ```
 
-A request's `url` is the full URL, with its base URL and query string. `data` returns a JSON or form body as a `serde_json::Value`. To decode the body as your own type, use `json::<T>()`. To check an attached file, use `has_file` with the field and file name:
+`request.url()` returns the full resolved URL including its base URL and query string. `request.data()` parses JSON or form bodies into `serde_json::Value`, while `request.json::<T>()` decodes into a typed struct. Check multipart uploads with `has_file`:
 
 ```rust
 http.assert_sent(|request| request.has_file("report", "q3.pdf"));
 ```
 
-For other checks, `sent()` returns every request, and `recorded()` pairs each one with its response:
+For custom assertions, `sent()` returns all recorded requests and `recorded()` returns `(Request, Response)` pairs:
 
 ```rust
 let [(request, response)] = http.recorded().try_into().unwrap();
@@ -691,17 +771,21 @@ assert_eq!(response.status(), 500);
 <a name="stray-requests"></a>
 ### Stray requests
 
-A request that no pattern matches gets an empty `200`. To make sure your test fakes every request it expects, call `prevent_stray_requests`. A request that no pattern matches then fails with an `Error::Invalid` that names its method and URL:
+Unmatched requests receive an empty `200` by default. Call `prevent_stray_requests` to fail any unexpected request with `Error::Invalid`:
 
 ```rust
+use serde_json::json;
+
 let http = client::fake()
     .with("api.github.com/*", json!({ "login": "taylorotwell" }))
     .prevent_stray_requests();
 ```
 
-To let some requests through to the network, such as requests to a server that your test starts, allow their URL patterns:
+To allow specific live hosts (such as a local test server) while still blocking all other stray requests, use `allow_stray_requests`:
 
 ```rust
+use serde_json::json;
+
 let http = client::fake()
     .with("api.github.com/*", json!({ "login": "taylorotwell" }))
     .allow_stray_requests(["http://127.0.0.1:5000/*"]);

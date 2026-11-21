@@ -35,5 +35,7 @@ pub use crate::routing::{Params, Router};
 pub use crate::session::Session;
 pub use crate::str::Str;
 pub use crate::time::{Dates, ToSpan};
+#[cfg(feature = "database")]
+pub use crate::validation::DatabaseRules;
 pub use crate::validation::Valid;
 pub use crate::view::{data, view};

@@ -1,4 +1,3 @@
-use std::any::{Any, TypeId};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,7 +8,7 @@ use http::request::Parts;
 use sha1::{Digest, Sha1};
 use subtle::ConstantTimeEq;
 
-use super::{Auth, Authenticatable, Pages, Provider, Registry};
+use super::{Auth, MustVerifyEmail, Pages, Provider, Registry};
 use crate::error::{Error, Result};
 use crate::http::Request;
 use crate::mail::{self, Address, Mailable, Message};
@@ -36,97 +35,6 @@ const LIFETIME: Duration = Duration::from_secs(60 * 60);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("This verification link is invalid.")]
 pub struct InvalidVerificationLink;
-
-/// A user who verifies their email address before using parts of the application.
-///
-/// Derive it. The derive reads the `email` and `email_verified_at` fields:
-///
-/// ```
-/// use laravel::auth::{Authenticatable, MustVerifyEmail, RememberToken};
-/// use laravel::hash::PasswordHash;
-/// use laravel::time::Timestamp;
-///
-/// #[derive(Clone, Authenticatable, MustVerifyEmail)]
-/// pub struct User {
-///     pub id: i64,
-///     pub email: String,
-///     pub email_verified_at: Option<Timestamp>,
-///     pub password: Option<PasswordHash>,
-///     pub remember_token: Option<RememberToken>,
-/// }
-/// ```
-///
-/// Deriving it turns on email verification for the session guard's users: [`EmailVerification`]
-/// sends and checks links, and [`EnsureEmailIsVerified`](super::EnsureEmailIsVerified) keeps users
-/// who haven't verified their email out of routes. The provider stores verifications with
-/// [`UserProvider::mark_email_as_verified`](super::UserProvider::mark_email_as_verified).
-///
-/// The email field is a `String`. The verification field is an `Option` of a
-/// [`Timestamp`](crate::time::Timestamp), a [`civil::DateTime`](crate::time::civil::DateTime), or a
-/// [`ZonedDateTime`](crate::time::ZonedDateTime), or a `bool`. Mark fields with other names with `#[auth(email)]`
-/// or `#[auth(email_verified_at)]`. The derive is the only way to implement the trait, because it
-/// registers the user type with the session guard, and it doesn't work on generic structs.
-///
-/// A struct without one of the two fields doesn't compile:
-///
-/// ```compile_fail
-/// #[derive(Clone, laravel::auth::MustVerifyEmail)]
-/// pub struct User {
-///     pub email: String,
-/// }
-/// ```
-///
-/// Neither does an implementation written by hand, which the session guard wouldn't know about:
-///
-/// ```compile_fail
-/// # use laravel::auth::{Authenticatable, MustVerifyEmail};
-/// # use laravel::hash::PasswordHash;
-/// # #[derive(Clone, Authenticatable)]
-/// # pub struct User { pub id: i64, pub email: String, pub password: Option<PasswordHash>, pub remember_token: Option<laravel::auth::RememberToken> }
-/// impl MustVerifyEmail for User {
-///     fn email_for_verification(&self) -> &str { &self.email }
-///     fn has_verified_email(&self) -> bool { true }
-/// }
-/// ```
-pub trait MustVerifyEmail: Authenticatable + super::__private::DerivedMustVerifyEmail {
-    /// The address that verification emails go to. A verification link works only while the user
-    /// still has this address.
-    fn email_for_verification(&self) -> &str;
-
-    /// Whether the user has verified their email address.
-    fn has_verified_email(&self) -> bool;
-}
-
-/// A user type that derives [`MustVerifyEmail`], which `#[derive(MustVerifyEmail)]` registers, so
-/// the session guard verifies the emails of users of that type.
-#[doc(hidden)]
-#[derive(Debug)]
-pub struct __VerifiedUser {
-    pub user: fn() -> TypeId,
-    pub verified: fn(&dyn Any) -> bool,
-    pub verify: fn(&mut dyn Any),
-}
-
-inventory::collect!(__VerifiedUser);
-
-/// The registration of `U`, when `U` derives [`MustVerifyEmail`].
-fn registered<U: 'static>() -> Option<&'static __VerifiedUser> {
-    inventory::iter::<__VerifiedUser>
-        .into_iter()
-        .find(|registered| (registered.user)() == TypeId::of::<U>())
-}
-
-/// Whether a user of type `U` has verified their email, when `U` derives [`MustVerifyEmail`].
-pub(crate) fn verified_of<U: 'static>() -> Option<fn(&dyn Any) -> bool> {
-    registered::<U>().map(|registered| registered.verified)
-}
-
-/// Record on a user of type `U` that they verified their email now, when `U` derives
-/// [`MustVerifyEmail`].
-#[cfg(feature = "database")]
-pub(crate) fn verify_of<U: 'static>() -> Option<fn(&mut dyn Any)> {
-    registered::<U>().map(|registered| registered.verify)
-}
 
 /// Email verification for users of type `U`: sending verification links, and verifying emails
 /// with them.

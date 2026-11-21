@@ -19,7 +19,7 @@ Before you start, set up [authentication](authentication.md), so users can log i
 <a name="setting-up-verification"></a>
 ## Setting up verification
 
-To turn on verification, derive `MustVerifyEmail` for your `User`. The derive reads the user's address from the `email` field, and whether they've verified it from the `email_verified_at` field. The skeleton's `User` and its migration already have both:
+To enable email verification, derive `MustVerifyEmail` on your `User` model. The derive reads the user's address from `email` and verification timestamp from `email_verified_at`. New applications include both columns on `User` and in its migration:
 
 ```rust
 use laravel::auth::{Authenticatable, MustVerifyEmail};
@@ -68,7 +68,7 @@ route.middleware(Authenticate).group(|route| {
 });
 ```
 
-Each link carries the user's ID and a hash of their address in the `{id}` and `{hash}` parameters, so the link route needs both. Laravel finds the notice page and the link route through the handlers you [mark](authentication.md#marking-pages) with `#[laravel::auth::page(verification_notice)]` and `#[laravel::auth::page(verify_email)]`, as the handlers below do. If a marked handler has no route, or the link route lacks a parameter, the application refuses to serve requests, with an error that names the attribute.
+Each link carries the user's ID and a hash of their address in the `{id}` and `{hash}` parameters, so the verification route needs both. Laravel locates the notice page and verification route through handlers [marked](authentication.md#marking-pages) with `#[laravel::auth::page(verification_notice)]` and `#[laravel::auth::page(verify_email)]`. If a marked handler has no route or is missing a required parameter, the application refuses to start and reports an error naming the attribute.
 
 <a name="sending-verification-links"></a>
 ## Sending verification links
@@ -103,7 +103,7 @@ pub async fn sign_up(auth: Auth<User>, verification: EmailVerification<User>, Va
 }
 ```
 
-`send_link` [queues](mail.md#queueing-mail) a `VerificationEmail` to the user, with a link that works for 60 minutes. It sends nothing to a user who has already verified their email.
+`send_link` [queues](mail.md#queueing-mail) a `VerificationEmail` containing a signed link valid for 60 minutes. It does nothing if the user's email is already verified.
 
 Emails get lost and links expire, so the notice page has a form that asks for a new link, which posts to the `resend` handler. Both handlers send a user who has already verified their email, such as in another tab, on to the page they wanted:
 
@@ -174,9 +174,9 @@ route.middleware(Authenticate).middleware(EnsureEmailIsVerified).group(|route| {
 });
 ```
 
-The middleware sends a user who hasn't verified their email to your notice page. Once they open the link, `Redirect::intended` in your `verify` handler sends them back to the page they asked for. A request that expects JSON gets a `403` instead.
+`EnsureEmailIsVerified` redirects unverified users to your notice page. Once they open the link, `Redirect::intended` in your `verify` handler sends them back to the page they originally requested. Requests expecting JSON receive a `403` instead.
 
-If `User` doesn't derive `MustVerifyEmail`, the middleware lets every logged-in user through. To check a user in your own code, call `user.has_verified_email()`.
+If `User` doesn't derive `MustVerifyEmail`, `EnsureEmailIsVerified` allows every logged-in user through. To check verification status directly in your own code, call `user.has_verified_email()`.
 
 <a name="changing-the-email"></a>
 ## Changing a user's email
@@ -213,7 +213,7 @@ Links sent to the old address stop working, because each link works only while t
 <a name="customizing-the-verification-email"></a>
 ## Customizing the verification email
 
-The verification email is `laravel::auth::VerificationEmail`, with the subject "Verify your email address". It uses the [mail components](mail.md#mail-components). To change its wording or layout, copy the framework's `resources/views/auth/verify-email.html` to `resources/views/vendor/laravel/auth/verify-email.html` in your application, and edit your copy. The view receives `url`, the link, and `minutes`, how long the link works.
+The verification email is `laravel::auth::VerificationEmail` using the subject "Verify your email address" and the [mail components](mail.md#mail-components). To customize its wording or layout, copy `resources/views/auth/verify-email.html` to `resources/views/vendor/laravel/auth/verify-email.html` in your application and edit it. The template receives `url` (the signed link) and `minutes` (the expiration window).
 
 To send a [mailable](mail.md#writing-mailables) of your own, build the link with `url`, and queue your mailable wherever you would call `send_link`. This `VerifyYourEmail` mailable greets the user by name, and renders `resources/views/mail/verify-your-email.html`:
 

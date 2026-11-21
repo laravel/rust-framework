@@ -77,7 +77,7 @@ pub struct User {
 
 Like a [password hash](hashing.md), an encrypted value stays on the server. Its debug output is `Encrypted([redacted])`, it doesn't implement `Serialize`, and the model doesn't compile until you mark the field `#[serde(skip)]`. When a page needs the value, send it yourself.
 
-A create or an update takes the plain value. This handler stores the token from a settings form:
+A create or update accepts the plain value. For example, this handler stores an API token submitted from a settings form:
 
 ```rust
 use laravel::model::update;
@@ -157,7 +157,7 @@ let hook = DeployHook { url, secret };
 update!(project { deploy_hook: hook }).await?;
 ```
 
-The [social login](social-login.md) `Token` a provider issues works the same way, so `Encrypted<Token>` stores a user's tokens. An `Encrypted<String>` stores the text itself, and other types store their JSON.
+The [social login](social-login.md) `Token` type also works inside `Encrypted<Token>` for storing OAuth tokens. `Encrypted<String>` encrypts the raw string, while other types are serialized to JSON first.
 
 <a name="querying-encrypted-columns"></a>
 ### Querying encrypted columns
@@ -205,7 +205,7 @@ The `laravel::crypt` functions encrypt and decrypt values yourself, for a value 
 <a name="encrypting-a-value"></a>
 ### Encrypting a value
 
-You may encrypt a string with `encrypt_string`. Say your `users` table has a nullable `github_token` column, held in a `String` field, and your settings page lets users paste in a GitHub token. This handler encrypts the token before storing it:
+You may encrypt a string with `encrypt_string`. Suppose your `users` table has a nullable `github_token` column stored in a `String` field and your settings page lets users paste a GitHub token. This handler encrypts the GitHub token before storing it:
 
 ```rust
 use laravel::crypt;

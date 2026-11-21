@@ -147,7 +147,7 @@ Then attach `throttle_api` to your routes as you would a middleware of your own,
 <a name="responses"></a>
 ### Responses
 
-Laravel adds two headers to each response from a throttled route, so the client knows its limit and how many requests it has left:
+Laravel adds two headers to each response from a throttled route showing the limit and remaining attempts:
 
 ```text
 X-RateLimit-Limit: 60
@@ -288,7 +288,7 @@ async fn handle(self, attempt: &Attempt) -> laravel::Result<()> {
 <a name="testing"></a>
 ## Testing
 
-Each test gets an application of its own, and each application has its own in-memory cache, so one test's attempts never count against another's. To test what happens once time passes, such as the limit letting requests through again, [travel in time](testing.md#time-travel) instead of waiting. For example, this test makes 60 requests, checks that the next one is throttled, and then moves two minutes ahead:
+Each test runs with an isolated application and an isolated in-memory cache, so one test's attempts never count against another's. To test what happens once time passes, such as the limit letting requests through again, [travel in time](testing.md#time-travel) instead of waiting. For example, this test makes 60 requests, checks that the next one is throttled, and then moves two minutes ahead:
 
 ```rust
 use laravel::rate_limit::TooManyAttempts;

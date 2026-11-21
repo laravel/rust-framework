@@ -5,6 +5,7 @@
 - [What goes on the server](#what-goes-on-the-server)
 - [Environment configuration](#environment-configuration)
 - [Running the server](#running-the-server)
+    - [Stopping gracefully](#stopping-gracefully)
     - [Behind a load balancer](#behind-a-load-balancer)
     - [Health checks](#health-checks)
 - [Running migrations](#running-migrations)
@@ -79,7 +80,14 @@ SERVER_HOST=0.0.0.0
 SERVER_PORT=8000
 ```
 
-Run the server under a process manager, such as systemd or your container platform, so it starts with the machine and restarts if it stops. To deploy a new version, replace the binary and restart the process. The server stops gracefully: it finishes the requests in progress before it exits, as [Stopping gracefully](console.md#stopping-gracefully) describes.
+Run the server under a process manager, such as systemd or your container platform, so it starts with the machine and restarts if it stops. To deploy a new version, replace the binary and restart the process.
+
+<a name="stopping-gracefully"></a>
+### Stopping gracefully
+
+When your process manager stops the previous server with `SIGTERM` (or when you press Ctrl+C), Laravel stops accepting new connections and gives in-flight requests time to finish. `SERVER_SHUTDOWN_TIMEOUT` controls how long the server waits, defaulting to 20 seconds. Any request still running when the timeout expires receives a `503` response. Keep this value shorter than your process manager's kill grace period so the server exits cleanly before being terminated.
+
+During shutdown, [event streams](responses.md#event-streams) close immediately so browsers reconnect to the new instance. [Ticks](tasks.md#ticks) stop scheduling new runs, and any tick marked `run_on_shutdown` executes one final time after active requests and [background work](tasks.md#managed-background-work) finish.
 
 <a name="behind-a-load-balancer"></a>
 ### Behind a load balancer

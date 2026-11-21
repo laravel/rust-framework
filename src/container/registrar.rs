@@ -1,6 +1,6 @@
 //! Registering services: the bindings that providers and the application declare, and discovery.
 
-use std::any::{TypeId, type_name};
+use crate::schedule::ScheduleInternals as _;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
@@ -8,9 +8,9 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use futures_util::FutureExt;
-use futures_util::future::BoxFuture;
 
-use super::{Container, Lazy};
+use super::binding::Lifetime;
+use super::{Bindings, Container};
 use crate::config::Config;
 use crate::console::Commands;
 use crate::error::Result;
@@ -23,30 +23,8 @@ use crate::routing::Routing;
 use crate::schedule::Schedule;
 use crate::session::Drivers;
 use crate::task::Ticks;
-use crate::type_map::Erased;
+use crate::type_map::TypeMap;
 use crate::view::ViewConfig;
-
-pub(super) type Factory = Arc<dyn Fn(Container) -> BoxFuture<'static, Result<Erased>> + Send + Sync>;
-
-pub(super) enum Kind {
-    Instance(Erased),
-    Singleton(Factory, Lazy<Erased>),
-    Transient(Factory),
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Lifetime {
-    Singleton,
-    Transient,
-}
-
-pub(crate) struct Binding {
-    pub(super) type_id: TypeId,
-    pub(super) name: &'static str,
-    /// The provider that registered it, or `None` for the application.
-    pub(super) provider: Option<&'static str>,
-    pub(super) kind: Kind,
-}
 
 /// Registers services and subsystem definitions, such as routes, commands, and drivers.
 ///
@@ -83,9 +61,7 @@ pub(crate) struct Binding {
 /// }
 /// ```
 pub struct Registrar {
-    config: Arc<Config>,
-    pub(crate) bindings: Vec<Binding>,
-    provider: Option<&'static str>,
+    pub(crate) services: Bindings,
     pub(crate) events: Dispatcher,
     pub(crate) sessions: Drivers,
     pub(crate) features: crate::feature::Drivers,
@@ -107,21 +83,17 @@ pub struct Registrar {
     pub(crate) migrations: crate::db::Migrations,
     #[cfg(feature = "database")]
     pub(crate) seeders: crate::db::seeders::Seeders,
+    /// Runtime application parts registered by framework providers, inserted into `App::parts` during assembly.
+    pub(crate) parts: TypeMap,
     /// The crates whose services have been discovered.
     discovered_crates: HashSet<String>,
-    /// While a crate is discovered, which of its registrations bound each key, to catch two binding the same one.
-    discovering: Option<HashMap<TypeId, &'static str>>,
-    /// Keys bound by two discovered registrations in the same crate, as startup errors.
-    pub(crate) conflicts: Vec<String>,
 }
 
 impl Registrar {
     pub(crate) fn new(config: Arc<Config>) -> Self {
         Self {
             views: ViewConfig::new(&config),
-            config,
-            bindings: Vec::new(),
-            provider: None,
+            services: Bindings::new(config),
             events: Dispatcher::default(),
             sessions: Drivers::default(),
             features: crate::feature::Drivers::default(),
@@ -142,18 +114,23 @@ impl Registrar {
             migrations: crate::db::Migrations::default(),
             #[cfg(feature = "database")]
             seeders: crate::db::seeders::Seeders::default(),
+            parts: TypeMap::default(),
             discovered_crates: HashSet::new(),
-            discovering: None,
-            conflicts: Vec::new(),
         }
     }
 
+    /// Register a runtime part to be stored in `App::parts` when the application is assembled.
+    pub(crate) fn part<T: Send + Sync + 'static>(&mut self, value: T) -> &mut Self {
+        self.parts.insert(value);
+        self
+    }
+
     pub(crate) const fn provider(&mut self, provider: Option<&'static str>) {
-        self.provider = provider;
+        self.services.provider = provider;
     }
 
     pub(crate) fn is_bound<T: ?Sized + 'static>(&self) -> bool {
-        self.bindings.iter().any(|binding| binding.type_id == TypeId::of::<T>())
+        self.services.is_bound::<T>()
     }
 
     pub(crate) fn register_events(&mut self) {
@@ -164,7 +141,7 @@ impl Registrar {
     /// Returns the application's final configuration, after every config file has run.
     #[must_use]
     pub fn config(&self) -> &Config {
-        &self.config
+        self.services.config()
     }
 
     /// Returns the event dispatcher, to register listeners. These listeners register before the
@@ -420,7 +397,8 @@ impl Registrar {
     /// });
     /// ```
     pub fn instance_as<T: ?Sized + Send + Sync + 'static>(&mut self, service: Arc<T>) -> &mut Self {
-        self.register::<T>(Kind::Instance(Arc::new(service)))
+        self.services.instance_as(service);
+        self
     }
 
     /// Registers a transient service, which an async factory builds anew on every resolution.
@@ -555,15 +533,8 @@ impl Registrar {
         F: Fn(Container) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Arc<T>>> + Send + 'static,
     {
-        let factory: Factory = Arc::new(move |container| {
-            let built = factory(container);
-            Box::pin(async move { Ok(Arc::new(built.await?) as Erased) })
-        });
-
-        self.register::<T>(match lifetime {
-            Lifetime::Singleton => Kind::Singleton(factory, Lazy::default()),
-            Lifetime::Transient => Kind::Transient(factory),
-        })
+        self.services.factory(factory, lifetime);
+        self
     }
 
     /// Discovers and registers a crate's [`#[singleton]`](macro@super::singleton) and
@@ -593,7 +564,7 @@ impl Registrar {
         self.discover_services(crate_name);
         self.events.discover(crate_name);
         self.commands.discover(crate_name);
-        self.schedule.discover(crate_name, &self.config);
+        self.schedule.discover(crate_name, self.services.config());
 
         self
     }
@@ -609,14 +580,14 @@ impl Registrar {
             .collect();
         services.sort_unstable_by_key(|service| (service.name)());
 
-        let provider = self.provider;
-        self.discovering = Some(HashMap::new());
+        let provider = self.services.provider;
+        self.services.discovering = Some(HashMap::new());
         for service in services {
-            self.provider = Some((service.name)());
+            self.services.provider = Some((service.name)());
             (service.register)(self);
         }
-        self.discovering = None;
-        self.provider = provider;
+        self.services.discovering = None;
+        self.services.provider = provider;
     }
 
     /// Register a discovered service's factory, returning a handle to add its contracts.
@@ -640,44 +611,12 @@ impl Registrar {
             service: PhantomData,
         }
     }
-
-    fn register<T: ?Sized + 'static>(&mut self, kind: Kind) -> &mut Self {
-        let binding = Binding {
-            type_id: TypeId::of::<T>(),
-            name: type_name::<T>(),
-            provider: self.provider,
-            kind,
-        };
-
-        if let (Some(discovering), Some(registered_by)) = (&mut self.discovering, self.provider)
-            && let Some(previous) = discovering.insert(binding.type_id, registered_by)
-        {
-            self.conflicts.push(format!(
-                "`{}` is registered by both `{previous}` and `{registered_by}`",
-                binding.name
-            ));
-        }
-
-        match self
-            .bindings
-            .iter_mut()
-            .find(|existing| existing.type_id == binding.type_id)
-        {
-            Some(existing) => *existing = binding,
-            None => self.bindings.push(binding),
-        }
-
-        self
-    }
 }
 
 impl fmt::Debug for Registrar {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Registrar")
-            .field(
-                "services",
-                &self.bindings.iter().map(|binding| binding.name).collect::<Vec<_>>(),
-            )
+            .field("services", &self.services)
             .finish_non_exhaustive()
     }
 }

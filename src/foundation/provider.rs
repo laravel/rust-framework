@@ -162,15 +162,22 @@ pub struct Providers(Vec<Provider>);
 pub(super) fn framework() -> Providers {
     let mut providers = Providers::default();
     providers.add(super::commands::ConsoleServiceProvider);
-    providers.add(crate::view::ViewServiceProvider);
+    providers.add(super::providers::ViewServiceProvider);
     #[cfg(feature = "database")]
     providers.add(crate::db::DatabaseServiceProvider);
+    #[cfg(feature = "database")]
+    providers.add(crate::session::database::DatabaseSessionServiceProvider);
     #[cfg(feature = "redis")]
-    providers.add(crate::redis::RedisServiceProvider);
+    providers.add(RedisServiceProvider);
     providers.add(crate::cache::CacheServiceProvider);
     providers.add(crate::feature::FeatureServiceProvider);
-    providers.add(crate::storage::web::StorageServiceProvider);
-    providers.add(crate::http::client::ClientServiceProvider);
+    providers.add(super::providers::StorageServiceProvider);
+    providers.add(super::providers::ClientServiceProvider);
+    providers.add(super::providers::AuthServiceProvider);
+    providers.add(super::providers::EventsServiceProvider);
+    providers.add(super::providers::NotificationsServiceProvider);
+    providers.add(super::providers::WorkflowServiceProvider);
+    providers.add(super::providers::ScheduleServiceProvider);
     providers
 }
 
@@ -204,13 +211,23 @@ impl fmt::Debug for Providers {
     }
 }
 
+#[cfg(feature = "redis")]
+struct RedisServiceProvider;
+
+#[cfg(feature = "redis")]
+impl ServiceProvider for RedisServiceProvider {
+    fn register(&self, app: &mut Registrar) {
+        app.instance(crate::redis::RedisManager::new(&app.config().redis));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
 
     use super::*;
     use crate::Application;
-    use crate::console::{Console, clap};
+    use crate::console::{Console, ConsoleInternals as _, clap};
     use crate::container::Inject;
     use crate::testing::MakesConsoleRequests;
 
@@ -403,5 +420,38 @@ mod tests {
                 .assert_error_output_contains("FailingProvider")
                 .assert_error_output_contains("internal boot failed");
         }
+    }
+
+    #[derive(Clone)]
+    struct DiscoveredSection(&'static str);
+
+    inventory::submit! {
+        crate::config::__Registration {
+            crate_name: "app",
+            name: || "app::Discovered",
+            configure: |config, _env| { config.set(DiscoveredSection("discovered")); },
+        }
+    }
+
+    #[test]
+    fn app_sections_are_set_after_providers_and_before_config_files() {
+        struct Package;
+        impl ServiceProvider for Package {
+            fn config(&self, config: &mut Config, _env: &Env) {
+                config.set(DiscoveredSection("provider"));
+            }
+        }
+        let app = Application::configure()
+            .replace_env(Env::default())
+            .with_providers(|providers| {
+                providers.add(Package);
+            })
+            .with_config(|config, _| {
+                assert_eq!(config.section::<DiscoveredSection>().0, "discovered");
+                config.section_mut::<DiscoveredSection>().0 = "config file";
+            })
+            .create();
+
+        assert_eq!(app.config().section::<DiscoveredSection>().0, "config file");
     }
 }

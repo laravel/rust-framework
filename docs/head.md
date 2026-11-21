@@ -13,39 +13,38 @@
 - [Open Graph and Twitter](#open-graph-and-twitter)
 - [Icons, hints, and other tags](#icons-hints-and-other-tags)
 - [Structured data](#structured-data)
-- [Metadata from packages](#metadata-from-packages)
 - [Testing the head](#testing-the-head)
 
 <a name="introduction"></a>
 ## Introduction
 
-When someone finds your blog post in a search result or shares it in a chat, the title, description, and image they see come from the page's `<head>`. Each page needs its own, and crawlers read only the first HTML response, so the tags must be there before any JavaScript runs. `laravel::head` builds these tags on the server, for [views](views.md) and [Inertia](inertia.md) pages alike.
+When someone discovers one of your products in a search result or shares a link in a chat, the title, description, and preview image come from the document's `<head>`. Because search crawlers and link previews read the initial HTML response before any JavaScript executes, those tags need to be rendered on the server. `laravel::head` builds document head metadata on the server for both [views](views.md) and [Inertia](inertia.md) pages.
 
-You describe metadata with a `Head`. Your application sets defaults for every page, a route may add its own, and a handler adds the metadata that depends on the request. This handler sets a post's title, and a description from the post's `excerpt` column:
+You describe metadata with a `Head` value. Your application sets global defaults, routes may add static metadata, and handlers merge request-specific metadata before returning a response. For example, this handler sets a product's title and description from its model fields:
 
 ```rust
 use laravel::head::{self, Head};
 use laravel::prelude::*;
 use laravel::view::View;
 
-use crate::models::Post;
+use crate::models::Product;
 
-pub async fn show(post: Post) -> laravel::Result<View> {
-    head::merge(Head::new().title(&post.title).description(&post.excerpt));
+pub async fn show(product: Product) -> laravel::Result<View> {
+    head::merge(Head::new().title(&product.name).description(&product.summary));
 
-    Ok(view("posts.show", data! { post }))
+    Ok(view("products.show", data! { product }))
 }
 ```
 
 <a name="rendering-the-head"></a>
 ## Rendering the head
 
-The application skeleton already renders the head in its Inertia root view. If you add a layout for your own views, render the head there too.
+New applications already render head metadata in Inertia's root view. If you create a layout for server-rendered views, include the head helper there as well.
 
 <a name="in-views"></a>
 ### In views
 
-Call `head()` in your layout's `<head>`, after static tags such as `charset` and `viewport`:
+Call `head()` inside your layout's `<head>`, right after static tags such as `charset` and `viewport`:
 
 ```html
 <!-- resources/views/layouts/app.html -->
@@ -57,12 +56,12 @@ Call `head()` in your layout's `<head>`, after static tags such as `charset` and
 </head>
 ```
 
-The head renders with the view, so call `head::merge` before your handler returns. Load your assets after the head with [`vite(..)`](templates.md#assets-with-vite).
+Because the head renders alongside the view, call `head::merge` before your handler returns. Load your stylesheets and scripts after `{{ head() }}` with [`vite(..)`](templates.md#assets-with-vite).
 
 <a name="in-inertia-pages"></a>
 ### In Inertia pages
 
-The [root view](inertia.md#the-root-view) renders the head with `{{ inertia_head }}` instead of `head()`. Each page also carries its tags in a `head` prop, so Inertia's client can update them as the user navigates. The skeleton turns this on with the client's `serverHead` option:
+Inertia's [root view](inertia.md#the-root-view) renders the head with `{{ inertia_head }}` instead of `head()`. Laravel also includes the page's tags in a `head` prop so Inertia's client updates the document head as users navigate between pages. New applications enable this with the `serverHead` option in `resources/js/app.tsx`:
 
 ```ts
 createInertiaApp({
@@ -71,16 +70,14 @@ createInertiaApp({
 });
 ```
 
-Leave out the client's `title` callback, because the server already renders your title through its [title template](#titles). Set the title, description, and social tags with `head::merge`, and keep Inertia's `<Head>` component for tags the server doesn't render. A `<title>` in `<Head>` wins once the page hydrates, while crawlers still read the server's title, so the two can disagree.
+Leave out Inertia's client-side `title` callback, because Laravel already applies your [title template](#titles) on the server. Set titles, descriptions, and social tags with `head::merge`, and reserve Inertia's `<Head>` component for tags the server doesn't render (if both set `<title>`, the client overwrites the title after hydration while crawlers still see the server's title).
 
-A [partial reload](inertia.md#lazy-deferred-and-other-props), such as `router.reload({ only: ['reviews'] })`, leaves the `head` prop out, so the page keeps its head while some of its props change.
-
-If your pages already have a prop named `head`, the request fails with a `500`. Give the head's prop another name in `with_head`, with `head.inertia_prop("_head")`, and pass the same name to the client with `serverHead: '_head'`.
+A [partial reload](inertia.md#lazy-deferred-and-other-props), such as `router.reload({ only: ['reviews'] })`, omits the `head` prop so the page keeps its existing head tags while refreshing other props.
 
 <a name="setting-defaults"></a>
 ## Setting defaults
 
-Without any configuration, a page's title ends with your application's name, such as `About · Laravel`. Most sites also want a description, a canonical link, and social tags on every page. To set defaults for every page, call `with_head` in `src/app.rs`:
+Out of the box, Laravel appends your application's name to every page title, such as `About · Laravel`. Most applications also want a default description, canonical URL, and social tags on every page. Configure defaults inside `with_head` in `src/app.rs`:
 
 ```rust
 use laravel::head::{Head, OgType, TwitterCard};
@@ -99,19 +96,25 @@ Application::configure()
     })
 ```
 
-`canonical()` links to the current page's URL without its query string, so `/posts?utm_source=news` and `/posts` share one canonical URL. To keep some query parameters, such as the page number of a list, use `canonical_with_query(["page"])`. To link elsewhere, use `canonical_url("/posts/1")`.
+`canonical()` outputs a `<link rel="canonical">` tag for the current URL without its query string, so `/products?utm_source=news` and `/products` share one canonical URL. To preserve specific query parameters such as pagination, use `canonical_with_query(["page"])`. To point at a different URL altogether, use `canonical_url("/products/1")`.
 
 <a name="titles"></a>
 ### Titles
 
-A page's title renders through the title template, where `%s` stands for the title. The template defaults to `%s · {app name}`, so `title("About")` renders `About · Laravel`. A page without a title uses your application's name alone. A title in the defaults renders as written, without the template, and replaces the application's name on pages that set no title of their own.
+Page titles are formatted through a title template where `%s` is replaced by the page's title. By default, the template is `%s · {app name}`, so `title("About")` renders `About · Laravel`. Pages without a title render your application's name alone, and a `title(...)` set in global defaults renders as written without the template.
 
-To change the template, call `title_template` in the defaults, such as `title_template("%s | Laravel News")`. A route group may set its own, such as `title_template("%s · Admin")` for an admin area. To skip the template on one page, use `exact_title`.
+To customize the template globally or for a route group (such as an admin area), call `title_template`. To bypass the template on a single page, use `exact_title`:
+
+```rust
+Head::new().title_template("%s | Laravel News")
+
+Head::new().exact_title("Laravel | The Rust Web Framework")
+```
 
 <a name="error-pages"></a>
 ### Error pages
 
-Every error page gets its status reason as its title, such as `Not Found · Laravel`. Search engines shouldn't index error pages, and a missing page deserves a friendlier description. In `with_head`, `errors` adds metadata to every error page, and `error` adds metadata to one status:
+By default, every error page uses its HTTP status reason as its title, such as `Not Found · Laravel`. Since search engines shouldn't index error pages (and a `404` page benefits from a clearer description), configure error metadata inside `with_head` using `errors` for all error pages and `error` for a specific status code:
 
 ```rust
 use laravel::head::{Head, Robots};
@@ -121,127 +124,148 @@ Application::configure()
     .with_head(|head, _| {
         head.errors(Head::new().robots([Robots::NoIndex, Robots::Follow]));
 
-        head.error(404, Head::new().description("The page you are looking for could not be found."));
+        head.error(
+            404,
+            Head::new().description("The page you are looking for could not be found."),
+        );
     })
 ```
 
-Error metadata wins over route and handler metadata. It applies to [error views](errors.md#error-pages), the [Inertia error page](inertia.md#error-pages), and your own [renderers](errors.md#rendering-errors). Error pages leave out the canonical link, unless the error metadata sets one.
+Error metadata overrides any route or handler metadata and applies to [error views](errors.md#error-pages), the [Inertia error page](inertia.md#error-pages), and custom [renderers](errors.md#rendering-errors). Error pages omit the canonical link unless your error metadata sets one explicitly.
 
 <a name="metadata-for-routes"></a>
 ## Metadata for routes
 
-Some pages have metadata you know ahead of time, such as a contact page's title, or a robots rule for a whole admin area. Routes, route groups, and resource routes take a `Head` with `with_head` in your route file:
+When a page's metadata is static, such as a contact page's title or a `robots` rule for an entire admin area, attach a `Head` directly to a route, route group, or resource route with `with_head`:
 
 ```rust
 use laravel::head::{Head, Robots};
+use laravel::prelude::*;
 
 pub fn routes(route: &mut Router) {
-    route.view("/contact", "contact").with_head(Head::new().title("Contact Us").description("Get in touch."));
+    route
+        .view("/contact", "contact")
+        .with_head(Head::new().title("Contact Us").description("Get in touch."));
 
-    route.with_head(Head::new().robots(Robots::None)).prefix("/admin").group(|route| {
-        route.get("/dashboard", admin::dashboard).with_head(Head::new().title("Dashboard"));
-    });
+    route
+        .with_head(Head::new().robots(Robots::None))
+        .prefix("/admin")
+        .group(|route| {
+            route
+                .get("/dashboard", admin::dashboard)
+                .with_head(Head::new().title("Dashboard"));
+        });
 }
 ```
 
-Groups nest, and a route's metadata wins over its groups', as an inner group's wins over an outer group's.
+When nested groups or a route set the same tag, Laravel uses the most specific value: the route's metadata overrides its group's, and an inner group's metadata overrides an outer group's.
 
 <a name="metadata-for-a-page"></a>
 ## Metadata for a page
 
-Most metadata depends on the request, such as the title of the post being viewed. `head::merge` adds metadata to the current request. Call it in a handler or a middleware before the response renders. You may call it more than once, and later calls win. This handler gives a post its social image from the post's `hero_url` and `hero_alt` columns, and hides unpublished posts from search engines:
+Most metadata depends on the current request, such as the name and photo of a specific product. Call `head::merge` in a handler or middleware before the response renders. You may call `head::merge` multiple times during a request, and later calls override earlier ones.
+
+For example, this handler sets a product's Open Graph image from its `image_url` and `image_alt` columns, and hides unpublished drafts from search engines:
 
 ```rust
 use laravel::head::{self, Head, OgImage, OgType};
 use laravel::prelude::*;
 use laravel::view::View;
 
-use crate::models::Post;
+use crate::models::Product;
 
-pub async fn show(post: Post) -> laravel::Result<View> {
+pub async fn show(product: Product) -> laravel::Result<View> {
     head::merge(
         Head::new()
-            .title(&post.title)
-            .og_type(OgType::Article)
-            .og_image(OgImage::new(&post.hero_url).alt(&post.hero_alt).size(1200, 630)),
+            .title(&product.name)
+            .og_type(OgType::Website)
+            .og_image(OgImage::new(&product.image_url).alt(&product.image_alt).size(1200, 630)),
     );
 
-    if post.published_at.is_none() {
+    if product.published_at.is_none() {
         head::merge(Head::new().hidden_from_robots());
     }
 
-    Ok(view("posts.show", data! { post }))
+    Ok(view("products.show", data! { product }))
 }
 ```
 
-`head::merge` takes anything that converts into a `Head`, so a model may describe its own page. Implement `From<&Post> for Head` next to your model, then call `head::merge(&post)` in the handler:
+Because `head::merge` accepts anything that implements `Into<Head>`, you may implement `From<&Product> for Head` next to your model and pass a reference to the model directly in your handler:
 
 ```rust
 use laravel::head::Head;
 
-impl From<&Post> for Head {
-    fn from(post: &Post) -> Self {
-        Head::new().title(&post.title).description(&post.excerpt)
+impl From<&Product> for Head {
+    fn from(product: &Product) -> Self {
+        Head::new().title(&product.name).description(&product.summary)
     }
+}
+```
+
+```rust
+pub async fn show(product: Product) -> laravel::Result<View> {
+    head::merge(&product);
+
+    Ok(view("products.show", data! { product }))
 }
 ```
 
 <a name="how-layers-combine"></a>
 ### How layers combine
 
-From lowest to highest, the layers are:
+Laravel merges metadata from five layers, from lowest priority to highest:
 
-1. Your application's name as the title.
-2. The defaults.
-3. The route's groups, then the route.
-4. Every `head::merge` call, in order.
-5. On an error page, the status reason as the title, then `errors`, then `error(status)`.
+1. Your application's name, used as the fallback title.
+2. Global defaults registered with `head.defaults(...)` in `src/app.rs`.
+3. Metadata attached to route groups, followed by metadata attached directly to the route.
+4. Each `head::merge(...)` call made during the request, in the order called.
+5. On error responses, the HTTP status reason as the title, followed by `head.errors(...)` and `head.error(status, ...)`.
 
-For a single value, such as the title, the highest layer wins, and lower layers keep their other values. A route's description survives a handler that sets only the title. A value that may repeat, such as an alternate language, is replaced only when a higher layer adds the same one again. A page's Open Graph images replace the defaults' images, so a post's hero image doesn't sit next to the site's default image. The same goes for videos and audio files.
+For single-value tags such as `title` or `description`, the highest layer takes precedence while lower layers retain their other tags (so a route's description stays intact when a handler only sets the title). Repeatable tags such as alternate languages are combined unless a higher layer defines the same entry again. A page's Open Graph images, videos, or audio files replace those from the global defaults so a product's photo isn't rendered alongside your site's default social image.
 
 <a name="open-graph-and-twitter"></a>
 ## Open Graph and Twitter
 
-When someone shares a link, the site that shows the preview reads the page's Open Graph and Twitter tags. With the [defaults above](#setting-defaults), the handler for `/posts/1` makes this call:
+When someone shares a link on social media or in a chat app, link previews read the page's Open Graph and Twitter Card tags. With the [global defaults configured earlier](#setting-defaults), calling `head::merge` in the `/products/1` handler:
 
 ```rust
 use laravel::head::{self, Head, OgImage};
 
 head::merge(
     Head::new()
-        .title("Introducing head metadata")
-        .description("A fluent API for document head metadata.")
-        .og_image(OgImage::new("/images/social.jpg").alt("Introducing head metadata")),
+        .title("Trail Running Shoes")
+        .description("Lightweight waterproof shoes built for mountain trails.")
+        .og_image(OgImage::new("/images/shoes.jpg").alt("Trail Running Shoes")),
 );
 ```
 
-The page's head then has these tags:
+produces the following tags in the document's `<head>`:
 
 ```html
-<title>Introducing head metadata · Laravel</title>
-<meta name="description" content="A fluent API for document head metadata.">
-<link rel="canonical" href="https://example.com/posts/1">
+<title>Trail Running Shoes · Laravel</title>
+<meta name="description" content="Lightweight waterproof shoes built for mountain trails.">
+<link rel="canonical" href="https://example.com/products/1">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Laravel">
-<meta property="og:title" content="Introducing head metadata · Laravel">
-<meta property="og:description" content="A fluent API for document head metadata.">
-<meta property="og:image" content="https://example.com/images/social.jpg">
-<meta property="og:image:alt" content="Introducing head metadata">
+<meta property="og:title" content="Trail Running Shoes · Laravel">
+<meta property="og:description" content="Lightweight waterproof shoes built for mountain trails.">
+<meta property="og:image" content="https://example.com/images/shoes.jpg">
+<meta property="og:image:alt" content="Trail Running Shoes">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Introducing head metadata · Laravel">
-<meta name="twitter:description" content="A fluent API for document head metadata.">
-<meta name="twitter:image" content="https://example.com/images/social.jpg">
-<meta name="twitter:image:alt" content="Introducing head metadata">
+<meta name="twitter:title" content="Trail Running Shoes · Laravel">
+<meta name="twitter:description" content="Lightweight waterproof shoes built for mountain trails.">
+<meta name="twitter:image" content="https://example.com/images/shoes.jpg">
+<meta name="twitter:image:alt" content="Trail Running Shoes">
 ```
 
-Once a head has an Open Graph tag, `og:title` and `og:description` fall back to the page's title and description. Once it has a Twitter tag, such as the card from the defaults, the Twitter tags fall back to the Open Graph ones. You rarely set a value twice, and a value you set always wins over a fallback. To give social sites different text or a different image, use `og_title`, `og_description`, `twitter_title`, `twitter_description`, or `twitter_image`.
+Once a page has any Open Graph tag, `og:title` and `og:description` fall back to the page's title and description automatically. Similarly, once a page has a Twitter tag (such as the default card), Twitter tags fall back to the Open Graph values. Any value you set explicitly with `og_title`, `og_description`, `twitter_title`, `twitter_description`, or `twitter_image` always takes precedence over these fallbacks.
 
-A path, such as `/images/social.jpg`, becomes an absolute URL, because crawlers need one.
+Relative image paths such as `/images/shoes.jpg` are automatically expanded to absolute URLs, since social crawlers require full URLs.
 
 <a name="icons-hints-and-other-tags"></a>
 ## Icons, hints, and other tags
 
-Browsers also read the head for your site's icons, theme colors, and the fonts a page needs soon. `Head` has methods for these and the other common tags. Most applications set them once, in the defaults in `with_head`:
+Browsers also read `<head>` for favicons, theme colors, resource preloads, and RSS or Atom feeds. Most applications configure these once in `head.defaults(...)` inside `with_head`:
 
 ```rust
 use laravel::head::{Feed, Head, Icon, ImageType, Link, Media, Preload};
@@ -258,18 +282,47 @@ head.defaults(
         .alternate("fr", "https://example.com/fr/about")
         .feed(Feed::atom("/feed.atom").title("Laravel Atom"))
         .meta("format-detection", "telephone=no")
-        .link(Link::new("search", "/opensearch.xml").attr("type", "application/opensearchdescription+xml")),
+        .link(
+            Link::new("search", "/opensearch.xml")
+                .attr("type", "application/opensearchdescription+xml"),
+        ),
 );
 ```
 
-For a tag without a method of its own, use `meta` or `link`, as the last two lines do.
+For any tag without a dedicated helper method, use `meta` or `link` as shown in the last two lines.
 
-On a paginated list, add `prev_page("/posts?page=1")` and `next_page("/posts?page=3")`, and use `canonical_with_query(["page"])` so each page is its own canonical URL.
+On paginated pages, you may emit `<link rel="prev">` and `<link rel="next">` tags with `prev_page` and `next_page`, paired with `canonical_with_query(["page"])` so each page keeps its `?page=` parameter in its canonical URL:
+
+```rust
+use laravel::head::{self, Head};
+use laravel::prelude::*;
+use laravel::view::View;
+
+use crate::models::Product;
+
+pub async fn index() -> laravel::Result<View> {
+    let products = Product::query().order_by(Product::id).paginate(15).await?;
+
+    let mut head = Head::new().canonical_with_query(["page"]);
+
+    if let Some(prev) = products.previous_page_url() {
+        head = head.prev_page(prev);
+    }
+
+    if let Some(next) = products.next_page_url() {
+        head = head.next_page(next);
+    }
+
+    head::merge(head);
+
+    Ok(view("products.index", data! { products }))
+}
+```
 
 <a name="structured-data"></a>
 ## Structured data
 
-Search engines read JSON-LD structured data to show rich results, such as a product's price and stock next to its link. `schema` adds it to the head. The built-in types in `laravel::head::schema` are `Article`, `BlogPosting`, `Product`, `Offer`, `Brand`, `Breadcrumbs`, `Faq`, `Organization`, `Person`, `WebPage`, and `WebSite`:
+Search engines read JSON-LD structured data to display rich results, such as a product's price and stock status next to its search listing. Call `schema` on a `Head` to emit JSON-LD scripts. The `laravel::head::schema` module includes builders for `Article`, `BlogPosting`, `Product`, `Offer`, `Brand`, `Breadcrumbs`, `Faq`, `Organization`, `Person`, `WebPage`, and `WebSite`:
 
 ```rust
 use laravel::head::schema::{Availability, Breadcrumbs, Offer, Product};
@@ -278,15 +331,22 @@ use laravel::head::{self, Head};
 head::merge(
     Head::new()
         .schema(
-            Product::new()
-                .name("Running shoes")
-                .offers(Offer::new().price(49.99).currency("USD").availability(Availability::InStock)),
+            Product::new().name("Running shoes").offers(
+                Offer::new()
+                    .price(49.99)
+                    .currency("USD")
+                    .availability(Availability::InStock),
+            ),
         )
-        .schema(Breadcrumbs::new().item("Home", "https://example.com").item("Shop", "https://example.com/shop")),
+        .schema(
+            Breadcrumbs::new()
+                .item("Home", "https://example.com")
+                .item("Shop", "https://example.com/shop"),
+        ),
 );
 ```
 
-For any other schema.org type, `Thing` builds the value property by property, as in `Thing::new("Recipe").set("name", "Pancakes")`. For a type you use often, implement `Schema` for a `Serialize` struct:
+For any other schema.org type, build it dynamically with `Thing`, such as `Thing::new("Recipe").set("name", "Pancakes")`. If you reuse a custom schema type across your application, implement `Schema` for a `Serialize` struct:
 
 ```rust
 use laravel::head::schema::Schema;
@@ -304,59 +364,43 @@ impl Schema for JobPosting {
 }
 ```
 
-Leave out empty values, rather than passing an empty string or `None`. In [debug mode](configuration.md#debug-mode), a schema with an empty value fails the render with the path of the value. Otherwise, the head logs a warning and leaves the schema out.
-
-<a name="metadata-from-packages"></a>
-## Metadata from packages
-
-A [package](packages.md) may give every application that installs it defaults and error metadata, such as a theme color. Set them in the service provider's `register` method with `app.head()`:
-
-```rust
-use laravel::container::Registrar;
-use laravel::head::Head;
-
-fn register(&self, app: &mut Registrar) {
-    app.head().defaults(Head::new().theme_color("#ffffff"));
-}
-```
-
-The application's `with_head` runs after every package, so its settings win.
+Omit empty fields rather than passing empty strings or `None`. In [debug mode](configuration.md#debug-mode), a schema containing an empty value fails to render and reports the offending field path; in production, Laravel logs a warning and omits the schema.
 
 <a name="testing-the-head"></a>
 ## Testing the head
 
-`assert_head` reads the `<head>` of an HTML response, or the `head` prop of an Inertia visit, so one test covers views and Inertia pages alike:
+In your [HTTP tests](testing.md), call `assert_head()` on a response to inspect either the `<head>` of an HTML view or the `head` prop of an Inertia page with the same assertions:
 
 ```rust
 use laravel::testing::prelude::*;
 
 #[laravel::test]
-async fn post_pages_have_social_tags(app: Application) {
-    app.get("/posts/1")
+async fn product_pages_have_social_tags(app: Application) {
+    app.get("/products/1")
         .await
         .assert_head()
-        .title("Hello World · Laravel")
-        .meta("og:title", "Hello World · Laravel")
-        .link("canonical", "http://localhost/posts/1")
-        .schema("BlogPosting")
+        .title("Trail Running Shoes · Laravel")
+        .meta("og:title", "Trail Running Shoes · Laravel")
+        .link("canonical", "http://localhost/products/1")
+        .schema("Product")
         .missing("robots");
 }
 ```
 
 | Assertion | What it checks |
 | --- | --- |
-| `title(text)` | That the head has one `<title>`, with this text. |
-| `meta(name, content)` | That a `<meta>` tag with this `name` or `property` has this content. |
-| `link(rel, href)` | That a `<link>` tag has this `rel` and URL. |
-| `schema(type)` | That a JSON-LD schema has this `@type`, such as `Product`. |
-| `has(key)`, `missing(key)` | That a tag matches the key, or that none does, such as `robots`, `og:title`, or `canonical`. |
+| `title(text)` | That the head contains a single `<title>` with the given text. |
+| `meta(name, content)` | That a `<meta>` tag with the given `name` or `property` has the expected content. |
+| `link(rel, href)` | That a `<link>` tag has the given `rel` and URL. |
+| `schema(type)` | That a JSON-LD schema has the given `@type`, such as `Product`. |
+| `has(key)`, `missing(key)` | That a tag matching the key exists or is absent (such as `robots`, `og:title`, or `canonical`). |
 
-To check that a [partial reload](inertia.md#testing-partial-reloads) leaves the `head` prop out, reload the page:
+To verify that a [partial reload](inertia.md#testing-partial-reloads) omits the `head` prop, reload the page and assert `missing("head")`:
 
 ```rust
 #[laravel::test]
 async fn reviews_reload_without_the_head(app: Application) {
-    app.get("/posts/1")
+    app.get("/products/1")
         .await
         .assert_inertia()
         .reload_only(&["reviews"])

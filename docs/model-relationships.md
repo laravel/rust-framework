@@ -34,9 +34,9 @@
 <a name="introduction"></a>
 ## Introduction
 
-Tables are often related to each other. A blog post belongs to the user who wrote it, and it has many comments. Relationships let you declare these connections on your [models](models.md) once, then load, filter, and create the related models without writing those queries yourself.
+Tables are often related to each other: a blog post has an author and many comments. Relationships let you declare these connections on your [models](models.md) once, then load, filter, and create related models without writing join queries by hand.
 
-A relationship is a field of a model, marked with an attribute such as `#[has_many]`. This `Post` belongs to a user and has many comments:
+A relationship is a field on a model annotated with an attribute such as `#[has_many]`. This `Post` is owned by a user and has many comments:
 
 ```rust
 // src/models/post.rs
@@ -124,7 +124,7 @@ Mark a field with a relationship attribute, and give it the matching type:
 | `#[has_one(latest_of_many)]` | `HasOne<Option<Order>>`, with [one row picked from many](#has-one-of-many) | `Option<Order>` |
 | `#[has_one_through(Mechanic::car, Car::owner)]` | `HasOneThrough<Owner>` or `HasOneThrough<Option<Owner>>` | `Owner` or `Option<Owner>` |
 | `#[has_many_through(Project::environments, Environment::deployments)]` | `HasManyThrough<Deployment>` | `[Deployment]` |
-| `#[morph_to]` | `MorphTo<Commentable>` or `MorphTo<Option<Commentable>>`, with a [`#[morph]` enum](#polymorphic-relationships) | `Commentable` or `Option<Commentable>` |
+| `#[morph_to]` | `MorphTo<Commentable>` or `MorphTo<Option<Commentable>>` using a [`#[morph]` enum](#polymorphic-relationships) | `Commentable` or `Option<Commentable>` |
 | `#[morph_one(Image::imageable)]` | `MorphOne<Image>` or `MorphOne<Option<Image>>` | `Image` or `Option<Image>` |
 | `#[morph_many(Comment::commentable)]` | `MorphMany<Comment>` | `[Comment]` |
 | `#[morph_to_many(Tagging::taggable)]` | `MorphToMany<Tag>` or `MorphToMany<Tag, Tagging>` | `[Tag]` or `[Joined<Tag, Tagging>]` |
@@ -167,7 +167,7 @@ pub author: BelongsTo<User>,
 <a name="has-one-and-has-many"></a>
 ### Has one and has many
 
-A `#[has_many]` relationship is the other side of a `#[belongs_to]`. A user has many posts, and each post's `user_id` column holds the user's key. By default, the foreign key is this model's name in snake case followed by `_id`, such as `user_id` for `User` and `blog_post_id` for `BlogPost`. To give the skeleton's `User` its posts, add a field:
+A `#[has_many]` relationship is the inverse of `#[belongs_to]`. A user has many posts, and each post's `user_id` column holds the user's key. By default, the foreign key is this model's name in snake case followed by `_id`, such as `user_id` for `User` and `blog_post_id` for `BlogPost`. Add a field on `User` for its posts:
 
 ```rust
 // src/models/user.rs
@@ -182,14 +182,14 @@ pub struct User {
     pub id: i64,
     pub name: String,
     pub email: String,
-    // The skeleton's other fields...
+    // Other fields...
 
     #[has_many]
     pub posts: HasMany<Post>,
 }
 ```
 
-A `#[has_one]` relationship works the same way, for a model with at most one row per user, such as a `Profile` with a `user_id` column. Loading a `HasOne<Profile>` fails when the user has no profile, so declare `HasOne<Option<Profile>>` when a profile may be missing:
+A `#[has_one]` relationship follows the same convention for a model with at most one row per user, such as a `Profile` with a `user_id` column. Loading a `HasOne<Profile>` fails when the user has no profile, so declare `HasOne<Option<Profile>>` when a profile may be missing:
 
 ```rust
 #[has_one]
@@ -300,7 +300,7 @@ pub latest_order: HasOne<Option<Order>>,
 pub largest_order: HasOne<Option<Order>>,
 ```
 
-`of_many` takes `max` or `min`. When two orders share the largest price, the one with the larger key wins, and orders whose column is `NULL` are never picked. `#[morph_one]` and `#[has_one_through]` take the same options, as in `#[morph_one(Image::imageable, latest_of_many)]`.
+`of_many` takes `max` or `min`. When two orders share the largest price, the order with the larger key wins, and orders whose column is `NULL` are never picked. `#[morph_one]` and `#[has_one_through]` take the same options, as in `#[morph_one(Image::imageable, latest_of_many)]`.
 
 A relationship that picks one of many works like any `#[has_one]`. You may load it with `with`, count it with `with_count`, and filter by it with `has_where`. A condition applies to the order the relationship picked, so this finds the users whose latest order is still pending, not the users with any pending order:
 
@@ -360,7 +360,7 @@ A `#[belongs_to_many]` filter may name the columns of its [join row](#reading-jo
 pub admin_roles: BelongsToMany<Role, Membership>,
 ```
 
-Creating through a filtered relationship sets the columns that the filter compares with `eq`, so the new row belongs to the relationship. `create!(post.approved_comments() { body: "Thanks!" })` sets `approved` to `true`, even when the literal sets it too, and `user.admin_roles().attach(&role)` inserts a join row whose `level` is `admin`. Other comparisons set nothing, so a post created through `published_posts` is a draft until you set its `published_at`.
+Creating through a filtered relationship automatically populates columns compared with `eq` so the new row satisfies the filter. `create!(post.approved_comments() { body: "Thanks!" })` sets `approved` to `true`, even when the literal sets it too, and `user.admin_roles().attach(&role)` inserts a join row whose `level` is `admin`. Other comparisons set nothing, so a post created through `published_posts` is a draft until you set its `published_at`.
 
 The writes of a filtered `#[belongs_to_many]`, `detach`, `sync`, `toggle`, and `update_join_row`, touch only the join rows of the roles that meet the filter, so `user.admin_roles().sync(&input.role_ids)` leaves the user's other roles alone. A user has one `role_user` row per role, so attaching a role the user already holds at another level fails on the table's unique index. Change that row's level with `user.roles().update_join_row(..)` instead.
 
@@ -408,7 +408,7 @@ pub struct Environment {
 
 `#[has_many_through]` names two relationships: this model's relationship to the intermediate model, then the intermediate model's relationship to the related model. Each may be a `#[has_one]`, `#[has_many]`, `#[morph_one]`, or `#[morph_many]` that doesn't [pick one of many](#has-one-of-many) rows, and the keys and columns come from them, so a through relationship takes no key or column options. It does take [`filter`](#filtered-relationships), and `#[has_one_through]` takes the options that pick one of many rows. When the second relationship isn't a relationship of the first one's model, or isn't one of those, the attribute fails to compile.
 
-`#[has_one_through]` works the same way when there's at most one related row, such as a mechanic's car's owner, where a mechanic has one car and a car has one owner:
+`#[has_one_through]` follows the same pattern when there is at most one related row, such as a mechanic's car's owner, where a mechanic has one car and a car has one owner:
 
 ```rust
 #[has_one]
@@ -425,7 +425,7 @@ A through relationship reads like a `#[has_many]` or `#[has_one]`: `project.depl
 let deployments = project.deployments().filter(Environment::name.eq("production")).get().await?;
 ```
 
-A through relationship only reads, since it can't choose which environment a new deployment belongs to. To create a deployment, create it through its environment, as in `create!(environment.deployments() { .. })`. A create through `project.deployments()` fails before it inserts anything, with an error that names `Environment::deployments`.
+A through relationship is read-only because it cannot determine which intermediate environment should own a new deployment. Create deployments through their environment instead, such as `create!(environment.deployments() { .. })`. Attempting to create through `project.deployments()` fails before inserting anything and returns an error naming `Environment::deployments`.
 
 <a name="querying-related-models"></a>
 ## Querying related models
@@ -444,7 +444,7 @@ pub async fn drafts(Authenticated(user): Authenticated<User>) -> laravel::Result
 }
 ```
 
-Counting and deleting work the same way:
+Counting and deleting related rows follow the same pattern:
 
 ```rust
 let count = user.posts().count().await?;
@@ -490,7 +490,7 @@ let users = User::query().filter(User::posts.exists() | User::email.ends_with("@
 let commented = User::query().has_where(User::posts, Post::comments.exists()).get().await?;
 ```
 
-`exists_where` is the condition that `has_where` adds, and you may combine it the same way. This finds the users who have a post with more than 10 votes or a `@laravel.com` address:
+`exists_where` builds the same condition that `has_where` applies, allowing you to combine it with `|` and other conditions. This finds users who have a post with more than 10 votes or a `@laravel.com` address:
 
 ```rust
 let users = User::query()
@@ -519,7 +519,7 @@ let popular = User::query()
     .await?;
 ```
 
-The comparison is a condition like any other, so it combines with `|` and nests in `has_where`. These find the users with exactly one post or a `@laravel.com` address, and the users who have a post with five or more comments:
+The comparison returns a standard `db::Condition`, so it combines with `|` and nests inside `has_where`. These find users with exactly one post or a `@laravel.com` address, and users who have a post with five or more comments:
 
 ```rust
 let users = User::query().filter(User::posts.count().eq(1) | User::email.ends_with("@laravel.com")).get().await?;
@@ -690,13 +690,13 @@ pub async fn render_feed(mut posts: Vec<Post>) -> laravel::Result<inertia::Respo
 }
 ```
 
-A nested relationship loads the same way at each level. This loads the posts of the users that don't hold them yet, then the comments of every post that doesn't hold them yet, including the posts the users already held:
+Nested relationships also skip already-loaded relations at each level. This loads posts for users that haven't loaded them yet, then loads comments for every post missing them (including posts that were already loaded):
 
 ```rust
 users.load_missing(User::posts.with(Post::comments)).await?;
 ```
 
-`load_count` counts a relationship's rows for models you already have, as `with_count` does in a query. `load_exists`, `load_sum`, `load_max`, `load_min`, and `load_avg` work the same way, and each also works on a `Vec` of models. This handler shows a user from route model binding with their number of posts and the posts' total votes:
+`load_count` counts related rows on models you already hold, mirroring `with_count` on queries. `load_exists`, `load_sum`, `load_max`, `load_min`, and `load_avg` also work on single models and `Vec` slices. This handler shows a user from route model binding with their post count and total votes:
 
 ```rust
 use laravel::inertia::{self, props};
@@ -855,7 +855,7 @@ post.tags().detach(&release).await?;
 post.tags().update_join_row(&rust, db::values! { pinned: true }).await?;
 ```
 
-To set columns of the join rows as you link them, pass a pair of the models and their values. `attach` and `toggle` set the values on the rows they insert, and `sync` sets them on every row it keeps, too:
+To set extra columns on join rows as you link them, pass pairs of models and their column maps. `attach` and `toggle` write those columns on newly inserted rows, and `sync` updates them on every retained row as well:
 
 ```rust
 post.tags().attach((&rust, db::values! { pinned: true })).await?;
@@ -864,7 +864,7 @@ post.tags().sync([(&release, db::values! { pinned: true }), (&rust, db::values! 
 
 To read these columns back with the tags, and to have the compiler check their names and types, describe them in a [join row](#reading-join-row-columns).
 
-`sync` and `toggle` return a `model::SyncChanges`, with the keys they `attached` and `detached`, and the keys whose values `sync` `updated`:
+`sync` and `toggle` return a `model::SyncChanges` struct listing the `attached`, `detached`, and `updated` keys:
 
 ```rust
 let changes = post.tags().sync([2, 3]).await?;
@@ -877,7 +877,7 @@ if !changes.attached.is_empty() {
 <a name="reading-join-row-columns"></a>
 ## Reading join-row columns
 
-A join table often holds more than the two keys. A user's role may expire, so `role_user` has an `expires_at` column next to `user_id` and `role_id`, and the admin page shows each role with its expiry. To read these columns with the related models, describe them in a struct marked `#[join_row]`, with a field per column:
+A join table often holds more than the two foreign keys. For example, a user's role may expire via an `expires_at` column on `role_user`. To read extra join columns alongside related models, define a struct annotated with `#[join_row]` containing a field for each column:
 
 ```rust
 // src/models/membership.rs
@@ -1119,9 +1119,9 @@ let role = db::transaction(async |_| {
 <a name="polymorphic-relationships"></a>
 ## Polymorphic relationships
 
-Sometimes one kind of model belongs to more than one kind of parent. Say your application lets users comment on both blog posts and videos. Rather than a `comments` table for each, a polymorphic relationship keeps every comment in one table, and each row says which kind of model it belongs to and which one.
+Sometimes one model can attach to multiple parent types, such as users commenting on both blog posts and videos. Rather than creating separate `comments` tables, a polymorphic relationship stores every comment in one table, recording each parent's type and key.
 
-The `comments` table holds a type column and a key column for the parent. The schema builder's `morphs` adds both, with an index on the pair:
+The `comments` table holds a type column and a key column for the parent. The schema builder's `morphs` helper adds both columns and indexes the pair:
 
 ```rust
 tx.schema()
@@ -1134,12 +1134,12 @@ tx.schema()
     .await?;
 ```
 
-`morphs("commentable")` adds `commentable_type`, a string, and `commentable_id`, a big integer. Use `uuid_morphs` or `ulid_morphs` when the parents have UUID or ULID keys, and the `nullable_` forms when a row may belong to nothing.
+`morphs("commentable")` adds `commentable_type` (string) and `commentable_id` (big integer). Use `uuid_morphs` or `ulid_morphs` when parents use UUID or ULID keys, and the `nullable_` variants when the parent is optional.
 
 <a name="declaring-polymorphic-relationships"></a>
 ### Declaring polymorphic relationships
 
-First, list the models a comment may belong to as an enum, and mark it `#[morph]`. Each variant holds one model:
+First, list every parent model a comment can attach to in an enum marked `#[morph]`, where each variant holds one model:
 
 ```rust
 // src/models/comment.rs
@@ -1201,12 +1201,12 @@ pub struct Post {
 }
 ```
 
-`#[morph_one]` works the same way for a parent with at most one related row, such as a post's cover image. Both read like `#[has_many]` and `#[has_one]`: `post.comments` holds the loaded comments, `post.comments()` queries them, and `Post::comments` works with `with`, `has`, and `with_count`. They read only the rows whose type column holds the parent's morph name, so a video's comments never show up under the post with the same key. `local_key` names another column of the parent, as `#[has_many]` does, and `#[morph_one]` takes [`latest_of_many`](#has-one-of-many) and the other options that pick one of many rows.
+`#[morph_one]` follows the same pattern for a parent with at most one related row, such as a post's cover image. Both mirror `#[has_many]` and `#[has_one]`: `post.comments` holds loaded comments, `post.comments()` queries them, and `Post::comments` works with `with`, `has`, and `with_count`. They filter by the parent's morph type automatically so a video's comments never appear under a post sharing the same ID. `local_key` overrides the parent key column, and `#[morph_one]` supports [`latest_of_many`](#has-one-of-many) and the other `of_many` options.
 
 <a name="loading-polymorphic-relationships"></a>
 ### Loading polymorphic relationships
 
-Load a `#[morph_to]` relationship with `with`, like any other. The field derefs to the enum, so match on it to reach the model:
+Load a `#[morph_to]` relationship with `with` as you would a `#[belongs_to]`. The field derefs to the enum, so match on it to inspect the parent model:
 
 ```rust
 use crate::models::{Comment, Commentable};
@@ -1304,7 +1304,7 @@ update!(comment { commentable: &post }).await?;
 
 The field then holds the parent you passed, so reading `comment.commentable` runs no query.
 
-A post created with its comments works the same way as a `#[has_many]`. The post holds the comments, and each comment holds the post in `commentable`:
+Creating a post along with its comments mirrors `#[has_many]`: the post holds its comments, and each comment holds the post in `commentable`:
 
 ```rust
 let post = create!(Post {
@@ -1348,7 +1348,7 @@ pub async fn update(mut image: Image, Valid(input): Valid<ImageOwner>) -> larave
 <a name="many-to-many-polymorphic-relationships"></a>
 ### Many-to-many polymorphic relationships
 
-Tags are a common use of a polymorphic many-to-many relationship. A post has many tags and a video has many tags, and each tag belongs to many posts and many videos. One `taggables` join table holds every link, with the tag's key and the type and key of the model it tags:
+Tags are a classic example of a polymorphic many-to-many relationship: posts and videos can share tags, and each tag can be applied to many posts and videos. One `taggables` join table stores every link, recording the tag's key alongside the tagged model's type and key:
 
 ```rust
 tx.schema()

@@ -42,7 +42,7 @@
 
 Nearly every page of an application reads or writes rows, such as the users who sign up and the posts they write. A model is a Rust struct marked `#[model]` that stands for one table. Each field is a column, and each value of the struct is one row. You read models with the same [query builder](queries.md) you use for any table, and you write them with `create!` and `update!`, which check your column names and types when your application compiles.
 
-Before you start, [configure a database connection](database.md#configuration) and create the model's table with a [migration](migrations.md). Models usually live in `src/models`, one file per model, next to the `User` model that the skeleton gives you. Here's a `Post` model, which the examples on this page use:
+Before you start, [configure a database connection](database.md#configuration) and create the model's table with a [migration](migrations.md). Models live in `src/models/`, one file per model, alongside the included `User` model. Here's a `Post` model:
 
 ```rust
 // src/models/post.rs
@@ -97,7 +97,7 @@ pub async fn index() -> laravel::Result<inertia::Response> {
 
 `#[model]` goes on a struct with named fields. A field's type decides how its column is read and written. Besides the usual integers, floats, `bool`, and `String`, a field may be a `Json<T>`, a `PasswordHash`, a `RememberToken`, an [`Encrypted<T>`](encryption.md#encrypting-model-columns), a `Decimal`, a `Uuid` or `Ulid`, or one of the `laravel::time` types, the same types that [`db::FromRow`](database.md) reads. It may also be a [type of your own](#column-types-of-your-own), such as an `Email` or a `Plan` enum. Wrap a field in `Option` when its column is nullable.
 
-`#[model]` derives `Clone`, `Debug`, and `Serialize` for the struct, so don't derive them yourself. A model includes every column when you send it to a page or return it as JSON. Mark the columns that must stay on the server `#[serde(skip)]`, as the skeleton's `User` does for its password and remember token. A `PasswordHash`, a `RememberToken`, and an `Encrypted<T>` don't implement `Serialize`, so the model doesn't compile until you skip them. Derive `Deserialize` only when you read a model back from JSON, such as from the [cache](cache.md).
+`#[model]` derives `Clone`, `Debug`, and `Serialize` for the struct, so don't derive them yourself. A model includes every column when you send it to a page or return it as JSON. Mark columns that must stay on the server `#[serde(skip)]`, as the default `User` model does for its password and remember token. `PasswordHash`, `RememberToken`, and `Encrypted<T>` don't implement `Serialize`, so the model won't compile until you skip them. Derive `Deserialize` only when you read a model back from JSON, such as from the [cache](cache.md).
 
 <a name="table-and-column-names"></a>
 ### Table and column names
@@ -126,7 +126,7 @@ pub struct Person {
 }
 ```
 
-To read models from another connection for one query, call `connection` on the query. A model remembers the connection it was read from, so its updates, deletes, `fresh`, and `refresh` run there, and so do the queries, creates, and eager loads of its relationships, unless the related model names its own connection:
+To read models from another connection for one query, call `connection` on the query. Each loaded model tracks the connection it came from, so subsequent updates, deletes, `fresh`, and `refresh` run on that connection, along with queries, creates, and eager loads of its relationships (unless the related model specifies its own connection):
 
 ```rust
 let mut user = User::query().connection("archive").find_or_fail(id).await?;
@@ -286,7 +286,7 @@ A fill struct field of type `Email` then rejects `"taylor"` with "The email fiel
 <a name="values-over-several-columns"></a>
 ### Values over several columns
 
-Some values need more than one column. A price is an amount and a currency, and storing them apart lets the database sum the amounts and index the currency. Derive `db::Embed` on a struct whose fields are those columns, and mark the model field that holds it `#[embed]`:
+When a value spans multiple columns (such as a price with an amount and currency that you want to sum and index separately), derive `db::Embed` on a struct holding those columns and mark the model field `#[embed]`:
 
 ```rust
 // src/models/order.rs
@@ -353,7 +353,7 @@ For anything else, start with `Post::query()`. It's the [query builder](queries.
 | `find_or_fail(key)` | `Post`, or a `ModelNotFound` error |
 | `find_many(keys)` | `Vec<Post>` |
 | `sole()` | `Post`, or an error unless exactly one row matches |
-| `paginate(per_page)`, `simple_paginate(per_page)`, `cursor_paginate(per_page)` | A page of posts. See [Pagination](pagination.md) |
+| `paginate(per_page)`, `simple_paginate(per_page)`, `cursor_paginate(per_page)` | A [paginated](pagination.md) page of posts |
 
 `first_or_fail` is the query's version of `find_or_fail`, so `Post::query().filter(Post::slug.eq(slug)).first_or_fail()` responds with a 404 when no post has the slug. Its message names the model without a key, ``No query results for model `Post`.``.
 
@@ -497,7 +497,7 @@ Urgent tickets come first, then high ones, then low and medium tickets together,
 <a name="scopes"></a>
 ### Scopes
 
-You'll often filter by the same condition in many places, such as posts that are popular or published. A scope gives that condition a name. Write it as an associated function on the model that returns a `db::Condition`, and use it in `filter` like any other condition:
+You'll often reuse the same filter across queries, such as popular or published posts. Define a scope as an associated function on the model returning `db::Condition`, then pass it to `filter`:
 
 ```rust
 use laravel::db::Condition;
@@ -563,7 +563,7 @@ while let Some(posts) = pages.try_next().await? {
 <a name="creating-models"></a>
 ## Creating models
 
-`create!` inserts a row and returns the model as the database stored it, with its key, its [timestamps](#timestamps), and its database defaults. This handler creates a post for the logged-in user:
+`create!` inserts a row and returns the stored model populated with its generated key, [timestamps](#timestamps), and database defaults. This handler creates a post for the logged-in user:
 
 ```rust
 use laravel::auth::Authenticated;
@@ -642,7 +642,7 @@ pub async fn store(Authenticated(user): Authenticated<User>, Valid(input): Valid
 }
 ```
 
-`update!(post { ..&input })` and the builders' `fill(&input)` take a reference the same way.
+`update!(post { ..&input })` and the builders' `fill(&input)` accept a borrowed reference as well.
 
 A `Sometimes` field fills its column only when the request sends the field, for an API or a form that sends only what changed. [Updating only the fields a request sends](#updating-only-the-fields-a-request-sends) shows how.
 
@@ -660,7 +660,7 @@ error[E0080]: evaluation panicked: can't create a `Post` without `user` (or `use
 <a name="creating-related-models-together"></a>
 ### Creating related models together
 
-A field set to a related model's struct literal creates that model too. `create!` creates a `#[belongs_to]` parent before the row, and `#[has_one]`, `#[has_many]`, and `#[belongs_to_many]` models, and their [polymorphic](model-relationships.md#polymorphic-relationships) forms, after it:
+Setting a relationship field to a related model's struct literal creates that related row as well. `create!` inserts `#[belongs_to]` parents before the row, and inserts `#[has_one]`, `#[has_many]`, `#[belongs_to_many]`, and their [polymorphic](model-relationships.md#polymorphic-relationships) counterparts after the row:
 
 ```rust
 use laravel::model::create;
@@ -812,7 +812,7 @@ let shipping = create!(Address {
 let billing = create!(Address { kind: "billing", ..shipping.replicate() }).await?;
 ```
 
-The new row gets its own key and timestamps, as any create does, and the fields before `..shipping.replicate()` replace the copied values. The new model holds none of the relationships that `shipping` loaded, since a relationship such as the address's orders still belongs to the original row. [Load them](model-relationships.md#loading-into-models-you-already-have) on the new model when you need them. A create builder takes the copy with `.fill(shipping.replicate())`.
+The new row receives a fresh primary key and timestamps, and any fields before `..shipping.replicate()` override the copied columns. Loaded relationships from `shipping` are not copied because related rows such as orders remain linked to the original row; [load them](model-relationships.md#loading-into-models-you-already-have) on the new model when needed. A create builder also accepts the copy via `.fill(shipping.replicate())`.
 
 To leave columns out of the copy, list them with `except`, and the new row takes their database defaults or NULL. Pass columns of one type as an array, or columns of several types as a tuple. This handler duplicates a flight without the time it last flew or its last pilot:
 
@@ -861,7 +861,7 @@ To change many rows at once, see [Updating many rows](#updating-many-rows).
 <a name="updating-only-the-fields-a-request-sends"></a>
 ### Updating only the fields a request sends
 
-An `Option` field fills NULL when the request leaves it out. That suits an HTML form, which sends every field and turns an empty text input into `null`. A JSON `PATCH` request, or an Inertia form that sends only the changed fields, leaves the other fields out, so an `Option` field would clear their columns.
+An `Option` field writes `NULL` when omitted from the request. This matches HTML forms, which submit every field and send empty text inputs as `null`. A JSON `PATCH` request or an Inertia form sending only changed fields omits untouched fields, so an `Option` field would clear those columns.
 
 Declare those fields as `Sometimes<T>`. A field the request leaves out is `Sometimes::Missing`, and `..input` skips it, so the column keeps its value. A field the request sends is `Sometimes::Present`. For a `Sometimes<Option<T>>` field, a `null` is `Present(None)`, which clears the column. This profile form assumes you've added a nullable `bio` column to `users` and a `pub bio: Option<String>` field to `User`:
 
@@ -964,7 +964,7 @@ Post::query()
     .await?;
 ```
 
-A model has `update_values` too. It updates the model's row, then reloads the model as [`refresh`](#reloading-from-the-database) does, so the model holds the values the database wrote:
+Models also provide `update_values`, which updates the row and reloads it like [`refresh`](#reloading-from-the-database) so the model reflects database-written columns:
 
 ```rust
 post.update_values(values! { "options->theme": "dark" }).await?;
@@ -1004,7 +1004,7 @@ The query's ordering and limit pick the rows, so you may prune a table in batche
 let deleted = Post::query().oldest(Post::created_at).limit(1000).delete().await?;
 ```
 
-A [query update](#updating-many-rows) orders and limits the same way. This publishes the ten oldest drafts:
+[Query updates](#updating-many-rows) also support `order_by` and `limit`. This publishes the ten oldest drafts:
 
 ```rust
 let drafts = Post::query().filter(Post::published_at.is_null()).oldest(Post::created_at).limit(10);
@@ -1066,7 +1066,7 @@ When every route should find the model by the same field, set `route_key` on the
 <a name="nested-models"></a>
 ### Nested models
 
-A route can nest one model under another, such as `/users/{user}/blog/{post:slug}`. When the child's parameter has a [custom key](#customizing-the-key), as `{post:slug}` does, the post binds only when it belongs to the user. A request for another user's post gets a 404, the same as for a missing one, so two users may each have a post called `hello-world`:
+A route can nest one model under another, such as `/users/{user}/blog/{post:slug}`. When the child parameter uses a [custom key](#customizing-the-key) like `{post:slug}`, Laravel scopes the post to that user automatically. A request for another user's post returns `404`, allowing two users to each own a post with the slug `hello-world`:
 
 ```rust
 route.get("/users/{user}/blog/{post:slug}", blog::show);
@@ -1122,7 +1122,7 @@ To bind a child with a custom key on its own, call `without_scoped_bindings` on 
 route.get("/users/{user}/blog/{post:slug}", blog::show).without_scoped_bindings();
 ```
 
-A route's own call wins over its group's, so one route in a `scope_bindings` group can call `without_scoped_bindings`, and the other way around.
+A route-level call overrides its group's setting, so an individual route inside a `scope_bindings` group can opt out with `without_scoped_bindings` and vice versa.
 
 <a name="hooks"></a>
 ## Hooks
@@ -1216,9 +1216,9 @@ async fn verify_new_email(event: Event<Updated<User>>) -> laravel::Result<()> {
 }
 ```
 
-`changes.new(column)` returns the new value. Iterating `changes` gives each changed column with its `column` name and its `old` and `new` values, which suits an audit log.
+`changes.new(column)` returns the new value, and iterating `changes` yields each column's name along with its old and new values, making it straightforward to record an audit log.
 
-To send the email from a worker instead, mark the listener [`#[listener(queued)]`](events.md#queued-listeners). The queue stores the model's key. The worker reads the row again before the listener runs. In a queued listener, `changes` has the names of the changed columns but not their values, so call `changes.has(column)` or `changes.columns()`. A queued listener can't take `Deleted`, because its row is gone. [Jobs](queues.md#models-in-jobs) may hold models the same way.
+To send the email from a worker instead, mark the listener [`#[listener(queued)]`](events.md#queued-listeners). The queue stores the model's key and reloads the row before the listener runs. In a queued listener, `changes` tracks the names of changed columns without their values, so call `changes.has(column)` or `changes.columns()`. A queued listener cannot accept `Deleted` because the row no longer exists. [Queued jobs](queues.md#models-in-jobs) serialize and reload models identically.
 
 <a name="muting-events"></a>
 ### Muting events
