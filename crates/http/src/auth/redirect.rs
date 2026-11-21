@@ -3,6 +3,7 @@ use crate::context::{Context, Internals};
 use crate::http::Redirect;
 use crate::routing::RouteHandler;
 use crate::session::Session;
+use crate::session::SessionInternals as _;
 use crate::url::RouteParams;
 
 impl Redirect {

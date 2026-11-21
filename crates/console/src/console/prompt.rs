@@ -808,8 +808,7 @@ impl Console {
         MultiselectPrompt::new(self, question.into(), choices)
     }
 
-    #[doc(hidden)]
-    pub fn expect_prompts(&mut self, expected: Vec<ExpectedPrompt>) {
+    pub(super) fn set_expected_prompts(&mut self, expected: Vec<ExpectedPrompt>) {
         if !expected.is_empty() {
             self.script = Some(Script {
                 expected: expected.into(),
@@ -818,8 +817,7 @@ impl Console {
         }
     }
 
-    #[doc(hidden)]
-    pub fn unmet_prompts(&self) -> Vec<String> {
+    pub(super) fn collect_unmet_prompts(&self) -> Vec<String> {
         let Some(Script { expected, failures }) = &self.script else {
             return Vec::new();
         };

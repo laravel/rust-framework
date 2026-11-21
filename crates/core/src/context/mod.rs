@@ -98,7 +98,7 @@ impl std::fmt::Debug for RequestState {
 
 impl RequestState {
     /// The state of a request, once the kernel has trimmed its path's trailing slash.
-    pub fn new(request: &axum::extract::Request, origin: String) -> Self {
+    pub fn new<B>(request: &http::Request<B>, origin: String) -> Self {
         let headers = request.headers();
 
         Self {

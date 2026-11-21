@@ -34,6 +34,7 @@ use std::pin::Pin;
 use self::missing_database::MissingDatabase;
 use super::{AnyConnection, AnyTransaction};
 use crate::Result;
+use crate::error::ErrorInternals as _;
 
 /// The migrations an application runs, in name order.
 ///

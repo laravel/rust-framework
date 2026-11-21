@@ -1,3 +1,4 @@
+use crate::container::ContainerInternals as _;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Weak};

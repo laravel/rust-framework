@@ -14,9 +14,9 @@ pub use callback::{BoxedCall, boxed, describe};
 pub use callback::{Callback, CallbackResult};
 #[doc(hidden)]
 pub use lazy::{Lazy, LazyDriver};
-pub use services::Container;
 #[doc(hidden)]
 pub use services::{BuildScope, Services};
+pub use services::{Container, ContainerInternals};
 
 use std::any::{TypeId, type_name};
 use std::fmt;
@@ -25,7 +25,7 @@ use std::ops::Deref;
 use std::panic::Location;
 use std::sync::Arc;
 
-use axum::extract::FromRequestParts;
+use axum_core::extract::FromRequestParts;
 use http::request::Parts;
 
 use crate::context::{Context, Internals};

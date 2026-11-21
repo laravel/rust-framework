@@ -1,3 +1,4 @@
+use crate::console::ConsoleInternals as _;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;

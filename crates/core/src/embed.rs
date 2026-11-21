@@ -40,19 +40,35 @@ impl Embedded {
             .ok()
             .map(|index| self.files[index].1)
     }
+}
 
-    #[doc(hidden)]
-    pub fn files(&self) -> impl ExactSizeIterator<Item = (&'static str, &'static [u8])> {
+/// What Laravel's own crates read from an [`Embedded`] directory.
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait Internals {
+    /// Every embedded file, as `(path, bytes)`.
+    fn files(&self) -> impl ExactSizeIterator<Item = (&'static str, &'static [u8])>;
+
+    /// Whether to read files from the source directory on disk instead of the embedded bytes.
+    fn on_disk(&self, debug: bool) -> bool;
+
+    /// Read a file from disk when `on_disk(debug)` is true, or from the embedded bytes.
+    fn read(&self, path: &str, debug: bool) -> Option<Cow<'static, [u8]>>;
+
+    /// The path to `path` inside the embedded source directory.
+    fn path(&self, path: &str) -> PathBuf;
+}
+
+impl Internals for Embedded {
+    fn files(&self) -> impl ExactSizeIterator<Item = (&'static str, &'static [u8])> {
         self.files.iter().copied()
     }
 
-    #[doc(hidden)]
-    pub fn on_disk(&self, debug: bool) -> bool {
+    fn on_disk(&self, debug: bool) -> bool {
         debug && self.directory().is_dir()
     }
 
-    #[doc(hidden)]
-    pub fn read(&self, path: &str, debug: bool) -> Option<Cow<'static, [u8]>> {
+    fn read(&self, path: &str, debug: bool) -> Option<Cow<'static, [u8]>> {
         if !is_plain_path(path) {
             return None;
         }
@@ -64,8 +80,7 @@ impl Embedded {
         self.get(path).map(Cow::Borrowed)
     }
 
-    #[doc(hidden)]
-    pub fn path(&self, path: &str) -> PathBuf {
+    fn path(&self, path: &str) -> PathBuf {
         self.directory().join(path)
     }
 }

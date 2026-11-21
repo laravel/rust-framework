@@ -83,6 +83,7 @@ impl TrustProxies {
     /// An application that doesn't say which proxies to trust trusts every one on Laravel
     /// Cloud, whose load balancers' addresses it can't know.
     #[doc(hidden)]
+    #[must_use]
     pub fn on_laravel_cloud(self, laravel_cloud: bool) -> Self {
         match self {
             Self::Unset if laravel_cloud => Self::All,

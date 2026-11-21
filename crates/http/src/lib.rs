@@ -30,5 +30,8 @@ pub use laravel_cache::cache;
 pub use laravel_cache::rate_limit;
 #[doc(hidden)]
 pub use laravel_core::*;
+#[cfg(feature = "redis")]
+#[doc(hidden)]
+pub use laravel_redis::redis;
 
 pub use crate::view::view;

@@ -283,6 +283,10 @@ impl Bucket {
 
     /// Take an attempt from the bucket when it's within the limit, and return the bucket, so the
     /// caller can [give the attempt back](Self::give_back).
+    ///
+    /// # Errors
+    ///
+    /// Fails when the default cache store is unavailable or contended beyond the retry limit.
     pub async fn attempt(self) -> Result<Result<(Quota, Self), TooManyAttempts>> {
         Ok(self.take(Take::IfAllowed).await?.map(|quota| (quota, self)))
     }
@@ -327,6 +331,10 @@ impl Bucket {
     }
 
     /// Give back an attempt that [`attempt`](Self::attempt) took.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the default cache store is unavailable or contended beyond the retry limit.
     pub async fn give_back(&self) -> Result<()> {
         let cache = cache::manager().default_store()?;
 

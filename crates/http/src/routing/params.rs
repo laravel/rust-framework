@@ -62,6 +62,10 @@ where
 
 /// Parse route parameters into `T`. A value that doesn't parse is a `404`. Parameters that don't
 /// fit `T` at all are a mistake in the code, so they're a `500` with `describe`'s message.
+///
+/// # Errors
+///
+/// Fails with a `404` when a parameter value can't be parsed, or a `500` when `T` doesn't match the route parameters.
 #[track_caller]
 pub fn parse<T: DeserializeOwned>(
     params: &[(String, String)],

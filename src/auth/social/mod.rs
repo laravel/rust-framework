@@ -31,6 +31,7 @@
 mod fake;
 mod providers;
 
+use crate::session::SessionInternals as _;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::LazyLock;

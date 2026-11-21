@@ -11,7 +11,7 @@ use super::{Fakes, Manager, RunId, Workflow};
 use crate::Result;
 use crate::context::{Context, Internals};
 use crate::queue::__queueable::ModelRows;
-use crate::queue::QueueManager;
+use crate::queue::{ManagerInternals as _, QueueManager};
 use crate::time::Moment;
 
 /// A run on its way to its store. Await it to save the run and queue its first advance, after

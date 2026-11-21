@@ -111,35 +111,72 @@ impl Console {
             answered: false,
         }
     }
+}
 
-    #[doc(hidden)]
-    pub fn terminal() -> Self {
+/// What Laravel's own crates construct, inspect, and render on a [`Console`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait ConsoleInternals: Sized {
+    /// A console writing to the terminal's stdout and stderr.
+    fn terminal() -> Self;
+
+    /// A console capturing stdout and stderr in memory, for tests and scheduled commands.
+    fn captured() -> Self;
+
+    /// A console whose stdout is closed, for testing broken-pipe handling.
+    #[must_use]
+    fn with_closed_stdout() -> Self;
+
+    /// Whether this console captures output instead of writing to a terminal.
+    fn is_captured(&self) -> bool;
+
+    /// Consume a captured console and return `(stdout, stderr)`.
+    fn into_output(self) -> (String, String);
+
+    /// Write formatted clap help text to stdout.
+    fn help(&mut self, help: &super::clap::builder::StyledStr);
+
+    /// Render a clap argument parsing error to stderr.
+    fn argument_error(&mut self, error: &clap::Error);
+
+    /// The color capability of stdout, for help and listings.
+    fn stdout_colors(&self) -> Colors;
+
+    /// `text` muted for a styled stderr, such as a duration after a message.
+    fn muted(&self, text: &str) -> String;
+
+    /// Render a borderless, padded listing table to stdout.
+    fn listing(&mut self, headers: Vec<&str>, rows: impl IntoIterator<Item = Vec<Cell>>);
+
+    /// Script the prompts a command is expected to ask during a test.
+    fn expect_prompts(&mut self, expected: Vec<super::prompt::ExpectedPrompt>);
+
+    /// Any scripted prompts that were not asked or did not match.
+    fn unmet_prompts(&self) -> Vec<String>;
+}
+
+impl ConsoleInternals for Console {
+    fn terminal() -> Self {
         super::theme::install();
         Self::new(Output::Terminal)
     }
 
-    #[doc(hidden)]
-    pub fn captured() -> Self {
+    fn captured() -> Self {
         Self::new(Output::Captured {
             stdout: Vec::new(),
             stderr: Vec::new(),
         })
     }
 
-    /// A console whose stdout is closed, for the application's tests of a broken pipe.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_closed_stdout() -> Self {
+    fn with_closed_stdout() -> Self {
         Self::new(Output::ClosedStdout { stderr: Vec::new() })
     }
 
-    #[doc(hidden)]
-    pub const fn is_captured(&self) -> bool {
+    fn is_captured(&self) -> bool {
         !matches!(self.output, Output::Terminal)
     }
 
-    #[doc(hidden)]
-    pub fn into_output(self) -> (String, String) {
+    fn into_output(self) -> (String, String) {
         match self.output {
             Output::Captured { stdout, stderr } => (
                 String::from_utf8_lossy(&stdout).into_owned(),
@@ -150,6 +187,73 @@ impl Console {
         }
     }
 
+    fn help(&mut self, help: &super::clap::builder::StyledStr) {
+        let message = if self.stdout_colors() != Colors::Plain {
+            help.ansi().to_string()
+        } else {
+            help.to_string()
+        };
+
+        self.line(message.trim_end());
+    }
+
+    fn argument_error(&mut self, error: &clap::Error) {
+        self.error(super::arguments::parser_error(error));
+    }
+
+    fn stdout_colors(&self) -> Colors {
+        if self.is_captured() {
+            Colors::Plain
+        } else {
+            Colors::stdout()
+        }
+    }
+
+    fn muted(&self, text: &str) -> String {
+        Tone::Muted.paint(text, self.stderr_colors())
+    }
+
+    fn listing(&mut self, headers: Vec<&str>, rows: impl IntoIterator<Item = Vec<Cell>>) {
+        let muted = Tone::Muted.table(self.stdout_colors());
+        let mut table = Table::new();
+        table
+            .load_preset(NOTHING)
+            .force_no_tty()
+            .set_header(headers.into_iter().map(|header| Cell::new(header).fg(muted)));
+
+        if self.stdout_is_terminal() {
+            table
+                .set_content_arrangement(ContentArrangement::Dynamic)
+                .set_width(console::Term::stdout().size().1);
+        }
+        if self.stdout_colors() != Colors::Plain {
+            table.enforce_styling();
+        }
+
+        for row in rows {
+            table.add_row(row);
+        }
+        for column in table.column_iter_mut() {
+            column.set_padding((0, 2));
+        }
+        // The first column identifies each row, so narrow terminals wrap the others instead...
+        if let Some(column) = table.column_mut(0) {
+            column.set_constraint(comfy_table::ColumnConstraint::ContentWidth);
+        }
+
+        self.line(table.trim_fmt());
+    }
+
+    fn expect_prompts(&mut self, expected: Vec<super::prompt::ExpectedPrompt>) {
+        self.set_expected_prompts(expected);
+    }
+
+    fn unmet_prompts(&self) -> Vec<String> {
+        self.collect_unmet_prompts()
+    }
+}
+
+impl Console {
     pub(crate) const fn disable_interaction(&mut self) {
         self.no_interaction = true;
     }
@@ -278,17 +382,6 @@ impl Console {
         self.line(super::markup::render(message.as_ref(), self.stdout_colors()));
     }
 
-    #[doc(hidden)]
-    pub fn help(&mut self, help: &super::clap::builder::StyledStr) {
-        let message = if self.stdout_colors() != Colors::Plain {
-            help.ansi().to_string()
-        } else {
-            help.to_string()
-        };
-
-        self.line(message.trim_end());
-    }
-
     /// Write a blank line to stdout.
     ///
     /// ```no_run
@@ -348,11 +441,6 @@ impl Console {
     /// the command. Return an error or a non-zero status for that.
     pub fn error(&mut self, message: impl AsRef<str>) {
         self.message(Status::Error, message.as_ref());
-    }
-
-    #[doc(hidden)]
-    pub fn argument_error(&mut self, error: &clap::Error) {
-        self.error(super::arguments::parser_error(error));
     }
 
     /// Write a note to stderr: the title on one line and the message below it, marked like
@@ -416,16 +504,6 @@ impl Console {
         !self.is_captured() && io::stdout().is_terminal()
     }
 
-    /// The colors stdout supports, for help and listings.
-    #[doc(hidden)]
-    pub fn stdout_colors(&self) -> Colors {
-        if self.is_captured() {
-            Colors::Plain
-        } else {
-            Colors::stdout()
-        }
-    }
-
     fn stderr_colors(&self) -> Colors {
         if self.is_captured() {
             Colors::Plain
@@ -437,12 +515,6 @@ impl Console {
     /// Whether progress animates on stderr, rather than writing plain start and finish lines.
     pub(super) fn animates_progress(&self) -> bool {
         !self.is_quiet() && !self.no_interaction && self.stderr_colors() != Colors::Plain
-    }
-
-    /// `text` muted for a styled stderr, such as a duration after a message.
-    #[doc(hidden)]
-    pub fn muted(&self, text: &str) -> String {
-        Tone::Muted.paint(text, self.stderr_colors())
     }
 
     pub(super) fn write_status(&mut self, message: &str) -> io::Result<()> {
@@ -540,38 +612,6 @@ impl Console {
         }
 
         self.line(table.to_string());
-    }
-
-    #[doc(hidden)]
-    pub fn listing(&mut self, headers: Vec<&str>, rows: impl IntoIterator<Item = Vec<Cell>>) {
-        let muted = Tone::Muted.table(self.stdout_colors());
-        let mut table = Table::new();
-        table
-            .load_preset(NOTHING)
-            .force_no_tty()
-            .set_header(headers.into_iter().map(|header| Cell::new(header).fg(muted)));
-
-        if self.stdout_is_terminal() {
-            table
-                .set_content_arrangement(ContentArrangement::Dynamic)
-                .set_width(console::Term::stdout().size().1);
-        }
-        if self.stdout_colors() != Colors::Plain {
-            table.enforce_styling();
-        }
-
-        for row in rows {
-            table.add_row(row);
-        }
-        for column in table.column_iter_mut() {
-            column.set_padding((0, 2));
-        }
-        // The first column identifies each row, so narrow terminals wrap the others instead...
-        if let Some(column) = table.column_mut(0) {
-            column.set_constraint(comfy_table::ColumnConstraint::ContentWidth);
-        }
-
-        self.line(table.trim_fmt());
     }
 }
 

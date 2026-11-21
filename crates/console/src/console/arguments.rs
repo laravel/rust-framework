@@ -1,6 +1,7 @@
 //! The console's global options and its clap plumbing: parsing them across subcommands, keeping
 //! commands from redefining them, and rendering parse errors and help.
 
+use super::ConsoleInternals as _;
 use std::ffi::OsString;
 
 use clap::error::{ContextKind, ContextValue};

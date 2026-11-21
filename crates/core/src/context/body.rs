@@ -2,7 +2,8 @@ use std::panic::{self, AssertUnwindSafe};
 use std::pin::Pin;
 use std::task::{self, Poll};
 
-use axum::body::{Body, Bytes};
+use axum_core::body::Body;
+use bytes::Bytes;
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use tracing::Span;
 
@@ -37,9 +38,12 @@ impl InContext {
 
 impl HttpBody for InContext {
     type Data = Bytes;
-    type Error = axum::Error;
+    type Error = axum_core::Error;
 
-    fn poll_frame(self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut task::Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum_core::Error>>> {
         let this = self.get_mut();
 
         let frame = {
@@ -51,13 +55,13 @@ impl HttpBody for InContext {
                     this.body = Body::empty();
                     this.context.report(crate::exceptions::panic::into_error(&*panicked));
 
-                    Poll::Ready(Some(Err(axum::Error::new("the response's body panicked"))))
+                    Poll::Ready(Some(Err(axum_core::Error::new("the response's body panicked"))))
                 })
             })
         };
 
         if frame.is_pending() && this.cut_off.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(Some(Err(axum::Error::new(
+            return Poll::Ready(Some(Err(axum_core::Error::new(
                 "the server stopped before the response was sent",
             ))));
         }

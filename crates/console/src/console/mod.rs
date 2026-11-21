@@ -31,9 +31,9 @@ mod verbosity;
 pub use arguments::is_global_option;
 use color::Colors;
 pub use markup::escape_markup;
-pub use output::Console;
 #[doc(hidden)]
 pub use output::OutputClosed;
+pub use output::{Console, ConsoleInternals};
 pub use progress::{Progress, ProgressGroup, ProgressUpdate};
 #[doc(hidden)]
 pub use prompt::{Answer, ChoiceAnswer, ExpectedPrompt};
@@ -369,33 +369,6 @@ impl Commands {
         self
     }
 
-    #[doc(hidden)]
-    pub fn definition(&self) -> clap::Command {
-        let colors = Colors::stdout();
-        let heading = clap::builder::styling::Style::new().bold();
-        let styles = clap::builder::Styles::styled()
-            .header(heading)
-            .usage(heading)
-            .literal(Tone::Accent.clap(colors))
-            .placeholder(Tone::Muted.clap(colors))
-            .valid(Tone::Accent.clap(colors))
-            .invalid(Tone::Warning.clap(colors))
-            .error(Tone::Error.clap(colors));
-
-        clap::Command::new("app")
-            .display_name("Laravel for Rust")
-            .version(crate::VERSION)
-            .styles(styles)
-            .help_template(format!(
-                "{{name}} {{version}}\n\n{{usage-heading}} {{usage}}\n\n{heading}Options:{heading:#}\n{{options}}{{after-help}}"
-            ))
-            .after_help(self.listing())
-            .disable_help_subcommand(true)
-            .subcommand_required(true)
-            .args(arguments::global_options())
-            .subcommands(self.registered.values().map(|command| command.definition.clone()))
-    }
-
     fn listing(&self) -> clap::builder::StyledStr {
         let mut commands: Vec<_> = self
             .registered
@@ -441,9 +414,63 @@ impl Commands {
 
         listing.into()
     }
+}
 
-    #[doc(hidden)]
-    pub fn validate(&self) -> Result<(), String> {
+/// What Laravel's own crates validate and execute on [`Commands`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait CommandsInternals {
+    /// Build the root `clap::Command` definition for the application's registered commands.
+    fn definition(&self) -> clap::Command;
+
+    /// Validate all registered commands for conflicts and invalid clap definitions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error describing the first conflict or invalid command definition.
+    fn validate(&self) -> Result<(), String>;
+
+    /// Parse `arguments` and execute the matched command.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the command returns an error.
+    fn run(
+        &self,
+        program: OsString,
+        arguments: Vec<OsString>,
+        console: &mut Console,
+    ) -> impl Future<Output = Result<u8>> + Send;
+}
+
+impl CommandsInternals for Commands {
+    fn definition(&self) -> clap::Command {
+        let colors = Colors::stdout();
+        let heading = clap::builder::styling::Style::new().bold();
+        let styles = clap::builder::Styles::styled()
+            .header(heading)
+            .usage(heading)
+            .literal(Tone::Accent.clap(colors))
+            .placeholder(Tone::Muted.clap(colors))
+            .valid(Tone::Accent.clap(colors))
+            .invalid(Tone::Warning.clap(colors))
+            .error(Tone::Error.clap(colors));
+
+        clap::Command::new("app")
+            .display_name("Laravel for Rust")
+            .version(crate::VERSION)
+            .styles(styles)
+            .help_template(format!(
+                "{{name}} {{version}}\n\n{{usage-heading}} {{usage}}\n\n{heading}Options:{heading:#}\n{{options}}{{after-help}}"
+            ))
+            .after_help(self.listing())
+            .disable_help_subcommand(true)
+            .subcommand_required(true)
+            .args(arguments::global_options())
+            .subcommands(self.registered.values().map(|command| command.definition.clone()))
+    }
+
+    fn validate(&self) -> Result<(), String> {
         if let Some(conflict) = self.conflicts.first() {
             return Err(conflict.clone());
         }
@@ -473,8 +500,7 @@ impl Commands {
         catch_quietly(|| self.definition().debug_assert())
     }
 
-    #[doc(hidden)]
-    pub async fn run(&self, program: OsString, arguments: Vec<OsString>, console: &mut Console) -> Result<u8> {
+    async fn run(&self, program: OsString, arguments: Vec<OsString>, console: &mut Console) -> Result<u8> {
         let definition = self.definition();
         let mut root = arguments::with_local_verbosity(definition.clone());
         let input: Vec<_> = std::iter::once(program).chain(arguments).collect();

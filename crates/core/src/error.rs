@@ -167,23 +167,6 @@ impl Error {
         self.status
     }
 
-    /// The error's message without the [context](Self::context) added to it.
-    /// Whether `abort` or one of its relatives created the error, as an HTTP error for the user.
-    #[doc(hidden)]
-    pub fn is_abort(&self) -> bool {
-        self.inner.is::<HttpError>()
-    }
-
-    #[doc(hidden)]
-    pub fn without_context(&self) -> &anyhow::Error {
-        &self.inner
-    }
-
-    #[doc(hidden)]
-    pub fn headers(&self) -> Option<&HeaderMap> {
-        self.headers.as_deref()
-    }
-
     /// The error's diagnostic type name as it was converted. An error from
     /// anyhow is an `anyhow::Error`. As with [`std::any::type_name`], the exact
     /// spelling can change between Rust versions. Use [`Self::is`] to check the type.
@@ -255,17 +238,6 @@ impl Error {
         self
     }
 
-    /// The error, with context, as a startup failure: a server error without
-    /// headers, whatever its status.
-    #[doc(hidden)]
-    pub fn for_boot(self, context: impl fmt::Display) -> Self {
-        let mut error = self.context(context);
-        error.status = Some(StatusCode::INTERNAL_SERVER_ERROR);
-        error.headers = None;
-
-        error
-    }
-
     /// Where the error originated: the `?` that converted it, or the call
     /// to [`abort`] or [`Error::new`]. Views that fail to render point to their creation,
     /// and missing handler dependencies point to the route registration.
@@ -285,22 +257,6 @@ impl Error {
         self
     }
 
-    /// Marks the error's message as stating its causes, so `{:#}` doesn't repeat them.
-    #[cfg(feature = "database")]
-    #[doc(hidden)]
-    pub fn stating_its_causes(mut self) -> Self {
-        self.states_its_causes = true;
-        self
-    }
-
-    #[doc(hidden)]
-    pub fn without_location(mut self) -> Self {
-        self.location = None;
-        self.trace = None;
-
-        self
-    }
-
     /// The backtrace captured where the wrapped error was created, when the `RUST_BACKTRACE` or
     /// `RUST_LIB_BACKTRACE` environment variable enables backtraces.
     #[must_use]
@@ -308,6 +264,83 @@ impl Error {
         let backtrace = self.inner.backtrace();
 
         (backtrace.status() == BacktraceStatus::Captured).then_some(backtrace)
+    }
+}
+
+/// What Laravel's own crates read from and configure on an [`Error`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait ErrorInternals: Sized {
+    /// Whether `abort` or one of its relatives created the error, as an HTTP error for the user.
+    fn is_abort(&self) -> bool;
+
+    /// The error's inner `anyhow::Error`, without any [context](Error::context) added to it.
+    fn without_context(&self) -> &anyhow::Error;
+
+    /// Any response headers attached to the error.
+    fn headers(&self) -> Option<&HeaderMap>;
+
+    /// The error, with context, as a startup failure: a server error without headers, whatever its status.
+    #[must_use]
+    fn for_boot(self, context: impl fmt::Display) -> Self;
+
+    /// Marks the error's message as stating its causes, so `{:#}` doesn't repeat them.
+    #[cfg(feature = "database")]
+    #[must_use]
+    fn stating_its_causes(self) -> Self;
+
+    /// Clears the error's recorded call site and backtrace.
+    #[must_use]
+    fn without_location(self) -> Self;
+
+    /// An error that was boxed, such as by a prop callback, named by the type it had before it was boxed.
+    #[cfg(feature = "inertia")]
+    fn from_boxed(error: Box<dyn StdError + Send + Sync>, type_name: &'static str) -> Self;
+}
+
+impl ErrorInternals for Error {
+    fn is_abort(&self) -> bool {
+        self.inner.is::<HttpError>()
+    }
+
+    fn without_context(&self) -> &anyhow::Error {
+        &self.inner
+    }
+
+    fn headers(&self) -> Option<&HeaderMap> {
+        self.headers.as_deref()
+    }
+
+    fn for_boot(self, context: impl fmt::Display) -> Self {
+        let mut error = self.context(context);
+        error.status = Some(StatusCode::INTERNAL_SERVER_ERROR);
+        error.headers = None;
+
+        error
+    }
+
+    #[cfg(feature = "database")]
+    fn stating_its_causes(mut self) -> Self {
+        self.states_its_causes = true;
+        self
+    }
+
+    fn without_location(mut self) -> Self {
+        self.location = None;
+        self.trace = None;
+
+        self
+    }
+
+    #[cfg(feature = "inertia")]
+    fn from_boxed(error: Box<dyn StdError + Send + Sync>, type_name: &'static str) -> Self {
+        match error.downcast::<Boxed>() {
+            Ok(boxed) => boxed.0,
+            Err(error) => Self {
+                type_name,
+                ..Self::from_error(anyhow::Error::from_boxed(error)).without_location()
+            },
+        }
     }
 }
 
@@ -329,22 +362,6 @@ where
 impl From<Error> for Box<dyn StdError + Send + Sync> {
     fn from(error: Error) -> Self {
         Box::new(Boxed(error))
-    }
-}
-
-#[cfg(feature = "inertia")]
-impl Error {
-    /// An error that was boxed, such as by a prop callback, named by the
-    /// type it had before it was boxed.
-    #[doc(hidden)]
-    pub fn from_boxed(error: Box<dyn StdError + Send + Sync>, type_name: &'static str) -> Self {
-        match error.downcast::<Boxed>() {
-            Ok(boxed) => boxed.0,
-            Err(error) => Self {
-                type_name,
-                ..Self::from_error(anyhow::Error::from_boxed(error)).without_location()
-            },
-        }
     }
 }
 

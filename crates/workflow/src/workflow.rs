@@ -7,6 +7,8 @@ use serde::Serialize;
 
 use crate::Result;
 use crate::config::workflow::{StoreConfig, Workflow as WorkflowConfig};
+#[cfg(feature = "database")]
+use crate::container::ContainerInternals as _;
 use crate::container::{Container, Services};
 use crate::context::{Context, Internals};
 
@@ -394,6 +396,11 @@ pub struct Manager {
 }
 
 impl Manager {
+    /// Build the workflow manager from configuration and registered drivers.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `config.default` isn't present in `config.stores`.
     pub fn new(config: &WorkflowConfig, drivers: Factories, services: Container) -> Self {
         Self {
             name: config.default.clone(),
@@ -408,6 +415,11 @@ impl Manager {
         }
     }
 
+    /// Resolve the application's registered workflow manager.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the application wasn't built with a workflow manager instance.
     pub fn of(services: &Services) -> Arc<Self> {
         services
             .built()
@@ -415,6 +427,10 @@ impl Manager {
     }
 
     /// The default store. The first call creates it, and later calls share it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when building the store's driver fails.
     pub fn store(&self) -> Result<Arc<dyn ErasedStore>> {
         if let Some(store) = &*self.store.lock().unwrap_or_else(PoisonError::into_inner) {
             return Ok(Arc::clone(store));

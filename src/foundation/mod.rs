@@ -22,6 +22,9 @@ mod provider;
 mod providers;
 pub(crate) use laravel_core::foundation::{shutdown, telemetry};
 
+use crate::cache::ManagerInternals as _;
+use crate::console::ConsoleInternals as _;
+use crate::schedule::ScheduleInternals as _;
 use std::future::Future;
 use std::path::Path;
 use std::process::ExitCode;
@@ -39,7 +42,7 @@ pub(crate) use self::shutdown::Shutdown;
 use crate::cache::CacheManager;
 use crate::clock::Clock;
 use crate::config::{Config, Env, InvalidEnv};
-use crate::console::Commands;
+use crate::console::{Commands, CommandsInternals as _};
 use crate::container::{CallbackResult, Container, Inject, Registrar, Services};
 use crate::context::{App, Context, Internals};
 use crate::crypt::{Cipher, Encrypter, KeyError};
@@ -48,11 +51,11 @@ use crate::event::Dispatcher;
 use crate::exceptions::{ExceptionHandler, Exceptions, ResponseBoundary};
 use crate::head::HeadConfig;
 use crate::http::MiddlewareConfig;
+use crate::queue::ManagerInternals as _;
 use crate::routing::assets::Assets;
 use crate::routing::{RouteTable, Routing, table};
 use crate::schedule::Schedule;
 use crate::task::Ticks;
-use crate::type_map::TypeMap;
 use crate::view::ViewConfig;
 
 /// A built application: its configuration, services, routes, and providers. Clones share them.
@@ -467,7 +470,7 @@ impl ApplicationBuilder {
     /// Application::configure().with_events(|events, _| { events.listen(record); });
     /// ```
     pub fn with_events(self, configure: impl FnOnce(&mut Dispatcher, &Config) + 'static) -> Self {
-        self.registration(|app, config| configure(&mut app.events, config))
+        self.registration(|app, config| configure(app.events(), config))
     }
 
     /// Register the application's [session guard](crate::auth::AuthConfig), which logs users in
@@ -496,7 +499,7 @@ impl ApplicationBuilder {
     /// });
     /// ```
     pub fn with_auth(self, configure: impl FnOnce(&mut crate::auth::AuthConfig, &Config) + 'static) -> Self {
-        self.registration(|app, config| configure(&mut app.auth, config))
+        self.registration(|app, config| configure(app.auth(), config))
     }
 
     /// Validate shared services and initialize integrations when the
@@ -534,7 +537,7 @@ impl ApplicationBuilder {
     /// every service provider has added its routes. It receives the final
     /// config, so it can decide which routes to add.
     pub fn with_routing(self, configure: impl FnOnce(&mut Routing, &Config) + 'static) -> Self {
-        self.registration(|app, config| configure(&mut app.routing, config))
+        self.registration(|app, config| configure(app.routing(), config))
     }
 
     /// Configure global middleware and the `web` and `api` groups. The callback
@@ -563,27 +566,27 @@ impl ApplicationBuilder {
     ///     # ;
     /// ```
     pub fn with_middleware(self, configure: impl FnOnce(&mut MiddlewareConfig, &Config) + 'static) -> Self {
-        self.registration(|app, config| configure(&mut app.middleware, config))
+        self.registration(|app, config| configure(app.middleware(), config))
     }
 
     /// Send log events to any `tracing` layer, such as Sentry's, alongside the
     /// configured channels. The callback runs after every service provider has
     /// added its own layers, and it receives the final config.
     pub fn with_logging(self, configure: impl FnOnce(&mut LogLayers, &Config) + 'static) -> Self {
-        self.registration(|app, config| configure(&mut app.logging, config))
+        self.registration(|app, config| configure(app.logging(), config))
     }
 
     /// Configure views: template engines, namespaces, and data shared with
     /// every view. The callback runs after every service provider's registrations.
     pub fn with_views(self, configure: impl FnOnce(&mut ViewConfig, &Config) + 'static) -> Self {
-        self.registration(|app, config| configure(&mut app.views, config))
+        self.registration(|app, config| configure(app.views(), config))
     }
 
     /// Configure how errors are reported and rendered. The callback runs after
     /// every service provider's registrations and receives the final config.
     /// Its statuses and renderers replace a package's.
     pub fn with_exceptions(self, configure: impl FnOnce(&mut Exceptions, &Config) + 'static) -> Self {
-        self.registration(|app, config| configure(&mut app.exceptions, config))
+        self.registration(|app, config| configure(app.exceptions(), config))
     }
 
     /// Configure the document head: defaults for every page and metadata for error pages. The
@@ -605,14 +608,14 @@ impl ApplicationBuilder {
     ///     # ;
     /// ```
     pub fn with_head(self, configure: impl FnOnce(&mut HeadConfig, &Config) + 'static) -> Self {
-        self.registration(|app, config| configure(&mut app.head, config))
+        self.registration(|app, config| configure(app.head(), config))
     }
 
     /// Register console commands with the final configuration. The callback runs after every
     /// service provider's [`register`](ServiceProvider::register) hook, so the
     /// application's commands replace package commands with the same name.
     pub fn with_commands(self, configure: impl FnOnce(&mut Commands, &Config) + 'static) -> Self {
-        self.registration(|app, config| configure(&mut app.commands, config))
+        self.registration(|app, config| configure(app.commands(), config))
     }
 
     /// Add seeders that `db:seed` can run by name, with the final configuration. Applications
@@ -625,7 +628,7 @@ impl ApplicationBuilder {
     /// ```
     #[cfg(feature = "database")]
     pub fn with_seeders(self, configure: impl FnOnce(&mut crate::db::Seeders, &Config) + 'static) -> Self {
-        self.registration(|app, config| configure(&mut app.seeders, config))
+        self.registration(|app, config| configure(app.seeders(), config))
     }
 
     /// Append scheduled tasks after every provider's and the application's
@@ -639,7 +642,7 @@ impl ApplicationBuilder {
     /// });
     /// ```
     pub fn with_schedule(self, configure: impl FnOnce(&mut Schedule, &Config) + 'static) -> Self {
-        self.registration(|app, config| configure(&mut app.schedule, config))
+        self.registration(|app, config| configure(app.schedule(), config))
     }
 
     /// Add ticks, which repeat while the application serves. The callback runs after
@@ -653,7 +656,7 @@ impl ApplicationBuilder {
     /// });
     /// ```
     pub fn with_ticks(self, configure: impl FnOnce(&mut Ticks, &Config) + 'static) -> Self {
-        self.registration(|app, config| configure(&mut app.ticks, config))
+        self.registration(|app, config| configure(app.ticks(), config))
     }
 
     /// Register the application's migrations. The `migrate` commands run them, and every
@@ -665,7 +668,7 @@ impl ApplicationBuilder {
     #[cfg(feature = "database")]
     pub fn with_migrations(self, migrations: crate::db::Migrations) -> Self {
         self.registration(|app, _| {
-            app.migrations.add(migrations);
+            app.migrations().add(migrations);
         })
     }
 
@@ -928,12 +931,12 @@ fn register(
     }
     registrar.provider(None);
     registrar.discover_services("app");
-    registrar.events.discover("app");
-    registrar.auth.discover("app");
-    registrar.commands.discover("app");
-    registrar.schedule.discover("app", config);
+    registrar.events().discover("app");
+    registrar.auth().discover("app");
+    registrar.commands().discover("app");
+    registrar.schedule().discover("app", config);
     #[cfg(feature = "database")]
-    registrar.seeders.discover("app");
+    registrar.seeders().discover("app");
     for register in registrations {
         register(&mut registrar, config);
     }
@@ -943,7 +946,8 @@ fn register(
         )));
     }
 
-    let (auth, auth_problems) = std::mem::take(&mut registrar.auth)
+    let (auth, auth_problems) = registrar
+        .take_extension::<crate::auth::AuthConfig>()
         .finish()
         .map_err(StartupError::Auth)?;
     let auth_pages = auth.pages;
@@ -953,38 +957,44 @@ fn register(
 
     #[cfg(feature = "database")]
     crate::session::database::validate(&config.session).map_err(|error| StartupError::Session(error.to_string()))?;
-    std::mem::take(&mut registrar.sessions)
+    registrar
+        .take_extension::<crate::session::Drivers>()
         .register(&mut registrar.services)
         .map_err(|error| StartupError::Session(error.to_string()))?;
-    std::mem::take(&mut registrar.features)
+    registrar
+        .take_extension::<crate::feature::Drivers>()
         .register(&mut registrar.services)
         .map_err(|error| StartupError::Features(error.to_string()))?;
-    let cache_drivers = std::mem::take(&mut registrar.cache)
+    let cache_drivers = registrar
+        .take_extension::<crate::cache::Drivers>()
         .register(&registrar.services)
         .map_err(|error| StartupError::Cache(error.to_string()))?;
-    let queue_drivers = std::mem::take(&mut registrar.queue)
+    let queue_drivers = registrar
+        .take_extension::<crate::queue::Drivers>()
         .register(&registrar.services)
         .map_err(StartupError::Queue)?;
     crate::queue::validate(&config.queue).map_err(StartupError::Queue)?;
-    let workflow_drivers = std::mem::take(&mut registrar.workflow)
+    let workflow_drivers = registrar
+        .take_extension::<crate::workflow::Drivers>()
         .register(config)
         .map_err(StartupError::Workflow)?;
     crate::broadcast::validate(config).map_err(StartupError::Broadcast)?;
-    let mail_drivers = std::mem::take(&mut registrar.mail)
+    let mail_drivers = registrar
+        .take_extension::<crate::mail::Drivers>()
         .register(config)
         .map_err(StartupError::Mail)?;
     crate::sms::validate(config).map_err(StartupError::Sms)?;
     crate::hash::valid_rounds(config.hashing.rounds).map_err(StartupError::Hashing)?;
 
-    registrar.commands.validate().map_err(StartupError::Commands)?;
-    let schedule = std::mem::take(&mut registrar.schedule);
+    registrar.commands().validate().map_err(StartupError::Commands)?;
+    let schedule: Schedule = registrar.take_extension();
     registrar.instance(schedule);
-    registrar.ticks.validate().map_err(StartupError::Ticks)?;
-    let ticks = std::mem::take(&mut registrar.ticks);
+    registrar.ticks().validate().map_err(StartupError::Ticks)?;
+    let ticks: Ticks = registrar.take_extension();
     registrar.instance(ticks);
     #[cfg(feature = "database")]
     {
-        let migrations = std::mem::take(&mut registrar.migrations);
+        let migrations: crate::db::Migrations = registrar.take_extension();
         migrations.validate().map_err(StartupError::Migrations)?;
         registrar.instance(migrations);
         let refreshes = registrar.is_bound::<crate::db::migrations::refresh::RefreshDatabase>();
@@ -994,7 +1004,7 @@ fn register(
         if !refreshes && registrar.is_bound::<crate::db::seeders::SeedOnce>() {
             return Err(StartupError::SeedOnce);
         }
-        let seeders = std::mem::take(&mut registrar.seeders);
+        let seeders: crate::db::seeders::Seeders = registrar.take_extension();
         seeders.validate().map_err(StartupError::Seeders)?;
         registrar.instance(seeders);
     }
@@ -1020,7 +1030,7 @@ fn assemble(
     dotenv: DotEnv,
 ) -> Result<Application, StartupError> {
     let Registered {
-        registrar,
+        mut registrar,
         auth_pages,
         mut auth_problems,
         cache,
@@ -1029,15 +1039,16 @@ fn assemble(
         workflow,
     } = registered;
     let queue_bound = registrar.is_bound::<crate::queue::QueueManager>();
+    let middleware: MiddlewareConfig = registrar.take_extension();
+    let mut routing: Routing = registrar.take_extension();
+    let views: ViewConfig = registrar.take_required_extension();
+    let log_layers: LogLayers = registrar.take_extension();
+    let exceptions: Exceptions = registrar.take_extension();
+    let head: HeadConfig = registrar.take_extension();
+    let commands: Commands = registrar.take_extension();
     let Registrar {
         services: crate::container::Bindings { bindings, .. },
-        middleware,
-        mut routing,
-        views,
-        logging: log_layers,
-        exceptions,
-        head,
-        commands,
+        mut parts,
         ..
     } = registrar;
     let views = views.build(&config);
@@ -1049,7 +1060,6 @@ fn assemble(
     let health_path = routing.health.clone();
     let assets = Arc::new(Assets::new(std::mem::take(&mut routing.assets), config.app.debug));
     crate::storage::web::validate(&config.filesystems).map_err(StartupError::Routes)?;
-    routing.routes(crate::workflow::routes);
     let files = routing.collect();
     let serving = table::Serving {
         boundary: &|route| route.route_layer(boundary.clone()),
@@ -1073,24 +1083,12 @@ fn assemble(
     auth_problems.extend(auth_pages.check_routes(&table));
 
     let shared = Arc::new_cyclic(|shared| {
-        let mut parts = TypeMap::default();
         parts.insert(commands);
         parts.insert(table);
         parts.insert(Boot::new(Weak::clone(shared), providers, booted));
         parts.insert(views);
         parts.insert_shared(assets);
         parts.insert(head);
-        parts.insert(crate::process::Fakes::default());
-        parts.insert(crate::http::client::Fakes::default());
-        parts.insert(crate::broadcast::Fakes::default());
-        parts.insert(crate::feature::Fakes::default());
-        parts.insert(crate::sms::Fakes::default());
-        parts.insert(crate::notification::Fakes::default());
-        parts.insert(crate::workflow::Fakes::default());
-        parts.insert(crate::auth::social::Fakes::default());
-        #[cfg(feature = "database")]
-        parts.insert(crate::model::Factories::default());
-        parts.insert(laravel_core::event::Dispatch(crate::event::dispatch_erased_event));
         parts.insert(AuthProblems(auth_problems));
 
         App {

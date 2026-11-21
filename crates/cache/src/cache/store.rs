@@ -405,6 +405,11 @@ fn locks_unsupported() -> Error {
     crate::error::fail("this cache store doesn't support locks")
 }
 
+/// Parse `value` as an `i64` and add `by`.
+///
+/// # Errors
+///
+/// Fails when `value` isn't an integer or adding `by` overflows `i64`.
 pub fn add_to_integer(key: &str, value: &str, by: i64) -> Result<i64> {
     let Ok(current) = value.parse::<i64>() else {
         return Err(not_an_integer(key));

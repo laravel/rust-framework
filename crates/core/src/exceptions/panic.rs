@@ -8,7 +8,7 @@ use std::sync::Once;
 use futures_util::FutureExt;
 use http::StatusCode;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorInternals as _, Result};
 
 thread_local! {
     /// The latest panic on this thread: where it happened, and its message.

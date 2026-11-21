@@ -22,7 +22,7 @@
 //! configuration, clusters, pipelines, scripts, and pub/sub.
 
 #[doc(inline)]
-pub use laravel_core::redis::{
+pub use laravel_redis::redis::{
     Commands, Connection, Message, PendingCommand, PendingScript, RedisManager, Subscription, client, connection,
     default_connection, manager,
 };

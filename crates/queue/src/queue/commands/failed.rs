@@ -1,3 +1,4 @@
+use crate::console::ConsoleInternals as _;
 use std::time::Duration;
 
 use comfy_table::Cell;

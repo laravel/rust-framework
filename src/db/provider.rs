@@ -2,6 +2,7 @@
 
 use super::{DatabaseManager, Migrations, migrations, seeders};
 use crate::Result;
+use crate::container::ContainerInternals as _;
 use crate::container::Registrar;
 use crate::foundation::ServiceProvider;
 
@@ -13,6 +14,7 @@ impl ServiceProvider for DatabaseServiceProvider {
             &app.config().database,
             &app.config().app.base_path,
         ));
+        app.part(crate::model::Factories::default());
     }
 
     async fn boot(&self, app: &crate::container::Container) -> Result<()> {

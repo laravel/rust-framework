@@ -10,6 +10,7 @@ mod jinja;
 pub mod reload;
 mod routes;
 
+use crate::session::SessionInternals as _;
 use std::borrow::Cow;
 use std::panic::Location;
 use std::sync::{Arc, Mutex, PoisonError};

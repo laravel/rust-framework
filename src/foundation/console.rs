@@ -1,3 +1,4 @@
+use crate::console::ConsoleInternals as _;
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -5,9 +6,10 @@ use std::sync::Arc;
 
 use super::{Application, LoggingError, shutdown_signal};
 use crate::config::dotenv;
-use crate::console::Console;
 use crate::console::markup::clean;
+use crate::console::{CommandsInternals as _, Console};
 use crate::context::{App, Context, Internals};
+use crate::error::ErrorInternals as _;
 use crate::exceptions::panic;
 use futures_util::{FutureExt, future::FusedFuture};
 

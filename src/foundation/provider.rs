@@ -173,6 +173,11 @@ pub(super) fn framework() -> Providers {
     providers.add(crate::feature::FeatureServiceProvider);
     providers.add(super::providers::StorageServiceProvider);
     providers.add(super::providers::ClientServiceProvider);
+    providers.add(super::providers::AuthServiceProvider);
+    providers.add(super::providers::EventsServiceProvider);
+    providers.add(super::providers::NotificationsServiceProvider);
+    providers.add(super::providers::WorkflowServiceProvider);
+    providers.add(super::providers::ScheduleServiceProvider);
     providers
 }
 
@@ -222,7 +227,7 @@ mod tests {
 
     use super::*;
     use crate::Application;
-    use crate::console::{Console, clap};
+    use crate::console::{Console, ConsoleInternals as _, clap};
     use crate::container::Inject;
     use crate::testing::MakesConsoleRequests;
 

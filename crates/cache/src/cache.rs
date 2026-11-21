@@ -23,6 +23,8 @@ use serde::de::DeserializeOwned;
 
 use crate::Result;
 use crate::config::cache::{Cache as CacheConfig, StoreConfig};
+#[cfg(feature = "redis")]
+use crate::container::ContainerInternals as _;
 use crate::container::{Container, Inject};
 
 #[doc(hidden)]
@@ -68,9 +70,28 @@ impl Slot {
     }
 }
 
-impl CacheManager {
-    #[doc(hidden)]
-    pub fn new(
+/// What Laravel's own crates construct and validate on [`CacheManager`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait ManagerInternals: Sized {
+    /// Build a cache manager from configuration, registered drivers, and the container.
+    fn new(
+        config: &CacheConfig,
+        drivers: Factories,
+        services: Container,
+        database: Option<DatabaseStoreFactory>,
+    ) -> Self;
+
+    /// Check that the configured default cache store is defined.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `config.cache.default` isn't defined.
+    fn check_default_store(&self) -> Result<()>;
+}
+
+impl ManagerInternals for CacheManager {
+    fn new(
         config: &CacheConfig,
         drivers: Factories,
         services: Container,
@@ -92,6 +113,26 @@ impl CacheManager {
         }
     }
 
+    fn check_default_store(&self) -> Result<()> {
+        let defined = self
+            .stores
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&self.default);
+        if defined {
+            return Ok(());
+        }
+
+        let message = match self.default.as_str() {
+            "array" => "default cache store `array` isn't defined; use `memory` for the in-memory store".to_owned(),
+            name => format!("default cache store `{name}` isn't defined"),
+        };
+
+        Err(crate::error::fail(message))
+    }
+}
+
+impl CacheManager {
     /// A store by name. The first lookup creates the store, and later lookups share it.
     ///
     /// ```no_run
@@ -158,25 +199,6 @@ impl CacheManager {
             .keys()
             .cloned()
             .collect()
-    }
-
-    #[doc(hidden)]
-    pub fn check_default_store(&self) -> Result<()> {
-        let defined = self
-            .stores
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains_key(&self.default);
-        if defined {
-            return Ok(());
-        }
-
-        let message = match self.default.as_str() {
-            "array" => "default cache store `array` isn't defined; use `memory` for the in-memory store".to_owned(),
-            name => format!("default cache store `{name}` isn't defined"),
-        };
-
-        Err(crate::error::fail(message))
     }
 
     /// Adds a store under `name`, or replaces the store with that name. Repositories already

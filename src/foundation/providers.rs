@@ -23,6 +23,50 @@ pub(crate) struct ClientServiceProvider;
 impl ServiceProvider for ClientServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.instance(Client::new());
+        app.part(crate::http::client::Fakes::default());
+    }
+}
+
+pub(crate) struct EventsServiceProvider;
+
+impl ServiceProvider for EventsServiceProvider {
+    fn register(&self, app: &mut Registrar) {
+        app.part(crate::broadcast::Fakes::default());
+        app.part(laravel_core::event::Dispatch(crate::event::dispatch_erased_event));
+    }
+}
+
+pub(crate) struct NotificationsServiceProvider;
+
+impl ServiceProvider for NotificationsServiceProvider {
+    fn register(&self, app: &mut Registrar) {
+        app.part(crate::sms::Fakes::default());
+        app.part(crate::notification::Fakes::default());
+    }
+}
+
+pub(crate) struct WorkflowServiceProvider;
+
+impl ServiceProvider for WorkflowServiceProvider {
+    fn register(&self, app: &mut Registrar) {
+        app.part(crate::workflow::Fakes::default());
+        app.routing().routes(crate::workflow::routes);
+    }
+}
+
+pub(crate) struct ScheduleServiceProvider;
+
+impl ServiceProvider for ScheduleServiceProvider {
+    fn register(&self, app: &mut Registrar) {
+        app.part(crate::process::Fakes::default());
+    }
+}
+
+pub(crate) struct AuthServiceProvider;
+
+impl ServiceProvider for AuthServiceProvider {
+    fn register(&self, app: &mut Registrar) {
+        app.part(crate::auth::social::Fakes::default());
     }
 }
 

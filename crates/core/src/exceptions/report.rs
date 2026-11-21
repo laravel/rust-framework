@@ -4,8 +4,8 @@
 use std::error::Error as StdError;
 use std::sync::Arc;
 
-use axum::body::Body;
-use axum::response::{IntoResponse, Response};
+use axum_core::body::Body;
+use axum_core::response::{IntoResponse, Response};
 use http::StatusCode;
 
 use super::panic;

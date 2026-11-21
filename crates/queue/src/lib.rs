@@ -28,3 +28,6 @@ pub use laravel_database::db;
 pub use laravel_database::model;
 #[doc(hidden)]
 pub use laravel_database::pagination;
+#[cfg(feature = "redis")]
+#[doc(hidden)]
+pub use laravel_redis::redis;

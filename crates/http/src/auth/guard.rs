@@ -1,3 +1,4 @@
+use crate::session::SessionInternals as _;
 use std::fmt;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

@@ -1,3 +1,4 @@
+use super::ConsoleInternals as _;
 use std::collections::{HashSet, VecDeque};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};

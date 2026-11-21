@@ -51,12 +51,13 @@ Cargo compiles crates that don't depend on each other at the same time, which is
 | Crate | Holds | Builds after |
 | --- | --- | --- |
 | `laravel-rust-core` | Configuration, the container, the context, errors, hashing, encryption, time, and the types the other crates share | |
+| `laravel-rust-redis` | Named Redis connections, commands, pipelines, and pub/sub | core |
 | `laravel-rust-console` | Console commands, output, and prompts | core |
-| `laravel-rust-cache` | The cache and rate limiting | core |
+| `laravel-rust-cache` | The cache and rate limiting | core, redis |
 | `laravel-rust-client` | The HTTP client | core |
 | `laravel-rust-database` | Connections, the query builder, the schema builder, migrations, models, and pagination | core |
-| `laravel-rust-http` | Requests, responses, routing, validation, sessions, views, authentication, and file storage | core, cache, client |
-| `laravel-rust-queue` | Jobs, the queue drivers, the worker, batches, and chains | console, cache, client, database |
+| `laravel-rust-http` | Requests, responses, routing, validation, sessions, views, authentication, and file storage | core, redis, cache, client |
+| `laravel-rust-queue` | Jobs, the queue drivers, the worker, batches, and chains | console, redis, cache, client, database |
 | `laravel-rust-events` | Events, listeners, and broadcasting | database, http, queue |
 | `laravel-rust-notifications` | Mail, notifications, SMS, and Slack | http, queue |
 | `laravel-rust-workflow` | Workflows | console, database, http, queue |
@@ -96,7 +97,7 @@ An item's visibility says who may use it:
 
 - `laravel`'s API is what the modules in `src/` name. Each module lists the items it re-exports from an internal crate, as `src/context.rs` does with `pub use laravel_core::context::{Context, add, get, …};`. To make an item public, add its name to that list. The `pub(crate) use laravel_core::context::*;` line beside the list gives the root package the module's other items.
 - In an internal crate, `pub` means that another crate of the framework uses the item, and `pub(crate)` means that only its own crate does. Neither makes the item part of `laravel`'s API.
-- When `laravel` exports a type and only the framework's crates may call some of its methods, put those methods in a trait that `laravel` doesn't export. `Context` does so with `context::Internals`, which holds `config`, `services`, and `expect`. An application can't import the trait, so it can't call the methods. Framework code imports it with `use crate::context::{Context, Internals};`.
+- When `laravel` exports a type and only the framework's crates may call some of its methods, put those methods in a trait that `laravel` doesn't export. `Context` does so with `context::Internals`, `Error` with `error::ErrorInternals`, `Embedded` with `embed::Internals`, `Commands` with `console::CommandsInternals`, and `QueueManager` with `queue::ManagerInternals`. An application can't import those traits, so it can't call the methods. Framework code imports them with `use crate::context::{Context, Internals};` or `use crate::error::ErrorInternals as _;`.
 - Mark a `pub` field, or a method that can't move to such a trait, as `#[doc(hidden)]`. An application can still use a hidden member, so keep them few. `FRAMEWORK_ONLY_MEMBERS` in `tests/workspace_layout.rs` holds each crate's count, and the test fails when a count goes up. A member that a macro's output names starts with `__` and isn't counted.
 - A subsystem that adds methods to another module's type writes them in its own `impl` block. `Request::user` is in `auth/request.rs` and `Request::validate` is in `validation/request.rs`, so `http/request.rs` names no subsystem. The module layers above depend on this rule.
 

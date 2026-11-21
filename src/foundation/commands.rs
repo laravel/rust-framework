@@ -1,3 +1,4 @@
+use crate::console::ConsoleInternals as _;
 use std::path::Path;
 
 use comfy_table::Cell;

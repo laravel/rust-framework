@@ -1,15 +1,15 @@
 [package]
 name = "laravel-rust-schedule"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.99"
 description = "Internal crate of Laravel for Rust: the scheduler and processes. Depend on `laravel-rust` instead"
-license = "MIT"
-repository = "https://github.com/laravel/rust-framework"
-publish = ["pilot"]
-
 # Every crate of the framework is the `laravel` library, so type names, log targets, and the paths in compiler errors
 # read `laravel::…` wherever the code lives.
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
 [lib]
 name = "laravel"
 doc = false
@@ -22,43 +22,43 @@ database-sqlite = ["database", "laravel_core/database-sqlite", "laravel_cache/da
 inertia = ["laravel_core/inertia", "laravel_events/inertia"]
 
 [dependencies]
-laravel_core = { package = "laravel-rust-core", path = "../core", version = "0.1.0", registry = "pilot", default-features = false }
-laravel_console = { package = "laravel-rust-console", path = "../console", version = "0.1.0", registry = "pilot", default-features = false }
-laravel_cache = { package = "laravel-rust-cache", path = "../cache", version = "0.1.0", registry = "pilot", default-features = false }
-laravel_events = { package = "laravel-rust-events", path = "../events", version = "0.1.0", registry = "pilot", default-features = false }
-anyhow = "1"
-clap = { version = "4.5", features = ["derive", "wrap_help"] }
-comfy-table = { version = "7.2", default-features = false, features = ["tty"] }
-cronexpr = "1.7"
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
-hex = "0.4"
-inventory = "0.3"
-jiff = { version = "1.0.0", features = ["serde", "tzdb-bundle-always"] }
-laravel-rust-macros = { path = "../../macros/core", version = "0.1.0", registry = "pilot" }
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
-sha2 = "0.11"
-shlex = "2"
-tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
-tracing = "0.1"
+laravel_core.workspace = true
+laravel_console.workspace = true
+laravel_cache.workspace = true
+laravel_events.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+comfy-table.workspace = true
+cronexpr.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+inventory.workspace = true
+jiff.workspace = true
+laravel-rust-macros.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+shlex.workspace = true
+tokio.workspace = true
+tracing.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc.workspace = true
 
 [dev-dependencies]
 # The examples in this crate's docs use the whole framework, as an application does. `scripts/rustdoc` compiles them
 # against the facade.
 laravel_facade = { package = "laravel-rust", path = "../..", features = ["database-sqlite", "database-postgres", "database-mysql", "redis", "s3", "sqs", "ses", "opentelemetry"] }
-async-trait = "0.1"
-axum = { version = "0.8", features = ["multipart"] }
-hex = "0.4"
-hmac = "0.13"
-rstest = { version = "0.26", default-features = false }
-serde_urlencoded = "0.7"
-sha2 = "0.11"
-tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "test-util"] }
-uuid = "1"
+async-trait.workspace = true
+axum = { workspace = true, features = ["multipart"] }
+hex.workspace = true
+hmac.workspace = true
+rstest.workspace = true
+serde_urlencoded.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+uuid.workspace = true
 
-[lints.rust]
-missing_debug_implementations = "warn"
+[lints]
+workspace = true

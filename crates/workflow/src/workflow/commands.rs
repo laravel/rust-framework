@@ -1,3 +1,4 @@
+use crate::console::ConsoleInternals as _;
 use std::collections::BTreeMap;
 
 use comfy_table::Cell;

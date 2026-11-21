@@ -56,6 +56,11 @@ pub struct EncodedCallback {
 }
 
 impl EncodedCallback {
+    /// Encode `callback` into a storable payload.
+    ///
+    /// # Errors
+    ///
+    /// Fails when encoding the callback fails.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "a chain or batch takes the callback, and only its payload outlives it"
@@ -79,6 +84,10 @@ impl EncodedCallback {
 
     /// Decode and call the callback at `point`, as [`call`](Self::call) does, without reporting
     /// its error.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the callback isn't registered, fails to decode, returns an error, or panics.
     pub async fn run(&self, point: Point<'_>) -> Result<()> {
         let called = match registry().get(self.callback.as_str()) {
             Some(registration) => registration.call(self.data.clone(), point),

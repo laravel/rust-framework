@@ -66,6 +66,7 @@ impl From<ValidationError> for crate::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::ErrorInternals as _;
 
     #[test]
     fn failed_conversion_preserves_the_original_error() {

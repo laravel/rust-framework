@@ -227,9 +227,19 @@ pub trait Broadcast: __Event {
 
 pub trait __Event: Send + Sync + 'static {
     const __NAME: &'static str;
+    /// Serialize the event's broadcast payload.
+    ///
+    /// # Errors
+    ///
+    /// Fails when serializing the payload fails.
     fn __payload(&self) -> Result<Value>;
 }
 
+/// Validate a broadcast socket ID from the `X-Socket-ID` header.
+///
+/// # Errors
+///
+/// Fails with a `400` when `socket` doesn't have the form `digits.digits` or exceeds 200 bytes.
 pub fn validate_socket(socket: &str) -> Result<()> {
     let valid = socket.len() <= 200
         && socket.split_once('.').is_some_and(|(left, right)| {

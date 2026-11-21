@@ -22,7 +22,7 @@ pub use ::inertia::{
 
 use crate::broadcast::{Broadcast, Channel, ChannelKind};
 use crate::context::{Context, Internals};
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorInternals as _, Result};
 use crate::exceptions::{ErrorPages, RenderRequest};
 use crate::http::{IntoMiddleware, MiddlewareGroup, Next, Request};
 use crate::session::Flash;

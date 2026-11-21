@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::Application;
 use crate::context::{Context, Internals};
 use crate::queue::__queueable::ModelRows;
-use crate::queue::QueueManager;
+use crate::queue::{ManagerInternals as _, QueueManager};
 use crate::workflow::store::{EntryStatus, Kind, NewRun};
 use crate::workflow::{Manager, RunId, RunInfo, Status, Token, Workflow};
 

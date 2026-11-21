@@ -53,16 +53,31 @@ pub struct Session {
 #[derive(Default)]
 struct Current(Mutex<Option<Session>>);
 
-impl Session {
+/// What Laravel's own crates read from and trigger on a [`Session`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait SessionInternals: Sized {
     /// The session of the request `context` belongs to, or `None` when the request has no session
     /// or `context` isn't a request's.
-    #[doc(hidden)]
-    pub fn of(context: &Context) -> Option<Self> {
+    fn of(context: &Context) -> Option<Self>;
+
+    /// Destroy the other stored sessions of the user whose ID is `user_id` once this one is saved.
+    fn destroy_other_sessions(&self, user_id: Value);
+}
+
+impl SessionInternals for Session {
+    fn of(context: &Context) -> Option<Self> {
         let current = context.request()?.local::<Current>();
 
         current.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
+    fn destroy_other_sessions(&self, user_id: Value) {
+        self.store().destroy_others = Some(user_id);
+    }
+}
+
+impl Session {
     /// Makes this session the session of the request `context` belongs to.
     pub(crate) fn bind(&self, context: &Context) {
         if let Some(request) = context.request() {
@@ -313,12 +328,6 @@ impl Session {
 
     pub(crate) fn set_previous_url(&self, url: &str) {
         self.store().put("_previous.url", Value::String(url.to_owned()));
-    }
-
-    /// Destroy the other stored sessions of the user whose ID is `user_id` once this one is saved.
-    #[doc(hidden)]
-    pub fn destroy_other_sessions(&self, user_id: Value) {
-        self.store().destroy_others = Some(user_id);
     }
 
     pub(crate) fn save(&self) -> Saved {

@@ -518,10 +518,18 @@ impl Container {
             run_factory(&app, scope, async move { factory(container).await }).await
         }
     }
+}
 
-    #[cfg(any(feature = "database", feature = "redis"))]
-    #[doc(hidden)]
-    pub fn built<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+/// What Laravel's own crates inspect on a [`Container`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait ContainerInternals {
+    /// Return a service that has already been built as a singleton or instance, without building it.
+    fn built<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>>;
+}
+
+impl ContainerInternals for Container {
+    fn built<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         Services(self.services.upgrade()?).built()
     }
 }

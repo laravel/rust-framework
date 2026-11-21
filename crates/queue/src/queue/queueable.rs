@@ -528,6 +528,10 @@ pub fn restore_error(kind: &str, name: &str, error: crate::Error) -> crate::Erro
 
 /// Encode `value` for a payload, naming the job, listener or callback when it fails, and record
 /// its models in `rows`.
+///
+/// # Errors
+///
+/// Fails when `value` can't be encoded into a queueable payload.
 pub fn store<Q: Queueable>(kind: &str, name: &str, value: &Q, rows: &mut ModelRows) -> Result<Value> {
     value
         .__store(rows)

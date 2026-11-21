@@ -2,6 +2,7 @@ use std::panic::Location;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::Result;
+use crate::error::ErrorInternals as _;
 
 use super::{Backend, Connection, DatabaseManager, Driver, Entry};
 use crate::time::ExactDuration;

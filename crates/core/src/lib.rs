@@ -36,8 +36,6 @@ pub mod lottery;
 #[doc(hidden)]
 pub mod mail;
 pub mod numeric;
-#[cfg(feature = "redis")]
-pub mod redis;
 pub mod str;
 pub mod stream;
 pub mod task;

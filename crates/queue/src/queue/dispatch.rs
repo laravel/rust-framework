@@ -1,3 +1,4 @@
+use super::ManagerInternals as _;
 use std::future::IntoFuture;
 use std::panic::Location;
 use std::time::Duration;

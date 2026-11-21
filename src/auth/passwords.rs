@@ -1,3 +1,4 @@
+use crate::session::SessionInternals as _;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;

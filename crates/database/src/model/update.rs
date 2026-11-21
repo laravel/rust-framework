@@ -431,6 +431,10 @@ fn single_table<M: Model>(query: Builder<M>) -> Builder<M> {
 /// Write the columns whose values differ from `before`, after the `updating` hook, with
 /// `updated_at` unless the update or the hook set it, and dispatch `Updated`. A column of
 /// `arithmetic` is written as its expression instead, unless the hook changed the column's value.
+///
+/// # Errors
+///
+/// Fails when the `updating` hook, the `UPDATE` query, or the `updated` hook fails.
 pub async fn save<M: Model>(
     model: &mut M,
     key: M::Key,

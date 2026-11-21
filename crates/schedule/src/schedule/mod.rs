@@ -82,10 +82,23 @@ pub struct __Registration {
 }
 inventory::collect!(__Registration);
 
-impl Schedule {
+/// What Laravel's own crates discover and validate on a [`Schedule`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait ScheduleInternals {
     /// Add the tasks of a crate's [`macro@tasks`] functions, once per crate.
-    #[doc(hidden)]
-    pub fn discover(&mut self, crate_name: &str, config: &Config) {
+    fn discover(&mut self, crate_name: &str, config: &Config);
+
+    /// Validate all scheduled tasks and their injected dependencies against `app`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error describing the first invalid task or missing service dependency.
+    fn check(&self, app: &App) -> Result<(), String>;
+}
+
+impl ScheduleInternals for Schedule {
+    fn discover(&mut self, crate_name: &str, config: &Config) {
         if !self.discovered_crates.insert(crate_name.to_owned()) {
             return;
         }
@@ -100,6 +113,20 @@ impl Schedule {
         }
     }
 
+    fn check(&self, app: &App) -> Result<(), String> {
+        for task in &self.tasks {
+            task.validate(app.part::<crate::console::Commands>())
+                .map_err(|error| format!("scheduled task `{}`: {error}", task.description))?;
+            app.services.require(
+                &task.dependencies,
+                &format!("the scheduled task `{}`", task.description),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl Schedule {
     /// Choose the cache store that holds the overlap locks of [`Task::without_overlapping`] and
     /// the claims of [`Task::on_one_runner`].
     ///
@@ -210,19 +237,6 @@ impl Schedule {
 
     fn push(&mut self, description: String, action: Action) -> &mut Task {
         self.tasks.push_mut(Task::new(description, action))
-    }
-
-    #[doc(hidden)]
-    pub fn check(&self, app: &App) -> Result<(), String> {
-        for task in &self.tasks {
-            task.validate(app.part::<crate::console::Commands>())
-                .map_err(|error| format!("scheduled task `{}`: {error}", task.description))?;
-            app.services.require(
-                &task.dependencies,
-                &format!("the scheduled task `{}`", task.description),
-            )?;
-        }
-        Ok(())
     }
 }
 

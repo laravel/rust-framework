@@ -1,5 +1,6 @@
 //! The `db:seed` command.
 
+use crate::console::ConsoleInternals as _;
 use std::collections::BTreeSet;
 
 use tokio::sync::mpsc::unbounded_channel;

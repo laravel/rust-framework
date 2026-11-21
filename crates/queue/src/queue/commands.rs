@@ -4,6 +4,8 @@ mod control;
 #[cfg(feature = "database")]
 mod failed;
 
+use super::ManagerInternals as _;
+use crate::console::ConsoleInternals as _;
 use std::sync::Arc;
 use std::time::Duration;
 

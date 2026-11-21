@@ -35,6 +35,11 @@ pub fn to(number: impl Into<PhoneNumber>) -> PendingSms {
 }
 
 /// Check that the default sender is defined and the SMS queue connection exists, at startup.
+/// Validate the SMS configuration.
+///
+/// # Errors
+///
+/// Returns an error when the default sender isn't defined or its queue connection isn't defined.
 pub fn validate(config: &Config) -> Result<(), String> {
     let sms = &config.sms;
     if !sms.senders.contains_key(&sms.default) {

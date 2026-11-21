@@ -1,4 +1,5 @@
 use super::Session;
+use super::SessionInternals as _;
 use crate::context::{Context, Internals};
 use crate::http::Redirect;
 

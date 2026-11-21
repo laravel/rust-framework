@@ -1,4 +1,5 @@
 //! Tests of `console::signals` that need an application.
+use crate::console::ConsoleInternals as _;
 use crate::console::signals::Listener;
 
 use crate::console::Console;

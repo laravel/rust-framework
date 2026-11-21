@@ -69,6 +69,7 @@ impl Connection {
                 )));
             }
             Source::Cluster(nodes) => Target::Cluster(Cluster::new(nodes, config).map_err(invalid)?),
+            _ => unreachable!("all Redis `Source` variants are handled"),
         };
 
         Ok(Self(Arc::new(Inner {

@@ -30,6 +30,8 @@ mod redis;
 mod sqs;
 mod worker;
 
+#[cfg(any(feature = "database", feature = "redis"))]
+use crate::container::ContainerInternals as _;
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
@@ -304,9 +306,33 @@ pub struct QueueManager {
     testing: bool,
 }
 
-impl QueueManager {
-    #[doc(hidden)]
-    pub fn new(config: &QueueConfig, drivers: Factories, services: Container, testing: bool) -> Self {
+/// What Laravel's own crates construct and query on [`QueueManager`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait ManagerInternals: Sized {
+    /// Build a queue manager from configuration, registered drivers, and the container.
+    fn new(config: &QueueConfig, drivers: Factories, services: Container, testing: bool) -> Self;
+
+    /// Resolve the application's registered queue manager.
+    fn of(services: &Services) -> Inject<Self>;
+
+    /// Where a job goes: the chosen connection or the default one, and the chosen queue or the connection's.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the chosen connection isn't defined.
+    fn route(&self, connection: Option<&str>, queue: Option<&str>) -> Result<(String, String)>;
+
+    /// Whether a job sent to `connection` runs as it's sent, on a `sync` connection.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `connection` isn't defined.
+    fn runs_inline(&self, connection: &str) -> Result<bool>;
+}
+
+impl ManagerInternals for QueueManager {
+    fn new(config: &QueueConfig, drivers: Factories, services: Container, testing: bool) -> Self {
         Self {
             config: config.clone(),
             testing,
@@ -317,8 +343,7 @@ impl QueueManager {
         }
     }
 
-    #[doc(hidden)]
-    pub fn of(services: &Services) -> Inject<Self> {
+    fn of(services: &Services) -> Inject<Self> {
         Inject::from(
             services
                 .built()
@@ -326,6 +351,22 @@ impl QueueManager {
         )
     }
 
+    fn route(&self, connection: Option<&str>, queue: Option<&str>) -> Result<(String, String)> {
+        let connection = connection.unwrap_or(&self.config.default);
+        let queue = queue.unwrap_or(self.connection(connection)?.queue());
+
+        Ok((connection.to_owned(), queue.to_owned()))
+    }
+
+    fn runs_inline(&self, connection: &str) -> Result<bool> {
+        Ok(matches!(
+            self.connection(self.target(connection)?)?,
+            ConnectionConfig::Sync
+        ))
+    }
+}
+
+impl QueueManager {
     /// The default connection's name, from `config.queue.default`.
     #[must_use]
     pub fn default_connection(&self) -> &str {
@@ -345,16 +386,6 @@ impl QueueManager {
             .ok_or_else(|| crate::error::fail(format!("queue connection `{name}` isn't defined")))
     }
 
-    /// Where a job goes: the chosen connection or the default one, and the chosen queue or the
-    /// connection's.
-    #[doc(hidden)]
-    pub fn route(&self, connection: Option<&str>, queue: Option<&str>) -> Result<(String, String)> {
-        let connection = connection.unwrap_or(&self.config.default);
-        let queue = queue.unwrap_or(self.connection(connection)?.queue());
-
-        Ok((connection.to_owned(), queue.to_owned()))
-    }
-
     fn messaging_system(&self, connection: &str) -> Option<&str> {
         match self.connection(connection).ok()? {
             ConnectionConfig::Sqs(_) | ConnectionConfig::Cloud(_) => Some("aws_sqs"),
@@ -370,15 +401,6 @@ impl QueueManager {
         self.connection(connection)?;
 
         Ok(if self.testing { &self.config.default } else { connection })
-    }
-
-    /// Whether a job sent to `connection` runs as it's sent, on a `sync` connection.
-    #[doc(hidden)]
-    pub fn runs_inline(&self, connection: &str) -> Result<bool> {
-        Ok(matches!(
-            self.connection(self.target(connection)?)?,
-            ConnectionConfig::Sync
-        ))
     }
 
     async fn push(&self, connection: &str, queue: &str, payload: &Payload, delay: Duration) -> Result<()> {
@@ -567,6 +589,11 @@ impl fmt::Debug for QueueManager {
     }
 }
 
+/// Validate the queue configuration and registered job names.
+///
+/// # Errors
+///
+/// Returns an error when the default connection isn't defined, a connection is invalid, or two jobs share a name.
 pub fn validate(config: &QueueConfig) -> Result<(), String> {
     if !config.connections.contains_key(&config.default) {
         return Err(format!(

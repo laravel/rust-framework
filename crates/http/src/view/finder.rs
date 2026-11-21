@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
-use crate::embed::Embedded;
+use crate::embed::{Embedded, Internals as _};
 
 /// Finds view files by name, for engines that resolve the templates a template refers to, from
 /// [`Template::finder`](super::Template::finder).

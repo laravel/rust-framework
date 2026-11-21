@@ -1,3 +1,4 @@
+use super::ManagerInternals as _;
 use std::any::type_name;
 use std::collections::HashSet;
 use std::fmt;

@@ -11,3 +11,6 @@ pub mod rate_limit;
 
 #[doc(hidden)]
 pub use laravel_core::*;
+#[cfg(feature = "redis")]
+#[doc(hidden)]
+pub use laravel_redis::redis;

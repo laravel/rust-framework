@@ -15,7 +15,7 @@ use http::{HeaderMap, HeaderName};
 use serde_json::{Value, json};
 
 use self::report::PendingError;
-use crate::error::Error;
+use crate::error::{Error, ErrorInternals as _};
 use crate::http::{IntoStatusCode, Request, StatusCode};
 use crate::rate_limit::TooManyAttempts;
 

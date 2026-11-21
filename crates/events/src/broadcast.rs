@@ -246,6 +246,11 @@ async fn publish(connection: &ConnectionConfig, message: &Message) -> Result<()>
     }
 }
 
+/// Validate the broadcasting configuration.
+///
+/// # Errors
+///
+/// Returns an error when the default connection isn't defined or its settings are invalid.
 pub fn validate(config: &crate::config::Config) -> std::result::Result<(), String> {
     config.broadcasting.connection(&config.broadcasting.default)?;
     if let Some(connection) = &config.broadcasting.queue_connection

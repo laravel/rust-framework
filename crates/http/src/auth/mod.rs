@@ -604,6 +604,11 @@ impl Registry {
         (guard as Arc<dyn Any + Send + Sync>).downcast().ok()
     }
 
+    /// Look up the session guard definition for user type `U`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no session guard is registered for `U`.
     pub fn definition<U: Authenticatable>(&self) -> Result<Arc<guard::Definition<U>>> {
         self.find().ok_or_else(|| {
             let user = type_name::<U>();
@@ -699,6 +704,10 @@ pub(crate) trait ErasedGuard: Any + Send + Sync {
 /// the user type, such as the `unique` validation rule. The user is the one a request guard
 /// authenticated, or else the session guard's. A request guard's user of the session guard's type
 /// has its ID in the same column, and other users' are in `id`.
+///
+/// # Errors
+///
+/// Fails when no session guard is registered or resolving the authenticated user fails.
 #[cfg(feature = "database")]
 pub async fn user_id(request: &Request) -> Result<Option<(serde_json::Value, &'static str)>> {
     let registry = services(&request.parts().extensions)?.resolve::<Registry>().await?;
@@ -733,6 +742,10 @@ pub async fn __authenticated(request: &Request) -> Result<bool> {
 }
 
 /// The application's services, which authentication resolves its guard and provider from.
+///
+/// # Errors
+///
+/// Fails when the request extensions don't carry the application's services.
 pub fn services(extensions: &http::Extensions) -> Result<&Services> {
     extensions
         .get::<Services>()
@@ -740,6 +753,10 @@ pub fn services(extensions: &http::Extensions) -> Result<&Services> {
 }
 
 /// A user's ID as a string, as cache keys and links hold it.
+///
+/// # Errors
+///
+/// Fails when `id` can't be serialized to JSON.
 pub fn id_string<Id: Serialize>(id: &Id) -> Result<String> {
     Ok(match serde_json::to_value(id)? {
         serde_json::Value::String(id) => id,

@@ -1,3 +1,4 @@
+use super::ManagerInternals as _;
 use std::future::IntoFuture;
 use std::panic::Location;
 use std::sync::Arc;
@@ -33,6 +34,11 @@ pub struct EncodedJob {
 }
 
 impl EncodedJob {
+    /// Encode `job` into a storable payload.
+    ///
+    /// # Errors
+    ///
+    /// Fails when encoding the job fails.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "dispatch takes the job, and only its payload outlives it"

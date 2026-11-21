@@ -414,6 +414,11 @@ pub(crate) fn check_names() -> Result<(), String> {
     )
 }
 
+/// Check that no two registered items share a name.
+///
+/// # Errors
+///
+/// Returns an error listing every duplicate name and the types that share it.
 pub fn duplicate_names<'a>(
     kind: &str,
     rename: &str,
