@@ -2510,10 +2510,12 @@ dependencies = [
  "laravel-rust-http",
  "laravel-rust-http-macros",
  "laravel-rust-macros",
+ "laravel-rust-model-macros",
  "laravel-rust-notifications",
  "laravel-rust-queue",
  "laravel-rust-queue-macros",
  "laravel-rust-schedule",
+ "laravel-rust-validation-macros",
  "laravel-rust-workflow",
  "laravel-vite-rust",
  "libc",
@@ -2758,7 +2760,6 @@ name = "laravel-rust-database-macros"
 version = "0.1.0"
 dependencies = [
  "laravel-rust-macro-support",
- "pluralizer",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -2777,9 +2778,6 @@ dependencies = [
  "inertia-laravel-rust",
  "inventory",
  "laravel-rust",
- "laravel-rust-cache",
- "laravel-rust-client",
- "laravel-rust-console",
  "laravel-rust-core",
  "laravel-rust-database",
  "laravel-rust-http",
@@ -2809,15 +2807,10 @@ dependencies = [
  "hmac",
  "inventory",
  "laravel-rust",
- "laravel-rust-cache",
- "laravel-rust-client",
- "laravel-rust-console",
  "laravel-rust-core",
  "laravel-rust-database",
- "laravel-rust-events",
  "laravel-rust-http",
  "laravel-rust-macros",
- "laravel-rust-queue",
  "rstest",
  "serde",
  "serde_json",
@@ -2902,11 +2895,9 @@ dependencies = [
 name = "laravel-rust-http-macros"
 version = "0.1.0"
 dependencies = [
- "jiff 1.0.0",
  "laravel-rust-macro-support",
  "proc-macro2",
  "quote",
- "regex",
  "syn 2.0.119",
 ]
 
@@ -2931,6 +2922,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "laravel-rust-model-macros"
+version = "0.1.0"
+dependencies = [
+ "laravel-rust-macro-support",
+ "pluralizer",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "laravel-rust-notifications"
 version = "0.1.0"
 dependencies = [
@@ -2947,12 +2949,7 @@ dependencies = [
  "hmac",
  "inventory",
  "laravel-rust",
- "laravel-rust-cache",
- "laravel-rust-client",
- "laravel-rust-console",
  "laravel-rust-core",
- "laravel-rust-database",
- "laravel-rust-events",
  "laravel-rust-http",
  "laravel-rust-queue",
  "laravel-rust-queue-macros",
@@ -3039,14 +3036,10 @@ dependencies = [
  "jiff 1.0.0",
  "laravel-rust",
  "laravel-rust-cache",
- "laravel-rust-client",
  "laravel-rust-console",
  "laravel-rust-core",
- "laravel-rust-database",
  "laravel-rust-events",
- "laravel-rust-http",
  "laravel-rust-macros",
- "laravel-rust-queue",
  "libc",
  "rstest",
  "serde",
@@ -3058,6 +3051,18 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "laravel-rust-validation-macros"
+version = "0.1.0"
+dependencies = [
+ "jiff 1.0.0",
+ "laravel-rust-macro-support",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3075,12 +3080,9 @@ dependencies = [
  "inventory",
  "jiff 1.0.0",
  "laravel-rust",
- "laravel-rust-cache",
- "laravel-rust-client",
  "laravel-rust-console",
  "laravel-rust-core",
  "laravel-rust-database",
- "laravel-rust-events",
  "laravel-rust-http",
  "laravel-rust-queue",
  "laravel-rust-queue-macros",

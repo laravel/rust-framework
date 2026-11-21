@@ -10,12 +10,6 @@ pub mod broadcast;
 pub mod event;
 
 #[doc(hidden)]
-pub use laravel_cache::cache;
-#[doc(hidden)]
-pub use laravel_cache::rate_limit;
-#[doc(hidden)]
-pub use laravel_console::console;
-#[doc(hidden)]
 pub use laravel_core::*;
 #[doc(hidden)]
 pub use laravel_database::crypt;

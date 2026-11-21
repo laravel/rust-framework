@@ -1,8 +1,8 @@
-//! Laravel for Rust's procedural macros for validation, authentication, and routing. Use them through the `laravel`
+//! Laravel for Rust's procedural macros for requests, authentication, and routing. Use them through the `laravel`
 //! crate, which re-exports and documents them:
 //!
 //! - `#[laravel::auth::page]` and `laravel::auth::{Authenticatable, MustVerifyEmail, policy}`
-//! - `#[laravel::form]` and `laravel::validation::Validate`
+//! - `#[laravel::form]`
 //! - `#[laravel::http::middleware]`
 //! - `laravel::routing::{resource!, debug_handler}`
 
@@ -13,7 +13,6 @@ mod form;
 mod middleware;
 mod policy;
 mod resource;
-mod validation;
 
 use laravel_rust_macro_support::{self as syntax, NoArguments, attribute, expand};
 use proc_macro::TokenStream;
@@ -46,11 +45,6 @@ pub fn form(args: TokenStream, input: TokenStream) -> TokenStream {
         "`#[laravel::form]` goes on a struct with named fields",
         form::expand,
     )
-}
-
-#[proc_macro_derive(Validate, attributes(validate, serde))]
-pub fn validate(input: TokenStream) -> TokenStream {
-    expand(input, validation::expand)
 }
 
 #[proc_macro]

@@ -1,0 +1,26 @@
+[package]
+name = "laravel-rust-model-macros"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Laravel for Rust's procedural macros for models, re-exported by `laravel-rust`"
+license = "MIT"
+repository = "https://github.com/laravel/rust-framework"
+publish = ["pilot"]
+
+[lib]
+proc-macro = true
+
+[dependencies]
+pluralizer = "0.6"
+laravel-rust-macro-support = { path = "../support", version = "0.1.0", registry = "pilot" }
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", default-features = false, features = ["derive", "full", "parsing", "proc-macro", "printing", "visit-mut"] }
+
+[dev-dependencies]
+laravel-rust-macro-support = { path = "../support", features = ["span-locations"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

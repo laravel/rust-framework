@@ -46,62 +46,6 @@ pub use rules::{Rule, RuleValue};
 mod rule_error;
 pub use rule_error::RuleError;
 
-/// Derives [`Validate`] from `#[validate(..)]` attributes on a named struct's fields.
-///
-/// `String` fields accept only strings, and `Option` fields accept null. The derive reads serde's
-/// field names and aliases, and a field attribute may name a custom rule expression. A field whose
-/// type implements `Validate`, or a `Vec` of one, also applies that type's rules.
-/// `#[laravel::form]` derives this together with `Deserialize`.
-///
-/// On the struct, `#[validate(anyone)]`, `#[validate(authenticated)]`, and
-/// `#[validate(authorize(..))]` implement [`ValidatesRequest`], `form = "login"` sets
-/// [`Validate::form`], and `lenient` sets [`Validate::lenient`].
-///
-/// ```
-/// use laravel::validation::Validate;
-///
-/// #[derive(Validate)]
-/// struct Address {
-///     #[validate(required)]
-///     city: String,
-/// }
-///
-/// #[derive(Validate)]
-/// struct Profile {
-///     #[validate(required)]
-///     address: Option<Address>,
-///     previous_addresses: Vec<Address>,
-/// }
-/// ```
-///
-/// `messages(..)` may also override the errors that come from decoding a field's
-/// type: `integer`, `numeric`, `boolean`, `string`, `character`, and `array` for the
-/// matching types, `between` for integer bounds, `finite` when a number overflows
-/// `f32`, `max_bytes` for a `Password` over 72 bytes, `required` for a missing
-/// non-optional field, `selected` for an unknown enum choice, `prohibited` for an
-/// unknown field that serde rejects, and `invalid` for other decoding failures.
-/// Rule errors take precedence over decoding errors for the same field.
-///
-/// `messages(invalid = ..)` also words every check the field's type implies, unless the field
-/// overrides that check's own message: the type errors above other than `required`, `prohibited`,
-/// and `max_bytes`, and the format rules the derive infers from types such as `Uuid`, `IpAddr`,
-/// `Date`, and `Timestamp`. A rule the field declares, such as `uuid = 7`, keeps its own message.
-///
-/// A bare `#[validate]` requires the field's type to implement `Validate`,
-/// such as a generic type parameter's:
-///
-/// ```compile_fail
-/// #[derive(laravel::validation::Validate)]
-/// struct Profile {
-///     #[validate]
-///     address: Address,
-/// }
-/// struct Address {
-///     city: String,
-/// }
-/// ```
-pub use laravel_rust_http_macros::Validate;
-
 #[doc(hidden)]
 pub mod __private {
     //! How the derive applies a field type's own rules when the type implements `Validate`. The
