@@ -71,6 +71,11 @@ fn announcement() -> Option<String> {
     None
 }
 
+#[flag(name = "upload-limit")]
+fn upload_limit(flags: Section<Flags>) -> Option<u32> {
+    flags.read_only.then_some(25)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum ButtonColor {
@@ -630,7 +635,7 @@ async fn all_lists_the_features_of_one_scope_type_by_stored_name() -> laravel::R
     let application = app.scope(async || feature::all().await).await?;
     assert_eq!(
         serde_json::Value::Object(application),
-        json!({ "announcement": false, "maintenance_banner": true, "read_only": true })
+        json!({ "announcement": false, "maintenance_banner": true, "read_only": true, "upload-limit": 25 })
     );
     let guest = app.scope(async || feature::guest::<Customer>().all().await).await?;
     assert_eq!(

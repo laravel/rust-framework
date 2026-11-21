@@ -225,13 +225,11 @@ pub trait Broadcast: __Event {
     }
 }
 
-#[doc(hidden)]
 pub trait __Event: Send + Sync + 'static {
     const __NAME: &'static str;
     fn __payload(&self) -> Result<Value>;
 }
 
-#[doc(hidden)]
 pub fn validate_socket(socket: &str) -> Result<()> {
     let valid = socket.len() <= 200
         && socket.split_once('.').is_some_and(|(left, right)| {
@@ -251,7 +249,6 @@ pub fn validate_socket(socket: &str) -> Result<()> {
 
 /// The channel authorization response that lets `socket` subscribe to `channel`, with a
 /// presence member's `channel_data`.
-#[doc(hidden)]
 pub fn grant(
     settings: &crate::config::broadcasting::Reverb,
     socket: &str,

@@ -63,7 +63,6 @@ where
 /// Parse route parameters into `T`. A value that doesn't parse is a `404`. Parameters that don't
 /// fit `T` at all are a mistake in the code, so they're a `500` with `describe`'s message.
 #[track_caller]
-#[doc(hidden)]
 pub fn parse<T: DeserializeOwned>(
     params: &[(String, String)],
     describe: impl FnOnce(&dyn std::fmt::Display) -> String,

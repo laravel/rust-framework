@@ -18,7 +18,6 @@ pub(super) type Sections = TypeMap;
 static DEFAULT_CONFIG: LazyLock<Arc<Config>> = LazyLock::new(Arc::default);
 
 /// The configuration of the application handling a request.
-#[doc(hidden)]
 pub fn config_of(extensions: &http::Extensions) -> &Arc<Config> {
     extensions.get::<Arc<Config>>().unwrap_or(&DEFAULT_CONFIG)
 }

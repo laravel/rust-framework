@@ -313,7 +313,6 @@ impl fmt::Debug for Exceptions {
 }
 
 #[derive(Debug)]
-#[doc(hidden)]
 pub struct ExceptionHandler {
     exceptions: Exceptions,
     reporter: Arc<Reporter>,
@@ -321,7 +320,6 @@ pub struct ExceptionHandler {
 }
 
 impl ExceptionHandler {
-    #[doc(hidden)]
     pub fn new(mut exceptions: Exceptions, debug: bool) -> Self {
         let reporter = Arc::new(Reporter::new(
             std::mem::take(&mut exceptions.statuses),
@@ -337,7 +335,6 @@ impl ExceptionHandler {
     }
 
     /// The half of the handler that reports errors, which the context shares.
-    #[doc(hidden)]
     pub fn reporter(&self) -> &Arc<Reporter> {
         &self.reporter
     }
@@ -512,11 +509,8 @@ pub(crate) struct ErrorPages(pub(crate) Arc<RenderPage>);
 pub(crate) type RenderPage = dyn Fn(StatusCode, &str) -> Response + Send + Sync;
 
 #[derive(Debug, Clone)]
-#[doc(hidden)]
 pub struct Handled {
-    #[doc(hidden)]
     pub error: Arc<Error>,
-    #[doc(hidden)]
     pub reported: bool,
 }
 

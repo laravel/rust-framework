@@ -226,7 +226,6 @@ impl fmt::Debug for Tick {
     }
 }
 
-#[doc(hidden)]
 pub fn check_dependencies(app: &App) -> Result<(), String> {
     let ticks = app
         .services
@@ -240,14 +239,12 @@ pub fn check_dependencies(app: &App) -> Result<(), String> {
     Ok(())
 }
 
-#[doc(hidden)]
 #[derive(Debug)]
 pub struct Running {
     ticks: Arc<Ticks>,
     loops: Vec<JoinHandle<()>>,
 }
 
-#[doc(hidden)]
 pub fn start(app: &Arc<App>) -> Running {
     let ticks = app
         .services
@@ -261,7 +258,6 @@ pub fn start(app: &Arc<App>) -> Running {
 }
 
 impl Running {
-    #[doc(hidden)]
     pub async fn finish(self, app: &Arc<App>) {
         let last = self.ticks.ticks.iter().filter(|tick| tick.run_on_shutdown);
         futures_util::future::join_all(last.map(|tick| tick.run_and_report(app))).await;
@@ -302,7 +298,6 @@ async fn repeat(ticks: Arc<Ticks>, index: usize, app: Arc<App>) {
     }
 }
 
-#[doc(hidden)]
 pub async fn run_named(app: &Arc<App>, name: &str) -> Option<Result<()>> {
     let ticks = app
         .services

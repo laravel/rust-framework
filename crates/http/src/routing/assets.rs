@@ -30,7 +30,6 @@ struct Asset {
 }
 
 impl Assets {
-    #[doc(hidden)]
     pub const fn new(namespaces: Vec<(String, Embedded)>, debug: bool) -> Self {
         Self {
             namespaces,

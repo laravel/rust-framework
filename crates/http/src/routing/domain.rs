@@ -14,8 +14,7 @@ enum Label {
 }
 
 impl Domain {
-    #[doc(hidden)]
-    pub fn parse(pattern: &str) -> std::result::Result<Self, String> {
+    pub(crate) fn parse(pattern: &str) -> std::result::Result<Self, String> {
         let mut labels = Vec::new();
         let mut names = Vec::new();
         for label in pattern.split('.') {

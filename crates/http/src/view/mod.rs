@@ -8,9 +8,6 @@ mod finder;
 mod jinja;
 #[doc(hidden)]
 pub mod reload;
-#[cfg(feature = "minijinja")]
-#[doc(hidden)]
-pub use self::jinja::SharedFeature as __SharedFeature;
 
 use std::borrow::Cow;
 use std::fmt;
@@ -32,6 +29,8 @@ pub use self::engine::{DataLayers, Engine, Template, TemplateError};
 pub use self::finder::{ViewError, ViewFile, ViewFinder, ViewSource};
 #[cfg(feature = "minijinja")]
 pub use self::jinja::MiniJinja;
+#[cfg(feature = "minijinja")]
+pub use self::jinja::json_value;
 use crate::config::Config;
 use crate::context::Context;
 use crate::error::Result;
@@ -302,13 +301,9 @@ impl IntoResponse for View {
 }
 
 #[derive(Debug, Clone)]
-#[doc(hidden)]
 pub struct RenderedView {
-    #[doc(hidden)]
     pub name: String,
-    #[doc(hidden)]
     pub data: Arc<ViewData>,
-    #[doc(hidden)]
     pub fragment: Option<String>,
 }
 

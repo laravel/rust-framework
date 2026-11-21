@@ -70,7 +70,6 @@ impl<E: Engine + ?Sized> Engine for Arc<E> {
 
 /// What a render produces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[doc(hidden)]
 pub enum Format {
     /// HTML, with values escaped.
     Html,

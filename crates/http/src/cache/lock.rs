@@ -484,7 +484,6 @@ impl fmt::Display for LockTimeout {
 
 impl std::error::Error for LockTimeout {}
 
-#[doc(hidden)]
 pub fn owner_token() -> String {
     crate::str::random(32)
 }

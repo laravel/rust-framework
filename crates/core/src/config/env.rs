@@ -37,8 +37,7 @@ struct Problem {
 }
 
 #[derive(Clone, Default)]
-#[doc(hidden)]
-pub struct Problems(Vec<Problem>);
+pub(crate) struct Problems(Vec<Problem>);
 
 /// Messages may include values, so `Debug` shows only the names.
 impl fmt::Debug for Problems {
@@ -187,8 +186,7 @@ impl Env {
         (value, Problems(recorded))
     }
 
-    #[doc(hidden)]
-    pub fn record_all(&self, problems: &Problems) {
+    pub(crate) fn record_all(&self, problems: &Problems) {
         for problem in &problems.0 {
             self.record(&problem.key, problem.message.clone());
         }

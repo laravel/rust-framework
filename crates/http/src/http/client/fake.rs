@@ -458,11 +458,9 @@ where
     }
 }
 
-#[doc(hidden)]
 pub type Fakes = FakeStack<Recording>;
 
 #[derive(Default)]
-#[doc(hidden)]
 pub struct Recording(Mutex<State>);
 
 impl std::fmt::Debug for Recording {
@@ -479,8 +477,7 @@ struct State {
     sent: Vec<(Request, Option<Response>)>,
 }
 
-#[doc(hidden)]
-pub enum Answer {
+pub(crate) enum Answer {
     Faked(Result<Response, Error>),
     Allowed,
     Stray(Error),

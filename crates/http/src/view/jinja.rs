@@ -13,12 +13,6 @@ use crate::error::Result;
 use crate::html::escape;
 use crate::session::Session;
 
-/// How the `feature(name)` template function reads a shared feature flag. The flags sit above the
-/// views, so the application registers the lookup.
-#[doc(hidden)]
-#[derive(Debug)]
-pub struct SharedFeature(pub fn(&str) -> std::result::Result<serde_json::Value, String>);
-
 pub(crate) type Configure = Arc<dyn Fn(&mut Environment<'static>) + Send + Sync>;
 
 /// Renders views in Jinja's syntax with `MiniJinja`. It's the default engine, for `.html`
@@ -186,14 +180,6 @@ impl MiniJinja {
             },
         );
 
-        environment.add_function("feature", |name: &str| {
-            let shared = crate::context::Context::expect("the `feature()` template function")
-                .part::<SharedFeature>()
-                .0;
-            shared(name)
-                .map(|value| json_value(&value))
-                .map_err(|message| minijinja::Error::new(ErrorKind::InvalidOperation, message))
-        });
         environment.add_function("error", error);
         environment.add_function("old", |state: &State, name: &str, default: Option<Value>| {
             session(state)
@@ -310,7 +296,11 @@ fn json_map(map: &serde_json::Map<String, serde_json::Value>) -> Value {
         .collect()
 }
 
-fn json_value(value: &serde_json::Value) -> Value {
+/// A JSON value as a template value.
+///
+/// `Value::from_serialize` doesn't do this: `serde_json` serializes a number as a map when its
+/// `arbitrary_precision` feature is on, as it is here.
+pub fn json_value(value: &serde_json::Value) -> Value {
     match value {
         serde_json::Value::Null => Value::from(()),
         serde_json::Value::Bool(value) => Value::from(*value),

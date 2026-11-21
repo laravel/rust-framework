@@ -65,8 +65,16 @@ Cargo compiles crates that don't depend on each other at the same time, which is
 Three rules keep the split invisible to applications:
 
 - Each internal crate names its library `laravel` and declares `extern crate self as laravel;`. Type names, log targets, and the paths in compiler errors read `laravel::…` wherever the code lives, and the proc macros' `::laravel::…` paths resolve in every crate.
-- A crate can't name a crate that builds after it. When lower code needs something from higher up, the higher crate registers it: a service binding in `container::Bindings`, or a hook such as `console::Invoke`.
+- A crate can't name a crate that builds after it. When lower code needs something from higher up, the higher crate registers it, where possible the way a package would. The root package adds the `database` session driver with `app.sessions().extend(..)`, and the feature flags add the `feature()` template function with `views.minijinja(..)`. Where no public extension point fits, the higher crate registers a service binding in `container::Bindings`, or a hook such as `console::Invoke`.
 - Each feature of `laravel-rust` enables the same feature in every internal crate that has it, so an application enables features in one place.
+
+An item's visibility says who may use it:
+
+- `laravel`'s API is what the modules in `src/` name. Each module lists the items it re-exports from an internal crate, as `src/context.rs` does with `pub use laravel_core::context::{Context, add, get, …};`. To make an item public, add its name to that list. The `pub(crate) use laravel_core::context::*;` line beside the list gives the root package the module's other items.
+- In an internal crate, `pub` means that another crate of the framework uses the item, and `pub(crate)` means that only its own crate does. Neither makes the item part of `laravel`'s API.
+- Mark a `pub` method or field as `#[doc(hidden)]` when `laravel` exports its type and only the framework's crates may use the member. An application can still call such a member, so keep them few.
+
+`laravel-rust-core` and `laravel-rust-http` follow the last two rules. The other internal crates still mark every item that only the framework uses as `#[doc(hidden)]`.
 
 Run the checks from the repository root:
 

@@ -294,7 +294,6 @@ fn require_registered_mount(store: &Store, path: &str) -> crate::Result<()> {
     Ok(())
 }
 
-#[doc(hidden)]
 pub fn validate(config: &Filesystems) -> Result<(), Vec<String>> {
     let mut mounts = std::collections::BTreeSet::new();
     let mut errors = Vec::new();

@@ -38,18 +38,22 @@ mod provider;
 mod seed;
 
 pub(crate) use laravel_database::db::*;
-#[doc(inline)]
+#[doc(hidden)]
 pub use laravel_database::db::{
     __DeserializeOwned, __Migration, __Seeder, __Serialize, __Step, __StepFuture, __decode_enum,
-    __query_default_connection, __seed, AfterCommitError, AnyConnection, AnyQuery, AnyQueryResult, AnyResultSet,
-    AnyRow, AnyTransaction, Backend, Binding, Builder, ColumnIndex, Condition, Connection, DatabaseManager, Decode,
-    Direction, Driver, Embed, EncodedJson, Enum, Expr, FromRow, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr,
-    IntoList, IntoRows, IntoSelections, IntoUpdates, Json, JsonElement, Literal, Migrations, MultipleRecordsFound,
-    Newtype, Nullable, Order, OrderColumn, Query, QueryError, QueryInfo, Raw, RecordNotFound, ResultSet, Search,
-    Seeders, Selection, Source, Sql, Transaction, Value, Values, Vector, after_commit, all, any, begin, col,
-    connection, connection_for, default_connection, default_connection_for, excluded, exists, expr, is_lost_connection,
-    is_unique_violation, listen, manager, migrations, query, random, raw, schema, search, seeder, sqlx, sub, table,
-    transaction, transaction_with_attempts, using_connection, values, vector,
+    __query_default_connection, __seed, Seeders, values,
+};
+#[doc(inline)]
+pub use laravel_database::db::{
+    AfterCommitError, AnyConnection, AnyQuery, AnyQueryResult, AnyResultSet, AnyRow, AnyTransaction, Backend, Binding,
+    Builder, ColumnIndex, Condition, Connection, DatabaseManager, Decode, Direction, Driver, Embed, EncodedJson, Enum,
+    Expr, FromRow, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoRows, IntoSelections,
+    IntoUpdates, Json, JsonElement, Literal, Migrations, MultipleRecordsFound, Newtype, Nullable, Order, OrderColumn,
+    Query, QueryError, QueryInfo, Raw, RecordNotFound, ResultSet, Search, Selection, Source, Sql, Transaction, Value,
+    Values, Vector, after_commit, all, any, begin, col, connection, connection_for, default_connection,
+    default_connection_for, excluded, exists, expr, is_lost_connection, is_unique_violation, listen, manager,
+    migrations, query, random, raw, schema, search, seeder, sqlx, sub, table, transaction, transaction_with_attempts,
+    using_connection, vector,
 };
 
 pub(crate) use self::commands::register as register_commands;

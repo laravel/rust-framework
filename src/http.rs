@@ -21,10 +21,11 @@
 //! cover each in depth.
 
 pub(crate) use laravel_http::http::*;
+#[doc(hidden)]
+pub use laravel_http::http::{__MiddlewareResult, __extract};
 #[doc(inline)]
 pub use laravel_http::http::{
-    __MiddlewareResult, __extract, ClientGone, Created, Download, File, HeaderMap, HeaderValue, IntoMiddleware,
-    IntoResponse, IntoStatusCode, Json, JsonStream, Layer, Method, Middleware, MiddlewareConfig, MiddlewareGroup, Next,
-    NoContent, PendingStore, Redirect, Request, RequestId, Response, Sender, StatusCode, Streamed, UploadedFile,
-    client, header, layer, middleware, sse,
+    ClientGone, Created, Download, File, HeaderMap, HeaderValue, IntoMiddleware, IntoResponse, IntoStatusCode, Json,
+    JsonStream, Layer, Method, Middleware, MiddlewareConfig, MiddlewareGroup, Next, NoContent, PendingStore, Redirect,
+    Request, RequestId, Response, Sender, StatusCode, Streamed, UploadedFile, client, header, layer, middleware, sse,
 };

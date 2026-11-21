@@ -327,7 +327,6 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for Inject<T> {
 /// Where the route handling a request was registered, which the error of an unregistered
 /// `Inject<T>` argument points to.
 #[derive(Debug, Clone, Copy)]
-#[doc(hidden)]
 pub struct RouteLocation(pub &'static Location<'static>);
 
 impl<S, T> FromRequestParts<S> for Inject<T>
@@ -357,8 +356,13 @@ pub(crate) async fn inject<T: ?Sized + Send + Sync + 'static>(context: &Context)
     context.services().resolve_for(context.build_scope()).await.map(Inject)
 }
 
+/// A service that is already built, for a synchronous `helper` that can't wait for a factory.
+///
+/// # Panics
+///
+/// Panics outside an application's context, or when the service was registered with a factory and
+/// not with `app.instance(..)`. The message names the `helper`.
 #[track_caller]
-#[doc(hidden)]
 pub fn built<T: ?Sized + Send + Sync + 'static>(helper: &str) -> Inject<T> {
     let context = Context::expect(helper);
     let Some(service) = context.services().built() else {

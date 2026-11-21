@@ -67,10 +67,8 @@ impl CallbackResult for Result<()> {
     }
 }
 
-#[doc(hidden)]
 pub type BoxedCall = Box<dyn Fn() -> BoxFuture<'static, Result<()>> + Send + Sync>;
 
-#[doc(hidden)]
 pub fn boxed<H, Args>(callback: H) -> BoxedCall
 where
     H: Callback<Args>,
@@ -83,7 +81,6 @@ where
     })
 }
 
-#[doc(hidden)]
 pub fn describe<H>(location: &Location<'_>) -> String {
     match type_name::<H>() {
         name if name.ends_with("{{closure}}") => format!("Closure at: {}:{}", location.file(), location.line()),
@@ -95,10 +92,8 @@ pub fn describe<H>(location: &Location<'_>) -> String {
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
 pub struct Requirement {
-    #[doc(hidden)]
-    pub type_id: TypeId,
-    #[doc(hidden)]
-    pub name: &'static str,
+    pub(crate) type_id: TypeId,
+    pub(crate) name: &'static str,
 }
 
 mod sealed {

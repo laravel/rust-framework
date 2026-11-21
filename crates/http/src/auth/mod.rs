@@ -153,7 +153,6 @@ pub(crate) const INTENDED: &str = "url.intended";
 
 /// Whether `signature` is the keyed hash of `value`, in hex, with the application's current key or
 /// a previous one.
-#[doc(hidden)]
 pub fn signed(encrypter: &Encrypter, value: &[u8], signature: &str) -> bool {
     encrypter.keys().any(|key| hmac::verify(key, [value], signature))
 }
@@ -582,10 +581,8 @@ impl fmt::Debug for AuthConfig {
 }
 
 /// The session guard, if the application has one, and the marked pages, as the container holds them.
-#[doc(hidden)]
 pub struct Registry {
     guard: Option<Arc<dyn ErasedGuard>>,
-    #[doc(hidden)]
     pub pages: Pages,
 }
 
@@ -600,7 +597,6 @@ pub(crate) const SESSION_KEY: &str = "_auth.web";
 
 /// The session key of the logged-in user's ID, inside [`SESSION_KEY`], which the `database` session
 /// store records as the session's `user_id`.
-#[doc(hidden)]
 pub const USER_ID_KEY: &str = "_auth.web.id";
 
 impl Registry {
@@ -610,7 +606,6 @@ impl Registry {
         (guard as Arc<dyn Any + Send + Sync>).downcast().ok()
     }
 
-    #[doc(hidden)]
     pub fn definition<U: Authenticatable>(&self) -> Result<Arc<guard::Definition<U>>> {
         self.find().ok_or_else(|| {
             let user = type_name::<U>();
@@ -667,7 +662,6 @@ pub(crate) trait ErasedGuard: Any + Send + Sync {
 /// authenticated, or else the session guard's. A request guard's user of the session guard's type
 /// has its ID in the same column, and other users' are in `id`.
 #[cfg(feature = "database")]
-#[doc(hidden)]
 pub async fn user_id(request: &Request) -> Result<Option<(serde_json::Value, &'static str)>> {
     if let Some(user) = request.extension::<ErasedRequestUser>() {
         let registry = services(&request.parts().extensions)?.resolve::<Registry>().await?;
@@ -737,7 +731,6 @@ pub(crate) async fn check_password(request: &Request, password: &crate::hash::Pa
 }
 
 /// The application's services, which authentication resolves its guard and provider from.
-#[doc(hidden)]
 pub fn services(extensions: &http::Extensions) -> Result<&Services> {
     extensions
         .get::<Services>()
@@ -745,7 +738,6 @@ pub fn services(extensions: &http::Extensions) -> Result<&Services> {
 }
 
 /// A user's ID as a string, as cache keys and links hold it.
-#[doc(hidden)]
 pub fn id_string<Id: Serialize>(id: &Id) -> Result<String> {
     Ok(match serde_json::to_value(id)? {
         serde_json::Value::String(id) => id,
@@ -758,7 +750,6 @@ fn provider<P: UserProvider>(services: Services) -> BoxFuture<'static, Result<Ar
 }
 
 /// A [`UserProvider`], without its type.
-#[doc(hidden)]
 pub trait Provider<U: Authenticatable>: Send + Sync {
     fn find<'a>(&'a self, id: &'a U::Id) -> BoxFuture<'a, Result<Option<U>>>;
     fn find_for_login<'a>(&'a self, login: &'a str) -> BoxFuture<'a, Result<Option<U>>>;

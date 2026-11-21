@@ -77,36 +77,48 @@ compile_error!("enable a database driver feature: `database-sqlite`, `database-p
 pub mod auth;
 pub mod broadcast;
 pub mod cache;
+pub mod config;
 pub mod console;
 pub mod container;
+pub mod context;
 pub mod cookie;
 pub mod crypt;
 #[cfg(feature = "database")]
 pub mod db;
+pub mod embed;
 pub mod event;
 pub mod exceptions;
 pub mod feature;
 pub mod foundation;
+pub mod hash;
 pub mod head;
 pub mod http;
 #[cfg(feature = "inertia")]
 pub mod inertia;
+pub mod lottery;
 pub mod mail;
 #[cfg(feature = "database")]
 pub mod model;
 pub mod notification;
+pub mod numeric;
 pub mod pagination;
 pub mod prelude;
 pub mod process;
 pub mod queue;
 pub mod rate_limit;
+#[cfg(feature = "redis")]
+pub mod redis;
 pub mod routing;
 pub mod schedule;
 pub mod session;
 pub mod slack;
 pub mod sms;
 pub mod storage;
+pub mod str;
+pub mod stream;
+pub mod task;
 pub mod testing;
+pub mod time;
 pub mod url;
 pub mod validation;
 pub mod view;
@@ -116,19 +128,19 @@ pub mod workflow;
 mod moved_tests;
 
 pub use axum;
-#[cfg(feature = "redis")]
-#[doc(inline)]
-pub use laravel_core::redis;
+#[doc(hidden)]
+pub use laravel_core::__inventory;
 pub(crate) use laravel_core::*;
+
+pub use crate::config::config;
 #[doc(inline)]
 pub use laravel_core::{
-    __inventory, Error, OrAbort, Result, abort, abort_if, abort_unless, abort_with, config, context, embed, hash,
-    lottery, now, numeric, once, once_for, report, resolve, str, stream, task, time,
+    Error, OrAbort, Result, abort, abort_if, abort_unless, abort_with, now, once, once_for, report, resolve,
 };
 #[cfg(feature = "database")]
-#[doc(inline)]
+#[doc(hidden)]
 pub use laravel_database::{__column_names, __db_values, __model_joined};
-#[doc(inline)]
+#[doc(hidden)]
 pub use laravel_http::{__invalid, __view_data};
 /// Embed a directory's files in the binary, relative to the crate's
 /// `Cargo.toml`, as an [`Embedded`](embed::Embedded): `laravel::embed!("resources/views")`.

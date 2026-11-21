@@ -4,13 +4,11 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 /// The signature of `message` under `key`. The message's parts are signed as one value, in order.
-#[doc(hidden)]
 pub fn sign(key: &[u8], message: impl IntoIterator<Item = impl AsRef<[u8]>>) -> String {
     hex::encode(mac(key, message).finalize().into_bytes())
 }
 
 /// Whether `signature` is the hex of `message`'s signature under `key`, compared in constant time.
-#[doc(hidden)]
 pub fn verify(key: &[u8], message: impl IntoIterator<Item = impl AsRef<[u8]>>, signature: &str) -> bool {
     hex::decode(signature).is_ok_and(|signature| mac(key, message).verify_slice(&signature).is_ok())
 }

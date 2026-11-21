@@ -329,7 +329,6 @@ impl RouteTable {
 }
 
 #[derive(Debug)]
-#[doc(hidden)]
 pub struct Destination {
     pub origin: String,
     pub path: String,

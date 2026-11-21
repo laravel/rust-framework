@@ -15,7 +15,6 @@ use crate::error::Result;
 pub(super) type Factory =
     Arc<dyn Fn(Container, StoreDefinition) -> BoxFuture<'static, Result<Arc<dyn ErasedStore>>> + Send + Sync>;
 
-#[doc(hidden)]
 pub struct Factories(pub(super) HashMap<String, Factory>);
 
 impl std::fmt::Debug for Factories {

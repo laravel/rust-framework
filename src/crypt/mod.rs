@@ -31,14 +31,15 @@
 
 pub(crate) use laravel_database::crypt::*;
 #[cfg(feature = "database")]
-#[doc(inline)]
-pub use laravel_database::crypt::{
-    __KeepCiphertext, __decrypt_json, __encrypt_json, __same_json, Encryptable, Encrypted,
-};
+#[doc(hidden)]
+pub use laravel_database::crypt::{__KeepCiphertext, __decrypt_json, __encrypt_json, __same_json};
 #[doc(inline)]
 pub use laravel_database::crypt::{
     Cipher, DecryptError, EncryptError, Encrypter, KeyError, decrypt, decrypt_string, encrypt, encrypt_string,
 };
+#[cfg(feature = "database")]
+#[doc(inline)]
+pub use laravel_database::crypt::{Encryptable, Encrypted};
 
 #[cfg(test)]
 mod tests {

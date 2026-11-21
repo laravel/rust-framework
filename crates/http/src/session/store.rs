@@ -383,7 +383,6 @@ impl SessionStore for MemoryStore {
     }
 }
 
-#[doc(hidden)]
 pub trait ErasedStore: Send + Sync {
     fn read<'a>(&'a self, id: &'a str, lifetime: Duration) -> BoxFuture<'a, Result<Option<String>>>;
     fn write<'a>(

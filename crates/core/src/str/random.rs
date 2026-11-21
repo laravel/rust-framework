@@ -24,7 +24,11 @@ pub fn random(length: usize) -> String {
     try_random(length).expect("the operating system couldn't provide random bytes")
 }
 
-#[doc(hidden)]
+/// A random string of letters and digits, as [`random`] returns.
+///
+/// # Errors
+///
+/// Fails when the operating system can't provide random bytes.
 pub fn try_random(length: usize) -> Result<String, getrandom::Error> {
     let alphabet: Vec<char> = format!("{LETTERS}{DIGITS}").chars().collect();
 

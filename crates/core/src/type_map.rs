@@ -10,7 +10,6 @@ pub type Erased = Arc<dyn Any + Send + Sync>;
 pub struct TypeMap(HashMap<TypeId, (&'static str, Erased)>);
 
 impl TypeMap {
-    #[doc(hidden)]
     pub fn get<T: 'static>(&self) -> Option<&T> {
         self.0.get(&TypeId::of::<T>())?.1.downcast_ref()
     }
@@ -22,24 +21,20 @@ impl TypeMap {
         names
     }
 
-    #[doc(hidden)]
     pub fn insert<T: Send + Sync + 'static>(&mut self, value: T) {
         self.0.insert(TypeId::of::<T>(), (type_name::<T>(), Arc::new(value)));
     }
 
     /// Inserts a value that something else shares too.
-    #[doc(hidden)]
     pub fn insert_shared<T: Send + Sync + 'static>(&mut self, value: Arc<T>) {
         self.0.insert(TypeId::of::<T>(), (type_name::<T>(), value));
     }
 
-    #[doc(hidden)]
     pub fn remove<T: 'static>(&mut self) -> Option<Erased> {
         Some(self.0.remove(&TypeId::of::<T>())?.1)
     }
 
-    #[doc(hidden)]
-    pub fn shared<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+    pub(crate) fn shared<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         Arc::clone(&self.0.get(&TypeId::of::<T>())?.1).downcast().ok()
     }
 

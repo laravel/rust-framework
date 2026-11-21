@@ -32,15 +32,16 @@ enum Stage {
     CutOff,
 }
 
-impl Shutdown {
-    #[doc(hidden)]
-    pub fn new() -> Self {
+impl Default for Shutdown {
+    fn default() -> Self {
         Self {
             stage: watch::Sender::new(Stage::Running),
             background: Arc::default(),
         }
     }
+}
 
+impl Shutdown {
     /// Admit work before shutdown begins.
     pub(crate) fn background(&self) -> Option<Background> {
         self.admit_before(Stage::Stopping)
@@ -51,8 +52,7 @@ impl Shutdown {
     /// shutdown waits for requests in progress, since one of them may commit; only the cut-off
     /// refuses it.
     #[cfg(feature = "database")]
-    #[doc(hidden)]
-    pub fn committed(&self) -> Option<Background> {
+    pub(crate) fn committed(&self) -> Option<Background> {
         self.admit_before(Stage::CutOff)
     }
 
@@ -65,7 +65,6 @@ impl Shutdown {
         admitted.then_some(work)
     }
 
-    #[doc(hidden)]
     pub async fn background_finished(&self) {
         loop {
             let notified = self.background.finished.notified();
@@ -78,22 +77,18 @@ impl Shutdown {
         }
     }
 
-    #[doc(hidden)]
     pub fn begin(&self) {
         self.stage.send_if_modified(|stage| advance(stage, Stage::Stopping));
     }
 
-    #[doc(hidden)]
     pub fn is_stopping(&self) -> bool {
         *self.stage.borrow() >= Stage::Stopping
     }
 
-    #[doc(hidden)]
     pub fn cut_off(&self) {
         self.stage.send_if_modified(|stage| advance(stage, Stage::CutOff));
     }
 
-    #[doc(hidden)]
     pub fn begun(&self) -> impl Future<Output = ()> + Send + 'static {
         let mut stage = self.stage.subscribe();
         async move {
@@ -129,7 +124,7 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_waits_for_the_last_background_task() {
-        let shutdown = Shutdown::new();
+        let shutdown = Shutdown::default();
         let first = shutdown.background().unwrap();
         let second = shutdown.background().unwrap();
         shutdown.begin();
@@ -146,7 +141,7 @@ mod tests {
     #[cfg(feature = "database")]
     #[tokio::test]
     async fn committed_work_is_admitted_until_the_cut_off() {
-        let shutdown = Shutdown::new();
+        let shutdown = Shutdown::default();
         shutdown.begin();
         let committed = shutdown
             .committed()

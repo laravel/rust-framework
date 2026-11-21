@@ -11,7 +11,6 @@ use crate::type_map::Erased;
 
 pub type Factory = Arc<dyn Fn(Container) -> BoxFuture<'static, Result<Erased>> + Send + Sync>;
 
-#[doc(hidden)]
 pub enum Kind {
     Instance(Erased),
     Singleton(Factory, Lazy<Erased>),
@@ -30,7 +29,6 @@ pub enum Lifetime {
     Transient,
 }
 
-#[doc(hidden)]
 #[derive(Debug)]
 pub struct Binding {
     pub type_id: TypeId,

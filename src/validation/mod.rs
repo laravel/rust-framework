@@ -83,12 +83,14 @@
 #[cfg(feature = "database")]
 mod database;
 
+#[doc(hidden)]
+pub use laravel_http::validation::invalid;
 #[cfg(feature = "database")]
 pub(crate) use laravel_http::validation::*;
 #[doc(inline)]
 pub use laravel_http::validation::{
     Field, IntoRules, InvalidInput, Message, Number, Rule, RuleError, RuleValue, Rules, Sometimes, Valid, ValidRequest,
-    Validate, ValidatesRequest, ValidationError, ValidationRule, invalid, regex,
+    Validate, ValidatesRequest, ValidationError, ValidationRule, regex,
 };
 
 #[doc(hidden)]

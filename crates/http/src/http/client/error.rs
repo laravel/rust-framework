@@ -72,7 +72,6 @@ impl Error {
 
 /// Whether an HTTP status refuses a request for good, so sending it again can't help: a 4xx
 /// other than a timeout, a conflict, or a rate limit.
-#[doc(hidden)]
 pub fn is_permanent_status(status: u16) -> bool {
     (400..500).contains(&status) && !matches!(status, 408 | 409 | 429)
 }

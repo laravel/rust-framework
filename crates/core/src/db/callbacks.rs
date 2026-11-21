@@ -9,7 +9,6 @@ use crate::context::Context;
 use crate::exceptions::panic;
 use crate::{Error, Result};
 
-#[doc(hidden)]
 pub type Callback = Box<dyn FnOnce() -> BoxFuture<'static, Result<()>> + Send>;
 
 tokio::task_local! {
@@ -20,7 +19,6 @@ tokio::task_local! {
 /// Root commits begun while a future runs, so work that must follow them, such as releasing a cache
 /// lock after its caller stops waiting, can wait for them. A commit runs in a task of its own, so it
 /// can outlive the future that began it.
-#[doc(hidden)]
 #[derive(Debug)]
 pub struct Commits {
     running: tokio::sync::watch::Sender<usize>,
@@ -29,7 +27,6 @@ pub struct Commits {
 
 impl Commits {
     /// Track the root commits that `future` begins, including in nested tracking.
-    #[doc(hidden)]
     pub fn track<F: Future>(future: F) -> (Arc<Self>, impl Future<Output = F::Output>) {
         let commits = Arc::new(Self {
             running: tokio::sync::watch::Sender::new(0),
@@ -39,7 +36,6 @@ impl Commits {
     }
 
     /// Wait until every tracked commit and its after-commit work has finished.
-    #[doc(hidden)]
     pub async fn finished(&self) {
         let _ = self.running.subscribe().wait_for(|running| *running == 0).await;
     }
@@ -55,7 +51,6 @@ impl Commits {
 }
 
 /// A root commit in progress, counted by every enclosing [`Commits`] until it drops.
-#[doc(hidden)]
 #[derive(Debug)]
 pub struct Running(Arc<Commits>);
 
@@ -70,7 +65,6 @@ impl Drop for Running {
 }
 
 /// Count a root commit beginning in the current task, for as long as the returned value lives.
-#[doc(hidden)]
 pub fn commit_started() -> Option<Running> {
     COMMITS.try_with(Commits::start).ok()
 }
@@ -174,7 +168,6 @@ impl std::fmt::Debug for Frame {
 
 impl Frame {
     /// A level's frame. A savepoint joins its parent's children once the database has begun it.
-    #[doc(hidden)]
     pub fn new(connection: u64, handle: Box<dyn Any + Send + Sync>, parent: Option<&Arc<Self>>) -> Arc<Self> {
         let enclosing = match parent {
             Some(_) => None,
@@ -195,7 +188,6 @@ impl Frame {
     }
 
     /// Record a savepoint the database has begun inside this frame's level.
-    #[doc(hidden)]
     pub fn nest(&self, child: Arc<Self>) {
         self.state
             .lock()
@@ -204,7 +196,6 @@ impl Frame {
             .push(child);
     }
 
-    #[doc(hidden)]
     pub fn handle<T: 'static>(&self) -> Option<&T> {
         self.handle.downcast_ref()
     }
@@ -265,7 +256,6 @@ impl Frame {
 
     /// Commit this frame's level. A savepoint's callbacks wait for its parent's outcome, and a root's
     /// are returned to run.
-    #[doc(hidden)]
     pub fn commit(&self) -> Vec<Callback> {
         if self.parent.is_none() {
             return self.finish(true);
@@ -278,7 +268,6 @@ impl Frame {
     }
 
     /// Discard this frame's callbacks and its savepoints', because its level rolled back.
-    #[doc(hidden)]
     pub fn abort(&self) {
         self.finish(false);
     }
@@ -310,7 +299,6 @@ impl Frame {
 
 /// Run callbacks in the root commit's task, outside the committing application's context.
 /// Each callback restores its registration context. The shutdown deadline stops unfinished work.
-#[doc(hidden)]
 pub fn run_committed(
     callbacks: Vec<Callback>,
     cut_off: Option<impl Future<Output = ()> + Send + 'static>,
@@ -336,7 +324,6 @@ pub fn run_committed(
 }
 
 /// Where the current task stands relative to a pending transaction on `connection`.
-#[doc(hidden)]
 #[derive(Debug)]
 pub enum Enclosing {
     Outside,
@@ -346,7 +333,6 @@ pub enum Enclosing {
     OtherTask,
 }
 
-#[doc(hidden)]
 pub fn enclosing(connection: u64) -> Enclosing {
     let Some(Scope { mut frame, task }) = captured() else {
         return Enclosing::Outside;
@@ -433,7 +419,6 @@ where
     register(current(), callback).await
 }
 
-#[doc(hidden)]
 pub async fn register<F, Fut>(frame: Option<Arc<Frame>>, callback: F) -> Result<()>
 where
     F: FnOnce() -> Fut + Send + 'static,

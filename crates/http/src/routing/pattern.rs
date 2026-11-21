@@ -106,8 +106,7 @@ pub(super) struct Segment<'a> {
 }
 
 impl<'a> Segment<'a> {
-    #[doc(hidden)]
-    pub fn parse(segment: &'a str) -> Self {
+    pub(crate) fn parse(segment: &'a str) -> Self {
         let mut text = String::new();
         let mut characters = segment.char_indices().peekable();
 
@@ -149,8 +148,7 @@ pub(super) struct Placeholder<'a> {
 
 impl<'a> Placeholder<'a> {
     /// The placeholder written between braces. Whether its name is valid is up to the caller.
-    #[doc(hidden)]
-    pub fn parse(placeholder: &'a str) -> Self {
+    pub(crate) fn parse(placeholder: &'a str) -> Self {
         let (name, optional) = placeholder
             .strip_suffix('?')
             .map_or((placeholder, false), |name| (name, true));

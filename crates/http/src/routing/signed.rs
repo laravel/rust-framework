@@ -90,7 +90,6 @@ where
 /// A [temporary signed URL](temporary_signed_route) for the handler with this ID, for framework
 /// code that finds the handler at runtime, such as a page marked `#[laravel::auth::page(..)]`.
 #[track_caller]
-#[doc(hidden)]
 pub fn temporary_signed_route_to(
     handler: HandlerId,
     expiration: impl Into<Moment>,
@@ -129,7 +128,6 @@ fn sign_route(
     sign_path(&context.config().app, &origin, &path)
 }
 
-#[doc(hidden)]
 pub fn sign_path(app: &App, origin: &str, path: &str) -> Result<String> {
     let (path, query) = path
         .split_once('?')

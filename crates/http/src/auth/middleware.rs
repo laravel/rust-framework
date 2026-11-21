@@ -49,7 +49,6 @@ struct Unauthenticated;
 
 /// The error that rejects a guest.
 #[track_caller]
-#[doc(hidden)]
 pub fn unauthenticated() -> Error {
     Error::new(401, Unauthenticated)
 }

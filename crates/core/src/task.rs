@@ -1,27 +1,4 @@
-//! Concurrent operations and tasks that keep the application's context and tracing span.
-//!
-//! A handler that calls two services can wait for both at once, and a request that records
-//! analytics doesn't need to wait for the write. A task started with Tokio directly loses the
-//! application context, so `resolve`, `config` and `once` panic inside it. The functions here
-//! carry the context and tracing span into the task. The
-//! [concurrency guide](https://github.com/laravel/rust-framework/blob/1.x/docs/tasks.md) walks
-//! through them.
-//!
-//! Use [`join!`] or [`try_join!`] for concurrent work within the calling task, [`select!`] to wait
-//! for whichever of several operations finishes first, [`timeout`] to give an operation a time
-//! limit, and [`sleep`] to pause. Use [`spawn`] for an independently scheduled task,
-//! [`spawn_blocking`] for synchronous work, [`background`] for best-effort work that the
-//! application's shutdown waits for, and [`Ticks`] for work that repeats while the server runs.
-//!
-//! ```no_run
-//! use laravel::task;
-//! # async fn profile(id: i64) -> laravel::Result<String> { Ok(String::new()) }
-//! # async fn orders(id: i64) -> laravel::Result<Vec<i64>> { Ok(Vec::new()) }
-//!
-//! # async fn example(user_id: i64) -> laravel::Result<()> {
-//! let (profile, orders) = task::try_join!(profile(user_id), orders(user_id))?;
-//! # Ok(()) }
-//! ```
+//! `laravel::task`, which the `laravel-rust` package documents.
 
 #[doc(hidden)]
 pub mod ticks;
@@ -221,7 +198,10 @@ pub fn background(future: impl Future<Output = Result<()>> + Send + 'static) -> 
 
 /// Find the runtime and admit background work with `admission`: `Context::background` for work
 /// that starts now, or `Context::committed_work` for work held until its transaction commits.
-#[doc(hidden)]
+///
+/// # Errors
+///
+/// Fails outside a Tokio runtime, and with a 503 while the application is shutting down.
 pub fn admit(
     context: &Context,
     admission: fn(&Context) -> Option<Background>,
@@ -239,7 +219,6 @@ pub fn admit(
     Ok((runtime, admitted))
 }
 
-#[doc(hidden)]
 pub fn run_background(
     context: Context,
     runtime: &Handle,

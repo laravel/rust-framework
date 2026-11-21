@@ -61,7 +61,6 @@ impl QueuedCookies {
 }
 
 #[derive(Debug, Clone)]
-#[doc(hidden)]
 pub struct PlaintextCookies(pub Vec<(String, String)>);
 
 impl PlaintextCookies {
@@ -246,7 +245,6 @@ pub(crate) fn to_header(cookie: &::cookie::Cookie<'_>) -> Option<HeaderValue> {
     HeaderValue::try_from(cookie.encoded().to_string()).ok()
 }
 
-#[doc(hidden)]
 pub fn parse_set_cookie(value: &HeaderValue) -> Option<::cookie::Cookie<'static>> {
     let value = std::str::from_utf8(value.as_bytes()).ok()?;
 
@@ -255,8 +253,7 @@ pub fn parse_set_cookie(value: &HeaderValue) -> Option<::cookie::Cookie<'static>
         .map(::cookie::Cookie::into_owned)
 }
 
-#[doc(hidden)]
-pub fn parse(headers: &HeaderMap) -> impl Iterator<Item = ::cookie::Cookie<'static>> {
+pub(crate) fn parse(headers: &HeaderMap) -> impl Iterator<Item = ::cookie::Cookie<'static>> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -272,7 +269,6 @@ pub(crate) fn encrypt_value(name: &str, value: &str, encrypter: &Encrypter) -> R
 }
 
 /// Decrypt a cookie's value, or `None` when it fails to decrypt or was encrypted for another cookie.
-#[doc(hidden)]
 pub fn decrypt_value(name: &str, value: &str, encrypter: &Encrypter) -> Option<String> {
     let decrypted = encrypter.decrypt_string(value).ok()?;
 

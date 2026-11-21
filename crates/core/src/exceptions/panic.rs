@@ -25,7 +25,6 @@ struct Panicked {
     message: Option<String>,
 }
 
-#[doc(hidden)]
 pub fn capture_locations() {
     static INSTALLED: Once = Once::new();
 
@@ -55,7 +54,6 @@ pub fn capture_locations() {
 ///
 /// The panic isn't printed, because the caller reports the message. The hook is process-wide, but
 /// only this thread goes quiet. A panic on another thread in the meantime is still printed.
-#[doc(hidden)]
 pub fn catch_quietly(fallible: impl FnOnce()) -> Result<(), String> {
     capture_locations();
 
@@ -74,7 +72,6 @@ fn message(panic: &(dyn Any + Send)) -> Option<&str> {
 }
 
 /// Runs `future`, turning a panic into an error that points to where it panicked.
-#[doc(hidden)]
 pub async fn catch<T>(future: impl Future<Output = Result<T>>) -> Result<T> {
     AssertUnwindSafe(future)
         .catch_unwind()
@@ -82,7 +79,6 @@ pub async fn catch<T>(future: impl Future<Output = Result<T>>) -> Result<T> {
         .unwrap_or_else(|panic| Err(into_error(&*panic)))
 }
 
-#[doc(hidden)]
 pub fn into_error(panic: &(dyn Any + Send)) -> Error {
     let message = message(panic);
 
@@ -101,14 +97,12 @@ pub fn into_error(panic: &(dyn Any + Send)) -> Error {
 }
 
 #[derive(Debug)]
-#[doc(hidden)]
 pub struct Panic {
     message: String,
     location: Option<PanicLocation>,
 }
 
 impl Panic {
-    #[doc(hidden)]
     pub const fn location(&self) -> Option<&PanicLocation> {
         self.location.as_ref()
     }
@@ -126,11 +120,8 @@ impl fmt::Display for Panic {
 impl std::error::Error for Panic {}
 
 #[derive(Debug)]
-#[doc(hidden)]
 pub struct PanicLocation {
-    #[doc(hidden)]
     pub file: String,
-    #[doc(hidden)]
     pub line: u32,
     column: u32,
 }

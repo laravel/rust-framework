@@ -60,8 +60,7 @@ impl Decimal {
         }
     }
 
-    #[doc(hidden)]
-    pub fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         if !text.parse::<f64>().ok()?.is_finite() {
             return None;

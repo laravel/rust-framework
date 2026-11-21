@@ -57,7 +57,6 @@ pub fn read(path: &Path) -> Result<Option<Vec<(String, String)>>, String> {
 /// `set_var` is `unsafe` in Rust 2024 because C code may read the environment unlocked from another thread.
 /// Call this only while no other thread can read or write the environment, such as before the async runtime
 /// and logging threads start.
-#[doc(hidden)]
 pub unsafe fn export(vars: &[(String, String)]) {
     for (key, value) in vars {
         if std::env::var_os(key).is_none() {

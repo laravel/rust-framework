@@ -949,8 +949,10 @@ fn register(
     let auth_pages = auth.pages;
     registrar.instance(auth);
 
+    #[cfg(feature = "database")]
+    crate::session::database::validate(&config.session).map_err(|error| StartupError::Session(error.to_string()))?;
     std::mem::take(&mut registrar.sessions)
-        .register(&mut registrar.services, crate::session::register_database_driver)
+        .register(&mut registrar.services)
         .map_err(|error| StartupError::Session(error.to_string()))?;
     std::mem::take(&mut registrar.features)
         .register(&mut registrar.services)
@@ -1070,8 +1072,6 @@ fn assemble(
         parts.insert(crate::http::client::Fakes::default());
         parts.insert(crate::broadcast::Fakes::default());
         parts.insert(crate::feature::Fakes::default());
-        #[cfg(feature = "minijinja")]
-        parts.insert(crate::view::__SharedFeature(crate::feature::shared));
         #[cfg(feature = "database")]
         parts.insert(crate::model::Factories::default());
         #[cfg(feature = "database")]
@@ -1083,7 +1083,7 @@ fn assemble(
             reporter: Arc::clone(handler.reporter()),
             encrypter,
             config,
-            shutdown: Shutdown::new(),
+            shutdown: Shutdown::default(),
             clock: Clock::default(),
             lottery_draws: crate::lottery::Draws::default(),
             parts: {

@@ -88,7 +88,6 @@ pub(crate) fn verified_of<U: 'static>() -> Option<fn(&dyn Any) -> bool> {
 
 /// Record on a user of type `U` that they verified their email now, when `U` derives
 /// [`MustVerifyEmail`].
-#[doc(hidden)]
 pub fn verify_of<U: 'static>() -> Option<fn(&mut dyn Any)> {
     registered::<U>().map(|registered| registered.verify)
 }

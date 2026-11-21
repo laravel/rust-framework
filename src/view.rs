@@ -38,11 +38,12 @@
 //! [`ViewConfig`].
 
 pub(crate) use laravel_http::view::*;
+#[doc(hidden)]
+pub use laravel_http::view::{__private, data};
 #[doc(inline)]
 pub use laravel_http::view::{
-    __private, AttributeValue, Attributes, DataLayers, Engine, Html, IntoViewData, Template, TemplateError, View,
-    ViewConfig, ViewData, ViewError, ViewFile, ViewFinder, ViewSource, data, exists, js, share, view, vite,
-    vite_react_refresh,
+    AttributeValue, Attributes, DataLayers, Engine, Html, IntoViewData, Template, TemplateError, View, ViewConfig,
+    ViewData, ViewError, ViewFile, ViewFinder, ViewSource, exists, js, share, view, vite, vite_react_refresh,
 };
 #[cfg(feature = "minijinja")]
 #[doc(inline)]

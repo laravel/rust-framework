@@ -55,11 +55,13 @@ pub mod social;
 mod verification;
 
 pub(crate) use laravel_http::auth::*;
+#[doc(hidden)]
+pub use laravel_http::auth::{__Page, __PageKind, __VerifiedUser, __authenticated, __private};
 #[doc(inline)]
 pub use laravel_http::auth::{
-    __Page, __PageKind, __VerifiedUser, __authenticated, __private, Ability, Access, Auth, AuthConfig, Authenticatable,
-    Authenticate, AuthenticateVia, Authenticated, Authorizable, Decision, EnsureEmailIsVerified, MustVerifyEmail,
-    PendingAttempt, PendingLogin, RedirectIfAuthenticated, RememberToken, RequestGuard, UserProvider, page, policy,
+    Ability, Access, Auth, AuthConfig, Authenticatable, Authenticate, AuthenticateVia, Authenticated, Authorizable,
+    Decision, EnsureEmailIsVerified, MustVerifyEmail, PendingAttempt, PendingLogin, RedirectIfAuthenticated,
+    RememberToken, RequestGuard, UserProvider, page, policy,
 };
 
 pub use self::passwords::{Passwords, ResetPasswordEmail};

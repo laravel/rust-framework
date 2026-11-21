@@ -37,7 +37,6 @@ const BROWSER_COOKIE_LIMIT: usize = 4096;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StartSession;
 
-#[doc(hidden)]
 pub enum Backend {
     Cookie,
     Store(Box<dyn ErasedStore>),

@@ -14,7 +14,6 @@ use crate::type_map::Erased;
 
 /// The service registrations of a `Registrar`, with the final configuration. The framework's
 /// lower crates register their services here, because the registrar sits above them.
-#[doc(hidden)]
 pub struct Bindings {
     config: Arc<Config>,
     pub bindings: Vec<Binding>,

@@ -17,7 +17,6 @@ use ipnet::IpNet;
 /// Configure it with [`MiddlewareConfig::trust_proxies`](super::MiddlewareConfig::trust_proxies).
 /// The kernel applies it first, before any middleware.
 #[derive(Debug, Clone, Default)]
-#[doc(hidden)]
 pub enum TrustProxies {
     #[default]
     Unset,

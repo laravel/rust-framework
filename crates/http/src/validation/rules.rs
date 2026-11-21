@@ -1429,7 +1429,6 @@ impl ValidationRule for Rule {
 
 /// A rule that queries the database. The `unique` and `exists` rules sit above the database, so
 /// the validator runs them through this trait.
-#[doc(hidden)]
 pub trait DatabaseRule: fmt::Debug + Send + Sync + 'static {
     /// The message of the failed check, or `None` when the value passes.
     fn check<'a>(&'a self, field: &'a Field<'a>) -> BoxFuture<'a, crate::Result<Option<Message>>>;

@@ -11,16 +11,12 @@ use http::StatusCode;
 use super::panic;
 use crate::error::Error;
 
-#[doc(hidden)]
 pub type Report = Arc<dyn Fn(&Error) + Send + Sync>;
 /// Whether an error is of a type, as [`Error::is`] tells.
-#[doc(hidden)]
 pub type Matches = fn(&Error) -> bool;
 /// The error of a type inside an error, as [`Error::downcast_ref`] finds it.
-#[doc(hidden)]
 pub type Find = fn(&Error) -> Option<&(dyn StdError + 'static)>;
 
-#[doc(hidden)]
 #[derive(Debug)]
 pub struct __Status {
     pub of: fn(&Error) -> Option<(StatusCode, &(dyn StdError + 'static))>,
@@ -49,12 +45,10 @@ pub(crate) fn log(error: &Error, console_rendered: bool) {
 
 // Not `Debug`, since formatting the reports under their lock would format application errors...
 #[derive(Debug, Clone, Default)]
-#[doc(hidden)]
 pub struct RecordReports(pub Arc<std::sync::Mutex<Vec<Arc<Error>>>>);
 
 /// Reports errors: decides whether an error is a failure, passes it to the application's
 /// reporters, and logs it.
-#[doc(hidden)]
 pub struct Reporter {
     statuses: Vec<(Find, StatusCode)>,
     ignored: Vec<Matches>,
@@ -62,7 +56,6 @@ pub struct Reporter {
 }
 
 impl Reporter {
-    #[doc(hidden)]
     pub const fn new(statuses: Vec<(Find, StatusCode)>, ignored: Vec<Matches>, reporters: Vec<Report>) -> Self {
         Self {
             statuses,
@@ -72,7 +65,6 @@ impl Reporter {
     }
 
     /// The status the error responds with, and the error whose type gave it, when its type did.
-    #[doc(hidden)]
     pub fn status_of<'e>(&self, error: &'e Error) -> (StatusCode, Option<&'e (dyn StdError + 'static)>) {
         if let Some(status) = error.given_status() {
             return (status, None);
@@ -88,7 +80,6 @@ impl Reporter {
             })
     }
 
-    #[doc(hidden)]
     pub fn report_with(&self, error: &Error, status: StatusCode, console_rendered: bool) -> bool {
         if !status.is_server_error() || self.ignored.iter().any(|ignored| ignored(error)) {
             return false;
@@ -109,7 +100,6 @@ impl Reporter {
         self.report_with(error, self.status_of(error).0, false)
     }
 
-    #[doc(hidden)]
     pub fn report_for_console(&self, error: &Error) {
         self.report_with(error, self.status_of(error).0, true);
     }

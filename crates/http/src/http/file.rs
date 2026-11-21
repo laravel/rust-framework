@@ -9,7 +9,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use super::response_headers::PendingHeaders;
-use crate::config::section::config_of;
+use crate::config::config_of;
 
 /// A file from disk, as a response. Its content type comes from its
 /// extension, and it supports conditional and range requests, so browsers

@@ -405,7 +405,6 @@ fn locks_unsupported() -> Error {
     crate::error::fail("this cache store doesn't support locks")
 }
 
-#[doc(hidden)]
 pub fn add_to_integer(key: &str, value: &str, by: i64) -> Result<i64> {
     let Ok(current) = value.parse::<i64>() else {
         return Err(not_an_integer(key));
@@ -441,7 +440,6 @@ impl fmt::Display for UnusableValue {
 
 impl std::error::Error for UnusableValue {}
 
-#[doc(hidden)]
 pub trait ErasedStore: Send + Sync {
     fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>>>;
     fn put<'a>(&'a self, key: &'a str, value: String, ttl: Duration) -> BoxFuture<'a, Result<()>>;

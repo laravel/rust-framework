@@ -8,7 +8,6 @@ use super::Authenticatable;
 use crate::Result;
 use crate::http::Request;
 
-#[doc(hidden)]
 pub trait __FeatureScope: Sized + Send + Sync + 'static {
     /// The scope's type name and ID, or `None` for the application.
     ///

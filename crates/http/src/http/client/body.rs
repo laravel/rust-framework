@@ -10,8 +10,7 @@ use super::request::{SentBody, SentFile};
 use super::{Error, InvalidRequest, Request};
 
 #[derive(Clone, Default)]
-#[doc(hidden)]
-pub enum Payload {
+pub(crate) enum Payload {
     #[default]
     Empty,
     Bytes(Bytes),

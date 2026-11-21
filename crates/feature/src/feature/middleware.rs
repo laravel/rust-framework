@@ -221,11 +221,25 @@ impl Shared {
     }
 }
 
-/// The value [`ShareFeatures`] shared for the feature with this stored name, for the
-/// `feature(name)` template function.
+/// Add the `feature(name)` template function to the views, the way a package adds a function of
+/// its own.
 #[cfg(feature = "minijinja")]
 #[doc(hidden)]
-pub fn shared(name: &str) -> std::result::Result<Json, String> {
+pub fn add_template_function(views: &mut crate::view::ViewConfig) {
+    use crate::view::minijinja::{Error, ErrorKind};
+
+    views.minijinja(|environment| {
+        environment.add_function("feature", |name: &str| {
+            shared(name)
+                .map(|value| crate::view::json_value(&value))
+                .map_err(|message| Error::new(ErrorKind::InvalidOperation, message))
+        });
+    });
+}
+
+/// The value [`ShareFeatures`] shared for the feature with this stored name.
+#[cfg(feature = "minijinja")]
+fn shared(name: &str) -> std::result::Result<Json, String> {
     let features = Context::current()
         .and_then(|context| context.local::<crate::feature::Shared>().get())
         .ok_or_else(|| {

@@ -30,26 +30,10 @@
 //! changes, so keep data that concurrent requests change in a database.
 
 #[cfg(feature = "database")]
-mod database;
+pub(crate) mod database;
 
 pub(crate) use laravel_http::session::*;
 #[doc(inline)]
 pub use laravel_http::session::{
     Drivers, Identity, MemoryStore, Session, SessionStore, StartSession, Write, csrf_field, csrf_token,
 };
-
-/// Register the `database` session driver, which sits above the sessions.
-pub(crate) fn register_database_driver(app: &mut crate::container::Bindings) -> crate::Result<()> {
-    #[cfg(feature = "database")]
-    {
-        database::register(app)
-    }
-    #[cfg(not(feature = "database"))]
-    {
-        let _ = app;
-        Err(crate::error::fail(
-            "the `database` session driver needs a database driver feature: `database-sqlite`, \
-             `database-postgres` or `database-mysql`",
-        ))
-    }
-}

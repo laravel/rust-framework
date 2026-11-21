@@ -56,9 +56,10 @@
 //! or unit structs, without generic parameters.
 
 pub(crate) use laravel_queue::broadcast::*;
+#[doc(hidden)]
+pub use laravel_queue::broadcast::{__Event, __Registration, __placeholder, __serde_json, ChannelHandler};
 #[doc(inline)]
 pub use laravel_queue::broadcast::{
-    __Event, __Registration, __placeholder, __serde_json, Broadcast, BroadcastFake, Broadcasted, Channel,
-    ChannelHandler, ChannelKind, Channels, Member, PendingBroadcast, PendingChannel, PendingSend, event, fake,
-    presence, private, public,
+    Broadcast, BroadcastFake, Broadcasted, Channel, ChannelKind, Channels, Member, PendingBroadcast, PendingChannel,
+    PendingSend, event, fake, presence, private, public,
 };

@@ -61,10 +61,12 @@ impl Drivers {
         self
     }
 
-    /// Register the configured driver's backend. `database` registers the database driver, which
-    /// sits above the sessions.
+    /// Register the configured driver's backend.
+    ///
+    /// The `database` driver isn't built in here, since the database builds beside this crate:
+    /// `laravel-rust` adds it with [`extend`](Self::extend) before the application's providers run.
     #[doc(hidden)]
-    pub fn register(mut self, app: &mut Bindings, database: fn(&mut Bindings) -> Result<()>) -> Result<()> {
+    pub fn register(mut self, app: &mut Bindings) -> Result<()> {
         let config = app.config();
         let name = match &config.session.driver {
             Driver::File => "file",
@@ -91,7 +93,13 @@ impl Drivers {
             Driver::Cookie => {
                 app.instance(Backend::Cookie);
             }
-            Driver::Database => database(app)?,
+            Driver::Database => {
+                return Err(anyhow::anyhow!(
+                    "the `database` session driver needs a database driver feature: `database-sqlite`, \
+                     `database-postgres` or `database-mysql`"
+                )
+                .into());
+            }
             #[cfg(feature = "redis")]
             Driver::Redis => super::redis::register(app),
             #[cfg(not(feature = "redis"))]

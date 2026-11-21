@@ -6,8 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 pub struct States(Mutex<HashMap<u64, Arc<RoutingState>>>);
 
 impl States {
-    #[doc(hidden)]
-    pub fn get(&self, id: u64) -> Arc<RoutingState> {
+    pub(crate) fn get(&self, id: u64) -> Arc<RoutingState> {
         Arc::clone(
             self.0
                 .lock()
@@ -22,23 +21,18 @@ impl States {
 pub struct RoutingState {
     #[doc(hidden)]
     pub modified: AtomicBool,
-    #[doc(hidden)]
     pub force_write: AtomicBool,
-    #[doc(hidden)]
-    pub transactions: AtomicUsize,
-    #[doc(hidden)]
+    pub(crate) transactions: AtomicUsize,
     pub reader: Mutex<Option<(u64, usize)>>,
 }
 
 impl RoutingState {
-    #[doc(hidden)]
     pub fn uses_writer(&self, sticky: bool) -> bool {
         self.transactions.load(Ordering::Acquire) > 0
             || self.force_write.load(Ordering::Acquire)
             || (sticky && self.modified.load(Ordering::Acquire))
     }
 
-    #[doc(hidden)]
     pub fn mark_modified(&self, modified: bool) {
         if modified {
             self.modified.store(true, Ordering::Release);
@@ -46,12 +40,10 @@ impl RoutingState {
     }
 }
 
-#[doc(hidden)]
 #[derive(Debug)]
 pub struct ActiveTransaction(pub(super) Option<Arc<RoutingState>>);
 
 impl ActiveTransaction {
-    #[doc(hidden)]
     pub fn new(state: Option<Arc<RoutingState>>) -> Self {
         if let Some(state) = &state {
             state.transactions.fetch_add(1, Ordering::AcqRel);

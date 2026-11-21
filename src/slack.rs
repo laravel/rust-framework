@@ -26,9 +26,11 @@
 //!
 //! [Slack guide]: https://github.com/laravel/rust-framework/blob/1.x/docs/slack.md
 
+#[doc(hidden)]
+pub use laravel_notifications::slack::{__Handle, __Registration};
 #[doc(inline)]
 pub use laravel_notifications::slack::{
-    __Handle, __Registration, Action, Block, Button, Confirm, ContextElement, ConversationsSelect, Element, Elements,
-    Image, Interaction, IntoMarkdown, Markdown, Message, Overflow, Route, Section, Select, UsersSelect, action, date,
-    interactions, link, markdown, mention,
+    Action, Block, Button, Confirm, ContextElement, ConversationsSelect, Element, Elements, Image, Interaction,
+    IntoMarkdown, Markdown, Message, Overflow, Route, Section, Select, UsersSelect, action, date, interactions, link,
+    markdown, mention,
 };

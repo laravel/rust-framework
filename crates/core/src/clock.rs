@@ -49,7 +49,6 @@ pub fn exact_duration(lifetime: impl Into<ZonedDateTimeArithmetic>) -> Duration 
     Duration::try_from(later.timestamp().duration_since(now.timestamp())).unwrap_or(Duration::ZERO)
 }
 
-#[doc(hidden)]
 pub fn utc(time: SystemTime) -> ZonedDateTime {
     Timestamp::try_from(time)
         .unwrap_or(Timestamp::UNIX_EPOCH)
@@ -63,7 +62,6 @@ pub struct Clock {
 }
 
 impl Clock {
-    #[doc(hidden)]
     pub fn now(&self) -> SystemTime {
         match self.stopped_at.load(Ordering::Relaxed) {
             0 => SystemTime::now(),
@@ -72,7 +70,6 @@ impl Clock {
     }
 
     #[track_caller]
-    #[doc(hidden)]
     pub fn stop_at(&self, time: Option<Timestamp>) {
         let stored = match time {
             None => 0,

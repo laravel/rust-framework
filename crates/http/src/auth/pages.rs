@@ -54,23 +54,18 @@ inventory::collect!(__Page);
 
 /// A marked handler, and where it was marked, for startup errors.
 #[derive(Debug, Clone, Copy)]
-#[doc(hidden)]
 pub struct Page {
-    #[doc(hidden)]
     pub handler: HandlerId,
     location: &'static str,
 }
 
 /// The marked pages.
 #[derive(Debug, Clone, Copy, Default)]
-#[doc(hidden)]
 pub struct Pages {
     pub(crate) login: Option<Page>,
-    #[doc(hidden)]
     pub reset_password: Option<Page>,
     pub(crate) home: Option<Page>,
     pub(crate) verification_notice: Option<Page>,
-    #[doc(hidden)]
     pub verify_email: Option<Page>,
 }
 
@@ -99,7 +94,6 @@ impl Pages {
 
     /// The problems with the marked pages' routes: a page that no route handles, and a page whose
     /// routes lack a parameter its links fill, such as the password reset page's `{token}`.
-    #[doc(hidden)]
     pub fn check_routes(&self, routes: &RouteTable) -> Vec<String> {
         let mut problems = Vec::new();
         for (kind, page) in self.marked() {

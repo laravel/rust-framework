@@ -380,7 +380,6 @@ impl fmt::Display for Error {
 
 /// An error's message. SQLx ends a PostgreSQL error's message with the line of PostgreSQL's own
 /// source that raised it, which reads as a line of the query, so it's left out.
-#[doc(hidden)]
 pub fn message(error: &(dyn StdError + 'static)) -> String {
     let message = error.to_string();
     #[cfg(feature = "database-postgres")]
@@ -406,7 +405,6 @@ pub fn message(error: &(dyn StdError + 'static)) -> String {
 
 /// Errors' messages joined with `: `. A cause whose message is the last part of the text already,
 /// as a SQLx database error's source is, is written once.
-#[doc(hidden)]
 pub fn join_causes<'a>(causes: impl Iterator<Item = &'a (dyn StdError + 'static)>) -> String {
     let mut message = String::new();
     for cause in causes {
@@ -588,13 +586,11 @@ pub fn abort_unless(condition: bool, status: impl IntoStatusCode) -> Result<()> 
 /// A `500` whose message is for developers. Unlike an `abort_with(500, ..)`, which the application
 /// raises for its users, its message stays out of responses outside debug mode.
 #[track_caller]
-#[doc(hidden)]
 pub fn fail(message: impl Into<String>) -> Error {
     Error::new(StatusCode::INTERNAL_SERVER_ERROR, Message(message.into()))
 }
 
 /// The status's reason, as Laravel Classic's error pages show it.
-#[doc(hidden)]
 pub fn reason(status: StatusCode) -> &'static str {
     match status.as_u16() {
         413 => "Content Too Large",

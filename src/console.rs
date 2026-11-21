@@ -52,12 +52,14 @@
 //! With `--json`, an empty listing, such as `route:list --json`, writes `[]` to stdout. Without it,
 //! an empty listing writes a message to stderr and nothing to stdout.
 
+#[doc(hidden)]
+pub use laravel_console::console::__Registration;
 pub(crate) use laravel_console::console::*;
 #[doc(inline)]
 pub use laravel_console::console::{
-    __Registration, Choice, ChoicePrompt, Command, CommandResult, Commands, Console, MultiselectPrompt, PasswordPrompt,
-    Progress, ProgressGroup, ProgressUpdate, Prompt, PromptError, Signal, Signals, Suggest, Verbosity, clap, command,
-    commands, escape_markup,
+    Choice, ChoicePrompt, Command, CommandResult, Commands, Console, MultiselectPrompt, PasswordPrompt, Progress,
+    ProgressGroup, ProgressUpdate, Prompt, PromptError, Signal, Signals, Suggest, Verbosity, clap, command, commands,
+    escape_markup,
 };
 #[cfg(test)]
 mod tests {

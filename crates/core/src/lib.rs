@@ -59,5 +59,4 @@ pub use crate::context::{once, once_for};
 pub use crate::error::{Error, OrAbort, Result, abort, abort_if, abort_unless, abort_with, report};
 
 /// The framework's version, which every crate of the framework shares.
-#[doc(hidden)]
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

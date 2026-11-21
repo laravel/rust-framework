@@ -1,24 +1,4 @@
-//! The context of the work at hand: a request, a console command, a job, or
-//! work run with [`Application::scope`](crate::Application::scope).
-//!
-//! Helpers such as [`config`](crate::config()), [`resolve`](crate::resolve) and
-//! [`url::route`](crate::url::route) need the application, and you don't want to
-//! pass it through every function. They read the current [`Context`] instead,
-//! which the framework sets up for each request and command it runs.
-//!
-//! - Most helpers need only the application, so they work in any context.
-//! - [`cookie`](crate::cookie)'s functions and the referer that
-//!   [`Redirect::back`](crate::http::Redirect::back) uses belong to a request.
-//! - [`once`](crate::once()) and [`once_for`] memoize a value
-//!   for as long as the context lasts.
-//! - [`add`] and its siblings attach values to the context. Every log line
-//!   written in the context carries the values you [`add`].
-//!
-//! A task spawned with `tokio::spawn` has no context, so helpers in it panic.
-//! Spawn it with [`task::spawn`](crate::task::spawn), or wrap its future in
-//! [`Context::scope`].
-//!
-//! See the [context guide](https://github.com/laravel/rust-framework/blob/1.x/docs/context.md).
+//! `laravel::context`, which the `laravel-rust` package documents.
 
 mod body;
 mod locals;
@@ -80,29 +60,19 @@ struct State {
 
 /// The application-wide half of the context, which every request and command of one application shares.
 #[derive(Debug)]
-#[doc(hidden)]
 pub struct App {
-    #[doc(hidden)]
     pub config: Arc<Config>,
-    #[doc(hidden)]
     pub encrypter: Result<Encrypter, KeyError>,
-    #[doc(hidden)]
     pub services: Services,
-    #[doc(hidden)]
     pub reporter: Arc<Reporter>,
-    #[doc(hidden)]
     pub shutdown: Shutdown,
-    #[doc(hidden)]
     pub clock: Clock,
-    #[doc(hidden)]
     pub lottery_draws: crate::lottery::Draws,
     /// What the rest of the framework builds for the application, one value per type, such as its
     /// route table and its views. [`Context::part`] reads them.
-    #[doc(hidden)]
     pub parts: TypeMap,
 }
 
-#[doc(hidden)]
 pub struct RequestState {
     origin: String,
     /// The request's path, without its query or a trailing slash.
@@ -126,7 +96,6 @@ impl std::fmt::Debug for RequestState {
 
 impl RequestState {
     /// The state of a request, once the kernel has trimmed its path's trailing slash.
-    #[doc(hidden)]
     pub fn new(request: &axum::extract::Request, origin: String) -> Self {
         let headers = request.headers();
 
@@ -468,7 +437,6 @@ impl Context {
 }
 
 impl App {
-    #[doc(hidden)]
     pub fn part<T: Send + Sync + 'static>(&self) -> &T {
         self.parts.get().unwrap_or_else(|| Self::missing::<T>())
     }
@@ -492,7 +460,7 @@ impl App {
             encrypter: Err(KeyError::Missing),
             services: Services::new(std::sync::Weak::clone(shared), Arc::clone(&config), Vec::new()),
             reporter: Arc::default(),
-            shutdown: Shutdown::new(),
+            shutdown: Shutdown::default(),
             clock: Clock::default(),
             lottery_draws: crate::lottery::Draws::default(),
             parts: TypeMap::default(),

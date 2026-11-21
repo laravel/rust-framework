@@ -51,7 +51,6 @@ impl Slot {
 }
 
 #[derive(Clone)]
-#[doc(hidden)]
 pub struct Services(Arc<Inner>);
 
 struct Inner {
@@ -66,8 +65,7 @@ struct Inner {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[doc(hidden)]
-pub enum Product {
+pub(crate) enum Product {
     Service {
         type_id: TypeId,
         name: &'static str,
@@ -95,7 +93,6 @@ impl fmt::Display for Product {
 }
 
 #[derive(Clone)]
-#[doc(hidden)]
 pub struct BuildScope(Arc<BuildFrame>);
 
 impl std::fmt::Debug for BuildScope {
@@ -175,7 +172,6 @@ impl Drop for FinishBuild {
 }
 
 impl Services {
-    #[doc(hidden)]
     pub fn new(app: Weak<context::App>, config: Arc<Config>, bindings: Vec<Binding>) -> Self {
         let slots = bindings
             .into_iter()
@@ -203,8 +199,11 @@ impl Services {
         self.slot(type_id).is_some()
     }
 
-    /// Fail when one of a callback's injected services isn't registered, naming the `dependent` that needs it.
-    #[doc(hidden)]
+    /// Check that every service a callback injects is registered.
+    ///
+    /// # Errors
+    ///
+    /// Fails with a message that names the first unregistered service and the `dependent` that needs it.
     pub fn require(&self, dependencies: &[Requirement], dependent: &str) -> Result<(), String> {
         match dependencies
             .iter()
@@ -215,7 +214,11 @@ impl Services {
         }
     }
 
-    #[doc(hidden)]
+    /// Resolve a service outside any service's factory, so no dependency cycle is tracked.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the service isn't registered or its factory fails.
     pub async fn resolve<T: ?Sized + Send + Sync + 'static>(&self) -> Result<Arc<T>> {
         self.resolve_for(None).await
     }
@@ -262,12 +265,10 @@ impl Services {
         Ok(downcast(&service))
     }
 
-    #[doc(hidden)]
     pub fn built<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         Some(downcast(&self.slot(TypeId::of::<T>())?.built()?))
     }
 
-    #[doc(hidden)]
     pub fn container(&self) -> Container {
         Container {
             config: Arc::clone(&self.0.config),
@@ -276,7 +277,6 @@ impl Services {
         }
     }
 
-    #[doc(hidden)]
     pub fn insert<T: ?Sized + Send + Sync + 'static>(&self, service: Arc<T>) {
         let slot = Slot::new(Binding {
             type_id: TypeId::of::<T>(),
@@ -378,8 +378,7 @@ async fn run_factory<T>(
     context.scope(panic::catch(factory)).await
 }
 
-#[doc(hidden)]
-pub fn wait_for_work(context: &Context, work: &str) -> Result<Option<Waiting>> {
+pub(crate) fn wait_for_work(context: &Context, work: &str) -> Result<Option<Waiting>> {
     let Some(dependent) = context.build_scope().and_then(BuildScope::shared_owner) else {
         return Ok(None);
     };
@@ -495,8 +494,11 @@ impl Container {
         Services(services).resolve_for(self.dependent.as_ref()).await
     }
 
-    #[doc(hidden)]
-    pub fn build_work<T, F, Fut>(&self, work: &str, factory: F) -> impl Future<Output = Result<T>> + Send + 'static
+    pub(crate) fn build_work<T, F, Fut>(
+        &self,
+        work: &str,
+        factory: F,
+    ) -> impl Future<Output = Result<T>> + Send + 'static
     where
         F: FnOnce(Container) -> Fut + Send + 'static,
         Fut: Future<Output = Result<T>> + Send + 'static,

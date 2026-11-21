@@ -4,12 +4,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// One application's active fakes for a subsystem, most recent last. Each `fake()` pushes a
 /// recording, and the subsystem records into the most recent one until its guard drops.
-#[doc(hidden)]
 pub struct FakeStack<R>(Arc<Mutex<Vec<Arc<R>>>>);
 
 impl<R> FakeStack<R> {
     /// Push a fresh recording and return the guard that removes it again.
-    #[doc(hidden)]
     pub fn push(&self) -> FakeGuard<R>
     where
         R: Default,
@@ -24,13 +22,11 @@ impl<R> FakeStack<R> {
     }
 
     /// The most recent recording, cloned out so callers record without holding the stack lock.
-    #[doc(hidden)]
     pub fn active(&self) -> Option<Arc<R>> {
         self.lock().last().cloned()
     }
 
     /// Every active recording, oldest first.
-    #[doc(hidden)]
     pub fn recordings(&self) -> Vec<Arc<R>> {
         self.lock().clone()
     }
@@ -54,7 +50,6 @@ impl<R> fmt::Debug for FakeStack<R> {
 
 /// A recording on a [`FakeStack`]. Dropping it removes the recording, wherever it sits, so guards
 /// dropped out of order never restore a finished fake.
-#[doc(hidden)]
 pub struct FakeGuard<R> {
     stack: Arc<Mutex<Vec<Arc<R>>>>,
     recording: Arc<R>,

@@ -54,7 +54,6 @@ pub struct CacheManager {
 }
 
 /// Creates a database cache store from its configuration.
-#[doc(hidden)]
 pub type DatabaseStoreFactory = fn(&Container, &crate::config::cache::DatabaseStore) -> Result<Arc<dyn ErasedStore>>;
 
 enum Slot {

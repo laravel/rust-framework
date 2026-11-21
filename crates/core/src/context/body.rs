@@ -22,7 +22,6 @@ impl std::fmt::Debug for InContext {
 }
 
 impl InContext {
-    #[doc(hidden)]
     pub fn wrap(body: Body, context: Context, span: Span) -> Body {
         let cut_off = Box::pin(context.cutting_off());
 

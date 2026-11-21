@@ -49,7 +49,6 @@ where
 }
 
 #[track_caller]
-#[doc(hidden)]
 pub fn route_to(handler: HandlerId, parameters: impl RouteParams) -> Result<String> {
     let context = Context::expect("laravel::url::route()");
     let destination = context.part::<crate::routing::RouteTable>().destination(

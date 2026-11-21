@@ -45,7 +45,6 @@ pub struct HandlerId {
 }
 
 impl HandlerId {
-    #[doc(hidden)]
     pub fn of<H: RouteHandler<T>, T>(handler: H) -> Self {
         drop(handler);
         Self::of_type::<H>()

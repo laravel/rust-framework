@@ -1,8 +1,4 @@
-//! Files compiled into the binary, so a deployed application has them:
-//! packages' views and assets, made with [`embed!`](crate::embed!).
-//!
-//! A Rust binary is deployed without its dependencies' sources, so
-//! packages embed their files instead.
+//! `laravel::embed`, which the `laravel-rust` package documents.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -32,8 +28,7 @@ impl Embedded {
     }
 
     /// The directory the files were embedded from, on the machine that built the binary.
-    #[doc(hidden)]
-    pub fn directory(&self) -> &Path {
+    pub(crate) fn directory(&self) -> &Path {
         Path::new(self.directory)
     }
 
@@ -84,7 +79,6 @@ impl fmt::Debug for Embedded {
     }
 }
 
-#[doc(hidden)]
 pub fn is_plain_path(path: &str) -> bool {
     !path.is_empty()
         && path
@@ -92,7 +86,6 @@ pub fn is_plain_path(path: &str) -> bool {
             .all(|part| !part.is_empty() && !part.starts_with('.') && !part.contains(['\\', ':']))
 }
 
-#[doc(hidden)]
 pub fn hash(contents: &[u8]) -> String {
     hex::encode(&Sha256::digest(contents)[..8])
 }

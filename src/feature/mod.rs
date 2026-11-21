@@ -29,9 +29,10 @@
 //! }
 //! ```
 //!
-//! Every [`Authenticatable`] user has features through [`HasFeatures`], and other scopes, such
-//! as teams, implement it. The free functions, such as [`active`], check application-wide
-//! features, and [`guest`] checks features for a visitor who isn't logged in.
+//! Every [`Authenticatable`](crate::auth::Authenticatable) user has features through
+//! [`HasFeatures`], and other scopes, such as teams, implement it. The free functions, such as
+//! [`active`], check application-wide features, and [`guest`] checks features for a visitor who
+//! isn't logged in.
 //! [`EnsureFeatureIsActive`] guards a route, and [`ShareFeatures`] shares a user's features
 //! with templates. In tests, [`fake()`] and [`fake_using`] pin a feature's value.
 //!
@@ -54,9 +55,12 @@
 //! covers setup, the features table, and rollouts.
 
 pub(crate) use laravel_feature::feature::*;
-#[doc(inline)]
+#[doc(hidden)]
 pub use laravel_feature::feature::{
     __Activate, __ActivateWith, __ApplicationWide, __Flag, __For, __Global, __Outcome, __Registration, __RequestScope,
+};
+#[doc(inline)]
+pub use laravel_feature::feature::{
     AnyFlag, Drivers, EnsureFeatureIsActive, Everyone, Feature, FeatureStore, Features, HasFeatures, ScopeKey,
     ShareFeatures, StoredValues, Value, activate, activate_with, active, all, deactivate, defined, everyone, fake,
     fake_using, find, flag, forget, guest, load, value,

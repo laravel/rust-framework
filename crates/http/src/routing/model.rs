@@ -123,7 +123,6 @@ impl<T> DerefMut for Bound<T> {
 }
 
 /// The `T` that the route parameter `name` holds the key of, found once per request.
-#[doc(hidden)]
 pub async fn find<T: RouteModel>(parts: &Parts, name: &str) -> Result<T> {
     let (param, parents) = located(parts, name, type_name::<T>())?;
 
@@ -165,7 +164,6 @@ fn located(parts: &Parts, name: &str, model: &str) -> Result<(__Parameter, Vec<_
 }
 
 /// The `T` that `param` names, among the records that `parents`, the parameters before it, own.
-#[doc(hidden)]
 pub async fn find_at<T: RouteModel>(param: &__Parameter, parents: &[__Parameter]) -> Result<T> {
     let found = crate::once_for((param.clone(), parents.to_vec()), |(param, parents)| async move {
         T::__find_in_route(&param, &parents).await

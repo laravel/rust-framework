@@ -30,7 +30,6 @@ const COOKIE: &str = "remember_web";
 
 /// The session guard's provider, for its user type, and whether a user has verified their email,
 /// when the type derives `MustVerifyEmail`.
-#[doc(hidden)]
 pub struct Definition<U: Authenticatable> {
     #[doc(hidden)]
     pub provider: ResolveProvider<U>,
@@ -104,7 +103,6 @@ impl<U: Authenticatable> ErasedGuard for Definition<U> {
 /// [`RequestGuard`](super::RequestGuard) that [`Authenticate::via`](super::Authenticate::via) ran, or
 /// [`TestRequest::acting_as`](crate::testing::TestRequest::acting_as).
 #[derive(Clone)]
-#[doc(hidden)]
 pub struct RequestUser<U>(pub(crate) U);
 
 impl<U> std::fmt::Debug for RequestUser<U> {
@@ -123,7 +121,6 @@ pub(crate) struct ErasedRequestUser {
 }
 
 impl<U: Authenticatable> RequestUser<U> {
-    #[doc(hidden)]
     pub fn insert(extensions: &mut http::Extensions, user: U) {
         if let Ok(id) = serde_json::to_value(user.auth_id()) {
             extensions.insert(ErasedRequestUser {
@@ -139,7 +136,6 @@ impl<U: Authenticatable> RequestUser<U> {
 /// The request's [`Auth`]s, one for each user type, so extractors, middleware and
 /// [`Request::user`] share them. Every request gets one before its middleware run.
 #[derive(Debug, Clone, Default)]
-#[doc(hidden)]
 pub struct AuthCache(Arc<Mutex<TypeMap>>);
 
 impl AuthCache {

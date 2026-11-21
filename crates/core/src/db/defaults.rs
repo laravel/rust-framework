@@ -9,7 +9,6 @@ pub fn current() -> Defaults {
     CURRENT.try_with(Clone::clone).unwrap_or_default()
 }
 
-#[doc(hidden)]
 pub fn name(manager: u64) -> Option<String> {
     CURRENT
         .try_with(|defaults| {
@@ -23,7 +22,6 @@ pub fn name(manager: u64) -> Option<String> {
         .flatten()
 }
 
-#[doc(hidden)]
 pub async fn using<F: Future>(manager: u64, name: String, future: F) -> F::Output {
     let mut defaults = current();
     defaults.0.retain(|(id, _)| *id != manager);

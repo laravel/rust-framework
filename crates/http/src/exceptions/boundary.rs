@@ -24,13 +24,11 @@ use crate::http::file::PendingFile;
 pub(crate) struct RenderRequest(pub(crate) Arc<http::request::Parts>);
 
 #[derive(Debug, Clone)]
-#[doc(hidden)]
 pub struct ResponseBoundary {
     handler: Arc<ExceptionHandler>,
 }
 
 impl ResponseBoundary {
-    #[doc(hidden)]
     pub const fn new(handler: Arc<ExceptionHandler>) -> Self {
         Self { handler }
     }
@@ -48,7 +46,6 @@ impl<S> Layer<S> for ResponseBoundary {
 }
 
 #[derive(Clone)]
-#[doc(hidden)]
 pub struct ResponseBoundaryService<S> {
     inner: S,
     handler: Arc<ExceptionHandler>,

@@ -17,7 +17,7 @@ use sync_wrapper::SyncWrapper;
 use super::input::{self, Transforms};
 use super::upload::{self, Files, UploadedFile};
 use crate::config::Config;
-use crate::config::section::config_of;
+use crate::config::config_of;
 use crate::crypt::Encrypter;
 use crate::error::{Error, Result};
 use crate::http::middleware::{TrustedClient, limits};

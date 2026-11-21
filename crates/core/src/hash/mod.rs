@@ -1,21 +1,4 @@
-//! Password hashing with bcrypt.
-//!
-//! Store a hash of each user's password, never the password itself. [`make`] hashes a password with the configured [rounds](crate::config::hashing::Hashing::rounds),
-//! [`check`] verifies a password against a stored hash, and [`needs_rehash`] says when to replace
-//! a stored hash. Bcrypt is slow on purpose, so `make` and `check` run it on Tokio's blocking pool,
-//! and the runtime's worker threads keep serving other requests.
-//!
-//! ```no_run
-//! # async fn example() -> laravel::Result<()> {
-//! let hash = laravel::hash::make("correct horse battery staple").await?;
-//!
-//! assert!(laravel::hash::check("correct horse battery staple", &hash).await);
-//! assert!(!laravel::hash::check("wrong password", &hash).await);
-//! # Ok(()) }
-//! ```
-//!
-//! Hashes use bcrypt's `$2y$` format, and `check` also verifies `$2a$` and `$2b$` hashes. See
-//! [Hashing](https://github.com/laravel/rust-framework/blob/1.x/docs/hashing.md).
+//! `laravel::hash`, which the `laravel-rust` package documents.
 
 use std::fmt;
 use std::ops::RangeInclusive;
@@ -30,7 +13,10 @@ use crate::error::Error;
 const ROUNDS: RangeInclusive<u32> = 4..=31;
 
 /// The rounds, if bcrypt accepts them.
-#[doc(hidden)]
+///
+/// # Errors
+///
+/// Fails with a message that gives the accepted range.
 pub fn valid_rounds(rounds: u32) -> Result<u32, String> {
     if ROUNDS.contains(&rounds) {
         Ok(rounds)
@@ -135,7 +121,6 @@ pub fn needs_rehash(hash: impl AsRef<str>) -> bool {
 /// Whether a login's password matches the account's hash, if the account exists. It takes at least
 /// as long as hashing with the configured rounds, so a failed login takes as long whether the
 /// account is missing, has no usable hash, or has a hash with fewer rounds.
-#[doc(hidden)]
 pub async fn check_login(password: &str, hash: Option<&PasswordHash>) -> bool {
     let Some(hash) = hash.filter(|hash| is_bcrypt(hash.as_str())) else {
         waste_time(password).await;

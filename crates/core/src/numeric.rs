@@ -1,4 +1,4 @@
-//! Numeric values for application and domain code, independent of database support.
+//! `laravel::numeric`, which the `laravel-rust` package documents.
 
 /// An arbitrary-precision decimal: [`bigdecimal::BigDecimal`], re-exported.
 /// Serde accepts decimal strings and JSON numbers. Serialization produces a string

@@ -47,7 +47,6 @@ http-body-util = "0.1"
 idna = "1"
 indexmap = { version = "2", features = ["serde"] }
 inventory = "0.3"
-ipnet = "2"
 jiff = { version = "1.0.0", features = ["serde", "tzdb-bundle-always"] }
 log = "0.4"
 # The version Axum's router uses, so route conflicts are detected exactly as Axum would.

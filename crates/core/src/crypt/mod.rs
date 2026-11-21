@@ -423,7 +423,10 @@ impl fmt::Debug for Encrypter {
 }
 
 /// The application's encrypter, which the kernel puts in each request's extensions.
-#[doc(hidden)]
+///
+/// # Errors
+///
+/// Fails when the request has no encrypter, or when the application's key is missing or invalid.
 pub fn of_request(extensions: &http::Extensions) -> Result<&Encrypter, KeyError> {
     extensions
         .get::<Result<Encrypter, KeyError>>()

@@ -170,8 +170,7 @@ pub struct Views {
 
 impl Views {
     /// A view's file, and the engine for its extension.
-    #[doc(hidden)]
-    pub fn find(&self, name: &str) -> Result<(Arc<ViewFile>, &dyn Engine), ViewError> {
+    pub(crate) fn find(&self, name: &str) -> Result<(Arc<ViewFile>, &dyn Engine), ViewError> {
         if self.engines.is_empty() {
             return Err(ViewError::NoEngines { name: name.to_owned() });
         }

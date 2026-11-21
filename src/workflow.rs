@@ -49,10 +49,12 @@
 //! replays, determinism rules, and testing.
 
 pub(crate) use laravel_workflow::workflow::*;
+#[doc(hidden)]
+pub use laravel_workflow::workflow::{__Registration, __WorkflowResult, TakesResume};
 #[doc(inline)]
 pub use laravel_workflow::workflow::{
-    __Registration, __WorkflowResult, CurrentStep, Drivers, Inbox, PendingCancel, PendingStart, Resume, ResumeUrl,
-    Resumed, Run, RunId, RunInfo, Sleep, Started, Status, Step, StepFailed, StepInfo, StoreDefinition, TakesResume,
-    TimedWait, Token, Wait, Workflow, WorkflowFake, cancel, current_step, events, fake, fatal, find, resume,
-    resume_url, retry_after, store, waiting_for, webhook_url, workflow,
+    CurrentStep, Drivers, Inbox, PendingCancel, PendingStart, Resume, ResumeUrl, Resumed, Run, RunId, RunInfo, Sleep,
+    Started, Status, Step, StepFailed, StepInfo, StoreDefinition, TimedWait, Token, Wait, Workflow, WorkflowFake,
+    cancel, current_step, events, fake, fatal, find, resume, resume_url, retry_after, store, waiting_for, webhook_url,
+    workflow,
 };

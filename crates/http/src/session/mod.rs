@@ -28,7 +28,6 @@ use crate::error::{Error, Result};
 use crate::str::try_random;
 
 #[derive(Debug, Clone, Default)]
-#[doc(hidden)]
 pub struct Flash(pub(crate) Vec<(String, Value)>);
 
 impl Flash {
@@ -44,7 +43,6 @@ impl Flash {
 }
 
 #[derive(Debug, Clone)]
-#[doc(hidden)]
 pub struct SessionSeed(pub Map<String, Value>);
 
 const ID_LENGTH: usize = 40;

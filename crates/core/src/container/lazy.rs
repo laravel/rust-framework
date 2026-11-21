@@ -19,7 +19,6 @@ use crate::error::Result;
 /// what it holds, such as the application its context keeps. A build that fails leaves the value
 /// unbuilt, so the next caller builds again. A build its runtime cancelled fails the callers
 /// that await it, and the next caller after them builds again.
-#[doc(hidden)]
 pub struct Lazy<T>(Arc<Mutex<State<T>>>);
 
 impl<T> std::fmt::Debug for Lazy<T> {
@@ -90,7 +89,6 @@ impl<T> Default for Lazy<T> {
 
 /// A driver its factory creates on first use, such as a cache store, mailer or queue connection
 /// whose driver a package registered. A factory that fails runs again on the next use.
-#[doc(hidden)]
 pub struct LazyDriver<D, T> {
     /// The driver in messages, such as ``cache store `redis` ``.
     what: String,
@@ -107,7 +105,6 @@ impl<D, T> std::fmt::Debug for LazyDriver<D, T> {
 }
 
 impl<D: Clone + Send + 'static, T: Clone + Send + Sync + 'static> LazyDriver<D, T> {
-    #[doc(hidden)]
     pub fn new(
         what: String,
         definition: D,
@@ -123,7 +120,12 @@ impl<D: Clone + Send + 'static, T: Clone + Send + Sync + 'static> LazyDriver<D, 
         }
     }
 
-    #[doc(hidden)]
+    /// The driver, which the first call creates and later calls share.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the factory fails, or when the caller is building a service the factory needs.
+    /// The next call runs the factory again.
     pub async fn get(&self) -> Result<T> {
         if let Some(driver) = self.driver.get() {
             return Ok(driver);
