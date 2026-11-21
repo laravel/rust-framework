@@ -95,7 +95,7 @@ impl fmt::Debug for Route {
     }
 }
 
-#[laravel_rust_macros::notification_channel(name = "laravel.slack.deliver.v1")]
+#[laravel_rust_queue_macros::notification_channel(name = "laravel.slack.deliver.v1")]
 impl Slack {
     #[doc(hidden)]
     pub async fn send(route: Route, message: Message) -> Result<()> {

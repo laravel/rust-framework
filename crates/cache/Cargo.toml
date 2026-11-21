@@ -28,7 +28,6 @@ getrandom = "0.4"
 hex = "0.4"
 http = "1"
 jiff = { version = "1.0.0", features = ["serde", "tzdb-bundle-always"] }
-laravel-rust-macros = { path = "../../macros", version = "0.1.0", registry = "pilot" }
 redis = { version = "1.7", optional = true, default-features = false, features = ["acl", "cluster-async", "connection-manager", "geospatial", "script", "streams", "tokio-comp", "tokio-rustls-comp"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }

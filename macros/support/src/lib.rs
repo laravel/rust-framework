@@ -1,4 +1,7 @@
-//! Syntax checks that several macros share.
+//! The syntax checks and entry points that Laravel for Rust's procedural macro crates share. This crate is internal:
+//! its API changes without notice.
+
+extern crate proc_macro;
 
 use std::fmt::Display;
 
@@ -11,9 +14,49 @@ use syn::{
     PathArguments, ReturnType, Signature, Type, Visibility,
 };
 
+/// Parse a macro's input and expand it, turning either step's error into a compile error.
+pub fn expand<T: Parse>(
+    input: proc_macro::TokenStream,
+    expand: impl FnOnce(T) -> syn::Result<proc_macro2::TokenStream>,
+) -> proc_macro::TokenStream {
+    syn::parse(input)
+        .and_then(expand)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Parse an attribute macro's arguments and the item it's on, then expand them. An item of
+/// another kind fails with `placement`, which says where the attribute goes.
+pub fn attribute<A: Parse, T: Parse>(
+    args: proc_macro::TokenStream,
+    input: proc_macro::TokenStream,
+    placement: &str,
+    expand_item: impl FnOnce(A, T) -> syn::Result<proc_macro2::TokenStream>,
+) -> proc_macro::TokenStream {
+    item(input.into(), placement)
+        .and_then(|item| expand_item(syn::parse(args)?, item))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// The arguments of an attribute that takes none.
+#[derive(Debug)]
+pub struct NoArguments;
+
+impl Parse for NoArguments {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let args: proc_macro2::TokenStream = input.parse()?;
+        if args.is_empty() {
+            return Ok(Self);
+        }
+
+        Err(syn::Error::new_spanned(args, "this attribute takes no arguments"))
+    }
+}
+
 /// Parse the item an attribute is on. An item of another kind fails at its name with `placement`,
 /// which says where the attribute goes.
-pub(crate) fn item<T: Parse>(input: TokenStream, placement: &str) -> syn::Result<T> {
+pub fn item<T: Parse>(input: TokenStream, placement: &str) -> syn::Result<T> {
     syn::parse2(input.clone()).map_err(|error| {
         // An item that isn't an `Item` either uses syntax syn doesn't support, which its error names...
         let span = match syn::parse2::<Item>(input) {
@@ -29,7 +72,7 @@ pub(crate) fn item<T: Parse>(input: TokenStream, placement: &str) -> syn::Result
 }
 
 /// The function or impl that an attribute taking either is on.
-pub(crate) enum FnOrImpl {
+pub enum FnOrImpl {
     Fn(ItemFn),
     Impl(ItemImpl),
 }
@@ -46,7 +89,7 @@ impl Parse for FnOrImpl {
 
 /// Fail with `message` at the signature unless the function is async, safe, not `const`, and has
 /// no ABI, generic parameters or variadic arguments.
-pub(crate) fn require_async(signature: &Signature, message: impl Display) -> syn::Result<()> {
+pub fn require_async(signature: &Signature, message: impl Display) -> syn::Result<()> {
     if signature.asyncness.is_none() || !is_plain(signature) {
         return Err(syn::Error::new_spanned(signature, message));
     }
@@ -55,7 +98,7 @@ pub(crate) fn require_async(signature: &Signature, message: impl Display) -> syn
 }
 
 /// Whether the function is safe, not `const`, and has no ABI, generic parameters or variadic arguments.
-pub(crate) fn is_plain(signature: &Signature) -> bool {
+pub fn is_plain(signature: &Signature) -> bool {
     signature.unsafety.is_none()
         && signature.constness.is_none()
         && signature.abi.is_none()
@@ -66,7 +109,7 @@ pub(crate) fn is_plain(signature: &Signature) -> bool {
 
 /// Take the function's visibility and doc comments for the struct a macro generates in its place,
 /// leaving the function private so it can nest inside the struct's impl.
-pub(crate) fn take_visibility_and_docs(function: &mut ItemFn) -> (Visibility, Vec<Attribute>) {
+pub fn take_visibility_and_docs(function: &mut ItemFn) -> (Visibility, Vec<Attribute>) {
     let visibility = std::mem::replace(&mut function.vis, Visibility::Inherited);
     let (documentation, attributes) = std::mem::take(&mut function.attrs)
         .into_iter()
@@ -77,7 +120,7 @@ pub(crate) fn take_visibility_and_docs(function: &mut ItemFn) -> (Visibility, Ve
 }
 
 /// Whether the attributes include serde's `default`, as `#[serde(default)]` or `#[serde(default = "..")]`.
-pub(crate) fn serde_default(attrs: &[Attribute]) -> bool {
+pub fn serde_default(attrs: &[Attribute]) -> bool {
     attrs.iter().filter(|attr| attr.path().is_ident("serde")).any(|attr| {
         attr.parse_args_with(syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
             .is_ok_and(|metas| metas.iter().any(|meta| meta.path().is_ident("default")))
@@ -85,17 +128,17 @@ pub(crate) fn serde_default(attrs: &[Attribute]) -> bool {
 }
 
 /// The `T` in `Option<T>`.
-pub(crate) fn option_inner(ty: &Type) -> Option<&Type> {
+pub fn option_inner(ty: &Type) -> Option<&Type> {
     type_argument(ty, "Option")
 }
 
 /// The `T` in `Sometimes<T>`.
-pub(crate) fn sometimes_inner(ty: &Type) -> Option<&Type> {
+pub fn sometimes_inner(ty: &Type) -> Option<&Type> {
     type_argument(ty, "Sometimes")
 }
 
 /// The `T` in `Wrapper<T>`, when the type's path ends in `wrapper`, such as `Vec` for `Vec<String>`.
-pub(crate) fn type_argument<'a>(ty: &'a Type, wrapper: &str) -> Option<&'a Type> {
+pub fn type_argument<'a>(ty: &'a Type, wrapper: &str) -> Option<&'a Type> {
     let Type::Path(path) = ty else {
         return None;
     };
@@ -114,27 +157,27 @@ pub(crate) fn type_argument<'a>(ty: &'a Type, wrapper: &str) -> Option<&'a Type>
 }
 
 /// Whether the type's path ends in `name`, such as `laravel::http::Next` for `Next`.
-pub(crate) fn is_named(ty: &Type, name: &str) -> bool {
+pub fn is_named(ty: &Type, name: &str) -> bool {
     matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == name))
 }
 
 /// Whether the type is a shared reference to a type named `name`.
-pub(crate) fn is_reference_to(ty: &Type, name: &str) -> bool {
+pub fn is_reference_to(ty: &Type, name: &str) -> bool {
     matches!(ty, Type::Reference(reference) if reference.mutability.is_none() && is_named(&reference.elem, name))
 }
 
 /// Whether the type is a mutable reference to a type named `name`.
-pub(crate) fn is_mut_reference_to(ty: &Type, name: &str) -> bool {
+pub fn is_mut_reference_to(ty: &Type, name: &str) -> bool {
     matches!(ty, Type::Reference(reference) if reference.mutability.is_some() && is_named(&reference.elem, name))
 }
 
 /// Whether the argument is resolved from the container: `Inject<T>` or `Section<T>`.
-pub(crate) fn is_dependency(ty: &Type) -> bool {
+pub fn is_dependency(ty: &Type) -> bool {
     is_named(ty, "Inject") || is_named(ty, "Section")
 }
 
 /// Where errors about the function's result belong: its return type, or its name when it has none.
-pub(crate) fn output_span(signature: &Signature) -> Span {
+pub fn output_span(signature: &Signature) -> Span {
     match &signature.output {
         ReturnType::Type(_, output) => output.span(),
         ReturnType::Default => signature.ident.span(),
@@ -143,7 +186,7 @@ pub(crate) fn output_span(signature: &Signature) -> Span {
 
 /// The name of the type an inherent impl without generic parameters is for, or an error naming
 /// the `attribute` that requires one.
-pub(crate) fn inherent_impl<'a>(implementation: &'a ItemImpl, attribute: &str) -> syn::Result<&'a Ident> {
+pub fn inherent_impl<'a>(implementation: &'a ItemImpl, attribute: &str) -> syn::Result<&'a Ident> {
     let generics = &implementation.generics;
     let offending: Option<&dyn ToTokens> = if let Some((_, path, _)) = &implementation.trait_ {
         Some(path)
@@ -168,7 +211,7 @@ pub(crate) fn inherent_impl<'a>(implementation: &'a ItemImpl, attribute: &str) -
 }
 
 /// The non-empty string literal an `option = ".."` names.
-pub(crate) fn string(value: &Expr, option: &str) -> syn::Result<LitStr> {
+pub fn string(value: &Expr, option: &str) -> syn::Result<LitStr> {
     match value {
         Expr::Lit(ExprLit {
             lit: Lit::Str(value), ..
@@ -181,7 +224,7 @@ pub(crate) fn string(value: &Expr, option: &str) -> syn::Result<LitStr> {
 }
 
 /// The stable name a type is registered under: its `name = ".."` option, or else its path.
-pub(crate) fn registered_name(name: Option<&LitStr>, ident: &Ident) -> TokenStream {
+pub fn registered_name(name: Option<&LitStr>, ident: &Ident) -> TokenStream {
     name.map_or_else(
         || quote!(::std::concat!(::std::module_path!(), "::", ::std::stringify!(#ident))),
         ToTokens::to_token_stream,
@@ -189,7 +232,7 @@ pub(crate) fn registered_name(name: Option<&LitStr>, ident: &Ident) -> TokenStre
 }
 
 /// The impl's method or associated function `name`.
-pub(crate) fn method<'a>(implementation: &'a ItemImpl, name: &str) -> Option<&'a ImplItemFn> {
+pub fn method<'a>(implementation: &'a ItemImpl, name: &str) -> Option<&'a ImplItemFn> {
     implementation.items.iter().find_map(|item| match item {
         ImplItem::Fn(method) if method.sig.ident == name => Some(method),
         _ => None,
@@ -197,7 +240,7 @@ pub(crate) fn method<'a>(implementation: &'a ItemImpl, name: &str) -> Option<&'a
 }
 
 /// The impl's async method `name`, which must consume `self`.
-pub(crate) fn consuming_method<'a>(implementation: &'a ItemImpl, name: &str) -> syn::Result<Option<&'a ImplItemFn>> {
+pub fn consuming_method<'a>(implementation: &'a ItemImpl, name: &str) -> syn::Result<Option<&'a ImplItemFn>> {
     let Some(method) = method(implementation, name) else {
         return Ok(None);
     };
@@ -219,7 +262,7 @@ pub(crate) fn consuming_method<'a>(implementation: &'a ItemImpl, name: &str) -> 
 }
 
 /// The field that an option such as `foreign_key = "author_id"` names.
-pub(crate) fn field_ident(name: &LitStr) -> syn::Result<Ident> {
+pub fn field_ident(name: &LitStr) -> syn::Result<Ident> {
     let value = name.value();
     if syn::parse_str::<Ident>(&value).is_ok() {
         return Ok(Ident::new(&value, name.span()));
@@ -236,8 +279,8 @@ pub(crate) fn field_ident(name: &LitStr) -> syn::Result<Ident> {
 
 /// The column each `ident` in the expansion is spanned at, which is where the compiler points when
 /// the code around it doesn't type-check. An ident the macro spans at its own call site is at `0`.
-#[cfg(test)]
-pub(crate) fn columns(expansion: TokenStream, ident: &str) -> Vec<usize> {
+#[cfg(feature = "span-locations")]
+pub fn columns(expansion: TokenStream, ident: &str) -> Vec<usize> {
     expansion
         .into_iter()
         .flat_map(|token| match token {

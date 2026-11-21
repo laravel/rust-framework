@@ -28,7 +28,7 @@ http = "1"
 indexmap = { version = "2", features = ["serde"] }
 inventory = "0.3"
 log = "0.4"
-laravel-rust-macros = { path = "../../macros", version = "0.1.0", registry = "pilot" }
+laravel-rust-macros = { path = "../../macros/core", version = "0.1.0", registry = "pilot" }
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"

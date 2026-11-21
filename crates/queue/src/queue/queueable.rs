@@ -173,7 +173,7 @@ pub use crate::__serde_queueable as serde_queueable;
 /// #[derive(laravel::queue::Queueable)]
 /// pub struct Generic<T> { pub value: T }
 /// ```
-pub use laravel_rust_macros::Queueable;
+pub use laravel_rust_queue_macros::Queueable;
 
 /// A queued job, listener or callback can't run, because the rows of some of its models are gone.
 ///

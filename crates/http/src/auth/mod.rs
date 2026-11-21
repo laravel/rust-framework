@@ -46,10 +46,10 @@ use crate::routing::{HandlerId, RouteHandler};
 pub use laravel_core::auth::RememberToken;
 /// Derives [`Authenticatable`](trait@Authenticatable) from a user's `id`, `password`, and
 /// `remember_token` fields. The trait's docs describe the field types and `#[auth(..)]` markers.
-pub use laravel_rust_macros::Authenticatable;
+pub use laravel_rust_http_macros::Authenticatable;
 /// Derives [`MustVerifyEmail`](trait@MustVerifyEmail) from a user's `email` and
 /// `email_verified_at` fields. The trait's docs describe the field types and `#[auth(..)]` markers.
-pub use laravel_rust_macros::MustVerifyEmail;
+pub use laravel_rust_http_macros::MustVerifyEmail;
 /// Turns an `impl` block's methods into a policy's abilities, which
 /// [`can`](Authorizable::can) and [`authorize`](Authorizable::authorize) check.
 ///
@@ -117,7 +117,7 @@ pub use laravel_rust_macros::MustVerifyEmail;
 ///     }
 /// }
 /// ```
-pub use laravel_rust_macros::policy;
+pub use laravel_rust_http_macros::policy;
 
 /// Marks a handler as a page that authentication sends users to.
 ///
@@ -146,7 +146,7 @@ pub use laravel_rust_macros::policy;
 /// route lacks a parameter its links fill, when a verification page is marked but the session
 /// guard's user type doesn't derive [`MustVerifyEmail`](trait@MustVerifyEmail), or when the type
 /// derives it without a `verify_email` page. Console commands still run.
-pub use laravel_rust_macros::auth_page as page;
+pub use laravel_rust_http_macros::auth_page as page;
 
 /// The session key of the page a guest tried to visit before logging in.
 pub(crate) const INTENDED: &str = "url.intended";

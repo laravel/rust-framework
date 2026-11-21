@@ -88,7 +88,7 @@ pub use laravel_database::db::{
 /// `cargo::rerun-if-changed=database/migrations`, as the
 /// [migrations guide](https://github.com/laravel/rust-framework/blob/1.x/docs/migrations.md#rebuilding-after-adding-a-migration)
 /// shows.
-pub use laravel_rust_macros::migrations;
+pub use laravel_rust_database_macros::migrations;
 
 pub(crate) use self::commands::register as register_commands;
 pub(crate) use self::provider::DatabaseServiceProvider;

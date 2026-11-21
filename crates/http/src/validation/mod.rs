@@ -100,7 +100,7 @@ pub use rule_error::RuleError;
 ///     city: String,
 /// }
 /// ```
-pub use laravel_rust_macros::Validate;
+pub use laravel_rust_http_macros::Validate;
 
 #[doc(hidden)]
 pub mod __private {

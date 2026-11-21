@@ -1,0 +1,24 @@
+[package]
+name = "laravel-rust-macro-support"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Internal crate of Laravel for Rust: the syntax checks its procedural macro crates share"
+license = "MIT"
+repository = "https://github.com/laravel/rust-framework"
+publish = ["pilot"]
+
+[features]
+# For the macro crates' tests: `columns`, which reads where an expansion's tokens are spanned.
+span-locations = ["proc-macro2/span-locations"]
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", default-features = false, features = ["derive", "full", "parsing", "proc-macro", "printing", "visit-mut"] }
+
+[dev-dependencies]
+laravel-rust-macro-support = { path = ".", features = ["span-locations"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

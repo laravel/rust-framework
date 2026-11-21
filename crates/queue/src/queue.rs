@@ -161,7 +161,7 @@ pub mod __queueable {
 /// #[laravel::queue::job]
 /// impl NotSerializable { async fn handle(self) {} }
 /// ```
-pub use laravel_rust_macros::job;
+pub use laravel_rust_queue_macros::job;
 
 /// Turn an async function into job [`Middleware`]: a struct named after the function.
 ///
@@ -205,7 +205,7 @@ pub use laravel_rust_macros::job;
 ///     }
 /// }
 /// ```
-pub use laravel_rust_macros::job_middleware as middleware;
+pub use laravel_rust_queue_macros::job_middleware as middleware;
 
 /// Make a [`Queueable`](derive@Queueable) struct a batch or chain [`Callback`], from the `impl`
 /// holding its async `then`, `catch` or `finally` methods. `#[callback(name = "..")]` stores it
@@ -284,7 +284,7 @@ pub use laravel_rust_macros::job_middleware as middleware;
 /// queue::batch([ImportRow]).then(finish_import(import_id)).await?;
 /// # Ok(()) }
 /// ```
-pub use laravel_rust_macros::queue_callback as callback;
+pub use laravel_rust_queue_macros::queue_callback as callback;
 
 /// A connection whose driver its factory creates on first use.
 type LazyConnection = LazyDriver<ConnectionDefinition, Arc<dyn ErasedDriver>>;

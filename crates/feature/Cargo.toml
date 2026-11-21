@@ -35,7 +35,7 @@ anyhow = "1"
 axum = { version = "0.8", features = ["original-uri", "matched-path"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 inventory = "0.3"
-laravel-rust-macros = { path = "../../macros", version = "0.1.0", registry = "pilot" }
+laravel-rust-macros = { path = "../../macros/core", version = "0.1.0", registry = "pilot" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 tower = { version = "0.5", features = ["util"] }

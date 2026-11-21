@@ -45,7 +45,7 @@ hmac = "0.13"
 inventory = "0.3"
 mail-builder = { version = "2", default-features = false }
 mime_guess = "2"
-laravel-rust-macros = { path = "../../macros", version = "0.1.0", registry = "pilot" }
+laravel-rust-queue-macros = { path = "../../macros/queue", version = "0.1.0", registry = "pilot" }
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }

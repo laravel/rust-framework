@@ -86,7 +86,7 @@ pub use self::table::{CurrentRoute, RouteInfo, RouteTable};
 ///     resource!(photos::{publish});
 /// }
 /// ```
-pub use laravel_rust_macros::resource;
+pub use laravel_rust_http_macros::resource;
 
 /// Check a handler's arguments, return type, and future one at a time, so that when a function
 /// can't handle requests, the compiler points at the part that's wrong.
@@ -118,4 +118,4 @@ pub use laravel_rust_macros::resource;
 ///     post.title
 /// }
 /// ```
-pub use laravel_rust_macros::debug_handler;
+pub use laravel_rust_http_macros::debug_handler;

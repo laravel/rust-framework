@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       # Every build gets its own patch version, so `^0.1.0` requirements pick up each one.
-      - run: perl -0pi -e 's/^version = "(\d+)\.(\d+)\.[^"]+"/version = "$1.$2.$ENV{RUN}"/m' Cargo.toml macros/Cargo.toml crates/*/Cargo.toml
+      - run: perl -0pi -e 's/^version = "(\d+)\.(\d+)\.[^"]+"/version = "$1.$2.$ENV{RUN}"/m' Cargo.toml macros/*/Cargo.toml crates/*/Cargo.toml
         env:
           RUN: ${{ github.run_number }}
       # The framework's crates use each other's internals, so each requires the others at exactly this build's

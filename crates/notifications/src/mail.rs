@@ -86,7 +86,7 @@ pub use self::transport::Transport;
 /// A send adds the recipients it names, as in `mail::to(&user)`, to the recipients from the fields.
 /// Compute values such as URLs in a constructor, which runs in the sender's context as `build`
 /// does. For tags, headers, or other message fields, implement [`Mailable`] yourself.
-pub use laravel_rust_macros::Mailable;
+pub use laravel_rust_queue_macros::Mailable;
 
 use self::transport::{ErasedTransport, FailoverTransport, LazyTransport, LogTransport, Mailer};
 

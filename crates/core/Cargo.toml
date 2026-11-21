@@ -51,7 +51,7 @@ jiff = { version = "1.0.0", features = ["serde", "tzdb-bundle-always"] }
 log = "0.4"
 # The version Axum's router uses, so route conflicts are detected exactly as Axum would.
 matchit = "=0.8.4"
-laravel-rust-macros = { path = "../../macros", version = "0.1.0", registry = "pilot" }
+laravel-rust-macros = { path = "../../macros/core", version = "0.1.0", registry = "pilot" }
 opentelemetry = { version = "0.33", optional = true, default-features = false, features = ["trace"] }
 opentelemetry_sdk = { version = "0.33", optional = true, default-features = false, features = ["trace", "internal-logs"] }
 percent-encoding = "2"

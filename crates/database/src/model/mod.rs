@@ -140,7 +140,7 @@ pub use crate::__model_joined as joined;
 ///     pub nickname: String,
 /// }
 /// ```
-pub use laravel_rust_macros::Fill;
+pub use laravel_rust_database_macros::Fill;
 /// Create models with struct syntax. It returns the model's create builder, so `.quietly()`
 /// chains, and awaiting it inserts the row and returns the model.
 ///
@@ -192,7 +192,7 @@ pub use laravel_rust_macros::Fill;
 /// let post = create!(Post { body: "No title" }).await?;
 /// # Ok(()) }
 /// ```
-pub use laravel_rust_macros::create;
+pub use laravel_rust_database_macros::create;
 
 /// Make a unit struct the factory of a model: the model's default row, for tests and seeders.
 ///
@@ -313,10 +313,10 @@ pub use laravel_rust_macros::create;
 /// A factory runs inside the application, which holds the values that [`Faker::unique`] gave out
 /// and the hash of each password that the factory's definitions and states set. Every user that
 /// sets `password: "password"` shares one hash.
-pub use laravel_rust_macros::factory;
+pub use laravel_rust_database_macros::factory;
 /// Make a struct of a join table's columns a [`JoinRow`]. Like [`#[model]`](model), it derives
 /// `Clone`, `Debug`, and serde's `Serialize`.
-pub use laravel_rust_macros::join_row;
+pub use laravel_rust_database_macros::join_row;
 /// Make a struct a model: a row of a table, with a typed column per field.
 ///
 /// ```no_run
@@ -452,7 +452,7 @@ pub use laravel_rust_macros::join_row;
 /// #[listener(queued)]
 /// async fn archive(event: Event<Deleted<User>>) {}
 /// ```
-pub use laravel_rust_macros::model;
+pub use laravel_rust_database_macros::model;
 /// Declare the models that a `#[morph_to]` relation may hold, as an enum with one variant per
 /// model, such as the posts and videos a comment belongs to.
 ///
@@ -510,7 +510,7 @@ pub use laravel_rust_macros::model;
 ///     Video(Video),
 /// }
 /// ```
-pub use laravel_rust_macros::morph;
+pub use laravel_rust_database_macros::morph;
 /// Write a row of a model for its `insert` and `upsert`, with the fields of [`create!`]: the
 /// columns, `user: &user` for a `#[belongs_to]` parent that exists, and `..input` to fill from a
 /// [`Fill`] struct. A list, `row!([Post { .. }, ..])`, returns an array of rows.
@@ -561,7 +561,7 @@ pub use laravel_rust_macros::morph;
 /// Post::insert([row!(Post { title: "Hello", user: User { name: "Taylor" } })]).await?;
 /// # Ok(()) }
 /// ```
-pub use laravel_rust_macros::row;
+pub use laravel_rust_database_macros::row;
 /// Update a model, or the rows of a model query, with struct syntax. For a model, it returns the
 /// model's update builder, so `.quietly()` chains, and awaiting it writes the columns that changed.
 ///
@@ -624,7 +624,7 @@ pub use laravel_rust_macros::row;
 /// update!(Post::query() { veiws: 1 }).await?;
 /// # Ok(()) }
 /// ```
-pub use laravel_rust_macros::update;
+pub use laravel_rust_database_macros::update;
 #[doc(hidden)]
 pub use serde as __serde;
 

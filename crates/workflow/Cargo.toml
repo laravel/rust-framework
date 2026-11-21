@@ -38,7 +38,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 http = "1"
 inventory = "0.3"
 jiff = { version = "1.0.0", features = ["serde", "tzdb-bundle-always"] }
-laravel-rust-macros = { path = "../../macros", version = "0.1.0", registry = "pilot" }
+laravel-rust-queue-macros = { path = "../../macros/queue", version = "0.1.0", registry = "pilot" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 serde_urlencoded = "0.7"

@@ -2504,12 +2504,15 @@ dependencies = [
  "laravel-rust-console",
  "laravel-rust-core",
  "laravel-rust-database",
+ "laravel-rust-database-macros",
  "laravel-rust-events",
  "laravel-rust-feature",
  "laravel-rust-http",
+ "laravel-rust-http-macros",
  "laravel-rust-macros",
  "laravel-rust-notifications",
  "laravel-rust-queue",
+ "laravel-rust-queue-macros",
  "laravel-rust-schedule",
  "laravel-rust-workflow",
  "laravel-vite-rust",
@@ -2572,7 +2575,6 @@ dependencies = [
  "jiff 1.0.0",
  "laravel-rust",
  "laravel-rust-core",
- "laravel-rust-macros",
  "redis",
  "rstest",
  "serde",
@@ -2601,7 +2603,6 @@ dependencies = [
  "jiff 1.0.0",
  "laravel-rust",
  "laravel-rust-core",
- "laravel-rust-macros",
  "mime_guess",
  "percent-encoding",
  "reqwest",
@@ -2734,7 +2735,7 @@ dependencies = [
  "jiff 1.0.0",
  "laravel-rust",
  "laravel-rust-core",
- "laravel-rust-macros",
+ "laravel-rust-database-macros",
  "percent-encoding",
  "rstest",
  "serde",
@@ -2750,6 +2751,17 @@ dependencies = [
  "ulid",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "laravel-rust-database-macros"
+version = "0.1.0"
+dependencies = [
+ "laravel-rust-macro-support",
+ "pluralizer",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2771,8 +2783,8 @@ dependencies = [
  "laravel-rust-core",
  "laravel-rust-database",
  "laravel-rust-http",
- "laravel-rust-macros",
  "laravel-rust-queue",
+ "laravel-rust-queue-macros",
  "md-5",
  "rstest",
  "serde",
@@ -2854,6 +2866,7 @@ dependencies = [
  "laravel-rust-cache",
  "laravel-rust-client",
  "laravel-rust-core",
+ "laravel-rust-http-macros",
  "laravel-rust-macros",
  "laravel-vite-rust",
  "libc",
@@ -2886,14 +2899,34 @@ dependencies = [
 ]
 
 [[package]]
-name = "laravel-rust-macros"
+name = "laravel-rust-http-macros"
 version = "0.1.0"
 dependencies = [
  "jiff 1.0.0",
- "pluralizer",
+ "laravel-rust-macro-support",
  "proc-macro2",
  "quote",
  "regex",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "laravel-rust-macro-support"
+version = "0.1.0"
+dependencies = [
+ "laravel-rust-macro-support",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "laravel-rust-macros"
+version = "0.1.0"
+dependencies = [
+ "laravel-rust-macro-support",
+ "proc-macro2",
+ "quote",
  "syn 2.0.119",
 ]
 
@@ -2921,8 +2954,8 @@ dependencies = [
  "laravel-rust-database",
  "laravel-rust-events",
  "laravel-rust-http",
- "laravel-rust-macros",
  "laravel-rust-queue",
+ "laravel-rust-queue-macros",
  "mail-builder",
  "mime_guess",
  "percent-encoding",
@@ -2962,7 +2995,7 @@ dependencies = [
  "laravel-rust-console",
  "laravel-rust-core",
  "laravel-rust-database",
- "laravel-rust-macros",
+ "laravel-rust-queue-macros",
  "md-5",
  "redis",
  "reqwest",
@@ -2977,6 +3010,16 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "laravel-rust-queue-macros"
+version = "0.1.0"
+dependencies = [
+ "laravel-rust-macro-support",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3039,8 +3082,8 @@ dependencies = [
  "laravel-rust-database",
  "laravel-rust-events",
  "laravel-rust-http",
- "laravel-rust-macros",
  "laravel-rust-queue",
+ "laravel-rust-queue-macros",
  "rstest",
  "serde",
  "serde_json",

@@ -136,7 +136,10 @@ md-5 = "0.11"
 mime_guess = "2"
 multer = "3"
 minijinja = { version = "2", optional = true, features = ["loader", "json", "urlencode", "loop_controls", "preserve_order"] }
-laravel-rust-macros = { path = "macros", version = "0.1.0", registry = "pilot" }
+laravel-rust-macros = { path = "macros/core", version = "0.1.0", registry = "pilot" }
+laravel-rust-database-macros = { path = "macros/database", version = "0.1.0", registry = "pilot" }
+laravel-rust-http-macros = { path = "macros/http", version = "0.1.0", registry = "pilot" }
+laravel-rust-queue-macros = { path = "macros/queue", version = "0.1.0", registry = "pilot" }
 num-bigint = "0.5"
 opentelemetry = { version = "0.33", optional = true, default-features = false, features = ["trace"] }
 # The exporter sends from the batch processor's own thread, so it needs the blocking client.
@@ -192,7 +195,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "test-
 uuid = "1"
 
 [workspace]
-members = ["crates/*", "macros"]
+members = ["crates/*", "macros/*"]
 
 [profile.dev]
 debug = "line-tables-only"

@@ -678,7 +678,7 @@ mod tests {
         invoice: u64,
     }
 
-    #[laravel_rust_macros::slack_action(name = "tests.blocks.refund")]
+    #[laravel_rust_queue_macros::slack_action(name = "tests.blocks.refund")]
     impl Refund {
         async fn handle(self) {}
     }

@@ -24,7 +24,7 @@ inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia"]
 [dependencies]
 laravel_core = { package = "laravel-rust-core", path = "../core", version = "0.1.0", registry = "pilot", default-features = false }
 inertia-laravel-rust = { path = "../../../inertia-laravel-rust", version = "0.1.0", registry = "pilot", default-features = false, optional = true }
-laravel-rust-macros = { path = "../../macros", version = "0.1.0", registry = "pilot" }
+laravel-rust-database-macros = { path = "../../macros/database", version = "0.1.0", registry = "pilot" }
 anyhow = "1"
 async-stream = { version = "0.3", optional = true }
 base64 = "0.23"

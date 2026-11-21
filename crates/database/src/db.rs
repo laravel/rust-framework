@@ -118,7 +118,7 @@ pub use crate::model::embed::Embed;
 /// create!(Order { number: "A-1" }).await?;
 /// # Ok(()) }
 /// ```
-pub use laravel_rust_macros::Embed;
+pub use laravel_rust_database_macros::Embed;
 /// Derive binding and decoding for a fieldless enum, stored as text.
 ///
 /// The enum must implement Serde's `Serialize` and `Deserialize`. Each variant's text is its Serde
@@ -150,7 +150,7 @@ pub use laravel_rust_macros::Embed;
 /// #[derive(serde::Serialize, serde::Deserialize, laravel::db::Enum)]
 /// enum Status { Active { id: i64 } }
 /// ```
-pub use laravel_rust_macros::Enum;
+pub use laravel_rust_database_macros::Enum;
 /// Derive [`FromRow`](trait@FromRow) for a struct with named fields, mapping each field from the
 /// column with the same name.
 ///
@@ -180,7 +180,7 @@ pub use laravel_rust_macros::Enum;
 ///     .await?;
 /// # Ok(()) }
 /// ```
-pub use laravel_rust_macros::FromRow;
+pub use laravel_rust_database_macros::FromRow;
 /// Derive binding a serializable type as JSON, and decoding it from a JSON column when it also
 /// implements `Deserialize`.
 ///
@@ -198,7 +198,7 @@ pub use laravel_rust_macros::FromRow;
 /// db::query!("INSERT INTO users (preferences) VALUES ({preferences})").insert().await?;
 /// # Ok(()) }
 /// ```
-pub use laravel_rust_macros::Json;
+pub use laravel_rust_database_macros::Json;
 /// Derive binding and decoding for a struct with one field, such as `struct Email(String)`, which
 /// the database stores as the value of its field.
 ///
@@ -237,9 +237,9 @@ pub use laravel_rust_macros::Json;
 /// #[derive(laravel::db::Newtype)]
 /// struct Money { cents: i64, currency: String }
 /// ```
-pub use laravel_rust_macros::Newtype;
+pub use laravel_rust_database_macros::Newtype;
 /// `laravel::db::migrations!`, which the `laravel-rust` package documents.
-pub use laravel_rust_macros::migrations;
+pub use laravel_rust_database_macros::migrations;
 /// Build a raw SQL query that binds the values it captures, returning an [`AnyQuery`] or [`Query`].
 ///
 /// `{value}` or `{user.id}` binds a borrowed value. `{...values}` or `{...user.roles}` binds each
@@ -309,7 +309,7 @@ pub use laravel_rust_macros::migrations;
 ///     db::query!(connection, "SELECT '{email}'");
 /// }
 /// ```
-pub use laravel_rust_macros::query;
+pub use laravel_rust_database_macros::query;
 /// Write SQL that the query builder doesn't model, binding captured values.
 ///
 /// A string literal follows `db::query!`'s template rules. `{value}` binds a borrowed value,
@@ -359,7 +359,7 @@ pub use laravel_rust_macros::query;
 /// ```compile_fail
 /// let fragment = laravel::db::raw!(String::from("votes > 1"));
 /// ```
-pub use laravel_rust_macros::raw;
+pub use laravel_rust_database_macros::raw;
 /// Mark an async function as a seeder, which fills the database with rows.
 ///
 /// A seeder takes no parameters and returns [`laravel::Result<()>`](crate::Result). Its name is the
@@ -403,7 +403,7 @@ pub use laravel_rust_macros::raw;
 /// application's with another library name, use
 /// [`with_seeders`](crate::foundation::ApplicationBuilder::with_seeders). Two discovered seeders with
 /// one name, or two defaults, stop the application from starting.
-pub use laravel_rust_macros::seeder;
+pub use laravel_rust_database_macros::seeder;
 #[doc(hidden)]
 pub use serde::Serialize as __Serialize;
 #[doc(hidden)]

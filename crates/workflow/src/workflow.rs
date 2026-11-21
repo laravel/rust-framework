@@ -101,7 +101,7 @@ pub use self::url::{Resume, ResumeUrl, resume_url, webhook_url};
 /// #[laravel::workflow::workflow]
 /// impl NoRun { async fn handle(self, id: i64) -> laravel::Result<()> { Ok(()) } }
 /// ```
-pub use laravel_rust_macros::workflow;
+pub use laravel_rust_queue_macros::workflow;
 
 /// How far a run has come.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]

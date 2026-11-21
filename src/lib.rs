@@ -216,12 +216,12 @@ pub use laravel_rust_macros::test;
 /// assert!(input.name.is_missing());
 /// assert!(input.bio.is_null());
 /// ```
-pub use laravel_rust_macros::form;
+pub use laravel_rust_http_macros::form;
 
 /// Make a notification from the impl holding its `mail` and `sms` methods. Importing
 /// `laravel::notification` brings in both this attribute and the module. See
 /// [`notification`](mod@notification).
-pub use laravel_rust_macros::notification;
+pub use laravel_rust_queue_macros::notification;
 
 pub use crate::foundation::Application;
 pub use crate::view::view;

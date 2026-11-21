@@ -36,7 +36,7 @@ hmac = "0.13"
 inertia-laravel-rust = { path = "../../../inertia-laravel-rust", version = "0.1.0", registry = "pilot", default-features = false, features = ["axum", "ssr"], optional = true }
 inventory = "0.3"
 md-5 = "0.11"
-laravel-rust-macros = { path = "../../macros", version = "0.1.0", registry = "pilot" }
+laravel-rust-queue-macros = { path = "../../macros/queue", version = "0.1.0", registry = "pilot" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 tracing = "0.1"
