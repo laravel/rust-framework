@@ -2,6 +2,10 @@
 
 mod download;
 pub(crate) mod file;
+pub(crate) mod flash;
+pub(crate) mod html;
+#[doc(hidden)]
+pub mod identity;
 pub(crate) mod input;
 mod into_response;
 mod json;

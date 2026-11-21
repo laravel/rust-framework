@@ -947,7 +947,9 @@ fn register(
         .finish()
         .map_err(StartupError::Auth)?;
     let auth_pages = auth.pages;
-    registrar.instance(auth);
+    let auth = Arc::new(auth);
+    registrar.instance_as::<dyn crate::http::identity::Identify>(Arc::clone(&auth) as _);
+    registrar.instance_as(auth);
 
     #[cfg(feature = "database")]
     crate::session::database::validate(&config.session).map_err(|error| StartupError::Session(error.to_string()))?;
@@ -1049,11 +1051,21 @@ fn assemble(
     crate::storage::web::validate(&config.filesystems).map_err(StartupError::Routes)?;
     routing.routes(crate::workflow::routes);
     let files = routing.collect();
+    let serving = table::Serving {
+        boundary: &|route| route.route_layer(boundary.clone()),
+        unmatched: |request| {
+            Box::pin(async move {
+                crate::storage::web::serve(request)
+                    .await
+                    .map(crate::http::Response::into_http)
+            })
+        },
+    };
     let (router, table) = table::compile(
         files,
         health_path.as_deref(),
         &middleware,
-        &boundary,
+        &serving,
         &config.app.public_path(""),
         &assets,
     )

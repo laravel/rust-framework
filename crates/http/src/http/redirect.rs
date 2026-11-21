@@ -1,16 +1,11 @@
 use crate::http::{IntoResponse, Response};
 use http::{HeaderValue, StatusCode, header};
 use serde::Serialize;
-use serde_json::Value;
 
 use super::IntoStatusCode;
+use super::flash::Flash;
 use super::response_headers::PendingHeaders;
-use crate::context::{Context, Internals};
 use crate::error::Result;
-use crate::routing::RouteHandler;
-use crate::session::{Flash, Session};
-use crate::url::{RouteParams, route};
-use crate::validation::InvalidInput;
 
 /// A redirect, with a `302 Found` status by default.
 ///
@@ -28,7 +23,7 @@ use crate::validation::InvalidInput;
 pub struct Redirect {
     target: Result<String>,
     status: StatusCode,
-    flash: Flash,
+    pub(crate) flash: Flash,
     headers: PendingHeaders,
 }
 
@@ -38,82 +33,17 @@ impl Redirect {
     /// Redirect to a path or URL. A target that isn't a valid header value responds with a
     /// `500` instead.
     pub fn to(uri: impl Into<String>) -> Self {
+        Self::to_built(Ok(uri.into()))
+    }
+
+    /// Redirect to a URL, or respond with the error that kept it from being built.
+    pub(crate) fn to_built(target: Result<String>) -> Self {
         Self {
-            target: Ok(uri.into()),
+            target,
             status: StatusCode::FOUND,
             flash: Flash::default(),
             headers: PendingHeaders::default(),
         }
-    }
-
-    /// Redirect to the route a handler handles, with parameters as [`route`] takes them.
-    ///
-    /// When the URL can't be built, such as when the handler handles no route
-    /// or a parameter is missing, the response is that error instead. The
-    /// exception handler reports and renders it like an error returned with `?`.
-    ///
-    /// # Panics
-    ///
-    /// Panics outside an application context.
-    #[track_caller]
-    pub fn route<H, T>(handler: H, parameters: impl RouteParams) -> Self
-    where
-        H: RouteHandler<T>,
-    {
-        Self {
-            target: route(handler, parameters),
-            ..Self::to(String::new())
-        }
-    }
-
-    /// Redirect to the page a guest tried to visit before [`Authenticate`](crate::auth::Authenticate)
-    /// sent them to log in, or else to the route a handler handles, with parameters as [`route`]
-    /// takes them. Each intended page is used once.
-    ///
-    /// ```no_run
-    /// use laravel::http::Redirect;
-    ///
-    /// # mod dashboard { pub async fn show() {} }
-    /// async fn login() -> Redirect {
-    ///     // Log the user in...
-    ///     Redirect::intended(dashboard::show, ())
-    /// }
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// Panics outside an application context.
-    #[track_caller]
-    pub fn intended<H, T>(fallback: H, parameters: impl RouteParams) -> Self
-    where
-        H: RouteHandler<T>,
-    {
-        let intended = Session::of(&Context::expect("Redirect::intended()"))
-            .and_then(|session| session.pull::<String>(crate::auth::INTENDED));
-
-        match intended {
-            Some(url) => Self::to(url),
-            None => Self::route(fallback, parameters),
-        }
-    }
-
-    /// Redirect back to the previous page: the request's `Referer`, or else the last page the
-    /// session saw, or else the application's URL.
-    ///
-    /// # Panics
-    ///
-    /// Panics outside an application context.
-    #[track_caller]
-    pub fn back() -> Self {
-        let context = Context::expect("Redirect::back()");
-
-        let previous = context
-            .request()
-            .and_then(|request| request.referer())
-            .map(str::to_owned)
-            .or_else(|| Session::of(&context)?.previous_url());
-
-        Self::to(previous.unwrap_or_else(|| format!("{}/", context.origin())))
     }
 
     /// Respond with the given status, as a number or a [`StatusCode`],
@@ -147,39 +77,6 @@ impl Redirect {
     pub fn with(mut self, key: impl Into<String>, value: impl Serialize) -> Self {
         self.flash.push(key, value);
         self
-    }
-
-    /// Flash validation messages for the next page, which views and Inertia pages read as
-    /// `errors`. Requires a session, as [`with`](Self::with) does.
-    ///
-    /// The messages are kept by their [form](InvalidInput::for_form). Errors for
-    /// different forms are flashed together, and errors for the same form replace
-    /// the ones before them.
-    pub fn with_errors(mut self, errors: impl std::borrow::Borrow<InvalidInput>) -> Self {
-        let errors = errors.borrow();
-        let messages = serde_json::json!(errors.errors());
-
-        if let Some((_, Value::Object(forms))) = self.flash.0.iter_mut().find(|(key, _)| key == "errors") {
-            forms.insert(errors.form().to_owned(), messages);
-            return self;
-        }
-        self.with("errors", serde_json::json!({ errors.form(): messages }))
-    }
-
-    /// Flash old form input for the next page's [`old`](crate::http::Request::old), without the
-    /// top-level `password`, `password_confirmation`, and `current_password` fields or the fields
-    /// given to [`Exceptions::dont_flash`](crate::exceptions::Exceptions::dont_flash).
-    pub fn with_input(self, input: &serde_json::Map<String, Value>) -> Self {
-        let mut input = input.clone();
-        for name in super::input::PASSWORD_FIELDS {
-            input.remove(name);
-        }
-        if let Some(context) = crate::context::Context::current() {
-            for path in context.part::<crate::exceptions::ExceptionHandler>().dont_flash() {
-                crate::http::input::forget(&mut input, path);
-            }
-        }
-        self.with("_old_input", input)
     }
 
     /// Add a fragment to the target URL, such as `comment-12` for `#comment-12`, replacing any

@@ -5,6 +5,7 @@ mod middleware;
 #[doc(hidden)]
 pub mod pages;
 mod policy;
+mod redirect;
 mod request;
 mod verification;
 
@@ -40,6 +41,7 @@ use crate::crypt::{Encrypter, hmac};
 use crate::error::Result;
 use crate::hash::PasswordHash;
 use crate::http::Request;
+use crate::http::identity::Identify;
 use crate::routing::{HandlerId, RouteHandler};
 pub use laravel_core::auth::RememberToken;
 /// Derives [`Authenticatable`](trait@Authenticatable) from a user's `id`, `password`, and
@@ -593,9 +595,7 @@ impl std::fmt::Debug for Registry {
 /// The session key under which the session guard stores its logged-in user.
 pub(crate) const SESSION_KEY: &str = "_auth.web";
 
-/// The session key of the logged-in user's ID, inside [`SESSION_KEY`], which the `database` session
-/// store records as the session's `user_id`.
-pub const USER_ID_KEY: &str = "_auth.web.id";
+pub use crate::session::USER_ID_KEY;
 
 impl Registry {
     fn find<U: Authenticatable>(&self) -> Option<Arc<guard::Definition<U>>> {
@@ -618,6 +618,46 @@ impl Registry {
         self.guard
             .as_ref()
             .ok_or_else(|| crate::error::fail("there's no session guard: register one with `with_auth`"))
+    }
+}
+
+/// The request's user is the one a request guard authenticated, or else the session guard's.
+impl Identify for Registry {
+    /// A request without a request guard's user or a session, such as one to an API route without a guard, is a
+    /// guest's.
+    fn user_key<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Option<String>>> {
+        Box::pin(async move {
+            if let Some(user) = request.extension::<ErasedRequestUser>() {
+                return Ok(Some(format!("{}:{}", user.user_type, user.id)));
+            }
+            if request.extension::<crate::session::Session>().is_none() {
+                return Ok(None);
+            }
+            let Some(guard) = &self.guard else {
+                return Ok(None);
+            };
+
+            let id = guard.user_id(request).await?;
+
+            Ok(id.map(|id| format!("{}:{id}", guard.user_type())))
+        })
+    }
+
+    fn check_password<'a>(
+        &'a self,
+        request: &'a Request,
+        password: &'a crate::hash::Password,
+    ) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            if let Some(user) = request.extension::<ErasedRequestUser>() {
+                return Ok(match &user.password {
+                    Some(hash) => crate::hash::check(password, hash).await,
+                    None => false,
+                });
+            }
+
+            self.guard()?.check_password(request, password).await
+        })
     }
 }
 
@@ -661,8 +701,9 @@ pub(crate) trait ErasedGuard: Any + Send + Sync {
 /// has its ID in the same column, and other users' are in `id`.
 #[cfg(feature = "database")]
 pub async fn user_id(request: &Request) -> Result<Option<(serde_json::Value, &'static str)>> {
+    let registry = services(&request.parts().extensions)?.resolve::<Registry>().await?;
+
     if let Some(user) = request.extension::<ErasedRequestUser>() {
-        let registry = services(&request.parts().extensions)?.resolve::<Registry>().await?;
         let column = match &registry.guard {
             Some(guard) if guard.user_type() == user.user_type => guard.id_column(),
             _ => "id",
@@ -671,34 +712,14 @@ pub async fn user_id(request: &Request) -> Result<Option<(serde_json::Value, &'s
         return Ok(Some((user.id.clone(), column)));
     }
 
-    let guard = middleware::session_guard(request).await?;
+    let guard = registry.guard()?;
 
     Ok(guard.user_id(request).await?.map(|id| (id, guard.id_column())))
 }
 
-/// The request's user's type and ID, as JSON, for code that counts each user, or `None` for a guest.
-/// Users of different types with the same ID get different values.
-/// The user is the one a request guard authenticated, or else the session guard's. A request
-/// without either, such as one to an API route without a guard, is a guest's.
+/// The request's user's type and ID, or `None` for a guest. See [`Identify::user_key`].
 pub(crate) async fn request_user_id(request: &Request) -> Result<Option<String>> {
-    if let Some(user) = request.extension::<ErasedRequestUser>() {
-        return Ok(Some(format!("{}:{}", user.user_type, user.id)));
-    }
-    if request.extension::<crate::session::Session>().is_none() {
-        return Ok(None);
-    }
-    let Some(guard) = services(&request.parts().extensions)?
-        .resolve::<Registry>()
-        .await?
-        .guard
-        .clone()
-    else {
-        return Ok(None);
-    };
-
-    let id = guard.user_id(request).await?;
-
-    Ok(id.map(|id| format!("{}:{id}", guard.user_type())))
+    crate::http::identity::user_key(request).await
 }
 
 /// `Ok(true)` when the request has a logged-in user, for `#[validate(authenticated)]`. A guest
@@ -709,23 +730,6 @@ pub async fn __authenticated(request: &Request) -> Result<bool> {
         Some(_) => Ok(true),
         None => Err(middleware::unauthenticated()),
     }
-}
-
-/// Whether the password matches the request's user's, for code that doesn't know the user type,
-/// such as the `current_password` validation rule. The user is the one a request guard
-/// authenticated, or else the session guard's.
-pub(crate) async fn check_password(request: &Request, password: &crate::hash::Password) -> Result<bool> {
-    if let Some(user) = request.extension::<ErasedRequestUser>() {
-        return Ok(match &user.password {
-            Some(hash) => crate::hash::check(password, hash).await,
-            None => false,
-        });
-    }
-
-    middleware::session_guard(request)
-        .await?
-        .check_password(request, password)
-        .await
 }
 
 /// The application's services, which authentication resolves its guard and provider from.

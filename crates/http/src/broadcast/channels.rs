@@ -444,3 +444,18 @@ channel_handler!(A1:a1, A2:a2, A3:a3, A4:a4, A5:a5, A6:a6, A7:a7, A8:a8, A9:a9, 
 channel_handler!(A1:a1, A2:a2, A3:a3, A4:a4, A5:a5, A6:a6, A7:a7, A8:a8, A9:a9, A10:a10, A11:a11, A12:a12, A13:a13, ; A14:a14);
 channel_handler!(A1:a1, A2:a2, A3:a3, A4:a4, A5:a5, A6:a6, A7:a7, A8:a8, A9:a9, A10:a10, A11:a11, A12:a12, A13:a13, A14:a14, ; A15:a15);
 channel_handler!(A1:a1, A2:a2, A3:a3, A4:a4, A5:a5, A6:a6, A7:a7, A8:a8, A9:a9, A10:a10, A11:a11, A12:a12, A13:a13, A14:a14, A15:a15, ; A16:a16);
+
+impl crate::routing::Routing {
+    /// Register broadcast channel authorization at `POST /broadcasting/auth`, in the `web` group.
+    ///
+    /// Each channel's handler decides who may join it. The endpoint denies a channel that no
+    /// handler's pattern matches with a `403`. For a custom path, middleware, or connection, register
+    /// [`Channels`] as an ordinary `POST` handler instead.
+    pub fn channels(&mut self, register: impl FnOnce(&mut Channels) + 'static) -> &mut Self {
+        self.web(move |routes| {
+            let mut channels = Channels::default();
+            register(&mut channels);
+            routes.post("/broadcasting/auth", channels);
+        })
+    }
+}

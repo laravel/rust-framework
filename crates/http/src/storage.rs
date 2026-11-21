@@ -6,6 +6,7 @@ mod local;
 #[cfg(feature = "s3")]
 mod s3;
 mod testing;
+mod upload;
 #[doc(hidden)]
 pub mod web;
 

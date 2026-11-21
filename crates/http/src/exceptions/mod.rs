@@ -1,6 +1,7 @@
 //! `laravel::exceptions`, which the `laravel-rust` package documents.
 
 mod boundary;
+mod input;
 mod page;
 #[doc(hidden)]
 pub use laravel_core::exceptions::{panic, report};
@@ -112,8 +113,9 @@ pub struct Exceptions {
     dont_flash: Vec<String>,
 }
 
-impl Default for Exceptions {
-    fn default() -> Self {
+impl Exceptions {
+    /// The handler before the framework's own renderers are added, which [`Default`] does.
+    pub(crate) fn bare() -> Self {
         let mut exceptions = Self {
             statuses: Vec::new(),
             renderers: Vec::new(),
@@ -122,10 +124,6 @@ impl Default for Exceptions {
             responders: Vec::new(),
             dont_flash: Vec::new(),
         };
-        exceptions.renderers.push(Arc::new(crate::auth::redirect_guest));
-        exceptions
-            .renderers
-            .push(Arc::new(crate::validation::invalid_input::render));
         exceptions.respond(|mut response, error, _request| {
             if let Some(limited) = error.downcast_ref::<TooManyAttempts>() {
                 append_missing(&limited.headers(), response.headers_mut(), &[]);
@@ -133,6 +131,14 @@ impl Default for Exceptions {
             response
         });
         exceptions
+    }
+
+    /// Render errors with a function that looks at any error, as the framework's own renderers do.
+    pub(crate) fn render_any(
+        &mut self,
+        renderer: impl Fn(&Error, &Request, StatusCode) -> Option<Response> + Send + Sync + 'static,
+    ) {
+        self.renderers.push(Arc::new(renderer));
     }
 }
 

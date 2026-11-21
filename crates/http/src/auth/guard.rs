@@ -741,7 +741,7 @@ impl<U: Authenticatable> Auth<U> {
         if (state.remembered.is_some() || self.current().remember_token.is_some())
             && let Some(cookies) = &state.cookies
         {
-            cookies.queue(Removal::from(COOKIE).0);
+            cookies.queue(Removal::from(COOKIE).into());
         }
     }
 

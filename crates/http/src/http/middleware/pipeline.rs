@@ -11,14 +11,9 @@ use axum::routing::{MethodRouter, Route};
 use tower::{Layer as TowerLayer, Service};
 
 use super::limits::Limits;
-use super::{
-    ConvertEmptyStringsToNull, HandleCors, InvalidProxy, PreventRequestForgery, SpoofMethods, TrimStrings, TrustHosts,
-    TrustProxies,
-};
-use crate::cookie::EncryptCookies;
+use super::{InvalidProxy, TrustHosts, TrustProxies};
 use crate::error::Result;
 use crate::http::{Request, Response};
-use crate::session::StartSession;
 
 /// Code that runs around a request's handler, written as a type.
 ///
@@ -227,12 +222,12 @@ impl MiddlewareGroup {
     pub(crate) fn apply_to_route(
         &self,
         mut route: MethodRouter,
-        boundary: &crate::exceptions::ResponseBoundary,
+        boundary: &dyn Fn(MethodRouter) -> MethodRouter,
     ) -> MethodRouter {
         // Layers wrap what came before, so the first middleware goes on last...
         // Each middleware's error is rendered with the request as that middleware received it...
         for entry in self.entries.iter().rev() {
-            route = (entry.route)(route).route_layer(boundary.clone());
+            route = boundary((entry.route)(route));
         }
         route
     }
@@ -436,25 +431,6 @@ pub struct MiddlewareConfig {
     pub(crate) api: MiddlewareGroup,
     #[doc(hidden)]
     pub proxies: TrustProxies,
-}
-
-impl Default for MiddlewareConfig {
-    fn default() -> Self {
-        Self {
-            global: MiddlewareGroup::new()
-                .with(TrustHosts::default())
-                .with(HandleCors::default())
-                .with(SpoofMethods)
-                .with(TrimStrings::default())
-                .with(ConvertEmptyStringsToNull::default()),
-            web: MiddlewareGroup::new()
-                .with(EncryptCookies::default())
-                .with(StartSession)
-                .with(PreventRequestForgery::default()),
-            api: MiddlewareGroup::new(),
-            proxies: TrustProxies::default(),
-        }
-    }
 }
 
 impl MiddlewareConfig {

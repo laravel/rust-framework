@@ -113,7 +113,7 @@ impl Throttle {
 
         match &self.key {
             Key::Global => key.push_str("|global"),
-            Key::Client => match crate::auth::request_user_id(request).await? {
+            Key::Client => match crate::http::identity::user_key(request).await? {
                 Some(id) => {
                     let _ = write!(key, "|user:{id}");
                 }

@@ -69,11 +69,11 @@ pub trait IntoResponse: Sized {
     /// let response = Json(["ok"]).with_cookie(("theme", "dark"));
     /// ```
     #[track_caller]
-    fn with_cookie(self, cookie: impl Into<crate::cookie::Cookie>) -> Response {
+    fn with_cookie(self, cookie: impl Into<laravel_core::cookie::Cookie>) -> Response {
         self.into_response().with_cookie(cookie)
     }
 
-    /// Remove a browser cookie. Pass a name, or a [`Cookie`](crate::cookie::Cookie)
+    /// Remove a browser cookie. Pass a name, or a [`Cookie`](laravel_core::cookie::Cookie)
     /// with the path and domain used when setting it.
     ///
     /// ```
@@ -82,7 +82,7 @@ pub trait IntoResponse: Sized {
     /// let response = "Signed out".without_cookie("remember");
     /// ```
     #[track_caller]
-    fn without_cookie(self, cookie: impl Into<crate::cookie::Removal>) -> Response {
+    fn without_cookie(self, cookie: impl Into<laravel_core::cookie::Removal>) -> Response {
         self.into_response().without_cookie(cookie)
     }
 

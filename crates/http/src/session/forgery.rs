@@ -3,12 +3,12 @@
 use http::{Method, header};
 use subtle::ConstantTimeEq;
 
+use super::{Session, session_cookie};
 use crate::cookie::{decrypt_value, to_header};
 use crate::error::{Result, abort_with};
 use crate::http::request::BodyKind;
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
-use crate::session::{Session, session_cookie};
 
 const XSRF_COOKIE: &str = "XSRF-TOKEN";
 
@@ -20,13 +20,13 @@ const XSRF_COOKIE: &str = "XSRF-TOKEN";
 /// header that JavaScript clients, including Inertia, send from the `XSRF-TOKEN` cookie. The
 /// middleware sets that cookie on every response.
 ///
-/// It reads the session, so it must run after [`StartSession`](crate::session::StartSession), as
+/// It reads the session, so it must run after [`StartSession`](super::StartSession), as
 /// it does in the `web` group. Without a session, it responds with a `500`.
 ///
 /// When a request carries more than one token, the `_token` field wins, then `X-CSRF-TOKEN`,
 /// then `X-XSRF-TOKEN`. The middleware looks for `_token` only in form and JSON bodies, and
 /// never reads the body of a route without a body limit, such as one with
-/// [`LimitBody::none`](super::LimitBody::none). Send the token in a header for those routes. In a
+/// [`LimitBody::none`](crate::http::middleware::LimitBody::none). Send the token in a header for those routes. In a
 /// multipart form, the middleware reads a `_token` field that comes before the first file
 /// without consuming the upload. A `_token` after a file counts only when the request has no
 /// token header.

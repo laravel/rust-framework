@@ -6,9 +6,9 @@ use axum::response::IntoResponse;
 use http::HeaderMap;
 use serde::Serialize;
 
+use super::flash::Flash;
 use super::response_headers::{HeaderTarget, header_methods};
 use super::status::IntoStatusCode;
-use crate::session::Flash;
 
 /// An HTTP response. Anything a handler returns becomes one, and middleware get one from
 /// `next.run(request)`.

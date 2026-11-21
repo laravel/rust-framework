@@ -12,7 +12,7 @@ pub(super) async fn current_password(field: &Field<'_>) -> crate::Result<Option<
         return Ok(failed);
     };
 
-    let matches = crate::auth::check_password(request, &Password::from(password)).await?;
+    let matches = crate::http::identity::check_password(request, &Password::from(password)).await?;
 
     Ok(if matches { None } else { failed })
 }

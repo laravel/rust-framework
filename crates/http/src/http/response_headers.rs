@@ -1,7 +1,9 @@
+use std::borrow::Cow;
 use std::panic::Location;
 
 use http::{HeaderMap, HeaderName, HeaderValue, header};
 
+use crate::context::Internals;
 use crate::error::Error;
 
 /// Send a header in `target`, replacing any of the same name, or fail the
@@ -90,6 +92,47 @@ impl HeaderTarget for PendingHeaders {
     }
 }
 
+/// Add a cookie to the headers, with the configured defaults for the attributes it leaves unset, in place of
+/// a cookie of the same name, path, and domain.
+#[track_caller]
+pub(crate) fn attach(target: &mut impl HeaderTarget, cookie: laravel_core::cookie::Cookie) {
+    let mut cookie = ::cookie::Cookie::from(cookie);
+    let context = crate::context::Context::current();
+    let config = context.as_ref().map_or_else(
+        || Cow::Owned(crate::config::Config::default()),
+        |context| Cow::Borrowed(context.config().as_ref()),
+    );
+
+    laravel_core::cookie::apply_defaults(&mut cookie, &config);
+
+    let Some(value) = laravel_core::cookie::to_header(&cookie) else {
+        target.fail(invalid(format!("the `{}` cookie isn't a valid header", cookie.name())));
+        return;
+    };
+
+    let target_headers = target.header_map();
+    let retained: Vec<_> = target_headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter(|value| {
+            laravel_core::cookie::parse_set_cookie(value).is_none_or(|existing| {
+                existing.name() != cookie.name()
+                    || existing.path() != cookie.path()
+                    || existing.domain() != cookie.domain()
+            })
+        })
+        .cloned()
+        .collect();
+
+    target_headers.remove(header::SET_COOKIE);
+
+    for value in retained {
+        target_headers.append(header::SET_COOKIE, value);
+    }
+
+    target_headers.append(header::SET_COOKIE, value);
+}
+
 /// The cookie and header methods of a response type: [`Response`](super::Response) itself, or a
 /// type whose [`PendingHeaders`] field is named.
 macro_rules! header_methods {
@@ -105,8 +148,8 @@ macro_rules! header_methods {
         /// let redirect = Redirect::to("/").with_cookie(("theme", "dark"));
         /// ```
         #[track_caller]
-        pub fn with_cookie(mut self, cookie: impl Into<$crate::cookie::Cookie>) -> Self {
-            $crate::cookie::attach(&mut self$(.$field)?, cookie.into());
+        pub fn with_cookie(mut self, cookie: impl Into<::laravel_core::cookie::Cookie>) -> Self {
+            $crate::http::response_headers::attach(&mut self$(.$field)?, cookie.into());
             self
         }
 
@@ -123,8 +166,8 @@ macro_rules! header_methods {
         ///     .without_cookie(Cookie::new("tour", "").path("/admin"));
         /// ```
         #[track_caller]
-        pub fn without_cookie(mut self, cookie: impl Into<$crate::cookie::Removal>) -> Self {
-            $crate::cookie::attach(&mut self$(.$field)?, cookie.into().0);
+        pub fn without_cookie(mut self, cookie: impl Into<::laravel_core::cookie::Removal>) -> Self {
+            $crate::http::response_headers::attach(&mut self$(.$field)?, cookie.into().into());
             self
         }
 

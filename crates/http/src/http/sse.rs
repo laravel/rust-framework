@@ -17,7 +17,9 @@ use jiff::ZonedDateTimeArithmetic;
 
 use super::response_headers::PendingHeaders;
 use crate::context::{Context, Internals};
-use crate::view::{Html, View};
+use std::sync::Arc;
+
+use super::html::Html;
 
 /// A stream of server-sent events, as a response.
 ///
@@ -198,7 +200,7 @@ impl Event {
         let mut data = match self.data.0 {
             Data::Text(text) => text,
             Data::Html(html) => html.into_string(),
-            Data::View(view) => view.render()?.into_string(),
+            Data::Rendered(source) => source.render()?,
             Data::Json(json) => json.map_err(|error| crate::error::fail(error))?,
         };
         // Axum splits at both CR and LF, so normalize CRLF to avoid adding blank data lines...
@@ -234,11 +236,24 @@ impl<D: Into<EventData>> From<D> for Event {
 #[derive(Debug, Clone)]
 pub struct EventData(Data);
 
+impl EventData {
+    /// Data that's rendered as the event is sent, such as a view.
+    pub(crate) fn rendered(source: impl Render) -> Self {
+        Self(Data::Rendered(Arc::new(source)))
+    }
+}
+
+/// An event's data that's rendered as the event is sent.
+pub(crate) trait Render: std::fmt::Debug + Send + Sync + 'static {
+    /// The data, or why it can't be rendered.
+    fn render(&self) -> crate::Result<String>;
+}
+
 #[derive(Debug, Clone)]
 enum Data {
     Text(String),
     Html(Html),
-    View(Box<View>),
+    Rendered(Arc<dyn Render>),
     Json(Result<String, String>),
 }
 
@@ -265,11 +280,5 @@ impl From<&str> for EventData {
 impl From<Html> for EventData {
     fn from(html: Html) -> Self {
         Self(Data::Html(html))
-    }
-}
-
-impl From<View> for EventData {
-    fn from(view: View) -> Self {
-        Self(Data::View(Box::new(view)))
     }
 }

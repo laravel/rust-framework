@@ -339,7 +339,7 @@ pub(super) fn mounted_disk<'a>(config: &'a Filesystems, path: &str) -> Option<(&
     clippy::result_large_err,
     reason = "Unmatched requests pass intact to the next fallback"
 )]
-pub(crate) async fn serve(request: axum::extract::Request) -> Result<Response, axum::extract::Request> {
+pub async fn serve(request: axum::extract::Request) -> Result<Response, axum::extract::Request> {
     let config = crate::config();
     let Some((name, local)) = mounted_disk(&config.filesystems, request.uri().path()) else {
         return Err(request);

@@ -1,18 +1,14 @@
 //! `laravel::cookie`, which the `laravel-rust` package documents.
 
-mod builder;
-pub(crate) use laravel_core::cookie::same_site;
+pub use laravel_core::cookie::{Cookie, Removal, SameSite, parse_set_cookie};
+pub(crate) use laravel_core::cookie::{parse, secure, to_header};
 
-use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hmac::{Hmac, KeyInit, Mac};
 use http::{HeaderMap, HeaderValue, header};
 use sha1::Sha1;
 
-pub use self::builder::{Cookie, Removal};
-pub use self::same_site::SameSite;
-use crate::context::Internals;
 use crate::crypt::Encrypter;
 use crate::error::Result;
 use crate::http::{Middleware, Next};
@@ -56,7 +52,7 @@ impl QueuedCookies {
         let cookies = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
 
         for cookie in cookies {
-            attach(response, cookie);
+            crate::http::response_headers::attach(response, cookie);
         }
     }
 }
@@ -165,103 +161,6 @@ impl Middleware for EncryptCookies {
 
         Ok(response)
     }
-}
-
-#[track_caller]
-pub(crate) fn attach(target: &mut impl crate::http::response_headers::HeaderTarget, cookie: Cookie) {
-    let mut cookie = ::cookie::Cookie::from(cookie);
-    let context = crate::context::Context::current();
-    let config = context.as_ref().map_or_else(
-        || Cow::Owned(crate::config::Config::default()),
-        |context| Cow::Borrowed(context.config().as_ref()),
-    );
-
-    apply_defaults(&mut cookie, &config);
-
-    let Some(value) = to_header(&cookie) else {
-        target.fail(crate::http::response_headers::invalid(format!(
-            "the `{}` cookie isn't a valid header",
-            cookie.name()
-        )));
-        return;
-    };
-
-    let target_headers = target.header_map();
-    let retained: Vec<_> = target_headers
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .filter(|value| {
-            parse_set_cookie(value).is_none_or(|existing| {
-                existing.name() != cookie.name()
-                    || existing.path() != cookie.path()
-                    || existing.domain() != cookie.domain()
-            })
-        })
-        .cloned()
-        .collect();
-
-    target_headers.remove(header::SET_COOKIE);
-
-    for value in retained {
-        target_headers.append(header::SET_COOKIE, value);
-    }
-
-    target_headers.append(header::SET_COOKIE, value);
-}
-
-pub(crate) fn secure(config: &crate::config::Config) -> bool {
-    config
-        .session
-        .secure
-        .unwrap_or_else(|| config.app.url.starts_with("https://"))
-}
-
-fn apply_defaults(cookie: &mut ::cookie::Cookie<'_>, config: &crate::config::Config) {
-    let session = &config.session;
-
-    if cookie.path().is_none() {
-        cookie.set_path(session.path.clone());
-    }
-
-    if cookie.domain().is_none()
-        && let Some(domain) = &session.domain
-    {
-        cookie.set_domain(domain.clone());
-    }
-
-    if cookie.secure().is_none() {
-        cookie.set_secure(secure(config));
-    }
-
-    if cookie.http_only().is_none() {
-        cookie.set_http_only(true);
-    }
-
-    if cookie.same_site().is_none() {
-        cookie.set_same_site(::cookie::SameSite::from(session.same_site));
-    }
-}
-
-pub(crate) fn to_header(cookie: &::cookie::Cookie<'_>) -> Option<HeaderValue> {
-    HeaderValue::try_from(cookie.encoded().to_string()).ok()
-}
-
-pub fn parse_set_cookie(value: &HeaderValue) -> Option<::cookie::Cookie<'static>> {
-    let value = std::str::from_utf8(value.as_bytes()).ok()?;
-
-    ::cookie::Cookie::parse_encoded(value)
-        .ok()
-        .map(::cookie::Cookie::into_owned)
-}
-
-pub(crate) fn parse(headers: &HeaderMap) -> impl Iterator<Item = ::cookie::Cookie<'static>> {
-    headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|value| std::str::from_utf8(value.as_bytes()).ok())
-        .flat_map(::cookie::Cookie::split_parse_encoded)
-        .filter_map(Result::ok)
-        .map(::cookie::Cookie::into_owned)
 }
 
 /// Encrypt a cookie's value, prefixed with a MAC of its name so it can't move to another cookie.

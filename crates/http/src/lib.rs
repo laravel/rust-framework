@@ -10,6 +10,7 @@ extern crate self as laravel;
 pub mod auth;
 pub mod broadcast;
 pub mod cookie;
+mod defaults;
 pub mod exceptions;
 pub mod head;
 pub mod http;

@@ -19,7 +19,7 @@ use crate::http::{Request, Response, header};
 /// The field may be in a URL-encoded or `multipart/form-data` body, or in the query string.
 /// JavaScript clients may send the `X-HTTP-Method-Override` header instead, which wins over the
 /// field. The value is case-insensitive. Only a `POST` changes method, and only into one of those
-/// three, so [`PreventRequestForgery`](super::PreventRequestForgery) still checks it.
+/// three, so [`PreventRequestForgery`](crate::session::PreventRequestForgery) still checks it.
 ///
 /// It's global middleware, so it runs before routing. In a multipart form, it reads only the
 /// fields before the first file and leaves the whole body for the route, so put `_method` before

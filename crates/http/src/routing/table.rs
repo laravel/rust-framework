@@ -8,6 +8,7 @@ use axum::extract::{FromRequestParts, RawPathParams};
 use axum::middleware::Next;
 use axum::response::IntoResponse;
 use axum::routing::{MethodFilter, MethodRouter};
+use futures_util::future::BoxFuture;
 use http::{Method, StatusCode};
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -24,7 +25,6 @@ use super::router::{ANY, Route, ScopedBindings, Target, method_filter};
 use super::url::{Params, encode_segment};
 use crate::context::Context;
 use crate::error::{Error, Result, abort};
-use crate::exceptions::ResponseBoundary;
 use crate::head::Head;
 use crate::http::middleware::limits::{self, Limits, RouteLimits};
 use crate::http::{MiddlewareConfig, MiddlewareGroup};
@@ -432,12 +432,32 @@ struct DomainRoutes {
     fallbacks: Vec<(usize, Route)>,
 }
 
+/// What the application puts around its routes as they're compiled.
+pub struct Serving<'a> {
+    /// Wraps each handler, and each middleware of a route, so that an error is rendered before the middleware
+    /// outside it sees the response.
+    pub boundary: &'a dyn Fn(MethodRouter) -> MethodRouter,
+    /// Answers a request that no route matches before the files in `public/` do, or gives the request back.
+    pub unmatched: Unmatched,
+}
+
+/// A responder for requests that no route matches. See [`Serving::unmatched`].
+pub type Unmatched = fn(
+    axum::extract::Request,
+) -> BoxFuture<'static, std::result::Result<axum::response::Response, axum::extract::Request>>;
+
+impl std::fmt::Debug for Serving<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Serving").finish_non_exhaustive()
+    }
+}
+
 /// Validate the routes, and that the health check at `health` hides none, then compile them into an Axum router.
 pub fn compile(
     files: RouteFiles,
     health: Option<&str>,
     middleware: &MiddlewareConfig,
-    boundary: &ResponseBoundary,
+    serving: &Serving<'_>,
     public_path: &Path,
     assets: &Arc<Assets>,
 ) -> std::result::Result<(axum::Router, RouteTable), Vec<String>> {
@@ -446,7 +466,7 @@ pub fn compile(
     let mut problems = Vec::new();
     let mut hosts = Vec::new();
     for (pattern, routes) in &domains {
-        match compile_host(pattern.as_deref(), routes, middleware, boundary, public_path, assets) {
+        match compile_host(pattern.as_deref(), routes, middleware, serving, public_path, assets) {
             Ok(host) => hosts.push(host),
             Err(mut host_problems) => problems.append(&mut host_problems),
         }
@@ -515,7 +535,7 @@ fn compile_host(
     pattern: Option<&str>,
     routes: &DomainRoutes,
     middleware: &MiddlewareConfig,
-    boundary: &ResponseBoundary,
+    serving: &Serving<'_>,
     public_path: &Path,
     assets: &Arc<Assets>,
 ) -> std::result::Result<super::dispatch::HostRoutes, Vec<String>> {
@@ -593,7 +613,7 @@ fn compile_host(
             route_paths,
             fallback_paths,
             middleware,
-            boundary,
+            serving,
             public_path,
             Arc::clone(assets),
         ),
@@ -612,14 +632,14 @@ fn compile_paths(
     routes: Vec<(&Route, Vec<String>)>,
     fallbacks: Vec<(&Route, Vec<String>)>,
     middleware: &MiddlewareConfig,
-    boundary: &ResponseBoundary,
+    serving: &Serving<'_>,
     public_path: &Path,
     assets: Arc<Assets>,
 ) -> axum::Router {
     let mut by_path: IndexMap<String, MethodRouter> = IndexMap::new();
 
     for (route, paths) in routes {
-        let compiled = compile_route(route, middleware, boundary);
+        let compiled = compile_route(route, middleware, serving);
 
         for path in paths {
             let method_router = by_path.entry(path).or_default();
@@ -635,7 +655,7 @@ fn compile_paths(
     let mut fallback = axum::Router::new();
     let mut root_fallback = None;
     for (route, paths) in fallbacks {
-        let compiled = compile_route(route, middleware, boundary);
+        let compiled = compile_route(route, middleware, serving);
 
         if paths.is_empty() {
             root_fallback = Some(compiled);
@@ -648,6 +668,7 @@ fn compile_paths(
     let fallback =
         fallback.fallback_service(root_fallback.unwrap_or_else(|| axum::routing::get(not_found).fallback(not_found)));
 
+    let unmatched = serving.unmatched;
     let static_files = ServeDir::new(public_path)
         .call_fallback_on_method_not_allowed(true)
         .fallback(ServeAssets { assets, fallback });
@@ -656,8 +677,8 @@ fn compile_paths(
         .fallback_service(axum::routing::any(move |request: axum::extract::Request| {
             let static_files = static_files.clone();
             async move {
-                match crate::storage::web::serve(request).await {
-                    Ok(response) => response.into_http(),
+                match unmatched(request).await {
+                    Ok(response) => response,
                     Err(request) => static_files
                         .oneshot(request)
                         .await
@@ -680,7 +701,7 @@ async fn not_found() -> Error {
     abort(404)
 }
 
-fn compile_route(route: &Route, middleware: &MiddlewareConfig, boundary: &ResponseBoundary) -> MethodRouter {
+fn compile_route(route: &Route, middleware: &MiddlewareConfig, serving: &Serving<'_>) -> MethodRouter {
     let identity = Arc::new(RouteIdentity {
         handler: route.target.handler(),
         handler_name: route.target.to_string(),
@@ -699,10 +720,10 @@ fn compile_route(route: &Route, middleware: &MiddlewareConfig, boundary: &Respon
     let handler = route.handler.clone().layer(axum::middleware::from_fn(limits::enforce));
     let handler = route
         .middleware
-        .apply_to_route(handler.route_layer(boundary.clone()), boundary);
+        .apply_to_route((serving.boundary)(handler), serving.boundary);
 
     group_middleware
-        .apply_to_route(handler, boundary)
+        .apply_to_route(handler, serving.boundary)
         .route_layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: Next| {
                 with_current_route(request, next, Arc::clone(&identity), limits)

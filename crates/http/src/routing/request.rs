@@ -1,10 +1,10 @@
 use serde::de::DeserializeOwned;
 
+use super::signed::InvalidSignature;
 use super::{CurrentRoute, Group, RouteHandler, RouteModel, signed};
 use crate::config::config_of;
 use crate::error::Result;
 use crate::http::Request;
-use crate::url::InvalidSignature;
 
 impl Request {
     /// Whether a JSON response is expected: the request is for a route in

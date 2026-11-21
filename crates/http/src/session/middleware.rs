@@ -172,7 +172,7 @@ impl Backend {
                     store.destroy(old).await?;
                 }
 
-                identity.user_id = crate::http::input::get(&saved.attributes, crate::auth::USER_ID_KEY)
+                identity.user_id = crate::http::input::get(&saved.attributes, super::USER_ID_KEY)
                     .filter(|id| !id.is_null())
                     .cloned();
                 let payload = encode(&saved.attributes, encrypter)?;

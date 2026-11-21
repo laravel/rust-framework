@@ -58,7 +58,7 @@ impl Attributes {
     /// Fails with a `500` when the name isn't a valid attribute name, such as one with a space
     /// or a quote. Names can't be escaped, so such a name could add attributes of its own.
     pub fn insert(&mut self, name: &str, value: impl Into<AttributeValue>) -> Result<()> {
-        if !is_valid_name(name) {
+        if !crate::http::html::is_attribute_name(name) {
             return Err(crate::error::fail(format!("`{name}` isn't a valid attribute name")));
         }
         let value = value.into();
@@ -244,19 +244,6 @@ fn join(name: &str, default: &str, given: &str) -> String {
         })
         .collect();
     styles.join(" ")
-}
-
-/// Whether a name is an attribute name, as HTML defines it. The name may hold
-/// anything except controls, spaces, quotes, `>`, `/`, `=` and noncharacters.
-pub(crate) fn is_valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.chars().all(|character| {
-            let code = character as u32;
-            !character.is_control()
-                && !matches!(character, ' ' | '"' | '\'' | '>' | '/' | '=')
-                && !(0xFDD0..=0xFDEF).contains(&code)
-                && code & 0xFFFE != 0xFFFE
-        })
 }
 
 #[cfg(test)]

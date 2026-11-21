@@ -8,9 +8,9 @@ mod finder;
 mod jinja;
 #[doc(hidden)]
 pub mod reload;
+mod routes;
 
 use std::borrow::Cow;
-use std::fmt;
 use std::panic::Location;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -34,6 +34,7 @@ pub use self::jinja::json_value;
 use crate::config::Config;
 use crate::context::{Context, Internals};
 use crate::error::Result;
+pub use crate::http::html::Html;
 use crate::http::response_headers::PendingHeaders;
 use crate::session::Session;
 
@@ -95,7 +96,7 @@ pub fn exists(name: &str) -> bool {
 #[derive(Debug, Clone)]
 pub struct View {
     name: String,
-    data: ViewData,
+    pub(crate) data: ViewData,
     markup: Vec<(String, Html)>,
     block: Option<String>,
     headers: PendingHeaders,
@@ -145,39 +146,6 @@ impl View {
     /// `view(..).fragment_if(partial, "results")`.
     pub fn fragment_if(self, condition: bool, block: impl Into<String>) -> Self {
         if condition { self.fragment(block) } else { self }
-    }
-
-    /// Give the view a form's field messages as `errors`, in place of the ones the session
-    /// flashed. Every view has an `errors` map, empty unless there are messages, so templates
-    /// can always check a field's messages.
-    ///
-    /// Messages for a named [form](crate::validation::InvalidInput::for_form) go in
-    /// `form_errors` instead, under the form's name, which templates read with
-    /// `error("email", form="login")`.
-    ///
-    /// ```no_run
-    /// # use laravel::http::StatusCode;
-    /// # use laravel::validation::InvalidInput;
-    /// # use laravel::view::{View, data, view};
-    /// # fn check(_: &str) -> Result<(), InvalidInput> { Ok(()) }
-    /// async fn store(email: String) -> (StatusCode, View) {
-    ///     match check(&email) {
-    ///         Ok(()) => (StatusCode::OK, view("signup.done", ())),
-    ///         Err(errors) => (
-    ///             StatusCode::UNPROCESSABLE_ENTITY,
-    ///             view("signup.form", data! { email }).with_errors(errors).fragment("form"),
-    ///         ),
-    ///     }
-    /// }
-    /// ```
-    pub fn with_errors(mut self, errors: impl std::borrow::Borrow<crate::validation::InvalidInput>) -> Self {
-        let errors = errors.borrow();
-        if errors.form() == "default" {
-            self.data.insert("errors", errors.errors());
-        }
-        self.data
-            .insert("form_errors", serde_json::json!({ errors.form(): errors.errors() }));
-        self
     }
 
     /// The view's name.
@@ -586,56 +554,15 @@ pub(crate) fn assets(config: &Config) -> ::vite::Vite {
     ::vite::Vite::with_public_dir(config.app.public_path("")).watch(config.app.debug)
 }
 
-/// HTML markup, sent as `text/html`: a rendered [`View`], or markup of your own from
-/// [`Html::raw`].
-///
-/// In a view's data, it's a string, so a template escapes it unless it's marked safe, as with
-/// `MiniJinja`'s `|safe`. To pass it unescaped, use [`View::with_html`].
-#[must_use = "rendered markup does nothing unless it's sent or used"]
-#[derive(Clone, Default, PartialEq, Eq, Hash, Serialize)]
-#[serde(transparent)]
-pub struct Html(String);
-
-impl Html {
-    /// Markup to send as it is, without escaping. Use it only for markup you trust, since other
-    /// markup could inject scripts into the page.
-    pub fn raw(markup: impl Into<String>) -> Self {
-        Self(markup.into())
-    }
-
-    /// The markup.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// The markup, as a `String`.
-    #[must_use]
-    pub fn into_string(self) -> String {
-        self.0
+/// A view is rendered as its event is sent.
+impl From<View> for crate::http::sse::EventData {
+    fn from(view: View) -> Self {
+        Self::rendered(view)
     }
 }
 
-impl fmt::Display for Html {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl fmt::Debug for Html {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Html").field(&self.0).finish()
-    }
-}
-
-impl From<Html> for String {
-    fn from(html: Html) -> Self {
-        html.0
-    }
-}
-
-impl IntoResponse for Html {
-    fn into_response(self) -> Response {
-        axum::response::Html(self.0).into_response()
+impl crate::http::sse::Render for View {
+    fn render(&self) -> Result<String> {
+        Ok(View::render(self)?.into_string())
     }
 }

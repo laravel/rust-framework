@@ -20,6 +20,8 @@
 //! [middleware](https://github.com/laravel/rust-framework/blob/1.x/docs/middleware.md) guides
 //! cover each in depth.
 
+pub mod middleware;
+
 pub(crate) use laravel_http::http::*;
 #[doc(hidden)]
 pub use laravel_http::http::{__MiddlewareResult, __extract};
@@ -27,5 +29,6 @@ pub use laravel_http::http::{__MiddlewareResult, __extract};
 pub use laravel_http::http::{
     ClientGone, Created, Download, File, HeaderMap, HeaderValue, IntoMiddleware, IntoResponse, IntoStatusCode, Json,
     JsonStream, Layer, Method, Middleware, MiddlewareConfig, MiddlewareGroup, Next, NoContent, PendingStore, Redirect,
-    Request, RequestId, Response, Sender, StatusCode, Streamed, UploadedFile, client, header, layer, middleware, sse,
+    Request, RequestId, Response, Sender, StatusCode, Streamed, UploadedFile, client, header, layer, sse,
 };
+pub use laravel_rust_http_macros::middleware;

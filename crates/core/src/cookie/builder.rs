@@ -115,7 +115,7 @@ impl From<Cookie> for cookie::Cookie<'static> {
 /// ```
 #[derive(Debug, Clone)]
 #[must_use = "a removal does nothing unless it's attached to a response"]
-pub struct Removal(pub(crate) Cookie);
+pub struct Removal(Cookie);
 
 impl From<&str> for Removal {
     fn from(name: &str) -> Self {
@@ -139,5 +139,12 @@ impl From<Cookie> for Removal {
     fn from(mut cookie: Cookie) -> Self {
         cookie.0.make_removal();
         Self(cookie)
+    }
+}
+
+/// The expired cookie that removes the browser's.
+impl From<Removal> for Cookie {
+    fn from(removal: Removal) -> Self {
+        removal.0
     }
 }

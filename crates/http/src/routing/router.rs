@@ -211,7 +211,7 @@ impl Router {
         self.route(methods, uri, handler, Target::Handler(HandlerId::of_type::<H>()))
     }
 
-    pub(super) fn push(&mut self, route: Route) -> &mut Route {
+    pub(crate) fn push(&mut self, route: Route) -> &mut Route {
         self.routes.push_mut(route)
     }
 
@@ -269,55 +269,6 @@ impl Router {
             status,
         };
         let route = self.route(ANY, from, handler, target);
-        self.push(route)
-    }
-
-    /// Render a [view](crate::view::view) for `GET` and `HEAD` requests, for a page that needs no
-    /// handler of its own. The view receives only the data shared with every view.
-    ///
-    /// ```
-    /// use laravel::routing::Router;
-    ///
-    /// fn routes(route: &mut Router) {
-    ///     route.view("/about", "about");
-    /// }
-    /// ```
-    ///
-    /// Like a redirect route, it has no handler, so [`url::route`](crate::url::route) can't link to it.
-    #[track_caller]
-    pub fn view(&mut self, uri: &str, name: &str) -> &mut Route {
-        let view = crate::view::view(name, ());
-        let handler = move || {
-            let view = view.clone();
-            async move { view }
-        };
-
-        let route = self.route(&[Method::GET], uri, handler, Target::View(name.to_owned()));
-        self.push(route)
-    }
-
-    /// Render an [Inertia](crate::inertia) page for `GET` and `HEAD` requests, for a page that
-    /// needs no handler of its own. The page receives only the shared props.
-    ///
-    /// ```
-    /// use laravel::routing::Router;
-    ///
-    /// fn routes(route: &mut Router) {
-    ///     route.inertia("/about", "About");
-    /// }
-    /// ```
-    ///
-    /// Like a redirect route, it has no handler, so [`url::route`](crate::url::route) can't link to it.
-    #[cfg(feature = "inertia")]
-    #[track_caller]
-    pub fn inertia(&mut self, uri: &str, component: &str) -> &mut Route {
-        let page = component.to_owned();
-        let handler = move || {
-            let page = page.clone();
-            async move { crate::inertia::render(page, crate::inertia::Props::new()) }
-        };
-
-        let route = self.route(&[Method::GET], uri, handler, Target::Inertia(component.to_owned()));
         self.push(route)
     }
 
@@ -426,7 +377,7 @@ impl Router {
     }
 
     #[track_caller]
-    fn route<H, T>(&self, methods: &[Method], uri: &str, handler: H, target: Target) -> Route
+    pub(crate) fn route<H, T>(&self, methods: &[Method], uri: &str, handler: H, target: Target) -> Route
     where
         H: Handler<T>,
         T: 'static,

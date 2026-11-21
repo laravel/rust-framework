@@ -6,6 +6,7 @@ mod dispatch;
 mod domain;
 mod files;
 mod handler;
+mod middleware;
 mod model;
 mod params;
 mod params_de;
@@ -25,6 +26,7 @@ pub use self::files::Routing;
 #[doc(hidden)]
 pub use self::handler::HandlerId;
 pub use self::handler::{__debug, Handler, RouteHandler};
+pub use self::middleware::ValidateSignature;
 #[doc(hidden)]
 pub use self::model::__Parameter;
 #[doc(hidden)]
@@ -39,6 +41,7 @@ pub use self::params::parse as parse_params;
 #[doc(hidden)]
 pub use self::resource::{__AddAction, __Missing, __Probe, __SkipAction};
 pub use self::resource::{Action, Actions, Resource, ResourceRoutes};
+pub(crate) use self::router::Target;
 pub use self::router::{Route, RouteGroup, Router};
 #[doc(hidden)]
 pub use self::table::Group;

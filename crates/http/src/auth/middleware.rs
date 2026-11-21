@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use http::{Method, StatusCode};
 
-use super::{AuthCache, ErasedGuard, INTENDED, Registry, RequestGuard, RequestUser};
+use super::{AuthCache, INTENDED, Registry, RequestGuard, RequestUser};
 use crate::error::{Error, Result};
 use crate::http::{Middleware, Next};
 use crate::http::{Redirect, Request, Response};
@@ -209,10 +209,6 @@ impl Middleware for EnsureEmailIsVerified {
 
         Ok(Response::new(Redirect::to(route_to(notice.handler, ())?)))
     }
-}
-
-pub(super) async fn session_guard(request: &Request) -> Result<Arc<dyn ErasedGuard>> {
-    Ok(Arc::clone(registry(request).await?.guard()?))
 }
 
 async fn registry(request: &Request) -> Result<Arc<Registry>> {

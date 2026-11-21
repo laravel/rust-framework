@@ -699,6 +699,33 @@ impl Request {
     }
 }
 
+impl crate::routing::Router {
+    /// Render an [Inertia](self) page for `GET` and `HEAD` requests, for a page that
+    /// needs no handler of its own. The page receives only the shared props.
+    ///
+    /// ```
+    /// use laravel::routing::Router;
+    ///
+    /// fn routes(route: &mut Router) {
+    ///     route.inertia("/about", "About");
+    /// }
+    /// ```
+    ///
+    /// Like a redirect route, it has no handler, so [`url::route`](crate::url::route) can't link to it.
+    #[track_caller]
+    pub fn inertia(&mut self, uri: &str, component: &str) -> &mut crate::routing::Route {
+        let page = component.to_owned();
+        let handler = move || {
+            let page = page.clone();
+            async move { render(page, Props::new()) }
+        };
+
+        let target = crate::routing::Target::Inertia(component.to_owned());
+        let route = self.route(&[http::Method::GET], uri, handler, target);
+        self.push(route)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

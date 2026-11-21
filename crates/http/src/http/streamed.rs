@@ -13,7 +13,7 @@ use tracing::Instrument;
 use super::response_headers::PendingHeaders;
 use crate::context::{Context, Internals};
 use crate::error::{Error, Result};
-use crate::exceptions::panic;
+use laravel_core::exceptions::panic;
 
 /// A response sent as it's made, chunk by chunk, such as an AI model's
 /// answer as it arrives. It's compatible with the `useStream` hooks in

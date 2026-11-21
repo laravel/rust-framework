@@ -548,7 +548,7 @@ impl Request {
     /// decrypted, and a value that fails to decrypt is `None`. Cookies attached to a response
     /// don't change the request's values.
     pub fn cookie(&self, name: &str) -> Option<String> {
-        crate::cookie::parse(&self.parts.headers)
+        laravel_core::cookie::parse(&self.parts.headers)
             .find(|cookie| cookie.name() == name)
             .map(|cookie| cookie.value().to_owned())
     }

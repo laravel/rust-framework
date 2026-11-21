@@ -172,10 +172,10 @@ impl UploadedFile {
 #[derive(Debug)]
 #[must_use = "an upload is not persisted until awaited"]
 pub struct PendingStore<'a> {
-    file: &'a UploadedFile,
-    directory: String,
-    name: Option<String>,
-    disk: Option<String>,
+    pub(crate) file: &'a UploadedFile,
+    pub(crate) directory: String,
+    pub(crate) name: Option<String>,
+    pub(crate) disk: Option<String>,
 }
 
 impl PendingStore<'_> {
@@ -183,25 +183,6 @@ impl PendingStore<'_> {
     pub fn disk(mut self, name: impl Into<String>) -> Self {
         self.disk = Some(name.into());
         self
-    }
-}
-
-impl<'a> std::future::IntoFuture for PendingStore<'a> {
-    type Output = crate::Result<String>;
-    type IntoFuture = Pin<Box<dyn std::future::Future<Output = Self::Output> + Send + 'a>>;
-
-    fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            let manager = crate::storage::manager();
-            let disk = match self.disk {
-                Some(name) => manager.disk(&name)?,
-                None => manager.default_disk()?,
-            };
-            match self.name {
-                Some(name) => disk.put_file_as(&self.directory, self.file, &name).await,
-                None => disk.put_file(&self.directory, self.file).await,
-            }
-        })
     }
 }
 

@@ -36,7 +36,7 @@ use crate::time::ExactDuration;
 ///
 /// A limit's position among the middleware doesn't matter. A route's limit, or its group's,
 /// applies to everything that reads the body, including group middleware such as
-/// [`PreventRequestForgery`](super::PreventRequestForgery). Global middleware run before
+/// [`PreventRequestForgery`](crate::session::PreventRequestForgery). Global middleware run before
 /// routing, so they know only the global limit.
 ///
 /// ```

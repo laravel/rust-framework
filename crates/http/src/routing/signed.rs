@@ -8,7 +8,6 @@ use crate::context::{Context, Internals};
 use crate::crypt::hmac;
 use crate::error::Result;
 use crate::time::Moment;
-use crate::url::InvalidSignature;
 
 const SIGNATURE: &str = "signature";
 const EXPIRES: &str = "expires";
@@ -21,7 +20,7 @@ const EXPIRES: &str = "expires";
 /// arrived with, as [trusted proxies](crate::http::MiddlewareConfig::trust_proxies) report
 /// them.
 ///
-/// Protect the route with [`ValidateSignature`](crate::http::middleware::ValidateSignature):
+/// Protect the route with [`ValidateSignature`](super::ValidateSignature):
 ///
 /// ```no_run
 /// # mod newsletter { pub async fn unsubscribe() {} }
@@ -257,6 +256,19 @@ fn decode(part: &str) -> (String, String) {
 
 fn unix_seconds(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
+}
+
+/// Why a request's signature isn't valid. Both variants respond with `403 Forbidden`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum InvalidSignature {
+    /// The signature is missing, or doesn't match the URL because the URL was
+    /// changed or never signed.
+    #[error("Invalid signature.")]
+    Incorrect,
+    /// The signature is correct, but its time has passed.
+    #[error("This link has expired.")]
+    Expired,
 }
 
 #[cfg(test)]

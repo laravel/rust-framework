@@ -1,8 +1,10 @@
 //! `laravel::session`, which the `laravel-rust` package documents.
 
 mod drivers;
+mod forgery;
 #[doc(hidden)]
 pub mod middleware;
+mod redirect;
 #[cfg(feature = "redis")]
 mod redis;
 mod request;
@@ -20,28 +22,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub use self::drivers::Drivers;
+pub use self::forgery::PreventRequestForgery;
 pub use self::middleware::StartSession;
 use self::store::FileStore;
 pub use self::store::{Identity, MemoryStore, SessionStore, Write};
 use crate::config::Config;
 use crate::context::{Context, Internals};
 use crate::error::{Error, Result};
+pub use crate::http::flash::Flash;
 use crate::str::try_random;
-
-#[derive(Debug, Clone, Default)]
-pub struct Flash(pub(crate) Vec<(String, Value)>);
-
-impl Flash {
-    /// Flash a value for the next request, or log an error when it can't be serialized as JSON.
-    pub(crate) fn push(&mut self, key: impl Into<String>, value: impl Serialize) {
-        let key = key.into();
-
-        match serde_json::to_value(value) {
-            Ok(value) => self.0.push((key, value)),
-            Err(error) => tracing::error!(%error, key, "failed to serialize data flashed with a response"),
-        }
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct SessionSeed(pub Map<String, Value>);
@@ -504,16 +493,20 @@ pub fn csrf_token() -> Result<String> {
 ///
 /// Panics outside of the application.
 #[track_caller]
-pub fn csrf_field() -> Result<crate::view::Html> {
+pub fn csrf_field() -> Result<crate::http::html::Html> {
     Ok(token_field(&csrf_token()?))
 }
 
-pub(crate) fn token_field(token: &str) -> crate::view::Html {
-    crate::view::Html::raw(format!(
+pub(crate) fn token_field(token: &str) -> crate::http::html::Html {
+    crate::http::html::Html::raw(format!(
         r#"<input type="hidden" name="_token" value="{}" autocomplete="off">"#,
         crate::html::escape(token)
     ))
 }
+
+/// The session key of the logged-in user's ID, where the session guard keeps it and the `database` session store
+/// reads it to record the session's `user_id`.
+pub const USER_ID_KEY: &str = "_auth.web.id";
 
 #[cfg(test)]
 mod tests {

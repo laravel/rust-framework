@@ -22,19 +22,6 @@ pub struct Routing {
 }
 
 impl Routing {
-    /// Register broadcast channel authorization at `POST /broadcasting/auth`, in the `web` group.
-    ///
-    /// Each channel's handler decides who may join it. The endpoint denies a channel that no
-    /// handler's pattern matches with a `403`. For a custom path, middleware, or connection, register
-    /// [`Channels`](crate::broadcast::Channels) as an ordinary `POST` handler instead.
-    pub fn channels(&mut self, register: impl FnOnce(&mut crate::broadcast::Channels) + 'static) -> &mut Self {
-        self.web(move |routes| {
-            let mut channels = crate::broadcast::Channels::default();
-            register(&mut channels);
-            routes.post("/broadcasting/auth", channels);
-        })
-    }
-
     /// Register web routes: pages and forms, with the `web` middleware group.
     pub fn web(&mut self, routes: impl FnOnce(&mut Router) + 'static) -> &mut Self {
         self.files.push((Some(Group::Web), Box::new(routes)));

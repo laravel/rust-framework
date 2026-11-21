@@ -23,7 +23,7 @@ use self::schema::{Schema, SchemaEntry};
 pub use self::testing::AssertableHead;
 use crate::context::{Context, Internals};
 use crate::error::Result;
-use crate::view::Html;
+use crate::http::html::Html;
 
 /// Metadata for a page's `<head>`, for any layer: the defaults, a route group, a route, a
 /// handler, or an error page.
