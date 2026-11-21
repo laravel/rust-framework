@@ -60,6 +60,18 @@ pub struct Person {
     pub admin: bool,
 }
 
+/// A model whose fields are named as predicates and conversions are. Clippy's `wrong_self_convention`
+/// lint checks the setters that `#[model]` generates for them, because this module isn't exported.
+#[model]
+#[derive(PartialEq)]
+pub struct Transfer {
+    pub id: i64,
+    pub is_urgent: bool,
+    pub from_account: String,
+    pub to_account: String,
+    pub as_of: String,
+}
+
 #[model]
 #[derive(PartialEq)]
 pub struct BlogPost {
@@ -685,6 +697,48 @@ async fn typed_columns_match_case_and_compare_with_the_clock() -> laravel::Resul
         app.travel(1.day());
         assert!(names(User::created_at.is_today()).await?.is_empty());
         assert_eq!(names(User::created_at.is_before_today()).await?, ["Taylor", "taylor"]);
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn fields_named_as_predicates_and_conversions_have_setters() -> laravel::Result<()> {
+    let app = app();
+
+    app.scope(async || {
+        db::default_connection()?
+            .schema()
+            .create("transfers", |table| {
+                table.id();
+                table.boolean("is_urgent");
+                table.string("from_account");
+                table.string("to_account");
+                table.string("as_of");
+            })
+            .await?;
+
+        let mut transfer = Transfer::create()
+            .is_urgent(true)
+            .from_account("checking")
+            .to_account("savings")
+            .as_of("2026-11-03")
+            .await?;
+        transfer.update().is_urgent(false).to_account("brokerage").await?;
+        let changed = Transfer::query().update().as_of("2026-11-04").await?;
+
+        assert_eq!(changed, 1);
+        let stored = Transfer::find(transfer.id).await?.unwrap();
+        assert_eq!(
+            (stored.is_urgent, stored.from_account, stored.to_account, stored.as_of),
+            (
+                false,
+                "checking".to_owned(),
+                "brokerage".to_owned(),
+                "2026-11-04".to_owned()
+            )
+        );
 
         Ok(())
     })

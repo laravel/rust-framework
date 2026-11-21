@@ -1062,6 +1062,7 @@ fn builders(
         #[must_use = "a create does nothing until it's awaited"]
         #vis struct #create(#model::CreateBuilder<#name>);
 
+        #[allow(clippy::wrong_self_convention, reason = "each setter is named after its field")]
         impl #create {
             #(#create_setters)*
 
@@ -1174,6 +1175,7 @@ fn builders(
         #[must_use = "an update does nothing until it's awaited"]
         #vis struct #update<'a>(#model::UpdateBuilder<'a, #name>);
 
+        #[allow(clippy::wrong_self_convention, reason = "each setter is named after its field")]
         impl #update<'_> {
             #(#update_setters)*
 
@@ -1227,6 +1229,7 @@ fn builders(
         #[must_use = "an update does nothing until it's awaited"]
         #vis struct #mass_update(#model::MassUpdateBuilder<#name>);
 
+        #[allow(clippy::wrong_self_convention, reason = "each setter is named after its field")]
         impl #mass_update {
             #(#update_setters)*
 

@@ -234,6 +234,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         #[must_use = "join-row values do nothing until a write takes them"]
         #vis struct #values(#laravel::JoinValues<#name>);
 
+        #[allow(clippy::wrong_self_convention, reason = "each setter is named after its field")]
         impl #values {
             #(#setters)*
 
