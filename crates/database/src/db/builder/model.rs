@@ -13,7 +13,6 @@ use futures_util::future::BoxFuture;
 use super::{Expr, IntoExpr};
 use crate::Result;
 use crate::db::Values;
-use crate::time::{RoundMode, Timestamp, TimestampRound, Unit};
 
 /// Puts what one `with` or `with_count` asked for into the models a query returned.
 pub(crate) trait Loader<M>: Send + Sync {
@@ -222,14 +221,6 @@ impl Timestamps {
         Self { created_at, updated_at }
     }
 
-    /// The time that writes set timestamp columns to: now, truncated to whole seconds, the precision of the
-    /// columns that `timestamps()` defines.
-    pub(crate) fn now() -> Timestamp {
-        let now = crate::now().timestamp();
-        now.round(TimestampRound::new().smallest(Unit::Second).mode(RoundMode::Trunc))
-            .expect("truncating a timestamp to seconds stays in range")
-    }
-
     /// Set each timestamp of each row to now, unless the row sets it.
     pub(crate) fn inserting(self, rows: &mut [Values]) {
         let columns = [self.created_at, self.updated_at];
@@ -237,7 +228,7 @@ impl Timestamps {
             return;
         }
 
-        let now = Self::now();
+        let now = crate::now().timestamp();
         for row in rows {
             for column in columns.into_iter().flatten() {
                 if row.get(column).is_none() {
@@ -252,7 +243,7 @@ impl Timestamps {
         if let Some(column) = self.updated_at
             && values.get(column).is_none()
         {
-            *values = std::mem::take(values).set(column, Self::now());
+            *values = std::mem::take(values).set(column, crate::now().timestamp());
         }
     }
 

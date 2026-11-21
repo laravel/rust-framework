@@ -419,9 +419,9 @@ async fn create_reads_the_new_row_back_from_its_insert() -> laravel::Result<()> 
 }
 
 #[tokio::test]
-async fn writes_set_timestamps_to_whole_seconds() -> laravel::Result<()> {
+async fn writes_set_timestamps_to_the_connections_precision() -> laravel::Result<()> {
     let app = app();
-    app.travel_to(at("2026-11-03T09:00:33.954Z"));
+    app.travel_to(at("2026-11-03T09:00:33.954321789Z"));
 
     app.scope(async || {
         create_tables().await?;
@@ -429,22 +429,22 @@ async fn writes_set_timestamps_to_whole_seconds() -> laravel::Result<()> {
             ..register("Taylor", "taylor@laravel.com")
         })
         .await?;
-        assert_eq!(user.created_at, at("2026-11-03T09:00:33Z"));
-        assert_eq!(user.updated_at, at("2026-11-03T09:00:33Z"));
+        assert_eq!(user.created_at, at("2026-11-03T09:00:33.954321Z"));
+        assert_eq!(user.updated_at, at("2026-11-03T09:00:33.954321Z"));
 
-        app.travel_to(at("2026-11-03T10:00:12.5Z"));
+        app.travel_to(at("2026-11-03T10:00:12.500000999Z"));
         update!(user { name: "Taylor Otwell" }).await?;
-        assert_eq!(user.updated_at, at("2026-11-03T10:00:12Z"));
+        assert_eq!(user.updated_at, at("2026-11-03T10:00:12.5Z"));
         assert_eq!(user.fresh().await?, Some(user.clone()));
 
-        app.travel_to(at("2026-11-03T11:00:07.25Z"));
+        app.travel_to(at("2026-11-03T11:00:07.250000001Z"));
         user.increment(User::votes, 1).await?;
-        assert_eq!(user.updated_at, at("2026-11-03T11:00:07Z"));
+        assert_eq!(user.updated_at, at("2026-11-03T11:00:07.25Z"));
         assert_eq!(user.fresh().await?, Some(user.clone()));
 
         User::upsert([register("Jess", "jess@laravel.com")], [User::email], (User::name,)).await?;
         let jess = User::first_where(User::email.eq("jess@laravel.com")).await?.unwrap();
-        assert_eq!(jess.created_at, at("2026-11-03T11:00:07Z"));
+        assert_eq!(jess.created_at, at("2026-11-03T11:00:07.25Z"));
 
         Ok(())
     })
@@ -2295,7 +2295,7 @@ async fn query_writes_of_a_model_set_updated_at() -> laravel::Result<()> {
             ["update `users` set `name` = ?, `updated_at` = ? where `users`.`id` = ?"]
         );
         let updated_at = async || Ok::<_, laravel::Error>(User::find_or_fail(user.id).await?.updated_at);
-        assert_eq!(updated_at().await?, at("2026-11-03T10:00:00Z"));
+        assert_eq!(updated_at().await?, at("2026-11-03T10:00:00.5Z"));
 
         let imported = at("2020-01-01T00:00:00Z");
         update!(taylor { updated_at: imported }).await?;
@@ -2313,7 +2313,7 @@ async fn query_writes_of_a_model_set_updated_at() -> laravel::Result<()> {
                 "update `users` set `votes` = `votes` - ?, `updated_at` = ? where `users`.`id` = ?",
             ]
         );
-        assert_eq!(updated_at().await?, at("2026-11-03T10:00:00Z"));
+        assert_eq!(updated_at().await?, at("2026-11-03T10:00:00.5Z"));
 
         let (updated, sql) =
             statements(async || taylor.update_values(db::values! { votes: db::col("votes") * 3 }).await).await?;

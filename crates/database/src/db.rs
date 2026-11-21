@@ -61,7 +61,7 @@ pub use self::neutral::{
     AnyConnection, AnyQuery, AnyQueryResult, AnyResultSet, AnyRow, AnyTransaction, ColumnIndex, Decode, Driver,
     EncodedJson, FromRow, JsonElement, Nullable, Value,
 };
-pub(crate) use self::neutral::{RowReader, read};
+pub(crate) use self::neutral::{RowReader, read, truncate_timestamp};
 pub use self::query::{Query, ResultSet};
 #[doc(hidden)]
 pub use self::seeders::{__Seeder, __seed, Seeders};

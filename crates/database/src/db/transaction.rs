@@ -235,6 +235,11 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         self.connection.driver()
     }
 
+    /// The fractional digits of seconds that the transaction's connection keeps of times.
+    pub(crate) fn time_precision(&self) -> u8 {
+        self.connection.entry.config.time_precision
+    }
+
     /// Return the nesting level: 1 for a root transaction, and 2 or more for a savepoint.
     pub fn level(&self) -> usize {
         self.level.pinned.depth

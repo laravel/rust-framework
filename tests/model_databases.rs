@@ -7,7 +7,7 @@ use laravel::model::{BelongsTo, BelongsToMany, HasMany, HasOne, ModelList, Relat
 use laravel::numeric::Decimal;
 use laravel::str::Uuid;
 use laravel::testing::prelude::*;
-use laravel::time::Timestamp;
+use laravel::time::{RoundMode, Timestamp, TimestampRound, Unit};
 use laravel::validation::{Sometimes, Valid};
 use serde_json::json;
 
@@ -207,6 +207,131 @@ async fn create_tables() -> laravel::Result<()> {
             table.string("bio").nullable();
         })
         .await?;
+
+    Ok(())
+}
+
+#[model]
+#[derive(PartialEq)]
+pub struct Article {
+    pub id: i64,
+    pub title: String,
+    pub published_at: Timestamp,
+    pub archived_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+fn at(time: &str) -> Timestamp {
+    time.parse().unwrap()
+}
+
+/// Rows written at `laravel::now()` are found by a later `le(laravel::now())`, and the stored times
+/// are the written ones truncated to the connection's precision, not rounded into the future.
+async fn precision_contract(app: Application, precision: u8) -> laravel::Result<()> {
+    let unit = match precision {
+        0 => Unit::Second,
+        _ => Unit::Microsecond,
+    };
+    let truncated = |time: &str| {
+        at(time)
+            .round(TimestampRound::new().smallest(unit).mode(RoundMode::Trunc))
+            .unwrap()
+    };
+
+    app.scope(async || {
+        db::default_connection()?
+            .schema()
+            .create("articles", |table| {
+                table.id();
+                table.string("title");
+                table.timestamp("published_at");
+                table.timestamp("archived_at").precision(6).nullable();
+                table.timestamps();
+            })
+            .await?;
+
+        app.travel_to(at("2026-11-21T10:00:00.7654329Z"));
+        for number in 0..20 {
+            create!(Article {
+                title: format!("Article {number}"),
+                published_at: laravel::now(),
+                archived_at: None
+            })
+            .await?;
+        }
+
+        app.travel_to(at("2026-11-21T10:00:00.8Z"));
+        let published = Article::query()
+            .filter(Article::published_at.le(laravel::now()))
+            .count()
+            .await?;
+        assert_eq!(published, 20);
+
+        let mut article = Article::query().first().await?.unwrap();
+        assert_eq!(article.published_at, truncated("2026-11-21T10:00:00.7654329Z"));
+        assert_eq!(article.created_at, truncated("2026-11-21T10:00:00.7654329Z"));
+
+        let exact = Article::query()
+            .filter(Article::published_at.eq(at("2026-11-21T10:00:00.7654329Z")))
+            .count()
+            .await?;
+        assert_eq!(exact, 20);
+
+        app.travel_to(at("2026-11-21T11:30:00.2500009Z"));
+        update!(article {
+            archived_at: Some(laravel::now())
+        })
+        .await?;
+        assert_eq!(article.updated_at, truncated("2026-11-21T11:30:00.2500009Z"));
+        let fresh = article.fresh().await?.unwrap();
+        assert_eq!(fresh.updated_at, article.updated_at);
+        assert_eq!(fresh.archived_at, Some(truncated("2026-11-21T11:30:00.2500009Z")));
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn times_keep_the_connections_precision_on_sqlite() -> laravel::Result<()> {
+    for precision in [0, 6] {
+        let mut connection = ConnectionConfig::new("sqlite::memory:");
+        connection.max_connections = 1;
+        connection.time_precision = precision;
+
+        precision_contract(app(connection), precision).await?;
+    }
+
+    Ok(())
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn times_keep_the_connections_precision_on_postgres() -> laravel::Result<()> {
+    for precision in [0, 6] {
+        let mut connection =
+            crate::support::fresh_database(&std::env::var("OMEGA_TEST_POSTGRES_URL")?, "omega_precision").await?;
+        connection.time_precision = precision;
+
+        precision_contract(app(connection), precision).await?;
+    }
+
+    Ok(())
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn times_keep_the_connections_precision_on_mysql() -> laravel::Result<()> {
+    for precision in [0, 6] {
+        let mut connection =
+            crate::support::fresh_database(&crate::support::mysql_or_mariadb_url().await?, "omega_precision").await?;
+        connection.time_precision = precision;
+
+        precision_contract(app(connection), precision).await?;
+    }
 
     Ok(())
 }
@@ -591,7 +716,8 @@ async fn aggregate_contract(app: Application) -> laravel::Result<()> {
                 ("Red", 12, Some(4.0), Some("Ann".to_owned()), true),
             ]
         );
-        assert_eq!(teams[2].members.max(Member::created_at), Some(members[0].created_at));
+        let latest = members[..3].iter().map(|member| member.created_at).max();
+        assert_eq!(teams[2].members.max(Member::created_at), latest);
 
         let mut members = members;
         members.load_sum(Member::charges, Charge::amount).await?;

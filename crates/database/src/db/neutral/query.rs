@@ -54,7 +54,8 @@ macro_rules! bind_decimal {
 }
 
 macro_rules! bind_value {
-    ($query:expr, $method:ident, $value:expr, $driver:ident $(, $sql:expr)?) => {
+    ($query:expr, $method:ident, $value:expr, $driver:ident $(, $sql:expr)?) => {{
+        let precision = $query.time_precision();
         match $value {
             Value::Boolean(value) => $query.$method($($sql,)? value),
             Value::SmallInteger(value) => $query.$method($($sql,)? value),
@@ -66,15 +67,15 @@ macro_rules! bind_value {
             Value::Text(value) => $query.$method($($sql,)? value.as_deref()),
             Value::Binary(value) => $query.$method($($sql,)? value.as_deref()),
             Value::Date(value) => $query.$method($($sql,)? value.map(temporal::date)),
-            Value::Time(value) => $query.$method($($sql,)? value.map(temporal::time)),
-            Value::DateTime(value) => $query.$method($($sql,)? value.map(temporal::datetime)),
-            Value::Timestamp(value) => $query.$method($($sql,)? value.map(temporal::timestamp)),
+            Value::Time(value) => $query.$method($($sql,)? value.map(|value| temporal::time(value, precision))),
+            Value::DateTime(value) => $query.$method($($sql,)? value.map(|value| temporal::datetime(value, precision))),
+            Value::Timestamp(value) => $query.$method($($sql,)? value.map(|value| temporal::timestamp(value, precision))),
             Value::Decimal(value) => bind_decimal!($query, $method, value, $driver $(, $sql)?),
             Value::Json(value) => $query.$method($($sql,)? value.map(sqlx::types::Json)),
             Value::Uuid(value) => bind_uuid!($query, $method, value, $driver $(, $sql)?),
             Value::Ulid(value) => $query.$method($($sql,)? value.map(|value| value.to_string())),
         }
-    };
+    }};
 }
 
 macro_rules! bind_query {

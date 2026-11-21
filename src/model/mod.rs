@@ -396,8 +396,9 @@ pub use laravel_rust_model_macros::join_row;
 ///
 /// `created_at` and `updated_at` fields of type `Timestamp` or `Option<Timestamp>` hold the times
 /// that creates and updates set. The times come from [`laravel::now`](crate::now), so time travel in
-/// a test moves them, and they're whole seconds, the precision of the columns that `timestamps()`
-/// defines. A create or an update that sets a timestamp keeps that value. A model query's `update`,
+/// a test moves them, and an update truncates them to the connection's
+/// [`time_precision`](crate::config::database::ConnectionConfig::time_precision), as the database
+/// stores them, so the model equals its fresh copy. A create or an update that sets a timestamp keeps that value. A model query's `update`,
 /// `increment`, and `decrement` set `updated_at` unless the values set it, and its `upsert` sets
 /// both timestamps on new rows and `updated_at` on updated rows. Its `insert` sets neither.
 ///

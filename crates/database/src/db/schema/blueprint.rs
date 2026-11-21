@@ -33,6 +33,8 @@ pub struct Blueprint {
     pub(crate) columns: Vec<ColumnDefinition>,
     pub(crate) commands: Vec<Command>,
     pub(crate) options: TableOptions,
+    /// The connection's time precision, which time columns keep unless they set their own.
+    time_precision: u8,
 }
 
 /// Options that apply to the table itself.
@@ -61,12 +63,13 @@ pub(crate) enum Command {
 }
 
 impl Blueprint {
-    pub(crate) fn new(table: TableName) -> Self {
+    pub(crate) fn new(table: TableName, time_precision: u8) -> Self {
         Self {
             table,
             columns: Vec::new(),
             commands: Vec::new(),
             options: TableOptions::default(),
+            time_precision,
         }
     }
 
@@ -233,13 +236,14 @@ impl Blueprint {
         self.column(name, Type::Date)
     }
 
-    /// A date and time without a time zone, to whole seconds. Keep fractions of a second with
-    /// [`ColumnDefinition::precision`].
+    /// A date and time without a time zone, to the connection's
+    /// [`time_precision`](crate::config::database::ConnectionConfig::time_precision), microseconds by
+    /// default. Set another with [`ColumnDefinition::precision`].
     pub fn date_time(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(
             name,
             Type::DateTime {
-                precision: 0,
+                precision: self.time_precision,
                 time_zone: false,
             },
         )
@@ -250,18 +254,18 @@ impl Blueprint {
         self.column(
             name,
             Type::DateTime {
-                precision: 0,
+                precision: self.time_precision,
                 time_zone: true,
             },
         )
     }
 
-    /// A time of day, to whole seconds.
+    /// A time of day, to the connection's time precision.
     pub fn time(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(
             name,
             Type::Time {
-                precision: 0,
+                precision: self.time_precision,
                 time_zone: false,
             },
         )
@@ -272,19 +276,19 @@ impl Blueprint {
         self.column(
             name,
             Type::Time {
-                precision: 0,
+                precision: self.time_precision,
                 time_zone: true,
             },
         )
     }
 
-    /// A timestamp, to whole seconds: `timestamp` on PostgreSQL, MySQL, and MariaDB, and
-    /// `datetime` on SQLite.
+    /// A timestamp, to the connection's time precision: `timestamp` on PostgreSQL, MySQL, and
+    /// MariaDB, and `datetime` on SQLite.
     pub fn timestamp(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(
             name,
             Type::Timestamp {
-                precision: 0,
+                precision: self.time_precision,
                 time_zone: false,
             },
         )
@@ -295,19 +299,19 @@ impl Blueprint {
         self.column(
             name,
             Type::Timestamp {
-                precision: 0,
+                precision: self.time_precision,
                 time_zone: true,
             },
         )
     }
 
-    /// Nullable `created_at` and `updated_at` timestamps.
+    /// Nullable `created_at` and `updated_at` timestamps, to the connection's time precision.
     ///
     /// ```no_run
     /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
     /// tx.schema().create("events", |table| {
     ///     table.id();
-    ///     table.timestamps().precision(6);
+    ///     table.timestamps().precision(3);
     /// }).await?;
     /// # Ok(()) }
     /// ```

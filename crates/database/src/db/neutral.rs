@@ -63,6 +63,7 @@ pub use query::{AnyQuery, AnyQueryResult, AnyResultSet};
 pub use row::__decode_enum;
 pub(crate) use row::read;
 pub use row::{AnyRow, ColumnIndex, Decode, FromRow};
+pub(crate) use temporal::truncate_timestamp;
 pub use transaction::AnyTransaction;
 pub use value::Nullable;
 pub use value::{EncodedJson, Value};

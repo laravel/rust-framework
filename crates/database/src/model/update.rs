@@ -452,14 +452,20 @@ pub async fn save<M: Model>(
         return Ok(());
     }
 
-    let stamp = M::META
+    let query = query_of(model).called_at(location);
+    let stamp = match M::META
         .updated_at
         .filter(|stamp| !changes.changed_by(model, stamp.name))
-        .map(|stamp| {
-            let now = super::Timestamps::now();
+    {
+        Some(stamp) => {
+            // The model holds the time the database stores, so it equals its fresh copy...
+            let precision = query.on.connection()?.configuration().time_precision;
+            let now = crate::db::truncate_timestamp(crate::now().timestamp(), precision);
             (stamp.set)(model, now);
-            (stamp.name, now)
-        });
+            Some((stamp.name, now))
+        }
+        None => None,
+    };
     let changes = changes.to(model.clone());
     let mut values = changes.values();
     if let Some((column, now)) = stamp {
@@ -473,11 +479,7 @@ pub async fn save<M: Model>(
             values = values.set(arithmetic.column, arithmetic.expr);
         }
     }
-    query_of(model)
-        .called_at(location)
-        .filter(key_is::<M>(key))
-        .update_rows(values)
-        .await?;
+    query.filter(key_is::<M>(key)).update_rows(values).await?;
 
     fire(Updated {
         model: model.clone(),

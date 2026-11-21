@@ -7,28 +7,48 @@ pub(super) fn date(value: Date) -> chrono::NaiveDate {
         .expect("Jiff's valid dates fit chrono's wider range")
 }
 
-pub(super) fn time(value: Time) -> chrono::NaiveTime {
+/// `value` truncated to the connection's `precision`, the fractional digits of seconds it keeps.
+pub(super) fn time(value: Time, precision: u8) -> chrono::NaiveTime {
     chrono::NaiveTime::from_hms_nano_opt(
         value.hour() as u32,
         value.minute() as u32,
         value.second() as u32,
-        value.subsec_nanosecond() as u32,
+        truncated(value.subsec_nanosecond() as u32, precision),
     )
     .expect("Jiff's valid times fit chrono")
 }
 
-pub(super) fn datetime(value: DateTime) -> chrono::NaiveDateTime {
-    date(value.date()).and_time(time(value.time()))
+pub(super) fn datetime(value: DateTime, precision: u8) -> chrono::NaiveDateTime {
+    date(value.date()).and_time(time(value.time(), precision))
 }
 
-pub(super) fn timestamp(value: Timestamp) -> chrono::DateTime<chrono::Utc> {
+pub(super) fn timestamp(value: Timestamp, precision: u8) -> chrono::DateTime<chrono::Utc> {
     // Jiff uses signed subseconds, but chrono requires a nonnegative fraction, including before the epoch...
     let nanos = value.as_nanosecond();
     chrono::DateTime::from_timestamp(
         nanos.div_euclid(1_000_000_000) as i64,
-        nanos.rem_euclid(1_000_000_000) as u32,
+        truncated(nanos.rem_euclid(1_000_000_000) as u32, precision),
     )
     .expect("Jiff's timestamps fit chrono's wider range")
+}
+
+/// `value` truncated to `precision`, as a bind of it on a connection with that precision stores it.
+/// A model sets the timestamps it writes to this, so it holds what the database stores.
+pub(crate) fn truncate_timestamp(value: Timestamp, precision: u8) -> Timestamp {
+    let step = i128::from(step(precision));
+    let nanos = value.as_nanosecond();
+
+    Timestamp::from_nanosecond(nanos - nanos.rem_euclid(step)).expect("truncating a timestamp stays in range")
+}
+
+/// Nanoseconds of a second, truncated to `precision` digits. The databases round a fraction to
+/// a column's precision, so a bind with more digits could be stored later than it is.
+const fn truncated(nanos: u32, precision: u8) -> u32 {
+    nanos - nanos % step(precision)
+}
+
+const fn step(precision: u8) -> u32 {
+    10_u32.pow(9 - if precision > 9 { 9 } else { precision as u32 })
 }
 
 pub(super) fn from_date(value: chrono::NaiveDate) -> Result<Date, sqlx::error::BoxDynError> {

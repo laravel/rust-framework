@@ -130,7 +130,7 @@ impl<'a> Schema<'a> {
     /// ```
     #[track_caller]
     pub fn create(self, table: impl Into<String>, define: impl FnOnce(&mut Blueprint)) -> Change<'a> {
-        let mut blueprint = Blueprint::new(TableName::parse(&table.into()));
+        let mut blueprint = Blueprint::new(TableName::parse(&table.into()), self.on.time_precision());
         define(&mut blueprint);
         self.change(Operation::Create(blueprint.with_column_constraints()))
     }
@@ -158,7 +158,7 @@ impl<'a> Schema<'a> {
     /// ```
     #[track_caller]
     pub fn alter(self, table: impl Into<String>, define: impl FnOnce(&mut Blueprint)) -> Change<'a> {
-        let mut blueprint = Blueprint::new(TableName::parse(&table.into()));
+        let mut blueprint = Blueprint::new(TableName::parse(&table.into()), self.on.time_precision());
         define(&mut blueprint);
         self.change(Operation::Alter(blueprint.with_column_constraints()))
     }
@@ -522,6 +522,13 @@ impl On<'_> {
         }
     }
 
+    fn time_precision(&self) -> u8 {
+        match self {
+            Self::Connection(connection) => connection.configuration().time_precision,
+            Self::Transaction(tx) => tx.time_precision(),
+        }
+    }
+
     fn query(&mut self, sql: String) -> AnyQuery<'_> {
         match self {
             // Reads see the changes this connection just made, which a lagging replica may lack...
@@ -534,12 +541,17 @@ impl On<'_> {
 /// A transaction, erased so [`Schema`] needs one lifetime.
 trait Statements {
     fn driver(&self) -> Driver;
+    fn time_precision(&self) -> u8;
     fn query(&mut self, sql: String) -> AnyQuery<'_>;
 }
 
 impl Statements for AnyTransaction<'_> {
     fn driver(&self) -> Driver {
         Self::driver(self)
+    }
+
+    fn time_precision(&self) -> u8 {
+        Self::time_precision(self)
     }
 
     fn query(&mut self, sql: String) -> AnyQuery<'_> {

@@ -1514,11 +1514,9 @@ async fn temporal_and_decimal_contract(connection: &AnyConnection) -> laravel::R
         assert_eq!(result?, Some(past));
     }
     let precise: DateTime = "1999-12-31T23:59:59.123456789".parse()?;
-    let expected: DateTime = match connection.driver() {
-        Driver::Postgres => "1999-12-31T23:59:59.123457".parse()?,
-        Driver::MySql | Driver::MariaDb => "1999-12-31T23:59:59.123456".parse()?,
-        Driver::Sqlite => precise,
-    };
+    // Every database stores the bind truncated to the connection's microseconds, where PostgreSQL
+    // would round it and SQLite would keep nanoseconds...
+    let expected: DateTime = "1999-12-31T23:59:59.123456".parse()?;
     assert_eq!(
         db::query!(connection, "SELECT {precise} AS fractional_datetime")
             .scalar::<DateTime>()

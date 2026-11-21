@@ -82,7 +82,7 @@ The path is relative to your application's root directory. `mode=rwc` creates th
 <a name="defining-more-connections"></a>
 ### Defining more connections
 
-When your application talks to more than one database, such as a separate reporting database, register additional named connections in `src/config/database.rs`. Start from `Database::from_env(env)` so your default connection continues to read `DB_CONNECTION`, `DATABASE_URL`, and `DB_MAX_CONNECTIONS` from the environment:
+When your application talks to more than one database, such as a separate reporting database, register additional named connections in `src/config/database.rs`. Start from `Database::from_env(env)` so your default connection continues to read `DB_CONNECTION`, `DATABASE_URL`, `DB_MAX_CONNECTIONS`, and `DB_TIME_PRECISION` from the environment:
 
 ```rust
 use laravel::config::database::{ConnectionConfig, Database};
@@ -109,6 +109,19 @@ DB_MAX_CONNECTIONS=20
 ```
 
 For additional connections, chain `max_connections` on `ConnectionConfig`, as shown on `reporting` above. Queries wait up to 30 seconds to acquire a connection from the pool before returning an error. To adjust pool timeouts, call `acquire_timeout`, `idle_timeout`, or `max_lifetime` on `ConnectionConfig`, such as `.acquire_timeout(5.seconds())`.
+
+<a name="time-precision"></a>
+### Time precision
+
+Each connection keeps times to the microsecond, PostgreSQL's limit and MySQL's. Before a timestamp, date-time, or time reaches the database, Laravel truncates it to the connection's precision, and the [schema builder's](schema.md#column-types) date and time columns use the same precision. A row you write at `laravel::now()` stores the time you wrote, never a later one, so a query for rows published up to `laravel::now()` finds it.
+
+To keep whole seconds instead, set the default connection's precision to 0, or any number of digits up to 6. For additional connections, chain `time_precision` on `ConnectionConfig`, as in `.time_precision(0)`:
+
+```ini
+DB_TIME_PRECISION=0
+```
+
+A column stores the smaller of its own precision and its connection's. A column created with `.precision(6)` on a connection at 0 stores whole seconds. A column with less precision than its connection makes the database round each value, into the future as often as not, so give columns at least the connection's precision. Changing the setting in an application that has already migrated takes a migration too, which changes each time column created at the old precision with `.precision(n).change()`.
 
 Laravel opens connection pools lazily on the first query, so an unreachable database does not prevent your application from booting unless your own boot hooks query it.
 
@@ -143,7 +156,7 @@ fn database(env: &Env) -> Database {
 }
 ```
 
-`ConnectionConfig::mysql`, `ConnectionConfig::mariadb`, and `ConnectionConfig::sqlite` accept the same builder options. When replacing the default connection with driver options, chain `max_connections` directly on the `ConnectionConfig` if you need a custom pool size.
+`ConnectionConfig::mysql`, `ConnectionConfig::mariadb`, and `ConnectionConfig::sqlite` accept the same builder options. When replacing the default connection with driver options, chain `max_connections` or `time_precision` directly on the `ConnectionConfig` if you need a custom pool size or time precision.
 
 <a name="raw-queries"></a>
 ## Running queries

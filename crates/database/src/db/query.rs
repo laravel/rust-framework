@@ -214,6 +214,11 @@ impl<'c, DB: Backend> Query<'c, DB> {
         self.location
     }
 
+    /// The fractional digits of seconds that the query's connection keeps of bound times.
+    pub(crate) fn time_precision(&self) -> u8 {
+        self.source.entry().config.time_precision
+    }
+
     /// The name of the connection the query runs on.
     pub(crate) fn connection_name(&self) -> Arc<str> {
         self.source.entry().name.as_str().into()

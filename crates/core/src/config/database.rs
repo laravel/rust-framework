@@ -14,7 +14,7 @@ use crate::time::ExactDuration;
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
 /// | `default` | `DB_CONNECTION` | `postgres` |
-/// | `connections` | `DATABASE_URL` and `DB_MAX_CONNECTIONS`, for the default connection | none |
+/// | `connections` | `DATABASE_URL`, `DB_MAX_CONNECTIONS`, and `DB_TIME_PRECISION`, for the default connection | none |
 ///
 /// Reading configuration opens no database.
 ///
@@ -58,9 +58,9 @@ impl Database {
         database
     }
 
-    /// Points the default connection at `DATABASE_URL` and sizes its pool with `DB_MAX_CONNECTIONS`,
-    /// when they're set, keeping the connection's other settings. Without a default connection,
-    /// `DATABASE_URL` defines one.
+    /// Points the default connection at `DATABASE_URL`, sizes its pool with `DB_MAX_CONNECTIONS`,
+    /// and sets its time precision with `DB_TIME_PRECISION`, when they're set, keeping the
+    /// connection's other settings. Without a default connection, `DATABASE_URL` defines one.
     ///
     /// [`from_env`](Self::from_env) applies it to the connections it starts with. Apply it again
     /// after defining the default connection:
@@ -94,6 +94,11 @@ impl Database {
             && let Some(connection) = self.connections.get_mut(&self.default)
         {
             connection.max_connections = max_connections;
+        }
+        if let Some(time_precision) = env.get("DB_TIME_PRECISION")
+            && let Some(connection) = self.connections.get_mut(&self.default)
+        {
+            connection.time_precision = time_precision;
         }
 
         self
@@ -132,6 +137,11 @@ pub struct ConnectionConfig {
     pub init_sql: Vec<sqlx::SqlStr>,
     /// The most physical connections each host's pool opens. Defaults to 10. Use 1 for in-memory SQLite.
     pub max_connections: u32,
+    /// The fractional digits of seconds that times keep, from 0 for whole seconds to 6 for
+    /// microseconds, the default. Timestamps, date-times, and times are truncated to it before they
+    /// reach the database, and the schema builder's time columns use it unless they set their own
+    /// [`precision`](crate::db::schema::ColumnDefinition::precision).
+    pub time_precision: u8,
     /// How long acquiring a connection from each host's pool may take, including opening it. Defaults to 30 seconds.
     pub acquire_timeout: ExactDuration,
     /// How long an unused physical connection stays open. Defaults to 10 minutes.
@@ -224,6 +234,7 @@ impl ConnectionConfig {
             source,
             init_sql: Vec::new(),
             max_connections: 10,
+            time_precision: 6,
             acquire_timeout: ExactDuration::new(Duration::from_secs(30)),
             idle_timeout: Some(ExactDuration::new(Duration::from_secs(600))),
             max_lifetime: Some(ExactDuration::new(Duration::from_mins(30))),
@@ -308,6 +319,23 @@ impl ConnectionConfig {
         self
     }
 
+    /// Sets the fractional digits of seconds that times keep, from 0 for whole seconds to 6 for
+    /// microseconds, instead of 6.
+    ///
+    /// ```
+    /// use laravel::config::database::ConnectionConfig;
+    ///
+    /// let connection = ConnectionConfig::new("mysql://app@10.0.0.5/legacy").time_precision(0);
+    ///
+    /// assert_eq!(connection.time_precision, 0);
+    /// ```
+    #[must_use]
+    pub const fn time_precision(mut self, digits: u8) -> Self {
+        self.time_precision = digits;
+
+        self
+    }
+
     /// Routes write queries to `endpoint` instead of the connection's primary source.
     #[must_use]
     pub fn write(mut self, endpoint: Endpoint) -> Self {
@@ -351,6 +379,7 @@ impl fmt::Debug for ConnectionConfig {
             .field("source", &self.source)
             .field("init_sql", &"[redacted]")
             .field("max_connections", &self.max_connections)
+            .field("time_precision", &self.time_precision)
             .field("acquire_timeout", &self.acquire_timeout)
             .field("idle_timeout", &self.idle_timeout)
             .field("max_lifetime", &self.max_lifetime)

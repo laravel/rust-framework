@@ -59,6 +59,11 @@ impl AnyTransaction<'_> {
         dispatch!(self, AnyTransaction, tx => tx.driver())
     }
 
+    /// The fractional digits of seconds that the transaction's connection keeps of times.
+    pub(crate) fn time_precision(&self) -> u8 {
+        dispatch!(self, AnyTransaction, tx => tx.time_precision())
+    }
+
     /// Return the nesting level: 1 for a root transaction, and 2 or more for a savepoint.
     #[must_use]
     pub fn level(&self) -> usize {
