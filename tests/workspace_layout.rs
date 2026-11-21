@@ -1,6 +1,8 @@
 //! The framework's crates stay in step with each other. Each feature reaches every crate that has
 //! it, and each crate re-exports the modules of the crates it depends on, so `crate::queue::…` and
 //! the macros' `::laravel::queue::…` resolve in every crate.
+//! The dependencies between the packages are listed here too, so that a new one, which makes a
+//! clean build wait, is a deliberate change.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -93,6 +95,201 @@ fn crates_that_define_the_same_module_depend_on_each_other() {
     assert!(unordered.is_empty(), "{}", unordered.join("\n"));
 }
 
+/// The packages of the framework that each package depends on directly. A clean build compiles a
+/// package only after the packages it depends on, so each line here is a wait. The build is fast
+/// because database and HTTP don't depend on each other, and the services above them compile side
+/// by side.
+const GRAPH: &[(&str, &[&str])] = &[
+    ("laravel-rust-macro-support", &[]),
+    ("laravel-rust-macros", &["laravel-rust-macro-support"]),
+    ("laravel-rust-database-macros", &["laravel-rust-macro-support"]),
+    ("laravel-rust-http-macros", &["laravel-rust-macro-support"]),
+    ("laravel-rust-model-macros", &["laravel-rust-macro-support"]),
+    ("laravel-rust-queue-macros", &["laravel-rust-macro-support"]),
+    ("laravel-rust-validation-macros", &["laravel-rust-macro-support"]),
+    ("laravel-rust-core", &["laravel-rust-macros"]),
+    ("laravel-rust-cache", &["laravel-rust-core"]),
+    ("laravel-rust-client", &["laravel-rust-core"]),
+    ("laravel-rust-console", &["laravel-rust-core", "laravel-rust-macros"]),
+    (
+        "laravel-rust-database",
+        &["laravel-rust-core", "laravel-rust-database-macros"],
+    ),
+    (
+        "laravel-rust-http",
+        &[
+            "laravel-rust-cache",
+            "laravel-rust-client",
+            "laravel-rust-core",
+            "laravel-rust-http-macros",
+            "laravel-rust-macros",
+        ],
+    ),
+    (
+        "laravel-rust-queue",
+        &[
+            "laravel-rust-cache",
+            "laravel-rust-client",
+            "laravel-rust-console",
+            "laravel-rust-core",
+            "laravel-rust-database",
+            "laravel-rust-queue-macros",
+        ],
+    ),
+    (
+        "laravel-rust-events",
+        &[
+            "laravel-rust-core",
+            "laravel-rust-database",
+            "laravel-rust-http",
+            "laravel-rust-queue",
+            "laravel-rust-queue-macros",
+        ],
+    ),
+    (
+        "laravel-rust-feature",
+        &[
+            "laravel-rust-core",
+            "laravel-rust-database",
+            "laravel-rust-http",
+            "laravel-rust-macros",
+        ],
+    ),
+    (
+        "laravel-rust-notifications",
+        &[
+            "laravel-rust-core",
+            "laravel-rust-http",
+            "laravel-rust-queue",
+            "laravel-rust-queue-macros",
+        ],
+    ),
+    (
+        "laravel-rust-schedule",
+        &[
+            "laravel-rust-cache",
+            "laravel-rust-console",
+            "laravel-rust-core",
+            "laravel-rust-events",
+            "laravel-rust-macros",
+        ],
+    ),
+    (
+        "laravel-rust-workflow",
+        &[
+            "laravel-rust-console",
+            "laravel-rust-core",
+            "laravel-rust-database",
+            "laravel-rust-http",
+            "laravel-rust-queue",
+            "laravel-rust-queue-macros",
+        ],
+    ),
+    (
+        "laravel-rust",
+        &[
+            "laravel-rust-cache",
+            "laravel-rust-client",
+            "laravel-rust-console",
+            "laravel-rust-core",
+            "laravel-rust-database",
+            "laravel-rust-database-macros",
+            "laravel-rust-events",
+            "laravel-rust-feature",
+            "laravel-rust-http",
+            "laravel-rust-http-macros",
+            "laravel-rust-macros",
+            "laravel-rust-model-macros",
+            "laravel-rust-notifications",
+            "laravel-rust-queue",
+            "laravel-rust-queue-macros",
+            "laravel-rust-schedule",
+            "laravel-rust-validation-macros",
+            "laravel-rust-workflow",
+        ],
+    ),
+];
+
+#[test]
+fn packages_depend_only_on_the_packages_the_graph_lists() {
+    let expected: BTreeMap<&str, BTreeSet<&str>> = GRAPH
+        .iter()
+        .map(|(package, dependencies)| (*package, dependencies.iter().copied().collect()))
+        .collect();
+    let actual = dependencies();
+
+    let mut problems = Vec::new();
+    for (package, dependencies) in &actual {
+        let Some(listed) = expected.get(package.as_str()) else {
+            problems.push(format!("add `{package}` and its dependencies to `GRAPH`"));
+            continue;
+        };
+        for dependency in dependencies {
+            if !listed.contains(dependency.as_str()) {
+                problems.push(format!(
+                    "`{package}` now depends on `{dependency}`, so a clean build compiles it after `{dependency}`. \
+                     Remove the dependency, or add it to `GRAPH` when the wait is intended"
+                ));
+            }
+        }
+        for dependency in listed {
+            if !dependencies.contains(*dependency) {
+                problems.push(format!(
+                    "`{package}` no longer depends on `{dependency}`: remove it from `GRAPH`"
+                ));
+            }
+        }
+    }
+    for package in expected.keys() {
+        if !actual.contains_key(*package) {
+            problems.push(format!("`{package}` is gone: remove it from `GRAPH`"));
+        }
+    }
+
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Each package of the repository, with the repository's packages that it depends on outside tests.
+fn dependencies() -> BTreeMap<String, BTreeSet<String>> {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+
+    metadata(repository)["packages"]
+        .as_array()
+        .expect("`cargo metadata` lists the packages")
+        .iter()
+        .map(|package| {
+            let dependencies = package["dependencies"]
+                .as_array()
+                .expect("a package's dependencies")
+                .iter()
+                .filter(|dependency| dependency["kind"].is_null())
+                .filter(|dependency| {
+                    dependency["path"]
+                        .as_str()
+                        .is_some_and(|path| Path::new(path).starts_with(repository))
+                })
+                .map(|dependency| dependency["name"].as_str().expect("a dependency's name").to_owned())
+                .collect();
+
+            (
+                package["name"].as_str().expect("a package's name").to_owned(),
+                dependencies,
+            )
+        })
+        .collect()
+}
+
+fn metadata(repository: &Path) -> Value {
+    let output = Command::new(env!("CARGO"))
+        .args(["metadata", "--no-deps", "--offline", "--format-version", "1"])
+        .current_dir(repository)
+        .output()
+        .expect("`cargo metadata` runs");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+
+    serde_json::from_slice(&output.stdout).expect("`cargo metadata` prints JSON")
+}
+
 const CORE: &str = "laravel-rust-core";
 
 /// The root package and the crates in `crates/`, as `cargo metadata` and their `lib.rs` describe
@@ -123,13 +320,7 @@ struct Package {
 impl Workspace {
     fn read() -> Self {
         let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let output = Command::new(env!("CARGO"))
-            .args(["metadata", "--no-deps", "--offline", "--format-version", "1"])
-            .current_dir(repository)
-            .output()
-            .expect("`cargo metadata` runs");
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        let metadata: Value = serde_json::from_slice(&output.stdout).expect("`cargo metadata` prints JSON");
+        let metadata = metadata(repository);
 
         let crates = repository.join("crates");
         let packages = metadata["packages"]

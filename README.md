@@ -86,7 +86,7 @@ Three rules keep the split invisible to applications:
 - A crate can't name a crate that builds after it. When lower code needs something from higher up, the higher crate registers it, where possible the way a package would. The root package adds the `database` session driver with `app.sessions().extend(..)`, and the feature flags add the `feature()` template function with `views.minijinja(..)`. Where no public extension point fits, the higher crate registers a service binding in `container::Bindings`, or a hook such as `console::Invoke`.
 - Each feature of `laravel-rust` enables the same feature in every internal crate that has it, so an application enables features in one place.
 
-Each internal crate's `src/lib.rs` re-exports the modules of the crates it depends on, each from the highest crate that defines it, so `crate::queue::…` means the same in every crate. When you add a module, a feature, or a dependency between internal crates, run `cargo test --all-features --test integration workspace_layout`. It fails with the line to add to a `lib.rs` or a `Cargo.toml`.
+Each internal crate's `src/lib.rs` re-exports the modules of the crates it depends on, each from the highest crate that defines it, so `crate::queue::…` means the same in every crate. When you add a module, a feature, or a dependency between internal crates, run `cargo test --all-features --test integration workspace_layout`. It fails with the line to add to a `lib.rs` or a `Cargo.toml`. The same test lists the dependencies between the framework's packages in `GRAPH`. A new dependency makes a clean build compile one package after another, so the test fails until you add the dependency to `GRAPH` on purpose.
 
 An item's visibility says who may use it:
 
