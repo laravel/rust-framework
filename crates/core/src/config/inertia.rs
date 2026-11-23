@@ -2,11 +2,13 @@
 
 use super::Section;
 
-/// Inertia, read from the environment by [`Inertia::from_env`]. Needs the `inertia` feature.
+/// Inertia server-side rendering.
+///
+/// [`Inertia::from_env`] reads the section from the environment. Needs the `inertia` feature.
 #[derive(Debug, Clone, PartialEq, Eq, Section)]
 pub struct Inertia {
-    /// Whether pages are server-side rendered, through Vite while its dev
-    /// server runs, or else through `bootstrap/ssr/app.js`.
+    /// Whether pages are rendered on the server. While the Vite dev server runs, Vite renders
+    /// them. Otherwise, `bootstrap/ssr/app.js` renders them.
     #[env("INERTIA_SSR", default = false)]
     pub ssr: bool,
 }

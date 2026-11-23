@@ -45,8 +45,10 @@ use crate::context::Internals;
 
 pub use self::unknown_value::UnknownValue;
 
-/// Replaces one of the framework's sections, such as [`Cache`](cache::Cache), with what the
-/// function returns. The function takes the [`Env`], or nothing:
+/// Marks a config file: a function whose return value replaces one of the framework's sections,
+/// such as [`Cache`](cache::Cache).
+///
+/// The function takes either `&Env` or no arguments, and returns the section:
 ///
 /// ```
 /// use laravel::config::cache::{Cache, StoreConfig};
@@ -61,12 +63,14 @@ pub use self::unknown_value::UnknownValue;
 /// }
 /// ```
 ///
-/// The application discovers these functions in its `app` library crate, as it discovers
-/// [derived sections](derive@Section), so you register nothing. Declare the function's module,
-/// or Rust doesn't compile it. The functions run after providers' config defaults and before
-/// `with_config` callbacks. Packages opt in with [`Config::discover`]. For a section of the
-/// application's own, derive [`Section`](derive@Section). Returning a type that isn't one of the
-/// framework's sections doesn't compile:
+/// The application finds these functions in its `app` library crate, along with its
+/// [derived sections](derive@Section), so you don't register them. You still need to declare the
+/// function's module, because Rust doesn't compile a module that nothing declares. The functions
+/// run after service providers apply their config defaults and before `with_config` callbacks.
+/// A package opts in to the same discovery with [`Config::discover`].
+///
+/// For a section that belongs to your application, derive [`Section`](derive@Section) instead. A
+/// function that returns a type other than one of the framework's sections doesn't compile:
 ///
 /// ```compile_fail
 /// #[laravel::config::section]
@@ -76,12 +80,12 @@ pub use self::unknown_value::UnknownValue;
 /// ```
 pub use laravel_rust_macros::config_section as section;
 
-/// Derives a config section that reads its fields from the environment, over defaults declared
-/// on them.
+/// Derives a config section whose fields read environment variables and fall back to declared
+/// defaults.
 ///
-/// Each field names the variable it's read from with `#[env(..)]`, and its default with
-/// `default = ..`. The derive writes the section's [`Default`] and its `from_env`, whose
-/// documentation lists every variable:
+/// Name each field's variable with `#[env(..)]`, and give its default with `default = ..`. The
+/// derive implements the section's [`Default`] and writes a `from_env` constructor, whose
+/// documentation lists every variable the section reads:
 ///
 /// ```
 /// use laravel::config::{Env, Section};
@@ -89,7 +93,7 @@ pub use laravel_rust_macros::config_section as section;
 ///
 /// #[derive(Clone, Section)]
 /// pub struct Services {
-///     /// Stripe's secret key: the application won't start without it.
+///     /// Stripe's secret key. The application won't start without it.
 ///     #[env("STRIPE_KEY", required)]
 ///     pub stripe_key: String,
 ///     /// The domain Mailgun sends from, if any.
@@ -111,21 +115,24 @@ pub use laravel_rust_macros::config_section as section;
 ///
 /// | `#[env(..)]` option | Reads |
 /// | --- | --- |
-/// | `"NAME"`, `"NAME", "FALLBACK"` | The first variable that's set, parsed as the field's type, or the `Option`'s |
-/// | `required` | One variable, which must be set. The application won't start without it |
-/// | `seconds`, `minutes` | A whole number, as an [`ExactDuration`](crate::time::ExactDuration) or a [`Duration`](std::time::Duration) |
-/// | `separator = ","` | A list of strings, each trimmed, leaving out empty items |
-/// | `with = function` | Whatever `fn(&Env) -> Option<T>` returns, for values worked out from several variables |
+/// | `"NAME"`, `"NAME", "FALLBACK"` | The first of the named variables that is set, parsed as the field's type. An `Option<T>` field parses it as `T` |
+/// | `required` | A single variable that must be set. The application won't start without it |
+/// | `seconds`, `minutes` | A whole number of seconds or minutes, as an [`ExactDuration`](crate::time::ExactDuration) or a [`Duration`](std::time::Duration) |
+/// | `separator = ","` | A list of strings. Each item is trimmed, and empty items are left out |
+/// | `with = function` | The value a `fn(&Env) -> Option<T>` returns, for a value computed from several variables. `None` keeps the default |
 /// | `default = ..` | The field's default, such as `8000`. A string literal converts into the field's type, as `"127.0.0.1"` does for a `String` |
 ///
-/// A field without `#[env(..)]` keeps its default, which `#[section(default = ..)]` sets.
-/// Fields without a default use their type's. The `Env` records invalid values and missing
-/// required ones, and the application lists them when it refuses to start.
+/// A field without `#[env(..)]` isn't read from the environment. Give it a default with
+/// `#[section(default = ..)]`. A field with no default of either kind uses its type's
+/// [`Default`]. When `from_env` reads an invalid value or finds a required variable missing, it
+/// records the problem in the `Env`, and the application lists every problem when it refuses to
+/// start.
 ///
-/// The application discovers the sections in its `app` library crate, so you register
-/// nothing. It sets them from the environment after providers' config defaults and before the
-/// application's config files. Packages opt in with [`Config::discover`]. Don't derive or
-/// implement `Default` yourself, since the derive writes it. A misspelled option doesn't compile:
+/// The application finds the derived sections in its `app` library crate, so you don't register
+/// them. It reads them from the environment after service providers apply their config defaults
+/// and before the application's config files run. A package opts in with [`Config::discover`].
+/// Don't derive or implement `Default` for the section, because the derive already implements
+/// it. A misspelled option doesn't compile:
 ///
 /// ```compile_fail
 /// #[derive(laravel::config::Section)]
@@ -143,63 +150,65 @@ pub use laravel_rust_macros::Section;
 /// let lifetime = laravel::config().session.lifetime;
 /// ```
 ///
-/// Read the application's own sections with
-/// [`section`](Config::section): `laravel::config().section::<Services>()`. `section` returns
-/// the framework's sections too, so `section::<App>()` is the same as `.app`.
-/// The configuration is shared, so getting it clones an `Arc`.
+/// Read your application's own sections with [`section`](Config::section), as in
+/// `laravel::config().section::<Services>()`. The `section` method returns the framework's
+/// sections too, so `section::<App>()` returns the same value as `.app`. Every caller shares one
+/// configuration, so `config` only clones an `Arc`.
 ///
 /// # Panics
 ///
-/// Panics outside the application. While the application is being
-/// configured, providers read the configuration as `app.config()`.
+/// Panics when called outside the application's context. While the application is being
+/// configured, service providers read the configuration with `app.config()` instead.
 #[track_caller]
 #[must_use]
 pub fn config() -> std::sync::Arc<Config> {
     std::sync::Arc::clone(crate::context::Context::expect("laravel::config()").config())
 }
 
-/// The application's configuration: a field for each framework section, and the application's
-/// own sections by type.
+/// The application's configuration.
+///
+/// `Config` has a field for each of the framework's sections, and stores the application's own
+/// sections by type.
 #[derive(Debug, Clone, Default)]
 pub struct Config {
-    /// The application: name, environment, URL and encryption key.
+    /// The application's name, environment, URL, and encryption key.
     pub app: app::App,
-    /// Named broadcast connections and delivery queue routing.
+    /// The named broadcast connections, and the queue that delivers broadcast events.
     pub broadcasting: broadcasting::Broadcasting,
-    /// Sessions.
+    /// Where sessions are stored, how long they last, and the session cookie's attributes.
     pub session: session::Session,
-    /// Named cache stores.
+    /// The named cache stores.
     pub cache: cache::Cache,
-    /// Named local, S3, and read-through disks.
+    /// The named local, S3, and read-through disks.
     pub filesystems: filesystems::Filesystems,
-    /// Named database connections.
+    /// The named database connections.
     #[cfg(feature = "database")]
     pub database: database::Database,
-    /// Cross-origin resource sharing, for the paths that allow it.
+    /// Cross-origin resource sharing (CORS) for the paths that allow it.
     pub cors: cors::Cors,
     /// Where feature flag values are stored.
     pub features: features::Features,
-    /// Password hashing.
+    /// The cost of password hashing.
     pub hashing: hashing::Hashing,
-    /// Inertia.
+    /// Inertia server-side rendering.
     #[cfg(feature = "inertia")]
     pub inertia: inertia::Inertia,
-    /// Logging.
+    /// The default log level and format, and the channels that receive each line.
     pub logging: logging::Logging,
-    /// Named mailers and the default sender.
+    /// The named mailers and the default sender.
     pub mail: mail::Mail,
-    /// Exporting traces to OpenTelemetry.
+    /// Where and how the application exports traces to OpenTelemetry.
     #[cfg(feature = "opentelemetry")]
     pub opentelemetry: opentelemetry::OpenTelemetry,
-    /// Named queue connections.
+    /// The named queue connections.
     pub queue: queue::Queue,
-    /// Named Redis connections.
+    /// The named Redis connections.
     pub redis: redis::Redis,
-    /// Serving the application: its address, and how it shuts down.
+    /// The address the server listens on, its request limits, and how it shuts down.
     pub server: server::Server,
     /// The Slack bot token and signing secret.
     pub slack: slack::Slack,
-    /// Named SMS senders and the default `from` number.
+    /// The named SMS senders and the default `from` number.
     pub sms: sms::Sms,
     /// The OAuth clients for social login.
     pub social: social::Social,
@@ -212,10 +221,12 @@ pub struct Config {
 }
 
 impl Config {
-    /// Reads every framework section from the environment, over its defaults.
+    /// Reads every framework section from the environment, starting from each section's
+    /// defaults.
     ///
-    /// A field with an invalid value keeps its default, and `env` records
-    /// the problem for [`Env::validate`].
+    /// A field whose variable has an invalid value keeps its default, and `env` records the
+    /// problem for [`Env::validate`]. `from_env` doesn't read the application's own sections.
+    /// [`Config::discover`] reads those.
     pub fn from_env(env: &Env) -> Self {
         Self {
             app: app::App::from_env(env),
@@ -246,11 +257,13 @@ impl Config {
         }
     }
 
-    /// Adds a section of the application's own, replacing any section of the same type, or
-    /// replaces one of the framework's sections. Returns `self` to chain more sections.
-    /// Sections that [derive `Section`](derive@Section) are set for you, so `set` is for a
-    /// section built in code, such as from a provider's
-    /// [`config`](crate::foundation::ServiceProvider::config) method:
+    /// Sets a section, replacing any section of the same type, and returns `self` so you can
+    /// chain more calls.
+    ///
+    /// `set` adds or replaces one of the application's own sections, or replaces one of the
+    /// framework's. The application already sets sections that
+    /// [derive `Section`](derive@Section), so use `set` for a section you build in code, such as
+    /// in a service provider's [`config`](crate::foundation::ServiceProvider::config) method:
     ///
     /// ```
     /// use laravel::config::{Config, Env};
@@ -273,8 +286,9 @@ impl Config {
     /// }
     /// ```
     ///
-    /// Replacing a derived section drops the invalid and missing variables recorded when it was
-    /// read, so they no longer stop the application from starting.
+    /// When `set` replaces a derived section, it also drops the invalid and missing variables
+    /// that were recorded while reading that section, so they no longer stop the application
+    /// from starting.
     pub fn set<T: Send + Sync + 'static>(&mut self, section: T) -> &mut Self {
         if let Some(builtin) = section::builtin_mut(self) {
             *builtin = section;
@@ -286,12 +300,14 @@ impl Config {
         self
     }
 
-    /// Sets a crate's [derived](derive@Section) sections from the environment.
+    /// Reads every [derived](derive@Section) section in the named crate from the environment,
+    /// and sets them.
     ///
-    /// The application discovers its `app` crate automatically, after every provider's
-    /// `config`. A package opts in from its provider's
-    /// [`config`](crate::foundation::ServiceProvider::config) method, so the application's
-    /// config files can still change what it sets:
+    /// The application discovers its own `app` crate after every service provider's `config`
+    /// method has run. A package calls `discover` from its provider's
+    /// [`config`](crate::foundation::ServiceProvider::config) method instead. Because the
+    /// application's config files run later, they can still change the sections the package
+    /// sets:
     ///
     /// ```
     /// use laravel::config::{Config, Env};
@@ -320,14 +336,17 @@ impl Config {
         env.validate()
     }
 
-    /// Returns a section of the application's own, or `None` when it isn't set. Returns one of
-    /// the framework's sections too, as its field does.
+    /// Returns the section of type `T`, or `None` when no such section is set.
+    ///
+    /// `T` may be one of the application's own sections or one of the framework's. For a
+    /// framework section, `get` returns the same value as the matching field.
     #[must_use]
     pub fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
         section::builtin(self).or_else(|| self.sections.get())
     }
 
-    /// Returns a section of the application's own, or one of the framework's.
+    /// Returns the section of type `T`, which may be one of the application's own sections or
+    /// one of the framework's.
     ///
     /// ```
     /// # use laravel::config::Config;
@@ -351,8 +370,11 @@ impl Config {
         section
     }
 
-    /// Returns a section of the application's own to change, or `None` when it
-    /// isn't set. Returns one of the framework's sections too, as its field does.
+    /// Returns a mutable reference to the section of type `T`, or `None` when no such section is
+    /// set.
+    ///
+    /// `T` may be one of the application's own sections or one of the framework's. For a
+    /// framework section, `get_mut` returns the matching field.
     pub fn get_mut<T: Clone + Send + Sync + 'static>(&mut self) -> Option<&mut T> {
         if section::builtin::<T>(self).is_some() {
             return section::builtin_mut(self);
@@ -361,8 +383,10 @@ impl Config {
         self.sections.make_mut()
     }
 
-    /// Returns a section of the application's own to change, such as one
-    /// setting of a package's, leaving the rest as the package set them:
+    /// Returns a mutable reference to the section of type `T`.
+    ///
+    /// Use it to change one setting of a section, such as a package's, and leave the other
+    /// settings as the package set them:
     ///
     /// ```
     /// # use laravel::Application;
@@ -373,10 +397,10 @@ impl Config {
     /// });
     /// ```
     ///
-    /// A config's clones share its sections. `section_mut` copies a shared
-    /// section before changing it, so the other clones don't see the change.
-    /// While the application is being configured, nothing else holds its
-    /// config, so sections change in place.
+    /// Clones of a `Config` share their sections. If another clone shares the section,
+    /// `section_mut` copies it first, so the other clones don't see the change. While the
+    /// application is being configured, nothing else holds its configuration, so the section
+    /// changes in place.
     ///
     /// # Panics
     ///

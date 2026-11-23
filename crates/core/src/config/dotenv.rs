@@ -1,8 +1,12 @@
 use std::io;
 use std::path::Path;
 
-/// The file's assignments. A mistake names its line and variable but never the line's text,
-/// which may hold secrets.
+/// Parses a `.env` file's contents into its assignments, in order.
+///
+/// # Errors
+///
+/// Returns an error for a syntax mistake. The error names the line number and the variable, but
+/// never includes the line's text, which may hold secrets.
 pub fn parse(contents: &str) -> Result<Vec<(String, String)>, String> {
     // dotenvy skips the byte order mark only when loading, not when iterating...
     let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
@@ -49,14 +53,15 @@ pub fn read(path: &Path) -> Result<Option<Vec<(String, String)>>, String> {
         .map_err(|error| format!("`{}`: {error}", path.display()))
 }
 
-/// Load a `.env` file's variables into the process's environment, without replacing variables that are
-/// already set. The first of a variable's assignments wins, as it does when `.env` is read.
+/// Loads a `.env` file's variables into the process's environment, without replacing variables
+/// that are already set. When the file assigns a variable more than once, the first assignment
+/// wins, as it does when [`Env`](super::Env) reads `.env`.
 ///
 /// # Safety
 ///
-/// `set_var` is `unsafe` in Rust 2024 because C code may read the environment unlocked from another thread.
-/// Call this only while no other thread can read or write the environment, such as before the async runtime
-/// and logging threads start.
+/// `set_var` is `unsafe` in Rust 2024 because C code on another thread may read the environment
+/// without a lock. Call `export` only while no other thread can read or write the environment,
+/// such as before the async runtime and the logging thread start.
 pub unsafe fn export(vars: &[(String, String)]) {
     for (key, value) in vars {
         if std::env::var_os(key).is_none() {

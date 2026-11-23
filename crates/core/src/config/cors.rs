@@ -1,5 +1,5 @@
-//! The `cors` configuration section. It reads no environment variables, so change it in a config
-//! file.
+//! The `cors` configuration section. The section reads no environment variables, so change it in
+//! a config file.
 
 use std::fmt;
 
@@ -7,9 +7,10 @@ use http::{HeaderName, HeaderValue, Method};
 
 use crate::time::ExactDuration;
 
-/// Cross-origin resource sharing: which other origins' browsers may call
-/// the application, such as a single-page app on another domain calling
-/// its API.
+/// Cross-origin resource sharing (CORS), which controls the other origins whose browser code may
+/// call the application.
+///
+/// For example, a single-page app on another domain might call the application's API.
 ///
 /// | Field | Default |
 /// | --- | --- |
@@ -34,13 +35,12 @@ use crate::time::ExactDuration;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cors {
     /// The paths that answer cross-origin requests, such as `api/*`, where `*` is a wildcard.
-    /// Leading and trailing slashes don't matter.
+    /// Leading and trailing slashes are ignored.
     pub paths: Vec<String>,
-    /// The origins allowed to call the application, where `*` is a
-    /// wildcard: `https://*.example.com`.
+    /// The origins allowed to call the application. A `*` is a wildcard, as in
+    /// `https://*.example.com`.
     pub origins: Allowed<HeaderValue>,
-    /// Regular expressions for other origins allowed to call the
-    /// application.
+    /// Regular expressions that match more origins allowed to call the application.
     pub origin_patterns: Vec<OriginPattern>,
     /// The methods that allowed origins may use.
     pub methods: Allowed<Method>,
@@ -48,8 +48,8 @@ pub struct Cors {
     pub headers: Allowed<HeaderName>,
     /// The response headers that allowed origins' JavaScript may read.
     pub exposed_headers: Vec<HeaderName>,
-    /// How long browsers may cache the answer to a preflight request. `None` sends no
-    /// `Access-Control-Max-Age`.
+    /// How long browsers may cache the response to a preflight request. `None` sends no
+    /// `Access-Control-Max-Age` header.
     pub max_age: Option<ExactDuration>,
     /// Whether requests may carry cookies and credentials.
     pub credentials: bool,
@@ -70,26 +70,26 @@ impl Default for Cors {
     }
 }
 
-/// What's allowed: anything, or only the given values.
+/// The values a CORS setting allows: any value, or only the given values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Allowed<T> {
-    /// Anything. With [`Cors::credentials`], the response allows the
-    /// request's own origin, method, or headers instead, because browsers
-    /// refuse a wildcard alongside credentials.
+    /// Allows any value. When [`Cors::credentials`] is `true`, the response echoes the request's
+    /// own origin, method, or headers instead of a wildcard, because browsers reject a wildcard
+    /// alongside credentials.
     Any,
-    /// Only these.
+    /// Allows only these values.
     Only(Vec<T>),
 }
 
 impl<T> Allowed<T> {
-    /// Returns an [`Allowed::Only`] of these values, converted to `T`:
+    /// Returns an [`Allowed::Only`] that holds these values, converted to `T`, such as
     /// `Allowed::only(["https://app.example.com"])`.
     ///
     /// # Panics
     ///
-    /// Panics when a value isn't valid, such as a header name with a space.
-    /// Config files run when the application starts, so this panic can't
-    /// happen while serving requests.
+    /// Panics when a value isn't valid, such as a header name with a space. Config files run
+    /// when the application starts, so this panic happens at startup, not while the application
+    /// serves requests.
     #[track_caller]
     pub fn only<I, S>(values: I) -> Self
     where
@@ -108,11 +108,11 @@ impl<T> Allowed<T> {
     }
 }
 
-/// A regular expression that matches the origins allowed to call the application:
+/// A regular expression that matches origins allowed to call the application, such as
 /// `OriginPattern::new(r"https://(.+\.)?example\.com")`.
 ///
-/// It matches the whole origin, as if it began with `^` and ended with `$`.
-/// A pattern for `https://example\.com` won't allow `https://example.com.attacker.dev`.
+/// The pattern must match the whole origin, as if it began with `^` and ended with `$`. So the
+/// pattern `https://example\.com` doesn't allow `https://example.com.attacker.dev`.
 #[derive(Clone)]
 pub struct OriginPattern {
     pattern: String,
@@ -124,9 +124,9 @@ impl OriginPattern {
     ///
     /// # Panics
     ///
-    /// Panics when the pattern isn't a valid regular expression. Config
-    /// files run when the application starts, so this panic can't happen
-    /// while serving requests.
+    /// Panics when the pattern isn't a valid regular expression. Config files run when the
+    /// application starts, so this panic happens at startup, not while the application serves
+    /// requests.
     #[track_caller]
     #[must_use]
     pub fn new(pattern: &str) -> Self {
@@ -151,7 +151,7 @@ impl OriginPattern {
         self.regex.is_match(origin)
     }
 
-    /// Returns the pattern as it was given, without the anchors `new` adds.
+    /// Returns the pattern as it was given, without the anchors that `new` adds.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.pattern

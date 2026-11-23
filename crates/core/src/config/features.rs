@@ -1,47 +1,51 @@
-//! The `features` configuration section: where feature flag values are stored.
+//! The `features` configuration section, which says where feature flag values are stored.
 
 use std::str::FromStr;
 
 use super::{Section, UnknownValue};
 
-/// Feature flags, read from the environment by [`Features::from_env`]. Read it as
+/// Where feature flag values are stored.
+///
+/// [`Features::from_env`] reads the section from the environment. Read it as
 /// `laravel::config().features`.
 #[derive(Debug, Clone, PartialEq, Eq, Section)]
 pub struct Features {
-    /// Where feature values are stored. `database` by default, or `memory` without the
-    /// `database` feature.
+    /// Where feature values are stored, read from `FEATURE_STORE`. The default is `database`, or
+    /// `memory` when the `database` Cargo feature is off.
     #[env("FEATURE_STORE", default = Store::default())]
     pub store: Store,
     /// The database connection the `database` store uses. `None` uses the default connection.
     #[env("DB_FEATURE_CONNECTION")]
     pub connection: Option<String>,
-    /// The table the `database` store uses, optionally qualified by its schema, as `app.features`.
+    /// The table the `database` store uses, optionally qualified by its schema, such as
+    /// `app.features`.
     #[env("DB_FEATURE_TABLE", default = "features")]
     pub table: String,
 }
 
 /// Where feature values are stored.
 ///
-/// Names are case-insensitive. Any other name selects a store registered through
-/// [`Drivers`](crate::feature::Drivers). An empty name fails to parse.
+/// Store names are case-insensitive. Any name other than `memory` and `database` selects a store
+/// registered through [`Drivers`](crate::feature::Drivers). An empty name fails to parse.
 ///
 /// ```
 /// use laravel::config::features::Store;
+///
 /// assert_eq!("Redis".parse::<Store>()?, Store::Custom("redis".to_owned()));
 /// # Ok::<(), laravel::config::UnknownValue>(())
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Store {
-    /// In the application's memory. Values are lost when the application stops, so use it for
-    /// tests and local work. It's the default without the `database` feature, so an
-    /// application without a database boots.
+    /// Stores values in the application's memory. Values are lost when the application stops, so
+    /// use it for tests and local development. It's the default when the `database` Cargo
+    /// feature is off, so an application without a database still starts.
     #[cfg_attr(not(feature = "database"), default)]
     Memory,
-    /// In a database table, [`Features::table`], on [`Features::connection`]. It's the default
-    /// with the `database` feature.
+    /// Stores values in the [`Features::table`] table, on the [`Features::connection`] database
+    /// connection. It's the default when the `database` Cargo feature is on.
     #[cfg_attr(feature = "database", default)]
     Database,
-    /// In a store registered by an application or package.
+    /// Stores values in a store that the application or a package registers.
     Custom(String),
 }
 

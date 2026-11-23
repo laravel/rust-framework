@@ -1,16 +1,22 @@
-//! The `filesystems` configuration section: named local, S3, and read-through disks.
+//! The `filesystems` configuration section, which holds the named local, S3, and read-through
+//! disks.
 
 use super::Env;
 use std::{collections::BTreeMap, path::PathBuf};
 
-/// File storage: the default disk and any number of named disks.
+/// File storage: the default disk and the named disks.
 ///
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
 /// | `default` | `FILESYSTEM_DISK` | `local` |
-/// | `disks` | | `local` in `storage/app/private`, served from `/storage/private/local` to signed URLs, `public` in `storage/app/public`, served to anyone from `/storage`, and `s3`, which [`S3Disk::from_env`] reads |
+/// | `disks` | | `local`, `public`, and `s3`, described below |
 ///
-/// Reading configuration and looking up a disk don't contact S3.
+/// The `local` disk stores files in `storage/app/private` and serves them from
+/// `/storage/private/local` to signed URLs only. The `public` disk stores files in
+/// `storage/app/public` and serves them to anyone from `/storage`. [`S3Disk::from_env`] reads the
+/// `s3` disk.
+///
+/// Neither reading the configuration nor looking up a disk contacts S3.
 ///
 /// ```
 /// use laravel::config::filesystems::{Filesystems, LocalDisk};
@@ -27,10 +33,10 @@ use std::{collections::BTreeMap, path::PathBuf};
 /// ```
 #[derive(Debug, Clone)]
 pub struct Filesystems {
-    /// The name of the disk that [`laravel::storage`](crate::storage)'s helpers use unless you name
-    /// another.
+    /// The name of the disk that the [`laravel::storage`](crate::storage) helpers use when you
+    /// don't name one.
     pub default: String,
-    /// The disks, by name.
+    /// The disks, keyed by name.
     pub disks: BTreeMap<String, DiskConfig>,
 }
 
@@ -53,8 +59,8 @@ impl Default for Filesystems {
 }
 
 impl Filesystems {
-    /// Reads the section from the environment: the default disk from `FILESYSTEM_DISK`, and the
-    /// `s3` disk from the variables [`S3Disk::from_env`] lists.
+    /// Reads the section from the environment. The default disk comes from `FILESYSTEM_DISK`, and
+    /// [`S3Disk::from_env`] reads the `s3` disk.
     pub fn from_env(env: &Env) -> Self {
         let mut filesystems = Self {
             default: env.get("FILESYSTEM_DISK").unwrap_or_else(|| "local".into()),
@@ -72,22 +78,23 @@ impl Filesystems {
     }
 }
 
-/// Where a named disk keeps its files.
+/// Where a named disk stores its files.
 #[derive(Debug, Clone)]
 pub enum DiskConfig {
-    /// In a directory on the server. Paths can't reach outside the disk's root.
+    /// Stores files in a directory on the server. Paths can't reach outside the disk's root.
     Local(LocalDisk),
-    /// In an S3-compatible bucket.
+    /// Stores files in an S3-compatible bucket.
     S3(S3Disk),
-    /// In a primary disk, reading from a fallback disk for files the primary doesn't have.
+    /// Stores files on a primary disk, and reads from a fallback disk for files that the primary
+    /// doesn't have.
     ReadThrough(ReadThroughDisk),
 }
 
-/// A disk in a directory on the server.
+/// A disk that stores files in a directory on the server.
 ///
 /// A relative root resolves against the application's
-/// [base path](crate::config::app::App::base_path). A disk without a mount isn't served over
-/// HTTP.
+/// [base path](crate::config::app::App::base_path). The application doesn't serve the files of a
+/// disk without a mount over HTTP.
 ///
 /// ```
 /// use laravel::config::filesystems::LocalDisk;
@@ -99,10 +106,11 @@ pub enum DiskConfig {
 pub struct LocalDisk {
     /// The directory that holds the disk's files.
     pub root: PathBuf,
-    /// The URL path the application serves the disk's files from, or `None` to not serve them.
+    /// The URL path that the application serves the disk's files from, or `None` to not serve
+    /// them.
     pub mount: Option<String>,
     /// Whether anyone may download the files from the mount. When `false`, only signed temporary
-    /// URLs work.
+    /// URLs can download them.
     pub public: bool,
 }
 
@@ -115,11 +123,13 @@ impl LocalDisk {
             public: false,
         }
     }
-    /// Sets the URL path where the application serves the disk's files. Each mount needs
-    /// a path of its own other than `/`. The longest matching mount wins, so
-    /// `/storage/private/local/invoice.pdf` belongs to a disk mounted there, not to one mounted at
-    /// `/storage`. Generating a URL that would point into another disk's mount fails. Application
-    /// routes take precedence over mounts.
+    /// Sets the URL path where the application serves the disk's files.
+    ///
+    /// Each mount needs its own path, and the path can't be `/`. The longest matching mount wins,
+    /// so `/storage/private/local/invoice.pdf` belongs to a disk mounted at
+    /// `/storage/private/local`, not to a disk mounted at `/storage`. Generating a URL that would
+    /// point into another disk's mount fails. When an application route and a mount match the
+    /// same path, the route wins.
     pub fn mount(mut self, mount: impl Into<String>) -> Self {
         self.mount = Some(mount.into());
         self
@@ -131,17 +141,18 @@ impl LocalDisk {
     }
 }
 
-/// The credentials an S3 disk signs its requests with. Debug output never includes them.
+/// The credentials that an S3 disk signs its requests with. The `Debug` output never includes
+/// them.
 ///
 /// A disk without credentials uses the AWS SDK's default credential chain, such as an
 /// instance role.
 #[derive(Clone)]
 pub struct S3Credentials {
-    /// The access key ID, from `AWS_ACCESS_KEY_ID`.
+    /// The access key ID, read from `AWS_ACCESS_KEY_ID`.
     pub access_key: String,
-    /// The secret access key, from `AWS_SECRET_ACCESS_KEY`.
+    /// The secret access key, read from `AWS_SECRET_ACCESS_KEY`.
     pub secret_key: String,
-    /// The session token for temporary credentials, from `AWS_SESSION_TOKEN`.
+    /// The session token for temporary credentials, read from `AWS_SESSION_TOKEN`.
     pub session_token: Option<String>,
 }
 
@@ -151,9 +162,9 @@ impl std::fmt::Debug for S3Credentials {
     }
 }
 
-/// A disk in an S3-compatible bucket.
+/// A disk that stores files in an S3-compatible bucket.
 ///
-/// Requests send no ACL, so the bucket's policy decides who may download its files.
+/// The disk's requests send no ACL, so the bucket's policy decides who may download its files.
 ///
 /// ```
 /// use laravel::config::filesystems::S3Disk;
@@ -164,26 +175,27 @@ impl std::fmt::Debug for S3Credentials {
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct S3Disk {
-    /// The bucket's name, from `AWS_BUCKET`. Looking up the disk fails when it's empty.
+    /// The bucket's name, read from `AWS_BUCKET`. Looking up the disk fails when the name is
+    /// empty.
     pub bucket: String,
-    /// The region that requests are signed for, from `AWS_DEFAULT_REGION`.
+    /// The region that requests are signed for, read from `AWS_DEFAULT_REGION`.
     pub region: String,
-    /// The endpoint of an S3-compatible service other than AWS, from `AWS_ENDPOINT`.
+    /// The endpoint of an S3-compatible service other than AWS, read from `AWS_ENDPOINT`.
     pub endpoint: Option<String>,
-    /// Whether URLs put the bucket in the path rather than the host, as some S3-compatible services
-    /// need, from `AWS_USE_PATH_STYLE_ENDPOINT`.
+    /// Whether URLs put the bucket in the path instead of the host, read from
+    /// `AWS_USE_PATH_STYLE_ENDPOINT`. Some S3-compatible services need path-style URLs.
     pub path_style: bool,
     /// The credentials to sign requests with, or `None` for the AWS SDK's default credential chain.
     pub credentials: Option<S3Credentials>,
-    /// The start of the disk's public URLs, such as a CDN's URL, from `AWS_URL`.
+    /// The base of the disk's public URLs, such as a CDN's URL, read from `AWS_URL`.
     pub public_url: Option<String>,
 }
 
 impl S3Disk {
-    /// Reads the disk from the environment. Without both an access key ID and a secret access key,
-    /// the disk uses the AWS SDK's default credential chain.
+    /// Reads the disk from the environment. Unless both an access key ID and a secret access key
+    /// are set, the disk uses the AWS SDK's default credential chain.
     ///
-    /// It reads `AWS_BUCKET`, `AWS_DEFAULT_REGION`, `AWS_ENDPOINT`, `AWS_URL`,
+    /// `from_env` reads `AWS_BUCKET`, `AWS_DEFAULT_REGION`, `AWS_ENDPOINT`, `AWS_URL`,
     /// `AWS_USE_PATH_STYLE_ENDPOINT`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and
     /// `AWS_SESSION_TOKEN`. The region defaults to `us-east-1`. Looking up the disk fails when the
     /// bucket name is empty.
@@ -206,7 +218,7 @@ impl S3Disk {
         disk
     }
 
-    /// Returns a disk for this bucket and region, without reading the environment.
+    /// Returns a disk for the given bucket and region, without reading the environment.
     pub fn new(bucket: impl Into<String>, region: impl Into<String>) -> Self {
         Self {
             bucket: bucket.into(),
@@ -224,14 +236,15 @@ impl S3Disk {
         self
     }
 
-    /// Puts the bucket name in the URL path rather than the host, as MinIO and some other
+    /// Puts the bucket name in the URL path instead of the host, as MinIO and some other
     /// S3-compatible services require.
     pub fn path_style(mut self) -> Self {
         self.path_style = true;
         self
     }
 
-    /// Signs requests with this access key, instead of the AWS SDK's default credential chain.
+    /// Signs requests with the given access key instead of the AWS SDK's default credential
+    /// chain.
     pub fn credentials(mut self, access_key: impl Into<String>, secret_key: impl Into<String>) -> Self {
         self.credentials = Some(S3Credentials {
             access_key: access_key.into(),
@@ -250,9 +263,9 @@ impl S3Disk {
 
 /// A disk that reads from a fallback disk while you move files to a primary disk.
 ///
-/// Reads try the primary first. Writes go to the primary, and deletes remove the file from both.
-/// When a read finds the file on the fallback, [`promotion`](Self::promotion) decides whether it
-/// copies the file to the primary.
+/// Reads try the primary first. Writes go to the primary, and deletes remove the file from both
+/// disks. When a read finds the file on the fallback, [`promotion`](Self::promotion) decides
+/// whether the disk copies the file to the primary.
 ///
 /// ```
 /// use laravel::config::filesystems::ReadThroughDisk;
@@ -264,9 +277,9 @@ impl S3Disk {
 pub struct ReadThroughDisk {
     /// The name of the disk that receives writes and promoted files.
     pub primary: String,
-    /// The name of the disk that reads use when the primary doesn't have the file.
+    /// The name of the disk that reads use when the primary doesn't have a file.
     pub fallback: String,
-    /// What a read does with a file it finds on the fallback.
+    /// What a read does with a file that it finds on the fallback.
     pub promotion: Promotion,
 }
 
@@ -279,28 +292,28 @@ impl ReadThroughDisk {
             promotion: Promotion::BestEffort,
         }
     }
-    /// Leaves files read from the fallback where they are, with [`Promotion::Disabled`].
+    /// Leaves files that reads find on the fallback where they are, with [`Promotion::Disabled`].
     pub fn without_promotion(mut self) -> Self {
         self.promotion = Promotion::Disabled;
         self
     }
-    /// Fails a read when copying the file to the primary fails, with [`Promotion::Required`].
+    /// Makes a read fail when copying the file to the primary fails, with [`Promotion::Required`].
     pub fn throw_on_promotion_failure(mut self) -> Self {
         self.promotion = Promotion::Required;
         self
     }
 }
 
-/// Whether a read-through disk copies a file it reads from its fallback to its primary.
+/// Whether a read-through disk copies a file that it reads from its fallback to its primary.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Promotion {
-    /// Serve the fallback's file without copying it.
+    /// Serves the fallback's file without copying it.
     Disabled,
-    /// Copy the file. If the copy fails, report the error and serve the file anyway.
+    /// Copies the file. If the copy fails, the disk reports the error and serves the file anyway.
     #[default]
     BestEffort,
-    /// Copy the file, and fail the read if the copy fails.
+    /// Copies the file, and fails the read if the copy fails.
     Required,
 }
 

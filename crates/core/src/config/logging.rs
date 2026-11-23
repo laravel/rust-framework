@@ -2,32 +2,32 @@
 //!
 //! # Lines
 //!
-//! Each line carries the span of the work it was written in: a `request` span
-//! with the request's `id`, `method`, `path`, and `route`, a `command` span
-//! with the command's name, a `scheduled_task` span with the task's
-//! description, or a `job` span with the job's ID, name, connection, queue,
-//! and attempt. In the `json` format, that span is the first object in the
-//! line's `spans` list, and the line's `span` object when the line isn't in a
-//! span of the application's own. Values added with
-//! [`context::add`](crate::context::add) are the line's `context` object.
+//! Each line carries the span of the work that wrote it:
 //!
-//! When a command fails, the `stdout` and `stderr` channels leave out the
-//! reported error, because the command already displays it. With
-//! `APP_ENV=local`, text lines on those channels show a finished request as
-//! `GET /users 200 12ms`. Files, JSON, and added layers keep the full fields.
+//! - A `request` span, with the request's `id`, `method`, `path`, and `route`.
+//! - A `command` span, with the command's name.
+//! - A `scheduled_task` span, with the task's description.
+//! - A `job` span, with the job's ID, name, connection, queue, and attempt.
 //!
-//! Queries, cache operations, Redis commands, and mail also run in `debug`
-//! spans of their own, for tracing. The channels leave those spans and
-//! OpenTelemetry attributes out. A layer added with
-//! [`with_logging`](crate::foundation::ApplicationBuilder::with_logging)
-//! receives every field. Field names are stable. Message wording may change.
+//! In the `json` format, that span is the first object in the line's `spans` list. When the line
+//! isn't inside a span that the application created, the span is also the line's `span` object.
+//! Values added with [`context::add`](crate::context::add) appear in the line's `context` object.
+//!
+//! When a command fails, the `stdout` and `stderr` channels leave out the reported error, because
+//! the command already displays it. With `APP_ENV=local`, text lines on those channels show a
+//! finished request in a short form, such as `GET /users 200 12ms`. Files, JSON lines, and added
+//! layers keep the full fields.
+//!
+//! Queries, cache operations, Redis commands, and mail also run in their own `debug` spans for
+//! tracing. The channels leave out those spans and their OpenTelemetry attributes. A layer added
+//! with [`with_logging`](crate::foundation::ApplicationBuilder::with_logging) receives every
+//! field. Field names are stable, but the wording of messages may change.
 //!
 //! # Colors
 //!
-//! Text lines on `stdout` and `stderr` are colored when they go to a terminal.
-//! `FORCE_COLOR=1` keeps colors when output is piped, and a nonempty
-//! `NO_COLOR` turns them off, even with `FORCE_COLOR`. Files and JSON are never
-//! colored.
+//! Text lines on `stdout` and `stderr` are colored when they go to a terminal. Set
+//! `FORCE_COLOR=1` to keep colors when output is piped. A nonempty `NO_COLOR` turns colors off,
+//! even when `FORCE_COLOR` is set. Files and JSON lines are never colored.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -37,18 +37,18 @@ use tracing_subscriber::EnvFilter;
 
 use super::{Env, Section, UnknownValue};
 
-/// Logging: the default level and format, and the channels that receive each line.
+/// The default log level and format, and the channels that receive each line.
 ///
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
-/// | `level` | `RUST_LOG`, or else `LOG_LEVEL` | `info` |
+/// | `level` | `RUST_LOG`, or `LOG_LEVEL` when `RUST_LOG` isn't set | `info` |
 /// | `format` | `LOG_FORMAT` | `text` |
 /// | `channels` | `LOG_CHANNEL`, such as `daily,stderr` | `stderr` |
-/// | a channel's `level` | `LOG_DAILY_LEVEL`, `LOG_STDERR_LEVEL`, `LOG_STDOUT_LEVEL` | `level` |
+/// | A channel's `level` | `LOG_DAILY_LEVEL`, `LOG_STDERR_LEVEL`, or `LOG_STDOUT_LEVEL` | `level` |
 /// | `path` | | `storage/logs` |
 /// | `days` | `LOG_DAILY_DAYS` | `14` |
 ///
-/// Every channel receives every line. A channel may have a level and format of its own:
+/// Every channel receives every line. A channel may set its own level and format:
 ///
 /// ```
 /// use laravel::config::logging::{LogChannel, LogFormat, Logging};
@@ -62,27 +62,26 @@ use super::{Env, Section, UnknownValue};
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Section)]
 pub struct Logging {
-    /// What's logged, unless a channel says otherwise: a level such as
-    /// `debug`, or a filter such as `info,my_app=debug`, in
-    /// [`tracing`'s syntax](tracing_subscriber::EnvFilter).
+    /// What's logged, unless a channel sets its own level. The value is a level such as `debug`,
+    /// or a filter such as `info,my_app=debug` in [`tracing`'s syntax](tracing_subscriber::EnvFilter).
     #[env("RUST_LOG", "LOG_LEVEL")]
     pub level: LogLevel,
-    /// How lines are written, unless a channel says otherwise.
+    /// How lines are written, unless a channel sets its own format.
     #[env("LOG_FORMAT")]
     pub format: LogFormat,
-    /// Where lines are written. Every channel gets every line.
+    /// Where lines are written. Every channel receives every line.
     #[env(with = channels_from_env, default = default_channels())]
     pub channels: Vec<LogChannel>,
-    /// Where the `daily` channel keeps its files, in the application's
-    /// [base path](super::app::App::base_path) unless absolute.
+    /// The directory where the `daily` channel writes its files. A relative path resolves
+    /// against the application's [base path](super::app::App::base_path).
     #[section(default = "storage/logs")]
     pub path: PathBuf,
-    /// How many days of files the `daily` channel keeps, or `0` to keep every day's.
+    /// How many days of files the `daily` channel keeps, or `0` to keep every file.
     #[env("LOG_DAILY_DAYS", default = 14)]
     pub days: usize,
 }
 
-/// The channels `LOG_CHANNEL` lists, each with the level its own variable gives it.
+/// Reads the channels that `LOG_CHANNEL` lists, each with the level from its own variable.
 #[expect(
     clippy::unnecessary_wraps,
     reason = "`#[env(with = ..)]` takes a function that returns an `Option`"
@@ -116,11 +115,11 @@ impl Logging {
     }
 }
 
-/// What's logged: a level, or a filter of levels per module. Parsing checks
-/// the value, so a typo stops the application instead of silencing the logs.
+/// What's logged, as a level or as a filter of levels per module.
 ///
-/// Besides `tracing`'s levels, `notice` is `info`, `warning` is `warn`, and
-/// `critical`, `alert`, and `emergency` are `error`.
+/// Parsing checks the value, so a typo stops the application instead of silencing the logs.
+/// Besides `tracing`'s levels, `LogLevel` accepts syslog names: `notice` means `info`, `warning`
+/// means `warn`, and `critical`, `alert`, and `emergency` mean `error`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogLevel(String);
 
@@ -143,8 +142,8 @@ impl Default for LogLevel {
     }
 }
 
-/// Each directive without a `=` must be a level. `tracing` would read a typo such as
-/// `verbose` as the name of a module, and log nothing else.
+/// Parses a level or filter. Each directive without a `=` must be a level, because `tracing`
+/// would read a typo such as `verbose` as the name of a module, and log nothing else.
 impl FromStr for LogLevel {
     type Err = InvalidLogLevel;
 
@@ -178,7 +177,7 @@ impl FromStr for LogLevel {
     }
 }
 
-/// Syslog level names, such as `notice` and `critical`, as their closest `tracing` level.
+/// Maps syslog level names, such as `notice` and `critical`, to their closest `tracing` level.
 fn level_name(level: &str) -> &str {
     match level.to_ascii_lowercase().as_str() {
         "notice" => "info",
@@ -188,7 +187,7 @@ fn level_name(level: &str) -> &str {
     }
 }
 
-/// A log level that isn't a level, or a filter that doesn't parse.
+/// The error for a log level that isn't a level, or a filter that doesn't parse.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct InvalidLogLevel(String);
@@ -202,10 +201,10 @@ impl fmt::Display for LogLevel {
 /// How each log line is written.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LogFormat {
-    /// One readable line per event, for people.
+    /// Writes one readable line per event, for people.
     #[default]
     Text,
-    /// One JSON object per line, for log aggregators.
+    /// Writes one JSON object per line, for log aggregators.
     Json,
 }
 
@@ -221,8 +220,8 @@ impl FromStr for LogFormat {
     }
 }
 
-/// A destination for log lines, with its own level and format when they
-/// differ from the defaults.
+/// A destination for log lines, with its own level and format when they differ from the
+/// defaults.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct LogChannel {
@@ -237,11 +236,11 @@ pub struct LogChannel {
 /// Where a channel writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Destination {
-    /// Standard error, where process managers and containers collect logs.
+    /// Writes to standard error, where process managers and containers collect logs.
     Stderr,
-    /// Standard output.
+    /// Writes to standard output.
     Stdout,
-    /// A file per day, in [`Logging::path`], keeping [`Logging::days`] of them.
+    /// Writes one file per day in [`Logging::path`], and keeps [`Logging::days`] of them.
     Daily,
 }
 
@@ -269,7 +268,7 @@ impl LogChannel {
         Self::to(Destination::Stdout)
     }
 
-    /// Returns a channel that writes a file per day, in [`Logging::path`], keeping
+    /// Returns a channel that writes one file per day in [`Logging::path`], and keeps
     /// [`Logging::days`] of them.
     pub const fn daily() -> Self {
         Self::to(Destination::Daily)
@@ -290,13 +289,13 @@ impl LogChannel {
         }
     }
 
-    /// Writes only lines at this level and above, or matching this filter,
-    /// such as `warn`, instead of the default level.
+    /// Sets the channel's level or filter, such as `warn`, instead of the default level. The
+    /// channel then writes only lines at that level and above, or lines that match the filter.
     ///
     /// # Panics
     ///
-    /// Panics when `level` isn't a level or filter. Config files run when the
-    /// application starts, so this panic can't happen while serving requests.
+    /// Panics when `level` isn't a level or filter. Config files run when the application starts,
+    /// so this panic happens at startup, not while the application serves requests.
     #[track_caller]
     pub fn level(mut self, level: &str) -> Self {
         match level.parse() {
@@ -307,7 +306,7 @@ impl LogChannel {
         self
     }
 
-    /// Writes lines in this format, instead of the default one.
+    /// Sets the channel's format, instead of the default format.
     pub const fn format(mut self, format: LogFormat) -> Self {
         self.format = Some(format);
 

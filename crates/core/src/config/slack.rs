@@ -1,5 +1,5 @@
-//! The `slack` configuration section: the bot token that notifications post with, and the
-//! signing secret that verifies button clicks.
+//! The `slack` configuration section, which holds the bot token that notifications post with and
+//! the signing secret that verifies button clicks.
 
 use std::fmt;
 use std::time::Duration;
@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::Env;
 use crate::time::ExactDuration;
 
-/// Slack: the application's bot token and signing secret.
+/// The application's Slack bot token and signing secret.
 ///
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
@@ -15,7 +15,7 @@ use crate::time::ExactDuration;
 /// | `signing_secret` | `SLACK_SIGNING_SECRET` | None |
 ///
 /// A [route](crate::slack::Route) with its own token, such as one from a workspace that
-/// installed your app, uses that token instead of `bot_token`. Debug output never includes
+/// installed your app, uses that token instead of `bot_token`. The `Debug` output never includes
 /// either secret.
 ///
 /// ```
@@ -28,12 +28,12 @@ use crate::time::ExactDuration;
 /// ```
 #[derive(Clone)]
 pub struct Slack {
-    /// The bot token that posts messages to channel routes without a token of their own.
+    /// The bot token that posts messages to channel routes that don't have their own token.
     pub bot_token: Option<String>,
-    /// The secret that [`slack::interactions`](crate::slack::interactions) checks each
-    /// request's signature with.
+    /// The secret that [`slack::interactions`](crate::slack::interactions) uses to check each
+    /// request's signature.
     pub signing_secret: Option<String>,
-    /// How long one request to Slack may take, ten seconds by default.
+    /// How long one request to Slack may take. The default is ten seconds.
     pub timeout: ExactDuration,
 }
 
@@ -48,7 +48,7 @@ impl Default for Slack {
 }
 
 impl Slack {
-    /// Reads the section from the environment, over its defaults.
+    /// Reads the section from the environment, starting from its defaults.
     pub fn from_env(env: &Env) -> Self {
         Self {
             bot_token: env

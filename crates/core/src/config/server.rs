@@ -5,32 +5,33 @@ use std::num::NonZeroU16;
 use super::{Env, Section};
 use crate::time::ExactDuration;
 
-/// Serving the application, read from the environment by [`Server::from_env`].
+/// The address the server listens on, its request limits, and how it shuts down.
 ///
-/// On [Laravel Cloud](https://cloud.laravel.com), whose pods are IPv6-only, the
-/// server listens on `::` and Cloud's `PORT` unless `SERVER_HOST` or
-/// `SERVER_PORT` say otherwise.
+/// [`Server::from_env`] reads the section from the environment. On
+/// [Laravel Cloud](https://cloud.laravel.com), whose pods are IPv6-only, the server listens on
+/// `::` and on the port in Cloud's `PORT` variable, unless `SERVER_HOST` or `SERVER_PORT` is
+/// set.
 #[derive(Debug, Clone, PartialEq, Eq, Section)]
 pub struct Server {
-    /// The address to listen on. `0.0.0.0` listens on every interface, as a
-    /// container needs. On Laravel Cloud, the default is `::`.
+    /// The address to listen on, read from `SERVER_HOST`. Set it to `0.0.0.0` to listen on every
+    /// interface, as a container needs. On Laravel Cloud, the default is `::`.
     #[env(with = host_from_env, default = "127.0.0.1")]
     pub host: String,
-    /// The port to listen on. On Laravel Cloud, the default is `PORT`.
+    /// The port to listen on, read from `SERVER_PORT`. On Laravel Cloud, the default is the
+    /// value of `PORT`.
     #[env(with = port_from_env, default = 8000)]
     pub port: u16,
-    /// How long requests in progress may take to finish when the server is
-    /// told to stop. Keep it under your platform's own limit, such as
-    /// Kubernetes' 30 second grace period.
+    /// How long requests in progress may take to finish after the server receives a signal to
+    /// stop. Keep it under your platform's own limit, such as Kubernetes' 30-second grace period.
     #[env("SERVER_SHUTDOWN_TIMEOUT", seconds, default = 20)]
     pub shutdown_timeout: ExactDuration,
-    /// How many files one request may upload. The body limit caps the files'
-    /// size but not their number, and each upload is written to a temporary
-    /// file. A request with more fails with a `413`.
+    /// How many files one request may upload. The body limit caps the total size of the files
+    /// but not their number, and the server writes each upload to a temporary file. A request
+    /// with more files fails with a `413` response.
     #[env("SERVER_MAX_FILE_UPLOADS", default = 20)]
     pub max_file_uploads: usize,
-    /// How many fields, other than files, one form may send, as a
-    /// URL-encoded or multipart body. A request with more fails with a `413`.
+    /// How many fields, not counting files, one URL-encoded or multipart form may send. A request
+    /// with more fields fails with a `413` response.
     #[env("SERVER_MAX_INPUT_VARS", default = 1000)]
     pub max_input_vars: usize,
 }

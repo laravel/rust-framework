@@ -1,11 +1,11 @@
-//! The `social` configuration section: the OAuth credentials that
+//! The `social` configuration section, which holds the OAuth credentials that
 //! [social login](crate::auth::social) uses for each provider.
 
 use std::fmt;
 
 use super::Env;
 
-/// Social login: each provider's OAuth client, and the Microsoft tenant users log in through.
+/// Each social login provider's OAuth client, and the Microsoft tenant that users log in through.
 ///
 /// | Field | Variables | Default |
 /// | --- | --- | --- |
@@ -14,8 +14,8 @@ use super::Env;
 /// | `microsoft` | `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET`, `MICROSOFT_REDIRECT_URI` | None |
 /// | `microsoft_tenant` | `MICROSOFT_TENANT` | `common` |
 ///
-/// A provider is configured only when both its client ID and secret are set. Debug output never
-/// includes a secret.
+/// A provider is configured only when both its client ID and its client secret are set. The
+/// `Debug` output never includes a secret.
 ///
 /// ```
 /// use laravel::config::Env;
@@ -34,12 +34,13 @@ use super::Env;
 pub struct Social {
     /// Google's OAuth client.
     pub google: Option<Credentials>,
-    /// GitHub's OAuth app.
+    /// GitHub's OAuth app client.
     pub github: Option<Credentials>,
-    /// Microsoft's app registration.
+    /// Microsoft's app registration client.
     pub microsoft: Option<Credentials>,
-    /// The Microsoft tenant users log in through: `common` for work and personal accounts,
-    /// `organizations`, `consumers`, or a tenant's ID or domain.
+    /// The Microsoft tenant that users log in through. Use `common` for work and personal
+    /// accounts, `organizations` for work accounts, `consumers` for personal accounts, or a
+    /// tenant's ID or domain.
     pub microsoft_tenant: String,
 }
 
@@ -55,7 +56,7 @@ impl Default for Social {
 }
 
 impl Social {
-    /// Reads the section from the environment, over its defaults.
+    /// Reads the section from the environment, starting from its defaults.
     pub fn from_env(env: &Env) -> Self {
         Self {
             google: Credentials::from_env(env, "GOOGLE"),
@@ -69,13 +70,14 @@ impl Social {
 /// One provider's OAuth client.
 #[derive(Clone)]
 pub struct Credentials {
-    /// The client ID, from `{PROVIDER}_CLIENT_ID`.
+    /// The client ID, read from `{PROVIDER}_CLIENT_ID`.
     pub client_id: String,
-    /// The client secret, from `{PROVIDER}_CLIENT_SECRET`. Debug output never includes it.
+    /// The client secret, read from `{PROVIDER}_CLIENT_SECRET`. The `Debug` output never includes
+    /// it.
     pub client_secret: String,
-    /// The callback URL registered with the provider. A path, such as `/login/google/callback`,
-    /// is relative to the application's URL. Without one, it's `/auth/{provider}/callback`. Read
-    /// from `{PROVIDER}_REDIRECT_URI`.
+    /// The callback URL registered with the provider, read from `{PROVIDER}_REDIRECT_URI`. A path,
+    /// such as `/login/google/callback`, is relative to the application's URL. When it's `None`,
+    /// the callback URL is `/auth/{provider}/callback`.
     pub redirect: Option<String>,
 }
 

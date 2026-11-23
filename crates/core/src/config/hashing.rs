@@ -4,20 +4,23 @@ use std::str::FromStr;
 
 use super::{Env, Section};
 
-/// Password hashing, read from the environment by [`Hashing::from_env`].
+/// The cost of password hashing.
+///
+/// [`Hashing::from_env`] reads the section from the environment:
 ///
 /// ```
 /// use laravel::config::Env;
 /// use laravel::config::hashing::Hashing;
 ///
 /// let hashing = Hashing::from_env(&Env::from_iter([("BCRYPT_ROUNDS", "13")]));
+///
 /// assert_eq!(hashing.rounds, 13);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Section)]
 pub struct Hashing {
-    /// Bcrypt's cost, from `BCRYPT_ROUNDS`. Each extra round doubles the time a hash takes.
-    /// The rounds must be between 4 and 31. Rounds outside that range, from `BCRYPT_ROUNDS` or set
-    /// in code, stop the application from starting.
+    /// The bcrypt cost, read from `BCRYPT_ROUNDS`. Each extra round doubles the time a hash
+    /// takes. The rounds must be between 4 and 31. A value outside that range stops the
+    /// application from starting, whether it comes from `BCRYPT_ROUNDS` or from code.
     #[env(with = rounds_from_env, default = 12)]
     pub rounds: u32,
 }

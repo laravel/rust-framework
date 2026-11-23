@@ -1,13 +1,14 @@
-//! Configuration: typed sections read from the environment.
+//! Typed configuration sections, read from the environment.
 //!
-//! Your application needs different settings on your machine and in production, such as the
-//! memory cache locally and Redis on the server. [`Config`] holds every setting as a typed
-//! field, one section per subsystem, so a misspelled setting doesn't compile. Read it anywhere
-//! with [`config()`].
+//! Your application needs different settings on your machine and in production. For example,
+//! you might use the memory cache locally and Redis on the server. [`Config`] holds every
+//! setting as a typed field, with one section per subsystem, so a misspelled setting doesn't
+//! compile. Read the configuration from anywhere in the application with [`config()`].
 //!
-//! Each section's `from_env` reads its variables from an [`Env`] over its [`Default`]. To
-//! change a section in code, write a config file: a function marked
-//! [`#[config::section]`](macro@section) that returns the section:
+//! Each section's `from_env` constructor starts from the section's [`Default`] and overrides the
+//! fields whose environment variables are set in the [`Env`]. To change a section in code, write
+//! a config file. A config file is a function marked [`#[config::section]`](macro@section) that
+//! returns the section:
 //!
 //! ```
 //! use laravel::config::session::{Driver, Session};
@@ -22,13 +23,13 @@
 //! }
 //! ```
 //!
-//! The application's own sections, such as the credentials of third-party services, are types
-//! that derive [`Section`](derive@Section). Read them with [`Config::section`] or as a
-//! [`struct@Section`] handler argument.
+//! Your application's own sections, such as the credentials of third-party services, are types
+//! that derive [`Section`](derive@Section). Read them with [`Config::section`], or take a
+//! [`struct@Section`] argument in a handler.
 //!
-//! A variable set to a value that doesn't parse keeps the field's default, and the application
-//! refuses to start, listing every invalid variable. See the
-//! [configuration guide](https://github.com/laravel/rust-framework/blob/1.x/docs/configuration.md).
+//! When a variable is set to a value that doesn't parse, the field keeps its default and the
+//! application refuses to start. The startup error lists every invalid variable at once. To learn
+//! more, check out the [configuration guide](https://github.com/laravel/rust-framework/blob/1.x/docs/configuration.md).
 
 #[cfg(feature = "database")]
 #[doc(inline)]

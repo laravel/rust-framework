@@ -1,4 +1,5 @@
-//! The `mail` configuration section: named mailers, the default sender, and the delivery queue.
+//! The `mail` configuration section, which holds the named mailers, the default sender, and the
+//! queue that delivers queued email.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -10,21 +11,21 @@ use super::{DriverSettings, Env};
 use crate::mail::address::Address;
 use crate::time::ExactDuration;
 
-/// Mail: the default sender and any number of named mailers, each using a transport.
+/// The default sender and the named mailers, each using a transport.
 ///
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
 /// | `default` | `MAIL_MAILER` | `log` |
-/// | `from` | `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME` | `hello@example.com`, the app's name |
+/// | `from` | `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME` | `hello@example.com`, with the application's name |
 /// | `queue_connection` | `MAIL_QUEUE_CONNECTION` | The default queue connection |
 /// | `queue` | `MAIL_QUEUE` | The connection's default queue |
-/// | `logo` | `MAIL_LOGO_URL` | None, so the header shows the app's name |
-/// | `mailers` | | `resend`, `ses`, `log`, and `failover` over `resend` then `ses` |
+/// | `logo` | `MAIL_LOGO_URL` | None, so the header shows the application's name |
+/// | `mailers` | | `resend`, `ses`, `log`, and a `failover` mailer that tries `resend`, then `ses` |
 ///
 /// The `resend` mailer reads `RESEND_KEY`. The `ses` mailer reads the AWS variables that
-/// [`Ses::from_env`] lists. Reading configuration contacts no provider. The default mailer, and
-/// every mailer a failover mailer names, must exist when the application boots. A missing
-/// Resend key fails when you send, not at startup.
+/// [`Ses::from_env`] lists. Reading the configuration doesn't contact any provider. The default
+/// mailer, and every mailer that a failover mailer names, must exist when the application starts.
+/// A missing Resend key fails when you send an email, not at startup.
 ///
 /// ```
 /// use laravel::config::mail::{Mail, MailerConfig, Resend};
@@ -41,18 +42,19 @@ use crate::time::ExactDuration;
 /// ```
 #[derive(Debug, Clone)]
 pub struct Mail {
-    /// The name of the mailer that `laravel::mail` uses unless a send names another.
+    /// The name of the mailer that `laravel::mail` uses when a send doesn't name one.
     pub default: String,
-    /// The sender of every email that doesn't set its own.
+    /// The sender of every email that doesn't set its own sender.
     pub from: Address,
-    /// The queue connection for queued email, or `None` for the queue's default connection.
+    /// The queue connection for queued email, or `None` for the default queue connection.
     pub queue_connection: Option<String>,
-    /// The queue for queued email, or `None` for the connection's default queue.
+    /// The queue for queued email, or `None` for the queue connection's default queue.
     pub queue: Option<String>,
-    /// The URL of the image that the `laravel::mail.message` view shows in its header, or `None` to show
-    /// the app's name. Mail clients load it from the URL, so it must be public.
+    /// The URL of the image that the `laravel::mail.message` view shows in its header, or `None`
+    /// to show the application's name. Mail clients load the image from the URL, so the URL must
+    /// be public.
     pub logo: Option<String>,
-    /// The mailers, by name.
+    /// The mailers, keyed by name.
     pub mailers: BTreeMap<String, MailerConfig>,
 }
 
@@ -76,7 +78,7 @@ impl Default for Mail {
 }
 
 impl Mail {
-    /// Reads the section from the environment, over its defaults.
+    /// Reads the section from the environment, starting from its defaults.
     pub fn from_env(env: &Env) -> Self {
         let mail = Self::default();
         let name = env
@@ -125,20 +127,23 @@ impl Mail {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum MailerConfig {
-    /// Through Resend's HTTP API.
+    /// Sends email through Resend's HTTP API.
     Resend(Resend),
-    /// Through Amazon SES. Needs the `ses` feature.
+    /// Sends email through Amazon SES. Needs the `ses` feature.
     Ses(Ses),
-    /// Into the application's log, without sending anything.
+    /// Writes email to the application's log, and sends nothing.
     Log,
-    /// Through the first of several other mailers that works. See [`MailerConfig::failover`].
+    /// Sends email through the first of several other mailers that works. To learn more, read
+    /// [`MailerConfig::failover`].
     Failover(FailoverMailer),
-    /// Through a transport an application or package registered by name. See [`MailerConfig::custom`].
+    /// Sends email through a transport that the application or a package registers by name. To
+    /// learn more, read [`MailerConfig::custom`].
     Custom(CustomMailer),
 }
 
 impl MailerConfig {
-    /// A mailer using a transport registered with [`Drivers::extend`](crate::mail::Drivers::extend).
+    /// Returns a mailer that uses a transport registered with
+    /// [`Drivers::extend`](crate::mail::Drivers::extend).
     ///
     /// ```
     /// use laravel::config::mail::{Mail, MailerConfig};
@@ -153,12 +158,13 @@ impl MailerConfig {
         }
     }
 
-    /// A mailer that tries other mailers, by name, in order, and stops at the first that sends
-    /// the email.
+    /// Returns a mailer that tries the named mailers in order, and stops at the first mailer that
+    /// sends the email.
     ///
     /// When a mailer returns an error, the failover mailer logs a warning with that mailer's name
-    /// and the error, and tries the next one. It returns the last error if every mailer fails. If
-    /// a provider accepts an email and then times out, the next mailer sends the same email again.
+    /// and the error, and tries the next mailer. If every mailer fails, it returns the last error.
+    /// If a provider accepts an email and then times out, the next mailer sends the same email
+    /// again.
     ///
     /// ```
     /// use laravel::config::mail::{Mail, MailerConfig};
@@ -172,7 +178,7 @@ impl MailerConfig {
         })
     }
 
-    /// The name of the transport that sends the mailer's email.
+    /// Returns the name of the transport that sends the mailer's email.
     #[must_use]
     pub fn driver(&self) -> &str {
         match self {
@@ -185,7 +191,7 @@ impl MailerConfig {
     }
 }
 
-/// A mailer sending through Resend's HTTP API, with the `resend` transport.
+/// A mailer that sends email through Resend's HTTP API, with the `resend` transport.
 ///
 /// Each request sends the email's ID as its `Idempotency-Key`, so a retry after a timeout doesn't
 /// send the email twice. When an email has no `text` body, Resend generates one from the HTML.
@@ -197,17 +203,18 @@ impl MailerConfig {
 /// ```
 #[derive(Clone)]
 pub struct Resend {
-    /// The API key. Debug output never includes it.
+    /// The API key. The `Debug` output never includes it.
     pub key: String,
-    /// The API's origin, `https://api.resend.com` unless a test or proxy needs another.
+    /// The API's origin. The default is `https://api.resend.com`. Change it for a test server or
+    /// a proxy.
     pub endpoint: String,
-    /// How long one request may take, ten seconds by default.
+    /// How long one request may take. The default is ten seconds.
     pub timeout: ExactDuration,
 }
 
 impl Resend {
-    /// Returns a mailer using this API key, the endpoint `https://api.resend.com`, and a ten-second
-    /// timeout.
+    /// Returns a mailer that uses the given API key, the endpoint `https://api.resend.com`, and a
+    /// ten-second timeout.
     pub fn new(key: impl Into<String>) -> Self {
         Self {
             key: key.into(),
@@ -216,8 +223,8 @@ impl Resend {
         }
     }
 
-    /// Returns a mailer using `RESEND_KEY`, or an empty key when it isn't set. An empty key fails
-    /// when you send.
+    /// Returns a mailer that uses the key in `RESEND_KEY`, or an empty key when the variable isn't
+    /// set. Sending with an empty key fails.
     pub fn from_env(env: &Env) -> Self {
         Self::new(env.get::<String>("RESEND_KEY").unwrap_or_default())
     }
@@ -246,12 +253,13 @@ impl From<Resend> for MailerConfig {
     }
 }
 
-/// A mailer sending through Amazon SES, with the `ses` transport. Needs the `ses` feature.
+/// A mailer that sends email through Amazon SES, with the `ses` transport. Needs the `ses`
+/// feature.
 ///
-/// Attachments, inline images, and custom headers reach SES, and tags become SES message tags.
-/// SES needs an `html` or `text` body, and sends only the bodies the email has. SES has no
-/// idempotency key, so if a request times out after SES accepted the email, a retry can send it
-/// twice.
+/// The mailer passes attachments, inline images, and custom headers to SES, and turns tags into
+/// SES message tags. SES needs an `html` or `text` body, and sends only the bodies that the email
+/// has. SES has no idempotency key, so if a request times out after SES accepts the email, a
+/// retry can send the email twice.
 ///
 /// ```
 /// use laravel::config::mail::Ses;
@@ -260,24 +268,26 @@ impl From<Resend> for MailerConfig {
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct Ses {
-    /// The AWS region, or `None` for the region the AWS SDK finds, such as `AWS_REGION`.
+    /// The AWS region, or `None` for the region that the AWS SDK finds, such as from
+    /// `AWS_REGION`.
     pub region: Option<String>,
-    /// Another SES endpoint, such as a local emulator's.
+    /// Another SES endpoint, such as a local emulator's endpoint.
     pub endpoint: Option<String>,
-    /// An access key, or `None` for the credentials the AWS SDK finds, such as an instance's role.
+    /// An access key, or `None` for the credentials that the AWS SDK finds, such as an instance's
+    /// role.
     pub credentials: Option<AwsCredentials>,
-    /// The configuration set every email uses, for event publishing and dedicated IP pools.
+    /// The configuration set that every email uses, for event publishing and dedicated IP pools.
     pub configuration_set: Option<String>,
 }
 
 impl Ses {
-    /// Returns a mailer that uses the region and credentials the AWS SDK finds.
+    /// Returns a mailer that uses the region and credentials that the AWS SDK finds.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Returns a mailer using these variables, when they're set:
+    /// Returns a mailer that reads these variables when they're set:
     ///
     /// | Variable | Setting |
     /// | --- | --- |
@@ -303,7 +313,7 @@ impl Ses {
         }
     }
 
-    /// Uses this AWS region.
+    /// Sets the AWS region.
     #[must_use]
     pub fn region(mut self, region: impl Into<String>) -> Self {
         self.region = Some(region.into());
@@ -317,7 +327,8 @@ impl Ses {
         self
     }
 
-    /// Signs requests with this access key, instead of the credentials the AWS SDK finds.
+    /// Signs requests with the given access key, instead of the credentials that the AWS SDK
+    /// finds.
     #[must_use]
     pub fn credentials(mut self, key: impl Into<String>, secret: impl Into<String>) -> Self {
         self.credentials = Some(AwsCredentials {
@@ -328,7 +339,7 @@ impl Ses {
         self
     }
 
-    /// Sends every email with this configuration set.
+    /// Sends every email with the given configuration set.
     #[must_use]
     pub fn configuration_set(mut self, name: impl Into<String>) -> Self {
         self.configuration_set = Some(name.into());
@@ -342,14 +353,17 @@ impl From<Ses> for MailerConfig {
     }
 }
 
-/// A mailer using other mailers, in order, with the `failover` transport. See [`MailerConfig::failover`].
+/// A mailer that uses other mailers in order, with the `failover` transport.
+///
+/// [`MailerConfig::failover`] describes how the mailer chooses between them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailoverMailer {
     /// The names of the mailers to try, first to last.
     pub mailers: Vec<String>,
 }
 
-/// A mailer using a transport that an application or package registered by name.
+/// A mailer that uses a transport the application or a package registers by name.
+///
 /// [`MailerConfig::custom`] returns one.
 #[derive(Debug, Clone)]
 pub struct CustomMailer {
@@ -361,19 +375,23 @@ pub struct CustomMailer {
 }
 
 impl CustomMailer {
-    /// Gives the mailer settings of the driver's own type, for a driver that several mailers
-    /// use differently.
+    /// Gives the mailer settings of a type that the driver defines, for a driver that several
+    /// mailers use with different options.
     ///
     /// ```
     /// use laravel::config::mail::{Mail, MailerConfig};
     ///
     /// #[derive(Debug)]
-    /// struct PostmarkSettings { stream: String }
+    /// struct PostmarkSettings {
+    ///     stream: String,
+    /// }
     ///
     /// let mut mail = Mail::default();
     /// mail.add_mailer(
     ///     "broadcasts",
-    ///     MailerConfig::custom("postmark").settings(PostmarkSettings { stream: "broadcast".into() }),
+    ///     MailerConfig::custom("postmark").settings(PostmarkSettings {
+    ///         stream: "broadcast".into(),
+    ///     }),
     /// );
     /// ```
     #[must_use]

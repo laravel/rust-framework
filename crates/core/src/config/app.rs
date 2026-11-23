@@ -9,11 +9,13 @@ use super::{Env, Section};
 use crate::crypt::Cipher;
 use crate::str::Str;
 
-/// The application: its name, environment, URL, and encryption key, read from the environment
-/// by [`App::from_env`]. Read it as `laravel::config().app`.
+/// The application's name, environment, URL, and encryption key.
+///
+/// [`App::from_env`] reads the section from the environment. Read it as
+/// `laravel::config().app`.
 #[derive(Clone, PartialEq, Eq, Section)]
 pub struct App {
-    /// The application name.
+    /// The application's name, such as `Laravel`.
     #[env("APP_NAME", default = "Laravel")]
     pub name: String,
     /// The environment the application runs in, such as local or production.
@@ -23,35 +25,34 @@ pub struct App {
     /// Never enable this in production.
     #[env("APP_DEBUG", default = false)]
     pub debug: bool,
-    /// The URL the application is served at, from `APP_URL` without its trailing slash. URLs
-    /// built outside a request start with it.
+    /// The URL the application is served at, read from `APP_URL` without its trailing slash. URLs
+    /// built outside a request, such as in a queued job, start with this URL.
     #[env(with = url_from_env, default = "http://localhost")]
     pub url: String,
     /// The encryption key, such as `base64:...`. Run `cargo run -- key:generate` to set it.
     #[env("APP_KEY")]
     pub key: Option<String>,
-    /// Keys that encrypted values may still be decrypted with after you rotate `key`, separated
-    /// by commas.
+    /// Earlier encryption keys, separated by commas. After you rotate `key`, the application can
+    /// still decrypt values that one of these keys encrypted.
     #[env("APP_PREVIOUS_KEYS", separator = ",")]
     pub previous_keys: Vec<String>,
     /// The encryption cipher.
     #[env("APP_CIPHER", default = Cipher::Aes256Cbc)]
     pub cipher: Cipher,
-    /// Query parameters that may be added to or changed on any
-    /// [signed URL](crate::url::signed_route) without invalidating it, such as
-    /// the `utm_source` an email service adds to links. Separated by commas.
+    /// Query parameters, separated by commas, that may be added to or changed on any
+    /// [signed URL](crate::url::signed_route) without invalidating it. For example, an email
+    /// service might add `utm_source` to every link.
     #[env("APP_SIGNED_URL_IGNORE", separator = ",")]
     pub signed_url_ignore: Vec<String>,
-    /// The application's root directory. The `public`, `storage`, and
-    /// `resources` directories are in it, and so are relative paths given to
-    /// [`File`](crate::http::File). Set it when the application isn't
-    /// started from its root, such as by a process manager.
+    /// The application's root directory, which holds the `public`, `storage`, and `resources`
+    /// directories. Relative paths given to [`File`](crate::http::File) resolve against it too.
+    /// Set it when the application doesn't start from its root directory, such as under a
+    /// process manager.
     #[env("APP_BASE_PATH", default = ".")]
     pub base_path: PathBuf,
-    /// Whether the application runs on [Laravel Cloud](https://cloud.laravel.com),
-    /// which sets `LARAVEL_CLOUD=1`. The application then trusts Laravel
-    /// Cloud's load balancers as proxies, unless it says which proxies to
-    /// trust.
+    /// Whether the application runs on [Laravel Cloud](https://cloud.laravel.com), which sets
+    /// `LARAVEL_CLOUD=1`. When it does, the application trusts Laravel Cloud's load balancers as
+    /// proxies, unless the application configures its own trusted proxies.
     #[env("LARAVEL_CLOUD", default = false)]
     pub laravel_cloud: bool,
 }
@@ -63,14 +64,14 @@ impl App {
         self.base_path.join("storage").join(path)
     }
 
-    /// Returns a path in the `public` directory of the [base path](App::base_path), whose files
-    /// are served as they are.
+    /// Returns a path in the `public` directory of the [base path](App::base_path), such as
+    /// `public_path("build")`. The server serves the files in `public` without changing them.
     pub fn public_path(&self, path: impl AsRef<Path>) -> PathBuf {
         self.base_path.join("public").join(path)
     }
 
-    /// Returns a path in the `resources` directory of the [base path](App::base_path), such as a
-    /// view's.
+    /// Returns a path in the `resources` directory of the [base path](App::base_path), such as
+    /// `resource_path("views")`.
     pub fn resource_path(&self, path: impl AsRef<Path>) -> PathBuf {
         self.base_path.join("resources").join(path)
     }
@@ -94,16 +95,16 @@ impl App {
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum Environment {
-    /// `local`: a developer's machine.
+    /// `local`, for a developer's machine.
     Local,
-    /// `testing`: the test suite.
+    /// `testing`, for the test suite.
     Testing,
-    /// `staging`: a rehearsal of production.
+    /// `staging`, for a copy of production used to check a release before it ships.
     Staging,
     /// `production`, the default.
     #[default]
     Production,
-    /// Any other name.
+    /// Any other name, such as `preview`.
     Other(String),
 }
 
@@ -134,7 +135,8 @@ impl Environment {
 }
 
 /// Parses the known environment names, and keeps any other name as [`Environment::Other`].
-/// Parsing never fails, and names are case-sensitive.
+/// Parsing never fails. Names are case-sensitive, so `Production` parses as
+/// `Environment::Other("Production")`.
 impl FromStr for Environment {
     type Err = Infallible;
 

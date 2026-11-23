@@ -9,11 +9,13 @@ use crate::cookie::same_site::SameSite;
 use crate::lottery::Lottery;
 use crate::time::ExactDuration;
 
-/// Sessions, read from the environment by [`Session::from_env`]. Read it as
+/// Where sessions are stored, how long they last, and the session cookie's attributes.
+///
+/// [`Session::from_env`] reads the section from the environment. Read it as
 /// `laravel::config().session`.
 #[derive(Debug, Clone, PartialEq, Eq, Section)]
 pub struct Session {
-    /// Where session data is kept.
+    /// Where session data is stored. The default is the encrypted session cookie.
     #[env("SESSION_DRIVER", default = Driver::Cookie)]
     pub driver: Driver,
     /// How long an idle session lasts, read from `SESSION_LIFETIME` in minutes.
@@ -26,33 +28,35 @@ pub struct Session {
     /// `cookie` driver always encrypts.
     #[env("SESSION_ENCRYPT", default = false)]
     pub encrypt: bool,
-    /// Where the `file` driver keeps sessions, in the application's
-    /// [base path](super::app::App::base_path) unless absolute.
+    /// The directory where the `file` driver stores sessions. A relative path resolves against
+    /// the application's [base path](super::app::App::base_path).
     #[section(default = "storage/framework/sessions")]
     pub files: PathBuf,
     /// The database connection the `database` driver uses, or the Redis connection the `redis`
     /// driver uses. `None` uses the default connection.
     #[env("SESSION_CONNECTION")]
     pub connection: Option<String>,
-    /// The table the `database` driver uses, optionally qualified by its schema, as `app.sessions`.
-    /// It may contain only letters, digits, and underscores. Any other name stops the application
-    /// from starting.
+    /// The table the `database` driver uses, optionally qualified by its schema, such as
+    /// `app.sessions`. The name may contain only letters, digits, and underscores, and any other
+    /// name stops the application from starting.
     #[env("SESSION_TABLE", default = "sessions")]
     pub table: String,
-    /// The odds of cleaning up expired sessions on a request, 2 in 100 by default.
+    /// The odds that a request also cleans up expired sessions. The default is 2 in 100.
     #[section(default = Lottery::odds(2, 100))]
     pub lottery: Lottery,
-    /// The name of the session cookie. The default comes from `APP_NAME`, as `my_app_session`.
+    /// The name of the session cookie, read from `SESSION_COOKIE`. The default comes from
+    /// `APP_NAME`, so `My App` uses `my_app_session`.
     #[env(with = cookie_from_env, default = cookie_name(&App::default().name))]
     pub cookie: String,
-    /// The path the session cookie is sent for.
+    /// The path that the browser sends the session cookie for.
     #[env("SESSION_PATH", default = "/")]
     pub path: String,
-    /// The domain the session cookie is sent for.
+    /// The domain that the browser sends the session cookie for. `None` sends it only to the
+    /// host that set it.
     #[env("SESSION_DOMAIN")]
     pub domain: Option<String>,
-    /// Whether the cookie is sent only over HTTPS. `None` sends it only over HTTPS when `APP_URL`
-    /// starts with `https`.
+    /// Whether the browser sends the cookie only over HTTPS. `None` decides from `APP_URL`, and
+    /// sends the cookie only over HTTPS when `APP_URL` starts with `https`.
     #[env("SESSION_SECURE_COOKIE")]
     pub secure: Option<bool>,
     /// Whether the browser hides the cookie from JavaScript.
@@ -72,36 +76,40 @@ fn cookie_name(app_name: &str) -> String {
     format!("{}_session", super::app::slug(app_name))
 }
 
-/// Where session data is kept.
+/// Where session data is stored.
 ///
-/// The default is the cookie, which needs no storage. Names are case-insensitive. Any other
-/// name selects a store registered through [`Drivers`](crate::session::Drivers). A name that no
-/// store is registered for stops the application at startup. An empty name fails to parse.
+/// The default is the cookie, which needs no storage. Driver names are case-insensitive. Any
+/// name other than the built-in ones selects a store registered through
+/// [`Drivers`](crate::session::Drivers), and a name with no registered store stops the
+/// application at startup. An empty name fails to parse.
 ///
 /// ```
 /// use laravel::config::session::Driver;
+///
 /// assert_eq!("dynamodb".parse::<Driver>()?, Driver::Custom("dynamodb".to_owned()));
 /// # Ok::<(), laravel::config::UnknownValue>(())
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Driver {
-    /// In files, under [`Session::files`].
+    /// Stores sessions in files, in the [`Session::files`] directory.
     File,
-    /// In a database table, [`Session::table`], on [`Session::connection`]. Sessions are always read
-    /// from the write connection, never a read replica, and expired rows are deleted as the
-    /// [`lottery`](Session::lottery) decides.
+    /// Stores sessions in the [`Session::table`] table, on the [`Session::connection`] database
+    /// connection. Sessions are always read from the write connection, never a read replica. The
+    /// [`lottery`](Session::lottery) decides when a request deletes expired rows.
     Database,
-    /// In Redis, on the Redis connection [`Session::connection`] names, with the cache prefix. Needs the
-    /// `redis` feature. Each request writes its session's key again with the session's lifetime, so
-    /// Redis expires idle sessions. Unless `REDIS_URL` names a database, the default connection uses a
+    /// Stores sessions in Redis, on the Redis connection that [`Session::connection`] names, with
+    /// the cache prefix. Needs the `redis` feature.
+    ///
+    /// Each request writes its session's key again with the session's lifetime, so Redis expires
+    /// idle sessions. Unless `REDIS_URL` names a database, the default connection uses a
     /// different database from the `cache` connection, so clearing the cache keeps sessions.
     Redis,
-    /// In the encrypted session cookie itself.
+    /// Stores sessions in the encrypted session cookie itself.
     #[default]
     Cookie,
-    /// In memory, for tests. The sessions are lost when the process exits.
+    /// Stores sessions in memory, for tests. The sessions are lost when the process exits.
     Memory,
-    /// In a store registered by an application or package.
+    /// Stores sessions in a store that the application or a package registers.
     Custom(String),
 }
 

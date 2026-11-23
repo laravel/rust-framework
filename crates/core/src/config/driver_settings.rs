@@ -1,4 +1,5 @@
-//! Settings of a driver's own type, for a driver that several stores or connections use differently.
+//! Settings of a type that a driver defines, for a driver that several stores or connections use
+//! with different options.
 
 use std::any::{Any, type_name};
 use std::fmt;
@@ -6,14 +7,16 @@ use std::sync::Arc;
 
 use crate::Result;
 
-/// A custom driver's settings, of the driver's own type. Clones share them.
+/// A custom driver's settings, stored as a type that the driver defines.
 ///
-/// Give a custom store, mailer, or queue connection its settings with its `settings` method,
-/// such as [`CustomStore::settings`](crate::config::cache::CustomStore::settings). The driver's
-/// factory reads them back as their type.
+/// Give a custom store, mailer, or queue connection its settings with its `settings` method, such
+/// as [`CustomStore::settings`](crate::config::cache::CustomStore::settings). The driver's factory
+/// reads the settings back as their original type. Clones of a `DriverSettings` share the same
+/// settings.
 ///
-/// Two settings are equal only when they're the same settings or clones of them, not when they
-/// hold equal values, since the settings' type needn't implement `PartialEq`.
+/// Two `DriverSettings` are equal only when one is a clone of the other. Settings that merely
+/// hold equal values aren't equal, because the settings' type doesn't have to implement
+/// `PartialEq`.
 #[derive(Clone)]
 pub struct DriverSettings {
     value: Arc<dyn Settings>,
@@ -33,12 +36,12 @@ impl DriverSettings {
         }
     }
 
-    /// The settings as the driver's own type. `owner` names whose settings they are in errors, such as
-    /// ``cache store `files` ``.
+    /// Returns the settings as the driver's own type. Error messages use `owner` to name whose
+    /// settings they are, such as ``cache store `files` ``.
     ///
     /// # Errors
     ///
-    /// Fails when there are no settings, or they're of another type.
+    /// Returns an error when there are no settings, or when the settings are of another type.
     #[doc(hidden)]
     pub fn downcast<T: 'static>(settings: Option<&Self>, owner: impl fmt::Display) -> Result<&T> {
         let expected = type_name::<T>();

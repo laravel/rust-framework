@@ -1,5 +1,5 @@
-//! The `queue` configuration section: named connections that keep queued jobs, and where failed
-//! jobs are kept.
+//! The `queue` configuration section, which holds the named connections that keep queued jobs,
+//! and says where failed jobs are kept.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -12,20 +12,20 @@ use serde::Deserialize;
 use super::{DriverSettings, Env};
 use crate::time::ExactDuration;
 
-/// The queue: any number of named connections, each using a driver.
+/// The named queue connections, each using a driver, and where failed jobs and batches are kept.
 ///
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
 /// | `default` | `QUEUE_CONNECTION` | `database` |
-/// | `connections` | | `database`, `redis`, `sqs`, `sync` and `discard`, and `cloud` on Laravel Cloud |
+/// | `connections` | | `database`, `redis`, `sqs`, `sync`, and `discard`, plus `cloud` on Laravel Cloud |
 /// | `failed` | `DB_QUEUE_FAILED_CONNECTION`, `DB_QUEUE_FAILED_TABLE` | The `failed_jobs` table |
 ///
-/// The `database` connection reads `DB_QUEUE_CONNECTION`, `DB_QUEUE_TABLE` and `DB_QUEUE`, the
+/// The `database` connection reads `DB_QUEUE_CONNECTION`, `DB_QUEUE_TABLE`, and `DB_QUEUE`. The
 /// `redis` connection reads `REDIS_QUEUE_CONNECTION` and `REDIS_QUEUE`, and the `sqs` connection
-/// reads the variables [`SqsQueue::from_env`] lists. When
-/// `LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG` is set, as Laravel Cloud sets it for an application with
-/// managed queues, the `cloud` connection uses them. No connection is opened while reading
-/// configuration.
+/// reads the variables that [`SqsQueue::from_env`] lists. Laravel Cloud sets
+/// `LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG` for an application with managed queues. When that
+/// variable is set, the `cloud` connection uses the managed queues it describes. Reading the
+/// configuration doesn't open any connection.
 ///
 /// ```
 /// use laravel::config::queue::{DatabaseQueue, Queue};
@@ -35,20 +35,23 @@ use crate::time::ExactDuration;
 /// fn queue(env: &Env) -> Queue {
 ///     let mut queue = Queue::from_env(env);
 ///
-///     queue.add_connection("reports", DatabaseQueue::new().connection("reporting").queue("reports"));
+///     queue.add_connection(
+///         "reports",
+///         DatabaseQueue::new().connection("reporting").queue("reports"),
+///     );
 ///
 ///     queue
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Queue {
-    /// The name of the connection jobs are dispatched to unless they choose another.
+    /// The name of the connection that jobs are dispatched to when they don't choose one.
     pub default: String,
-    /// The connections, by name.
+    /// The connections, keyed by name.
     pub connections: BTreeMap<String, ConnectionConfig>,
-    /// Where jobs that have failed for good are kept, so they can be retried.
+    /// Where jobs that have failed for good are kept, so you can retry them.
     pub failed: FailedJobs,
-    /// Where batches keep their counts and the outcome of each of their jobs.
+    /// Where batches keep their job counts and the outcome of each of their jobs.
     pub batches: DatabaseBatches,
 }
 
@@ -72,7 +75,7 @@ impl Default for Queue {
 }
 
 impl Queue {
-    /// Reads the section from the environment, over its defaults.
+    /// Reads the section from the environment, starting from its defaults.
     pub fn from_env(env: &Env) -> Self {
         let mut queue = Self::default();
         queue.default = env.get("QUEUE_CONNECTION").unwrap_or(queue.default);
@@ -110,38 +113,45 @@ impl Queue {
     }
 }
 
-/// How a named connection keeps its jobs.
+/// Where a named connection keeps its jobs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ConnectionConfig {
-    /// In a database table, which the application creates with the jobs table schema.
+    /// Keeps jobs in a database table. The application creates the table with the jobs table
+    /// schema.
     Database(DatabaseQueue),
-    /// In Redis, through a named Redis connection. Needs the `redis` feature.
+    /// Keeps jobs in Redis, through a named Redis connection. Needs the `redis` feature.
     Redis(RedisQueue),
-    /// In Amazon SQS queues. Needs the `sqs` feature.
+    /// Keeps jobs in Amazon SQS queues. Needs the `sqs` feature.
     Sqs(SqsQueue),
-    /// In Laravel Cloud's managed queues, which are SQS queues. Needs the `sqs` feature.
+    /// Keeps jobs in Laravel Cloud's managed queues, which are SQS queues. Needs the `sqs`
+    /// feature.
     Cloud(CloudQueue),
-    /// Nowhere: each job runs as it's dispatched, in the dispatching process.
+    /// Keeps no jobs. Each job runs as soon as it's dispatched, in the dispatching process.
     Sync,
-    /// Nowhere: each job is discarded. Use it to turn queued work off.
+    /// Keeps no jobs. Each job is discarded, so use it to turn queued work off.
     Discard,
-    /// With a driver an application or package registered by name. See [`ConnectionConfig::custom`].
+    /// Keeps jobs with a driver that the application or a package registers by name. To learn
+    /// more, read [`ConnectionConfig::custom`].
     Custom(CustomConnection),
 }
 
 impl ConnectionConfig {
-    /// A connection using a driver registered with [`Drivers::extend`](crate::queue::Drivers::extend).
+    /// Returns a connection that uses a driver registered with
+    /// [`Drivers::extend`](crate::queue::Drivers::extend).
     ///
     /// ```
     /// use laravel::config::queue::{ConnectionConfig, Queue};
     ///
     /// let mut queue = Queue::default();
-    /// queue.add_connection("beanstalkd", ConnectionConfig::custom("beanstalkd").queue("emails"));
+    /// queue.add_connection(
+    ///     "beanstalkd",
+    ///     ConnectionConfig::custom("beanstalkd").queue("emails"),
+    /// );
     /// ```
     ///
-    /// When several connections use one driver differently, give each its own
-    /// [settings](CustomConnection::settings).
+    /// When several connections use the same driver with different options, give each connection
+    /// its own [settings](CustomConnection::settings).
     pub fn custom(driver: impl Into<String>) -> CustomConnection {
         CustomConnection {
             driver: driver.into(),
@@ -150,7 +160,8 @@ impl ConnectionConfig {
         }
     }
 
-    /// The connection's driver: `database`, `redis`, `sqs`, `cloud`, `sync`, `discard`, or a registered driver's name.
+    /// Returns the name of the connection's driver: `database`, `redis`, `sqs`, `cloud`, `sync`,
+    /// `discard`, or a registered driver's name.
     #[must_use]
     pub fn driver(&self) -> &str {
         match self {
@@ -164,7 +175,8 @@ impl ConnectionConfig {
         }
     }
 
-    /// The queue the connection's jobs join when neither the job nor its dispatch names one.
+    /// Returns the queue that the connection's jobs join when neither the job nor its dispatch
+    /// names one.
     #[must_use]
     pub fn queue(&self) -> &str {
         match self {
@@ -208,13 +220,14 @@ impl From<CustomConnection> for ConnectionConfig {
     }
 }
 
-/// A connection using a driver that an application or package registered by name.
+/// A connection that uses a driver the application or a package registers by name.
+///
 /// [`ConnectionConfig::custom`] returns one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomConnection {
     /// The driver's name, matched case-insensitively.
     pub driver: String,
-    /// The queue jobs join unless they name another.
+    /// The queue that jobs join when they don't name one.
     pub queue: String,
     /// The connection's own settings, which the driver's factory reads with
     /// [`ConnectionDefinition::settings`](crate::queue::ConnectionDefinition::settings).
@@ -222,26 +235,30 @@ pub struct CustomConnection {
 }
 
 impl CustomConnection {
-    /// Uses another default queue.
+    /// Sets the queue that jobs join when they don't name one.
     #[must_use]
     pub fn queue(mut self, queue: impl Into<String>) -> Self {
         self.queue = queue.into();
         self
     }
 
-    /// Gives the connection settings of the driver's own type, for a driver that several
-    /// connections use differently.
+    /// Gives the connection settings of a type that the driver defines, for a driver that several
+    /// connections use with different options.
     ///
     /// ```
     /// use laravel::config::queue::{ConnectionConfig, Queue};
     ///
     /// #[derive(Debug)]
-    /// struct BeanstalkdSettings { host: String }
+    /// struct BeanstalkdSettings {
+    ///     host: String,
+    /// }
     ///
     /// let mut queue = Queue::default();
     /// queue.add_connection(
     ///     "beanstalkd",
-    ///     ConnectionConfig::custom("beanstalkd").settings(BeanstalkdSettings { host: "localhost".into() }),
+    ///     ConnectionConfig::custom("beanstalkd").settings(BeanstalkdSettings {
+    ///         host: "localhost".into(),
+    ///     }),
     /// );
     /// ```
     #[must_use]
@@ -251,25 +268,29 @@ impl CustomConnection {
     }
 }
 
-/// A connection keeping jobs in a database table: the `database` driver.
+/// A connection that keeps jobs in a database table, with the `database` driver.
 ///
 /// ```
 /// use laravel::config::queue::DatabaseQueue;
 ///
-/// let queue = DatabaseQueue::new().connection("reporting").table("report_jobs").queue("reports");
+/// let queue = DatabaseQueue::new()
+///     .connection("reporting")
+///     .table("report_jobs")
+///     .queue("reports");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DatabaseQueue {
-    /// The database connection's name, or `None` for the default connection.
+    /// The name of the database connection, or `None` for the default connection.
     pub connection: Option<String>,
-    /// The table, optionally qualified by its schema, as `queue.jobs`.
+    /// The table, optionally qualified by its schema, such as `queue.jobs`.
     pub table: String,
-    /// The queue jobs join unless they name another.
+    /// The queue that jobs join when they don't name one.
     pub queue: String,
 }
 
 impl DatabaseQueue {
-    /// A connection using the default database connection, the `jobs` table and the `default` queue.
+    /// Returns a connection that uses the default database connection, the `jobs` table, and the
+    /// `default` queue.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -279,7 +300,8 @@ impl DatabaseQueue {
         }
     }
 
-    /// A connection using `DB_QUEUE_CONNECTION`, `DB_QUEUE_TABLE` and `DB_QUEUE`, when they're set.
+    /// Returns a connection that reads `DB_QUEUE_CONNECTION`, `DB_QUEUE_TABLE`, and `DB_QUEUE`. A
+    /// variable that isn't set keeps the default from [`DatabaseQueue::new`].
     pub fn from_env(env: &Env) -> Self {
         let queue = Self::new();
 
@@ -290,21 +312,21 @@ impl DatabaseQueue {
         }
     }
 
-    /// Uses a named database connection rather than the default one.
+    /// Sets the named database connection to use instead of the default connection.
     #[must_use]
     pub fn connection(mut self, name: impl Into<String>) -> Self {
         self.connection = Some(name.into());
         self
     }
 
-    /// Uses another table.
+    /// Sets the table, optionally qualified by its schema.
     #[must_use]
     pub fn table(mut self, table: impl Into<String>) -> Self {
         self.table = table.into();
         self
     }
 
-    /// Uses another default queue.
+    /// Sets the queue that jobs join when they don't name one.
     #[must_use]
     pub fn queue(mut self, queue: impl Into<String>) -> Self {
         self.queue = queue.into();
@@ -318,32 +340,36 @@ impl Default for DatabaseQueue {
     }
 }
 
-/// A connection keeping jobs in Redis, through a named Redis connection: the `redis` driver. Needs
-/// the `redis` feature.
+/// A connection that keeps jobs in Redis through a named Redis connection, with the `redis`
+/// driver. Needs the `redis` feature.
 ///
 /// ```
 /// use laravel::config::queue::RedisQueue;
 /// use laravel::time::ToSpan;
 ///
-/// let queue = RedisQueue::new().connection("queues").queue("emails").block_for(5.seconds());
+/// let queue = RedisQueue::new()
+///     .connection("queues")
+///     .queue("emails")
+///     .block_for(5.seconds());
 /// ```
 ///
-/// A queue's keys start with `queues:{name}` and have no prefix, so applications sharing a Redis
-/// server need different databases. `queue:clear` deletes every job on the queue, including
-/// running jobs.
+/// A queue's keys start with `queues:{name}` and have no prefix, so applications that share a
+/// Redis server need different databases. The `queue:clear` command deletes every job on the
+/// queue, including running jobs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedisQueue {
-    /// The Redis connection's name, `default` by default.
+    /// The name of the Redis connection. The default is `default`.
     pub connection: String,
-    /// The queue jobs join unless they name another.
+    /// The queue that jobs join when they don't name one.
     pub queue: String,
     /// How long a worker waits for a job to be pushed when none is available, or `None` to return
-    /// straight away. Waiting needs a connection to one server, not a cluster.
+    /// at once. Waiting needs a connection to one server, not to a cluster.
     pub block_for: Option<ExactDuration>,
 }
 
 impl RedisQueue {
-    /// A connection using the `default` Redis connection and the `default` queue, without waiting for jobs.
+    /// Returns a connection that uses the `default` Redis connection and the `default` queue, and
+    /// doesn't wait for jobs.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -353,7 +379,8 @@ impl RedisQueue {
         }
     }
 
-    /// A connection using `REDIS_QUEUE_CONNECTION` and `REDIS_QUEUE`, when they're set.
+    /// Returns a connection that reads `REDIS_QUEUE_CONNECTION` and `REDIS_QUEUE`. A variable that
+    /// isn't set keeps the default from [`RedisQueue::new`].
     pub fn from_env(env: &Env) -> Self {
         let queue = Self::new();
 
@@ -364,22 +391,22 @@ impl RedisQueue {
         }
     }
 
-    /// Uses another Redis connection.
+    /// Sets the Redis connection.
     #[must_use]
     pub fn connection(mut self, name: impl Into<String>) -> Self {
         self.connection = name.into();
         self
     }
 
-    /// Uses another default queue.
+    /// Sets the queue that jobs join when they don't name one.
     #[must_use]
     pub fn queue(mut self, queue: impl Into<String>) -> Self {
         self.queue = queue.into();
         self
     }
 
-    /// Makes a worker wait up to `block_for` for a job to be pushed when none is available, so it
-    /// takes the job as soon as it's pushed. A zero duration doesn't wait.
+    /// Makes a worker wait up to `block_for` for a job to be pushed when none is available, so the
+    /// worker takes the job as soon as it's pushed. A zero duration doesn't wait.
     #[must_use]
     pub fn block_for(mut self, block_for: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.block_for = Some(crate::clock::exact_duration(block_for).into());
@@ -393,11 +420,13 @@ impl Default for RedisQueue {
     }
 }
 
-/// A connection keeping jobs in Amazon SQS queues: the `sqs` driver. Needs the `sqs` feature.
+/// A connection that keeps jobs in Amazon SQS queues, with the `sqs` driver. Needs the `sqs`
+/// feature.
 ///
-/// Each queue name is an SQS queue: `prefix`, a slash, the name and then `suffix` make its URL,
-/// as `https://sqs.us-east-1.amazonaws.com/123456789012/emails-production`. Without a `prefix`,
-/// the connection looks the URL up by the queue's name. A name that's already a URL is used as it is.
+/// Each queue name is an SQS queue. The queue's URL is `prefix`, a slash, the name, and then
+/// `suffix`, such as `https://sqs.us-east-1.amazonaws.com/123456789012/emails-production`. Without
+/// a `prefix`, the connection looks up the URL by the queue's name. A name that's already a URL is
+/// used as it is.
 ///
 /// ```
 /// use laravel::config::queue::SqsQueue;
@@ -410,29 +439,33 @@ impl Default for RedisQueue {
 /// ```
 ///
 /// A job's attempt number is SQS's approximate receive count, so a job can occasionally run once
-/// more or once less than its tries. A release or backoff ends at most 12 hours after the worker
-/// took the job. `queue:clear` purges the queue, which SQS allows once a minute per queue.
+/// more or once less than its allowed tries. A release or backoff ends at most 12 hours after the
+/// worker took the job. The `queue:clear` command purges the queue, which SQS allows once a minute
+/// per queue.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SqsQueue {
-    /// The AWS region, or `None` for the region the AWS SDK finds, such as `AWS_REGION`.
+    /// The AWS region, or `None` for the region that the AWS SDK finds, such as from
+    /// `AWS_REGION`.
     pub region: Option<String>,
-    /// The start of every queue's URL, up to the queue's name, or empty to look URLs up by name.
+    /// The start of every queue's URL, up to the queue's name, or empty to look up URLs by name.
     pub prefix: String,
-    /// Appended to every queue's name, such as an environment's name.
+    /// The text added to the end of every queue's name, such as an environment's name.
     pub suffix: String,
-    /// The queue jobs join unless they name another.
+    /// The queue that jobs join when they don't name one.
     pub queue: String,
     /// Another SQS endpoint, such as a local emulator's `http://localhost:4566`.
     pub endpoint: Option<String>,
-    /// An access key, or `None` for the credentials the AWS SDK finds, such as an instance's role.
+    /// An access key, or `None` for the credentials that the AWS SDK finds, such as an instance's
+    /// role.
     pub credentials: Option<AwsCredentials>,
-    /// Where payloads too large for an SQS message are kept, or `None` to fail dispatching them.
+    /// Where payloads too large for an SQS message are kept, or `None` to make dispatching them
+    /// fail.
     pub overflow: Option<SqsOverflow>,
 }
 
 impl SqsQueue {
-    /// A connection in the AWS SDK's region, with its credentials, that looks queue URLs up by name,
-    /// using the `default` queue.
+    /// Returns a connection that uses the AWS SDK's region and credentials, looks up queue URLs by
+    /// name, and uses the `default` queue.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -446,7 +479,7 @@ impl SqsQueue {
         }
     }
 
-    /// A connection using these variables, when they're set:
+    /// Returns a connection that reads these variables when they're set:
     ///
     /// | Variable | Setting |
     /// | --- | --- |
@@ -456,7 +489,7 @@ impl SqsQueue {
     /// | `SQS_QUEUE` | `queue` |
     /// | `AWS_ENDPOINT_URL_SQS` | `endpoint` |
     /// | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | `credentials`, when both the key and the secret are set |
-    /// | `SQS_OVERFLOW_ENABLED`, `SQS_OVERFLOW_STORE` | `overflow`, in the named cache store or the default one, when enabled |
+    /// | `SQS_OVERFLOW_ENABLED`, `SQS_OVERFLOW_STORE` | `overflow`, in the named cache store or the default store, when enabled |
     pub fn from_env(env: &Env) -> Self {
         let queue = Self::new();
         let credentials = env
@@ -482,28 +515,29 @@ impl SqsQueue {
         }
     }
 
-    /// Uses this AWS region.
+    /// Sets the AWS region.
     #[must_use]
     pub fn region(mut self, region: impl Into<String>) -> Self {
         self.region = Some(region.into());
         self
     }
 
-    /// Starts every queue's URL with this, as `https://sqs.us-east-1.amazonaws.com/123456789012`.
+    /// Sets the start of every queue's URL, such as
+    /// `https://sqs.us-east-1.amazonaws.com/123456789012`.
     #[must_use]
     pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
         self.prefix = prefix.into();
         self
     }
 
-    /// Appends this to every queue's name.
+    /// Sets the text added to the end of every queue's name.
     #[must_use]
     pub fn suffix(mut self, suffix: impl Into<String>) -> Self {
         self.suffix = suffix.into();
         self
     }
 
-    /// Uses another default queue.
+    /// Sets the queue that jobs join when they don't name one.
     #[must_use]
     pub fn queue(mut self, queue: impl Into<String>) -> Self {
         self.queue = queue.into();
@@ -517,14 +551,15 @@ impl SqsQueue {
         self
     }
 
-    /// Keeps payloads too large for an SQS message in a cache store.
+    /// Keeps payloads that are too large for an SQS message in a cache store.
     #[must_use]
     pub fn overflow(mut self, overflow: SqsOverflow) -> Self {
         self.overflow = Some(overflow);
         self
     }
 
-    /// Signs requests with this access key, instead of the credentials the AWS SDK finds.
+    /// Signs requests with the given access key, instead of the credentials that the AWS SDK
+    /// finds.
     #[must_use]
     pub fn credentials(mut self, key: impl Into<String>, secret: impl Into<String>) -> Self {
         self.credentials = Some(AwsCredentials {
@@ -556,42 +591,44 @@ impl fmt::Debug for SqsQueue {
     }
 }
 
-/// Where an SQS connection keeps payloads too large for an SQS message: a cache store.
+/// The cache store where an SQS connection keeps payloads that are too large for an SQS message.
 ///
 /// An SQS message holds at most 1 MiB. A larger payload goes into the cache, and the message
-/// carries its key instead. The worker reads the payload back from the cache, and forgets it
-/// once the job is done with. Use a store every process shares, such as `database` or `redis`.
-/// The cache keeps a payload for 14 days after dispatch, so a job that hasn't finished by then
-/// fails for good.
+/// carries the payload's cache key instead. The worker reads the payload back from the cache, and
+/// removes it when the job is finished. Use a store that every process shares, such as `database`
+/// or `redis`. The cache keeps a payload for 14 days after dispatch, so a job that hasn't finished
+/// by then fails for good.
 ///
 /// ```
 /// use laravel::config::queue::{SqsOverflow, SqsQueue};
 ///
-/// let queue = SqsQueue::new().queue("exports").overflow(SqsOverflow::new().store("redis"));
+/// let queue = SqsQueue::new()
+///     .queue("exports")
+///     .overflow(SqsOverflow::new().store("redis"));
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SqsOverflow {
     /// The cache store, or `None` for the default store.
     pub store: Option<String>,
-    /// Whether every payload goes into the cache, not only those too large for SQS.
+    /// Whether every payload goes into the cache, not only the payloads too large for SQS.
     pub always: bool,
 }
 
 impl SqsOverflow {
-    /// Payloads too large for SQS, in the default cache store.
+    /// Returns an overflow that keeps payloads too large for SQS in the default cache store.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Uses this cache store.
+    /// Sets the cache store.
     #[must_use]
     pub fn store(mut self, store: impl Into<String>) -> Self {
         self.store = Some(store.into());
         self
     }
 
-    /// Keeps every payload in the cache, not only those too large for SQS.
+    /// Keeps every payload in the cache, not only the payloads too large for SQS.
     #[must_use]
     pub const fn always(mut self) -> Self {
         self.always = true;
@@ -599,7 +636,7 @@ impl SqsOverflow {
     }
 }
 
-/// An AWS access key. Debug output shows only the key's ID.
+/// An AWS access key. The `Debug` output shows only the key's ID.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AwsCredentials {
     /// The access key's ID.
@@ -618,23 +655,27 @@ impl fmt::Debug for AwsCredentials {
     }
 }
 
-/// A connection to Laravel Cloud's managed queues: the `cloud` driver. Needs the `sqs` feature.
+/// A connection to Laravel Cloud's managed queues, with the `cloud` driver. Needs the `sqs`
+/// feature.
 ///
-/// Laravel Cloud describes an application's managed queues in `LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG`,
-/// which [`Queue::from_env`] reads into the `cloud` connection, so applications don't build one
-/// themselves. Managed queues are SQS queues. A worker for a single queue takes its jobs from
-/// Laravel Cloud's agent when the agent is enabled, and from SQS otherwise. The connection reports
-/// each job's progress, and the jobs that fail for good, to Laravel Cloud's event socket, which
-/// `LARAVEL_CLOUD_LOG_SOCKET` names. `queue:failed`, `queue:forget` and `queue:flush` don't see
-/// the failed jobs Laravel Cloud keeps, and its dashboard retries them by running `queue:retry`
-/// with a Laravel Cloud URL.
+/// Laravel Cloud describes an application's managed queues in
+/// `LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG`, and [`Queue::from_env`] reads that variable into the
+/// `cloud` connection, so applications don't build the connection themselves. Managed queues are
+/// SQS queues. A worker for a single queue takes its jobs from Laravel Cloud's agent when the
+/// agent is enabled, and from SQS otherwise.
+///
+/// The connection reports each job's progress, and each job that fails for good, to Laravel
+/// Cloud's event socket, which `LARAVEL_CLOUD_LOG_SOCKET` names. The `queue:failed`,
+/// `queue:forget`, and `queue:flush` commands don't see the failed jobs that Laravel Cloud keeps.
+/// The Laravel Cloud dashboard retries those jobs by running `queue:retry` with a Laravel Cloud
+/// URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloudQueue {
-    /// The SQS queues behind the managed queues.
+    /// The SQS connection behind the managed queues.
     pub connection: SqsQueue,
     /// The agent's Unix socket, when the agent is enabled.
     pub agent: Option<PathBuf>,
-    /// The socket Laravel Cloud receives queue events and failed jobs on, as
+    /// The socket where Laravel Cloud receives queue events and failed jobs, such as
     /// `unix:///tmp/cloud-init.sock` or `tcp://127.0.0.1:9000`.
     pub events: String,
 }
@@ -731,15 +772,18 @@ impl FromStr for CloudQueue {
     }
 }
 
-/// Where jobs that have failed for good are kept. Jobs from every driver but `cloud` go here, so
-/// the `redis` and `sqs` drivers need a database feature unless failed jobs are discarded. When
-/// the table is missing, the worker reports that it couldn't keep the job, and the job is lost.
+/// Where jobs that have failed for good are kept.
+///
+/// Failed jobs from every driver except `cloud` go here, so the `redis` and `sqs` drivers need a
+/// database feature unless failed jobs are discarded. When the table is missing, the worker
+/// reports that it couldn't keep the job, and the job is lost.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FailedJobs {
-    /// In a database table, which the application creates with the failed jobs table schema.
+    /// Keeps failed jobs in a database table. The application creates the table with the failed
+    /// jobs table schema.
     Database(DatabaseFailedJobs),
-    /// Nowhere: a job that fails for good is reported, then discarded.
+    /// Keeps no failed jobs. A job that fails for good is reported, then discarded.
     Discard,
 }
 
@@ -755,23 +799,25 @@ impl From<DatabaseFailedJobs> for FailedJobs {
     }
 }
 
-/// Failed jobs kept in a database table.
+/// The database table where failed jobs are kept.
 ///
 /// ```
 /// use laravel::config::queue::DatabaseFailedJobs;
 ///
-/// let failed = DatabaseFailedJobs::new().connection("reporting").table("failed_report_jobs");
+/// let failed = DatabaseFailedJobs::new()
+///     .connection("reporting")
+///     .table("failed_report_jobs");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DatabaseFailedJobs {
-    /// The database connection's name, or `None` for the default connection.
+    /// The name of the database connection, or `None` for the default connection.
     pub connection: Option<String>,
-    /// The table, optionally qualified by its schema, as `queue.failed_jobs`.
+    /// The table, optionally qualified by its schema, such as `queue.failed_jobs`.
     pub table: String,
 }
 
 impl DatabaseFailedJobs {
-    /// Failed jobs in the `failed_jobs` table of the default database connection.
+    /// Returns failed jobs kept in the `failed_jobs` table of the default database connection.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -780,7 +826,8 @@ impl DatabaseFailedJobs {
         }
     }
 
-    /// Failed jobs using `DB_QUEUE_FAILED_CONNECTION` and `DB_QUEUE_FAILED_TABLE`, when they're set.
+    /// Returns failed jobs that read `DB_QUEUE_FAILED_CONNECTION` and `DB_QUEUE_FAILED_TABLE`. A
+    /// variable that isn't set keeps the default from [`DatabaseFailedJobs::new`].
     pub fn from_env(env: &Env) -> Self {
         let failed = Self::new();
 
@@ -790,14 +837,14 @@ impl DatabaseFailedJobs {
         }
     }
 
-    /// Uses a named database connection rather than the default one.
+    /// Sets the named database connection to use instead of the default connection.
     #[must_use]
     pub fn connection(mut self, name: impl Into<String>) -> Self {
         self.connection = Some(name.into());
         self
     }
 
-    /// Uses another table.
+    /// Sets the table, optionally qualified by its schema.
     #[must_use]
     pub fn table(mut self, table: impl Into<String>) -> Self {
         self.table = table.into();
@@ -811,16 +858,20 @@ impl Default for DatabaseFailedJobs {
     }
 }
 
-/// Batches kept in two database tables: one row for each batch, and one for each of its jobs.
+/// The two database tables where batches are kept, with one row for each batch and one row for
+/// each of its jobs.
 ///
 /// ```
 /// use laravel::config::queue::DatabaseBatches;
 ///
-/// let batches = DatabaseBatches::new().connection("reporting").table("report_batches").jobs_table("report_batch_jobs");
+/// let batches = DatabaseBatches::new()
+///     .connection("reporting")
+///     .table("report_batches")
+///     .jobs_table("report_batch_jobs");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DatabaseBatches {
-    /// The database connection's name, or `None` for the default connection.
+    /// The name of the database connection, or `None` for the default connection.
     pub connection: Option<String>,
     /// The table of batches, optionally qualified by its schema.
     pub table: String,
@@ -829,7 +880,8 @@ pub struct DatabaseBatches {
 }
 
 impl DatabaseBatches {
-    /// Batches in the `job_batches` and `job_batch_jobs` tables of the default database connection.
+    /// Returns batches kept in the `job_batches` and `job_batch_jobs` tables of the default
+    /// database connection.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -839,21 +891,21 @@ impl DatabaseBatches {
         }
     }
 
-    /// Uses a named database connection rather than the default one.
+    /// Sets the named database connection to use instead of the default connection.
     #[must_use]
     pub fn connection(mut self, name: impl Into<String>) -> Self {
         self.connection = Some(name.into());
         self
     }
 
-    /// Uses another table for the batches.
+    /// Sets the table for the batches.
     #[must_use]
     pub fn table(mut self, table: impl Into<String>) -> Self {
         self.table = table.into();
         self
     }
 
-    /// Uses another table for the batches' jobs.
+    /// Sets the table for the batches' jobs.
     #[must_use]
     pub fn jobs_table(mut self, table: impl Into<String>) -> Self {
         self.jobs_table = table.into();

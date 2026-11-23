@@ -17,16 +17,17 @@ pub(super) type Sections = TypeMap;
 
 static DEFAULT_CONFIG: LazyLock<Arc<Config>> = LazyLock::new(Arc::default);
 
-/// The configuration of the application handling a request.
+/// Returns the configuration of the application handling a request, or a default
+/// configuration when the request's extensions don't hold one.
 pub fn config_of(extensions: &http::Extensions) -> &Arc<Config> {
     extensions.get::<Arc<Config>>().unwrap_or(&DEFAULT_CONFIG)
 }
 
-/// A config section as a handler argument: one of the application's own, or one of the
-/// framework's, such as [`App`](super::app::App).
+/// A config section, taken as a handler argument.
 ///
-/// `Section<T>` dereferences to `T`. Service factories, `#[inject]` fields, jobs,
-/// listeners, and scheduled callbacks take it the same way.
+/// `T` may be one of the application's own sections or one of the framework's, such as
+/// [`App`](super::app::App). `Section<T>` dereferences to `T`. Service factories, `#[inject]`
+/// fields, jobs, listeners, and scheduled callbacks may take a `Section<T>` too.
 ///
 /// ```
 /// use laravel::config::Section;
@@ -40,7 +41,7 @@ pub fn config_of(extensions: &http::Extensions) -> &Arc<Config> {
 /// }
 /// ```
 ///
-/// When the section isn't [set](super::Config::set), the request fails with a server error.
+/// If the section isn't [set](super::Config::set), the request fails with a `500` server error.
 pub struct Section<T>(Arc<T>);
 
 impl<T> Deref for Section<T> {
@@ -100,7 +101,7 @@ pub(super) fn missing<T>() -> String {
     )
 }
 
-/// A section [`#[derive(Section)]`](super::Section) registers for discovery.
+/// A section that [`#[derive(Section)]`](super::Section) registers for discovery.
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct __Registration {
@@ -110,8 +111,8 @@ pub struct __Registration {
 }
 inventory::collect!(__Registration);
 
-/// A framework section that a [`#[config::section]`](macro@super::section) function returns, and
-/// the field of [`Config`] it replaces.
+/// A framework section that a [`#[config::section]`](macro@super::section) function may return,
+/// and the field of [`Config`] that the section replaces.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't one of the framework's config sections",
@@ -197,8 +198,8 @@ builtin! {
     workflow: super::workflow::Workflow,
 }
 
-/// Set a derived section from the environment, keeping the problems that reading it records with
-/// it, so replacing the section with [`Config::set`] drops them.
+/// Sets a derived section from the environment, and keeps the problems recorded while reading it
+/// with the section, so replacing the section with [`Config::set`] drops them.
 #[doc(hidden)]
 pub fn __configure<T: Send + Sync + 'static>(config: &mut Config, env: &Env, from_env: fn(&Env) -> T) {
     let (section, problems) = env.read_apart(from_env);
@@ -218,7 +219,7 @@ pub(super) fn discover(config: &mut Config, env: &Env, crate_name: &str) {
     }
 }
 
-/// A number of seconds, the format that a `#[env(.., seconds)]` field reads.
+/// A whole number of seconds, the format that a `#[env(.., seconds)]` field reads.
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct __Seconds(pub Duration);
@@ -231,7 +232,7 @@ impl FromStr for __Seconds {
     }
 }
 
-/// A number of minutes, the format that a `#[env(.., minutes)]` field reads.
+/// A whole number of minutes, the format that a `#[env(.., minutes)]` field reads.
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct __Minutes(pub Duration);
@@ -256,8 +257,8 @@ fn whole(value: &str, unit: &str, seconds: u64) -> Result<Duration, String> {
         .ok_or_else(|| format!("it's too many {unit}"))
 }
 
-/// Splits a list given in one variable, as a `#[env(.., separator = ",")]` field reads it. It trims
-/// each item and leaves out empty items.
+/// Splits a list held in one variable, as a `#[env(.., separator = ",")]` field reads it. Each
+/// item is trimmed, and empty items are left out.
 #[doc(hidden)]
 #[must_use]
 pub fn __split(list: &str, separator: &str) -> Vec<String> {

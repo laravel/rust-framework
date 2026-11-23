@@ -2,8 +2,8 @@
 //!
 //! # Spans
 //!
-//! With the `opentelemetry` feature, Laravel exports these spans, with
-//! OpenTelemetry's semantic conventions:
+//! With the `opentelemetry` feature, Laravel exports these spans and follows OpenTelemetry's
+//! semantic conventions for their attributes:
 //!
 //! | Span | Name | Attributes |
 //! | --- | --- | --- |
@@ -17,60 +17,61 @@
 //! | Each Redis command or pipeline | The command, or `PIPELINE` | `db.system.name` and `db.operation.name`, without the arguments |
 //! | Each mail render and transport call | `mail.render` or `mail.send` | `mail.mailer`, `mail.transport`, `mail.message.id`, `mail.recipients` as a count, and `mail.provider.message_id`, without addresses, subjects, or bodies |
 //!
-//! Spans also keep the fields that log lines show, such as the request's `id`.
-//! A request's span ends when the server has sent the whole response,
-//! including a streamed body. A queue worker sends no spans for its own
-//! upkeep, so an idle worker sends nothing.
+//! Spans also keep the fields that log lines show, such as the request's `id`. A request's span
+//! ends when the server has sent the whole response, including a streamed body. A queue worker
+//! sends no spans for its own upkeep, so an idle worker sends nothing.
 //!
 //! # Trace context
 //!
-//! A request with valid W3C Trace Context headers, `traceparent` and
-//! `tracestate`, continues the trace they name, and follows its decision on
-//! whether to sample. A request without them, or with invalid ones, starts a
-//! new trace. Any client can send the headers, which change only how the
-//! tracing tool groups the request's spans. Outgoing requests send the headers
-//! for their own spans.
+//! When a request has valid W3C Trace Context headers, `traceparent` and `tracestate`, its spans
+//! continue the trace that the headers name and follow that trace's sampling decision. A request
+//! without the headers, or with invalid headers, starts a new trace. Any client can send the
+//! headers, but they change only how the tracing tool groups the request's spans. Outgoing
+//! requests send the headers for their own spans.
 //!
-//! A queued job stores the trace context of the span that dispatched it, so
-//! each attempt, including retries, is a span in the dispatching trace. The
-//! next job in a chain continues the trace of the job before it. A job
-//! dispatched outside any span starts a new trace on each attempt.
+//! A queued job stores the trace context of the span that dispatched it, so each attempt,
+//! including each retry, is a span in the dispatching trace. The next job in a chain continues
+//! the trace of the job before it. A job dispatched outside any span starts a new trace on each
+//! attempt.
 //!
 //! # Shutdown
 //!
-//! The exporter sends a batch every five seconds by default. When
-//! [`Application::run`](crate::Application::run) returns, after the command
-//! and its background work finish, and when the server stops, it exports the
-//! waiting spans, waiting at most five seconds. An application that installs
-//! the logger itself keeps the logger's guard until it stops, and sets the
-//! exporter's variables in the process's environment, since nothing loads
-//! `.env` into it.
+//! By default, the exporter sends a batch of spans every five seconds. It also exports the
+//! waiting spans when the server stops, and when [`Application::run`](crate::Application::run)
+//! returns after the command and its background work finish. Each of these final exports waits
+//! at most five seconds.
+//!
+//! If your application installs the logger itself, keep the logger's guard alive until the
+//! application stops. Set the exporter's variables in the process's environment too, because
+//! nothing loads `.env` into it in that case.
 
 use super::{Env, Section};
 
-/// Exporting traces to OpenTelemetry, read from the environment by [`OpenTelemetry::from_env`].
+/// Where and how the application exports traces to OpenTelemetry.
 ///
-/// Laravel exports traces over OTLP, as HTTP with protobuf, once an endpoint is set:
+/// [`OpenTelemetry::from_env`] reads the section from the environment. Laravel exports traces
+/// over OTLP, using HTTP with protobuf, once an endpoint is set:
 ///
 /// ```ini
 /// OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 /// ```
 ///
-/// The endpoint and service name come from the application's environment,
-/// including its `.env` and variables given to the builder. The exporter
-/// reads the other standard variables itself, such as
-/// `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TRACES_SAMPLER` and
-/// `OTEL_RESOURCE_ATTRIBUTES`, from the process's environment, which
-/// [`Application::run`](crate::Application::run) loads `.env` into.
+/// The endpoint and service name come from the application's environment, which includes `.env`
+/// and the variables given to the builder. The exporter reads the other standard variables
+/// itself from the process's environment, such as `OTEL_EXPORTER_OTLP_HEADERS`,
+/// `OTEL_TRACES_SAMPLER`, and `OTEL_RESOURCE_ATTRIBUTES`.
+/// [`Application::run`](crate::Application::run) loads `.env` into the process's environment, so
+/// those variables may be set in `.env` too.
 #[derive(Debug, Clone, PartialEq, Eq, Section)]
 pub struct OpenTelemetry {
-    /// The full URL to export traces to, or `None` to not export them. It's
-    /// `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, or else `OTEL_EXPORTER_OTLP_ENDPOINT`
-    /// with `/v1/traces` added. It's `None` when `OTEL_SDK_DISABLED` is `true`
-    /// or `OTEL_TRACES_EXPORTER` is `none`.
+    /// The full URL to export traces to, or `None` to not export them.
+    ///
+    /// The URL comes from `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. When that variable isn't set, it
+    /// comes from `OTEL_EXPORTER_OTLP_ENDPOINT` with `/v1/traces` added. The field is `None` when
+    /// `OTEL_SDK_DISABLED` is `true` or `OTEL_TRACES_EXPORTER` is `none`.
     #[env(with = traces_endpoint)]
     pub endpoint: Option<String>,
-    /// The service name to export traces under, from `OTEL_SERVICE_NAME`. `None` uses the
+    /// The service name to export traces under, read from `OTEL_SERVICE_NAME`. `None` uses the
     /// application's [name](super::app::App::name).
     #[env("OTEL_SERVICE_NAME")]
     pub service_name: Option<String>,

@@ -1,4 +1,4 @@
-//! The `cache` configuration section: named stores and their key prefix.
+//! The `cache` configuration section, which holds the named cache stores and their key prefix.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -10,20 +10,20 @@ use super::app::App;
 use super::{DriverSettings, Env};
 use crate::time::ExactDuration;
 
-/// The cache: any number of named stores, each using a built-in or registered driver.
+/// The named cache stores, each using a built-in or registered driver.
 ///
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
 /// | `default` | `CACHE_STORE` | `memory` |
-/// | `prefix` | `CACHE_PREFIX` | the app's name, as `my_app_cache_` |
-/// | `stores` | | `memory`, `database`, `redis`, `discard`, and `failover` over `database` then `memory` |
+/// | `prefix` | `CACHE_PREFIX` | The application's name as a slug, such as `my_app_cache_` |
+/// | `stores` | | `memory`, `database`, `redis`, `discard`, and a `failover` store that tries `database`, then `memory` |
 ///
-/// The `database` store reads `DB_CACHE_CONNECTION`, `DB_CACHE_TABLE`, `DB_CACHE_LOCK_CONNECTION`
-/// and `DB_CACHE_LOCK_TABLE`, and the `redis` store reads `REDIS_CACHE_CONNECTION` and
-/// `REDIS_CACHE_LOCK_CONNECTION`. Reading configuration opens no store.
+/// The `database` store reads `DB_CACHE_CONNECTION`, `DB_CACHE_TABLE`, `DB_CACHE_LOCK_CONNECTION`,
+/// and `DB_CACHE_LOCK_TABLE`. The `redis` store reads `REDIS_CACHE_CONNECTION` and
+/// `REDIS_CACHE_LOCK_CONNECTION`. Reading the configuration doesn't open any store.
 ///
-/// When `default` names no store, the application doesn't start. A store's name isn't part of its
-/// keys, so two stores that use one table share their values.
+/// When `default` doesn't name a configured store, the application doesn't start. A store's name
+/// isn't part of its keys, so two stores that use the same table share their values.
 ///
 /// ```
 /// use laravel::config::cache::{Cache, DatabaseStore};
@@ -33,16 +33,20 @@ use crate::time::ExactDuration;
 /// fn cache(env: &Env) -> Cache {
 ///     let mut cache = Cache::from_env(env);
 ///
-///     cache.add_store("reports", DatabaseStore::new().connection("reporting").table("report_cache"));
+///     cache.add_store(
+///         "reports",
+///         DatabaseStore::new().connection("reporting").table("report_cache"),
+///     );
 ///
 ///     cache
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cache {
-    /// The name of the store the `laravel::cache` helpers use unless you name another.
+    /// The name of the store that the `laravel::cache` helpers use when you don't name one.
     pub default: String,
-    /// Prepended to every key, so applications sharing a store don't collide.
+    /// The prefix added to every key, so applications that share a store don't overwrite each
+    /// other's values.
     pub prefix: String,
     /// The stores, by name.
     pub stores: BTreeMap<String, StoreConfig>,
@@ -67,7 +71,7 @@ impl Default for Cache {
 }
 
 impl Cache {
-    /// Reads the section from the environment, over its defaults.
+    /// Reads the section from the environment, starting from its defaults.
     pub fn from_env(env: &Env) -> Self {
         let mut cache = Self::default();
         cache.default = env.get("CACHE_STORE").unwrap_or(cache.default);
@@ -97,28 +101,33 @@ impl Cache {
     }
 }
 
-/// How a named store keeps its values.
+/// Where a named store keeps its values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StoreConfig {
-    /// In the application's memory, for as long as the application runs. Each
+    /// Keeps values in the application's memory for as long as the application runs. Each
     /// application has its own memory store, so tests never share cached values.
     Memory,
-    /// In a database table, which the application creates with the cache table schema.
+    /// Keeps values in a database table. The application creates the table with the cache table
+    /// schema.
     Database(DatabaseStore),
-    /// In Redis, through a named Redis connection. Needs the `redis` feature. Without it, every
-    /// operation on the store fails, so a failover store moves on to its next store.
+    /// Keeps values in Redis, through a named Redis connection. Needs the `redis` feature. Without
+    /// the feature, every operation on the store fails, so a failover store moves on to its next
+    /// store.
     Redis(RedisStore),
-    /// Nowhere: every read misses. Use it to turn caching off.
+    /// Keeps nothing, so every read misses. Use it to turn caching off.
     Discard,
-    /// In the first of several other stores that works. See [`StoreConfig::failover`].
+    /// Keeps values in the first of several other stores that works. To learn more, read
+    /// [`StoreConfig::failover`].
     Failover(FailoverStore),
-    /// With a driver an application or package registered by name. See [`StoreConfig::custom`].
+    /// Keeps values with a driver that the application or a package registers by name. To learn
+    /// more, read [`StoreConfig::custom`].
     Custom(CustomStore),
 }
 
 impl StoreConfig {
-    /// A store using a driver registered with [`Drivers::extend`](crate::cache::Drivers::extend).
+    /// Returns a store that uses a driver registered with
+    /// [`Drivers::extend`](crate::cache::Drivers::extend).
     ///
     /// ```
     /// use laravel::config::cache::{Cache, StoreConfig};
@@ -127,7 +136,7 @@ impl StoreConfig {
     /// cache.add_store("dynamodb", StoreConfig::custom("dynamodb"));
     /// ```
     ///
-    /// When several stores use one driver differently, give each its own
+    /// When several stores use the same driver with different options, give each store its own
     /// [settings](CustomStore::settings).
     pub fn custom(driver: impl Into<String>) -> CustomStore {
         CustomStore {
@@ -136,19 +145,21 @@ impl StoreConfig {
         }
     }
 
-    /// A store using other stores, by name, in order. Each operation uses the first store that
-    /// doesn't fail, so the cache keeps working while one store is down.
+    /// Returns a store that uses the named stores in order. Each operation uses the first store
+    /// that doesn't fail, so the cache keeps working while one store is down.
     ///
     /// When a store fails, operations skip it for the next 10 seconds, then try it again. The last
     /// store is never skipped, and when every store fails, the operation returns the last store's
-    /// error. An error about the value, such as incrementing a value that isn't an integer, comes
-    /// back from the store that holds the value rather than failing over.
+    /// error. An error about the value itself, such as incrementing a value that isn't an integer,
+    /// doesn't fail over. The store that holds the value returns it.
     ///
-    /// Values aren't copied between stores. A value written to a later store during an outage is
-    /// hidden while the first store works, and can reappear during a later outage, even after it's
-    /// forgotten or flushed. Locks always use the first store, so while it's down, lock operations
-    /// return its error. Each name must be a configured store, and the stores can't lead back to
-    /// this one, or the application doesn't start.
+    /// The failover store doesn't copy values between stores. A value written to a later store
+    /// during an outage is hidden while the first store works. It can reappear during a later
+    /// outage, even after it's forgotten or flushed.
+    ///
+    /// Locks always use the first store, so while that store is down, lock operations return its
+    /// error. The application doesn't start unless each name is a configured store and none of
+    /// the stores leads back to this one.
     ///
     /// ```
     /// use laravel::config::cache::{Cache, StoreConfig};
@@ -162,7 +173,7 @@ impl StoreConfig {
         })
     }
 
-    /// The name of the driver that keeps the store's values.
+    /// Returns the name of the driver that keeps the store's values.
     #[must_use]
     pub fn driver(&self) -> &str {
         match self {
@@ -176,14 +187,17 @@ impl StoreConfig {
     }
 }
 
-/// A store using other stores, in order, with the `failover` driver. See [`StoreConfig::failover`].
+/// A store that uses other stores in order, with the `failover` driver.
+///
+/// [`StoreConfig::failover`] describes how the store chooses between them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailoverStore {
     /// The names of the stores to use, first to last.
     pub stores: Vec<String>,
 }
 
-/// A store using a driver that an application or package registered by name.
+/// A store that uses a driver the application or a package registers by name.
+///
 /// [`StoreConfig::custom`] returns one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomStore {
@@ -195,19 +209,23 @@ pub struct CustomStore {
 }
 
 impl CustomStore {
-    /// Gives the store settings of the driver's own type, for a driver that several stores
-    /// use differently.
+    /// Gives the store settings of a type that the driver defines, for a driver that several
+    /// stores use with different options.
     ///
     /// ```
     /// use laravel::config::cache::{Cache, StoreConfig};
     ///
     /// #[derive(Debug)]
-    /// struct DynamoDbSettings { table: String }
+    /// struct DynamoDbSettings {
+    ///     table: String,
+    /// }
     ///
     /// let mut cache = Cache::default();
     /// cache.add_store(
     ///     "reports",
-    ///     StoreConfig::custom("dynamodb").settings(DynamoDbSettings { table: "reports".into() }),
+    ///     StoreConfig::custom("dynamodb").settings(DynamoDbSettings {
+    ///         table: "reports".into(),
+    ///     }),
     /// );
     /// ```
     #[must_use]
@@ -223,24 +241,27 @@ impl From<CustomStore> for StoreConfig {
     }
 }
 
-/// A store keeping values in a database table and locks in another, with the `database` driver.
+/// A store that keeps values in one database table and locks in another, with the `database`
+/// driver.
 ///
 /// Keys include the cache prefix and must fit the table's `key` column. Table names may contain
-/// only letters, digits, and underscores, optionally qualified by a schema. A store without a
-/// `connection` uses the default connection at the time of each operation, including a scoped
-/// default from [`db::using_connection`](crate::db::using_connection).
+/// only letters, digits, and underscores, and may be qualified by a schema. A store without a
+/// `connection` uses whichever connection is the default when each operation runs, including a
+/// scoped default from [`db::using_connection`](crate::db::using_connection).
 ///
 /// Inside a transaction on the store's connection, cache operations join the transaction. A
-/// rollback discards their writes, and other processes see them only after the commit. A
+/// rollback discards their writes, and other processes see the writes only after the commit. A
 /// [memo](crate::cache::Repository::memo) doesn't roll back, so it can return a discarded value
-/// until its scope ends. Reads may use a read replica unless the connection is sticky, but `add`
-/// and counters read from the writer. On PostgreSQL and MySQL, locks stay outside any transaction,
-/// so other processes see them at once and a rollback doesn't release them. On SQLite, which allows
-/// one writer, a lock joins the transaction.
+/// until its scope ends.
 ///
-/// The store prunes expired values and locks in the background after a write, at most once per
-/// [`prune_every`](Self::prune_every) interval. Requests never wait for the prune. A failed prune
-/// logs a warning and runs again later.
+/// Reads may use a read replica unless the connection is sticky, but `add` and counters always
+/// read from the writer. On PostgreSQL and MySQL, locks stay outside any transaction, so other
+/// processes see them at once and a rollback doesn't release them. SQLite allows only one
+/// writer, so on SQLite a lock joins the transaction.
+///
+/// After a write, the store deletes expired values and locks in the background, at most once per
+/// [`prune_every`](Self::prune_every) interval. Requests never wait for this pruning. If pruning
+/// fails, the store logs a warning and tries again later.
 ///
 /// ```
 /// use laravel::config::cache::DatabaseStore;
@@ -249,21 +270,22 @@ impl From<CustomStore> for StoreConfig {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DatabaseStore {
-    /// The database connection's name, or `None` for the default connection.
+    /// The name of the database connection, or `None` for the default connection.
     pub connection: Option<String>,
-    /// The table, optionally qualified by its schema, as `cache.entries`.
+    /// The table for values, optionally qualified by its schema, such as `cache.entries`.
     pub table: String,
-    /// The database connection for locks, or `None` for the store's connection.
+    /// The database connection for locks, or `None` to use the store's connection.
     pub lock_connection: Option<String>,
     /// The table for locks, optionally qualified by its schema.
     pub lock_table: String,
-    /// How often the store deletes expired values and locks in the background, or `None` to
-    /// never delete them automatically. Defaults to an hour.
+    /// How often the store deletes expired values and locks in the background, or `None` to never
+    /// delete them automatically. The default is one hour.
     pub prune_every: Option<ExactDuration>,
 }
 
 impl DatabaseStore {
-    /// A store using the default database connection, the `cache` table and the `cache_locks` table.
+    /// Returns a store that uses the default database connection, the `cache` table, and the
+    /// `cache_locks` table.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -275,8 +297,9 @@ impl DatabaseStore {
         }
     }
 
-    /// A store using `DB_CACHE_CONNECTION`, `DB_CACHE_TABLE`, `DB_CACHE_LOCK_CONNECTION` and
-    /// `DB_CACHE_LOCK_TABLE`, when they're set.
+    /// Returns a store that reads `DB_CACHE_CONNECTION`, `DB_CACHE_TABLE`,
+    /// `DB_CACHE_LOCK_CONNECTION`, and `DB_CACHE_LOCK_TABLE`. A variable that isn't set keeps the
+    /// default from [`DatabaseStore::new`].
     pub fn from_env(env: &Env) -> Self {
         let store = Self::new();
 
@@ -289,38 +312,38 @@ impl DatabaseStore {
         }
     }
 
-    /// Uses a named database connection rather than the default one.
+    /// Sets the named database connection to use instead of the default connection.
     #[must_use]
     pub fn connection(mut self, name: impl Into<String>) -> Self {
         self.connection = Some(name.into());
         self
     }
 
-    /// Uses another table, optionally qualified by its schema.
+    /// Sets the table for values, optionally qualified by its schema.
     #[must_use]
     pub fn table(mut self, table: impl Into<String>) -> Self {
         self.table = table.into();
         self
     }
 
-    /// Keeps locks on a named database connection rather than the store's.
+    /// Sets the named database connection for locks, instead of the store's connection.
     #[must_use]
     pub fn lock_connection(mut self, name: impl Into<String>) -> Self {
         self.lock_connection = Some(name.into());
         self
     }
 
-    /// Keeps locks in another table.
+    /// Sets the table for locks, optionally qualified by its schema.
     #[must_use]
     pub fn lock_table(mut self, table: impl Into<String>) -> Self {
         self.lock_table = table.into();
         self
     }
 
-    /// Deletes expired values and locks in the background at most this often, such as
-    /// `30.minutes()` with [`ToSpan`](crate::time::ToSpan) in scope. The processes sharing the
-    /// tables prune once per interval between them. After one process prunes, the others skip
-    /// pruning until the interval passes. A zero interval turns pruning off.
+    /// Sets how often, at most, the store deletes expired values and locks in the background,
+    /// such as `30.minutes()` with [`ToSpan`](crate::time::ToSpan) in scope. All the processes
+    /// that share the tables prune once per interval between them. After one process prunes, the
+    /// others skip pruning until the interval passes. A zero interval turns pruning off.
     ///
     /// ```
     /// use laravel::config::cache::DatabaseStore;
@@ -335,8 +358,8 @@ impl DatabaseStore {
         self
     }
 
-    /// Turns off deleting expired values and locks in the background. Run `cache:prune` yourself,
-    /// such as from the scheduler, to delete them.
+    /// Turns off deleting expired values and locks in the background. To delete them, run the
+    /// `cache:prune` command yourself, such as from the scheduler.
     #[must_use]
     pub const fn without_pruning(mut self) -> Self {
         self.prune_every = None;
@@ -356,11 +379,12 @@ impl From<DatabaseStore> for StoreConfig {
     }
 }
 
-/// A store keeping values and locks in Redis, with the `redis` driver.
+/// A store that keeps values and locks in Redis, with the `redis` driver.
 ///
-/// Flushing the store runs `FLUSHDB` on its connection's database, which removes every key in it.
-/// Keep locks on another connection's database, as the default does, so flushing keeps them.
-/// When both connections use one database, a value and a lock with the same name are one key.
+/// Flushing the store runs `FLUSHDB` on its connection's database, which removes every key in
+/// that database. Keep locks on a connection that uses another database, as the default does, so
+/// flushing the store keeps them. When both connections use the same database, a value and a
+/// lock with the same name share one key.
 ///
 /// ```
 /// use laravel::config::cache::RedisStore;
@@ -369,14 +393,15 @@ impl From<DatabaseStore> for StoreConfig {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedisStore {
-    /// The Redis connection's name, `cache` by default.
+    /// The name of the Redis connection for values. The default is `cache`.
     pub connection: String,
-    /// The Redis connection for locks, `default` by default.
+    /// The name of the Redis connection for locks. The default is `default`.
     pub lock_connection: String,
 }
 
 impl RedisStore {
-    /// A store using the `cache` Redis connection, with locks on the `default` connection.
+    /// Returns a store that uses the `cache` Redis connection, with locks on the `default`
+    /// connection.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -385,7 +410,8 @@ impl RedisStore {
         }
     }
 
-    /// A store using `REDIS_CACHE_CONNECTION` and `REDIS_CACHE_LOCK_CONNECTION`, when they're set.
+    /// Returns a store that reads `REDIS_CACHE_CONNECTION` and `REDIS_CACHE_LOCK_CONNECTION`. A
+    /// variable that isn't set keeps the default from [`RedisStore::new`].
     pub fn from_env(env: &Env) -> Self {
         let store = Self::new();
 
@@ -395,14 +421,14 @@ impl RedisStore {
         }
     }
 
-    /// Uses another Redis connection.
+    /// Sets the Redis connection for values.
     #[must_use]
     pub fn connection(mut self, name: impl Into<String>) -> Self {
         self.connection = name.into();
         self
     }
 
-    /// Keeps locks on another Redis connection.
+    /// Sets the Redis connection for locks.
     #[must_use]
     pub fn lock_connection(mut self, name: impl Into<String>) -> Self {
         self.lock_connection = name.into();

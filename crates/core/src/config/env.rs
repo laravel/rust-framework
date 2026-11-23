@@ -4,8 +4,10 @@ use std::path::Path;
 use std::str::FromStr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-/// The environment variables configuration is read from: the process's,
-/// after loading `.env`, or a fixed set, for tests.
+/// The environment variables that configuration is read from.
+///
+/// [`Env::from_process`] reads the process's environment along with `.env`. In tests, build an
+/// `Env` from a fixed set of variables with [`Env::from_iter`]:
 ///
 /// ```
 /// use laravel::config::Env;
@@ -17,11 +19,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 /// assert!(env.validate().is_err());
 /// ```
 ///
-/// A value that's set but invalid doesn't fail where it's read. The read
-/// returns `None`, so a default can follow, and the `Env` records the problem.
-/// [`Env::validate`] then reports every problem at once. Applications
-/// validate once their config files have run, so a typo stops the
-/// application at startup instead of quietly using the default.
+/// Reading a variable that's set to an invalid value doesn't fail at that point. The read
+/// returns `None`, so a default can follow, and the `Env` records the problem. Later,
+/// [`Env::validate`] reports every recorded problem at once. The application validates its
+/// `Env` after its config files have run, so a typo stops the application at startup instead of
+/// leaving the default in place without a warning.
 #[derive(Default)]
 pub struct Env {
     vars: HashMap<String, String>,
@@ -49,18 +51,17 @@ impl fmt::Debug for Problems {
 }
 
 impl Env {
-    /// Returns the process's environment, with the variables that `.env` in
-    /// the working directory sets. Variables already set in the process take
-    /// precedence over `.env`.
+    /// Returns the process's environment, plus the variables that the `.env` file in the working
+    /// directory sets. A variable already set in the process takes precedence over `.env`.
     ///
-    /// A `.env` that can't be read or has a mistake loads nothing, and
-    /// [`Env::validate`] reports the problem.
+    /// If `.env` can't be read or contains a syntax error, `from_process` loads none of its
+    /// variables, and [`Env::validate`] reports the problem.
     ///
-    /// [`Application::run`](crate::Application::run) loads `.env` into the
-    /// process's environment too, so libraries that read the process's
-    /// environment directly see the variables. `from_process` leaves the
-    /// process's environment unchanged, so applications created in tests
-    /// leave the environment they share alone.
+    /// `from_process` leaves the process's environment unchanged, so applications created in
+    /// tests don't change the environment that they share.
+    /// [`Application::run`](crate::Application::run) does load `.env` into the process's
+    /// environment, so libraries that read the process's environment directly see the
+    /// variables.
     #[must_use]
     pub fn from_process() -> Self {
         Self::from_process_and(Path::new(".env"))
@@ -95,25 +96,24 @@ impl Env {
         std::mem::take(&mut self.dotenv)
     }
 
-    /// Returns a variable parsed into `T`, or `None` when it's missing, empty,
-    /// or invalid, so a default can follow:
+    /// Returns a variable parsed into `T`, or `None` when the variable is missing, empty, or
+    /// invalid, so a default can follow:
     ///
     /// ```
     /// # let env = laravel::config::Env::default();
     /// let lifetime: u64 = env.get("SESSION_LIFETIME").unwrap_or(120);
     /// ```
     ///
-    /// `null`, `empty`, `(null)`, and `(empty)`, in any case, count as no
-    /// value, so `SESSION_DOMAIN=null` is no domain.
+    /// The values `null`, `empty`, `(null)`, and `(empty)`, in any letter case, count as no
+    /// value. For example, `SESSION_DOMAIN=null` sets no domain.
     ///
-    /// `get` removes matching quotes around a value, as `.env` does, so
-    /// `APP_NAME="My App"` is `My App` even where a tool such as
-    /// `docker run --env-file` passes the quotes along.
+    /// `get` removes a matching pair of quotes around a value, as `.env` parsing does. So
+    /// `APP_NAME="My App"` reads as `My App`, even when a tool such as `docker run --env-file`
+    /// passes the quotes along.
     ///
-    /// Booleans accept `true`, `(true)`, `1`, `on`, and `yes`, and `false`,
-    /// `(false)`, `0`, `off`, and `no`, all in any case. A value that isn't
-    /// valid for the type is `None` too, and the `Env` records it for
-    /// [`Env::validate`].
+    /// A boolean reads `true`, `(true)`, `1`, `on`, and `yes` as `true`, and `false`, `(false)`,
+    /// `0`, `off`, and `no` as `false`, in any letter case. When a value isn't valid for `T`,
+    /// `get` returns `None` and the `Env` records the problem for [`Env::validate`].
     pub fn get<T>(&self, key: &str) -> Option<T>
     where
         T: FromStr,
@@ -142,10 +142,10 @@ impl Env {
     /// assert!(error.to_string().contains("`STRIPE_KEY` is required, but isn't set"));
     /// ```
     ///
-    /// `require` records a missing value for [`Env::validate`], as `get`
-    /// records an invalid one, so the application refuses to start and lists
-    /// the variable with every other problem. Until then, `require` returns
-    /// the type's default.
+    /// When the variable is missing, `require` records the problem for [`Env::validate`], in the
+    /// same list where [`get`](Env::get) records invalid values. The application then refuses to
+    /// start and lists the variable with every other problem. Until validation runs, `require`
+    /// returns `T`'s default for a missing or invalid variable.
     pub fn require<T>(&self, key: &str) -> T
     where
         T: FromStr + Default,
@@ -162,10 +162,9 @@ impl Env {
     ///
     /// # Errors
     ///
-    /// Returns an [`InvalidEnv`] that lists every problem recorded so far: a
-    /// variable set to a value that isn't valid for the type it was read as,
-    /// a [required](Env::require) variable that isn't set, and a `.env` file
-    /// that can't be read.
+    /// Returns an [`InvalidEnv`] that lists every problem recorded so far. A problem is a
+    /// variable set to a value that isn't valid for the type it was read as, a
+    /// [required](Env::require) variable that isn't set, or a `.env` file that can't be read.
     pub fn validate(&self) -> Result<(), InvalidEnv> {
         let problems = self.problems();
 
@@ -235,10 +234,10 @@ impl fmt::Debug for Env {
     }
 }
 
-/// The error [`Env::validate`] returns: the variables that were invalid or
-/// required but missing, and any problem reading `.env`.
+/// The error that [`Env::validate`] returns.
 ///
-/// Its `Display` lists one problem per line.
+/// `InvalidEnv` lists every variable that was invalid or required but missing, and any problem
+/// reading `.env`. Its `Display` output shows one problem per line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidEnv {
     problems: Vec<String>,

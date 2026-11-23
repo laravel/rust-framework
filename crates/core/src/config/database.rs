@@ -1,4 +1,5 @@
-//! The `database` configuration section: named connections and their pool settings.
+//! The `database` configuration section, which holds the named database connections and their
+//! pool settings.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -9,14 +10,14 @@ use jiff::ZonedDateTimeArithmetic;
 use super::Env;
 use crate::time::ExactDuration;
 
-/// The database: any number of named connections, each to SQLite, PostgreSQL or MySQL.
+/// The named database connections, each to SQLite, PostgreSQL, MySQL, or MariaDB.
 ///
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
 /// | `default` | `DB_CONNECTION` | `postgres` |
-/// | `connections` | `DATABASE_URL`, `DB_MAX_CONNECTIONS`, and `DB_TIME_PRECISION`, for the default connection | none |
+/// | `connections` | `DATABASE_URL`, `DB_MAX_CONNECTIONS`, and `DB_TIME_PRECISION` set up the default connection | None |
 ///
-/// Reading configuration opens no database.
+/// Reading the configuration doesn't open any database connection.
 ///
 /// ```
 /// use laravel::config::database::{ConnectionConfig, Database};
@@ -26,16 +27,19 @@ use crate::time::ExactDuration;
 /// fn database(env: &Env) -> Database {
 ///     let mut database = Database::from_env(env);
 ///
-///     database.add_connection("reporting", ConnectionConfig::new("sqlite://storage/app/reporting.sqlite?mode=rwc"));
+///     database.add_connection(
+///         "reporting",
+///         ConnectionConfig::new("sqlite://storage/app/reporting.sqlite?mode=rwc"),
+///     );
 ///
 ///     database
 /// }
 /// ```
 #[derive(Debug, Clone)]
 pub struct Database {
-    /// The name of the connection the `laravel::db` helpers use.
+    /// The name of the connection that the `laravel::db` helpers use.
     pub default: String,
-    /// The connections, by name.
+    /// The connections, keyed by name.
     pub connections: BTreeMap<String, ConnectionConfig>,
 }
 
@@ -49,7 +53,7 @@ impl Default for Database {
 }
 
 impl Database {
-    /// Reads the section from the environment, over its defaults.
+    /// Reads the section from the environment, starting from its defaults.
     pub fn from_env(env: &Env) -> Self {
         let mut database = Self::default();
         database.default = env.get("DB_CONNECTION").unwrap_or(database.default);
@@ -58,12 +62,15 @@ impl Database {
         database
     }
 
-    /// Points the default connection at `DATABASE_URL`, sizes its pool with `DB_MAX_CONNECTIONS`,
-    /// and sets its time precision with `DB_TIME_PRECISION`, when they're set, keeping the
-    /// connection's other settings. Without a default connection, `DATABASE_URL` defines one.
+    /// Applies the environment to the default connection.
     ///
-    /// [`from_env`](Self::from_env) applies it to the connections it starts with. Apply it again
-    /// after defining the default connection:
+    /// When they're set, `DATABASE_URL` sets the connection's URL, `DB_MAX_CONNECTIONS` sets its
+    /// pool size, and `DB_TIME_PRECISION` sets its time precision. The connection's other
+    /// settings stay as they are. When no default connection is defined, `DATABASE_URL` defines
+    /// one.
+    ///
+    /// [`from_env`](Self::from_env) calls `apply_env` on the connections it starts with. If you
+    /// define the default connection yourself, call `apply_env` again afterward:
     ///
     /// ```
     /// use laravel::config::database::{ConnectionConfig, Database};
@@ -74,7 +81,10 @@ impl Database {
     ///     let mut database = Database::from_env(env);
     ///
     ///     database
-    ///         .add_connection("postgres", ConnectionConfig::new("postgres://postgres@127.0.0.1/laravel"))
+    ///         .add_connection(
+    ///             "postgres",
+    ///             ConnectionConfig::new("postgres://postgres@127.0.0.1/laravel"),
+    ///         )
     ///         .apply_env(env);
     ///
     ///     database
@@ -110,7 +120,10 @@ impl Database {
     /// use laravel::config::database::{ConnectionConfig, Database};
     ///
     /// let mut database = Database::default();
-    /// database.add_connection("reporting", ConnectionConfig::new("sqlite://storage/app/reporting.sqlite?mode=rwc"));
+    /// database.add_connection(
+    ///     "reporting",
+    ///     ConnectionConfig::new("sqlite://storage/app/reporting.sqlite?mode=rwc"),
+    /// );
     /// ```
     pub fn add_connection(&mut self, name: impl Into<String>, connection: ConnectionConfig) -> &mut Self {
         self.connections.insert(name.into(), connection);
@@ -119,9 +132,11 @@ impl Database {
     }
 }
 
-/// A connection: what it connects to, the SQL that starts each session, and its pool settings.
+/// A database connection: what it connects to, the SQL that starts each session, and its pool
+/// settings.
 ///
-/// Debug output redacts the source, which may contain credentials, and the initialization SQL.
+/// The `Debug` output redacts the source, which may contain credentials, and the initialization
+/// SQL.
 ///
 /// ```
 /// use laravel::config::database::ConnectionConfig;
@@ -131,48 +146,56 @@ impl Database {
 /// ```
 #[derive(Clone)]
 pub struct ConnectionConfig {
-    /// What the connection connects to: a URL, or `SQLx`'s typed options.
+    /// What the connection connects to, as a URL or as `SQLx`'s typed options.
     pub source: Source,
-    /// Trusted SQL run on every new physical connection, added with [`initialize`](Self::initialize).
+    /// Trusted SQL that runs on every new physical connection. Add it with
+    /// [`initialize`](Self::initialize).
     pub init_sql: Vec<sqlx::SqlStr>,
-    /// The most physical connections each host's pool opens. Defaults to 10. Use 1 for in-memory SQLite.
+    /// The most physical connections that each host's pool opens. The default is 10. Use 1 for
+    /// an in-memory SQLite database.
     pub max_connections: u32,
-    /// The fractional digits of seconds that times keep, from 0 for whole seconds to 6 for
-    /// microseconds, the default. Timestamps, date-times, and times are truncated to it before they
-    /// reach the database, and the schema builder's time columns use it unless they set their own
-    /// [`precision`](crate::db::schema::ColumnDefinition::precision).
+    /// The number of fractional digits of seconds that times keep, from 0 for whole seconds to 6
+    /// for microseconds. The default is 6. Timestamps, date-times, and times are truncated to this
+    /// precision before they reach the database. The schema builder's time columns use it too,
+    /// unless they set their own [`precision`](crate::db::schema::ColumnDefinition::precision).
     pub time_precision: u8,
-    /// How long acquiring a connection from each host's pool may take, including opening it. Defaults to 30 seconds.
+    /// How long acquiring a connection from each host's pool may take, including opening the
+    /// connection. The default is 30 seconds.
     pub acquire_timeout: ExactDuration,
-    /// How long an unused physical connection stays open. Defaults to 10 minutes.
+    /// How long an unused physical connection stays open. The default is 10 minutes.
     pub idle_timeout: Option<ExactDuration>,
-    /// How long the pool uses a physical connection before replacing it. Defaults to 30 minutes.
+    /// How long the pool uses a physical connection before replacing it. The default is 30
+    /// minutes.
     pub max_lifetime: Option<ExactDuration>,
-    /// Where writes go, instead of the connection's source.
+    /// Where writes go instead of the connection's source.
     pub write: Option<Endpoint>,
-    /// Where reads go. Without a reader, reads use the writer. A reader that can't connect returns an
-    /// error rather than falling back to the writer.
+    /// Where reads go. Without a reader, reads use the writer. When the reader can't connect, the
+    /// read returns an error instead of falling back to the writer.
     pub read: Option<Endpoint>,
-    /// Whether reads use the writer once the current request, command or scope has written. A read that
-    /// runs concurrently with a write may still use a reader, so await the write first.
+    /// Whether reads use the writer after the current request, command, or scope has written. A
+    /// read that runs concurrently with a write may still use a reader, so await the write first.
     pub sticky: bool,
 }
 
 impl ConnectionConfig {
-    /// Returns a connection to a URL. The URL is parsed, and the pool created, when the connection is
-    /// first used.
+    /// Returns a connection to a URL. The application parses the URL and creates the pool when the
+    /// connection is first used.
     pub fn new(url: impl Into<String>) -> Self {
         Self::from_source(Source::Url(url.into()))
     }
 
-    /// A SQLite connection using `SQLx`'s typed options.
+    /// Returns a SQLite connection that uses `SQLx`'s typed options.
     ///
     /// ```
     /// # #[cfg(feature = "database-sqlite")] {
     /// use laravel::config::database::ConnectionConfig;
     /// use laravel::db::sqlx::sqlite::SqliteConnectOptions;
     ///
-    /// let config = ConnectionConfig::sqlite(SqliteConnectOptions::new().filename("app.sqlite").create_if_missing(true));
+    /// let options = SqliteConnectOptions::new()
+    ///     .filename("app.sqlite")
+    ///     .create_if_missing(true);
+    ///
+    /// let config = ConnectionConfig::sqlite(options);
     /// # }
     /// ```
     #[cfg(feature = "database-sqlite")]
@@ -181,14 +204,16 @@ impl ConnectionConfig {
         Self::from_source(Source::Sqlite(options))
     }
 
-    /// A PostgreSQL connection using `SQLx`'s typed options.
+    /// Returns a PostgreSQL connection that uses `SQLx`'s typed options.
     ///
     /// ```
     /// # #[cfg(feature = "database-postgres")] {
     /// use laravel::config::database::ConnectionConfig;
     /// use laravel::db::sqlx::postgres::PgConnectOptions;
     ///
-    /// let config = ConnectionConfig::postgres(PgConnectOptions::new().host("localhost").database("app"));
+    /// let options = PgConnectOptions::new().host("localhost").database("app");
+    ///
+    /// let config = ConnectionConfig::postgres(options);
     /// # }
     /// ```
     #[cfg(feature = "database-postgres")]
@@ -197,14 +222,17 @@ impl ConnectionConfig {
         Self::from_source(Source::Postgres(options))
     }
 
-    /// A MySQL connection using `SQLx`'s typed options. Use [`Self::mariadb`] for MariaDB.
+    /// Returns a MySQL connection that uses `SQLx`'s typed options. For MariaDB, use
+    /// [`Self::mariadb`].
     ///
     /// ```
     /// # #[cfg(feature = "database-mysql")] {
     /// use laravel::config::database::ConnectionConfig;
     /// use laravel::db::sqlx::mysql::MySqlConnectOptions;
     ///
-    /// let config = ConnectionConfig::mysql(MySqlConnectOptions::new().host("localhost").database("app"));
+    /// let options = MySqlConnectOptions::new().host("localhost").database("app");
+    ///
+    /// let config = ConnectionConfig::mysql(options);
     /// # }
     /// ```
     #[cfg(feature = "database-mysql")]
@@ -213,14 +241,16 @@ impl ConnectionConfig {
         Self::from_source(Source::MySql(options))
     }
 
-    /// A MariaDB connection using `SQLx`'s MySQL options, which MariaDB shares.
+    /// Returns a MariaDB connection that uses `SQLx`'s MySQL options, which MariaDB shares.
     ///
     /// ```
     /// # #[cfg(feature = "database-mysql")] {
     /// use laravel::config::database::ConnectionConfig;
     /// use laravel::db::sqlx::mysql::MySqlConnectOptions;
     ///
-    /// let config = ConnectionConfig::mariadb(MySqlConnectOptions::new().host("localhost").database("app"));
+    /// let options = MySqlConnectOptions::new().host("localhost").database("app");
+    ///
+    /// let config = ConnectionConfig::mariadb(options);
     /// # }
     /// ```
     #[cfg(feature = "database-mysql")]
@@ -246,15 +276,16 @@ impl ConnectionConfig {
 
     /// Runs trusted SQL on every new physical connection, after the SQL added before it.
     ///
-    /// The SQL runs when a connection opens, including one replacing a lost connection, not on each
-    /// checkout. The pool discards a connection whose initialization fails and opens another within
-    /// the acquire timeout. SQL that isn't a literal needs `sqlx::AssertSqlSafe`. Never build that
-    /// SQL from user input.
+    /// The SQL runs each time a connection opens, including a connection that replaces a lost
+    /// one, but not each time the pool hands out a connection. When initialization fails, the pool
+    /// discards the connection and opens another within the acquire timeout. SQL that isn't a
+    /// string literal needs `sqlx::AssertSqlSafe`. Never build that SQL from user input.
     ///
     /// ```
     /// use laravel::config::database::ConnectionConfig;
     ///
-    /// let config = ConnectionConfig::new("sqlite::memory:").initialize("PRAGMA foreign_keys = ON");
+    /// let config = ConnectionConfig::new("sqlite::memory:")
+    ///     .initialize("PRAGMA foreign_keys = ON");
     /// ```
     #[must_use]
     pub fn initialize(mut self, sql: impl sqlx::SqlSafeStr) -> Self {
@@ -263,8 +294,8 @@ impl ConnectionConfig {
         self
     }
 
-    /// Sets how long acquiring a connection may take, including opening it, such as `5.seconds()`,
-    /// instead of 30 seconds.
+    /// Sets how long acquiring a connection may take, including opening the connection, such as
+    /// `5.seconds()`. The default is 30 seconds.
     ///
     /// ```
     /// use laravel::config::database::ConnectionConfig;
@@ -285,8 +316,8 @@ impl ConnectionConfig {
         self
     }
 
-    /// Sets how long an unused connection stays open, such as `5.minutes()`, instead of 10 minutes.
-    /// To keep unused connections open, set the `idle_timeout` field to `None`.
+    /// Sets how long an unused connection stays open, such as `5.minutes()`. The default is 10
+    /// minutes. To keep unused connections open, set the `idle_timeout` field to `None`.
     #[must_use]
     pub fn idle_timeout(mut self, timeout: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.idle_timeout = Some(crate::clock::exact_duration(timeout).into());
@@ -294,8 +325,9 @@ impl ConnectionConfig {
         self
     }
 
-    /// Sets how long the pool uses a connection before replacing it, such as `60.minutes()`, instead
-    /// of 30 minutes. To keep connections until they fail, set the `max_lifetime` field to `None`.
+    /// Sets how long the pool uses a connection before replacing it, such as `60.minutes()`. The
+    /// default is 30 minutes. To keep connections until they fail, set the `max_lifetime` field to
+    /// `None`.
     #[must_use]
     pub fn max_lifetime(mut self, lifetime: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.max_lifetime = Some(crate::clock::exact_duration(lifetime).into());
@@ -303,7 +335,7 @@ impl ConnectionConfig {
         self
     }
 
-    /// Sets the maximum number of open connections in the pool, instead of 10.
+    /// Sets the maximum number of open connections in each host's pool. The default is 10.
     ///
     /// ```
     /// use laravel::config::database::ConnectionConfig;
@@ -319,8 +351,8 @@ impl ConnectionConfig {
         self
     }
 
-    /// Sets the fractional digits of seconds that times keep, from 0 for whole seconds to 6 for
-    /// microseconds, instead of 6.
+    /// Sets the number of fractional digits of seconds that times keep, from 0 for whole seconds
+    /// to 6 for microseconds. The default is 6.
     ///
     /// ```
     /// use laravel::config::database::ConnectionConfig;
@@ -336,7 +368,7 @@ impl ConnectionConfig {
         self
     }
 
-    /// Routes write queries to `endpoint` instead of the connection's primary source.
+    /// Sends write queries to `endpoint` instead of the connection's source.
     #[must_use]
     pub fn write(mut self, endpoint: Endpoint) -> Self {
         self.write = Some(endpoint);
@@ -344,7 +376,7 @@ impl ConnectionConfig {
         self
     }
 
-    /// Routes read queries to `endpoint`, such as a pool of read replicas.
+    /// Sends read queries to `endpoint`, such as a set of read replicas.
     ///
     /// ```
     /// use laravel::config::database::{ConnectionConfig, Endpoint};
@@ -363,8 +395,8 @@ impl ConnectionConfig {
         self
     }
 
-    /// Routes subsequent reads in the same request, command, or scope to the writer once it has
-    /// written to this connection.
+    /// Sets whether later reads in the same request, command, or scope go to the writer after
+    /// that request, command, or scope has written to this connection.
     #[must_use]
     pub const fn sticky(mut self, sticky: bool) -> Self {
         self.sticky = sticky;
@@ -390,13 +422,13 @@ impl fmt::Debug for ConnectionConfig {
     }
 }
 
-/// What a connection connects to: a URL, or `SQLx`'s typed options for one driver.
+/// What a connection connects to, as a URL or as `SQLx`'s typed options for one driver.
 ///
-/// A URL's scheme selects its driver: `sqlite:`, `postgres://` or `postgresql://`, `mysql://`, and
-/// `mariadb://`. MySQL and MariaDB share a driver but not every statement, so the scheme also tells
-/// the query and schema builders which of the two they write SQL for. SQLite paths, including typed
-/// options' filenames, are relative to the application's base path. Variants for typed options need
-/// their driver's feature.
+/// A URL's scheme selects its driver: `sqlite:`, `postgres://` or `postgresql://`, `mysql://`, or
+/// `mariadb://`. MySQL and MariaDB share a driver but not every statement, so the scheme also
+/// tells the query and schema builders which of the two to write SQL for. SQLite paths, including
+/// the filenames in typed options, are relative to the application's base path. Each typed
+/// options variant needs its driver's Cargo feature.
 ///
 /// ```
 /// use laravel::config::database::{ConnectionConfig, Source};
@@ -413,13 +445,13 @@ impl fmt::Debug for ConnectionConfig {
 pub enum Source {
     /// A URL, such as `postgres://app:secret@localhost/app`, including any credentials.
     Url(String),
-    /// `SQLx`'s typed SQLite options: the file, pragmas and connection settings.
+    /// `SQLx`'s typed SQLite options, such as the file, pragmas, and connection settings.
     #[cfg(feature = "database-sqlite")]
     Sqlite(sqlx::sqlite::SqliteConnectOptions),
-    /// `SQLx`'s typed PostgreSQL options: credentials, TLS and startup settings.
+    /// `SQLx`'s typed PostgreSQL options, such as credentials, TLS, and startup settings.
     #[cfg(feature = "database-postgres")]
     Postgres(sqlx::postgres::PgConnectOptions),
-    /// `SQLx`'s typed MySQL options: credentials, TLS, charset and connection settings.
+    /// `SQLx`'s typed MySQL options, such as credentials, TLS, charset, and connection settings.
     #[cfg(feature = "database-mysql")]
     MySql(sqlx::mysql::MySqlConnectOptions),
     /// `SQLx`'s typed MySQL options for a MariaDB server.
@@ -458,11 +490,12 @@ impl fmt::Debug for Source {
     }
 }
 
-/// Where one side of a connection, its reads or its writes, connects instead of the connection's source.
+/// Where a connection's reads or writes go instead of the connection's source.
 ///
-/// `url` replaces the source, and `hosts` replaces its host, keeping its credentials, database and
-/// options. Either can be used alone. With both, the hosts replace the URL's host. Both sides share
-/// the connection's pool settings and initialization SQL.
+/// The `url` field replaces the source. The `hosts` field replaces the source's host, and keeps
+/// its credentials, database, and options. You may set either field alone. When you set both, the
+/// hosts replace the URL's host. Reads and writes share the connection's pool settings and
+/// initialization SQL.
 ///
 /// ```
 /// use laravel::config::database::{ConnectionConfig, Endpoint};
@@ -475,12 +508,12 @@ impl fmt::Debug for Source {
 pub struct Endpoint {
     /// A URL to connect to instead of the connection's source.
     pub url: Option<String>,
-    /// PostgreSQL or MySQL hosts to connect to instead of the source's, tried in random order.
+    /// PostgreSQL or MySQL hosts to connect to instead of the source's host, tried in random order.
     pub hosts: Vec<String>,
 }
 
 impl Endpoint {
-    /// Returns an endpoint that connects to another URL, such as one with different credentials.
+    /// Returns an endpoint that connects to another URL, such as a URL with different credentials.
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: Some(url.into()),
@@ -488,7 +521,8 @@ impl Endpoint {
         }
     }
 
-    /// Returns an endpoint that connects to other hosts, keeping the source's credentials, database and options.
+    /// Returns an endpoint that connects to other hosts, and keeps the source's credentials,
+    /// database, and options.
     pub fn hosts(hosts: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self {
             url: None,
