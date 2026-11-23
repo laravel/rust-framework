@@ -66,7 +66,7 @@ impl Email {
         crate::crypt::encrypt(Sealed(self))
     }
 
-    /// Decrypt an email that [`encrypt`](Self::encrypt) sealed, with the current or a previous key.
+    /// Decrypt an email that [`encrypt`](Self::encrypt) sealed, using the current key or a previous key.
     #[doc(hidden)]
     pub fn decrypt(payload: &str) -> Result<Self> {
         #[derive(Deserialize)]
@@ -82,25 +82,25 @@ impl Email {
         &self.id
     }
 
-    /// The sender.
+    /// The email's sender.
     #[must_use]
     pub const fn from(&self) -> &Address {
         &self.from
     }
 
-    /// The addresses replies go to.
+    /// The addresses that receive replies to the email.
     #[must_use]
     pub fn reply_to(&self) -> &[Address] {
         &self.reply_to
     }
 
-    /// The recipients.
+    /// The recipients in the `To` header.
     #[must_use]
     pub fn to(&self) -> &[Address] {
         &self.to
     }
 
-    /// The carbon copy recipients.
+    /// The recipients in the `Cc` header.
     #[must_use]
     pub fn cc(&self) -> &[Address] {
         &self.cc
@@ -167,22 +167,28 @@ impl Email {
         })
     }
 
-    /// Whether this address is among the recipients, ignoring case. A domain such as
-    /// `bücher.de` matches in either form, as `xn--bcher-kva.de` too.
+    /// Whether this address is one of the `To` recipients, ignoring case.
+    ///
+    /// An internationalized domain matches in either form, so `bücher.de` also matches
+    /// `xn--bcher-kva.de`.
     #[must_use]
     pub fn has_to(&self, email: &str) -> bool {
         contains(&self.to, email)
     }
 
-    /// Whether this address is among the carbon copy recipients, ignoring case. A domain such as
-    /// `bücher.de` matches in either form, as `xn--bcher-kva.de` too.
+    /// Whether this address is one of the `Cc` recipients, ignoring case.
+    ///
+    /// An internationalized domain matches in either form, so `bücher.de` also matches
+    /// `xn--bcher-kva.de`.
     #[must_use]
     pub fn has_cc(&self, email: &str) -> bool {
         contains(&self.cc, email)
     }
 
-    /// Whether this address is among the blind carbon copy recipients, ignoring case. A domain
-    /// such as `bücher.de` matches in either form, as `xn--bcher-kva.de` too.
+    /// Whether this address is one of the blind carbon copy recipients, ignoring case.
+    ///
+    /// An internationalized domain matches in either form, so `bücher.de` also matches
+    /// `xn--bcher-kva.de`.
     #[must_use]
     pub fn has_bcc(&self, email: &str) -> bool {
         contains(&self.bcc, email)
@@ -195,10 +201,10 @@ impl Email {
     /// The email as an RFC 5322 message, for transports that send raw MIME, such as SMTP.
     ///
     /// The message has no `Bcc` header, so pass [`bcc`](Self::bcc) to the transport's envelope.
-    /// Inline images go in a `multipart/related` part with the HTML, or are attached as files when
-    /// the email has no HTML. URL attachments are downloaded with the HTTP client, and count toward
-    /// the 25 MiB that the email's attachments may hold together. The `Message-ID` is the email's
-    /// ID at the sender's domain, so it stays the same across retries.
+    /// Inline images go in a `multipart/related` part with the HTML. When the email has no HTML,
+    /// they become ordinary attachments. The HTTP client downloads URL attachments, and their
+    /// size counts toward the 25 MiB limit for all of the email's attachments together. The
+    /// `Message-ID` is the email's ID at the sender's domain, so it stays the same across retries.
     ///
     /// # Errors
     ///
@@ -326,15 +332,17 @@ pub struct SentMessage {
 }
 
 impl SentMessage {
-    /// Report a sent email with the provider's message ID. Use `SentMessage::default()` when the
-    /// provider returns none.
+    /// Report a sent email with the provider's message ID.
+    ///
+    /// Use `SentMessage::default()` when the provider returns no ID.
     pub fn new(id: impl Into<String>) -> Self {
         Self { id: Some(id.into()) }
     }
 
-    /// The provider's message ID, such as Resend's email ID or SES's `MessageId`. It's `None` when
-    /// the provider returned none, for the `log` mailer, and for a send that [`fake`](super::fake)
-    /// recorded.
+    /// The provider's message ID, such as Resend's email ID or SES's `MessageId`.
+    ///
+    /// Returns `None` when the provider returned no ID, for the `log` mailer, and for a send that
+    /// [`fake`](super::fake) recorded.
     #[must_use]
     pub fn id(&self) -> Option<&str> {
         self.id.as_deref()

@@ -5,8 +5,10 @@ use serde_json::{Map, Value};
 use super::blocks::{Block, ContextElement, Element, Elements, Image, Kind, Section};
 use super::text::IntoMarkdown;
 
-/// A Slack message: its text, the [Block Kit](https://docs.slack.dev/block-kit) blocks that lay
-/// it out, and options such as the thread it replies in.
+/// A Slack message, with its text and the [Block Kit](https://docs.slack.dev/block-kit) blocks
+/// that lay it out.
+///
+/// A message also holds options, such as the thread it replies in.
 ///
 /// ```
 /// use laravel::slack::{self, Button, Message, Section};
@@ -19,13 +21,15 @@ use super::text::IntoMarkdown;
 ///     .context(["Sent by Forge"]);
 /// ```
 ///
-/// Slack shows the text in notifications and reads it to screen readers, so it should say what
-/// the blocks say. Markdown text, such as the message's text and a section's, is escaped unless
-/// it's [`Markdown`](super::Markdown). Plain text, such as headers and button labels, isn't read
-/// as markup. The message serializes to the JSON that Slack's API takes.
+/// Slack shows the text in notifications and reads it to screen readers, so the text should say
+/// what the blocks say. Laravel escapes markdown text, such as the message's text and a section's
+/// text, unless it's [`Markdown`](super::Markdown). Slack doesn't read plain text, such as
+/// headers and button labels, as markup. The message serializes to the JSON that Slack's API
+/// takes.
 ///
 /// A send checks the message against Slack's limits, such as 50 blocks and 3,000 characters of
-/// section text, and fails with every problem it finds before it posts anything.
+/// section text. If the message breaks any limit, the send fails with every problem it found,
+/// before it posts anything.
 #[derive(Debug, Clone, Default)]
 pub struct Message {
     pub(super) text: String,
@@ -34,8 +38,9 @@ pub struct Message {
 }
 
 impl Message {
-    /// Create a message with this text, before any blocks. A message with empty text fails the
-    /// send.
+    /// Create a message with this text and no blocks.
+    ///
+    /// A message with empty text fails the send.
     pub fn new(text: impl IntoMarkdown) -> Self {
         Self {
             text: text.into_markdown().as_str().to_owned(),
@@ -50,71 +55,78 @@ impl Message {
         self
     }
 
-    /// Add a header block: large, bold, plain text, up to 150 characters.
+    /// Add a header block, which shows up to 150 characters of plain text in a large bold font.
     #[must_use]
     pub fn header(self, text: impl Into<String>) -> Self {
         self.block(Block(Kind::Header(text.into())))
     }
 
-    /// Add a section block: a [`Section`], or text for one.
+    /// Add a section block, from a [`Section`] or from the text for one.
     #[must_use]
     pub fn section(self, section: impl Into<Section>) -> Self {
         self.block(section.into())
     }
 
-    /// Add a divider: a line between blocks.
+    /// Add a divider, which draws a line between blocks.
     #[must_use]
     pub fn divider(self) -> Self {
         self.block(Block(Kind::Divider))
     }
 
-    /// Add an image block, from the image's public URL and its alternative text.
+    /// Add an image block from the image's public URL and its alternative text.
     #[must_use]
     pub fn image(self, url: impl Into<String>, alt_text: impl Into<String>) -> Self {
         self.block(Image::new(url, alt_text))
     }
 
-    /// Add a context block: small text and images, such as who sent the message. Text is
-    /// escaped unless it's [`Markdown`](super::Markdown). To mix text and images, pass a tuple,
-    /// as in `(Image::new(..), "Deployed by Taylor")`.
+    /// Add a context block, which shows small text and images, such as who sent the message.
+    ///
+    /// Laravel escapes the text unless it's [`Markdown`](super::Markdown). To mix text and images,
+    /// pass a tuple, as in `(Image::new(..), "Deployed by Taylor")`.
     #[must_use]
     pub fn context(self, elements: impl Elements<ContextElement>) -> Self {
         self.block(Block(Kind::Context(elements.into_elements())))
     }
 
-    /// Add an actions block: [buttons](super::Button) and menus side by side. To mix kinds,
-    /// pass a tuple, as in `(Button::link(..), Select::new(..))`.
+    /// Add an actions block, which shows [buttons](super::Button) and menus side by side.
+    ///
+    /// To mix buttons and menus, pass a tuple, as in `(Button::link(..), Select::new(..))`.
     #[must_use]
     pub fn actions(self, elements: impl Elements<Element>) -> Self {
         self.block(Block(Kind::Actions(elements.into_elements())))
     }
 
-    /// Reply in the thread of the message with this timestamp, its `ts`.
+    /// Reply in the thread of the message whose timestamp, or `ts`, is this value.
     #[must_use]
     pub fn thread(self, ts: impl Into<String>) -> Self {
         self.option("thread_ts", ts.into())
     }
 
-    /// Show a threaded reply in the channel too.
+    /// Show a threaded reply in the channel as well as in the thread.
     #[must_use]
     pub fn reply_broadcast(self) -> Self {
         self.option("reply_broadcast", true)
     }
 
-    /// Post under this name, rather than the app's. The app needs the `chat:write.customize`
-    /// scope, and webhooks ignore it.
+    /// Post under this name instead of the app's name.
+    ///
+    /// The app needs the `chat:write.customize` scope. Webhooks ignore this option.
     #[must_use]
     pub fn username(self, username: impl Into<String>) -> Self {
         self.option("username", username.into())
     }
 
-    /// Post with this emoji as the icon, as in `:rocket:`. Needs `chat:write.customize`.
+    /// Post with this emoji as the icon, as in `:rocket:`.
+    ///
+    /// The app needs the `chat:write.customize` scope.
     #[must_use]
     pub fn icon_emoji(self, emoji: impl Into<String>) -> Self {
         self.option("icon_emoji", emoji.into())
     }
 
-    /// Post with the image at this URL as the icon. Needs `chat:write.customize`.
+    /// Post with the image at this URL as the icon.
+    ///
+    /// The app needs the `chat:write.customize` scope.
     #[must_use]
     pub fn icon_url(self, url: impl Into<String>) -> Self {
         self.option("icon_url", url.into())
@@ -132,14 +144,15 @@ impl Message {
         self.option("unfurl_media", unfurl)
     }
 
-    /// The message's text, escaped.
+    /// The message's text, after escaping.
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// A link to Slack's Block Kit Builder that previews the message's blocks, for while you
-    /// design them, as in `dbg!(message.builder_url())`.
+    /// A link to Slack's Block Kit Builder that previews the message's blocks.
+    ///
+    /// Use it while you design a message, as in `dbg!(message.builder_url())`.
     #[must_use]
     pub fn builder_url(&self) -> String {
         let blocks: Vec<Value> = self.blocks.iter().map(Block::to_json).collect();

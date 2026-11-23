@@ -5,12 +5,14 @@ use serde_json::{Map, Value, json};
 use super::interaction::{Action, Encoded};
 use super::text::{IntoMarkdown, Text};
 
-/// One block of a [`Message`](super::Message): a section, header, divider, image, context, or
-/// actions block, or a block you write as JSON.
+/// One block of a [`Message`](super::Message).
 ///
-/// Messages add most blocks with their own methods, such as [`section`](super::Message::section).
-/// [`Message::block`](super::Message::block) adds any block, including JSON for blocks that have
-/// no builder, such as `rich_text`:
+/// A block is a section, header, divider, image, context, or actions block, or a block you write
+/// as JSON.
+///
+/// A message adds most blocks with its own methods, such as [`section`](super::Message::section).
+/// [`Message::block`](super::Message::block) adds any block, including a JSON block for a type
+/// that has no builder, such as `rich_text`:
 ///
 /// ```
 /// use laravel::slack::Message;
@@ -22,8 +24,8 @@ use super::text::{IntoMarkdown, Text};
 /// }));
 /// ```
 ///
-/// Laravel checks JSON blocks only for the limit on the number of blocks. A message read
-/// back from JSON, such as in a queue worker, holds every block as JSON.
+/// Laravel checks JSON blocks only against the limit on the number of blocks. When a message is
+/// read back from JSON, such as in a queue worker, it holds every block as JSON.
 #[derive(Debug, Clone)]
 pub struct Block(pub(super) Kind);
 
@@ -82,8 +84,9 @@ impl From<Value> for Block {
     }
 }
 
-/// A section block: markdown text, up to ten fields shown in two columns, and an optional
-/// accessory beside them.
+/// A section block, which shows markdown text and up to ten fields in two columns.
+///
+/// A section may also show an accessory, such as a button, beside its text.
 ///
 /// ```
 /// use laravel::slack::{Button, Section};
@@ -94,7 +97,7 @@ impl From<Value> for Block {
 ///     .accessory(Button::link("View", "https://forge.test/invoices/42"));
 /// ```
 ///
-/// Text and field values are escaped unless they're [`Markdown`](super::Markdown).
+/// Laravel escapes the text and field values unless they're [`Markdown`](super::Markdown).
 #[derive(Debug, Clone, Default)]
 pub struct Section {
     pub(super) text: Option<Text>,
@@ -103,7 +106,7 @@ pub struct Section {
 }
 
 impl Section {
-    /// A section with this text.
+    /// Create a section with this text.
     pub fn new(text: impl IntoMarkdown) -> Self {
         Self {
             text: Some(Text::markdown(text)),
@@ -111,7 +114,7 @@ impl Section {
         }
     }
 
-    /// Add a field: the label in bold, with the value under it.
+    /// Add a field, which shows the label in bold with the value under it.
     #[must_use]
     pub fn field(mut self, label: impl IntoMarkdown, value: impl IntoMarkdown) -> Self {
         let field = format!(
@@ -160,7 +163,7 @@ impl<T: IntoMarkdown> From<T> for Section {
     }
 }
 
-/// An image, as a block of its own or beside a section or context's text.
+/// An image, shown as a block of its own or beside the text of a section or context block.
 ///
 /// ```
 /// use laravel::slack::{Image, Message};
@@ -175,7 +178,7 @@ pub struct Image {
 }
 
 impl Image {
-    /// An image at this public URL, with alternative text for screen readers.
+    /// Create an image from its public URL and alternative text for screen readers.
     pub fn new(url: impl Into<String>, alt_text: impl Into<String>) -> Self {
         Self {
             url: url.into(),
@@ -184,7 +187,9 @@ impl Image {
         }
     }
 
-    /// Show a title above the image. Only an image block can have one.
+    /// Show a title above the image.
+    ///
+    /// Only an image block shows a title.
     #[must_use]
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = Some(title.into());
@@ -196,8 +201,9 @@ impl Image {
     }
 }
 
-/// One element of a context block: text, escaped unless it's [`Markdown`](super::Markdown),
-/// or an [`Image`].
+/// One element of a context block, either text or an [`Image`].
+///
+/// Laravel escapes the text unless it's [`Markdown`](super::Markdown).
 #[derive(Debug, Clone)]
 pub struct ContextElement(pub(super) Context);
 
@@ -228,10 +234,10 @@ impl From<Image> for ContextElement {
     }
 }
 
-/// A button, menu, or image, in an actions block or beside a section's text.
+/// A button, menu, or image in an actions block or beside a section's text.
 ///
 /// [`Button`], [`Select`], [`Overflow`], [`UsersSelect`], [`ConversationsSelect`], and
-/// [`Image`] convert into it. Only a section can show an image this way.
+/// [`Image`] convert into an `Element`. Only a section shows an image element.
 #[derive(Debug, Clone)]
 pub struct Element(pub(super) Control);
 
@@ -294,8 +300,10 @@ impl From<Image> for Element {
     }
 }
 
-/// Elements for a block: an array or `Vec` of one kind, as in `[Button::link(..), Button::link(..)]`,
-/// or a tuple that mixes kinds, as in `(Button::link(..), Select::new(..))`.
+/// The elements of a block.
+///
+/// Pass an array or `Vec` of one kind of element, as in `[Button::link(..), Button::link(..)]`.
+/// To mix kinds, pass a tuple, as in `(Button::link(..), Select::new(..))`.
 pub trait Elements<T> {
     /// The elements, in order.
     fn into_elements(self) -> Vec<T>;
@@ -334,7 +342,7 @@ tuples!(A, B, C, D, E, F);
 tuples!(A, B, C, D, E, F, G);
 tuples!(A, B, C, D, E, F, G, H);
 
-/// A button that opens a URL, or that runs an [`Action`] when someone clicks it.
+/// A button that opens a URL or runs an [`Action`] when someone clicks it.
 ///
 /// ```
 /// use laravel::slack::Button;
@@ -355,7 +363,7 @@ pub struct Button {
 }
 
 impl Button {
-    /// A button that opens this URL in the browser.
+    /// Create a button that opens this URL in the browser.
     pub fn link(label: impl Into<String>, url: impl Into<String>) -> Self {
         Self {
             label: label.into(),
@@ -365,7 +373,7 @@ impl Button {
         }
     }
 
-    /// A button that dispatches this action when someone clicks it. See [`Action`].
+    /// Create a button that dispatches this [`Action`] when someone clicks it.
     pub fn action<A: Action>(label: impl Into<String>, action: A) -> Self {
         Self {
             label: label.into(),
@@ -375,7 +383,9 @@ impl Button {
         }
     }
 
-    /// Show the button in green, for the action you expect. Use it for one button in a block.
+    /// Show the button in green, for the action you expect the user to take.
+    ///
+    /// Use this style for at most one button in a block.
     #[must_use]
     pub const fn primary(mut self) -> Self {
         self.style = Some("primary");
@@ -389,7 +399,9 @@ impl Button {
         self
     }
 
-    /// Ask for confirmation before the click counts: a question, or a [`Confirm`] dialog.
+    /// Ask for confirmation before the click takes effect.
+    ///
+    /// Pass a question as a string, or a [`Confirm`] dialog.
     #[must_use]
     pub fn confirm(mut self, confirm: impl Into<Confirm>) -> Self {
         self.confirm = Some(confirm.into());
@@ -431,7 +443,7 @@ pub(super) enum Target {
     Action(Encoded),
 }
 
-/// The dialog a [`Button`] shows before its click counts.
+/// The confirmation dialog that a [`Button`] shows before its click takes effect.
 ///
 /// ```
 /// use laravel::slack::Confirm;
@@ -458,21 +470,21 @@ impl Confirm {
         }
     }
 
-    /// Title the dialog.
+    /// Set the dialog's title.
     #[must_use]
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = title.into();
         self
     }
 
-    /// Label the button that confirms.
+    /// Set the label of the button that confirms.
     #[must_use]
     pub fn confirm(mut self, label: impl Into<String>) -> Self {
         self.confirm = label.into();
         self
     }
 
-    /// Label the button that cancels.
+    /// Set the label of the button that cancels.
     #[must_use]
     pub fn deny(mut self, label: impl Into<String>) -> Self {
         self.deny = label.into();
@@ -501,7 +513,7 @@ impl From<String> for Confirm {
     }
 }
 
-/// A menu of options, each dispatching an action of type `A` when someone picks it.
+/// A menu of options, each of which dispatches an action of type `A` when someone picks it.
 ///
 /// ```
 /// use laravel::slack::Select;
@@ -523,7 +535,7 @@ pub struct Select<A> {
 }
 
 impl<A: Action> Select<A> {
-    /// A menu showing this placeholder until someone picks an option.
+    /// Create a menu that shows this placeholder until someone picks an option.
     pub fn new(placeholder: impl Into<String>) -> Self {
         Self {
             choices: Choices::new::<A>(Some(placeholder.into())),
@@ -539,8 +551,9 @@ impl<A: Action> Select<A> {
     }
 }
 
-/// The "⋯" menu: a button that opens a short list of options, each dispatching an action of
-/// type `A`.
+/// An overflow menu, which is a "⋯" button that opens a short list of options.
+///
+/// Each option dispatches an action of type `A`.
 #[derive(Debug, Clone)]
 pub struct Overflow<A> {
     choices: Choices,
@@ -548,7 +561,9 @@ pub struct Overflow<A> {
 }
 
 impl<A: Action> Overflow<A> {
-    /// An empty menu. Add one to five options.
+    /// Create an empty menu.
+    ///
+    /// Add one to five options before you send the message.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -612,26 +627,31 @@ impl Choices {
     }
 }
 
-/// A menu of the workspace's users. Picking one dispatches the action, and
-/// [`Interaction::selected_user`](super::Interaction::selected_user) returns who was picked.
+/// A menu of the workspace's users.
+///
+/// Picking a user dispatches the action, and
+/// [`Interaction::selected_user`](super::Interaction::selected_user) returns the user's ID.
 #[derive(Debug, Clone)]
 pub struct UsersSelect(Picker);
 
-/// A menu of the workspace's channels and conversations. Picking one dispatches the action, and
-/// [`Interaction::selected_conversation`](super::Interaction::selected_conversation) returns
-/// which.
+/// A menu of the workspace's channels and conversations.
+///
+/// Picking a conversation dispatches the action, and
+/// [`Interaction::selected_conversation`](super::Interaction::selected_conversation) returns the
+/// conversation's ID.
 #[derive(Debug, Clone)]
 pub struct ConversationsSelect(Picker);
 
 impl UsersSelect {
-    /// A menu showing this placeholder, which dispatches the action when someone picks a user.
+    /// Create a menu that shows this placeholder and dispatches the action when someone picks a
+    /// user.
     pub fn new<A: Action>(placeholder: impl Into<String>, action: A) -> Self {
         Self(Picker::new(placeholder.into(), action))
     }
 }
 
 impl ConversationsSelect {
-    /// A menu showing this placeholder, which dispatches the action when someone picks a
+    /// Create a menu that shows this placeholder and dispatches the action when someone picks a
     /// conversation.
     pub fn new<A: Action>(placeholder: impl Into<String>, action: A) -> Self {
         Self(Picker::new(placeholder.into(), action))

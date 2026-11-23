@@ -8,7 +8,7 @@ use super::{Address, Attachment, Email, Recipients, TransportOption};
 use crate::view::{Format, Html, View};
 use crate::{Error, Result};
 
-/// A kind of email the application sends, as a struct that builds a [`Message`].
+/// An email the application sends, defined as a type that builds a [`Message`].
 ///
 /// ```
 /// use laravel::mail::{Mailable, Message};
@@ -31,11 +31,12 @@ use crate::{Error, Result};
 /// }
 /// ```
 ///
-/// `build` runs once, when the email is sent or queued, in the context of the code that sent it.
-/// It borrows the mailable, so a [mail fake](super::fake) can keep it and a test can assert on its
-/// fields. [`Message`] implements `Mailable` too, for email that needs no struct of its own. To
-/// pass a struct's fields to a view without writing `build`, derive
-/// [`Mailable`](macro@super::Mailable).
+/// `build` runs once, when the email is sent or queued, in the context of the code that sends it.
+/// It borrows the mailable, so a [mail fake](super::fake) can keep the mailable and a test can
+/// assert on its fields.
+///
+/// [`Message`] implements `Mailable` too, for an email that needs no struct of its own. To pass a
+/// struct's fields to a view without writing `build`, derive [`Mailable`](macro@super::Mailable).
 pub trait Mailable: Send + Sync + 'static {
     /// Build the message to send.
     ///
@@ -52,14 +53,15 @@ impl Mailable for Message {
     }
 }
 
-/// An email's sender, recipients, subject, bodies, and attachments, before Laravel renders
-/// and checks it.
+/// The sender, recipients, subject, bodies, and attachments of an email before Laravel renders it.
 ///
-/// The builder methods don't fail. When the email is sent or queued, rendering renders the views
-/// and checks the addresses, headers, tags, and attachments, and the send fails on the first
-/// problem. Each inline image needs a content ID of its own. A send needs at least one recipient,
-/// but no body, because a Resend template can supply one. Without a sender, the email comes from
-/// `MAIL_FROM_ADDRESS`. Without a subject, its subject is empty.
+/// The builder methods never fail. When you send or queue the email, Laravel renders its views and
+/// checks its addresses, headers, tags, and attachments. The send fails on the first problem it
+/// finds, and each inline image must have its own content ID.
+///
+/// A send needs at least one recipient. It doesn't need a body, because a Resend template can
+/// supply one. If you don't set a sender, the email comes from `MAIL_FROM_ADDRESS`. If you don't
+/// set a subject, the subject is empty.
 ///
 /// ```
 /// use laravel::mail::{Attachment, Message};
@@ -104,25 +106,25 @@ impl Message {
         Self::default()
     }
 
-    /// Set the sender, in place of `MAIL_FROM_ADDRESS`.
+    /// Set the sender instead of `MAIL_FROM_ADDRESS`.
     pub fn from(mut self, address: impl Into<Address>) -> Self {
         self.from = Some(address.into());
         self
     }
 
-    /// Add addresses that replies go to.
+    /// Add addresses that receive replies to the email.
     pub fn reply_to(mut self, recipients: impl Recipients) -> Self {
         self.reply_to.extend(recipients.into_addresses());
         self
     }
 
-    /// Add recipients, alongside any given to `mail::to`.
+    /// Add recipients, in addition to any that `mail::to` names.
     pub fn to(mut self, recipients: impl Recipients) -> Self {
         self.to.extend(recipients.into_addresses());
         self
     }
 
-    /// Add carbon copy recipients.
+    /// Add recipients to the email's `Cc` header.
     pub fn cc(mut self, recipients: impl Recipients) -> Self {
         self.cc.extend(recipients.into_addresses());
         self
@@ -140,16 +142,18 @@ impl Message {
         self
     }
 
-    /// Set the HTML body to a [`View`], or to markup as a string. It replaces the HTML body that
-    /// [`view`](Self::view) sets.
+    /// Set the HTML body to a [`View`] or to a string of markup.
+    ///
+    /// This body replaces the HTML body that [`view`](Self::view) sets.
     pub fn html(mut self, body: impl Into<Body>) -> Self {
         self.html = Some(body.into());
         self
     }
 
-    /// Set the plain text body to a string or a [`View`]. It replaces the text body that
-    /// [`view`](Self::view) generates. A view passed here displays its data as it is, without
-    /// escaping HTML, so `Q&A` stays `Q&A`.
+    /// Set the plain text body to a string or a [`View`].
+    ///
+    /// This body replaces the text body that [`view`](Self::view) generates. A view passed here
+    /// shows its data without escaping HTML, so `Q&A` stays `Q&A`.
     pub fn text(mut self, body: impl Into<Body>) -> Self {
         self.text = Some(body.into());
         self
@@ -157,11 +161,12 @@ impl Message {
 
     /// Set the HTML body to a view, and generate the plain text body from the same view.
     ///
-    /// The view renders twice. The first render is the HTML body. In the second, the template
-    /// global `mail_text` is true, so the components in `laravel::mail.components` give simpler
-    /// markup. The email converts that render to text: paragraphs separated by blank lines, links
-    /// as `text: url`, headings underlined, and data tables as rows. A text body from
-    /// [`text`](Self::text) wins, whether you call it before or after this method.
+    /// The view renders twice. The first render becomes the HTML body. During the second render,
+    /// the template global `mail_text` is true, so the components in `laravel::mail.components`
+    /// produce simpler markup. Laravel converts the second render to text. Paragraphs are
+    /// separated by blank lines, links become `text: url`, headings are underlined, and data
+    /// tables become rows. A text body set with [`text`](Self::text) takes precedence, whether you
+    /// call it before or after this method.
     ///
     /// Mail views render without the current request. They don't receive the session, a form's
     /// validation errors, or data that [`view::share`](crate::view::share) added for the request.
@@ -185,7 +190,7 @@ impl Message {
         self
     }
 
-    /// Attach a file.
+    /// Attach a file to the email.
     pub fn attach(mut self, attachment: Attachment) -> Self {
         self.attachments.push(attachment);
         self
@@ -205,23 +210,27 @@ impl Message {
         self
     }
 
-    /// Add a header, such as `List-Unsubscribe`. The name must be printable ASCII without spaces or
-    /// colons. A header that comes from the message's own fields, such as `From` or `Subject`,
-    /// fails the send.
+    /// Add a header, such as `List-Unsubscribe`.
+    ///
+    /// The name must be printable ASCII without spaces or colons. A header that the message's own
+    /// fields set, such as `From` or `Subject`, fails the send.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.push((name.into(), value.into()));
         self
     }
 
-    /// Add a tag that the provider stores with the email, for filtering and webhooks. Names and
-    /// values are each 1 to 256 ASCII letters, digits, `_`, or `-`.
+    /// Add a tag that the provider stores with the email, for filtering and webhooks.
+    ///
+    /// Each name and value must be 1 to 256 ASCII letters, digits, `_`, or `-`. Any other tag
+    /// fails the send.
     pub fn tag(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.tags.push((name.into(), value.into()));
         self
     }
 
-    /// Add an option that one transport reads, such as a Resend template. Other transports
-    /// ignore it.
+    /// Add an option that one transport reads, such as a Resend template.
+    ///
+    /// Other transports ignore the option.
     ///
     /// ```
     /// use laravel::mail::{Message, resend};
@@ -311,7 +320,7 @@ impl fmt::Debug for Message {
     }
 }
 
-/// An email body: a view rendered when the email renders, or text as it is.
+/// An email body, either a view that renders with the email or text that is sent as it is.
 ///
 /// `View`, `Html`, `String`, `&String`, and `&str` convert into a body.
 #[derive(Clone)]

@@ -23,10 +23,11 @@ use crate::time::ExactDuration;
 /// ```
 ///
 /// The fake records each checked [`Sms`], so an invalid number or an empty text fails as it would
-/// for a real send. `send` counts as sent, and `queue` counts as queued. Queued messages are
-/// recorded when the current database transaction commits. Dropping the handle restores the
-/// enclosing fake. Every request and scope in the application shares the fake. Other
-/// applications don't.
+/// for a real send. `send` counts as sent, and `queue` counts as queued. The fake records a queued
+/// message when the current database transaction commits.
+///
+/// Every request and scope in the application shares the fake, but other applications don't.
+/// Dropping the returned [`SmsFake`] restores the fake that was active before it.
 ///
 /// # Panics
 ///
@@ -41,7 +42,7 @@ pub fn fake() -> SmsFake {
     }
 }
 
-/// Recorded text messages, with assertions. [`fake()`] returns one.
+/// The text messages that [`fake()`] recorded, with assertions.
 #[must_use = "bind the SMS fake to a name, as in `let sms = sms::fake();`, because dropping it restores sending, and `let _ = ..` drops it straight away"]
 pub struct SmsFake {
     recording: FakeGuard<Recording>,
@@ -60,7 +61,9 @@ impl SmsFake {
             .collect()
     }
 
-    /// The messages queued with `queue`, in order, with where each went.
+    /// The messages queued with `queue`, in order.
+    ///
+    /// Each [`QueuedSms`] holds the queue it went to.
     pub fn queued(&self) -> Vec<QueuedSms> {
         self.recording
             .records()
@@ -72,7 +75,7 @@ impl SmsFake {
             .collect()
     }
 
-    /// Assert a sent message matches the predicate.
+    /// Assert that a sent message matches the predicate.
     ///
     /// # Panics
     ///
@@ -87,7 +90,7 @@ impl SmsFake {
         self
     }
 
-    /// Assert exactly this many messages were sent.
+    /// Assert that exactly this many messages were sent.
     ///
     /// # Panics
     ///
@@ -103,8 +106,10 @@ impl SmsFake {
         self
     }
 
-    /// Assert a queued message matches the predicate. The predicate reads the message and where
-    /// it went, as in `|sms| sms.to() == "+15555550123" && sms.queue() == "sms"`.
+    /// Assert that a queued message matches the predicate.
+    ///
+    /// The predicate reads the message and the queue it went to, as in
+    /// `|sms| sms.to() == "+15555550123" && sms.queue() == "sms"`.
     ///
     /// # Panics
     ///
@@ -119,7 +124,7 @@ impl SmsFake {
         self
     }
 
-    /// Assert exactly this many messages were queued.
+    /// Assert that exactly this many messages were queued.
     ///
     /// # Panics
     ///
@@ -135,11 +140,11 @@ impl SmsFake {
         self
     }
 
-    /// Assert no message was sent or queued.
+    /// Assert that no message was sent or queued.
     ///
     /// # Panics
     ///
-    /// Panics when any was, listing what the fake recorded.
+    /// Panics when any message was sent or queued, listing what the fake recorded.
     #[track_caller]
     pub fn assert_nothing_sent(&self) -> &Self {
         let recorded = self.recorded();
@@ -170,8 +175,10 @@ impl fmt::Debug for SmsFake {
     }
 }
 
-/// A queued message that [`SmsFake`] recorded, with the queue connection, queue, and delay its
-/// delivery job would have used. It dereferences to the [`Sms`].
+/// A queued message that [`SmsFake`] recorded.
+///
+/// `QueuedSms` holds the queue connection, queue, and delay that the delivery job would have
+/// used, and dereferences to the [`Sms`].
 #[derive(Debug, Clone)]
 pub struct QueuedSms {
     sms: Sms,
@@ -190,20 +197,27 @@ impl QueuedSms {
         }
     }
 
-    /// The queue connection: `on_connection`, `SMS_QUEUE_CONNECTION`, or the default connection.
+    /// The queue connection.
+    ///
+    /// This is the connection given to `on_connection`, or else `SMS_QUEUE_CONNECTION`, or else
+    /// the default connection.
     #[must_use]
     pub fn connection(&self) -> &str {
         &self.connection
     }
 
-    /// The queue: `on_queue`, `SMS_QUEUE`, or the connection's default queue.
+    /// The queue.
+    ///
+    /// This is the queue given to `on_queue`, or else `SMS_QUEUE`, or else the connection's
+    /// default queue.
     #[must_use]
     pub fn queue(&self) -> &str {
         &self.queue
     }
 
-    /// How long the delivery job waits before sending, from when it was queued. Compare it with a
-    /// span or a duration, as in `sms.delay() == 5.minutes()`.
+    /// How long the delivery job waits before sending, measured from when it was queued.
+    ///
+    /// You may compare it with a span or a duration, as in `sms.delay() == 5.minutes()`.
     #[must_use]
     pub fn delay(&self) -> ExactDuration {
         self.delay.into()

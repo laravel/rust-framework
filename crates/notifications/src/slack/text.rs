@@ -6,9 +6,9 @@ use crate::time::Timestamp;
 
 /// Text in Slack's markdown, `mrkdwn`, that Laravel sends as it is.
 ///
-/// Every other string a message takes is escaped, so a user named `<!channel>` can't ping a
-/// whole channel. [`markdown!`](super::markdown), [`mention`], [`link`], and [`date`] return
-/// `Markdown`, and so does [`Markdown::raw`] for markup you write yourself:
+/// Laravel escapes every other string that a message takes, so a user named `<!channel>` can't
+/// notify a whole channel. [`markdown!`](super::markdown), [`mention`], [`link`], and [`date`]
+/// return `Markdown`. For markup you write yourself, use [`Markdown::raw`]:
 ///
 /// ```
 /// use laravel::slack::{self, Markdown};
@@ -22,12 +22,14 @@ use crate::time::Timestamp;
 pub struct Markdown(String);
 
 impl Markdown {
-    /// Markup to send as it is, such as `<!here>`. Never pass it text that users wrote.
+    /// Wrap markup to send as it is, such as `<!here>`.
+    ///
+    /// Never pass text that users wrote to this method.
     pub fn raw(markup: impl Into<String>) -> Self {
         Self(markup.into())
     }
 
-    /// The markup.
+    /// The markup as a string.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -40,8 +42,10 @@ impl Markdown {
     }
 }
 
-/// A value that becomes Slack markdown: [`Markdown`] as it is, and anything else that
-/// implements [`Display`](fmt::Display) with `&`, `<`, and `>` escaped.
+/// A value that becomes Slack markdown.
+///
+/// [`Markdown`] stays as it is. Any other type that implements [`Display`](fmt::Display) has its
+/// `&`, `<`, and `>` characters escaped.
 pub trait IntoMarkdown {
     /// The value as Slack markdown.
     fn into_markdown(self) -> Markdown;
@@ -104,20 +108,25 @@ pub(super) fn escape(text: &str) -> String {
     escaped
 }
 
-/// A mention of a Slack user by their ID, as in `slack::mention("U0123ABC")`, which notifies them.
+/// Mention a Slack user by their ID, as in `slack::mention("U0123ABC")`.
+///
+/// Slack notifies the user that the message mentions.
 #[must_use]
 pub fn mention(user_id: &str) -> Markdown {
     Markdown(format!("<@{}>", link_part(user_id)))
 }
 
-/// A link with its own label: `slack::link(url, "View invoice")`. The label is escaped.
+/// Link to a URL with a label, as in `slack::link(url, "View invoice")`.
+///
+/// Laravel escapes the label unless it's [`Markdown`].
 #[must_use]
 pub fn link(url: &str, label: impl IntoMarkdown) -> Markdown {
     Markdown(format!("<{}|{}>", link_part(url), label.into_markdown().0))
 }
 
-/// A date and time that each reader sees in their own time zone, such as "Oct 30th at 4:05 PM".
-/// Clients that can't show it read it in UTC instead.
+/// Show a date and time in each reader's own time zone, such as "Oct 30th at 4:05 PM".
+///
+/// A client that can't show the local time shows the time in UTC instead.
 #[must_use]
 pub fn date(timestamp: impl Into<Timestamp>) -> Markdown {
     let timestamp = timestamp.into();

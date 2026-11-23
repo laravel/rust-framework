@@ -30,16 +30,18 @@ pub use self::text::{IntoMarkdown, Markdown, date, link, mention};
 /// assert_eq!(text.as_str(), "*&lt;!channel&gt;* replied to <@U0123ABC>");
 /// ```
 ///
-/// The format string is markdown you write, so it isn't escaped. Arguments, including those
-/// named inside the braces, are escaped after their format spec applies, so `{name:>8}` pads
-/// `<b>` to eight characters and then escapes it.
+/// The format string is markdown you write, so Laravel doesn't escape it. Laravel escapes each
+/// argument, including arguments named inside the braces, after the argument's format spec
+/// applies. For example, `{name:>8}` pads `<b>` to eight characters and then escapes it.
 pub use laravel_rust_queue_macros::slack_markdown as markdown;
 
-/// Make a serializable struct a Slack [`Action`], from the impl holding its async `handle`
-/// method: `#[slack::action]`, or `#[slack::action(name = "..", queue = "slack")]` with
-/// [`#[job]`](macro@crate::queue::job)'s options.
+/// Implement Slack's [`Action`] for a serializable struct, from the impl that holds its async
+/// `handle` method.
 ///
-/// `handle` takes `self`, and optionally an `&`[`Interaction`], `Inject<T>` services, and
+/// Write the attribute as `#[slack::action]`, or pass [`#[job]`](macro@crate::queue::job)'s
+/// options, as in `#[slack::action(name = "..", queue = "slack")]`.
+///
+/// `handle` takes `self`. It may also take an `&`[`Interaction`], `Inject<T>` services, and
 /// [`config::Section<T>`](struct@crate::config::Section) config sections. It returns `()` or a
 /// `laravel::Result<()>`:
 ///
@@ -62,6 +64,6 @@ pub use laravel_rust_queue_macros::slack_markdown as markdown;
 /// }
 /// ```
 ///
-/// The attribute registers the action and the queued job that runs it. The job retries an error
-/// as its options allow.
+/// The attribute registers the action and the queued job that runs it. When `handle` returns an
+/// error, the job retries as its options allow.
 pub use laravel_rust_queue_macros::slack_action as action;

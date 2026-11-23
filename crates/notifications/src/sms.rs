@@ -20,8 +20,9 @@ pub use self::message::{Message, PhoneNumber, SentSms, Sms};
 pub use self::pending::{PendingQueue, PendingSend, PendingSms};
 pub(crate) use self::pending::{Rendered, queue_placement};
 
-/// Start a text message to this number, then [`send`](PendingSms::send) or
-/// [`queue`](PendingSms::queue) it.
+/// Start a text message to this number.
+///
+/// Pass the message to [`send`](PendingSms::send) or [`queue`](PendingSms::queue).
 ///
 /// ```no_run
 /// use laravel::sms;

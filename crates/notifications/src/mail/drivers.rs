@@ -25,9 +25,9 @@ impl std::fmt::Debug for Factories {
 
 /// Mail transport factories, registered before the application boots.
 ///
-/// A mailer configured with [`MailerConfig::custom`] names its driver, and the driver's factory
-/// creates the mailer's transport on its first send. Later registrations replace earlier ones,
-/// including the built-in `resend`, `ses`, `log`, and `failover` drivers.
+/// A mailer configured with [`MailerConfig::custom`] names its driver. On the mailer's first send,
+/// the driver's factory creates the mailer's transport. A later registration under the same name
+/// replaces an earlier one, including the built-in `resend`, `ses`, `log`, and `failover` drivers.
 ///
 /// ```
 /// use laravel::Application;
@@ -53,9 +53,9 @@ impl std::fmt::Debug for Factories {
 ///     });
 /// ```
 ///
-/// The factory runs once for each mailer that uses the driver, and receives that mailer's
-/// [`MailerDefinition`]. To use one driver differently in several mailers, give each mailer its
-/// own [settings](crate::config::mail::CustomMailer::settings), and read them with
+/// The factory runs once for each mailer that uses the driver and receives that mailer's
+/// [`MailerDefinition`]. To configure one driver differently for several mailers, give each mailer
+/// its own [settings](crate::config::mail::CustomMailer::settings) and read them with
 /// [`MailerDefinition::settings`].
 #[derive(Default)]
 pub struct Drivers {
@@ -73,10 +73,11 @@ impl fmt::Debug for Drivers {
 impl Drivers {
     /// Register a transport factory under a case-insensitive driver name.
     ///
-    /// The factory receives the container, with final configuration and asynchronous
-    /// service resolution, and the definition of the mailer it creates a transport for. It runs
-    /// on the mailer's first send, in a context of its own, as a service's factory does. If the
-    /// factory fails or panics, that send fails, and the next send calls the factory again.
+    /// The factory receives the container and the definition of the mailer that needs a
+    /// transport. The container has the final configuration and resolves services
+    /// asynchronously. The factory runs on the mailer's first send, in its own context, as a
+    /// service's factory does. If the factory fails or panics, that send fails, and the next send
+    /// calls the factory again.
     pub fn extend<T, F, Fut>(&mut self, name: &str, factory: F) -> &mut Self
     where
         T: Transport,
@@ -154,7 +155,7 @@ fn check_failovers(mailers: &BTreeMap<String, MailerConfig>) -> Result<(), Strin
         .try_for_each(|name| visit(name, mailers, &mut Vec::new()))
 }
 
-/// The mailer a driver's factory creates a transport for: its name and configuration.
+/// The name and configuration of the mailer that a driver's factory creates a transport for.
 #[derive(Debug, Clone)]
 pub struct MailerDefinition {
     name: String,
@@ -175,19 +176,23 @@ impl MailerDefinition {
         &self.name
     }
 
-    /// The mailer's configuration, such as a built-in transport's settings when its factory
-    /// was replaced.
+    /// The mailer's configuration.
+    ///
+    /// When an application replaces a built-in driver's factory, this holds the built-in
+    /// transport's settings.
     #[must_use]
     pub const fn config(&self) -> &MailerConfig {
         &self.config
     }
 
-    /// The mailer's own settings, given with
-    /// [`CustomMailer::settings`](crate::config::mail::CustomMailer::settings), as the driver's own type.
+    /// The mailer's own settings, deserialized as the driver's settings type.
+    ///
+    /// An application gives these settings with
+    /// [`CustomMailer::settings`](crate::config::mail::CustomMailer::settings).
     ///
     /// # Errors
     ///
-    /// Fails when the mailer wasn't given settings, or the settings are of another type.
+    /// Fails when the mailer has no settings or its settings are of another type.
     pub fn settings<T: 'static>(&self) -> Result<&T> {
         let settings = match &self.config {
             MailerConfig::Custom(CustomMailer { settings, .. }) => settings.as_ref(),

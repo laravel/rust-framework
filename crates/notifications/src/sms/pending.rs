@@ -13,8 +13,9 @@ use crate::context::{Context, Internals};
 use crate::queue::{Attempt, Job, JobOptions, Placement, delivery};
 use crate::time::Moment;
 
-/// A text message's recipient and sender, waiting for a message to send. Start one with
-/// [`sms::to`](super::to).
+/// The recipient and sender of a text message that is waiting for its message.
+///
+/// Start one with [`sms::to`](super::to).
 #[must_use = "a text message is sent only by `send` or `queue`"]
 #[derive(Debug)]
 pub struct PendingSms {
@@ -27,8 +28,9 @@ impl PendingSms {
         Self { to, sender: None }
     }
 
-    /// Send through this named sender, rather than the default one. An undefined name fails the
-    /// send.
+    /// Send through the named sender instead of the default sender.
+    ///
+    /// If no sender has this name, the send fails.
     ///
     /// ```no_run
     /// use laravel::sms;
@@ -42,7 +44,7 @@ impl PendingSms {
         self
     }
 
-    /// Send the message now, and wait for the provider to accept it. Await the result.
+    /// Send the message now and wait for the provider to accept it.
     ///
     /// ```no_run
     /// use laravel::sms;
@@ -53,9 +55,9 @@ impl PendingSms {
     /// # Ok(()) }
     /// ```
     ///
-    /// Awaiting checks the message, then calls the sender, and returns the provider's
-    /// [`SentSms`]. The send doesn't wait for a database transaction to commit. Dropping it
-    /// unawaited sends nothing.
+    /// Awaiting the returned [`PendingSend`] checks the message, calls the sender, and returns
+    /// the provider's [`SentSms`]. The send doesn't wait for a database transaction to commit. If
+    /// you drop the `PendingSend` without awaiting it, nothing is sent.
     ///
     /// # Errors
     ///
@@ -74,8 +76,7 @@ impl PendingSms {
         }
     }
 
-    /// Send the message from a queue worker, which retries it when the provider fails. Await
-    /// the result.
+    /// Queue the message for a worker to send, with retries when the provider fails.
     ///
     /// ```no_run
     /// use laravel::sms;
@@ -90,12 +91,15 @@ impl PendingSms {
     /// # Ok(()) }
     /// ```
     ///
-    /// Awaiting checks the message and dispatches a delivery job holding it, encrypted with the
-    /// application key. A worker decrypts it with the current key or a previous key. Like other
-    /// jobs, the delivery job waits for the current database transaction to commit. It allows
-    /// three attempts, ten seconds and then a minute apart, and every attempt sends the same
-    /// idempotency key. If Telnyx rejects the message with a `4xx` status, the job fails without
-    /// another attempt, except for `408`, `429`, and a `409` that says a request with the same
+    /// Awaiting the returned [`PendingQueue`] checks the message and dispatches a delivery job
+    /// that holds it, encrypted with the application key. A worker decrypts the message with the
+    /// current key or a previous key. Like other jobs, the delivery job waits for the current
+    /// database transaction to commit.
+    ///
+    /// The job makes up to three attempts. The second attempt runs ten seconds after the first,
+    /// and the third runs a minute after the second. Every attempt sends the same idempotency
+    /// key. If Telnyx rejects the message with a `4xx` status, the job fails without another
+    /// attempt. The exceptions are `408`, `429`, and a `409` that says a request with the same
     /// idempotency key is still running.
     ///
     /// # Errors
@@ -117,7 +121,9 @@ impl PendingSms {
     }
 }
 
-/// A text message on its way to a sender, sent when awaited. See [`PendingSms::send`].
+/// A text message that is sent when you await it.
+///
+/// [`PendingSms::send`] returns it and describes what awaiting it does.
 #[must_use = "a text message is sent only when awaited"]
 #[derive(Debug)]
 pub struct PendingSend {
@@ -139,7 +145,10 @@ impl IntoFuture for PendingSend {
     }
 }
 
-/// A text message on its way to the queue, dispatched when awaited. See [`PendingSms::queue`].
+/// A text message that is queued when you await it.
+///
+/// [`PendingSms::queue`] returns it and describes the delivery job. Before you await it, you may
+/// choose the queue connection, the queue, and a delay.
 #[must_use = "a text message is queued only when awaited"]
 #[derive(Debug)]
 pub struct PendingQueue {
@@ -150,19 +159,19 @@ pub struct PendingQueue {
 }
 
 impl PendingQueue {
-    /// Dispatch the delivery job to this queue connection, rather than `SMS_QUEUE_CONNECTION`.
+    /// Dispatch the delivery job to this queue connection instead of `SMS_QUEUE_CONNECTION`.
     pub fn on_connection(mut self, connection: impl Into<String>) -> Self {
         self.placement.connection = Some(connection.into());
         self
     }
 
-    /// Dispatch the delivery job to this queue, rather than `SMS_QUEUE`.
+    /// Dispatch the delivery job to this queue instead of `SMS_QUEUE`.
     pub fn on_queue(mut self, queue: impl Into<String>) -> Self {
         self.placement.queue = Some(queue.into());
         self
     }
 
-    /// Wait before sending, for a span such as `5.minutes()` or until a timestamp.
+    /// Delay the send by a span, such as `5.minutes()`, or until a timestamp.
     pub fn delay(mut self, delay: impl Into<Moment>) -> Self {
         self.placement.delay = Some(delay.into());
         self

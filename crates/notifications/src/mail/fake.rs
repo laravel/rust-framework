@@ -23,12 +23,16 @@ use crate::time::ExactDuration;
 /// # Ok(()) }
 /// ```
 ///
-/// The fake records the rendered [`Email`] with the mailable that built it, so views render and
-/// fields are checked as they are for real email, and a test can read the mailable's own fields. `send` and `send_background` count as sent, and `queue` counts as queued. Queued
-/// email is recorded when the current database transaction commits, and background email when it
+/// The fake records the rendered [`Email`] with the mailable that built it. Views render and
+/// fields are checked as they are for real email, and a test can read the mailable's own fields.
+///
+/// `send` and `send_background` count as sent, and `queue` counts as queued. The fake records a
+/// queued email when the current database transaction commits, and a background email when it
 /// would start sending. A faked `send` returns a [`SentMessage`](super::SentMessage) without a
-/// provider ID. Dropping the handle restores the enclosing fake. Every request and scope in the
-/// application shares the fake. Other applications don't.
+/// provider ID.
+///
+/// Every request and scope in the application shares the fake, but other applications don't.
+/// Dropping the returned [`MailFake`] restores the fake that was active before it.
 ///
 /// # Panics
 ///
@@ -42,15 +46,16 @@ pub fn fake() -> MailFake {
     }
 }
 
-/// Recorded email, with assertions by mailable type. [`fake()`] returns one.
+/// The email that [`fake()`] recorded, with assertions by mailable type.
 #[must_use = "bind the mail fake to a name, as in `let mail = mail::fake();`, because dropping it restores sending, and `let _ = ..` drops it straight away"]
 pub struct MailFake {
     recording: FakeGuard<Recording>,
 }
 
 impl MailFake {
-    /// The email sent with `send` or `send_background` from mailables of this type, in order,
-    /// each with its mailable.
+    /// The emails that mailables of this type sent with `send` or `send_background`, in order.
+    ///
+    /// Each [`SentEmail`] holds its mailable.
     pub fn sent<M: Mailable>(&self) -> Vec<SentEmail<M>> {
         self.records::<M>()
             .filter_map(|(mailable, email, delivery)| match delivery {
@@ -60,8 +65,9 @@ impl MailFake {
             .collect()
     }
 
-    /// The email queued from mailables of this type, in order, each with its mailable and where
-    /// it went.
+    /// The emails that mailables of this type queued, in order.
+    ///
+    /// Each [`QueuedEmail`] holds its mailable and the queue it went to.
     pub fn queued<M: Mailable>(&self) -> Vec<QueuedEmail<M>> {
         self.records::<M>()
             .filter_map(|(mailable, email, delivery)| match delivery {
@@ -81,7 +87,7 @@ impl MailFake {
             .collect()
     }
 
-    /// Assert a mailable of this type was sent at least once.
+    /// Assert that a mailable of this type was sent at least once.
     ///
     /// # Panics
     ///
@@ -91,8 +97,10 @@ impl MailFake {
         self.assert_sent_where::<M>(|_| true)
     }
 
-    /// Assert a sent mailable of this type matches the predicate. The predicate reads the email,
-    /// and the mailable through [`mailable`](SentEmail::mailable), as in
+    /// Assert that a sent mailable of this type matches the predicate.
+    ///
+    /// The predicate reads the email, and reads the mailable through
+    /// [`mailable`](SentEmail::mailable), as in
     /// `|sent| sent.mailable().order_id == 42 && sent.has_to("taylor@laravel.com")`.
     ///
     /// # Panics
@@ -109,7 +117,7 @@ impl MailFake {
         self
     }
 
-    /// Assert a mailable of this type was sent exactly this many times.
+    /// Assert that a mailable of this type was sent exactly this many times.
     ///
     /// # Panics
     ///
@@ -119,7 +127,7 @@ impl MailFake {
         self.assert_times::<M>("sent", self.sent::<M>().len(), expected)
     }
 
-    /// Assert a mailable of this type was queued at least once.
+    /// Assert that a mailable of this type was queued at least once.
     ///
     /// # Panics
     ///
@@ -129,8 +137,9 @@ impl MailFake {
         self.assert_queued_where::<M>(|_| true)
     }
 
-    /// Assert a queued mailable of this type matches the predicate. The predicate reads the email,
-    /// its mailable, and where it went, as in
+    /// Assert that a queued mailable of this type matches the predicate.
+    ///
+    /// The predicate reads the email, its mailable, and the queue it went to, as in
     /// `|queued| queued.mailable().order_id == 42 && queued.queue() == "mail"`.
     ///
     /// # Panics
@@ -147,7 +156,7 @@ impl MailFake {
         self
     }
 
-    /// Assert a mailable of this type was queued exactly this many times.
+    /// Assert that a mailable of this type was queued exactly this many times.
     ///
     /// # Panics
     ///
@@ -157,21 +166,21 @@ impl MailFake {
         self.assert_times::<M>("queued", self.queued::<M>().len(), expected)
     }
 
-    /// Assert no mailable of this type was sent or queued.
+    /// Assert that no mailable of this type was sent or queued.
     ///
     /// # Panics
     ///
-    /// Panics when one was, listing what the fake recorded.
+    /// Panics when a mailable of this type was sent or queued, listing what the fake recorded.
     #[track_caller]
     pub fn assert_not_sent<M: Mailable>(&self) -> &Self {
         self.assert_sent_times::<M>(0).assert_queued_times::<M>(0)
     }
 
-    /// Assert no email was sent or queued.
+    /// Assert that no email was sent or queued.
     ///
     /// # Panics
     ///
-    /// Panics when any was, listing what the fake recorded.
+    /// Panics when any email was sent or queued, listing what the fake recorded.
     #[track_caller]
     pub fn assert_nothing_sent(&self) -> &Self {
         let recorded = self.recorded();
@@ -235,8 +244,9 @@ impl fmt::Debug for MailFake {
     }
 }
 
-/// A sent email that [`MailFake`] recorded, with the mailable that built it. It dereferences to
-/// the [`Email`].
+/// A sent email that [`MailFake`] recorded, with the mailable that built it.
+///
+/// `SentEmail` dereferences to the [`Email`].
 #[derive(Debug)]
 pub struct SentEmail<M> {
     mailable: Arc<M>,
@@ -268,9 +278,10 @@ impl<M> Deref for SentEmail<M> {
     }
 }
 
-/// A queued email that [`MailFake`] recorded, with the mailable that built it and the queue
-/// connection, queue, and delay its delivery job would have used. It dereferences to the
-/// [`Email`].
+/// A queued email that [`MailFake`] recorded, with the mailable that built it.
+///
+/// `QueuedEmail` also holds the queue connection, queue, and delay that the delivery job would
+/// have used, and dereferences to the [`Email`].
 #[derive(Debug)]
 pub struct QueuedEmail<M> {
     mailable: Arc<M>,
@@ -287,21 +298,27 @@ impl<M> QueuedEmail<M> {
         &self.mailable
     }
 
-    /// The queue connection, such as `redis`: `on_connection`, `MAIL_QUEUE_CONNECTION`, or the
-    /// default connection.
+    /// The queue connection, such as `redis`.
+    ///
+    /// This is the connection given to `on_connection`, or else `MAIL_QUEUE_CONNECTION`, or else
+    /// the default connection.
     #[must_use]
     pub fn connection(&self) -> &str {
         &self.connection
     }
 
-    /// The queue, such as `mail`: `on_queue`, `MAIL_QUEUE`, or the connection's default queue.
+    /// The queue, such as `mail`.
+    ///
+    /// This is the queue given to `on_queue`, or else `MAIL_QUEUE`, or else the connection's
+    /// default queue.
     #[must_use]
     pub fn queue(&self) -> &str {
         &self.queue
     }
 
-    /// How long the delivery job waits before sending, from when it was queued. Compare it with a
-    /// span or a duration, as in `email.delay() == 5.minutes()`.
+    /// How long the delivery job waits before sending, measured from when it was queued.
+    ///
+    /// You may compare it with a span or a duration, as in `email.delay() == 5.minutes()`.
     #[must_use]
     pub fn delay(&self) -> ExactDuration {
         self.delay.into()

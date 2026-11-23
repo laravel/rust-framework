@@ -29,9 +29,9 @@ use crate::{Error, Result};
 
 /// A published Resend template that supplies the email's body, with its variables.
 ///
-/// The message can't set an HTML or text body of its own, or the send fails. Resend uses the
-/// template's subject and reply-to address unless the message sets them. The sender is the
-/// message's `from`, or `MAIL_FROM_ADDRESS`, never the template's.
+/// If the message also sets an HTML or text body, the send fails. Resend uses the template's
+/// subject and reply-to address unless the message sets them. The sender is always the message's
+/// `from` or `MAIL_FROM_ADDRESS`, never the template's sender.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Template {
     id: String,
@@ -48,7 +48,7 @@ impl Template {
         }
     }
 
-    /// Set a variable the template uses: a string or a number.
+    /// Set a template variable to a string or a number.
     #[must_use]
     pub fn variable(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.variables.insert(key.into(), value.into());
@@ -60,8 +60,9 @@ impl TransportOption for Template {
     const NAME: &'static str = "resend.template";
 }
 
-/// The Resend topic the email belongs to. Resend sends it only to contacts who haven't opted out
-/// of the topic.
+/// The Resend topic the email belongs to.
+///
+/// Resend sends the email only to contacts who haven't opted out of the topic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Topic {
     id: String,

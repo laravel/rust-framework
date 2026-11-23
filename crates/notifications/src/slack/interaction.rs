@@ -18,16 +18,21 @@ use crate::Result;
 use crate::crypt::hmac;
 use crate::queue::{Attempt, Job, JobOptions};
 
-/// What a [button](super::Button) or menu does when someone uses it: a serializable struct with
-/// an async `handle` method. Implement it with [`#[slack::action]`](macro@super::action).
+/// What a [button](super::Button) or menu does when someone uses it.
 ///
-/// The action's fields travel inside the message, so Slack sends them back with each click.
-/// Keep them to IDs, such as an invoice ID: a button holds at most 2,000 characters and a menu
-/// option 150. Anyone who can see the message can use it, so check in `handle` that the
-/// [user](Interaction::user_id) may do what the action does.
+/// An action is a serializable struct with an async `handle` method. Implement it with
+/// [`#[slack::action]`](macro@super::action).
+///
+/// The action's fields are stored inside the message, and Slack sends them back with each click.
+/// Keep the fields to IDs, such as an invoice ID, because a button holds at most 2,000 characters
+/// and a menu option holds at most 150. Anyone who can see the message can use the button or
+/// menu, so check in `handle` that the [user](Interaction::user_id) is allowed to do what the
+/// action does.
 pub trait Action: Serialize + DeserializeOwned + Send + 'static {
-    /// The name that Slack sends back, and that the queue stores the action's jobs under. It
-    /// defaults to the type's path. Renaming it breaks the buttons in messages already sent.
+    /// The name that Slack sends back and that the queue stores the action's jobs under.
+    ///
+    /// The name defaults to the type's path. If you rename it, the buttons and menus in messages
+    /// that were already sent stop working.
     const NAME: &'static str;
 
     /// The queue, retries, and timeout of the job that runs the action.
@@ -40,15 +45,15 @@ pub trait Action: Serialize + DeserializeOwned + Send + 'static {
     ///
     /// # Errors
     ///
-    /// Return any error that keeps the action from finishing. The job retries it as
+    /// Return any error that keeps the action from finishing. The job retries the action as
     /// [`options`](Self::options) allow.
     fn handle(self, interaction: &Interaction) -> impl Future<Output = Result<()>> + Send;
 }
 
-/// The person who used a button or menu, where, and the reply that goes back to them.
+/// A use of a button or menu, with the person who used it and the message it was in.
 ///
-/// An action receives it in `handle`. Its replies go through the interaction's response URL,
-/// which works for 30 minutes and 5 replies.
+/// An action receives the interaction in `handle`, and may reply through it. Replies go through
+/// the interaction's response URL, which accepts up to 5 replies within 30 minutes.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Interaction {
     user_id: String,
@@ -79,8 +84,9 @@ impl Interaction {
         &self.channel_id
     }
 
-    /// The timestamp, `ts`, of the message holding the button or menu. With
-    /// [`channel_id`](Self::channel_id), it identifies the message.
+    /// The timestamp, or `ts`, of the message that holds the button or menu.
+    ///
+    /// Together with [`channel_id`](Self::channel_id), the timestamp identifies the message.
     #[must_use]
     pub fn message_ts(&self) -> &str {
         &self.message_ts
@@ -102,7 +108,7 @@ impl Interaction {
     ///
     /// # Errors
     ///
-    /// Fails when the message breaks Slack's limits, or Slack refuses the reply, such as after
+    /// Fails when the message breaks Slack's limits or Slack refuses the reply, such as after
     /// 30 minutes.
     pub async fn reply(&self, message: impl Into<Message>) -> Result<()> {
         let mut reply = message.into().checked()?;
@@ -113,11 +119,11 @@ impl Interaction {
         self.respond(reply.into()).await
     }
 
-    /// Replace the message holding the button or menu with this one.
+    /// Replace the message that holds the button or menu with this message.
     ///
     /// # Errors
     ///
-    /// Fails when the message breaks Slack's limits, or Slack refuses the update.
+    /// Fails when the message breaks Slack's limits or Slack refuses the update.
     pub async fn update(&self, message: impl Into<Message>) -> Result<()> {
         let mut update = message.into().checked()?;
         update.insert("replace_original".into(), true.into());
@@ -125,11 +131,11 @@ impl Interaction {
         self.respond(update.into()).await
     }
 
-    /// Delete the message holding the button or menu.
+    /// Delete the message that holds the button or menu.
     ///
     /// # Errors
     ///
-    /// Fails when Slack refuses to delete it.
+    /// Fails when Slack refuses to delete the message.
     pub async fn delete(&self) -> Result<()> {
         self.respond(json!({ "delete_original": true })).await
     }
@@ -180,8 +186,10 @@ impl Message {
     }
 }
 
-/// Receive Slack's interaction requests: point your Slack app's **Request URL** at a route to
-/// this handler, in your `api` routes.
+/// Handle Slack's interaction requests.
+///
+/// Register this handler in your `api` routes, and point your Slack app's **Request URL** at the
+/// route:
 ///
 /// ```
 /// use laravel::routing::Router;
@@ -192,17 +200,18 @@ impl Message {
 /// }
 /// ```
 ///
-/// The handler checks each request's signature with `SLACK_SIGNING_SECRET` and refuses
-/// requests more than five minutes old. It dispatches the [`Action`] behind the button or menu
-/// that was used as a queued job, then answers straight away, because Slack waits only three
-/// seconds. A click without an action, such as on a link button, gets an answer and nothing
-/// else. So does an action that's no longer registered or whose fields no longer decode, which
-/// the handler also logs as a warning.
+/// The handler checks each request's signature with `SLACK_SIGNING_SECRET` and refuses requests
+/// that are more than five minutes old. It dispatches the [`Action`] behind the button or menu as
+/// a queued job and answers right away, because Slack waits only three seconds for a response.
+///
+/// A click that has no action, such as a click on a link button, gets an answer and nothing else.
+/// The handler answers the same way when the action is no longer registered or its fields no
+/// longer decode, and also logs a warning.
 ///
 /// # Errors
 ///
-/// Returns a `401` for a request that Slack didn't sign, a `400` for a malformed one, and a
-/// `500` when `SLACK_SIGNING_SECRET` isn't set or the job can't be dispatched.
+/// Returns a `401` for a request that Slack didn't sign and a `400` for a malformed request. It
+/// returns a `500` when `SLACK_SIGNING_SECRET` isn't set or the job can't be dispatched.
 pub async fn interactions(headers: HeaderMap, body: Bytes) -> Result<StatusCode> {
     let config = crate::config();
     // Anyone can sign with an empty secret, so it counts as no secret...
