@@ -7,10 +7,9 @@ use crate::error::Result;
 use crate::http::Request;
 
 impl Request {
-    /// Whether a JSON response is expected: the request is for a route in
-    /// the `api` group, the client asked for JSON, or it made an
-    /// `XMLHttpRequest` preferring no type in particular, such as with
-    /// `Accept: */*`.
+    /// Whether the client expects a JSON response. That's the case when the request is for a
+    /// route in the `api` group, when the client asked for JSON, or when it made an
+    /// `XMLHttpRequest` that prefers no type in particular, such as with `Accept: */*`.
     pub fn expects_json(&self) -> bool {
         if self
             .current_route()
@@ -28,8 +27,8 @@ impl Request {
         self.wants_json() || (self.ajax() && !is_inertia && accepts_anything)
     }
 
-    /// The matched route, once the request has been routed. `None` before routing, such as in
-    /// global middleware, or when no route matched.
+    /// The matched route, once the request has been routed. Returns `None` before routing, such as
+    /// in global middleware, or when no route matched.
     ///
     /// ```
     /// # fn inspect(request: laravel::http::Request) {
@@ -44,8 +43,8 @@ impl Request {
         self.extension::<CurrentRoute>()
     }
 
-    /// Whether the matched route's handler is the given one, as in `route_is(users::show)`.
-    /// `false` before routing. To match several routes, match their paths with
+    /// Whether the matched route's handler is the given handler, as in `route_is(users::show)`.
+    /// Returns `false` before routing. To match several routes, match their paths with
     /// [`resembles`](Self::resembles).
     pub fn route_is<H, T>(&self, handler: H) -> bool
     where
@@ -54,8 +53,8 @@ impl Request {
         self.current_route().is_some_and(|route| route.is(handler))
     }
 
-    /// A domain or path parameter of the matched route, such as `user` in `/users/{user}`. `None`
-    /// when the parameter is absent or no route has matched.
+    /// A domain or path parameter of the matched route, such as `user` in `/users/{user}`. Returns
+    /// `None` when the parameter is absent or no route has matched.
     ///
     /// ```
     /// # fn inspect(request: laravel::http::Request) {
@@ -128,9 +127,9 @@ impl Request {
     ///
     /// # Errors
     ///
-    /// Fails with a `404` when the parameter doesn't parse as the key, or no record has the key.
-    /// Fails with a `500` when the route has no such parameter, and with the lookup's error when
-    /// the record can't be looked up.
+    /// Fails with a `404` when the parameter doesn't parse as the key, or when no record has the
+    /// key. Fails with a `500` when the route has no such parameter, and with the lookup's error
+    /// when the record can't be looked up.
     ///
     /// # Panics
     ///
@@ -139,8 +138,8 @@ impl Request {
         super::find_model(self.parts(), name).await
     }
 
-    /// Whether the request's URL is [signed](crate::url::signed_route) by the
-    /// application, and hasn't expired.
+    /// Whether the application [signed](crate::url::signed_route) the request's URL, and the
+    /// signature hasn't expired.
     pub fn has_valid_signature(&self) -> bool {
         self.validate_signature(&[]).is_ok()
     }

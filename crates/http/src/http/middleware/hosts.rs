@@ -1,20 +1,19 @@
-//! Host validation.
+//! The middleware that rejects requests for hosts the application doesn't serve.
 
 use crate::config::app::Environment;
 use crate::error::Result;
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
 
-/// Rejects requests for hosts the application isn't served at, with a
-/// `400 Bad Request`.
+/// Rejects requests for hosts that the application isn't served at, with a `400 Bad Request`.
 ///
-/// Laravel builds absolute URLs, such as those in a password reset email,
-/// from the host a request was made to. Without this check, a request with
-/// a forged `Host` header could make those links point at another site.
+/// Laravel builds absolute URLs, such as the links in a password reset email, from the host a
+/// request was made to. Without this check, a request with a forged `Host` header could make those
+/// links point at another site.
 ///
-/// By default, it trusts the host in `APP_URL` and its subdomains. It checks nothing in the
-/// `local` and `testing` environments. It's global middleware; set the trusted hosts with
-/// [`MiddlewareConfig::trust_hosts`](crate::http::MiddlewareConfig::trust_hosts).
+/// By default, `TrustHosts` trusts the host in `APP_URL` and its subdomains. It checks nothing in
+/// the `local` and `testing` environments. It runs as global middleware, and you set the trusted
+/// hosts with [`MiddlewareConfig::trust_hosts`](crate::http::MiddlewareConfig::trust_hosts):
 ///
 /// ```
 /// use laravel::http::MiddlewareConfig;
@@ -37,14 +36,15 @@ enum Hosts {
 }
 
 impl TrustHosts {
-    /// Trust the host in `APP_URL`, and its subdomains. This is the default.
+    /// Trust the host in `APP_URL` and its subdomains. This is the default.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Trust these hosts only: names such as `example.com`, or `*.example.com` for every subdomain
-    /// but not `example.com` itself. `*` trusts any host. Names compare case-insensitively.
+    /// Trust only these hosts. Each host is a name such as `example.com`, or `*.example.com` for
+    /// every subdomain but not `example.com` itself. `*` trusts any host. Names are compared
+    /// without regard to letter case.
     pub fn only<I, S>(hosts: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -100,9 +100,8 @@ fn is_subdomain(host: &str, parent: &str) -> bool {
         .is_some_and(|subdomain| !subdomain.is_empty())
 }
 
-/// The host of a URL or a request's origin, without its scheme or port:
-/// `https://example.com:8443` is `example.com`, and `http://[::1]:8000`
-/// is `[::1]`.
+/// The host of a URL or a request's origin, without its scheme or port. For example, the host of
+/// `https://example.com:8443` is `example.com`, and the host of `http://[::1]:8000` is `[::1]`.
 pub fn host_of(url: &str) -> &str {
     let authority = url.split_once("://").map_or(url, |(_, rest)| rest);
     let authority = authority.split(['/', '?', '#']).next().unwrap_or_default();

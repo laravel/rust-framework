@@ -1,4 +1,5 @@
-//! `laravel::exceptions`, which the `laravel-rust` package documents.
+//! The items behind `laravel::exceptions`. The `laravel-rust` package re-exports them and documents
+//! the module.
 
 mod boundary;
 mod input;
@@ -24,9 +25,9 @@ pub(crate) use self::boundary::RenderRequest;
 #[doc(hidden)]
 pub use self::boundary::ResponseBoundary;
 
-/// Give an error type a response status, or give each of an enum's variants one, with
-/// `#[status(..)]`. When `?` converts an error of the type, the error responds with its status,
-/// as with [`Exceptions::status`]. A status from [`Exceptions::status`] takes precedence.
+/// Give an error type a response status with `#[status(..)]`, or give each variant of an enum its
+/// own status. When `?` converts an error of the type, the error responds with that status, as
+/// with [`Exceptions::status`]. A status set with [`Exceptions::status`] takes precedence.
 ///
 /// ```
 /// use laravel::exceptions::Status;
@@ -52,8 +53,10 @@ pub use self::boundary::ResponseBoundary;
 /// }
 /// ```
 ///
-/// On an enum, a `#[status(..)]` on the type is the status of variants without their own. The
+/// On an enum, a `#[status(..)]` on the type applies to the variants that don't set their own. The
 /// status is a number or a [`StatusCode`]. The derive doesn't support generic types.
+///
+/// A number that isn't a valid status code fails to compile:
 ///
 /// ```compile_fail
 /// #[derive(Debug, laravel::exceptions::Status)]
@@ -70,17 +73,16 @@ pub use self::report::{RecordReports, Reporter};
 type Renderer = Arc<dyn Fn(&Error, &Request, StatusCode) -> Option<Response> + Send + Sync>;
 type Responder = Arc<dyn Fn(crate::http::Response, &Error, &Request) -> crate::http::Response + Send + Sync>;
 
-/// How the application reports and renders errors, configured with
-/// [`ApplicationBuilder::with_exceptions`](crate::foundation::ApplicationBuilder::with_exceptions)
-/// and service providers' [`Registrar::exceptions`](crate::container::Registrar::exceptions).
+/// How the application reports and renders errors. You configure it with
+/// [`ApplicationBuilder::with_exceptions`](crate::foundation::ApplicationBuilder::with_exceptions),
+/// and service providers configure it with
+/// [`Registrar::exceptions`](crate::container::Registrar::exceptions).
 ///
-/// Later registrations take precedence. The application's registrations run
-/// after every provider's, so they replace a package's status or renderer
-/// for a type.
+/// Later registrations take precedence. The application's registrations run after every
+/// provider's, so they replace a package's status or renderer for a type.
 ///
-/// By default, the exception handler logs server errors. Errors render as JSON for
-/// requests that expect JSON and as an HTML page otherwise, with full
-/// details when `APP_DEBUG` is on.
+/// By default, the exception handler logs server errors. Errors render as JSON for requests that
+/// expect JSON, and as an HTML page otherwise, with full details when `APP_DEBUG` is on.
 ///
 /// ```
 /// use laravel::exceptions::Exceptions;
@@ -100,7 +102,9 @@ type Responder = Arc<dyn Fn(crate::http::Response, &Error, &Request) -> crate::h
 /// fn configure(exceptions: &mut Exceptions) {
 ///     exceptions
 ///         .status::<PaymentFailed>(StatusCode::PAYMENT_REQUIRED)
-///         .render(|_: &PaymentFailed, _request, status| Some((status, "Please update your card")));
+///         .render(|_: &PaymentFailed, _request, status| {
+///             Some((status, "Please update your card"))
+///         });
 /// }
 /// ```
 #[derive(Clone)]
@@ -114,7 +118,7 @@ pub struct Exceptions {
 }
 
 impl Exceptions {
-    /// The handler before the framework's own renderers are added, which [`Default`] does.
+    /// The handler without the framework's own renderers, which [`Default`] adds.
     pub(crate) fn bare() -> Self {
         let mut exceptions = Self {
             statuses: Vec::new(),
@@ -143,11 +147,10 @@ impl Exceptions {
 }
 
 impl Exceptions {
-    /// Respond to errors of a type with a status, as a number or a
-    /// [`StatusCode`], when `?` converts them. A status given when the error is
-    /// created, such as with [`Error::new`], takes precedence. Errors with a client
-    /// status, such as a `402`, are expected outcomes. They aren't reported, and they
-    /// never get the debug page.
+    /// Respond to errors of a type with a status, as a number or a [`StatusCode`], when `?`
+    /// converts them. A status given when the error is created, such as with [`Error::new`], takes
+    /// precedence. Errors with a client status, such as a `402`, are expected outcomes. Laravel
+    /// doesn't report them, and they never get the debug page.
     ///
     /// ```
     /// # use laravel::exceptions::Exceptions;
@@ -163,7 +166,7 @@ impl Exceptions {
     ///
     /// # Panics
     ///
-    /// Panics when the number isn't a status code.
+    /// Panics when the number isn't a valid status code.
     #[track_caller]
     pub fn status<E: StdError + Send + Sync + 'static>(&mut self, status: impl IntoStatusCode) -> &mut Self {
         let status = status.into_status_code();
@@ -178,13 +181,12 @@ impl Exceptions {
         self
     }
 
-    /// Render errors of a type with the given function, instead of the
-    /// default rendering. The function receives the error, the request, and
-    /// the error's status. It returns a response, or `None` to fall back to
-    /// the next renderer for the type and then the default rendering.
+    /// Render errors of a type with the given function, instead of the default rendering. The
+    /// function receives the error, the request, and the error's status. It returns a response, or
+    /// `None` to fall back to the next renderer for the type and then to the default rendering.
     ///
-    /// The exception handler uses the response as it is, so give it the status, and render
-    /// JSON when the request [expects it](Request::expects_json). With
+    /// The exception handler sends the response as it is, so give the response the status, and
+    /// render JSON when the request [expects it](Request::expects_json). If your application uses
     /// Inertia, render a page with `request.inertia()?.render(..)`.
     ///
     /// ```
@@ -198,7 +200,9 @@ impl Exceptions {
     /// fn configure(exceptions: &mut Exceptions) {
     ///     exceptions.status::<CardDeclined>(402).render(|error: &CardDeclined, request, status| {
     ///         if request.expects_json() {
-    ///             return Some((status, Json(serde_json::json!({ "message": error.to_string() }))).into_response());
+    ///             let body = Json(serde_json::json!({ "message": error.to_string() }));
+    ///
+    ///             return Some((status, body).into_response());
     ///         }
     ///
     ///         Some((status, "Please use another card").into_response())
@@ -206,8 +210,8 @@ impl Exceptions {
     /// }
     /// ```
     ///
-    /// The exception handler tries renderers registered later first, so the
-    /// application's renderers replace a package's.
+    /// The exception handler tries the renderers registered later first, so the application's
+    /// renderers replace a package's.
     pub fn render<E, R>(
         &mut self,
         render: impl Fn(&E, &Request, StatusCode) -> Option<R> + Send + Sync + 'static,
@@ -222,10 +226,10 @@ impl Exceptions {
         self
     }
 
-    /// Report errors of a type with the given function, such as to an error
-    /// tracker, in addition to logging them. The function receives only failures,
-    /// errors with a `5xx` status. Errors with a client status, such as a `404`,
-    /// are expected outcomes and aren't reported.
+    /// Report errors of a type with the given function, such as to an error tracker, in addition to
+    /// logging them. The function receives only failures, which are errors with a `5xx` status.
+    /// Errors with a client status, such as a `404`, are expected outcomes, so Laravel doesn't
+    /// report them.
     ///
     /// A reporter that panics doesn't stop the request. The exception handler logs the panic
     /// and still sends the error response.
@@ -241,29 +245,28 @@ impl Exceptions {
         self
     }
 
-    /// Report every failure with the given function, whatever its type. A reporter that
-    /// panics doesn't stop the request, as with [`report`](Self::report).
+    /// Report every failure with the given function, whatever the error's type. As with
+    /// [`report`](Self::report), a reporter that panics doesn't stop the request.
     ///
-    /// Failures are logged at the `error` level too, with the request's
-    /// context, so a `tracing` layer added with
-    /// [`with_logging`](crate::foundation::ApplicationBuilder::with_logging),
-    /// such as Sentry's, receives them without a reporter.
+    /// Laravel also logs failures at the `error` level, with the request's context. A `tracing`
+    /// layer added with [`with_logging`](crate::foundation::ApplicationBuilder::with_logging), such
+    /// as Sentry's, therefore receives them without a reporter.
     pub fn report_all(&mut self, report: impl Fn(&Error) + Send + Sync + 'static) -> &mut Self {
         self.reporters.push(Arc::new(report));
         self
     }
 
-    /// Never report errors of a type. The exception handler neither logs them nor
-    /// passes them to the reporters. They still render as usual.
+    /// Never report errors of a type. The exception handler neither logs them nor passes them to
+    /// the reporters, but they still render as usual.
     pub fn dont_report<E: StdError + Send + Sync + 'static>(&mut self) -> &mut Self {
         self.ignored.push(Error::is::<E>);
         self
     }
 
-    /// Never flash these input fields as old input, by dot-notation path, in
-    /// addition to `password`, `password_confirmation`, and `current_password`,
-    /// which are never flashed. This applies when invalid browser forms redirect
-    /// back, and to [`Redirect::with_input`](crate::http::Redirect::with_input).
+    /// Never flash these input fields, named by dot-notation path, as old input. Laravel never
+    /// flashes `password`, `password_confirmation`, or `current_password` either. The list applies
+    /// when an invalid browser form redirects back, and to
+    /// [`Redirect::with_input`](crate::http::Redirect::with_input).
     ///
     /// ```
     /// # use laravel::exceptions::Exceptions;
@@ -280,19 +283,16 @@ impl Exceptions {
         self
     }
 
-    /// Adjust every rendered error response, such as to render error pages
-    /// with Inertia. The function receives the response, the error, and the
-    /// request, and returns the response to send. Functions run in the order
-    /// they're registered, each with the previous one's response.
+    /// Adjust every rendered error response, such as to render error pages with Inertia. The
+    /// function receives the response, the error, and the request, and returns the response to
+    /// send. The functions run in the order you register them, and each receives the previous
+    /// function's response.
     ///
     /// ```
     /// # use laravel::exceptions::Exceptions;
-    /// use laravel::http::header;
-    ///
     /// fn configure(exceptions: &mut Exceptions) {
-    ///     exceptions.respond(|mut response, _error, _request| {
-    ///         response.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    ///         response
+    ///     exceptions.respond(|response, _error, _request| {
+    ///         response.with_header("cache-control", "no-store")
     ///     });
     /// }
     /// ```
@@ -340,7 +340,7 @@ impl ExceptionHandler {
         }
     }
 
-    /// The half of the handler that reports errors, which the context shares.
+    /// The part of the handler that reports errors, which the context shares.
     pub fn reporter(&self) -> &Arc<Reporter> {
         &self.reporter
     }

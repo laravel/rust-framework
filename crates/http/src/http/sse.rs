@@ -1,10 +1,10 @@
 //! Server-sent events, for pushing updates to a page as they happen, such as tasks added by
 //! other users or a job's progress.
 //!
-//! An [`EventStream`] is a response that sends [`Event`]s over one long-lived connection, which
-//! the browser reads with its `EventSource` API or the `@laravel/stream` hooks. See
-//! [event streams](https://github.com/laravel/rust-framework/blob/1.x/docs/responses.md#event-streams)
-//! in the responses guide.
+//! An [`EventStream`] is a response that sends [`Event`]s over one long-lived connection. The
+//! browser reads them with its `EventSource` API or the `@laravel/stream` hooks. To learn more,
+//! check out the responses guide's section on
+//! [event streams](https://github.com/laravel/rust-framework/blob/1.x/docs/responses.md#event-streams).
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use super::html::Html;
 
-/// A stream of server-sent events, as a response.
+/// A stream of server-sent events, sent as a response.
 ///
 /// ```no_run
 /// use laravel::http::sse::{Event, EventStream};
@@ -36,9 +36,8 @@ use super::html::Html;
 /// }
 /// ```
 ///
-/// Data sent without a name is an `update` event, and the stream ends with
-/// an `update` event of `</stream>`, which the `@laravel/stream` hooks
-/// listen for:
+/// Data sent without a name becomes an `update` event. The stream ends with an `update` event
+/// whose data is `</stream>`, which the `@laravel/stream` hooks listen for:
 ///
 /// ```no_run
 /// use laravel::http::Json;
@@ -46,19 +45,21 @@ use super::html::Html;
 /// use laravel::stream::{self, StreamExt};
 ///
 /// async fn progress() -> EventStream {
-///     // `update` events of `{"done":1}`, `{"done":2}` and `{"done":3}`...
-///     EventStream::new(stream::iter(1..=3).map(|done| Json(serde_json::json!({ "done": done }))))
+///     // Sends `update` events of `{"done":1}`, `{"done":2}`, and `{"done":3}`...
+///     let events = stream::iter(1..=3).map(|done| Json(serde_json::json!({ "done": done })));
+///
+///     EventStream::new(events)
 /// }
 /// ```
 ///
-/// Views are rendered as their events are sent. An event whose view fails to render, or whose
-/// JSON can't be serialized, is reported and skipped. By then the response has begun, so it
-/// can't become an error page.
+/// Each view renders as its event is sent. When a view fails to render, or JSON can't be
+/// serialized, Laravel reports the error and skips the event. By then the response has already
+/// begun, so it can't become an error page.
 ///
-/// On a quiet stream, a comment is sent every 15 seconds so proxies don't
-/// close the connection. The stream ends when the server begins to stop, so
-/// it doesn't hold up a deploy. In that case it ends without its end event,
-/// so browsers reconnect to the new server.
+/// On a quiet stream, the response sends a comment every 15 seconds so proxies don't close the
+/// connection. The stream ends when the server begins to shut down, so it doesn't hold up a
+/// deploy. In that case, the stream ends without its end event, so browsers reconnect to the new
+/// server.
 #[must_use = "an event stream does nothing unless it's returned as a response"]
 pub struct EventStream {
     events: BoxStream<'static, Event>,
@@ -70,7 +71,7 @@ pub struct EventStream {
 impl EventStream {
     super::response_headers::header_methods!(headers);
 
-    /// Send the stream's events: [`Event`]s, or data for `update` events.
+    /// Send the stream's events. Each item is an [`Event`], or data for an `update` event.
     pub fn new<E>(events: impl Stream<Item = E> + Send + 'static) -> Self
     where
         E: Into<Event> + 'static,
@@ -83,7 +84,7 @@ impl EventStream {
         }
     }
 
-    /// End the stream with this event, rather than an `update` of `</stream>`.
+    /// End the stream with this event, instead of an `update` event of `</stream>`.
     pub fn end_with(mut self, event: impl Into<Event>) -> Self {
         self.end = Some(event.into());
         self
@@ -95,8 +96,8 @@ impl EventStream {
         self
     }
 
-    /// Send a comment this often on a quiet stream, such as `30.seconds()`, so proxies don't
-    /// close the connection. The default is every 15 seconds.
+    /// Send a comment at this interval on a quiet stream, such as `30.seconds()`, so proxies
+    /// don't close the connection. The default is every 15 seconds.
     pub fn keep_alive(mut self, every: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.keep_alive = crate::clock::exact_duration(every);
         self
@@ -135,7 +136,7 @@ impl IntoResponse for EventStream {
     }
 }
 
-/// One server-sent event: data, usually with a name the page listens for.
+/// One server-sent event. It holds data, usually with a name that the page listens for.
 #[derive(Debug, Clone)]
 #[must_use = "an event does nothing unless it's sent in an event stream"]
 pub struct Event {
@@ -146,7 +147,7 @@ pub struct Event {
 
 impl Event {
     /// An event with a name, which the page listens for with `EventSource::addEventListener`.
-    /// An event whose name contains a line break is reported and skipped.
+    /// When the name contains a line break, Laravel reports the error and skips the event.
     pub fn new(name: impl Into<String>, data: impl Into<EventData>) -> Self {
         Self {
             name: Some(name.into()),
@@ -155,8 +156,8 @@ impl Event {
         }
     }
 
-    /// An event without a name, which browsers call `message`. Data sent
-    /// as it is, rather than as an `Event`, is an `update` event instead.
+    /// An event without a name, which browsers call `message`. Data sent on its own, rather than
+    /// as an `Event`, becomes an `update` event instead.
     pub fn message(data: impl Into<EventData>) -> Self {
         Self {
             name: None,
@@ -165,9 +166,9 @@ impl Event {
         }
     }
 
-    /// Give the event an ID. A browser that reconnects sends the last one it received as
-    /// `Last-Event-ID`, so the stream can resume after it. An event whose ID contains a line
-    /// break is reported and skipped.
+    /// Give the event an ID. A browser that reconnects sends the last ID it received in the
+    /// `Last-Event-ID` header, so the stream can resume after that event. When the ID contains a
+    /// line break, Laravel reports the error and skips the event.
     pub fn id(mut self, id: impl Into<String>) -> Self {
         self.id = Some(id.into());
         self
@@ -224,15 +225,15 @@ impl Event {
     }
 }
 
-/// Data on its own is an `update` event.
+/// Data on its own becomes an `update` event.
 impl<D: Into<EventData>> From<D> for Event {
     fn from(data: D) -> Self {
         Self::new("update", data)
     }
 }
 
-/// An event's data: text, `Html`, a view, or JSON with [`Json`](crate::http::Json).
-/// A view is rendered as the event is sent.
+/// An event's data: text, `Html`, a view, or JSON wrapped in [`Json`](crate::http::Json). A view
+/// renders as its event is sent.
 #[derive(Debug, Clone)]
 pub struct EventData(Data);
 

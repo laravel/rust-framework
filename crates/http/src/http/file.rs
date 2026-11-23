@@ -11,12 +11,11 @@ use tower_http::services::ServeFile;
 use super::response_headers::PendingHeaders;
 use crate::config::config_of;
 
-/// A file from disk, as a response. Its content type comes from its
-/// extension, and it supports conditional and range requests, so browsers
-/// can cache it and resume downloads.
+/// A file on disk, sent as a response. The content type comes from the file's extension. `File`
+/// answers conditional and range requests, so browsers can cache the file and resume downloads.
 ///
-/// Relative paths, such as `storage/invoices/1234.pdf`, resolve against the
-/// application's [base path](crate::config::app::App::base_path). Absolute paths are used as they are.
+/// A relative path, such as `storage/invoices/1234.pdf`, resolves against the application's
+/// [base path](crate::config::app::App::base_path). An absolute path is used as it is.
 ///
 /// ```no_run
 /// use laravel::http::File;
@@ -30,8 +29,8 @@ use crate::config::config_of;
 /// }
 /// ```
 ///
-/// A file that doesn't exist responds with a `404`. For content that isn't
-/// a file on disk, such as a generated CSV, see [`Download`](super::Download).
+/// A file that doesn't exist responds with a `404`. For content that isn't a file on disk, such as
+/// a generated CSV, use [`Download`](super::Download) instead.
 #[derive(Debug, Clone)]
 #[must_use = "a file does nothing unless it is returned"]
 pub struct File {
@@ -56,8 +55,8 @@ impl File {
         }
     }
 
-    /// A file to download, named after the file unless given a
-    /// [`name`](File::name).
+    /// A file to download. The browser saves it under the file's own name unless you give it
+    /// another [`name`](File::name).
     pub fn download(path: impl Into<PathBuf>) -> Self {
         Self {
             download: true,
@@ -65,25 +64,24 @@ impl File {
         }
     }
 
-    /// The name the browser gives the file, such as when saving it. A name such as `Résumé.pdf`
-    /// is sent as it is, with a transliterated `Resume.pdf` for older browsers.
+    /// Set the name the browser gives the file, such as when saving it. A name such as
+    /// `Résumé.pdf` is sent as it is, along with a transliterated `Resume.pdf` for older browsers.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
-    /// The file's content type, such as `application/pdf`, rather than the
-    /// one its extension suggests. Use it for a file stored without an
-    /// extension, or under a random name. A content type that isn't a valid
-    /// header value fails the response.
+    /// Send this content type, such as `application/pdf`, instead of the one the file's extension
+    /// suggests. Use it for a file stored without an extension or under a random name. A content
+    /// type that isn't a valid header value turns the response into a `500`.
     #[track_caller]
     pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
         self.headers.content_type(&content_type.into());
         self
     }
 
-    /// Delete a temporary file after sending it or losing the client.
-    /// Header-only, not-modified and error responses keep the file.
+    /// Delete a temporary file after sending it, or after the client disconnects. Header-only
+    /// responses, `304 Not Modified` responses, and error responses keep the file.
     pub const fn delete_after_send(mut self) -> Self {
         self.delete_after_send = true;
         self
@@ -238,8 +236,8 @@ impl Drop for DeleteAfterSend {
     }
 }
 
-/// A file waiting to be served by the nearest boundary, which has the
-/// request it needs for conditional and range requests.
+/// A file waiting for the nearest boundary to serve it. The boundary has the request that
+/// conditional and range requests need.
 #[derive(Clone)]
 pub struct PendingFile(pub(crate) Arc<File>);
 
@@ -252,11 +250,11 @@ impl IntoResponse for File {
     }
 }
 
-/// A `Content-Disposition` value, with an ASCII `filename` for every
-/// browser and, for other names, an exact `filename*`, as RFC 6266 defines.
+/// A `Content-Disposition` value with an ASCII `filename` for every browser, plus an exact
+/// `filename*` when the ASCII name differs from the original, as RFC 6266 defines.
 ///
-/// The ASCII name is transliterated, so "Résumé" becomes "Resume". It has no
-/// `%`, which some browsers decode. Control characters, quotes and path separators become `_`.
+/// The ASCII name is transliterated, so "Résumé" becomes "Resume". It never contains `%`, because
+/// some browsers decode it. Control characters, quotes, and path separators become `_`.
 pub fn content_disposition(kind: &str, name: &str) -> HeaderValue {
     let fallback: String = deunicode::deunicode(name)
         .chars()

@@ -1,4 +1,5 @@
-//! `laravel::cookie`, which the `laravel-rust` package documents.
+//! The items behind `laravel::cookie`. The `laravel-rust` package re-exports them and documents the
+//! module.
 
 pub use laravel_core::cookie::{Cookie, Removal, SameSite, parse_set_cookie};
 pub(crate) use laravel_core::cookie::{parse, secure, to_header};
@@ -14,12 +15,12 @@ use crate::error::Result;
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
 
-/// Encrypts the cookies on outgoing responses, and decrypts the ones the browser sends back,
-/// except the cookies you name. It's the first middleware in the `web` group.
+/// Encrypts the cookies on outgoing responses and decrypts the cookies the browser sends back,
+/// except the cookies you name. `EncryptCookies` is the first middleware in the `web` group.
 ///
-/// Each encrypted value is bound to its cookie's name, so it can't move to another cookie. The
+/// Each encrypted value is bound to its cookie's name, so it can't be moved to another cookie. The
 /// middleware drops values that fail to decrypt, as if the browser hadn't sent them. It doesn't
-/// encrypt cookies that middleware outside it adds to the response.
+/// encrypt cookies that middleware outside it add to the response.
 ///
 /// ```
 /// use laravel::cookie::EncryptCookies;
@@ -30,16 +31,16 @@ use crate::http::{Request, Response};
 /// }
 /// ```
 ///
-/// When the application has no valid encryption key, every request through it fails with that
-/// error.
+/// When the application has no valid encryption key, every request that passes through
+/// `EncryptCookies` fails with that error.
 #[derive(Debug, Clone, Default)]
 pub struct EncryptCookies {
     except: Arc<[String]>,
 }
 
-/// Cookies to attach to the response, from code that doesn't return it, such as
-/// [`Auth`](crate::auth::Auth)'s remember cookie. `EncryptCookies` attaches them
-/// before it encrypts the response's cookies.
+/// Cookies to attach to the response from code that doesn't return the response, such as
+/// [`Auth`](crate::auth::Auth)'s remember cookie. `EncryptCookies` attaches them before it
+/// encrypts the response's cookies.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct QueuedCookies(Arc<Mutex<Vec<Cookie>>>);
 
@@ -163,12 +164,14 @@ impl Middleware for EncryptCookies {
     }
 }
 
-/// Encrypt a cookie's value, prefixed with a MAC of its name so it can't move to another cookie.
+/// Encrypt a cookie's value, prefixed with a MAC of the cookie's name so the value can't be moved
+/// to another cookie.
 pub(crate) fn encrypt_value(name: &str, value: &str, encrypter: &Encrypter) -> Result<String> {
     Ok(encrypter.encrypt_string(&format!("{}{value}", prefix(name, encrypter.key())))?)
 }
 
-/// Decrypt a cookie's value, or `None` when it fails to decrypt or was encrypted for another cookie.
+/// Decrypt a cookie's value. Returns `None` when the value fails to decrypt or was encrypted for
+/// another cookie.
 pub fn decrypt_value(name: &str, value: &str, encrypter: &Encrypter) -> Option<String> {
     let decrypted = encrypter.decrypt_string(value).ok()?;
 
@@ -244,7 +247,8 @@ mod tests {
         assert_eq!(decrypt_value("other", &value, &encrypter), None);
     }
 
-    /// The `theme` cookie with the value `dark`, as Laravel Classic's `EncryptCookies` sets it with the key `[7; 32]`.
+    /// A `theme` cookie with the value `dark`, encrypted with the key `[7; 32]` by another Laravel implementation
+    /// that shares this cookie format.
     const LARAVEL_COOKIE: &str = "eyJpdiI6InFmNWt0T1ArMnBpRDdmQjZ4eVdzWFE9PSIsInZhbHVlIjoiQzJ1VkMwSmNQSFlvYldrdU1hd1RuVW9ZMTI2S1FGN2JEUlhKaXZxaXBMaEJkOUpnYWg5ZTUxd3VTcDFoS0lrYiIsIm1hYyI6IjQ1OWUzNmM2ZDBkMDFhYWU3YzM5ODAzMjZhYjc2MWY4OGFlODMyMWQyNTU5YTE5Y2Q2MmExZWEwZTQ4ZTQ4NzYiLCJ0YWciOiIifQ==";
 
     #[test]

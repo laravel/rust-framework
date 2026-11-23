@@ -1,4 +1,4 @@
-//! Method spoofing: HTML forms that `PUT`, `PATCH` or `DELETE`.
+//! Method spoofing, which lets HTML forms send `PUT`, `PATCH`, and `DELETE` requests.
 
 use http::Method;
 
@@ -7,8 +7,8 @@ use crate::http::request::BodyKind;
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response, header};
 
-/// Lets HTML forms, which can only send `GET` and `POST`, send `PUT`, `PATCH`, and `DELETE`
-/// requests, from a hidden `_method` field:
+/// Lets HTML forms send `PUT`, `PATCH`, and `DELETE` requests through a hidden `_method` field,
+/// even though a form can only send `GET` and `POST`:
 ///
 /// ```html
 /// <form method="POST" action="/posts/1">
@@ -17,15 +17,16 @@ use crate::http::{Request, Response, header};
 /// ```
 ///
 /// The field may be in a URL-encoded or `multipart/form-data` body, or in the query string.
-/// JavaScript clients may send the `X-HTTP-Method-Override` header instead, which wins over the
-/// field. The value is case-insensitive. Only a `POST` changes method, and only into one of those
-/// three, so [`PreventRequestForgery`](crate::session::PreventRequestForgery) still checks it.
+/// JavaScript clients may send the `X-HTTP-Method-Override` header instead, and the header wins
+/// over the field. The value may be in any letter case. Only a `POST` request changes its method,
+/// and only into one of those three methods, so
+/// [`PreventRequestForgery`](crate::session::PreventRequestForgery) still checks the request.
 ///
-/// It's global middleware, so it runs before routing. In a multipart form, it reads only the
-/// fields before the first file and leaves the whole body for the route, so put `_method` before
-/// the form's file inputs. It doesn't read `_method` from a URL-encoded body that has no
-/// `Content-Length` or is over the global [`LimitBody`](super::LimitBody), 2 MB by default. For
-/// those requests, send the header, or `_method` in the query string.
+/// `SpoofMethods` is global middleware, so it runs before routing. In a multipart form, it reads
+/// only the fields before the first file and leaves the whole body for the route, so put `_method`
+/// before the form's file inputs. It doesn't read `_method` from a URL-encoded body that has no
+/// `Content-Length` or is larger than the global [`LimitBody`](super::LimitBody), which defaults to
+/// 2 MB. For those requests, send the header, or put `_method` in the query string.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SpoofMethods;
 

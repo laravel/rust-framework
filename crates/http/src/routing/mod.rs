@@ -1,4 +1,5 @@
-//! `laravel::routing`, which the `laravel-rust` package documents.
+//! The items behind `laravel::routing`. The `laravel-rust` package re-exports them and documents the
+//! module.
 
 #[doc(hidden)]
 pub mod assets;
@@ -47,18 +48,18 @@ pub use self::router::{Route, RouteGroup, Router};
 pub use self::table::Group;
 pub use self::table::{CurrentRoute, RouteInfo, RouteTable};
 
-/// Register a module of handlers as a resource: `resource!(photos)`.
+/// Register a module of handlers as a resource, such as `resource!(photos)`.
 ///
-/// The macro registers the routes on the variable named `route`, such as the routes function's
-/// argument.
+/// The macro registers the routes on the variable named `route`, which is usually the routes
+/// function's argument.
 ///
-/// Each public function in the module that has an action's name gets that action's route.
-/// The actions are `index`, `create`, `store`, `show`, `edit`, `update`, and `destroy`. The macro
+/// Each public function in the module that has an action's name gets that action's route. The
+/// actions are `index`, `create`, `store`, `show`, `edit`, `update`, and `destroy`. The macro
 /// ignores the module's other functions.
 ///
 /// The macro names the resource after the module's path. It drops a leading `crate`, `self`, or
-/// `super`, drops everything up to the last `handlers` module, and writes underscores as
-/// dashes. So `blog_posts` routes `/blog-posts`, and `handlers::photos::comments` is nested in
+/// `super`, drops everything up to the last `handlers` module, and writes underscores as dashes.
+/// For example, `blog_posts` routes `/blog-posts`, and `handlers::photos::comments` is nested in
 /// `photos`, at `/photos/{photo}/comments`.
 ///
 /// ```
@@ -75,10 +76,12 @@ pub use self::table::{CurrentRoute, RouteInfo, RouteTable};
 /// }
 /// ```
 ///
-/// To register only some actions, list them like a `use` declaration:
-/// `resource!(photos::{index, show})`. A listed name that isn't an action fails to compile, and
-/// so does a name listed twice. The macro returns the [`ResourceRoutes`], so you can rename the
+/// To register only some actions, list them as in a `use` declaration, such as
+/// `resource!(photos::{index, show})`. A listed name that isn't an action fails to compile, and so
+/// does a name listed twice. The macro returns the [`ResourceRoutes`], so you can rename the
 /// resource, leave actions out, or add middleware.
+///
+/// This listing fails to compile because `publish` isn't an action:
 ///
 /// ```compile_fail
 /// # use laravel::routing::{Router, resource};
@@ -92,8 +95,8 @@ pub use self::table::{CurrentRoute, RouteInfo, RouteTable};
 /// ```
 pub use laravel_rust_http_macros::resource;
 
-/// Check a handler's arguments, return type, and future one at a time, so that when a function
-/// can't handle requests, the compiler points at the part that's wrong.
+/// Check a handler's arguments, return type, and future one at a time. When a function can't
+/// handle requests, the compiler then points at the part that's wrong.
 ///
 /// The checks compile but never run, so the attribute adds no runtime cost.
 ///

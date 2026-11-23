@@ -9,9 +9,9 @@ use super::file::content_disposition;
 use super::response_headers::PendingHeaders;
 use super::streamed::failed;
 
-/// Content made by the application, rather than a file on disk, sent as a
-/// download: an export, a generated PDF, a zip of a user's files. Its
-/// content type comes from its name, unless you set one.
+/// A download of content that the application generates, such as an export, a PDF, or a zip of a
+/// user's files. The content type comes from the download's file name unless you set one with
+/// [`content_type`](Self::content_type).
 ///
 /// ```no_run
 /// use laravel::http::Download;
@@ -23,13 +23,14 @@ use super::streamed::failed;
 /// }
 ///
 /// async fn export() -> Download {
-///     // Each row is sent as it's made, so the export needn't fit in memory...
+///     // Each row is sent as soon as it's made, so the export never has to fit in memory...
 ///     let rows = stream::iter(["name,email\n", "Taylor,taylor@laravel.com\n"]);
+///
 ///     Download::stream("users.csv", rows)
 /// }
 /// ```
 ///
-/// For a file already on disk, use [`File::download`](super::File::download),
+/// For a file that's already on disk, use [`File::download`](super::File::download) instead,
 /// which also answers range requests.
 #[must_use = "a download does nothing unless it is returned"]
 pub struct Download {
@@ -41,9 +42,10 @@ pub struct Download {
 impl Download {
     super::response_headers::header_methods!(headers);
 
-    /// A download of content the application has: bytes, a string, or any body, such as
-    /// `Body::from_stream` of a stream that may fail part way. Its content type comes from its
-    /// name, and a non-ASCII name works as it does for [`File::name`](super::File::name).
+    /// A download of content the application already has: bytes, a string, or any other body,
+    /// such as `Body::from_stream` over a stream that may fail partway through. The content type
+    /// comes from `name`, and a non-ASCII name works as it does for
+    /// [`File::name`](super::File::name).
     pub fn new(name: impl Into<String>, contents: impl Into<Body>) -> Self {
         Self {
             name: name.into(),
@@ -52,8 +54,8 @@ impl Download {
         }
     }
 
-    /// A download of content made as it's sent, chunk by chunk, such as
-    /// the rows of an export.
+    /// A download of content that's made as it's sent, chunk by chunk, such as the rows of an
+    /// export.
     pub fn stream<S>(name: impl Into<String>, chunks: S) -> Self
     where
         S: Stream + Send + 'static,
@@ -63,9 +65,9 @@ impl Download {
     }
 
     /// A download made from a stream that can fail, such as rows read with a model's
-    /// [`cursor`](crate::db::Builder::cursor). The first error is reported, and the download
-    /// ends abruptly, so the browser marks it as failed rather than saving a file that looks
-    /// complete.
+    /// [`cursor`](crate::db::Builder::cursor). When the stream fails, Laravel reports the first error
+    /// and ends the response early. The browser then marks the download as failed
+    /// rather than saving a file that looks complete.
     pub fn try_stream<S, T, E>(name: impl Into<String>, chunks: S) -> Self
     where
         S: Stream<Item = Result<T, E>> + Send + 'static,
@@ -76,8 +78,8 @@ impl Download {
         Self::new(name, Body::from_stream(chunks))
     }
 
-    /// Its content type, rather than the one its name suggests. A content
-    /// type that isn't a valid header value fails the response.
+    /// Send this content type instead of the one the file name suggests. A content type that
+    /// isn't a valid header value turns the response into a `500`.
     #[track_caller]
     pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
         self.headers.content_type(&content_type.into());

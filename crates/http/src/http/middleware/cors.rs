@@ -1,4 +1,4 @@
-//! Cross-origin resource sharing.
+//! Cross-origin resource sharing (CORS).
 
 use std::convert::Infallible;
 use std::sync::OnceLock;
@@ -12,17 +12,17 @@ use crate::error::Result;
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
 
-/// Adds CORS headers to requests for the paths in the `cors` [config
-/// section](crate::config::cors::Cors), `api/*` by default, and answers their preflight requests.
-/// It leaves other paths alone.
+/// Adds CORS headers to the responses for the paths in the `cors`
+/// [config section](crate::config::cors::Cors), which are `api/*` by default, and answers their
+/// preflight requests. It leaves other paths alone.
 ///
-/// It's global middleware, so it runs before routing and answers preflight requests even though
-/// no route handles `OPTIONS`. A preflight is an `OPTIONS` request with an
+/// `HandleCors` is global middleware, so it runs before routing and answers preflight requests
+/// even though no route handles `OPTIONS`. A preflight is an `OPTIONS` request with an
 /// `Access-Control-Request-Method` header. Any other `OPTIONS` request reaches its route.
 ///
-/// When the config allows any method or header, the response allows the ones the preflight asks
-/// for. With `credentials`, an allowed origin of "any" becomes the request's own origin, because
-/// browsers refuse `*` with credentials.
+/// When the config allows any method or header, the response allows the methods and headers that
+/// the preflight asks for. With `credentials`, an allowed origin of "any" becomes the request's own
+/// origin, because browsers refuse `*` with credentials.
 #[derive(Debug, Default)]
 pub struct HandleCors {
     layer: OnceLock<CorsLayer>,
@@ -66,10 +66,10 @@ fn is_preflight<B>(request: &http::Request<B>) -> bool {
     request.method() == Method::OPTIONS && request.headers().contains_key(header::ACCESS_CONTROL_REQUEST_METHOD)
 }
 
-/// The CORS layer for the configuration. When the configuration allows any
-/// method or header, either as "any" or by listing `*`, the layer mirrors the
-/// request's. A wildcard never covers `Authorization`, so a request with a
-/// bearer token would fail its preflight.
+/// The CORS layer for the configuration. When the configuration allows any method or header,
+/// either as "any" or by listing `*`, the layer mirrors the methods or headers that the request
+/// asks for. A wildcard never covers `Authorization`, so a request with a bearer token would
+/// otherwise fail its preflight.
 fn layer(config: &Cors) -> CorsLayer {
     let origins = allowed_origins(config);
     let methods = match &config.methods {
@@ -102,8 +102,8 @@ fn layer(config: &Cors) -> CorsLayer {
     }
 }
 
-/// The origins the configuration allows. Browsers refuse a wildcard origin
-/// alongside credentials, so with credentials, "any" origin mirrors the request's origin.
+/// The origins the configuration allows. Browsers refuse a wildcard origin alongside credentials,
+/// so with credentials, an allowed origin of "any" mirrors the request's origin.
 fn allowed_origins(config: &Cors) -> AllowOrigin {
     let origins = match &config.origins {
         Allowed::Any if config.credentials => return AllowOrigin::mirror_request(),

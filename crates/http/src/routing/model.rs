@@ -13,9 +13,9 @@ use crate::error::{Error, Result};
 
 /// A record that a route parameter names, such as the post in `/posts/{post}`.
 ///
-/// Implement it to take the record as a handler argument with [`Bound`], or to find it with
-/// [`Request::model`](crate::http::Request::model). `#[model]` implements it for database models.
-/// Implement it yourself for other types:
+/// Implement this trait to take the record as a handler argument with [`Bound`], or to find it
+/// with [`Request::model`](crate::http::Request::model). `#[model]` implements it for database
+/// models. For other types, implement it yourself:
 ///
 /// ```no_run
 /// # #[derive(Clone)] pub struct Post { pub id: i64, pub title: String }
@@ -39,8 +39,8 @@ use crate::error::{Error, Result};
 /// ```
 ///
 /// A request finds each record once. [`Bound`], `Request::model`, and a form type's
-/// [`authorize`](crate::validation::ValidatesRequest::authorize) share the record that the first
-/// of them finds.
+/// [`authorize`](crate::validation::ValidatesRequest::authorize) share the record that whichever
+/// runs first finds.
 pub trait RouteModel: Clone + Send + Sync + 'static {
     /// The route parameter that [`Bound`] finds the record by, such as `"post"` for
     /// `/posts/{post}`.
@@ -49,16 +49,17 @@ pub trait RouteModel: Clone + Send + Sync + 'static {
     /// The type of the parameter's value, such as `i64` or `String`.
     type Key: DeserializeOwned + Send + 'static;
 
-    /// The record with this key, or `None` when there's none.
+    /// The record with this key, or `None` when no record has it.
     ///
     /// # Errors
     ///
     /// Fails when the record can't be looked up, such as when the database is down.
     fn find(key: Self::Key) -> impl Future<Output = Result<Option<Self>>> + Send;
 
-    /// The record that `param` names, among those that `parents`, the parameters before it, own.
-    /// By default, it parses the key and calls [`find`](Self::find). `#[model]` narrows it by the
-    /// model's relationships, and finds it by the field the route names, as `{post:slug}` does.
+    /// The record that `param` names, among the records owned by `parents`, which are the
+    /// parameters before it. By default, this parses the key and calls [`find`](Self::find).
+    /// `#[model]` narrows the search by the model's relationships, and finds the record by the
+    /// field the route names, as `{post:slug}` does.
     #[doc(hidden)]
     fn __find_in_route<'a>(
         param: &'a __Parameter,
@@ -82,7 +83,7 @@ pub trait RouteModel: Clone + Send + Sync + 'static {
     }
 }
 
-/// A route parameter, and the field that route model binding finds its record by when the
+/// A route parameter, and the field that route model binding uses to find its record when the
 /// route names one, as `{post:slug}` names `slug`.
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -92,11 +93,11 @@ pub struct __Parameter {
     pub field: Option<String>,
 }
 
-/// A handler argument holding the record that the route's [`RouteModel::PARAMETER`] names. It
-/// derefs to the record.
+/// A handler argument that holds the record named by the route's [`RouteModel::PARAMETER`]. It
+/// dereferences to the record.
 ///
-/// A key that doesn't parse, such as `/posts/omega` for an `i64` key, and a key that names no
-/// record are both a `404`. An error from [`RouteModel::find`] becomes the response.
+/// A key that doesn't parse, such as `/posts/omega` for an `i64` key, responds with a `404`, and so
+/// does a key that names no record. An error from [`RouteModel::find`] becomes the response.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Bound<T>(pub T);
 
@@ -126,7 +127,8 @@ impl<T> DerefMut for Bound<T> {
 ///
 /// # Errors
 ///
-/// Fails when no route matched, the parameter is missing, loading the model fails, or no record exists.
+/// Fails when no route matched, the parameter is missing, loading the model fails, or no record
+/// exists.
 pub async fn find<T: RouteModel>(parts: &Parts, name: &str) -> Result<T> {
     let (param, parents) = located(parts, name, type_name::<T>())?;
 
@@ -134,8 +136,8 @@ pub async fn find<T: RouteModel>(parts: &Parts, name: &str) -> Result<T> {
 }
 
 /// The route parameter `name`, and the parameters before it when the route scopes its binding to
-/// them. `model` names the type to find, for errors. It names no type itself, so it compiles once
-/// for every model.
+/// them. `model` names the type to find, for error messages. This function isn't generic, so it
+/// compiles once for every model.
 fn located(parts: &Parts, name: &str, model: &str) -> Result<(__Parameter, Vec<__Parameter>)> {
     let route = parts
         .extensions
@@ -167,7 +169,8 @@ fn located(parts: &Parts, name: &str, model: &str) -> Result<(__Parameter, Vec<_
     Ok((param, params))
 }
 
-/// The `T` that `param` names, among the records that `parents`, the parameters before it, own.
+/// The `T` that `param` names, among the records owned by `parents`, which are the parameters
+/// before it.
 ///
 /// # Errors
 ///

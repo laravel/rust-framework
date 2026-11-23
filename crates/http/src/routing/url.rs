@@ -6,23 +6,29 @@ use crate::error::Result;
 
 /// The absolute URL of the route a handler handles.
 ///
-/// Parameters fill domain placeholders first, then the path. Pass a single value, a tuple of
-/// values in order, or `[("name", value)]` pairs. Named parameters that aren't in the domain or
-/// URI become the query string. You may leave out trailing optional parameters, and a `None`
-/// leaves out its parameter, but you can't skip an optional segment in the middle. Each value is
-/// percent-encoded.
+/// The parameters fill the domain's placeholders first, then the path's. Pass a single value, a
+/// tuple of values in order, or `[("name", value)]` pairs. Named parameters that aren't in the
+/// domain or the URI become the query string. You may leave out trailing optional parameters, and
+/// a `None` leaves out its parameter, but you can't skip an optional segment in the middle. Each
+/// value is percent-encoded.
 ///
-/// A route with a domain takes the URL's host from its domain. Its domain parameters are never
-/// taken from the current request, so always pass them, and each must be a single host label.
-/// The scheme and port come from the current request, or from `APP_URL` outside of one.
+/// A route with a domain takes the URL's host from its domain. Laravel never takes its domain
+/// parameters from the current request, so always pass them, and each must be a single host
+/// label. The scheme and port come from the current request, or from `APP_URL` outside a
+/// request.
 ///
 /// ```no_run
 /// # mod users { pub async fn index() {} pub async fn show() {} }
 /// # mod comments { pub async fn show() {} }
 /// # fn handler() -> laravel::Result<()> {
-/// let url = laravel::url::route(users::show, 1)?; // http://localhost/users/1...
-/// let url = laravel::url::route(comments::show, (1, 2))?; // http://localhost/posts/1/comments/2...
-/// let url = laravel::url::route(users::index, [("page", 2)])?; // http://localhost/users?page=2...
+/// // http://localhost/users/1...
+/// let user = laravel::url::route(users::show, 1)?;
+///
+/// // http://localhost/posts/1/comments/2...
+/// let comment = laravel::url::route(comments::show, (1, 2))?;
+///
+/// // http://localhost/users?page=2...
+/// let second_page = laravel::url::route(users::index, [("page", 2)])?;
 /// # Ok(())
 /// # }
 /// ```
@@ -32,14 +38,14 @@ use crate::error::Result;
 ///
 /// # Errors
 ///
-/// Fails with a `500` when the handler handles no route, or routes with different URIs or
+/// Fails with a `500` when the handler handles no route, or handles routes with different URIs or
 /// domains. It also fails when a required parameter is missing or empty, when an optional
-/// parameter has a value but one before it doesn't, or when positional parameters outnumber
-/// the placeholders.
+/// parameter has a value but an optional parameter before it doesn't, or when there are more
+/// positional parameters than placeholders.
 ///
 /// # Panics
 ///
-/// Panics outside of the application. See [`Context`](crate::context::Context).
+/// Panics outside an application [`Context`](crate::context::Context).
 #[track_caller]
 pub fn route<H, T>(handler: H, parameters: impl RouteParams) -> Result<String>
 where
@@ -60,16 +66,16 @@ pub fn route_to(handler: HandlerId, parameters: impl RouteParams) -> Result<Stri
     Ok(destination.url())
 }
 
-/// The absolute URL of a path: `to("/about")` is `http://localhost/about`.
+/// The absolute URL of a path. For example, `to("/about")` returns `http://localhost/about`.
 ///
-/// The URL starts with the current request's scheme and host, or with `APP_URL` outside of a
-/// request. A query string is kept. A URL, such as `https://laravel.com` or
-/// `mailto:taylor@laravel.com`, comes back unchanged. The path's slashes at either end are
-/// trimmed, so `to("/")` is `http://localhost`.
+/// The URL starts with the current request's scheme and host, or with `APP_URL` outside a
+/// request. A query string is kept. A full URL, such as `https://laravel.com` or
+/// `mailto:taylor@laravel.com`, comes back unchanged. Slashes at either end of the path are
+/// trimmed, so `to("/")` returns `http://localhost`.
 ///
 /// # Panics
 ///
-/// Panics outside of the application. See [`Context`](crate::context::Context).
+/// Panics outside an application [`Context`](crate::context::Context).
 #[track_caller]
 #[must_use]
 pub fn to(path: &str) -> String {
@@ -78,17 +84,17 @@ pub fn to(path: &str) -> String {
     laravel_core::http::url::join(context.origin(), path)
 }
 
-/// The URL of a package's asset, registered with
-/// [`Routing::assets`](crate::routing::Routing::assets):
-/// `vendor_asset("inspire", "inspire.css")` is
+/// The URL of a package's asset that was registered with
+/// [`Routing::assets`](crate::routing::Routing::assets). For example,
+/// `vendor_asset("inspire", "inspire.css")` returns
 /// `http://localhost/vendor/inspire/inspire.css?id=3f9a…`.
 ///
 /// The `id` is a hash of the file, so the URL changes when the file does, and browsers may cache
-/// it indefinitely. The URL of an asset that isn't registered has no `id`.
+/// the URL indefinitely. The URL of an asset that isn't registered has no `id`.
 ///
 /// # Panics
 ///
-/// Panics outside of the application. See [`Context`](crate::context::Context).
+/// Panics outside an application [`Context`](crate::context::Context).
 #[track_caller]
 #[must_use]
 pub fn vendor_asset(namespace: &str, path: &str) -> String {
@@ -110,14 +116,15 @@ pub fn vendor_asset(namespace: &str, path: &str) -> String {
 
 /// A value that can fill a route parameter.
 ///
-/// Implement it for your own types, such as models, to pass them directly:
+/// You may implement it for your own types, such as models, to pass them directly, as in
 /// `route(users::show, &user)`.
 pub trait RouteParam {
     /// The value as it appears in the URL, before encoding.
     fn to_route_param(&self) -> String;
 
-    /// The value for a placeholder, which may name a field, as `{post:slug}` does: that field of
-    /// a model, or else the value itself. An error explains why the value can't fill it.
+    /// The value for a placeholder, which may name a field, as `{post:slug}` does. For a model,
+    /// the value is that field. For other values, it's the value itself. An error explains why the
+    /// value can't fill the placeholder.
     #[doc(hidden)]
     fn __to_route_field(&self, _field: Option<&str>) -> std::result::Result<String, String> {
         Ok(self.to_route_param())
@@ -203,8 +210,8 @@ impl<'a> Params<'a> {
     }
 }
 
-/// Values for a route's parameters: `()`, a single [`RouteParam`], a tuple of two to four of
-/// them in order, or an array or vector of `(name, value)` pairs.
+/// Values for a route's parameters: `()`, a single [`RouteParam`], a tuple of two to four
+/// parameters in order, or an array or vector of `(name, value)` pairs.
 pub trait RouteParams {
     #[doc(hidden)]
     fn into_params<'a>(self) -> Params<'a>
@@ -325,9 +332,9 @@ pub fn encode_segment(segment: &str) -> String {
 impl crate::http::Redirect {
     /// Redirect to the route a handler handles, with parameters as [`route`] takes them.
     ///
-    /// When the URL can't be built, such as when the handler handles no route
-    /// or a parameter is missing, the response is that error instead. The
-    /// exception handler reports and renders it like an error returned with `?`.
+    /// When the URL can't be built, such as when the handler handles no route or a parameter is
+    /// missing, the response is that error instead. The exception handler reports and renders the
+    /// error as it does an error returned with `?`.
     ///
     /// # Panics
     ///

@@ -36,8 +36,8 @@ pub enum Group {
     Api,
 }
 
-/// The route that matched the current request, available to middleware
-/// and handlers through [`Request::current_route`](crate::http::Request::current_route).
+/// The route that matched the current request. Middleware and handlers read it with
+/// [`Request::current_route`](crate::http::Request::current_route).
 #[derive(Debug, Clone)]
 pub struct CurrentRoute {
     route: Arc<RouteIdentity>,
@@ -66,7 +66,7 @@ impl CurrentRoute {
         &self.route.handler_name
     }
 
-    /// Whether the route is handled by the given handler: `route.is(users::show)`.
+    /// Whether the given handler handles the route, as in `route.is(users::show)`.
     #[must_use]
     pub fn is<H, T>(&self, handler: H) -> bool
     where
@@ -87,7 +87,11 @@ impl CurrentRoute {
     /// use laravel::http::Request;
     ///
     /// async fn show(request: Request) -> String {
-    ///     request.current_route().and_then(|route| route.domain()).unwrap_or("any host").to_owned()
+    ///     request
+    ///         .current_route()
+    ///         .and_then(|route| route.domain())
+    ///         .unwrap_or("any host")
+    ///         .to_owned()
     /// }
     /// ```
     #[must_use]
@@ -95,8 +99,8 @@ impl CurrentRoute {
         self.route.domain.as_deref()
     }
 
-    /// The value of the parameter `name`, as it appeared in the request, or `None` when the
-    /// route has no such parameter or the request left an optional one out.
+    /// The value of the parameter `name`, as it appeared in the request. Returns `None` when the
+    /// route has no such parameter, or when the request left out an optional parameter.
     #[must_use]
     pub fn param(&self, name: &str) -> Option<&str> {
         self.params
@@ -105,8 +109,8 @@ impl CurrentRoute {
             .map(|(_, value)| value.as_str())
     }
 
-    /// The request's parameter names and values, domain parameters first, then path parameters
-    /// in URI order.
+    /// The request's parameter names and values. Domain parameters come first, followed by path
+    /// parameters in URI order.
     #[must_use]
     pub fn params(&self) -> &[(String, String)] {
         &self.params
@@ -116,9 +120,9 @@ impl CurrentRoute {
         self.route.group
     }
 
-    /// Whether the model that `param` names must belong to the model of the parameter before it:
-    /// when the route calls [`scope_bindings`](super::Route::scope_bindings), or when the parameter
-    /// has a custom key, such as `{post:slug}`, and the route doesn't call
+    /// Whether the model that `param` names must belong to the model of the parameter before it.
+    /// That's the case when the route calls [`scope_bindings`](super::Route::scope_bindings), or
+    /// when the parameter has a custom key, such as `{post:slug}`, and the route doesn't call
     /// [`without_scoped_bindings`](super::Route::without_scoped_bindings).
     pub(crate) fn scopes_binding(&self, param: &__Parameter) -> bool {
         match self.route.scoped_bindings {
@@ -128,8 +132,8 @@ impl CurrentRoute {
         }
     }
 
-    /// The field that route model binding finds the parameter `name`'s model by, when the URI
-    /// names one, as `{post:slug}` does.
+    /// The field that route model binding uses to find the model for the parameter `name`, when
+    /// the URI names one, as `{post:slug}` does.
     pub(crate) fn field(&self, name: &str) -> Option<&str> {
         self.route
             .fields
@@ -139,19 +143,19 @@ impl CurrentRoute {
     }
 }
 
-/// A route as `route:list` lists it, from [`RouteTable`].
+/// A route as `route:list` shows it, from a [`RouteTable`].
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 pub struct RouteInfo {
-    /// The HTTP methods, with `HEAD` for a `GET` route, or `["ANY"]` for a route that accepts
-    /// every method [`Router::any`](super::Router::any) does.
+    /// The HTTP methods, including `HEAD` for a `GET` route. A route that accepts every method
+    /// that [`Router::any`](super::Router::any) accepts has `["ANY"]`.
     pub methods: Vec<String>,
     /// The URI pattern.
     pub uri: String,
     /// The domain pattern, or `None` for routes on any host.
     pub domain: Option<String>,
-    /// The path of the handler, such as `app::http::handlers::users::show`, or a description of
-    /// a route without one, such as `view about`.
+    /// The path of the handler, such as `app::http::handlers::users::show`. A route without a
+    /// handler has a description instead, such as `view about`.
     pub handler: String,
     /// The type names of the route's middleware, outermost first.
     pub middleware: Vec<String>,
@@ -350,15 +354,16 @@ impl Destination {
 pub(super) enum Unfilled<'a> {
     /// A required parameter has no value.
     Missing(&'a str),
-    /// An optional parameter has a value, but one before it doesn't, so the URL would read it as that one.
+    /// An optional parameter has a value, but an optional parameter before it doesn't, so the URL
+    /// would read the value as the earlier parameter's.
     AfterOmitted { param: &'a str, omitted: &'a str },
     /// The value can't fill the parameter, such as a domain label with a dot, or a model without
     /// the field the parameter names, as `{post:slug}` does.
     Invalid { param: &'a str, problem: String },
 }
 
-/// Fill a URI's parameters, by name, then in order. Named parameters that
-/// aren't in the URI become the query string. Unused positional parameters stay in `params`.
+/// Fill a URI's parameters by name, then in order. Named parameters that aren't in the URI become
+/// the query string. Unused positional parameters stay in `params`.
 ///
 /// # Errors
 ///
@@ -425,7 +430,8 @@ pub struct RouteFiles {
     pub(crate) fallbacks: Vec<Route>,
 }
 
-/// A host's routes and fallbacks, each with the registration order that decides which wins across hosts.
+/// A host's routes and fallbacks, each with its registration order, which decides which route wins
+/// across hosts.
 #[derive(Default)]
 struct DomainRoutes {
     routes: Vec<(usize, Route)>,
@@ -441,7 +447,7 @@ pub struct Serving<'a> {
     pub unmatched: Unmatched,
 }
 
-/// A responder for requests that no route matches. See [`Serving::unmatched`].
+/// A responder for requests that no route matches, as [`Serving::unmatched`] uses it.
 pub type Unmatched = fn(
     axum::extract::Request,
 ) -> BoxFuture<'static, std::result::Result<axum::response::Response, axum::extract::Request>>;
@@ -452,7 +458,8 @@ impl std::fmt::Debug for Serving<'_> {
     }
 }
 
-/// Validate the routes, and that the health check at `health` hides none, then compile them into an Axum router.
+/// Validate the routes, check that the health check at `health` hides none of them, and compile
+/// them into an Axum router.
 pub fn compile(
     files: RouteFiles,
     health: Option<&str>,

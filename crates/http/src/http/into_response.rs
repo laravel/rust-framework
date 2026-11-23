@@ -8,10 +8,10 @@ use serde::Serialize;
 
 use super::Response;
 
-/// Anything a handler can return: strings, `Json`, tuples with a status
-/// code or headers, views, redirects, `laravel::Result` of one, and the
-/// rest. `into_response` turns it into a [`Response`], and the cookie and
-/// header methods do the same on the way.
+/// A value that a handler can return, such as a string, `Json`, a tuple with a status code or
+/// headers, a view, a redirect, or a `laravel::Result` of any of these. `into_response` turns the
+/// value into a [`Response`], and the cookie and header methods turn it into a `Response` as they
+/// add to it.
 ///
 /// ```
 /// use laravel::http::{IntoResponse, Json, Response, StatusCode};
@@ -25,7 +25,7 @@ use super::Response;
 /// }
 /// ```
 ///
-/// Implement it for a response type of your own:
+/// You may implement `IntoResponse` for a response type of your own:
 ///
 /// ```
 /// use laravel::http::{IntoResponse, Json, Response, StatusCode};
@@ -41,8 +41,8 @@ use super::Response;
 /// ```
 ///
 /// The framework's response types, such as [`Redirect`](super::Redirect) and
-/// [`File`](super::File), have their own cookie and header methods, which return their own type.
-/// This trait is in [`laravel::prelude`](crate::prelude).
+/// [`File`](super::File), have their own cookie and header methods, which return the same type
+/// instead of a `Response`. [`laravel::prelude`](crate::prelude) exports this trait.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't a response",
     label = "not a response",
@@ -60,8 +60,8 @@ pub trait IntoResponse: Sized {
     /// ```
     fn into_response(self) -> Response;
 
-    /// Send a cookie with this response, replacing one it already sends with the same name, path,
-    /// and domain.
+    /// Send a cookie with this response, replacing any cookie the response already sends with the
+    /// same name, path, and domain.
     ///
     /// ```
     /// use laravel::http::{IntoResponse, Json};
@@ -73,8 +73,8 @@ pub trait IntoResponse: Sized {
         self.into_response().with_cookie(cookie)
     }
 
-    /// Remove a browser cookie. Pass a name, or a [`Cookie`](laravel_core::cookie::Cookie)
-    /// with the path and domain used when setting it.
+    /// Remove a browser cookie. Pass the cookie's name, or a
+    /// [`Cookie`](laravel_core::cookie::Cookie) with the path and domain that set it.
     ///
     /// ```
     /// use laravel::http::IntoResponse;
@@ -86,8 +86,8 @@ pub trait IntoResponse: Sized {
         self.into_response().without_cookie(cookie)
     }
 
-    /// Send a header with the response, replacing any of the same name. A name or value that
-    /// isn't a valid header makes the response a `500` error.
+    /// Send a header with the response, replacing any header with the same name. A name or value
+    /// that isn't a valid header makes the response a `500` error.
     #[track_caller]
     fn with_header<K, V>(self, name: K, value: V) -> Response
     where
@@ -97,8 +97,8 @@ pub trait IntoResponse: Sized {
         self.into_response().with_header(name, value)
     }
 
-    /// Send several headers with the response, each replacing any of the same name. A name or
-    /// value that isn't a valid header makes the response a `500` error.
+    /// Send several headers with the response, each replacing any header with the same name. A
+    /// name or value that isn't a valid header makes the response a `500` error.
     #[track_caller]
     fn with_headers<K, V>(self, headers: impl IntoIterator<Item = (K, V)>) -> Response
     where
@@ -230,9 +230,9 @@ where
     }
 }
 
-/// Tuples that add a status code, headers or other parts to a response,
-/// such as `(StatusCode::CREATED, Json(user))`. The parts come first, as Axum
-/// takes them, and the last element is any [`IntoResponse`].
+/// Tuples that add a status code, headers, or other parts to a response, such as
+/// `(StatusCode::CREATED, Json(user))`. The parts come first, in the order Axum takes them, and
+/// the last element is any [`IntoResponse`].
 macro_rules! tuple {
     ($($part:ident),*) => {
         impl<$($part,)* R> IntoResponse for ($($part,)* R,)

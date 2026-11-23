@@ -6,8 +6,8 @@ use http::{HeaderMap, HeaderName, HeaderValue, header};
 use crate::context::Internals;
 use crate::error::Error;
 
-/// Send a header in `target`, replacing any of the same name, or fail the
-/// response when the name or value isn't a valid header.
+/// Send a header in `target`, replacing any header with the same name. When the name or value
+/// isn't a valid header, the response fails instead.
 #[track_caller]
 pub fn insert<K, V>(target: &mut impl HeaderTarget, name: K, value: V)
 where
@@ -26,13 +26,14 @@ where
     target.header_map().insert(name, value);
 }
 
-/// The `500` for a header that can't be sent, located where the header was given.
+/// The `500` error for a header that can't be sent, with the location of the code that gave the
+/// header.
 #[track_caller]
 pub(crate) fn invalid(message: String) -> Error {
     crate::error::fail(message).at(Location::caller())
 }
 
-/// Send `headers` in `target`, replacing any of the same names it has.
+/// Send `headers` in `target`, replacing any headers in `target` with the same names.
 pub fn apply(target: &mut HeaderMap, headers: &HeaderMap) {
     for name in headers.keys() {
         target.remove(name);
@@ -42,8 +43,8 @@ pub fn apply(target: &mut HeaderMap, headers: &HeaderMap) {
     }
 }
 
-/// The headers a response type was given, and the first header that couldn't
-/// be sent. That header fails the response, as data a view can't serialize does.
+/// The headers a response type was given, and the first header that couldn't be sent. That
+/// header fails the response, as data that a view can't serialize does.
 #[derive(Debug, Clone, Default)]
 pub struct PendingHeaders {
     map: HeaderMap,
@@ -72,8 +73,7 @@ impl PendingHeaders {
     }
 }
 
-/// A response type's headers, written by the methods [`header_methods`]
-/// gives it.
+/// The headers of a response type, which the methods from [`header_methods`] write.
 pub trait HeaderTarget {
     /// The headers to send.
     fn header_map(&mut self) -> &mut HeaderMap;
@@ -92,8 +92,8 @@ impl HeaderTarget for PendingHeaders {
     }
 }
 
-/// Add a cookie to the headers, with the configured defaults for the attributes it leaves unset, in place of
-/// a cookie of the same name, path, and domain.
+/// Add a cookie to the headers, replacing any cookie with the same name, path, and domain. The configured
+/// defaults fill in the attributes that the cookie leaves unset.
 #[track_caller]
 pub(crate) fn attach(target: &mut impl HeaderTarget, cookie: laravel_core::cookie::Cookie) {
     let mut cookie = ::cookie::Cookie::from(cookie);
@@ -133,13 +133,13 @@ pub(crate) fn attach(target: &mut impl HeaderTarget, cookie: laravel_core::cooki
     target_headers.append(header::SET_COOKIE, value);
 }
 
-/// The cookie and header methods of a response type: [`Response`](super::Response) itself, or a
-/// type whose [`PendingHeaders`] field is named.
+/// The cookie and header methods of a response type. The type is either [`Response`](super::Response)
+/// itself, or a type that names its [`PendingHeaders`] field.
 macro_rules! header_methods {
     ($($field:ident)?) => {
         /// Send a cookie with this response. A `(name, value)` pair uses the default attributes,
-        /// and a [`Cookie`](crate::cookie::Cookie) sets its own. It replaces a cookie this
-        /// response already sends with the same name, path, and domain.
+        /// and a [`Cookie`](crate::cookie::Cookie) sets its own. The cookie replaces any cookie
+        /// that this response already sends with the same name, path, and domain.
         ///
         /// ```
         /// use laravel::http::{Redirect, Response};
@@ -153,9 +153,9 @@ macro_rules! header_methods {
             self
         }
 
-        /// Remove a browser cookie by sending an expired cookie. A name
-        /// uses the default path and domain. Pass a [`Cookie`](crate::cookie::Cookie)
-        /// to match a custom path or domain. Incoming request values stay unchanged.
+        /// Remove a browser cookie by sending an expired cookie. A name uses the default path and
+        /// domain. To match a custom path or domain, pass a [`Cookie`](crate::cookie::Cookie). The
+        /// cookie values that the current request returns stay unchanged.
         ///
         /// ```
         /// use laravel::http::Response;
@@ -171,8 +171,8 @@ macro_rules! header_methods {
             self
         }
 
-        /// Send a header with the response, replacing any of the same name,
-        /// including one the response would otherwise have:
+        /// Send a header with the response, replacing any header with the same name, including
+        /// one the response would otherwise send:
         ///
         /// ```
         /// use laravel::view::{View, view};
@@ -182,8 +182,8 @@ macro_rules! header_methods {
         /// }
         /// ```
         ///
-        /// A name or value that isn't a valid header fails the response with
-        /// a `500` error when it's sent.
+        /// A name or value that isn't a valid header turns the response into a `500` error when
+        /// the response is sent.
         #[track_caller]
         pub fn with_header<K, V>(mut self, name: K, value: V) -> Self
         where
@@ -194,12 +194,12 @@ macro_rules! header_methods {
             self
         }
 
-        /// Send several headers with the response, as in
-        /// `.with_headers([("x-one", "1"), ("x-two", "2")])`. Each replaces any header of the
-        /// same name, so of two with one name, the last wins.
+        /// Send several headers with the response, such as
+        /// `.with_headers([("x-one", "1"), ("x-two", "2")])`. Each header replaces any header
+        /// with the same name, so when the list holds a name twice, the last value wins.
         ///
-        /// A name or value that isn't a valid header fails the response with
-        /// a `500` error when it's sent.
+        /// A name or value that isn't a valid header turns the response into a `500` error when
+        /// the response is sent.
         #[track_caller]
         pub fn with_headers<K, V>(mut self, headers: impl IntoIterator<Item = (K, V)>) -> Self
         where

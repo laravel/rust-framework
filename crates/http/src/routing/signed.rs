@@ -12,12 +12,12 @@ use crate::time::Moment;
 const SIGNATURE: &str = "signature";
 const EXPIRES: &str = "expires";
 
-/// The signed absolute URL of the route a handler handles, built as
-/// [`url::route`](crate::url::route) builds it with a `signature` query parameter added.
+/// The signed absolute URL of the route a handler handles. Laravel builds the URL as
+/// [`url::route`](crate::url::route) does, and adds a `signature` query parameter.
 ///
 /// The signature covers the scheme, host, path, and query string, so changing any part of the
-/// URL, such as a parameter, invalidates it. A request is checked against the scheme and host it
-/// arrived with, as [trusted proxies](crate::http::MiddlewareConfig::trust_proxies) report
+/// URL, such as a parameter, invalidates it. Laravel checks a request against the scheme and host
+/// it arrived with, as [trusted proxies](crate::http::MiddlewareConfig::trust_proxies) report
 /// them.
 ///
 /// Protect the route with [`ValidateSignature`](super::ValidateSignature):
@@ -33,12 +33,12 @@ const EXPIRES: &str = "expires";
 ///
 /// # Errors
 ///
-/// Fails like [`url::route`](crate::url::route), when there's no `APP_KEY` to sign
-/// with, or when a parameter is named `signature` or `expires`.
+/// Fails as [`url::route`](crate::url::route) does. It also fails when there's no `APP_KEY` to
+/// sign with, or when a parameter is named `signature` or `expires`.
 ///
 /// # Panics
 ///
-/// Panics outside of the application. See [`Context`](crate::context::Context).
+/// Panics outside an application [`Context`](crate::context::Context).
 #[track_caller]
 pub fn signed_route<H, T>(handler: H, parameters: impl RouteParams) -> Result<String>
 where
@@ -52,10 +52,11 @@ where
     )
 }
 
-/// A signed URL, as [`signed_route`] makes it, that stops working at `expiration`: a span from
-/// now, such as `30.minutes()`, or the [`Moment`] it expires at.
+/// A signed URL, as [`signed_route`] builds it, that stops working at `expiration`. The expiration
+/// is either a length of time from now, such as `30.minutes()`, or the [`Moment`] the URL expires
+/// at.
 ///
-/// The URL carries the expiry in an `expires` query parameter that the signature covers.
+/// The URL carries the expiration in an `expires` query parameter that the signature covers.
 ///
 /// ```no_run
 /// # mod invoices { pub async fn download() {} }
@@ -69,11 +70,11 @@ where
 ///
 /// # Errors
 ///
-/// Fails like [`signed_route`].
+/// Fails as [`signed_route`] does.
 ///
 /// # Panics
 ///
-/// Panics outside of the application. See [`Context`](crate::context::Context).
+/// Panics outside an application [`Context`](crate::context::Context).
 #[track_caller]
 pub fn temporary_signed_route<H, T>(
     handler: H,
@@ -147,14 +148,13 @@ pub fn sign_path(app: &App, origin: &str, path: &str) -> Result<String> {
     .url())
 }
 
-/// Check a request's signature by checking its URL, as it arrived, against
-/// the application's current and previous keys.
+/// Check a request's signature by checking its URL, as it arrived, against the application's
+/// current and previous keys.
 ///
-/// The query string is checked as it arrived, never re-encoded, so a URL
-/// signed elsewhere validates however it encoded its parameters. `ignore`
-/// names parameters that may be added or changed, such as `utm_source`,
-/// in addition to the application's `signed_url_ignore`. The
-/// `signed_url_ignore` list applies to `has_valid_signature()` too, not only to the middleware.
+/// The query string is checked as it arrived and is never re-encoded, so a URL signed elsewhere
+/// validates however it encoded its parameters. `ignore` names parameters that may be added or
+/// changed, such as `utm_source`, in addition to the application's `signed_url_ignore` list. That
+/// list applies to `has_valid_signature()` too, not only to the middleware.
 pub fn verify(
     app: &App,
     origin: &str,
@@ -206,9 +206,8 @@ pub fn verify(
     }
 }
 
-/// The signed payload, which is the URL without its signature. The
-/// origin is normalized, since hosts aren't case-sensitive and default ports
-/// are often left out.
+/// The signed payload, which is the URL without its signature. The origin is normalized, because
+/// hosts aren't case-sensitive and default ports are often left out.
 fn payload(origin: &str, path: &str, query: Option<&str>) -> String {
     let origin = origin.to_ascii_lowercase();
     let origin = origin
@@ -232,9 +231,9 @@ fn payload(origin: &str, path: &str, query: Option<&str>) -> String {
     payload
 }
 
-/// The key that signs URLs, which is only the current key. Previous keys
-/// only check links signed before the key was rotated. The key is the raw
-/// string, including any `base64:` prefix. A missing or empty key signs nothing.
+/// The key that signs URLs, which is always the current key. Previous keys only check links that
+/// were signed before the key was rotated. The key is the raw string, including any `base64:`
+/// prefix. A missing or empty key signs nothing.
 fn signing_key(app: &App) -> Option<&[u8]> {
     app.key.as_deref().map(str::as_bytes).filter(|key| !key.is_empty())
 }
@@ -262,11 +261,11 @@ fn unix_seconds(time: SystemTime) -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum InvalidSignature {
-    /// The signature is missing, or doesn't match the URL because the URL was
-    /// changed or never signed.
+    /// The signature is missing, or it doesn't match the URL because the URL was changed or never
+    /// signed.
     #[error("Invalid signature.")]
     Incorrect,
-    /// The signature is correct, but its time has passed.
+    /// The signature is correct, but the URL has expired.
     #[error("This link has expired.")]
     Expired,
 }

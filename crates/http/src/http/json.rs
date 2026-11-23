@@ -10,9 +10,10 @@ use serde::de::DeserializeOwned;
 use super::Request;
 use crate::error::{Error, Result};
 
-/// JSON: a request body deserialized into `T`, or a response serialized from one.
+/// A JSON request body deserialized into `T`, or a JSON response serialized from `T`.
 ///
-/// As a handler argument, it reads the body, so it must be the last argument:
+/// As a handler argument, `Json` reads the request body, so it must be the handler's last
+/// argument:
 ///
 /// ```no_run
 /// use laravel::http::Json;
@@ -24,13 +25,14 @@ use crate::error::{Error, Result};
 /// }
 /// ```
 ///
-/// A body that isn't JSON is a `400`, and a request whose `Content-Type` isn't JSON is a
-/// `415`. A body over its [`LimitBody`](crate::http::middleware::LimitBody) is a `413`. JSON
-/// that doesn't fit `T` is an [`InvalidInput`](crate::validation::InvalidInput) `422` that
-/// names each wrong field. The error handler renders each of them, as it does any error.
+/// Extraction fails with a `400` when the body isn't valid JSON, and with a `415` when the
+/// request's `Content-Type` isn't JSON. A body larger than its
+/// [`LimitBody`](crate::http::middleware::LimitBody) fails with a `413`. JSON that doesn't fit `T`
+/// fails with an [`InvalidInput`](crate::validation::InvalidInput) error, a `422` that names each
+/// wrong field. The error handler renders each of these failures as it renders any other error.
 ///
-/// As a response, a value that can't be serialized, such as a map with keys that aren't
-/// strings, is a reported `500`.
+/// As a response, a value that can't be serialized, such as a map whose keys aren't strings,
+/// becomes a `500` that Laravel reports.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[must_use = "a response does nothing unless it's returned"]
 pub struct Json<T>(pub T);

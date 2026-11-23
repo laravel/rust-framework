@@ -22,13 +22,14 @@ pub struct Routing {
 }
 
 impl Routing {
-    /// Register web routes: pages and forms, with the `web` middleware group.
+    /// Register web routes, such as pages and forms, which run within the `web` middleware group.
     pub fn web(&mut self, routes: impl FnOnce(&mut Router) + 'static) -> &mut Self {
         self.files.push((Some(Group::Web), Box::new(routes)));
         self
     }
 
-    /// Register API routes, prefixed with `/api`, with the `api` middleware group.
+    /// Register API routes, which are prefixed with `/api` and run within the `api` middleware
+    /// group.
     pub fn api(&mut self, routes: impl FnOnce(&mut Router) + 'static) -> &mut Self {
         self.files.push((Some(Group::Api), Box::new(routes)));
         self
@@ -41,16 +42,16 @@ impl Routing {
     }
 
     /// Serve a package's assets, embedded with [`embed!`](crate::embed!), at
-    /// `/vendor/<namespace>/<path>`. Link to them with
+    /// `/vendor/<namespace>/<path>`. To link to them, use
     /// [`url::vendor_asset`](crate::url::vendor_asset).
     ///
-    /// A file in the application's `public/vendor/<namespace>` takes the place of the package's.
-    /// Registering a namespace again replaces its assets.
+    /// A file in the application's `public/vendor/<namespace>` directory takes the place of the
+    /// package's file with the same path. Registering a namespace again replaces its assets.
     ///
     /// # Panics
     ///
-    /// Panics when the namespace isn't a plain name like `inspire`, such as
-    /// when it contains a `/`.
+    /// Panics when the namespace isn't a plain name such as `inspire`, for example when it
+    /// contains a `/`.
     #[track_caller]
     pub fn assets(&mut self, namespace: &str, files: Embedded) -> &mut Self {
         assert!(
@@ -64,7 +65,7 @@ impl Routing {
     /// Answer health checks, such as a load balancer's, at `path`. The response is `200 OK` once
     /// the application has booted, and `503 Service Unavailable` if it can't boot.
     ///
-    /// The health check runs before any middleware, since load balancers often probe by IP
+    /// The health check runs before any middleware, because load balancers often probe by IP
     /// address. The application logs each check at the `debug` level, so frequent probes don't
     /// hide other requests in the log. The application fails to start if the path hides a
     /// registered route.

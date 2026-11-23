@@ -6,11 +6,11 @@ use axum::routing::{MethodFilter, MethodRouter};
 use crate::http::IntoResponse;
 
 /// A function that identifies the routes it handles, such as `users::show`, so you can link to
-/// them with [`url::route`](crate::url::route).
+/// those routes with [`url::route`](crate::url::route).
 ///
-/// Every function and closure with up to sixteen arguments implements it. Unlike
+/// Every function and closure with up to sixteen arguments implements this trait. Unlike
 /// [`Handler`], it doesn't check the arguments or the return type, so a handler can link to its
-/// own route, such as to its next page.
+/// own route, such as to the route's next page.
 pub trait RouteHandler<T>: 'static {}
 
 macro_rules! route_handler {
@@ -37,7 +37,7 @@ route_handler!(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14);
 route_handler!(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15);
 route_handler!(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16);
 
-/// A handler's identity: its type, and its path for messages.
+/// A handler's identity: its type, and its path for error messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HandlerId {
     type_id: TypeId,
@@ -61,8 +61,8 @@ impl HandlerId {
 /// A function or closure that can handle requests: an async function whose arguments are
 /// extractors, such as `Inject<T>`, `Params<T>`, or `Session`, and which returns a response.
 ///
-/// An argument that reads the request body, such as `Valid<T>`, `ValidRequest<T>`, `Json<T>`,
-/// or `Request`, must come last. When a function isn't a handler, add
+/// An argument that reads the request body, such as `Valid<T>`, `ValidRequest<T>`, `Json<T>`, or
+/// `Request`, must come last. When a function isn't a handler, add
 /// [`#[debug_handler]`](macro@crate::routing::debug_handler) to it to see which part is wrong.
 #[diagnostic::on_unimplemented(
     message = "this function can't handle requests",

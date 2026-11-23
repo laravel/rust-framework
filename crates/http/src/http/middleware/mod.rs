@@ -1,5 +1,5 @@
-//! The middleware that needs only the request and response. The `laravel-rust` package documents
-//! `laravel::http::middleware`, and adds the middleware of the session and of routing to it.
+//! The middleware that needs only the request and the response. The `laravel-rust` package documents
+//! `laravel::http::middleware` and adds the session and routing middleware to it.
 
 pub(crate) mod cache;
 mod cors;
