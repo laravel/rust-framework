@@ -1,8 +1,8 @@
-//! Events the queue worker dispatches as it processes jobs. The `sync` connection and
-//! `dispatch_sync` don't dispatch them.
+//! Events that the queue worker dispatches as it processes jobs.
 //!
-//! Listeners run in the job's context, so they see the context values it was dispatched with and
-//! the values it added as it ran:
+//! The `sync` connection and `dispatch_sync` don't dispatch these events. Listeners run in the
+//! job's context, so they see the context values that the job was dispatched with and the values
+//! it added while it ran:
 //!
 //! ```
 //! use laravel::Application;
@@ -11,7 +11,11 @@
 //!
 //! Application::configure().with_events(|events, _| {
 //!     events.listen(|event: Event<JobFailed>| async move {
-//!         tracing::error!(job = %event.job.name, error = %event.error, "A job failed for good");
+//!         tracing::error!(
+//!             job = %event.job.name,
+//!             error = %event.error,
+//!             "A job failed for good",
+//!         );
 //!     });
 //! });
 //! ```
@@ -21,27 +25,27 @@ use std::fmt;
 use super::JobId;
 use crate::time::ExactDuration;
 
-/// Which job an event is about, and where it ran.
+/// The job that an event is about, and where the job ran.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct JobInfo {
-    /// The ID its dispatch returned.
+    /// The ID that the job's dispatch returned.
     pub id: JobId,
-    /// Its registered name.
+    /// The job's registered name.
     pub name: String,
-    /// The connection it came from.
+    /// The connection the job came from.
     pub connection: String,
-    /// The queue it came from.
+    /// The queue the job came from.
     pub queue: String,
-    /// Which run this was, starting at 1.
+    /// The number of this run, starting at 1.
     pub attempt: u32,
 }
 
-/// Dispatched after each attempt of a job, however it ended.
+/// The event dispatched after each attempt of a job, however the attempt ended.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct JobProcessed {
-    /// The job.
+    /// The job that ran.
     pub job: JobInfo,
     /// How the attempt ended.
     pub outcome: JobOutcome,
@@ -49,13 +53,13 @@ pub struct JobProcessed {
     pub duration: ExactDuration,
 }
 
-/// Dispatched when a job fails for good, after its `failed` hook.
+/// The event dispatched when a job fails for good, after the job's `failed` hook runs.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct JobFailed {
-    /// The job.
+    /// The job that failed.
     pub job: JobInfo,
-    /// The error it failed with.
+    /// The error the job failed with.
     ///
     /// Check what failed with [`Error::is`](crate::Error::is), such as
     /// `error.is::<JobTimedOut>()` for [`JobTimedOut`](crate::queue::JobTimedOut).
@@ -66,17 +70,18 @@ pub struct JobFailed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum JobOutcome {
-    /// It finished, and the job was removed from its queue.
+    /// The attempt finished, and the job was removed from its queue.
     Succeeded,
-    /// It released the job, to run again after a delay.
+    /// The attempt released the job to run again after a delay.
     Released,
-    /// It deleted the job.
+    /// The attempt deleted the job.
     Deleted,
-    /// A later dispatch of the debounced job replaced it, so the job was removed without running.
+    /// A later dispatch of the debounced job replaced this one, so the job was removed without
+    /// running.
     Debounced,
-    /// It failed, and the job will be retried after its backoff.
+    /// The attempt failed, and the job will be retried after its backoff.
     Retrying,
-    /// It failed for good.
+    /// The attempt failed, and the job failed for good.
     Failed,
 }
 

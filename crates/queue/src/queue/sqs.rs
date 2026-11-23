@@ -1,18 +1,19 @@
 //! The `sqs` driver: jobs in Amazon SQS queues.
 //!
-//! A job's attempts are its message's receive count, which SQS keeps only approximately. A
-//! release hides the message for its delay, at most until 12 hours after it was received, so the
-//! job keeps its place and its count. Each message wraps its payload in an envelope, which
-//! carries the job's message group, and the time a dispatch delay ends when SQS can't delay the
-//! message that long: SQS delays a message at most 15 minutes, so a longer delay is sent in hops
-//! of up to 15 minutes.
+//! A job's attempt count is its message's receive count, which SQS keeps only approximately. A
+//! release hides the message for its delay, at most until 12 hours after the message was
+//! received, so the job keeps its place and its count.
+//!
+//! Each message wraps its payload in an envelope that carries the job's message group. SQS
+//! delays a message by at most 15 minutes, so the driver sends a longer delay in hops of up to
+//! 15 minutes, and the envelope carries the time the dispatch delay ends.
 //!
 //! A FIFO queue, whose name ends in `.fifo`, runs each message group's jobs one at a time, in
-//! order. It can't delay a new message, and a delayed job would hold up its whole group, so
-//! dispatching one fails.
+//! order. SQS can't delay a new message on a FIFO queue, and a delayed job would hold up its
+//! whole group, so dispatching a delayed job to a FIFO queue fails.
 //!
-//! An SQS message holds at most 1 MiB. With overflow enabled, a larger payload goes into a cache
-//! store, and the message carries its key.
+//! An SQS message holds at most 1 MiB. With overflow enabled, the driver stores a larger payload
+//! in a cache store, and the message carries the payload's cache key.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};

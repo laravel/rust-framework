@@ -18,21 +18,21 @@ pub struct Broadcasted {
     pub channels: Vec<String>,
     /// The JSON object subscribers receive.
     pub payload: Value,
-    /// The socket left out, if any.
+    /// The socket ID left out of the broadcast, if any.
     pub socket: Option<String>,
     /// The broadcast connection's name.
     pub connection: String,
-    /// Whether the broadcast would go through the queue, rather than publish at once.
+    /// Whether the broadcast would go through the queue, rather than publish immediately.
     pub queued: bool,
 }
 
 /// Record broadcasts in a test instead of queueing them or publishing to Reverb.
 ///
-/// The event's listeners still run. A queued broadcast is recorded when it would be queued, so
-/// inside a database transaction, at the commit. A broadcast that publishes at once is recorded at
-/// once. Every request and scope of this application shares the fake, and other applications
-/// don't see it. Dropping the returned [`BroadcastFake`] stops recording and restores any fake
-/// that was active before.
+/// The event's listeners still run. The fake records a queued broadcast at the moment it would
+/// be queued, which inside a database transaction is when the transaction commits. It records a
+/// broadcast that publishes immediately as soon as the broadcast is sent. Every request and scope
+/// of this application shares the fake, and other applications don't see it. Dropping the
+/// returned [`BroadcastFake`] stops recording and restores any fake that was active before.
 ///
 /// ```no_run
 /// use laravel::broadcast;
@@ -67,14 +67,15 @@ pub fn fake() -> BroadcastFake {
     }
 }
 
-/// The broadcasts recorded since [`fake()`] returned it, with assertions by event type or name.
+/// The broadcasts recorded since [`fake()`] returned this handle, with assertions by event type
+/// or name.
 #[must_use = "bind the broadcast fake to a name, as in `let broadcasts = broadcast::fake();`, because dropping it restores broadcasting, and `let _ = ..` drops it straight away"]
 pub struct BroadcastFake {
     recording: FakeGuard<Recording>,
 }
 
 impl BroadcastFake {
-    /// The recorded broadcasts of event `E`, oldest first.
+    /// Return the recorded broadcasts of event `E`, oldest first.
     pub fn broadcasted<E: Broadcast>(&self) -> Vec<Broadcasted> {
         self.recording
             .records()
@@ -84,8 +85,10 @@ impl BroadcastFake {
             .collect()
     }
 
-    /// The recorded broadcasts with this event name, oldest first, from events and from messages
-    /// sent with [`send`](super::PendingChannel::send).
+    /// Return the recorded broadcasts with this event name, oldest first.
+    ///
+    /// The result includes broadcasts of events and messages sent with
+    /// [`send`](super::PendingChannel::send).
     pub fn broadcast_named(&self, name: &str) -> Vec<Broadcasted> {
         self.recording
             .records()

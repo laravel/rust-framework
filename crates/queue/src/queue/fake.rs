@@ -20,15 +20,15 @@ use crate::time::ExactDuration;
 
 /// Record this application's dispatched jobs without pushing or running them.
 ///
-/// Keep the returned handle alive while exercising the application. Dropping it removes this
-/// fake, and an enclosing fake becomes active again. The newest fake controls dispatch, including when it
-/// only selects certain jobs. HTTP requests, console commands and application scopes share the
-/// same fake, and separate applications never share one.
+/// Keep the returned handle alive while you exercise the application. Dropping the handle
+/// removes this fake, and any enclosing fake becomes active again. The newest fake controls
+/// dispatch, even when it fakes only certain jobs. HTTP requests, console commands, and
+/// application scopes share the same fake, but separate applications never share one.
 ///
 /// The fake still encodes each recorded job. Assertions that read a job, such as
-/// [`assert_pushed_where`](QueueFake::assert_pushed_where), decode it as a worker would, so a job
-/// that the queue can't read back fails them. They read its models as you dispatched them but
-/// without their relationships, and with no database query.
+/// [`assert_pushed_where`](QueueFake::assert_pushed_where), decode the job as a worker would, so
+/// a job that the queue can't read back fails them. These assertions see the job's models as you
+/// dispatched them, without their relationships and without a database query.
 ///
 /// # Panics
 ///
@@ -38,7 +38,9 @@ use crate::time::ExactDuration;
 /// use laravel::{Application, queue};
 ///
 /// #[derive(laravel::queue::Queueable)]
-/// struct ProcessPodcast { podcast_id: i64 }
+/// struct ProcessPodcast {
+///     podcast_id: i64,
+/// }
 ///
 /// #[queue::job]
 /// impl ProcessPodcast {
@@ -48,12 +50,23 @@ use crate::time::ExactDuration;
 /// let app = Application::configure()
 ///     .replace_env(laravel::config::Env::default())
 ///     .create();
-/// laravel::testing::__run(app.scope(async || {
+///
+/// # laravel::testing::__run(
+/// app.scope(async || {
 ///     let queue = queue::fake();
-///     ProcessPodcast { podcast_id: 42 }.dispatch().on_queue("podcasts").await.unwrap();
+///
+///     ProcessPodcast { podcast_id: 42 }
+///         .dispatch()
+///         .on_queue("podcasts")
+///         .await
+///         .unwrap();
+///
 ///     queue.assert_pushed::<ProcessPodcast>();
-///     queue.assert_pushed_where::<ProcessPodcast>(|job| job.podcast_id == 42 && job.queue() == "podcasts");
-/// }));
+///     queue.assert_pushed_where::<ProcessPodcast>(|job| {
+///         job.podcast_id == 42 && job.queue() == "podcasts"
+///     });
+/// })
+/// # );
 /// ```
 #[track_caller]
 pub fn fake() -> QueueFake {
@@ -73,10 +86,11 @@ pub struct QueueFake {
 }
 
 impl QueueFake {
-    /// Fake only selected jobs, letting others be pushed normally without recording them.
+    /// Fake only the selected job types.
     ///
-    /// The first call switches from all jobs to a selection, and further calls add jobs.
-    /// Configure the selection before dispatching jobs.
+    /// Jobs of other types are pushed normally, and the fake doesn't record them. The first call
+    /// switches the fake from all jobs to a selection, and each later call adds a type. Configure
+    /// the selection before you dispatch jobs.
     #[must_use = "keep the selected queue fake alive while exercising the application"]
     pub fn only<J: Job>(self) -> Self {
         self.recording
@@ -87,15 +101,18 @@ impl QueueFake {
         self
     }
 
-    /// Fake every job except these, which are pushed normally without being recorded. Further
-    /// calls add jobs. Configure the selection before dispatching jobs.
+    /// Fake every job type except this one.
+    ///
+    /// Jobs of the excluded types are pushed normally, and the fake doesn't record them. Each later
+    /// call excludes another type. Configure the selection before you dispatch jobs.
     #[must_use = "keep the selected queue fake alive while exercising the application"]
     pub fn except<J: Job>(self) -> Self {
         self.recording.state().except.insert(J::NAME);
         self
     }
 
-    /// The recorded jobs of this type, in dispatch order, each as a worker would read it.
+    /// Return the recorded jobs of this type in dispatch order, each decoded as a worker would read
+    /// it.
     ///
     /// # Panics
     ///
@@ -129,7 +146,8 @@ impl QueueFake {
     ///
     /// # Panics
     ///
-    /// Panics when none was recorded, naming the expected and recorded jobs.
+    /// Panics when no job of this type was recorded. The message names the expected job and the
+    /// recorded jobs.
     #[track_caller]
     pub fn assert_pushed<J: Job>(&self) -> &Self {
         assert!(
@@ -141,8 +159,10 @@ impl QueueFake {
         self
     }
 
-    /// Assert that at least one job of this type satisfies the predicate. It receives a [`Pushed`],
-    /// which dereferences to the job and also tells its queue, connection and delay.
+    /// Assert that at least one job of this type satisfies the predicate.
+    ///
+    /// The predicate receives a [`Pushed`], which dereferences to the job and also reports the job's
+    /// queue, connection, and delay.
     ///
     /// # Panics
     ///
@@ -159,7 +179,7 @@ impl QueueFake {
         self
     }
 
-    /// Assert the exact number of dispatches of this job, including zero.
+    /// Assert that jobs of this type were dispatched exactly `expected` times, which may be zero.
     ///
     /// # Panics
     ///
@@ -176,7 +196,7 @@ impl QueueFake {
         self
     }
 
-    /// Assert that this job was not dispatched.
+    /// Assert that no job of this type was dispatched.
     ///
     /// # Panics
     ///
@@ -186,8 +206,9 @@ impl QueueFake {
         self.assert_pushed_times::<J>(0)
     }
 
-    /// Assert that no job of this type satisfies the predicate, though others of its type may
-    /// have been dispatched.
+    /// Assert that no job of this type satisfies the predicate.
+    ///
+    /// Other jobs of the same type may still have been dispatched.
     ///
     /// # Panics
     ///
@@ -205,17 +226,16 @@ impl QueueFake {
         self
     }
 
-    /// Assert that a chain of these job types was dispatched: a job of the first type, with the
-    /// others as the rest of its chain, in order, as
-    /// `assert_chained::<(ShipOrder, RecordShipment)>()`.
+    /// Assert that a chain of these job types was dispatched.
     ///
-    /// To check the jobs' data, read [`Pushed::chain`] in
-    /// [`assert_pushed_where`](Self::assert_pushed_where).
+    /// The assertion looks for a job of the first type whose chain holds the other types in order,
+    /// as in `assert_chained::<(ShipOrder, RecordShipment)>()`. To check the jobs' data, read
+    /// [`Pushed::chain`] in [`assert_pushed_where`](Self::assert_pushed_where).
     ///
     /// # Panics
     ///
-    /// Panics when no job of the first type was recorded with that chain, naming the recorded
-    /// chains.
+    /// Panics when no job of the first type was recorded with that chain. The message names the
+    /// recorded chains.
     #[track_caller]
     pub fn assert_chained<C: JobTypes>(&self) -> &Self {
         let expected = C::names();
@@ -232,7 +252,8 @@ impl QueueFake {
     ///
     /// # Panics
     ///
-    /// Panics when every recorded job of this type has a chain, or none was recorded.
+    /// Panics when every recorded job of this type has a chain, or when no job of this type was
+    /// recorded.
     #[track_caller]
     pub fn assert_pushed_without_chain<J: Job>(&self) -> &Self {
         let chains = self.chains(J::NAME);
@@ -263,9 +284,10 @@ impl QueueFake {
             .collect()
     }
 
-    /// The batches dispatched while this fake was active, in dispatch order. The fake records
-    /// every batch, whatever [`only`](Self::only) and [`except`](Self::except) select, and pushes
-    /// none of their jobs.
+    /// Return the batches dispatched while this fake was active, in dispatch order.
+    ///
+    /// The fake records every batch, whatever [`only`](Self::only) and [`except`](Self::except)
+    /// select, and pushes none of the batches' jobs.
     pub fn batches(&self) -> Vec<PushedBatch> {
         self.recording
             .state()
@@ -275,8 +297,9 @@ impl QueueFake {
             .collect()
     }
 
-    /// Assert that a batch satisfying the predicate was dispatched. It receives a [`PushedBatch`],
-    /// which tells the batch's jobs, name and options.
+    /// Assert that a batch satisfying the predicate was dispatched.
+    ///
+    /// The predicate receives a [`PushedBatch`], which reports the batch's jobs, name, and options.
     ///
     /// # Panics
     ///
@@ -292,7 +315,7 @@ impl QueueFake {
         self
     }
 
-    /// Assert the exact number of batches dispatched, including zero.
+    /// Assert that exactly `expected` batches were dispatched, which may be zero.
     ///
     /// # Panics
     ///
@@ -311,7 +334,7 @@ impl QueueFake {
     ///
     /// # Panics
     ///
-    /// Panics when a batch was recorded, naming the jobs of each.
+    /// Panics when a batch was recorded. The message names the jobs of each recorded batch.
     #[track_caller]
     pub fn assert_nothing_batched(&self) -> &Self {
         let batches: Vec<Vec<String>> = self
@@ -326,8 +349,10 @@ impl QueueFake {
         self
     }
 
-    /// Assert that this fake recorded no jobs. For a selective fake, this checks only the
-    /// selected jobs.
+    /// Assert that this fake recorded no jobs.
+    ///
+    /// A fake created with [`only`](Self::only) or [`except`](Self::except) checks only the job types
+    /// it fakes.
     ///
     /// # Panics
     ///
@@ -369,9 +394,11 @@ impl fmt::Debug for QueueFake {
     }
 }
 
-/// A job a [`QueueFake`] recorded, as a worker would read it. Dereferences to the job, but its own
-/// methods, such as `connection`, `queue`, `delay` and `chain`, take precedence over job methods
-/// with the same name, so call those through [`job`](Self::job). Job fields are unaffected.
+/// A job that a [`QueueFake`] recorded, decoded as a worker would read it.
+///
+/// `Pushed<J>` dereferences to the job. Its own methods, such as `connection`, `queue`, `delay`,
+/// and `chain`, take precedence over job methods with the same names, so call those job methods
+/// through [`job`](Self::job). Reading the job's fields works directly.
 #[derive(Debug)]
 pub struct Pushed<J> {
     job: Arc<J>,
@@ -408,36 +435,39 @@ impl<J> Pushed<J> {
         self.id
     }
 
-    /// The connection it was dispatched to, such as `database`.
+    /// The connection the job was dispatched to, such as `database`.
     pub fn connection(&self) -> &str {
         &self.connection
     }
 
-    /// The queue it was dispatched to, such as `default`.
+    /// The queue the job was dispatched to, such as `default`.
     pub fn queue(&self) -> &str {
         &self.queue
     }
 
-    /// How long it was delayed, from when it was pushed. It compares with the span or
-    /// duration you dispatched it with, as in `job.delay() == 5.minutes()`.
+    /// How long the job was delayed from when it was pushed.
+    ///
+    /// The returned duration compares equal to the span or duration you dispatched the job with, as
+    /// in `job.delay() == 5.minutes()`.
     pub fn delay(&self) -> ExactDuration {
         self.delay.into()
     }
 
-    /// The jobs chained after it, in the order they'll run.
+    /// The jobs chained after this job, in the order they'll run.
     pub const fn chain(&self) -> &JobList {
         &self.chain
     }
 
-    /// The callbacks its chain calls if a job in the chain fails for good.
+    /// The callbacks that this job's chain calls if a job in the chain fails for good.
     pub const fn chain_catch(&self) -> &CallbackList {
         &self.catch
     }
 }
 
-/// Jobs waiting in a chain or a batch, as a test sees them: each job's name, and the job as you
-/// dispatched it. A batch that's a step of a chain is named `batch`, and [`batch`](Self::batch)
-/// returns it.
+/// The jobs waiting in a chain or a batch, as a test sees them.
+///
+/// The list holds each job's name and the job as you dispatched it. A batch that's a step of a
+/// chain is named `batch`, and [`batch`](Self::batch) returns it.
 #[derive(Debug, Clone, Default)]
 pub struct JobList(Vec<Link>);
 
@@ -447,26 +477,27 @@ impl JobList {
         Self(jobs)
     }
 
-    /// How many jobs there are.
+    /// The number of jobs in the list.
     #[must_use]
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
-    /// Whether there are none.
+    /// Whether the list has no jobs.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    /// Each job's name, in order, as `Job::NAME` gives it, and `batch` for a batch.
+    /// Each job's name in order, as `Job::NAME` gives it, with `batch` for a batch.
     #[must_use]
     pub fn names(&self) -> Vec<&str> {
         self.0.iter().map(Link::name).collect()
     }
 
-    /// The job at `index` as a worker would read it, or `None` when there's no job there or it's
-    /// another type.
+    /// The job at `index`, decoded as a worker would read it.
+    ///
+    /// Returns `None` when there's no job at `index` or when the job there is of another type.
     ///
     /// # Panics
     ///
@@ -493,19 +524,20 @@ impl JobList {
     }
 }
 
-/// A batch's or chain's callbacks, as a test sees them: each callback's name, and the callback as
-/// you dispatched it.
+/// A batch's or chain's callbacks, as a test sees them.
+///
+/// The list holds each callback's name and the callback as you dispatched it.
 #[derive(Debug, Clone, Default)]
 pub struct CallbackList(Vec<EncodedCallback>);
 
 impl CallbackList {
-    /// How many callbacks there are.
+    /// The number of callbacks in the list.
     #[must_use]
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
-    /// Whether there are none.
+    /// Whether the list has no callbacks.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -517,8 +549,10 @@ impl CallbackList {
         self.0.iter().map(|callback| callback.callback.as_str()).collect()
     }
 
-    /// The callback at `index` as a worker would read it, or `None` when there's no callback there
-    /// or it's another type.
+    /// The callback at `index`, decoded as a worker would read it.
+    ///
+    /// Returns `None` when there's no callback at `index` or when the callback there is of another
+    /// type.
     ///
     /// # Panics
     ///
@@ -531,13 +565,13 @@ impl CallbackList {
     }
 }
 
-/// A batch a [`QueueFake`] recorded, or a batch that's a step of a chain: its jobs, name and
-/// options.
+/// A batch that a [`QueueFake`] recorded, or a batch that's a step of a chain, with its jobs,
+/// name, and options.
 #[derive(Debug, Clone)]
 pub struct PushedBatch(BatchSpec);
 
 impl PushedBatch {
-    /// The batch's ID, which awaiting its dispatch returned.
+    /// The batch's ID, which awaiting the batch's dispatch returned.
     #[must_use]
     pub const fn id(&self) -> BatchId {
         self.0.id
@@ -549,7 +583,8 @@ impl PushedBatch {
         self.0.name.as_deref()
     }
 
-    /// The batch's jobs, in the order they were given. For a chain, this is its first job.
+    /// The batch's jobs, in the order they were given. For a chain in the batch, the list holds the
+    /// chain's first job.
     #[must_use]
     pub fn jobs(&self) -> JobList {
         JobList(
@@ -561,8 +596,9 @@ impl PushedBatch {
         )
     }
 
-    /// The jobs chained after the batch's job at `index`, in the order they'll run. Empty for a
-    /// job that isn't a chain.
+    /// The jobs chained after the batch's job at `index`, in the order they'll run.
+    ///
+    /// The list is empty for a job that isn't a chain.
     #[must_use]
     pub fn chain(&self, index: usize) -> JobList {
         JobList(
@@ -574,19 +610,19 @@ impl PushedBatch {
         )
     }
 
-    /// The callbacks the batch calls once every job has succeeded.
+    /// The callbacks the batch calls once every one of its jobs has succeeded.
     #[must_use]
     pub fn then(&self) -> CallbackList {
         CallbackList(self.0.options.then.clone())
     }
 
-    /// The callbacks the batch calls when its first job fails for good.
+    /// The callbacks the batch calls when the first of its jobs fails for good.
     #[must_use]
     pub fn catch(&self) -> CallbackList {
         CallbackList(self.0.options.catch.clone())
     }
 
-    /// The callbacks the batch calls once every job has run.
+    /// The callbacks the batch calls once every one of its jobs has run.
     #[must_use]
     pub fn finally(&self) -> CallbackList {
         CallbackList(self.0.options.finally.clone())
@@ -598,21 +634,23 @@ impl PushedBatch {
         self.0.options.allow_failures
     }
 
-    /// The connection the batch sends its jobs to, if it chose one.
+    /// The connection the batch sends its jobs to, or `None` if it didn't choose one.
     #[must_use]
     pub fn connection(&self) -> Option<&str> {
         self.0.options.connection.as_deref()
     }
 
-    /// The queue the batch sends its jobs to, if it chose one.
+    /// The queue the batch sends its jobs to, or `None` if it didn't choose one.
     #[must_use]
     pub fn queue(&self) -> Option<&str> {
         self.0.options.queue.as_deref()
     }
 }
 
-/// A job type or tuple of job types, such as `TranscribePodcast` or `(ShipOrder, RecordShipment)`,
-/// naming a chain for [`QueueFake::assert_chained`] and test job chain assertions.
+/// A job type or a tuple of job types that names a chain, such as `TranscribePodcast` or
+/// `(ShipOrder, RecordShipment)`.
+///
+/// [`QueueFake::assert_chained`] and the test job chain assertions accept this trait.
 pub trait JobTypes {
     /// The jobs' names, in order.
     #[doc(hidden)]

@@ -14,25 +14,28 @@ use crate::context::{Context, Internals};
 use crate::exceptions::panic;
 use crate::{Error, Result};
 
-/// A [`Queueable`] struct with `then`, `catch` or `finally` methods, which a batch or chain calls
-/// once it reaches a point, rather than queueing it.
+/// A [`Queueable`] struct with `then`, `catch`, or `finally` methods that a batch or chain calls
+/// directly, without queueing them, when it reaches each method's point.
 ///
-/// Implement it with [`#[callback]`](macro@super::callback) on the struct's `impl`. The batch or
-/// chain stores the struct's fields until the callback runs. The worker reads the callback's
-/// models again before calling it.
+/// Implement this trait with [`#[callback]`](macro@super::callback) on the struct's `impl` block.
+/// The batch or chain stores the struct's fields until the callback runs, and the worker reads
+/// the callback's models again before calling it.
 pub trait Callback: Queueable {
-    /// The name the batch or chain stores the callback under, and finds it by.
+    /// The name that the batch or chain stores the callback under and finds it by.
     const NAME: &'static str;
 }
 
-/// A callback with a `then` method, which a batch calls once every job has succeeded.
+/// A callback with a `then` method, which a batch calls once every one of its jobs has
+/// succeeded.
 pub trait Then: Callback {
     #[doc(hidden)]
     fn then(self, batch: &Batch) -> impl Future<Output = Result<()>> + Send;
 }
 
-/// A callback with a `catch` method, which a batch calls when its first job fails for good, and
-/// a chain calls when one of its jobs does.
+/// A callback with a `catch` method.
+///
+/// A batch calls the method when the first of its jobs fails for good, and a chain calls it when
+/// any of its jobs fails for good.
 pub trait Catch: Callback {
     #[doc(hidden)]
     fn catch(self, batch: Option<&Batch>, error: &Error) -> impl Future<Output = Result<()>> + Send;
@@ -41,7 +44,7 @@ pub trait Catch: Callback {
 /// A `catch` callback that doesn't take a `&Batch`, so a chain can call it too.
 pub trait ChainCatch: Catch {}
 
-/// A callback with a `finally` method, which a batch calls once every job has run.
+/// A callback with a `finally` method, which a batch calls once every one of its jobs has run.
 pub trait Finally: Callback {
     #[doc(hidden)]
     fn finally(self, batch: &Batch) -> impl Future<Output = Result<()>> + Send;
@@ -82,8 +85,8 @@ impl EncodedCallback {
         }
     }
 
-    /// Decode and call the callback at `point`, as [`call`](Self::call) does, without reporting
-    /// its error.
+    /// Decode and call the callback at `point` the way [`call`](Self::call) does, but without
+    /// reporting its error.
     ///
     /// # Errors
     ///
@@ -119,7 +122,8 @@ impl<'a> std::fmt::Debug for Point<'a> {
 type OnBatch = for<'a> fn(Value, &'a Batch) -> BoxFuture<'a, Result<()>>;
 type OnCatch = for<'a> fn(Value, Option<&'a Batch>, &'a Error) -> BoxFuture<'a, Result<()>>;
 
-/// A callback type a batch or chain can call by name, registered by [`#[callback]`](macro@super::callback).
+/// A callback type that a batch or chain can call by name, registered by
+/// [`#[callback]`](macro@super::callback).
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct __CallbackRegistration {

@@ -12,10 +12,10 @@ use crate::exceptions::panic;
 /// Code that runs around a job's `handle`, such as a check that decides whether the job runs
 /// now.
 ///
-/// A job lists its middleware in a `middleware` method on its [`#[job]`](macro@super::job) impl,
-/// and gets a fresh set for each attempt. A middleware runs the rest of the job with
-/// [`Next::run`], and can run code before and after it, skip it by not calling it, or release,
-/// delete or fail the job through the [`Attempt`]:
+/// A job lists its middleware in a `middleware` method on its [`#[job]`](macro@super::job)
+/// `impl` block, and the worker creates a fresh set for each attempt. A middleware runs the rest
+/// of the job with [`Next::run`]. It may run code before and after that call, skip the rest of
+/// the job by not calling it, or release, delete, or fail the job through the [`Attempt`]:
 ///
 /// ```
 /// use laravel::queue::{Attempt, Middleware, Next};
@@ -37,17 +37,18 @@ use crate::exceptions::panic;
 /// }
 /// ```
 ///
-/// A middleware that skips `handle` without releasing, deleting or failing the job lets the
+/// A middleware that skips `handle` without releasing, deleting, or failing the job lets the
 /// attempt succeed. The job's `timeout` covers its middleware and `handle` together, and
-/// middleware don't wrap its `failed` hook. A job's middleware are part of its type, so changing
-/// them applies to jobs already queued.
+/// middleware don't wrap the job's `failed` hook. A job's middleware are part of its type, so a
+/// change to them also applies to jobs that are already queued.
 ///
-/// Most middleware are shorter as an async function marked with
-/// [`#[middleware]`](macro@super::middleware), whose parameters after `next` become the
-/// struct's fields.
+/// Most middleware are shorter to write as an async function marked with
+/// [`#[middleware]`](macro@super::middleware). That function's parameters after `next` become
+/// the struct's fields.
 pub trait Middleware: Send + 'static {
-    /// Handle the attempt, usually by running the rest of the job with `next`. An error fails the
-    /// attempt, as an error from `handle` does.
+    /// Handle the attempt, usually by running the rest of the job with `next`.
+    ///
+    /// An error fails the attempt, as an error from `handle` does.
     fn handle(self, attempt: &Attempt, next: Next) -> impl Future<Output = Result<()>> + Send;
 }
 
@@ -55,12 +56,14 @@ pub trait Middleware: Send + 'static {
 pub struct Next(BoxFuture<'static, Result<()>>);
 
 impl Next {
-    /// Run the rest of the job. Code after this call runs however the job ends.
+    /// Run the rest of the job.
+    ///
+    /// Code after this call runs however the rest of the job ends.
     ///
     /// # Errors
     ///
-    /// Returns the error from the rest of the middleware or `handle`. A panic in them becomes an
-    /// error too.
+    /// Returns the error from the remaining middleware or from `handle`. A panic in either one
+    /// becomes an error too.
     pub async fn run(self) -> Result<()> {
         panic::catch(self.0).await
     }
@@ -72,10 +75,10 @@ impl fmt::Debug for Next {
     }
 }
 
-/// An ordered list of job middleware. The first runs first, wrapping the rest.
+/// An ordered list of job middleware, where the first middleware runs first and wraps the rest.
 ///
-/// A job's `middleware` method usually returns a middleware or a tuple of them. Build a group to
-/// share a list between jobs, or to choose its middleware as it goes.
+/// A job's `middleware` method usually returns one middleware or a tuple of middleware. Build a
+/// group to share a list between jobs, or to decide which middleware to add at run time.
 #[derive(Default)]
 pub struct MiddlewareGroup {
     entries: Vec<Entry>,
@@ -87,13 +90,13 @@ struct Entry {
 }
 
 impl MiddlewareGroup {
-    /// An empty group.
+    /// Create an empty group.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Add middleware to the end of the group, so it runs after the others.
+    /// Add middleware to the end of the group, so that it runs after the middleware already in it.
     #[must_use]
     pub fn with(mut self, middleware: impl IntoMiddleware) -> Self {
         self.entries.extend(middleware.into_group().entries);
@@ -128,15 +131,17 @@ impl<M: Middleware> Erased for M {
     }
 }
 
-/// What a job's `middleware` method may return: a [`Middleware`], a [`MiddlewareGroup`], an
-/// `Option` of either, or a tuple of these.
+/// A type that a job's `middleware` method may return.
+///
+/// The supported types are a [`Middleware`], a [`MiddlewareGroup`], an `Option` of either, and a
+/// tuple of these.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't job middleware",
     label = "return a middleware, a tuple of middleware, an `Option` or a `MiddlewareGroup`",
     note = "job middleware implement `laravel::queue::Middleware`, or are functions marked with `#[laravel::queue::middleware]`"
 )]
 pub trait IntoMiddleware {
-    /// Convert into a group.
+    /// Convert the value into a middleware group.
     fn into_group(self) -> MiddlewareGroup;
 }
 

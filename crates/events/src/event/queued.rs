@@ -13,64 +13,71 @@ use crate::queue::{Attempt, Job, JobOptions, MiddlewareGroup, Queueable};
 use crate::time::Moment;
 use crate::{Error, Result};
 
-/// A listener that the queue runs, rather than the dispatch that raised its event.
+/// A listener that a queue worker runs, instead of the dispatch that raised its event.
 ///
-/// [`#[listener(queued)]`](macro@super::listener) implements it, from an async function or
-/// from an impl with a `handle` function. Dispatching the event pushes a [`Queued`] job holding
-/// the event, and a worker runs [`handle`](Self::handle) with a copy restored from the queue. The
-/// event derives [`Queueable`](derive@crate::queue::Queueable), so the queue stores its model
-/// fields as their keys. [`Created<M>`](crate::model::Created) and
-/// [`Updated<M>`](crate::model::Updated) are queueable too.
+/// [`#[listener(queued)]`](macro@super::listener) implements this trait for an async function,
+/// or for an `impl` block with a `handle` function. Dispatching the event pushes a [`Queued`] job
+/// that holds the event, and a worker later runs [`handle`](Self::handle) with a copy of the
+/// event restored from the queue. The event derives
+/// [`Queueable`](derive@crate::queue::Queueable), so the queue stores its model fields as their
+/// keys. [`Created<M>`](crate::model::Created) and [`Updated<M>`](crate::model::Updated) are
+/// queueable too.
 ///
-/// If the connection can't take the job, the dispatch returns the connection's error. On the
-/// `sync` connection, the listener runs in the dispatch, and its error fails the dispatch.
-/// Inside a database transaction, the job waits for the commit, so these errors return from the
-/// transaction as [`AfterCommitError`](crate::db::AfterCommitError) instead.
+/// If the connection can't accept the job, the dispatch returns the connection's error. On the
+/// `sync` connection, the listener runs during the dispatch, and the listener's error fails the
+/// dispatch. Inside a database transaction, the job waits for the commit, so the transaction
+/// returns these errors as an [`AfterCommitError`](crate::db::AfterCommitError) instead.
 pub trait QueuedListener: Send + Sync + 'static {
     /// The event this listener handles.
     type Event: Queueable;
 
-    /// The name the queue stores the listener's job under. `#[listener(queued)]` sets it to the
-    /// listener's path, unless its `name = ".."` option gives another.
+    /// The name the queue stores the listener's job under.
+    ///
+    /// `#[listener(queued)]` sets the name to the listener's path, unless its `name = ".."` option
+    /// gives another name.
     const NAME: &'static str;
 
-    /// The job's queue, retries and timeout. Defaults to [`JobOptions::new`].
+    /// The job's queue, retries, and timeout. Defaults to [`JobOptions::new`].
     #[must_use]
     fn options() -> JobOptions {
         JobOptions::new()
     }
 
-    /// The connection to push to, or `None` for the default connection.
+    /// The connection to push the job to, or `None` for the default connection.
     #[must_use]
     fn connection() -> Option<&'static str> {
         None
     }
 
-    /// How long to keep the job from running after it's pushed, or `None` to run it when a
-    /// worker is free.
+    /// How long the job waits after it's pushed before a worker may run it, or `None` to run it as
+    /// soon as a worker is free.
     #[must_use]
     fn delay() -> Option<Moment> {
         None
     }
 
-    /// Whether to queue the listener for this event. When it returns `false`, the listener
-    /// doesn't run. It runs before the job is pushed, so inside a database transaction it runs
-    /// once the transaction commits.
+    /// Whether to queue the listener for this event.
+    ///
+    /// When this function returns `false`, the listener doesn't run. The function runs before the
+    /// job is pushed, so inside a database transaction it runs once the transaction commits.
     #[must_use]
     fn should_queue(event: &Self::Event) -> bool {
         let _ = event;
         true
     }
 
-    /// The middleware each attempt runs `handle` inside, the first outermost. Defaults to none.
+    /// The middleware that wraps `handle` on each attempt, with the first middleware outermost.
+    /// Defaults to no middleware.
     #[must_use]
     fn middleware(event: &Self::Event) -> MiddlewareGroup {
         let _ = event;
         MiddlewareGroup::new()
     }
 
-    /// What tells this listener's debounced jobs apart, when its options set `debounce_for`, as
-    /// [`Job::debounce_id`] describes. Defaults to an empty ID, so every job shares one.
+    /// The ID that tells this listener's debounced jobs apart when its options set `debounce_for`.
+    ///
+    /// [`Job::debounce_id`] describes how the ID works. Defaults to an empty ID, so every job of
+    /// the listener shares one ID.
     #[must_use]
     fn debounce_id(event: &Self::Event) -> String {
         let _ = event;
@@ -79,23 +86,24 @@ pub trait QueuedListener: Send + Sync + 'static {
 
     /// Handle the event on the worker.
     ///
-    /// An error fails the attempt, and the worker retries the job or fails it for good, as for
-    /// any job.
+    /// An error fails the attempt. The worker then retries the job or fails it for good, as it does
+    /// for any other job.
     fn handle(event: Event<Self::Event>, attempt: &Attempt) -> impl Future<Output = Result<()>> + Send;
 
-    /// Clean up once the job has failed for good, with a copy of the event restored from the
-    /// queue.
+    /// Clean up after the job has failed for good.
+    ///
+    /// The function receives a copy of the event restored from the queue.
     fn failed(event: Event<Self::Event>, error: &Error, attempt: &Attempt) -> impl Future<Output = Result<()>> + Send {
         let _ = (event, error, attempt);
         async { Ok(()) }
     }
 }
 
-/// The job a [queued listener](QueuedListener) pushes: the listener's event, waiting for a
-/// worker.
+/// The job that a [queued listener](QueuedListener) pushes, which holds the event until a worker
+/// runs the listener.
 ///
-/// It dereferences to the event, so queue fake assertions and [`app.job(..)`] read the event's
-/// fields directly:
+/// `Queued<L>` dereferences to the event, so queue fake assertions and [`app.job(..)`] can read
+/// the event's fields directly:
 ///
 /// ```no_run
 /// use laravel::event::{Event, Queued, listener};
@@ -118,7 +126,7 @@ pub struct Queued<L: QueuedListener> {
 }
 
 impl<L: QueuedListener> Queued<L> {
-    /// The listener's job for this event, such as to run it with
+    /// Create the listener's job for this event, such as to run the job with
     /// [`app.job(..)`](crate::testing::RunsJobs::job) in a test.
     pub fn new(event: L::Event) -> Self {
         Self {
