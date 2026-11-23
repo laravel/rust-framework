@@ -15,10 +15,11 @@ use crate::error::Result;
 /// A value built on first use, such as a singleton service or a driver created from config.
 ///
 /// The build runs as a task of its own, which every caller awaits. A caller that stops waiting
-/// doesn't cancel it for the others, and a build nobody awaits still finishes and lets go of
-/// what it holds, such as the application its context keeps. A build that fails leaves the value
-/// unbuilt, so the next caller builds again. A build its runtime cancelled fails the callers
-/// that await it, and the next caller after them builds again.
+/// doesn't cancel the build for the other callers. A build that no caller awaits still finishes
+/// and releases what it holds, such as the application that its context keeps.
+///
+/// A build that fails leaves the value unbuilt, so the next caller builds again. If the runtime
+/// cancels a build, the callers that await it fail, and the next caller after them builds again.
 pub struct Lazy<T>(Arc<Mutex<State<T>>>);
 
 impl<T> std::fmt::Debug for Lazy<T> {
@@ -87,8 +88,8 @@ impl<T> Default for Lazy<T> {
     }
 }
 
-/// A driver its factory creates on first use, such as a cache store, mailer or queue connection
-/// whose driver a package registered. A factory that fails runs again on the next use.
+/// A driver that its factory creates on first use, such as a cache store, mailer, or queue
+/// connection whose driver a package registered. A factory that fails runs again on the next use.
 pub struct LazyDriver<D, T> {
     /// The driver in messages, such as ``cache store `redis` ``.
     what: String,

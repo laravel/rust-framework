@@ -5,13 +5,13 @@ use crate::config::UnknownValue;
 /// The `SameSite` attribute of a cookie.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SameSite {
-    /// Sent with top-level navigations from other sites.
+    /// The browser sends the cookie with top-level navigations from other sites.
     #[default]
     Lax,
-    /// Sent only with requests from the same site.
+    /// The browser sends the cookie only with requests from the same site.
     Strict,
-    /// Sent with every request, including those from other sites. Browsers reject a cookie with
-    /// this value unless it's [`secure`](super::Cookie::secure).
+    /// The browser sends the cookie with every request, including requests from other sites.
+    /// Browsers reject a cookie with this value unless it's [`secure`](super::Cookie::secure).
     None,
 }
 

@@ -35,11 +35,11 @@ tokio::task_local! {
 /// The context of one unit of work: a request, a console command, a job, or
 /// work run with [`Application::scope`](crate::Application::scope).
 ///
-/// Helpers find the context of the task they run in, so you rarely touch a
-/// `Context` yourself. Get it with [`Context::current`] to carry it into a task
-/// spawned with `tokio::spawn`, using [`Context::scope`]. Clones share one
-/// context, including its memoized values and the values you
-/// [`add`].
+/// Helpers find the context of the task they run in, so you rarely touch a `Context` yourself.
+/// To carry the context into a task spawned with `tokio::spawn`, get it with
+/// [`Context::current`] and wrap the task's future with [`Context::scope`].
+///
+/// Clones share one context, including its memoized values and the values you [`add`].
 #[derive(Clone)]
 pub struct Context {
     state: Arc<State>,
@@ -218,10 +218,10 @@ impl Context {
 
     /// Returns a future that runs `future` in this context, so helpers work inside it.
     ///
-    /// [`laravel::task::spawn`](crate::task::spawn) does this for you, and also carries the
+    /// [`laravel::task::spawn`](crate::task::spawn) does this for you and also carries the
     /// tracing span. To use `tokio::spawn` directly, wrap the task's future. The task shares the
-    /// context, so `once` still computes each value once. The context doesn't carry the tracing
-    /// span, so instrument the future yourself:
+    /// context, so [`once`](crate::once()) still computes each value once. `scope` doesn't carry
+    /// the tracing span, so instrument the future yourself:
     ///
     /// ```no_run
     /// use laravel::context::Context;

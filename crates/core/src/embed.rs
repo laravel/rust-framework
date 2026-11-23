@@ -6,13 +6,13 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-/// A directory's files, embedded in the binary by
-/// [`embed!`](crate::embed!): `laravel::embed!("resources/views")`.
+/// A directory's files, embedded in the binary with [`embed!`](crate::embed!), as in
+/// `laravel::embed!("resources/views")`.
 ///
-/// With `APP_DEBUG` on, while the directory it was embedded from still exists,
-/// files are read from that directory instead, so edits show without a rebuild.
-/// Otherwise, as in production, the embedded files are used. Files whose
-/// names start with a dot aren't embedded, and a new file needs a rebuild.
+/// When `APP_DEBUG` is on and the original directory still exists, Laravel reads files from that
+/// directory instead, so edits show without a rebuild. Otherwise, as in production, Laravel uses
+/// the embedded files. `embed!` skips files whose names start with a dot, and a new file needs a
+/// rebuild.
 #[derive(Clone, Copy)]
 pub struct Embedded {
     directory: &'static str,
@@ -32,7 +32,8 @@ impl Embedded {
         Path::new(self.directory)
     }
 
-    /// An embedded file, by its path in the directory, such as `css/app.css`.
+    /// Returns the embedded file at `path` in the directory, such as `css/app.css`, or `None`
+    /// when there's no such file.
     #[must_use]
     pub fn get(&self, path: &str) -> Option<&'static [u8]> {
         self.files

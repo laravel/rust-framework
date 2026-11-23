@@ -15,13 +15,13 @@ use crate::http::status::IntoStatusCode;
 /// A `Result` whose error renders as an HTTP response.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// An error that can be returned from handlers and middleware.
+/// An error that handlers and middleware can return.
 ///
-/// Any error converts into it with `?`, as a `500 Internal Server Error`,
-/// unless the application [maps its type to a status](crate::exceptions::Exceptions::status)
-/// or the type [derives one](crate::exceptions::Status).
-/// That includes [`anyhow::Error`], so context added with anyhow's
-/// `Context` trait shows on the debug page and in the logs:
+/// Any error type converts into an `Error` with `?`, including [`anyhow::Error`]. A converted
+/// error responds with a `500 Internal Server Error`, unless the application
+/// [maps its type to a status](crate::exceptions::Exceptions::status) or the type
+/// [derives one](crate::exceptions::Status). Context added with anyhow's `Context` trait shows
+/// on the debug page and in the logs:
 ///
 /// ```no_run
 /// use anyhow::Context;
@@ -35,13 +35,12 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// }
 /// ```
 ///
-/// [`abort`] and the related helpers create HTTP errors with other statuses.
-/// The application's [exception handler](crate::exceptions::Exceptions)
-/// reports and renders errors.
+/// [`abort`] and the related helpers create HTTP errors with other statuses. The application's
+/// [exception handler](crate::exceptions::Exceptions) reports and renders every error.
 ///
-/// An error does nothing until it's returned.
-/// `laravel::abort(403);` on its own doesn't stop the handler, so the
-/// compiler warns about it. The [`abort!`](crate::abort!) macro returns it for you:
+/// An error does nothing until it's returned. A `laravel::abort(403);` statement on its own
+/// doesn't stop the handler, so the compiler warns about it. The [`abort!`](crate::abort!) macro
+/// returns the error for you:
 ///
 /// ```compile_fail
 /// #![deny(unused_must_use)]
@@ -50,6 +49,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 ///     if !authorized {
 ///         laravel::abort(403); // Use `laravel::abort!(403);` to return the error...
 ///     }
+///
 ///     Ok(())
 /// }
 /// ```
@@ -73,8 +73,8 @@ struct Inner {
 }
 
 impl Error {
-    /// Wrap an error, responding with the given status, as a number or a
-    /// [`StatusCode`]: `Error::new(402, PaymentFailed)`.
+    /// Wraps an error and gives it a status, as a number or a [`StatusCode`], such as
+    /// `Error::new(402, PaymentFailed)`.
     ///
     /// # Panics
     ///
@@ -108,8 +108,8 @@ impl Error {
         }))
     }
 
-    /// Send a header with the error's response, such as `Retry-After` with
-    /// a `429`, or `WWW-Authenticate` with a `401`:
+    /// Adds a header to the error's response, such as `Retry-After` on a `429` or
+    /// `WWW-Authenticate` on a `401`:
     ///
     /// ```
     /// use laravel::http::header;
@@ -119,11 +119,11 @@ impl Error {
     /// # }
     /// ```
     ///
-    /// The response includes the header however the error is rendered,
-    /// unless the response already has a header of that name.
+    /// The response includes the header however the error is rendered, unless the response
+    /// already has a header with that name.
     ///
-    /// A name or value that isn't a valid header is left out and logged
-    /// as a warning, so the error keeps its status.
+    /// If the name or value isn't valid in a header, the response leaves the header out and
+    /// Laravel logs a warning. The error keeps its status either way.
     #[track_caller]
     pub fn with_header<K, V>(mut self, name: K, value: V) -> Self
     where
@@ -156,12 +156,15 @@ impl Error {
         self
     }
 
-    /// The status the error was given, such as by [`abort`] or [`Error::new`],
-    /// or else its type's [`#[status(..)]`](crate::exceptions::Status), or else a `500`.
+    /// Returns the error's status.
     ///
-    /// When the error wasn't given a status and the application
-    /// [maps its type](crate::exceptions::Exceptions::status) to one, the response has the
-    /// mapped status instead of the one this returns.
+    /// This is the status that [`abort`] or [`Error::new`] gave the error. If the error wasn't
+    /// given one, it's the status its type derives with
+    /// [`#[status(..)]`](crate::exceptions::Status), and otherwise `500`.
+    ///
+    /// If the error wasn't given a status and the application
+    /// [maps its type](crate::exceptions::Exceptions::status) to one, the response uses the
+    /// mapped status instead of the one `status` returns.
     #[must_use]
     pub fn status(&self) -> StatusCode {
         self.0
@@ -174,16 +177,20 @@ impl Error {
         self.0.status
     }
 
-    /// The error's diagnostic type name as it was converted. An error from
-    /// anyhow is an `anyhow::Error`. As with [`std::any::type_name`], the exact
-    /// spelling can change between Rust versions. Use [`Self::is`] to check the type.
+    /// Returns the name of the type the error had when it converted into an `Error`, for
+    /// diagnostics.
+    ///
+    /// An error from anyhow is an `anyhow::Error`. As with [`std::any::type_name`], the exact
+    /// spelling can change between Rust versions, so use [`is`](Self::is) to check the type.
     #[must_use]
     pub fn type_name(&self) -> &'static str {
         self.0.type_name
     }
 
-    /// Whether the error is of the given type. Context added with anyhow
-    /// doesn't hide the type. An `io::Error` with context is still an `io::Error`.
+    /// Returns whether the error is of type `E`.
+    ///
+    /// Context added with anyhow doesn't hide the type, so an `io::Error` with context is still
+    /// an `io::Error`.
     #[must_use]
     pub fn is<E>(&self) -> bool
     where
@@ -192,7 +199,9 @@ impl Error {
         self.0.inner.is::<E>() || self.boxed().is_some_and(|error| error.is::<E>())
     }
 
-    /// The error as the given type, if it is one, as with [`is`](Self::is).
+    /// Returns the error as type `E`, or `None` when it's another type.
+    ///
+    /// Like [`is`](Self::is), it looks through context added with anyhow.
     #[must_use]
     pub fn downcast_ref<E>(&self) -> Option<&E>
     where
@@ -208,8 +217,8 @@ impl Error {
         Some(&**boxed)
     }
 
-    /// The error and the errors that caused it, outermost first, starting
-    /// with any [context](Self::context).
+    /// Returns the error and the errors that caused it, outermost first, starting with any
+    /// [context](Self::context).
     pub fn chain(&self) -> impl Iterator<Item = &(dyn StdError + 'static)> {
         self.0
             .context
@@ -219,9 +228,10 @@ impl Error {
             .chain(self.0.inner.chain())
     }
 
-    /// Say what the application was doing when the error happened, for the
-    /// logs and the developer. The context becomes the error's message, and
-    /// the earlier message becomes its cause:
+    /// Adds a message that says what the application was doing when the error happened, for the
+    /// logs and the developer.
+    ///
+    /// The context becomes the error's message, and the earlier message becomes its cause:
     ///
     /// ```
     /// # async fn find(id: u64) -> laravel::Result<String> { Err(laravel::abort(503)) }
@@ -234,24 +244,24 @@ impl Error {
     /// }
     /// ```
     ///
-    /// The error keeps everything else: its type for [`is`](Self::is),
-    /// its status, its headers, its causes, and its [location](Self::location).
+    /// The error keeps its type for [`is`](Self::is), its status, its headers, its causes, and
+    /// its [location](Self::location).
     ///
-    /// Responses leave the context out. A client error, such as a `404`, shows
-    /// the message of the error that set its status, and a server error shows
-    /// the context only on the debug page.
+    /// Responses leave the context out. A client error, such as a `404`, shows the message of the
+    /// error that set its status. A server error shows the context only on the debug page.
     pub fn context(mut self, context: impl fmt::Display) -> Self {
         Arc::make_mut(&mut self.0).context.push(Message(context.to_string()));
 
         self
     }
 
-    /// Where the error originated: the `?` that converted it, or the call
-    /// to [`abort`] or [`Error::new`]. Views that fail to render point to their creation,
-    /// and missing handler dependencies point to the route registration.
-    /// Unlike a [backtrace](Self::backtrace), it costs nothing to keep.
-    /// An error from a handler's panic has no location, since the panic
-    /// message says where it happened.
+    /// Returns where the error originated: the `?` that converted it, or the call to [`abort`] or
+    /// [`Error::new`].
+    ///
+    /// An error from a view that fails to render points to where the view was created, and an
+    /// error for a missing handler dependency points to the route's registration. Unlike a
+    /// [backtrace](Self::backtrace), the location costs nothing to keep. An error from a
+    /// handler's panic has no location, because the panic message already says where it happened.
     #[must_use]
     pub fn location(&self) -> Option<&'static Location<'static>> {
         self.0.location
@@ -266,8 +276,10 @@ impl Error {
         self
     }
 
-    /// The backtrace captured where the wrapped error was created, when the `RUST_BACKTRACE` or
-    /// `RUST_LIB_BACKTRACE` environment variable enables backtraces.
+    /// Returns the backtrace captured where the wrapped error was created.
+    ///
+    /// It returns `None` unless the `RUST_BACKTRACE` or `RUST_LIB_BACKTRACE` environment variable
+    /// enables backtraces.
     #[must_use]
     pub fn backtrace(&self) -> Option<&Backtrace> {
         let backtrace = self.0.inner.backtrace();
@@ -384,7 +396,7 @@ where
 
 /// An error boxed for a library that takes any error, such as a fallible
 /// Inertia prop. Unboxing the error restores it whole, with its status,
-/// headers and location.
+/// headers, and location.
 impl From<Error> for Box<dyn StdError + Send + Sync> {
     fn from(error: Error) -> Self {
         Box::new(Boxed(error))
@@ -486,9 +498,10 @@ struct HttpError(String);
 #[error("{0}")]
 struct Message(String);
 
-/// Return an HTTP error from the current function.
-/// The status is a number or a [`StatusCode`], and a message
-/// takes `format!` arguments:
+/// Returns an HTTP error from the current function.
+///
+/// Pass the status as a number or a [`StatusCode`], optionally followed by a message with
+/// `format!` arguments:
 ///
 /// ```
 /// fn update(authorized: bool) -> laravel::Result<&'static str> {
@@ -508,9 +521,9 @@ struct Message(String);
 /// }
 /// ```
 ///
-/// It's shorthand for `return Err(laravel::abort(403).into())`. To use the
-/// error as a value, such as to add [headers](Error::with_header) to it,
-/// build it with the [`abort`](fn@abort) function instead.
+/// `laravel::abort!(403)` is shorthand for `return Err(laravel::abort(403).into())`. To use the
+/// error as a value, such as to add [headers](Error::with_header) to it, create it with the
+/// [`abort`](fn@abort) function instead.
 ///
 /// # Panics
 ///
@@ -537,14 +550,16 @@ macro_rules! abort {
     };
 }
 
-/// An HTTP error with the given status, as a number or a [`StatusCode`]. Its message is the
-/// status's reason, such as `Not Found`. To return it right away, use the
-/// [`abort!`](crate::abort!) macro.
+/// Creates an HTTP error with the given status, as a number or a [`StatusCode`].
+///
+/// The error's message is the status's reason, such as `Not Found`. To return the error right
+/// away, use the [`abort!`](crate::abort!) macro.
 ///
 /// ```
 /// # fn find(id: u64) -> Option<String> { None }
 /// fn show(id: u64) -> laravel::Result<String> {
 ///     let user = find(id).ok_or_else(|| laravel::abort(404))?;
+///
 ///     Ok(user)
 /// }
 /// ```
@@ -557,7 +572,9 @@ pub fn abort(status: impl IntoStatusCode) -> Error {
     http_error(status.into_status_code(), None)
 }
 
-/// An HTTP error with the given status and message. A client error's response shows the message.
+/// Creates an HTTP error with the given status and message.
+///
+/// When the status is a client error, such as `409`, the response shows the message.
 ///
 /// ```
 /// fn store(taken: bool) -> laravel::Result<()> {
@@ -577,7 +594,7 @@ pub fn abort_with(status: impl IntoStatusCode, message: impl Into<String>) -> Er
     http_error(status.into_status_code(), Some(message.into()))
 }
 
-/// Fail with the given status when the condition holds.
+/// Returns an HTTP error with the given status when `condition` is true.
 ///
 /// ```
 /// # fn update(is_owner: bool) -> laravel::Result<()> {
@@ -588,12 +605,12 @@ pub fn abort_with(status: impl IntoStatusCode, message: impl Into<String>) -> Er
 ///
 /// # Errors
 ///
-/// Returns an HTTP error with the status when the condition holds.
+/// Returns an HTTP error with the status when `condition` is true.
 ///
 /// # Panics
 ///
-/// Panics when the number isn't a status code, even when the condition
-/// doesn't hold, so the mistake shows up on the first run.
+/// Panics when the number isn't a status code, even when `condition` is false, so the mistake
+/// shows up on the first run.
 #[track_caller]
 pub fn abort_if(condition: bool, status: impl IntoStatusCode) -> Result<()> {
     let status = status.into_status_code();
@@ -605,7 +622,7 @@ pub fn abort_if(condition: bool, status: impl IntoStatusCode) -> Result<()> {
     }
 }
 
-/// Fail with the given status unless the condition holds.
+/// Returns an HTTP error with the given status unless `condition` is true.
 ///
 /// ```
 /// # fn update(is_owner: bool) -> laravel::Result<()> {
@@ -616,25 +633,26 @@ pub fn abort_if(condition: bool, status: impl IntoStatusCode) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Returns an HTTP error with the status unless the condition holds.
+/// Returns an HTTP error with the status when `condition` is false.
 ///
 /// # Panics
 ///
-/// Panics when the number isn't a status code, even when the condition
-/// holds.
+/// Panics when the number isn't a status code, even when `condition` is true.
 #[track_caller]
 pub fn abort_unless(condition: bool, status: impl IntoStatusCode) -> Result<()> {
     abort_if(!condition, status)
 }
 
-/// A `500` whose message is for developers. Unlike an `abort_with(500, ..)`, which the application
-/// raises for its users, its message stays out of responses outside debug mode.
+/// Creates a `500` error whose message is for developers.
+///
+/// Outside debug mode, responses leave the message out. An `abort_with(500, ..)` error is for
+/// the application's users, so its response shows the message.
 #[track_caller]
 pub fn fail(message: impl Into<String>) -> Error {
     Error::new(StatusCode::INTERNAL_SERVER_ERROR, Message(message.into()))
 }
 
-/// The status's reason, as Laravel Classic's error pages show it.
+/// Returns the status's reason phrase, as error pages show it, such as `Not Found`.
 pub fn reason(status: StatusCode) -> &'static str {
     match status.as_u16() {
         413 => "Content Too Large",
@@ -652,7 +670,7 @@ fn http_error(status: StatusCode, message: Option<String>) -> Error {
     Error::new(status, HttpError(message))
 }
 
-/// Turn a missing value into an HTTP error.
+/// Converts a missing value into an HTTP error.
 ///
 /// ```
 /// use laravel::OrAbort;
@@ -663,7 +681,7 @@ fn http_error(status: StatusCode, message: Option<String>) -> Error {
 /// }
 /// ```
 pub trait OrAbort<T> {
-    /// The value, or an HTTP error with the given status.
+    /// Returns the value, or an HTTP error with the given status when there's no value.
     ///
     /// # Errors
     ///
@@ -671,8 +689,7 @@ pub trait OrAbort<T> {
     ///
     /// # Panics
     ///
-    /// Panics when the number isn't a status code, even when there's a
-    /// value.
+    /// Panics when the number isn't a status code, even when there's a value.
     fn or_abort(self, status: impl IntoStatusCode) -> Result<T>;
 }
 
@@ -689,8 +706,10 @@ impl<T> OrAbort<T> for Option<T> {
     }
 }
 
-/// Report a failure and carry on, for an error that the application can
-/// recover from but someone should know about.
+/// Reports an error and lets the caller carry on.
+///
+/// Use `report` for an error that the application can recover from but someone should know
+/// about:
 ///
 /// ```no_run
 /// # struct Product;
@@ -703,13 +722,14 @@ impl<T> OrAbort<T> for Option<T> {
 /// }
 /// ```
 ///
-/// `report` treats the error as it treats a failed request's error. It logs
-/// the error with the request's fields and [context](crate::context::add),
-/// and passes it to the [reporters](crate::exceptions::Exceptions::report_all). It skips
-/// expected outcomes, such as a `404`, and types that the application
-/// [doesn't report](crate::exceptions::Exceptions::dont_report). Outside the application, such
-/// as in a task spawned without its [`Context`](crate::context::Context),
-/// `report` only logs the error.
+/// `report` handles the error the way it handles the error of a failed request. It logs the
+/// error with the request's fields and [context](crate::context::add), then passes it to the
+/// [reporters](crate::exceptions::Exceptions::report_all). It skips expected outcomes, such as a
+/// `404`, and error types that the application
+/// [doesn't report](crate::exceptions::Exceptions::dont_report).
+///
+/// Outside the application, such as in a task spawned without its
+/// [`Context`](crate::context::Context), `report` only logs the error.
 #[track_caller]
 pub fn report(error: impl Into<Error>) {
     let error = error.into();

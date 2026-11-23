@@ -13,23 +13,24 @@ use crate::context::{App, Context, Internals};
 use crate::exceptions::panic;
 use crate::time::ExactDuration;
 
-/// The ticks the application runs while it serves: callbacks that repeat
-/// at an interval in each server process, such as flushing counters
-/// buffered in memory or refreshing feature flags.
+/// The ticks that the application runs while it serves.
 ///
-/// Define ticks with [`ApplicationBuilder::with_ticks`](crate::foundation::ApplicationBuilder::with_ticks)
-/// or [`Registrar::ticks`](crate::container::Registrar::ticks). Only `serve`
-/// runs them. Console commands and tests don't, and a test runs one with
+/// A tick is a callback that repeats at an interval in each server process, such as flushing
+/// counters buffered in memory or refreshing feature flags. Define ticks with
+/// [`ApplicationBuilder::with_ticks`](crate::foundation::ApplicationBuilder::with_ticks) or
+/// [`Registrar::ticks`](crate::container::Registrar::ticks). Only the `serve` command runs them.
+/// Console commands and tests don't, but a test may run one tick with
 /// [`Application::tick`](crate::Application::tick).
 ///
 /// Each tick runs in a context of its own, where `resolve`, `config`, and `once` work as they do
-/// in a request, and its log lines carry a `tick` span with the tick's name, whatever the log
-/// level. Creating the application fails with `StartupError::Ticks` for a zero interval, a jitter
-/// as long as the interval, an empty name, two ticks with one name, or an unregistered service.
+/// in a request. Its log lines carry a `tick` span with the tick's name, whatever the log level.
+/// Creating the application fails with `StartupError::Ticks` when a tick has a zero interval, a
+/// jitter as long as its interval, an empty name, or an unregistered service, and when two ticks
+/// share a name.
 ///
-/// When the server stops, it stops starting ticks, waits for the requests, background work, and
-/// ticks in progress, and then runs the [`run_on_shutdown`](Tick::run_on_shutdown) ticks. At the
-/// shutdown deadline, it cuts off any tick still running.
+/// When the server stops, it stops starting ticks and waits for the requests, background work,
+/// and ticks in progress. Then it runs the [`run_on_shutdown`](Tick::run_on_shutdown) ticks. At
+/// the shutdown deadline, the server cuts off any tick that is still running.
 ///
 /// ```
 /// use laravel::container::Inject;
@@ -50,8 +51,8 @@ pub struct Ticks {
     ticks: Vec<Tick>,
 }
 
-/// A callback that repeats at an interval while the application serves,
-/// added with [`Ticks::every`].
+/// A callback that repeats at an interval while the application serves, added with
+/// [`Ticks::every`].
 pub struct Tick {
     name: Option<String>,
     description: String,
@@ -64,14 +65,16 @@ pub struct Tick {
 }
 
 impl Ticks {
-    /// Run a callback every `interval`, such as `10.seconds()` with
-    /// [`ToSpan`](crate::time::ToSpan) in scope, counted from when the
-    /// previous tick finishes, so ticks never overlap.
+    /// Runs a callback every `interval`, such as `10.seconds()` with
+    /// [`ToSpan`](crate::time::ToSpan) in scope.
     ///
-    /// The callback is an async function or closure that returns `()` or
-    /// `laravel::Result<()>`, and may take `Inject<T>` services and `Section<T>` config
-    /// sections, which are resolved on each tick. The exception handler reports its errors and
-    /// panics, and the next tick runs as usual. Returns the [`Tick`], to name and configure it.
+    /// The interval counts from when the previous tick finishes, so ticks never overlap. The
+    /// callback is an async function or closure that returns `()` or `laravel::Result<()>`. It may
+    /// take `Inject<T>` services and `Section<T>` config sections, which the container resolves
+    /// on each tick. The exception handler reports the callback's errors and panics, and the next
+    /// tick runs as usual.
+    ///
+    /// Returns the [`Tick`], so you can name and configure it.
     #[track_caller]
     pub fn every<H, Args>(&mut self, interval: impl Into<ZonedDateTimeArithmetic>, callback: H) -> &mut Tick
     where
@@ -113,33 +116,38 @@ impl Ticks {
 }
 
 impl Tick {
-    /// Name the tick, for its log lines and for [`Application::tick`](crate::Application::tick).
-    /// Without a name, a function tick is known by its path, and a closure tick by where it's
-    /// added. Two ticks with the same name stop the application from starting, so a package
-    /// should start its ticks' names with the package's name, as in `flags:refresh`.
+    /// Names the tick, for its log lines and for [`Application::tick`](crate::Application::tick).
+    ///
+    /// Without a name, a function tick is named by the function's path, and a closure tick by
+    /// where it's added. Two ticks with the same name stop the application from starting, so a
+    /// package should start its ticks' names with the package's name, as in `flags:refresh`.
     pub fn name(&mut self, name: impl Into<String>) -> &mut Self {
         self.name = Some(name.into());
         self
     }
 
-    /// Run the first tick as soon as the server starts, rather than one interval later.
-    /// The server takes requests without waiting for it.
+    /// Runs the first tick as soon as the server starts, rather than one interval later.
+    ///
+    /// The server takes requests without waiting for the first tick to finish.
     pub const fn immediately(&mut self) -> &mut Self {
         self.immediately = true;
         self
     }
 
-    /// Wait up to this much longer or shorter than the interval, at random,
-    /// before each tick, so servers started together don't all tick at once.
-    /// It must be shorter than the interval.
+    /// Varies each wait between ticks by a random amount up to `jitter`, longer or shorter than
+    /// the interval, so servers started together don't all tick at once.
+    ///
+    /// The jitter must be shorter than the interval.
     pub fn jitter(&mut self, jitter: impl Into<ZonedDateTimeArithmetic>) -> &mut Self {
         self.jitter = crate::clock::exact_duration(jitter);
         self
     }
 
-    /// Run the tick once more when the server stops, after the requests in
-    /// progress and their background work finish, so what they buffered isn't
-    /// lost. The server's shutdown timeout bounds it.
+    /// Runs the tick once more when the server stops, so the data that requests buffered isn't
+    /// lost.
+    ///
+    /// This last tick runs after the requests in progress and their background work finish. The
+    /// server's shutdown timeout limits how long it may run.
     pub const fn run_on_shutdown(&mut self) -> &mut Self {
         self.run_on_shutdown = true;
         self

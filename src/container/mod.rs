@@ -5,21 +5,22 @@
 //! pools, that handlers shouldn't build on every request. Register each one once,
 //! and the container builds it the first time something asks for it:
 //!
-//! - [`#[singleton]`](singleton) and [`#[bind]`](bind) go on an async function, which
-//!   becomes the factory of the service it returns, or on a struct, which is built from
-//!   its `#[inject]` fields. The application finds both without registration.
-//! - [`Registrar`] registers services from a provider or `with_services`, with
-//!   [`instance`](Registrar::instance), [`singleton`](Registrar::singleton) and
-//!   [`bind`](Registrar::bind).
-//! - Handlers take an [`Inject`] argument. Other code calls [`resolve`], and
-//!   factories and boot hooks use their [`Container`].
+//! - Put [`#[singleton]`](singleton) or [`#[bind]`](bind) on an async function, which becomes
+//!   the factory of the service it returns, or on a struct, which the container builds from its
+//!   `#[inject]` fields. The application discovers both without any registration.
+//! - Call [`instance`](Registrar::instance), [`singleton`](Registrar::singleton), or
+//!   [`bind`](Registrar::bind) on the [`Registrar`] that a service provider or `with_services`
+//!   callback receives.
+//! - To use a service, a handler takes an [`Inject`] argument. Other code calls [`resolve`], and
+//!   factories and boot hooks resolve services through the [`Container`] they receive.
 //!
-//! A singleton is built once and shared. A transient service is built on every
-//! resolution. A missing service, a cycle or a failing factory fails that
-//! resolution, and the next resolution builds a failed service again. A task that a factory
-//! spawns with [`task::spawn`](crate::task::spawn) fails with the cycle error when it resolves
-//! the factory's own service before the factory returns, since the factory may be waiting for
-//! the task.
+//! The container builds a singleton once and shares it, and builds a transient service on every
+//! resolution. A resolution fails when the service isn't registered, when it depends on itself,
+//! or when its factory fails. After a failure, the next resolution builds the service again.
+//!
+//! A factory may spawn a task with [`task::spawn`](crate::task::spawn). If that task resolves the
+//! factory's own service before the factory returns, the resolution fails with the same error as
+//! a service that depends on itself, because the factory may be waiting for the task.
 //!
 //! ```
 //! use laravel::config::Section;

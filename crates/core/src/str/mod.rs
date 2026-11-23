@@ -13,8 +13,8 @@ pub use self::random::{password, random, ulid, uuid, uuid7};
 pub use ulid::Ulid;
 pub use uuid::Uuid;
 
-/// String helpers for every `str`: case conversions, slugs, substrings,
-/// shortening, padding, plurals and more.
+/// String helpers for every `str`, such as case conversions, slugs, substrings, shortening,
+/// padding, and plurals.
 ///
 /// ```
 /// use laravel::str::Str;
@@ -26,235 +26,243 @@ pub use uuid::Uuid;
 /// assert_eq!("app/Http/Kernel.rs".after_last("/"), "Kernel.rs");
 /// ```
 ///
-/// Lengths, positions and widths count characters, not bytes.
+/// Lengths, positions, and widths count characters, not bytes.
 pub trait Str: sealed::Sealed {
-    /// In snake case, with words split before each capital letter and at
-    /// whitespace: `BlogPostTitle` and `Blog Post Title` are
-    /// both `blog_post_title`. A string of lowercase letters stays as
-    /// it is.
+    /// Converts the string to snake case, splitting words before each capital letter and at
+    /// whitespace.
+    ///
+    /// `BlogPostTitle` and `Blog Post Title` both become `blog_post_title`. A string of lowercase
+    /// letters stays as it is.
     #[must_use]
     fn snake(&self) -> String;
 
-    /// In kebab case: `BlogPostTitle` is `blog-post-title`.
+    /// Converts the string to kebab case, so `BlogPostTitle` becomes `blog-post-title`.
     #[must_use]
     fn kebab(&self) -> String;
 
-    /// In studly case, also called Pascal case, with words split at
-    /// whitespace, `-` and `_`:
-    /// `blog_post_title` is `BlogPostTitle`.
+    /// Converts the string to studly case, also called Pascal case, splitting words at whitespace,
+    /// `-`, and `_`. `blog_post_title` becomes `BlogPostTitle`.
     #[must_use]
     fn studly(&self) -> String;
 
-    /// In camel case: `blog_post_title` is `blogPostTitle`.
+    /// Converts the string to camel case, so `blog_post_title` becomes `blogPostTitle`.
     #[must_use]
     fn camel(&self) -> String;
 
-    /// A URL-friendly slug, with words joined by `-`: `Hello World!` is
-    /// `hello-world`, and `user@host` is `user-at-host`. Letters and digits
-    /// are kept as they are, accents included, and other characters dropped.
+    /// Returns a URL-friendly slug with words joined by `-`.
+    ///
+    /// `Hello World!` becomes `hello-world`, and `user@host` becomes `user-at-host`. The slug keeps
+    /// letters and digits as they are, accents included, and drops other characters.
     #[must_use]
     fn slug(&self) -> String;
 
-    /// A slug with words joined by the given separator:
-    /// `"Hello World".slug_with("_")` is `hello_world`.
+    /// Returns a slug with words joined by `separator`, so `"Hello World".slug_with("_")` returns
+    /// `hello_world`.
     #[must_use]
     fn slug_with(&self, separator: &str) -> String;
 
-    /// In title case, with each word's first letter in uppercase and the
-    /// rest in lowercase: `a nice title` is `A Nice Title`. A word starts after
-    /// any character that isn't a letter, a digit, or an apostrophe, so
-    /// `o'neil's first-class` is `O'neil's First-Class`.
+    /// Converts the string to title case, with each word's first letter in uppercase and the rest
+    /// in lowercase, so `a nice title` becomes `A Nice Title`.
+    ///
+    /// A word starts after any character that isn't a letter, a digit, or an apostrophe, so
+    /// `o'neil's first-class` becomes `O'neil's First-Class`.
     #[must_use]
     fn title(&self) -> String;
 
-    /// Words split at whitespace, `-`, `_` and capitals, in title case and
-    /// joined by spaces: `email_notification_sent` and
-    /// `EmailNotificationSent` are both `Email Notification Sent`.
+    /// Splits the string into words at whitespace, `-`, `_`, and capitals, then joins them with
+    /// spaces in title case.
+    ///
+    /// `email_notification_sent` and `EmailNotificationSent` both become `Email Notification Sent`.
     #[must_use]
     fn headline(&self) -> String;
 
-    /// With its first letter in uppercase: `taylor otwell` is `Taylor otwell`.
+    /// Converts the first letter to uppercase, so `taylor otwell` becomes `Taylor otwell`.
     #[must_use]
     fn upper_first(&self) -> String;
 
-    /// With its first letter in lowercase: `Taylor` is `taylor`.
+    /// Converts the first letter to lowercase, so `Taylor` becomes `taylor`.
     #[must_use]
     fn lower_first(&self) -> String;
 
-    /// Split before each uppercase letter: `laravelOmega` is
+    /// Splits the string before each uppercase letter, so `laravelOmega` becomes
     /// `["laravel", "Omega"]`.
     #[must_use]
     fn split_upper(&self) -> Vec<&str>;
 
-    /// The plural of an English word, or of the last word in a name, keeping
-    /// its case: `post` is `posts`, `child` is `children`, and `BlogPost` is
-    /// `BlogPosts`. A word that's already plural stays as it is, and so do
-    /// uncountable words, such as `sheep`, and words that end in a letter
-    /// outside ASCII, such as `café`.
+    /// Returns the plural of an English word, or of the last word in a name, keeping its case.
+    ///
+    /// `post` becomes `posts`, `child` becomes `children`, and `BlogPost` becomes `BlogPosts`. A
+    /// word that's already plural stays as it is. So do uncountable words, such as `sheep`, and
+    /// words that end in a letter outside ASCII, such as `café`.
     #[must_use]
     fn plural(&self) -> String;
 
-    /// The singular of an English word, or of the last word in a name, as
-    /// [`plural`](Self::plural) does: `categories` is `category`.
+    /// Returns the singular of an English word, or of the last word in a name, following the same
+    /// rules as [`plural`](Self::plural). `categories` becomes `category`.
     #[must_use]
     fn singular(&self) -> String;
 
-    /// Only ASCII, with other characters transliterated: `Ünïcödé` is
-    /// `Unicode`.
+    /// Transliterates the string to ASCII, so `Ünïcödé` becomes `Unicode`.
     #[must_use]
     fn ascii(&self) -> String;
 
-    /// What follows the first `search`, or the whole string when it doesn't
-    /// contain it: `"app/Http/Kernel".after("/")` is `Http/Kernel`.
+    /// Returns what follows the first `search`, or the whole string when it doesn't contain
+    /// `search`. `"app/Http/Kernel".after("/")` returns `Http/Kernel`.
     #[must_use]
     fn after(&self, search: &str) -> &str;
 
-    /// What follows the last `search`, or the whole string:
-    /// `"app/Http/Kernel".after_last("/")` is `Kernel`.
+    /// Returns what follows the last `search`, or the whole string when it doesn't contain
+    /// `search`. `"app/Http/Kernel".after_last("/")` returns `Kernel`.
     #[must_use]
     fn after_last(&self, search: &str) -> &str;
 
-    /// What comes before the first `search`, or the whole string:
-    /// `"app/Http/Kernel".before("/")` is `app`.
+    /// Returns what comes before the first `search`, or the whole string when it doesn't contain
+    /// `search`. `"app/Http/Kernel".before("/")` returns `app`.
     #[must_use]
     fn before(&self, search: &str) -> &str;
 
-    /// What comes before the last `search`, or the whole string:
-    /// `"app/Http/Kernel".before_last("/")` is `app/Http`.
+    /// Returns what comes before the last `search`, or the whole string when it doesn't contain
+    /// `search`. `"app/Http/Kernel".before_last("/")` returns `app/Http`.
     #[must_use]
     fn before_last(&self, search: &str) -> &str;
 
-    /// What's between the first `from` and the last `to` after it:
-    /// `"[a] and [b]".between("[", "]")` is `a] and [b`. It returns the whole
-    /// string when either is empty.
+    /// Returns what's between the first `from` and the last `to` after it, so
+    /// `"[a] and [b]".between("[", "]")` returns `a] and [b`.
+    ///
+    /// It returns the whole string when `from` or `to` is empty.
     #[must_use]
     fn between(&self, from: &str, to: &str) -> &str;
 
-    /// What's between the first `from` and the first `to` after it:
-    /// `"[a] and [b]".between_first("[", "]")` is `a`.
+    /// Returns what's between the first `from` and the first `to` after it, so
+    /// `"[a] and [b]".between_first("[", "]")` returns `a`.
     #[must_use]
     fn between_first(&self, from: &str, to: &str) -> &str;
 
-    /// Without one `prefix` at the start, if it starts with it:
-    /// `"https://laravel.com".chop_start("https://")` is `laravel.com`.
+    /// Removes one `prefix` from the start of the string, if it's there, so
+    /// `"https://laravel.com".chop_start("https://")` returns `laravel.com`.
     #[must_use]
     fn chop_start(&self, prefix: &str) -> &str;
 
-    /// Without one `suffix` at the end, if it ends with it:
-    /// `"app/Models/Photograph.rs".chop_end(".rs")` is `app/Models/Photograph`.
+    /// Removes one `suffix` from the end of the string, if it's there, so
+    /// `"app/Models/Photograph.rs".chop_end(".rs")` returns `app/Models/Photograph`.
     #[must_use]
     fn chop_end(&self, suffix: &str) -> &str;
 
-    /// The first `count` characters: `"Build something amazing!".take(5)` is
+    /// Returns the first `count` characters, so `"Build something amazing!".take(5)` returns
     /// `Build`.
     #[must_use]
     fn take(&self, count: usize) -> &str;
 
-    /// Starting with a single `prefix`: `"this/string".start("/")` and
-    /// `"//this/string".start("/")` are both `/this/string`.
+    /// Makes the string start with a single `prefix`. `"this/string".start("/")` and
+    /// `"//this/string".start("/")` both return `/this/string`.
     #[must_use]
     fn start(&self, prefix: &str) -> String;
 
-    /// Ending with a single `cap`: `"this/string".finish("/")` and
-    /// `"this/string//".finish("/")` are both `this/string/`.
+    /// Makes the string end with a single `cap`. `"this/string".finish("/")` and
+    /// `"this/string//".finish("/")` both return `this/string/`.
     #[must_use]
     fn finish(&self, cap: &str) -> String;
 
-    /// The last `search` replaced: `"the fox the dog".replace_last("the", "a")`
-    /// is `the fox a dog`.
+    /// Replaces the last `search`, so `"the fox the dog".replace_last("the", "a")` returns
+    /// `the fox a dog`.
     #[must_use]
     fn replace_last(&self, search: &str, replace: &str) -> String;
 
-    /// `search` replaced only where the string starts with it:
-    /// `"Hello World".replace_start("Hello", "Laravel")` is `Laravel World`.
+    /// Replaces `search` only when the string starts with it, so
+    /// `"Hello World".replace_start("Hello", "Laravel")` returns `Laravel World`.
     #[must_use]
     fn replace_start(&self, search: &str, replace: &str) -> String;
 
-    /// `search` replaced only where the string ends with it:
-    /// `"Hello World".replace_end("World", "Laravel")` is `Hello Laravel`.
+    /// Replaces `search` only when the string ends with it, so
+    /// `"Hello World".replace_end("World", "Laravel")` returns `Hello Laravel`.
     #[must_use]
     fn replace_end(&self, search: &str, replace: &str) -> String;
 
-    /// Each key replaced by its value in a single pass, trying longer keys
-    /// first, so a replacement is never replaced again:
-    /// `"Tacos are great!".swap(&[("Tacos", "Burritos"), ("great", "fantastic")])`
-    /// is `Burritos are fantastic!`.
+    /// Replaces each key with its value in a single pass, trying longer keys first, so a
+    /// replacement is never replaced again.
+    ///
+    /// `"Tacos are great!".swap(&[("Tacos", "Burritos"), ("great", "fantastic")])` returns
+    /// `Burritos are fantastic!`.
     #[must_use]
     fn swap(&self, replacements: &[(&str, &str)]) -> String;
 
-    /// Whether it matches a pattern in which `*` stands for any characters,
-    /// including none: `"posts/1/edit".resembles("posts/*")` is `true`. Matching
-    /// is case-sensitive.
+    /// Returns whether the string matches a pattern in which `*` stands for any characters,
+    /// including none. `"posts/1/edit".resembles("posts/*")` returns `true`.
+    ///
+    /// Matching is case-sensitive.
     #[must_use]
     fn resembles(&self, pattern: &str) -> bool;
 
-    /// Cut to `limit` characters, ending with `...` when it's longer:
-    /// `"The quick brown fox".limit(9)` is `The quick...`. The `...` doesn't count toward the
-    /// limit, and whitespace before it is trimmed.
+    /// Cuts the string to `limit` characters and ends it with `...` when it was longer, so
+    /// `"The quick brown fox".limit(9)` returns `The quick...`.
+    ///
+    /// The `...` doesn't count toward the limit, and `limit` trims whitespace before it.
     #[must_use]
     fn limit(&self, limit: usize) -> String;
 
-    /// Cut to `limit` characters, ending with `end` when it's longer.
+    /// Cuts the string to `limit` characters and ends it with `end` when it was longer.
     #[must_use]
     fn limit_with(&self, limit: usize, end: &str) -> String;
 
-    /// Cut to `words` words, ending with `...` when there are more:
-    /// `"Perfectly balanced, as all things should be.".words(3)` is
+    /// Cuts the string to `words` words and ends it with `...` when there were more, so
+    /// `"Perfectly balanced, as all things should be.".words(3)` returns
     /// `Perfectly balanced, as...`.
     #[must_use]
     fn words(&self, words: usize) -> String;
 
-    /// Cut to `words` words, ending with `end` when there are more.
+    /// Cuts the string to `words` words and ends it with `end` when there were more.
     #[must_use]
     fn words_with(&self, words: usize, end: &str) -> String;
 
-    /// The number of words, separated by whitespace.
+    /// Returns the number of words, counting words separated by whitespace.
     #[must_use]
     fn word_count(&self) -> usize;
 
-    /// The text around the first match of `phrase`, ignoring case, with up
-    /// to `radius` characters on each side and `...` where text is cut:
-    /// `"This is my name".excerpt("my", 3)` is `...is my na...`. It returns
-    /// `None` when the phrase isn't there.
+    /// Returns the text around the first match of `phrase`, ignoring case, with up to `radius`
+    /// characters on each side and `...` where the text is cut.
+    ///
+    /// `"This is my name".excerpt("my", 3)` returns `...is my na...`. It returns `None` when the
+    /// string doesn't contain `phrase`.
     #[must_use]
     fn excerpt(&self, phrase: &str, radius: usize) -> Option<String>;
 
-    /// Lines broken at spaces so each is at most `width` characters, where
-    /// its words allow. Longer words keep a line of their own.
+    /// Breaks the string into lines at spaces, so each line is at most `width` characters where
+    /// its words allow. A word longer than `width` gets a line of its own.
     #[must_use]
     fn word_wrap(&self, width: usize) -> String;
 
-    /// Trimmed, with each run of whitespace replaced by a single space:
-    /// `"  laravel   framework "` is `laravel framework`.
+    /// Trims the string and replaces each run of whitespace with a single space, so
+    /// `"  laravel   framework "` becomes `laravel framework`.
     #[must_use]
     fn squish(&self) -> String;
 
-    /// Each run of `character` replaced by a single one:
-    /// `"The   Laravel   Framework".deduplicate(' ')` is `The Laravel Framework`.
+    /// Replaces each run of `character` with a single `character`, so
+    /// `"The   Laravel   Framework".deduplicate(' ')` returns `The Laravel Framework`.
     #[must_use]
     fn deduplicate(&self, character: char) -> String;
 
-    /// The characters in `range` replaced by `character`:
-    /// `"taylor@example.com".mask('*', 3..)` is `tay***************`. The range counts
-    /// characters, and positions past the end are ignored.
+    /// Replaces the characters in `range` with `character`, so
+    /// `"taylor@example.com".mask('*', 3..)` returns `tay***************`.
+    ///
+    /// The range counts characters, and `mask` ignores positions past the end.
     #[must_use]
     fn mask(&self, character: char, range: impl RangeBounds<usize>) -> String;
 
-    /// Padded at the start with `pad` to `width` characters:
-    /// `"42".pad_start(5, '0')` is `00042`.
+    /// Pads the start of the string with `pad` to `width` characters, so
+    /// `"42".pad_start(5, '0')` returns `00042`.
     #[must_use]
     fn pad_start(&self, width: usize, pad: char) -> String;
 
-    /// Padded at the end with `pad` to `width` characters.
+    /// Pads the end of the string with `pad` to `width` characters.
     #[must_use]
     fn pad_end(&self, width: usize, pad: char) -> String;
 
-    /// Padded on both sides with `pad` to `width` characters, with the extra
-    /// one at the end: `"James".pad_both(10, '_')` is `__James___`.
+    /// Pads both sides of the string with `pad` to `width` characters, putting any extra character
+    /// at the end. `"James".pad_both(10, '_')` returns `__James___`.
     #[must_use]
     fn pad_both(&self, width: usize, pad: char) -> String;
 
-    /// Only its ASCII digits: `"(555) 123-4567".digits()` is `5551234567`.
+    /// Returns only the string's ASCII digits, so `"(555) 123-4567".digits()` returns `5551234567`.
     #[must_use]
     fn digits(&self) -> String;
 }

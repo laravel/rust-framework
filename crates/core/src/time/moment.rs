@@ -4,12 +4,12 @@ use jiff::{SignedDuration, Span, Timestamp, ZonedDateTime};
 
 use crate::clock::system_now;
 
-/// A point in time, given as a span from now or as the time itself. A queued job's delay and a
-/// temporary URL's expiration take one.
+/// A point in time, given as a span from now or as the time itself, such as a queued job's delay
+/// or a temporary URL's expiration.
 ///
-/// Spans such as `10.minutes()`, durations, timestamps and `ZonedDateTime` times convert into one. Calendar
-/// units count from [`laravel::now()`](crate::now) in UTC. A span counts from when the framework
-/// uses it, such as when the job is pushed, and a negative span counts as zero.
+/// Spans such as `10.minutes()`, durations, timestamps, and `ZonedDateTime` values convert into a
+/// `Moment`. Calendar units count from [`laravel::now()`](crate::now) in UTC. A span counts from
+/// when the framework uses it, such as when a job is pushed, and a negative span counts as zero.
 ///
 /// ```no_run
 /// # mod invoices { pub async fn download() {} }

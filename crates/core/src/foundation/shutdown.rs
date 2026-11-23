@@ -49,7 +49,7 @@ impl Shutdown {
 
     /// Admit work that must finish because what it follows already happened, such as callbacks
     /// for a committed transaction. Unlike [`Shutdown::background`], this admits work while
-    /// shutdown waits for requests in progress, since one of them may commit; only the cut-off
+    /// shutdown waits for requests in progress, since one of them may commit. Only the cut-off
     /// refuses it.
     #[cfg(feature = "database")]
     pub(crate) fn committed(&self) -> Option<Background> {

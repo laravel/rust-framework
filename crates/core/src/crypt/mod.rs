@@ -19,12 +19,12 @@ use zeroize::Zeroizing;
 use crate::config::app::App;
 use crate::context::{Context, Internals};
 
-/// Encrypt a string with the application's key, as [`Encrypter::encrypt_string`] does.
+/// Encrypts a string with the application's key, as [`Encrypter::encrypt_string`] does.
 ///
 /// # Errors
 ///
-/// Fails when the application has no valid key, or the operating system can't provide random
-/// bytes.
+/// Fails when the application has no valid key, or when the operating system can't provide
+/// random bytes.
 ///
 /// # Panics
 ///
@@ -36,12 +36,12 @@ pub fn encrypt_string(value: &str) -> crate::Result<String> {
         .encrypt_string(value)?)
 }
 
-/// Decrypt a string encrypted with [`encrypt_string`], trying the current key, then each previous
+/// Decrypts a string encrypted with [`encrypt_string`], trying the current key, then each previous
 /// key.
 ///
 /// # Errors
 ///
-/// Fails without a valid key, or when the payload can't be decrypted, as
+/// Fails when the application has no valid key, or when the payload can't be decrypted, as
 /// [`Encrypter::decrypt_string`] describes.
 ///
 /// # Panics
@@ -54,12 +54,12 @@ pub fn decrypt_string(payload: &str) -> crate::Result<String> {
         .decrypt_string(payload)?)
 }
 
-/// Encrypt a serializable value with the application's key, as JSON.
+/// Encrypts a serializable value as JSON with the application's key.
 ///
 /// # Errors
 ///
-/// Fails when the application has no valid key, the value can't be serialized, or the operating
-/// system can't provide random bytes.
+/// Fails when the application has no valid key, when the value can't be serialized, or when the
+/// operating system can't provide random bytes.
 ///
 /// # Panics
 ///
@@ -71,11 +71,11 @@ pub fn encrypt<T: Serialize>(value: T) -> crate::Result<String> {
         .encrypt(value)?)
 }
 
-/// Decrypt a value encrypted with [`encrypt`], trying the current key, then each previous key.
+/// Decrypts a value encrypted with [`encrypt`], trying the current key, then each previous key.
 ///
 /// # Errors
 ///
-/// Fails without a valid key, or when the payload can't be decrypted into a `T`.
+/// Fails when the application has no valid key, or when the payload can't be decrypted into a `T`.
 ///
 /// # Panics
 ///
@@ -87,9 +87,9 @@ pub fn decrypt<T: DeserializeOwned>(payload: &str) -> crate::Result<T> {
         .decrypt(payload)?)
 }
 
-/// The cipher an [`Encrypter`] uses, set by `APP_CIPHER`. The default is AES-256-CBC.
+/// The cipher that an [`Encrypter`] uses, which `APP_CIPHER` sets. The default is AES-256-CBC.
 ///
-/// It parses from its [name](Self::name), ignoring case, and displays in upper case, such as
+/// A `Cipher` parses from its [name](Self::name) in any case, and displays in upper case, such as
 /// `AES-256-CBC`.
 ///
 /// ```
@@ -118,7 +118,7 @@ pub enum Cipher {
 const GCM_TAG_SIZE: usize = 16;
 
 impl Cipher {
-    /// The key size, in bytes.
+    /// Returns the size of the cipher's key, in bytes.
     #[must_use]
     pub const fn key_size(self) -> usize {
         match self {
@@ -127,7 +127,7 @@ impl Cipher {
         }
     }
 
-    /// The cipher's name, such as `aes-256-cbc`.
+    /// Returns the cipher's name, such as `aes-256-cbc`.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -181,10 +181,9 @@ impl fmt::Display for Cipher {
     }
 }
 
-/// Encrypts values with its current key, and decrypts them with the current key or a previous
-/// one. Clones share the keys.
+/// Encrypts values with a current key, and decrypts them with the current key or a previous one.
 ///
-/// Its debug output shows the cipher, never the keys.
+/// Clones share the keys. The debug output shows the cipher and never the keys.
 #[derive(Clone)]
 pub struct Encrypter {
     /// The current key, then the previous keys, zeroized when the last clone drops.
@@ -193,8 +192,10 @@ pub struct Encrypter {
 }
 
 impl Encrypter {
-    /// An encrypter with one key, in either of the forms `APP_KEY` takes: the raw key bytes, or
-    /// `base64:` and the encoded key, as [`generate_key`](Self::generate_key) returns.
+    /// Creates an encrypter with one key.
+    ///
+    /// The key takes either form that `APP_KEY` accepts: the raw key bytes, or `base64:` followed
+    /// by the encoded key, as [`generate_key`](Self::generate_key) returns it.
     ///
     /// ```
     /// use laravel::crypt::{Cipher, Encrypter};
@@ -206,7 +207,7 @@ impl Encrypter {
     ///
     /// # Errors
     ///
-    /// Fails when a `base64:` key isn't valid base64, or the key isn't the cipher's key size.
+    /// Fails when a `base64:` key isn't valid base64, or when the key isn't the cipher's key size.
     pub fn new(key: impl AsRef<[u8]>, cipher: Cipher) -> Result<Self, KeyError> {
         Ok(Self {
             keys: Arc::from([cipher.parse_key(key.as_ref())?]),
@@ -214,11 +215,11 @@ impl Encrypter {
         })
     }
 
-    /// An encrypter for the application's key, cipher, and previous keys.
+    /// Creates an encrypter from the application's key, cipher, and previous keys.
     ///
     /// # Errors
     ///
-    /// Fails when there's no key, or the key or a previous key isn't valid for the cipher.
+    /// Fails when there's no key, or when the key or a previous key isn't valid for the cipher.
     pub fn from_config(app: &App) -> Result<Self, KeyError> {
         let cipher = app.cipher;
         let key = cipher.parse_key(app.key.as_deref().ok_or(KeyError::Missing)?.as_bytes());
@@ -237,7 +238,7 @@ impl Encrypter {
         })
     }
 
-    /// A new random key for the cipher, as `base64:...` for `APP_KEY`.
+    /// Generates a random key for the cipher, written as `base64:...` for `APP_KEY`.
     ///
     /// # Panics
     ///
@@ -252,24 +253,24 @@ impl Encrypter {
         format!("base64:{}", BASE64.encode(&*key))
     }
 
-    /// The current key.
+    /// Returns the current key.
     #[must_use]
     pub fn key(&self) -> &[u8] {
         self.keys[0].as_slice()
     }
 
-    /// The current key, then the previous keys.
+    /// Returns the current key, then the previous keys.
     pub fn keys(&self) -> impl Iterator<Item = &[u8]> {
         self.keys.iter().map(|key| key.as_slice())
     }
 
-    /// The cipher.
+    /// Returns the cipher.
     #[must_use]
     pub const fn cipher(&self) -> Cipher {
         self.cipher
     }
 
-    /// Encrypt a string.
+    /// Encrypts a string.
     ///
     /// # Errors
     ///
@@ -278,7 +279,7 @@ impl Encrypter {
         self.encrypt_bytes(value.as_bytes())
     }
 
-    /// Decrypt a string encrypted with [`encrypt_string`](Self::encrypt_string), trying the
+    /// Decrypts a string encrypted with [`encrypt_string`](Self::encrypt_string), trying the
     /// current key, then each previous key.
     ///
     /// # Errors
@@ -298,26 +299,27 @@ impl Encrypter {
         Ok((String::from_utf8(bytes).map_err(|_| DecryptError::Failed)?, key))
     }
 
-    /// Encrypt a serializable value, as JSON.
+    /// Encrypts a serializable value as JSON.
     ///
-    /// Use [`encrypt_string`](Self::encrypt_string) for raw strings without JSON encoding.
+    /// To encrypt a string without encoding it as JSON, use
+    /// [`encrypt_string`](Self::encrypt_string).
     ///
     /// # Errors
     ///
-    /// Fails when the value can't be serialized, or the operating system
-    /// can't provide random bytes.
+    /// Fails when the value can't be serialized, or when the operating system can't provide random
+    /// bytes.
     pub fn encrypt<T: Serialize>(&self, value: T) -> Result<String, EncryptError> {
         let json = serde_json::to_vec(&value)?;
 
         self.encrypt_bytes(&json)
     }
 
-    /// Decrypt a value encrypted with [`encrypt`](Self::encrypt), trying the current key, then
+    /// Decrypts a value encrypted with [`encrypt`](Self::encrypt), trying the current key, then
     /// each previous key.
     ///
     /// # Errors
     ///
-    /// Fails like [`Encrypter::decrypt_string`], or when the value isn't a `T`.
+    /// Fails for the same reasons as [`Encrypter::decrypt_string`], and when the value isn't a `T`.
     pub fn decrypt<T: DeserializeOwned>(&self, payload: &str) -> Result<T, DecryptError> {
         serde_json::from_slice(&self.decrypt_bytes(payload)?.0).map_err(|_| DecryptError::Failed)
     }

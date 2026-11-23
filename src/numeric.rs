@@ -1,4 +1,4 @@
-//! Numeric values for application and domain code, independent of database support.
+//! Numeric types for application code, available with or without the `database` feature.
 
 #[doc(inline)]
 pub use laravel_core::numeric::Decimal;

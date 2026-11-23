@@ -32,8 +32,9 @@ pub fn valid_rounds(rounds: u32) -> Result<u32, String> {
 /// The most bytes of a password bcrypt uses.
 pub const MAX_PASSWORD_BYTES: usize = 72;
 
-/// Hash a password with the configured rounds, on Tokio's blocking pool, and return the
-/// `$2y$` hash to store.
+/// Hashes a password with the configured rounds and returns the `$2y$` hash to store.
+///
+/// The hashing runs on Tokio's blocking pool.
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
@@ -43,13 +44,13 @@ pub const MAX_PASSWORD_BYTES: usize = 72;
 ///
 /// # Errors
 ///
-/// Fails with a `422` [`PasswordTooLong`] for a password over [`MAX_PASSWORD_BYTES`], which
-/// bcrypt would otherwise cut short. Fails with a `500` when hashing can't run.
+/// Fails with a `422` [`PasswordTooLong`] error when the password is longer than
+/// [`MAX_PASSWORD_BYTES`], because bcrypt would otherwise cut it short. Fails with a `500` when
+/// hashing can't run.
 ///
 /// # Panics
 ///
-/// Panics outside of the application, as described for [`Context`], or
-/// without a Tokio runtime.
+/// Panics outside of the application, as described for [`Context`], and without a Tokio runtime.
 pub async fn make(password: impl AsRef<str>) -> crate::Result<PasswordHash> {
     let rounds = rounds("laravel::hash::make()");
     let password = password.as_ref();
@@ -64,11 +65,12 @@ pub async fn make(password: impl AsRef<str>) -> crate::Result<PasswordHash> {
     Ok(PasswordHash(parts.format_for_version(Version::TwoY)))
 }
 
-/// Whether a password matches a stored hash, verified on Tokio's blocking pool.
+/// Returns whether a password matches a stored hash.
 ///
-/// An empty hash, a malformed hash, or a hash from another algorithm never matches. Bcrypt uses
-/// only a password's first [`MAX_PASSWORD_BYTES`], so `check` compares those bytes of a longer
-/// password, and hashes that other applications made from long passwords still verify.
+/// The check runs on Tokio's blocking pool. An empty hash, a malformed hash, or a hash from
+/// another algorithm never matches. Bcrypt uses only the first [`MAX_PASSWORD_BYTES`] of a
+/// password, so `check` compares only those bytes of a longer password. Hashes that other
+/// applications made from long passwords still verify.
 ///
 /// ```no_run
 /// # async fn example(stored: String) {
@@ -95,9 +97,10 @@ pub async fn check(password: impl AsRef<str>, hash: impl AsRef<str>) -> bool {
         .unwrap_or(false)
 }
 
-/// Whether to replace a stored hash. It's `true` unless the hash is a `$2y$` bcrypt hash with the
-/// configured rounds. After [`check`] accepts the password, hash it again with [`make`] and store
-/// the new hash.
+/// Returns whether a stored hash should be replaced.
+///
+/// It returns `true` unless the hash is a `$2y$` bcrypt hash with the configured rounds. After
+/// [`check`] accepts the password, hash the password again with [`make`] and store the new hash.
 ///
 /// ```no_run
 /// # async fn example(password: &str, stored: laravel::hash::PasswordHash) -> laravel::Result<()> {
@@ -159,18 +162,18 @@ fn cost(hash: &str) -> Option<u32> {
     HashParts::from_str(hash).ok().map(|parts| parts.get_cost())
 }
 
-/// A password over [`MAX_PASSWORD_BYTES`], which [`make`] refuses to hash.
+/// The error for a password longer than [`MAX_PASSWORD_BYTES`], which [`make`] refuses to hash.
 ///
-/// Declare form fields as [`Password`], so a password this long fails validation instead.
+/// Declare form fields as [`Password`], so that a password this long fails validation instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("The password may not be longer than 72 bytes.")]
 pub struct PasswordTooLong;
 
-/// A stored password hash, as a user's `password` column holds.
+/// A stored password hash, such as the value of a user's `password` column.
 ///
-/// Its debug output is `PasswordHash([redacted])`, and it doesn't implement `Serialize`, so a
-/// struct that holds one can't put the hash in a JSON response or a log line by accident. With the
-/// `database` feature, it binds and decodes as text.
+/// The debug output is `PasswordHash([redacted])`, and the type doesn't implement `Serialize`, so a
+/// struct that holds a hash can't put it in a JSON response or a log line by accident. With the
+/// `database` feature, a `PasswordHash` binds and decodes as text.
 ///
 /// ```
 /// use laravel::hash::PasswordHash;
@@ -184,13 +187,13 @@ pub struct PasswordTooLong;
 pub struct PasswordHash(#[doc(hidden)] pub String);
 
 impl PasswordHash {
-    /// The hash, as it's stored.
+    /// Returns the hash as it's stored.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// The hash, as an owned string.
+    /// Returns the hash as an owned string.
     #[must_use]
     pub fn into_string(self) -> String {
         self.0
@@ -229,12 +232,13 @@ impl From<PasswordHash> for String {
 
 /// A plain-text password from a form, such as a login or sign-up form's `password` field.
 ///
-/// It deserializes from a string. Its debug output is `Password([redacted])`, and it implements
-/// neither `Serialize` nor `Display`, so a form struct that holds one can't write the password to a
-/// log line or a response by accident. [`make`] hashes it, and [`check`] checks it, directly.
+/// A `Password` deserializes from a string. The debug output is `Password([redacted])`, and the
+/// type implements neither `Serialize` nor `Display`, so a form struct that holds one can't write
+/// the password to a log line or a response by accident. Pass it straight to [`make`] or
+/// [`check`].
 ///
 /// In a struct that derives `Validate`, a `Password` field must be a string of at most
-/// [`MAX_PASSWORD_BYTES`], so a password too long to hash fails validation with a message on the
+/// [`MAX_PASSWORD_BYTES`]. A password too long to hash fails validation with a message on the
 /// field.
 ///
 /// ```
@@ -259,7 +263,7 @@ impl From<PasswordHash> for String {
 pub struct Password(String);
 
 impl Password {
-    /// The password, as it was submitted.
+    /// Returns the password as it was submitted.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
