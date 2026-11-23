@@ -1,4 +1,4 @@
-//! Part of Laravel for Rust: the console: commands, output, prompts, and signals.
+//! The console of Laravel for Rust: commands, output, prompts, progress, and signals.
 //!
 //! This crate is internal. The `laravel-rust` package re-exports all of it, and applications depend
 //! on that package. Its library is named `laravel`, as every crate of the framework is, so type

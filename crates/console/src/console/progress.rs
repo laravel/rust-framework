@@ -11,17 +11,21 @@ pub use update::ProgressUpdate;
 ///
 /// End it with [`finish`](Self::finish), [`cancel`](Self::cancel), or [`fail`](Self::fail).
 /// Dropping it unfinished clears the animation and writes a cancellation message. It borrows the
-/// [`Console`], so no other output or prompt can run while it's shown. Redirected stderr, tests,
-/// `NO_COLOR`, and `--no-interaction` get a plain line when it starts and one when it ends, with
-/// no animation. `-q` suppresses it.
+/// [`Console`], so no other output or prompt can run while it's shown.
+///
+/// Redirected stderr, tests, `NO_COLOR`, and `--no-interaction` get no animation. Instead, the
+/// console writes a plain line when the progress starts and another when it ends. `-q` suppresses
+/// both lines.
 ///
 /// ```no_run
 /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
 /// let mut progress = console.progress(3, "Importing records...")?;
+///
 /// for _ in 0..3 {
 ///     // Import a record here...
 ///     progress.advance(1);
 /// }
+///
 /// progress.finish("Imported three records.")?;
 /// # Ok(()) }
 /// ```
@@ -57,7 +61,9 @@ impl Console {
         Progress::new(self, None, message.into())
     }
 
-    /// Start a progress bar that counts up to `total`. See [`Progress`] for an example.
+    /// Start a progress bar that counts up to `total`.
+    ///
+    /// The [`Progress`] documentation has an example.
     ///
     /// # Errors
     ///
@@ -68,18 +74,21 @@ impl Console {
 
     /// Show a spinner while an async operation runs, and return the operation's result.
     ///
-    /// The operation runs on the command's task, in its application context. When it fails, the
-    /// spinner ends with `Failed: ` and the message, or `Cancelled: ` for
-    /// [`PromptError::Cancelled`](super::PromptError::Cancelled). Dropping the future or a panic
-    /// clears the spinner with a cancellation message.
+    /// The operation runs on the command's task, in its application context. When the operation
+    /// fails, the spinner ends with `Failed: ` and the error's message, or with `Cancelled: ` for
+    /// [`PromptError::Cancelled`](super::PromptError::Cancelled). If the future is dropped or the
+    /// operation panics, the console clears the spinner and writes a cancellation message.
     ///
     /// ```no_run
     /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
-    /// let value = console.spin("Preparing...", || async {
-    ///     tokio::task::yield_now().await;
-    ///     Ok(42)
-    /// }).await?;
-    /// assert_eq!(value, 42);
+    /// let count = console
+    ///     .spin("Counting subscribers...", || async {
+    ///         // Query the subscribers here...
+    ///         Ok(42)
+    ///     })
+    ///     .await?;
+    ///
+    /// console.info(format!("Found {count} subscribers."));
     /// # Ok(()) }
     /// ```
     ///
@@ -110,19 +119,26 @@ impl Console {
 
     /// Run a callback for each item in turn, advancing a progress bar after each one succeeds.
     ///
-    /// The iterator must know its exact length. Returns the callbacks' results in input order.
-    /// Each callback gets the item and a [`ProgressUpdate`] for changing the label and hint, and
-    /// runs in the command's application context. An error stops the loop and ends the bar with
-    /// `Failed: `, or `Cancelled: ` for [`PromptError::Cancelled`](super::PromptError::Cancelled).
-    /// A panic or a dropped future cancels the bar.
+    /// The iterator must know its exact length. Each callback receives the item and a
+    /// [`ProgressUpdate`] for changing the label and hint, and it runs in the command's
+    /// application context. The method returns the callbacks' results in input order.
+    ///
+    /// An error stops the loop and ends the bar with `Failed: `, or with `Cancelled: ` for
+    /// [`PromptError::Cancelled`](super::PromptError::Cancelled). A panic or a dropped future
+    /// cancels the bar.
     ///
     /// ```no_run
     /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
-    /// let results = console.progress_each("Updating users", ["Taylor", "Jess"], |name, mut progress| async move {
-    ///     progress.message(format!("Updating {name}")).hint("Saving profile...");
-    ///     tokio::task::yield_now().await;
-    ///     Ok(name.to_uppercase())
-    /// }).await?;
+    /// let users = ["Taylor", "Jess"];
+    ///
+    /// let results = console
+    ///     .progress_each("Updating users", users, |name, mut progress| async move {
+    ///         progress.message(format!("Updating {name}")).hint("Saving profile...");
+    ///         // Save the profile here...
+    ///         Ok(name.to_uppercase())
+    ///     })
+    ///     .await?;
+    ///
     /// assert_eq!(results, ["TAYLOR", "JESS"]);
     /// # Ok(()) }
     /// ```
@@ -171,7 +187,8 @@ impl Console {
 
     /// Start a group of progress bars and spinners under one heading.
     ///
-    /// See [`ProgressGroup`] for how its bars run at once and how the group ends.
+    /// The [`ProgressGroup`] documentation explains how the group's bars run at once and how the
+    /// group ends.
     ///
     /// # Errors
     ///
@@ -211,6 +228,7 @@ impl<'a> Progress<'a> {
     /// ```no_run
     /// # fn example(console: &mut laravel::console::Console) -> std::io::Result<()> {
     /// let mut progress = console.progress(3, "Importing...")?;
+    ///
     /// progress.message("Importing users").hint("Saving profiles...");
     /// progress.finish("Imported.")?;
     /// # Ok(()) }
@@ -253,7 +271,7 @@ impl<'a> Progress<'a> {
 
     /// End the bar or spinner as cancelled, with a final message.
     ///
-    /// Doesn't change the command's exit status.
+    /// This method doesn't change the command's exit status.
     ///
     /// # Errors
     ///
@@ -264,7 +282,8 @@ impl<'a> Progress<'a> {
 
     /// End the bar or spinner as failed, with a final message.
     ///
-    /// Doesn't fail the command. Return an error or a non-zero status for that.
+    /// This method doesn't fail the command. To fail the command, return an error or a non-zero
+    /// status.
     ///
     /// # Errors
     ///
@@ -341,21 +360,25 @@ trait GroupOutput: Send + Sync {
 /// [`Console::progress_group`].
 ///
 /// Each bar or spinner borrows the group, so finish them before you finish the group. The group
-/// borrows the [`Console`], so no other output can run while it's shown. A cancelled or failed
-/// child makes the whole group end cancelled or failed, even when you call
-/// [`finish`](Self::finish). On a terminal, the group ends with a closing message marked like
-/// [`Console::success`], [`Console::warn`], or [`Console::error`]. Dropping an unfinished group
-/// cancels it. Plain output writes the heading and each child's start and finish lines to
-/// stderr, with no animation.
+/// borrows the [`Console`], so no other output can run while it's shown. Dropping an unfinished
+/// group cancels it.
+///
+/// If a bar or spinner in the group is cancelled or fails, the whole group ends cancelled or
+/// failed, even when you call [`finish`](Self::finish). On a terminal, the group ends with a
+/// closing message that has the same marker as [`Console::success`], [`Console::warn`], or
+/// [`Console::error`]. Plain output has no animation. It writes the heading and the start and
+/// finish lines of each bar and spinner to stderr.
 ///
 /// ```no_run
 /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
 /// let group = console.progress_group("Preparing application")?;
 /// let assets = group.spinner("Building assets...")?;
 /// let mut records = group.progress(3, "Importing records...")?;
+///
 /// for _ in 0..3 {
 ///     records.advance(1);
 /// }
+///
 /// records.finish("Records imported.")?;
 /// assets.finish("Assets built.")?;
 /// group.finish("Application ready.")?;
@@ -407,8 +430,9 @@ impl<'a> ProgressGroup<'a> {
         self.add(None, message.into())
     }
 
-    /// Start a progress bar that counts up to `total` in this group. See [`ProgressGroup`] for an
-    /// example.
+    /// Start a progress bar in this group that counts up to `total`.
+    ///
+    /// The [`ProgressGroup`] documentation has an example.
     ///
     /// # Errors
     ///
@@ -436,8 +460,8 @@ impl<'a> ProgressGroup<'a> {
 
     /// End the group with a final message.
     ///
-    /// The group ends cancelled or failed if a child did. Doesn't change the command's exit
-    /// status.
+    /// The group ends cancelled or failed if one of its bars or spinners did. This method doesn't
+    /// change the command's exit status.
     ///
     /// # Errors
     ///
@@ -446,7 +470,8 @@ impl<'a> ProgressGroup<'a> {
         self.end(message.as_ref(), End::Success)
     }
 
-    /// End the group as cancelled, or as failed if a child failed.
+    /// End the group as cancelled, with a final message, or as failed if one of its bars or
+    /// spinners failed.
     ///
     /// # Errors
     ///
@@ -457,7 +482,8 @@ impl<'a> ProgressGroup<'a> {
 
     /// End the group as failed, with a final message.
     ///
-    /// Doesn't fail the command. Return an error or a non-zero status for that.
+    /// This method doesn't fail the command. To fail the command, return an error or a non-zero
+    /// status.
     ///
     /// # Errors
     ///

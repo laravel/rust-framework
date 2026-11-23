@@ -9,21 +9,24 @@ use super::{Answer, ExpectedKind, Input, Options, Prompt, PromptError};
 use crate::console::Console;
 
 /// A menu option for [`Console::choice`](super::Console::choice) and
-/// [`Console::multiselect`](super::Console::multiselect): the value the prompt returns, the label
-/// it shows, and an optional hint.
+/// [`Console::multiselect`](super::Console::multiselect).
 ///
-/// The value may be any `Clone + Eq + Send + 'static` type, such as an enum, with no string
-/// conversion. Use an owned `String` for labels built at runtime. A plain string passed as an
-/// option is both its value and its label. Defaults, validators, and scripted answers take the
-/// value.
+/// An option has the value the prompt returns, the label it shows, and an optional hint. The
+/// value may be any `Clone + Eq + Send + 'static` type, such as an enum, without converting it to
+/// a string. Use an owned `String` for labels built at runtime. A plain string passed as an option
+/// is both its value and its label. Defaults, validators, and scripted answers take the value.
 ///
 /// ```no_run
 /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
 /// use laravel::console::Choice;
-/// let environment = console.choice("Environment?", [
-///     Choice::new("production", "Production").hint("Live customer traffic"),
-///     Choice::new("staging", "Staging").hint("Testing environment"),
-/// ]).default("staging").await?;
+///
+/// let environment = console
+///     .choice("Environment?", [
+///         Choice::new("production", "Production").hint("Live customer traffic"),
+///         Choice::new("staging", "Staging").hint("Testing environment"),
+///     ])
+///     .default("staging")
+///     .await?;
 /// # Ok(()) }
 /// ```
 #[derive(Clone, Debug)]
@@ -64,17 +67,27 @@ impl<S: AsRef<str>> From<S> for Choice {
 /// ```no_run
 /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
 /// use laravel::console::Choice;
+///
 /// #[derive(Clone, PartialEq, Eq)]
-/// enum Environment { Production, Staging }
-/// let environment = console.choice("Environment?", [
-///     Choice::new(Environment::Production, "Production"),
-///     Choice::new(Environment::Staging, "Staging"),
-/// ]).default(Environment::Staging).searchable().await?;
+/// enum Environment {
+///     Production,
+///     Staging,
+/// }
+///
+/// let environment = console
+///     .choice("Environment?", [
+///         Choice::new(Environment::Production, "Production"),
+///         Choice::new(Environment::Staging, "Staging"),
+///     ])
+///     .default(Environment::Staging)
+///     .searchable()
+///     .await?;
+///
 /// assert!(matches!(environment, Environment::Staging));
 /// # Ok(()) }
 /// ```
 ///
-/// Multiline editing belongs to `ask`, so menus don't offer it:
+/// Multiline editing is only available on `ask`, so it doesn't compile on a menu:
 ///
 /// ```compile_fail
 /// # fn example(console: &mut laravel::console::Console) {
@@ -92,10 +105,14 @@ pub struct ChoicePrompt<'a, T>(Prompt<'a, T>);
 /// ```no_run
 /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
 /// use laravel::console::Choice;
-/// let ids = console.multiselect("Records?", [
-///     Choice::new(10u64, "Taylor"), Choice::new(20u64, "Jess"),
-/// ]).default([20u64]).required(true).await?;
-/// assert_eq!(ids, [20]);
+///
+/// let user_ids = console
+///     .multiselect("Users?", [Choice::new(10u64, "Taylor"), Choice::new(20u64, "Jess")])
+///     .default([20u64])
+///     .required(true)
+///     .await?;
+///
+/// assert_eq!(user_ids, [20]);
 /// # Ok(()) }
 /// ```
 #[must_use = "a prompt does nothing unless awaited"]
@@ -118,7 +135,8 @@ impl<'a, T: Clone + Eq + Send + 'static> ChoicePrompt<'a, T> {
         Self(Prompt::new(console, question, Single(Menu { choices })))
     }
 
-    /// Select this option's value first, and return it without interaction.
+    /// Highlight the option with this value first, and return the value when there's no
+    /// interaction.
     ///
     /// A value that isn't one of the options fails with
     /// [`PromptError::InvalidChoice`](super::PromptError::InvalidChoice).
@@ -154,7 +172,7 @@ impl<'a, T: Clone + Eq + Send + 'static> ChoicePrompt<'a, T> {
 impl<T: AsRef<str>> ChoicePrompt<'_, T> {
     /// Reject a blank string value. Off by default.
     ///
-    /// Only string menus can hold blank values, so other menus don't offer this.
+    /// Only menus of strings can hold blank values, so other menus don't offer this method.
     ///
     /// ```compile_fail
     /// # fn example(console: &mut laravel::console::Console) {
@@ -174,7 +192,8 @@ impl<'a, T: Clone + Eq + Send + 'static> MultiselectPrompt<'a, T> {
         Self(Prompt::new(console, question, Multiple(Menu { choices })))
     }
 
-    /// Select these options' values first, and return them without interaction.
+    /// Select the options with these values first, and return the values when there's no
+    /// interaction.
     ///
     /// An empty iterator selects none. A value that isn't one of the options, or that repeats,
     /// fails with [`PromptError::InvalidChoice`](super::PromptError::InvalidChoice).

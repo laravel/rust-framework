@@ -1,11 +1,11 @@
-//! The console's palette. Every styled surface, from messages and prompts to help, listings,
-//! and request logs, takes its colors from these soft Tailwind shades.
+//! The console's palette. Messages, prompts, progress, help, listings, and request logs take their
+//! colors from these Tailwind shades.
 
 use std::fmt::{Display, Write};
 
 use super::color::{Code, Colors};
 
-/// A role in console output, each with one Tailwind shade.
+/// A role in console output. Each role has one Tailwind shade.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     /// Neutral status, such as `●` messages and 3xx statuses.
@@ -16,9 +16,10 @@ pub enum Tone {
     Warning,
     /// Failures and 5xx statuses.
     Error,
-    /// Names the reader acts on: command names, options, HTTP methods, and the active prompt.
+    /// Names the reader acts on, such as command names, options, HTTP methods, and the active
+    /// prompt.
     Accent,
-    /// Supporting detail: headers, durations, hints, and answered prompts.
+    /// Supporting detail, such as headers, durations, hints, and answered prompts.
     Muted,
 }
 
@@ -53,7 +54,7 @@ impl Tone {
         }
     }
 
-    /// `text` in this tone, or unchanged for plain output.
+    /// `text` in this tone, or `text` unchanged when `colors` is plain.
     pub fn paint(self, text: impl Display, colors: Colors) -> String {
         if matches!(colors, Colors::Plain) {
             return text.to_string();
@@ -61,8 +62,8 @@ impl Tone {
         format!("{}{text}\x1b[0m", self.code(colors).sgr(false))
     }
 
-    /// This tone as a `console` style, for prompts and progress. `console` would otherwise decide
-    /// from stdout, and prompts and progress write to stderr.
+    /// This tone as a `console` style, for prompts and progress. Without it, the `console` crate
+    /// would decide from stdout whether to color text, but prompts and progress write to stderr.
     pub(crate) fn style(self, colors: Colors) -> console::Style {
         let style = console::Style::new().force_styling(colors != Colors::Plain);
         match self.code(colors) {
@@ -127,8 +128,8 @@ impl Status {
     }
 }
 
-/// An application type's name for display, without its `app::` prefix, as `route:list` shortens
-/// handlers.
+/// An application type's name for display, without its `app::` prefix, in the way that
+/// `route:list` shortens handler names.
 pub fn type_label(name: &str) -> &str {
     name.strip_prefix("app::").unwrap_or(name)
 }
@@ -144,8 +145,8 @@ pub fn elapsed(duration: std::time::Duration) -> String {
 
 /// The prompt and progress presentation, installed once for terminal consoles.
 ///
-/// Questions start with `›`: sky while active, zinc once answered, amber while invalid, and rose
-/// when cancelled. Answers and choices are indented two spaces, without rails, so prompts line up
+/// Questions start with `›`, which is sky while active, zinc once answered, amber while invalid,
+/// and rose when cancelled. Answers and choices are indented two spaces, without rails, so prompts line up
 /// with message continuations. Finished progress uses the message markers.
 pub(crate) struct ConsoleTheme;
 

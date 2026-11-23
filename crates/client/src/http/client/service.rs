@@ -23,11 +23,14 @@ type BeforeSending = Arc<dyn Fn(PendingRequest) -> PendingRequest + Send + Sync>
 type AfterResponse = Arc<dyn Fn(&Response) + Send + Sync>;
 pub(super) type ConfigureTransport = Arc<dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync>;
 
-/// An HTTP client: the defaults its outgoing requests start from, hooks that see each one,
-/// and the connections they share. Use the application's client through the module helpers,
-/// or start requests directly with an explicitly constructed client's [`get`](Self::get) and
-/// other methods. Explicit clients have their own settings and hooks, but use the current
-/// application's fakes and file paths. Clones share connections until transport settings change.
+/// An HTTP client, which holds the defaults that outgoing requests start from, the hooks that see
+/// each request, and the connections the requests share.
+///
+/// The module helpers, such as [`client::get`](super::get), use the application's client. You may
+/// also construct a client and start requests with its [`get`](Self::get) and other methods. A
+/// client you construct has its own settings and hooks, but it uses the current application's
+/// fakes and file paths. Clones of a client share connections until their transport settings
+/// change.
 ///
 /// | Setting | Default |
 /// | --- | --- |
@@ -35,8 +38,9 @@ pub(super) type ConfigureTransport = Arc<dyn Fn(reqwest::ClientBuilder) -> reqwe
 /// | [`connect_timeout`](Self::connect_timeout) | 10 seconds |
 /// | [`user_agent`](Self::user_agent) | `Laravel-Rust/` and the framework's version |
 ///
-/// The framework registers one with these defaults. Register your own, as an instance, to change
-/// them. Requests reach it without waiting for a build, so they work in other services' factories:
+/// Laravel registers a client with these defaults. To change them, register your own client as an
+/// instance. Because requests read an instance without building it first, requests also work
+/// inside other services' factories:
 ///
 /// ```
 /// use laravel::Application;
@@ -96,8 +100,9 @@ impl Client {
         })
     }
 
-    /// Start a `GET` request using this client's settings, hooks and shared connections.
-    /// Requests still use the current application's fakes and file paths.
+    /// Start a `GET` request using this client's settings, hooks, and shared connections.
+    ///
+    /// The request still uses the current application's fakes and file paths.
     ///
     /// ```no_run
     /// use laravel::http::client::Client;
@@ -136,9 +141,11 @@ impl Client {
         self.request(Method::DELETE, url)
     }
 
-    /// Start a request with any method using this client. The request owns a shared handle,
-    /// so it can outlive this value. Clones of a client share its connection pool. Changing
-    /// transport settings on one clone gives that clone a new pool.
+    /// Start a request with any method using this client.
+    ///
+    /// The request holds a shared handle to the client, so it can outlive this value. Clones of a
+    /// client share its connection pool, and changing the transport settings on one clone gives
+    /// that clone a new pool.
     pub fn request(&self, method: Method, url: impl Into<String>) -> PendingRequest {
         PendingRequest {
             method,
@@ -166,8 +173,10 @@ impl Client {
         }
     }
 
-    /// Wait this long for each response, including its body, unless a request sets its own
-    /// [`timeout`](PendingRequest::timeout), such as `10.seconds()`. Zero means no limit.
+    /// Wait this long for each response, including its body, such as `10.seconds()`.
+    ///
+    /// A request's own [`timeout`](PendingRequest::timeout) replaces this one. Zero means no
+    /// limit.
     #[must_use]
     pub fn timeout(mut self, timeout: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.timeout = exact_duration(timeout);
@@ -182,12 +191,16 @@ impl Client {
         self
     }
 
-    /// Configure the underlying reqwest transport, such as its certificates, proxy or redirect
-    /// policy. Callbacks run in order when the transport is built, after the client's connect
-    /// timeout is set. Concurrent first requests may run them concurrently, so keep them free of
-    /// side effects. Request timeouts, hooks, retries and fakes still apply. Set response deadlines
-    /// with [`timeout`](Self::timeout): a timeout set on the transport also limits streamed
-    /// responses, even when the client's timeout is zero.
+    /// Configure the underlying reqwest transport, such as its certificates, proxy, or redirect
+    /// policy.
+    ///
+    /// The callbacks run in order when the client builds the transport, after it sets the connect
+    /// timeout. Several first requests sent at once may run the callbacks at the same time, so
+    /// keep them free of side effects. Request timeouts, hooks, retries, and fakes still apply.
+    ///
+    /// Set response deadlines with [`timeout`](Self::timeout) rather than on the transport. A
+    /// timeout set on the transport also limits streamed responses, even when the client's
+    /// timeout is zero.
     ///
     /// ```
     /// use laravel::http::client::{Client, reqwest};
@@ -205,8 +218,10 @@ impl Client {
         self
     }
 
-    /// Send this `User-Agent` with requests that don't set their own. A value that isn't a valid
-    /// header fails each request the client sends with [`Error::Invalid`].
+    /// Send this `User-Agent` header with requests that don't set their own.
+    ///
+    /// A value that isn't a valid header value fails each request the client sends with
+    /// [`Error::Invalid`].
     #[must_use]
     pub fn user_agent(mut self, user_agent: &str) -> Self {
         self.user_agent = HeaderValue::try_from(user_agent)
@@ -214,12 +229,14 @@ impl Client {
         self
     }
 
-    /// Change every request before it's sent, such as to add a header. Hooks run in the order
-    /// they were added, once for each request, before client defaults and body headers are applied.
-    /// Inspect the request's [`url`](PendingRequest::url), [`method`](PendingRequest::method),
-    /// [`header_value`](PendingRequest::header_value) or [`body_bytes`](PendingRequest::body_bytes)
-    /// to limit a hook to one API or sign its buffered body. Later hooks can still change the
-    /// request, so add a signing hook last.
+    /// Change every request before it's sent, such as to add a header.
+    ///
+    /// The hooks run once for each request, in the order you added them, before the client adds
+    /// its default headers and the body's headers. To limit a hook to one API or to sign the
+    /// buffered body, inspect the request's [`url`](PendingRequest::url),
+    /// [`method`](PendingRequest::method), [`header_value`](PendingRequest::header_value), or
+    /// [`body_bytes`](PendingRequest::body_bytes). Later hooks can still change the request, so
+    /// add a signing hook last.
     ///
     /// ```
     /// use laravel::http::client::Client;
@@ -238,10 +255,12 @@ impl Client {
         self
     }
 
-    /// See every response, including each retried attempt's and faked ones, such as to
-    /// record metrics. The hook sees a [streamed](PendingRequest::stream) response from the
-    /// network as it begins, without its body. If the response's status fails the request, the
-    /// hook sees its diagnostic body instead.
+    /// Run a hook on every response, such as to record metrics.
+    ///
+    /// The hook sees the response to each attempt, including retried and faked attempts. It sees
+    /// a [streamed](PendingRequest::stream) response from the network as soon as the response
+    /// begins, without its body. If the response's status fails the request, the hook sees the
+    /// start of the body that the request read to explain the failure.
     #[must_use]
     pub fn after_response(mut self, hook: impl Fn(&Response) + Send + Sync + 'static) -> Self {
         self.after_response.push(Arc::new(hook));

@@ -25,8 +25,8 @@ pub enum PromptError {
     /// The user pressed Ctrl+C or Escape.
     #[error("prompt cancelled")]
     Cancelled,
-    /// The prompt has no default, and there's no terminal to ask on or `--no-interaction` is set.
-    /// Holds the question.
+    /// The prompt has no default, and either there's no terminal to ask on or `--no-interaction`
+    /// is set. The variant holds the question.
     #[error("can't ask {0:?} without an interactive terminal; supply a default or command-line input")]
     NonInteractive(String),
     /// A menu has no options or repeats a value, or its default or a test's scripted answer isn't
@@ -62,14 +62,19 @@ pub enum PromptError {
 
 /// Autocomplete suggestions for [`Prompt::autocomplete`].
 ///
-/// Pass a vector, an array, or a closure that takes the current input. A vector or array
-/// suggests its values that match the input. Suggestions don't restrict the answer. A closure
-/// runs on the prompt's blocking thread, so a slow closure delays the prompt.
+/// Pass a vector, an array, or a closure that takes the current input. A vector or an array
+/// suggests the values that match the input. A closure runs on the prompt's blocking thread, so a
+/// slow closure delays the prompt. Suggestions don't restrict the answer, so the user may still
+/// type any text.
 ///
 /// ```no_run
 /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
-/// let language = console.ask("Language?").autocomplete(["Rust", "PHP"]).await?;
-/// let name = console.ask("Name?").autocomplete(|query: &str| vec![format!("{query} Smith")]).await?;
+/// let queue = console.ask("Queue?").autocomplete(["default", "emails"]).await?;
+///
+/// let email = console
+///     .ask("Email?")
+///     .autocomplete(|input: &str| vec![format!("{input}@example.com")])
+///     .await?;
 /// # Ok(()) }
 /// ```
 pub trait Suggest: Send + Sync + 'static {
@@ -104,14 +109,15 @@ impl<F: Fn(&str) -> Vec<String> + Send + Sync + 'static> Suggest for F {
 /// Set its options, then await it for the answer or a [`PromptError`]. Passwords use
 /// [`PasswordPrompt`], and menus use [`ChoicePrompt`] and [`MultiselectPrompt`].
 ///
-/// Prompts write to stderr and read on a blocking thread, which keeps waiting for input if you
-/// drop the future early. Without a terminal, or with `--no-interaction`, the prompt returns its
-/// default and fails with [`PromptError::NonInteractive`] if it has none. Tests answer prompts
-/// with scripted answers. The prompt validates defaults and scripted answers as it does typed
-/// ones.
+/// Prompts write to stderr and read input on a blocking thread. If you drop the future early,
+/// that thread keeps waiting for input. Without a terminal, or with `--no-interaction`, the prompt
+/// returns its default, or fails with [`PromptError::NonInteractive`] if it has none. Tests answer
+/// prompts with scripted answers. The prompt validates defaults and scripted answers in the same
+/// way as typed answers.
 ///
-/// Ctrl+C cancels the prompt. Escape hides visible autocomplete suggestions, previews multiline
-/// text, or cancels. A command that returns [`PromptError::Cancelled`] exits with status `130`.
+/// Ctrl+C cancels the prompt. Escape hides autocomplete suggestions when they're visible, opens
+/// the preview of multiline text, or otherwise cancels the prompt. A command that returns
+/// [`PromptError::Cancelled`] exits with status `130`.
 #[must_use = "a prompt does nothing unless awaited"]
 pub struct Prompt<'a, T> {
     console: &'a mut Console,
@@ -146,6 +152,7 @@ impl<'a, T: 'static> Prompt<'a, T> {
     /// ```no_run
     /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
     /// let name = console.ask("Name?").required(true).await?;
+    ///
     /// console.confirm("Do you accept the terms?").required(true).await?;
     /// # Ok(()) }
     /// ```
@@ -162,9 +169,12 @@ impl<'a, T: 'static> Prompt<'a, T> {
     ///
     /// ```no_run
     /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
-    /// let name = console.ask("Name?").validate(|name: &String| {
-    ///     if name.trim().is_empty() { Err("Enter a name.") } else { Ok(()) }
-    /// }).await?;
+    /// let email = console
+    ///     .ask("Email?")
+    ///     .validate(|email: &String| {
+    ///         if email.contains('@') { Ok(()) } else { Err("Enter a valid email address.") }
+    ///     })
+    ///     .await?;
     /// # Ok(()) }
     /// ```
     #[must_use = "use the returned builder"]
@@ -185,7 +195,7 @@ impl Prompt<'_, String> {
         Prompt::new(console, question, Text { password: false })
     }
 
-    /// Use this value on Enter, or when interaction is disabled.
+    /// Use this answer when the user presses Enter without typing, or when there's no interaction.
     #[must_use = "use the returned builder"]
     pub fn default(mut self, value: impl Into<String>) -> Self {
         self.default = Some(value.into());
@@ -194,8 +204,8 @@ impl Prompt<'_, String> {
 
     /// Accept several lines of text.
     ///
-    /// Enter inserts a newline. Escape opens a preview, where Enter submits and typing resumes
-    /// editing. Combining it with [`autocomplete`](Self::autocomplete) fails with
+    /// Enter inserts a newline. Escape opens a preview, where Enter submits the text and typing
+    /// resumes editing. Combining it with [`autocomplete`](Self::autocomplete) fails with
     /// [`PromptError::InvalidConfiguration`].
     ///
     /// ```no_run
@@ -209,7 +219,7 @@ impl Prompt<'_, String> {
         self
     }
 
-    /// Show a hint in the empty input. The hint isn't a default answer.
+    /// Show a hint in the input while it's empty. The hint isn't a default answer.
     ///
     /// ```no_run
     /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
@@ -224,7 +234,7 @@ impl Prompt<'_, String> {
 
     /// Suggest answers from an array, a vector, or a closure, as [`Suggest`] describes.
     ///
-    /// Down selects a suggestion, Tab accepts it, and Enter submits the answer.
+    /// The Down key selects a suggestion, Tab accepts it, and Enter submits the answer.
     #[must_use = "use the returned builder"]
     pub fn autocomplete(mut self, suggestions: impl Suggest) -> Self {
         self.options.suggestions = Some(Arc::new(suggestions));
@@ -235,7 +245,7 @@ impl Prompt<'_, String> {
 /// A prompt for masked text, from [`Console::password`].
 ///
 /// Set its options, then await it for the answer or a [`PromptError`]. A password prompt offers
-/// only `default`, `required`, and `validate`. Its `Debug` output leaves out the default and
+/// only `default`, `required`, and `validate`. Its `Debug` output leaves out the default and any
 /// scripted answers.
 ///
 /// ```no_run
@@ -244,7 +254,8 @@ impl Prompt<'_, String> {
 /// # Ok(()) }
 /// ```
 ///
-/// Multiline editing, placeholders and autocomplete belong to `ask`:
+/// Multiline editing, placeholders, and autocomplete are only available on `ask`, so they don't
+/// compile on a password prompt:
 ///
 /// ```compile_fail
 /// # fn example(console: &mut laravel::console::Console) {
@@ -277,7 +288,8 @@ impl<'a> PasswordPrompt<'a> {
         Self(Prompt::new(console, question, Text { password: true }))
     }
 
-    /// Use this value on Enter, or without interaction. The prompt doesn't show it.
+    /// Use this password when the user presses Enter without typing, or when there's no
+    /// interaction. The prompt doesn't show it.
     #[must_use = "use the returned builder"]
     pub fn default(mut self, value: impl Into<String>) -> Self {
         self.0 = self.0.default(value);
@@ -294,8 +306,8 @@ impl<'a> PasswordPrompt<'a> {
     /// Check each password with a validator that returns an error message for a bad one.
     ///
     /// On a terminal, the prompt shows the message and asks again. An invalid scripted answer
-    /// fails the test, and an invalid default fails with [`PromptError::InvalidAnswer`]. Keep
-    /// the password out of the message, which the prompt shows and errors carry.
+    /// fails the test, and an invalid default fails with [`PromptError::InvalidAnswer`]. Keep the
+    /// password out of the message, because the prompt shows the message and errors carry it.
     #[must_use = "use the returned builder"]
     pub fn validate<F, E>(mut self, validator: F) -> Self
     where
@@ -321,7 +333,7 @@ impl Prompt<'_, bool> {
         Prompt::new(console, question, Confirmation)
     }
 
-    /// Use this answer on Enter, or without interaction.
+    /// Use this answer when the user presses Enter, or when there's no interaction.
     #[must_use = "use the returned builder"]
     pub const fn default(mut self, value: bool) -> Self {
         self.default = Some(value);
@@ -727,6 +739,7 @@ impl Console {
     /// ```no_run
     /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
     /// let name = console.ask("What is your name?").default("Taylor").await?;
+    ///
     /// console.info(format!("Hello, {name}!"));
     /// # Ok(()) }
     /// ```
@@ -750,8 +763,8 @@ impl Console {
 
     /// Ask a yes or no question.
     ///
-    /// Returns a [`Prompt`] to set options on and await. Without interaction, it needs a
-    /// [`default`](Prompt::default).
+    /// Returns a [`Prompt`] to set options on and await. Without interaction, the prompt needs a
+    /// [`default`](Prompt::default) to return.
     ///
     /// ```no_run
     /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
@@ -766,13 +779,16 @@ impl Console {
 
     /// Ask the user to pick one option from a menu.
     ///
-    /// Returns a [`ChoicePrompt`] to set options on and await. Strings as options return a
-    /// `String`. Pass [`Choice<T>`](Choice) options for typed values with separate labels and
-    /// hints. Defaults and validators take the value, not its index or label.
+    /// Returns a [`ChoicePrompt`] to set options on and await. A menu of strings returns a
+    /// `String`. For typed values with their own labels and hints, pass [`Choice<T>`](Choice)
+    /// options. Defaults and validators take the option's value, not its index or label.
     ///
     /// ```no_run
     /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
-    /// let queue = console.choice("Which queue?", ["default", "high"]).default("default").await?;
+    /// let queue = console
+    ///     .choice("Which queue?", ["default", "high"])
+    ///     .default("default")
+    ///     .await?;
     /// # Ok(()) }
     /// ```
     pub fn choice<T, I, S>(&mut self, question: impl Into<String>, choices: I) -> ChoicePrompt<'_, T>
@@ -788,14 +804,17 @@ impl Console {
     /// Ask the user to pick any number of options from a menu.
     ///
     /// Returns a [`MultiselectPrompt`] to set options on and await. Space toggles an option, and
-    /// Enter submits. It accepts an empty selection unless you call
-    /// [`required(true)`](MultiselectPrompt::required). The values come back in menu order, also
-    /// in tests and from defaults.
+    /// Enter submits the selection. The prompt accepts an empty selection unless you call
+    /// [`required(true)`](MultiselectPrompt::required). It returns the values in menu order,
+    /// including in tests and when it returns its defaults.
     ///
     /// ```no_run
     /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
-    /// let roles = console.multiselect("Roles?", ["admin", "editor"])
-    ///     .searchable().default(["editor"]).await?;
+    /// let roles = console
+    ///     .multiselect("Roles?", ["admin", "editor"])
+    ///     .searchable()
+    ///     .default(["editor"])
+    ///     .await?;
     /// # Ok(()) }
     /// ```
     pub fn multiselect<T, I, S>(&mut self, question: impl Into<String>, choices: I) -> MultiselectPrompt<'_, T>

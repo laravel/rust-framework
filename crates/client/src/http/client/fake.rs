@@ -16,18 +16,19 @@ use crate::testing::fake_stack::{FakeGuard, FakeStack};
 /// Answer this application's outgoing requests with fakes, and record them for assertions.
 ///
 /// Every request gets an empty `200` unless a [`with`](HttpFake::with) pattern matches its URL.
-/// Patterns may match anywhere in the URL, and `*` matches anything: `github.com/*` matches
+/// A pattern may match anywhere in the URL, and `*` matches any text, so `github.com/*` matches
 /// `https://api.github.com/user`. To fail unmatched requests instead, call
 /// [`prevent_stray_requests`](HttpFake::prevent_stray_requests).
 ///
-/// Keep the returned handle alive while exercising the application. Dropping it removes this
-/// fake, and an enclosing fake becomes active again. HTTP requests, console commands and
-/// application scopes share the fake, and separate applications never do. Faked requests run
-/// through the client's hooks and retries as real ones do, without waiting between attempts.
+/// Keep the returned handle alive while the test exercises the application. Dropping the handle
+/// removes this fake, and any fake that was active before it becomes active again. The
+/// application's HTTP requests, console commands, and application scopes share the fake, but
+/// separate applications never do. Faked requests run through the client's hooks and retries as
+/// real requests do, without waiting between attempts.
 ///
 /// # Panics
 ///
-/// Panics outside a request, command or [`Application::scope`](crate::Application::scope).
+/// Panics outside a request, a command, or [`Application::scope`](crate::Application::scope).
 ///
 /// ```
 /// use laravel::{Application, config::Env, http::client};
@@ -56,12 +57,12 @@ pub fn fake() -> HttpFake {
     }
 }
 
-/// A fake response, for [`HttpFake::with`]: an empty `200` to start from.
+/// Start a fake response for [`HttpFake::with`], as an empty `200`.
 ///
-/// A [streamed](super::PendingRequest::stream) fake's body arrives one line at a time. A faked
-/// error status, sequence, or failed connection applies before the stream begins, and the fake
-/// always delivers the whole body. To test a stream that stalls or breaks part way, send the
-/// request to a local server instead.
+/// When a request is [streamed](super::PendingRequest::stream), the fake body arrives one line at
+/// a time. A faked error status, sequence, or failed connection applies before the stream begins,
+/// and the fake always delivers the whole body. To test a stream that stalls or breaks part way,
+/// send the request to a local server instead.
 ///
 /// ```
 /// use laravel::http::client;
@@ -75,8 +76,8 @@ pub fn response() -> FakeResponse {
     FakeResponse::default()
 }
 
-/// Fake responses to give in order, for [`HttpFake::with`]: one for each request the pattern
-/// matches.
+/// Start a sequence of fake responses for [`HttpFake::with`], which gives one response, in
+/// order, to each request that the pattern matches.
 ///
 /// ```
 /// use laravel::http::client;
@@ -91,23 +92,25 @@ pub fn sequence() -> Sequence {
     Sequence::default()
 }
 
-/// A fake that fails to connect, as an unreachable host would.
+/// A fake that fails to connect, as an unreachable host would, for [`HttpFake::with`].
 pub fn failed_connection() -> FakeHandler {
     FakeHandler(Kind::FailedConnection)
 }
 
-/// An active HTTP fake: its patterns, and the requests it answered.
+/// An active HTTP fake, with its patterns and the requests it answered.
 ///
-/// The handle isn't cloneable, because its lifetime determines when the fake is active.
+/// The handle can't be cloned, because its lifetime decides when the fake is active.
 #[must_use = "bind the HTTP fake to a name, as in `let http = client::fake();`, because dropping it restores real requests, and `let _ = ..` drops it straight away"]
 pub struct HttpFake {
     recording: FakeGuard<Recording>,
 }
 
 impl HttpFake {
-    /// Answer requests whose URL matches `pattern` with this fake: a status number, a string
-    /// body, a JSON value, a [`response`], a [`sequence`], a [`failed_connection`], or a closure
-    /// that receives the [`Request`] and returns any of these. The first matching pattern wins.
+    /// Answer requests whose URL matches `pattern` with this fake.
+    ///
+    /// The fake may be a status number, a string body, a JSON value, a [`response`], a
+    /// [`sequence`], a [`failed_connection`], or a closure that receives the [`Request`] and
+    /// returns any of these. When several patterns match a URL, the first one answers.
     ///
     /// ```
     /// # use laravel::{Application, config::Env, http::client};
@@ -123,7 +126,7 @@ impl HttpFake {
     ///     .with("api.example.com/*", |request: &Request| {
     ///         if request.has_header("authorization", "Bearer secret") { 200 } else { 401 }
     ///     })
-    ///     .with("*", "Hello World");
+    ///     .with("*", "Hello, world!");
     /// # }));
     /// ```
     pub fn with(self, pattern: &str, fake: impl Into<FakeHandler>) -> Self {
@@ -132,22 +135,22 @@ impl HttpFake {
         self
     }
 
-    /// Fail requests no pattern matches with [`Error::Invalid`], instead of giving them an
+    /// Fail requests that no pattern matches with [`Error::Invalid`], instead of giving them an
     /// empty `200`.
     pub fn prevent_stray_requests(self) -> Self {
         self.recording.lock().prevent_stray_requests = true;
         self
     }
 
-    /// Let requests no pattern matches reach the network when their URL matches one of these
-    /// patterns, such as a local service's.
+    /// Let requests that no pattern matches reach the network when their URL matches one of
+    /// these patterns, such as a local service's URL.
     pub fn allow_stray_requests<S: Into<String>>(self, patterns: impl IntoIterator<Item = S>) -> Self {
         let patterns: Vec<String> = patterns.into_iter().map(Into::into).collect();
         self.recording.lock().allowed.extend(patterns);
         self
     }
 
-    /// The requests sent while this fake was active, in order, including any that got no
+    /// The requests sent while this fake was active, in order, including requests that got no
     /// response.
     pub fn sent(&self) -> Vec<Request> {
         self.recording
@@ -168,11 +171,11 @@ impl HttpFake {
             .collect()
     }
 
-    /// Assert that at least one request satisfying the predicate was sent.
+    /// Assert that at least one request matching the predicate was sent.
     ///
     /// # Panics
     ///
-    /// Panics when none was, listing the requests that were.
+    /// Panics when no matching request was sent. The message lists the requests that were sent.
     #[track_caller]
     pub fn assert_sent(&self, predicate: impl Fn(&Request) -> bool) -> &Self {
         let sent = self.sent();
@@ -184,11 +187,11 @@ impl HttpFake {
         self
     }
 
-    /// Assert that no request satisfying the predicate was sent.
+    /// Assert that no request matching the predicate was sent.
     ///
     /// # Panics
     ///
-    /// Panics when one was, listing the requests that were sent.
+    /// Panics when a matching request was sent. The message lists the requests that were sent.
     #[track_caller]
     pub fn assert_not_sent(&self, predicate: impl Fn(&Request) -> bool) -> &Self {
         let sent = self.sent();
@@ -200,11 +203,11 @@ impl HttpFake {
         self
     }
 
-    /// Assert how many requests were sent, counting each retry.
+    /// Assert how many requests were sent, counting each retried attempt.
     ///
     /// # Panics
     ///
-    /// Panics when the count differs.
+    /// Panics when the number of requests sent differs from `expected`.
     #[track_caller]
     pub fn assert_sent_count(&self, expected: usize) -> &Self {
         let sent = self.sent();
@@ -222,7 +225,7 @@ impl HttpFake {
     ///
     /// # Panics
     ///
-    /// Panics when any was, listing them.
+    /// Panics when any request was sent. The message lists the requests.
     #[track_caller]
     pub fn assert_nothing_sent(&self) -> &Self {
         let sent = self.sent();
@@ -255,7 +258,7 @@ fn describe(requests: &[Request]) -> String {
         .join(", ")
 }
 
-/// A fake response: its status, headers and body.
+/// A fake response's status, headers, and body.
 #[derive(Debug, Clone)]
 #[must_use = "a fake response does nothing unless it's given to a fake's `with`"]
 pub struct FakeResponse {
@@ -338,15 +341,18 @@ impl Sequence {
         self
     }
 
-    /// Give this response once every pushed one is used, rather than failing.
+    /// Give this response once the sequence has given every pushed response, instead of failing
+    /// the request.
     pub fn when_empty(mut self, response: impl Into<FakeHandler>) -> Self {
         self.when_empty = Some(response.into());
         self
     }
 }
 
-/// A fake for [`HttpFake::with`]. Status numbers, strings, JSON values, [`FakeResponse`]s,
-/// [`Sequence`]s and closures receiving the [`Request`] convert into it.
+/// A fake for [`HttpFake::with`].
+///
+/// Status numbers, strings, JSON values, [`FakeResponse`]s, [`Sequence`]s, and closures that
+/// receive the [`Request`] convert into it.
 #[derive(Clone)]
 pub struct FakeHandler(Kind);
 

@@ -5,8 +5,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use url::Url;
 
-/// A request as it was sent: its final URL, headers, body and files. Fakes receive it, and
-/// record it for assertions.
+/// A request as it was sent, with its final URL, headers, body, and files.
+///
+/// Fakes receive it, and they record it for assertions.
 #[derive(Debug, Clone)]
 pub struct Request {
     pub(super) method: Method,
@@ -30,28 +31,30 @@ impl Request {
         &self.method
     }
 
-    /// The full URL, with the base URL and query parameters applied.
+    /// The full URL, with the base URL, placeholders, and query parameters applied.
     pub fn url(&self) -> &str {
         self.url.as_str()
     }
 
-    /// A header's value, if it was sent and is text.
+    /// A header's value, if the request sent the header and its value is text.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|value| value.to_str().ok())
     }
 
-    /// Whether the header was sent with exactly this value.
+    /// Whether the request sent the header with exactly this value.
     pub fn has_header(&self, name: &str, value: &str) -> bool {
         self.headers.get_all(name).iter().any(|sent| sent == value)
     }
 
-    /// Every header, including the client's `User-Agent`.
+    /// Every header the request sent, including the client's `User-Agent`.
     pub fn headers(&self) -> &HeaderMap {
         &self.headers
     }
 
-    /// The raw body: empty when there was none, and for a multipart form, whose fields are in
-    /// [`data`](Self::data) and files in [`files`](Self::files).
+    /// The raw body.
+    ///
+    /// The body is empty when the request had none, and for a multipart form. A multipart form's
+    /// fields are in [`data`](Self::data), and its files are in [`files`](Self::files).
     pub fn body(&self) -> &[u8] {
         match &self.body {
             SentBody::Bytes(body) => body,
@@ -68,8 +71,11 @@ impl Request {
         serde_json::from_slice(self.body())
     }
 
-    /// The JSON or form body's data, including a multipart form's text fields, for quick checks
-    /// in assertions: `Null` when there's none.
+    /// The data of a JSON or form body, including a multipart form's text fields, for quick
+    /// checks in assertions.
+    ///
+    /// Returns `Value::Null` when the request has no body, or when the body isn't JSON or a
+    /// form. A form's fields come back as strings.
     ///
     /// ```
     /// # fn check(request: &laravel::http::client::Request) -> bool {
@@ -90,7 +96,7 @@ impl Request {
         Value::Object(fields)
     }
 
-    /// The files attached to a multipart form, in order.
+    /// The files attached to a multipart form, in the order they were attached.
     pub fn files(&self) -> &[SentFile] {
         match &self.body {
             SentBody::Bytes(_) => &[],
@@ -98,7 +104,7 @@ impl Request {
         }
     }
 
-    /// Whether a file was attached under this field name, with this file name.
+    /// Whether the request attached a file with this file name under this field name.
     pub fn has_file(&self, name: &str, file_name: &str) -> bool {
         self.files()
             .iter()
@@ -121,22 +127,22 @@ pub struct SentFile {
 }
 
 impl SentFile {
-    /// The form field it was attached under.
+    /// The name of the form field the file was attached under.
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// The file name sent with it.
+    /// The file name that the request sent with the file.
     pub fn file_name(&self) -> &str {
         &self.file_name
     }
 
-    /// Its content type: the one given, or one guessed from its file name.
+    /// The file's content type: the type that was set, or a type guessed from the file name.
     pub fn content_type(&self) -> &str {
         &self.content_type
     }
 
-    /// Its contents.
+    /// The file's contents.
     pub fn contents(&self) -> &[u8] {
         &self.contents
     }

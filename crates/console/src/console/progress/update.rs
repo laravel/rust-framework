@@ -6,19 +6,23 @@ use cliclack::Theme;
 use crate::console::color::Colors;
 use crate::console::theme::{ConsoleTheme, template_literal};
 
-/// Changes the label and hint of the bar that [`Console::progress_each`](super::Console::progress_each)
-/// advances.
+/// A handle for changing the label and hint of the bar that
+/// [`Console::progress_each`](super::Console::progress_each) advances.
 ///
-/// `progress_each` passes one to each callback by value, so it can move into an async block.
-/// `progress_each` advances and ends the bar itself. Changes after the bar ends do nothing.
+/// `progress_each` passes a handle to each callback by value, so the callback can move it into an
+/// async block. The bar advances and ends on its own, and changes made after it ends do nothing.
 ///
 /// ```no_run
 /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<()> {
-/// console.progress_each("Importing records", ["users", "orders"], |name, mut progress| async move {
-///     progress.message(format!("Importing {name}")).hint("Please wait...");
-///     tokio::task::yield_now().await;
-///     Ok(())
-/// }).await?;
+/// let tables = ["users", "orders"];
+///
+/// console
+///     .progress_each("Importing records", tables, |table, mut progress| async move {
+///         progress.message(format!("Importing {table}")).hint("Reading rows...");
+///         // Import the table here...
+///         Ok(())
+///     })
+///     .await?;
 /// # Ok(()) }
 /// ```
 pub struct ProgressUpdate {
@@ -76,13 +80,15 @@ impl ProgressUpdate {
         self
     }
 
-    /// How many items have finished. When a callback starts, the count leaves out its item.
+    /// The number of items that have finished. The count doesn't include the item that the
+    /// current callback is processing.
     #[must_use]
     pub fn position(&self) -> u64 {
         self.state.position.load(Ordering::Relaxed)
     }
 
-    /// The total number of items, which `progress_each` always knows, so this is always `Some`.
+    /// The total number of items. This is always `Some`, because `progress_each` requires an
+    /// iterator that knows its exact length.
     #[must_use]
     pub fn length(&self) -> Option<u64> {
         self.state.length

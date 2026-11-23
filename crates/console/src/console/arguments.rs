@@ -1,5 +1,5 @@
-//! The console's global options and its clap plumbing: parsing them across subcommands, keeping
-//! commands from redefining them, and rendering parse errors and help.
+//! The console's global options, and the clap code that parses them across subcommands, stops
+//! commands from redefining them, and renders parse errors and help.
 
 use super::ConsoleInternals as _;
 use std::ffi::OsString;

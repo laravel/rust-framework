@@ -7,15 +7,20 @@ use jiff::{Timestamp, ZonedDateTimeArithmetic};
 use super::{Error, Response};
 use crate::clock::{exact_duration, system_now};
 
-/// How long to wait between a request's attempts: the same wait each time, from a span such as
-/// `100.milliseconds()`, or one that doubles with [`exponential`](Self::exponential).
+/// How long a request waits between its attempts.
+///
+/// A span such as `100.milliseconds()` converts into a backoff that waits the same time after
+/// each attempt. [`exponential`](Self::exponential) makes a backoff whose wait doubles after each
+/// attempt.
 ///
 /// ```
 /// use laravel::http::client::Backoff;
 /// use laravel::time::ToSpan;
 ///
 /// let fixed = Backoff::from(100.milliseconds());
-/// let growing = Backoff::exponential(100.milliseconds()); // 100ms, 200ms, 400ms...
+///
+/// // Waits 100ms, then 200ms, then 400ms...
+/// let growing = Backoff::exponential(100.milliseconds());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Backoff {
