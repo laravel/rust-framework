@@ -325,7 +325,7 @@ To customize your error pages, create a [view](views.md) named after the status 
 {% endblock %}
 ```
 
-If your application uses [Inertia](inertia.md), you may render errors with a frontend page component instead. Return the component's name from your `HandleInertiaRequests` middleware's `error_page` method. The component receives `status` and `message` along with your shared props. New applications include an `Error` page component you can customize:
+If your application uses [Inertia](inertia.md), you may render errors with a frontend page component instead. Return the component's name from your `HandleInertiaRequests` middleware's `error_page` method. The component receives an `exception` prop holding `status` and `message`, along with your shared props. New applications include an `Error` page component you can customize:
 
 ```rust
 use laravel::inertia;

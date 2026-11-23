@@ -20,7 +20,14 @@ impl inertia::Middleware for HandleInertiaRequests {
     }
 
     async fn share(&self, request: &Request) -> laravel::Result<Props> {
-        Ok(props! { "appName" => laravel::config().app.name.clone(), "path" => request.path().to_owned() })
+        let session = request.session()?;
+
+        Ok(props! {
+            "appName" => laravel::config().app.name.clone(),
+            "path" => request.path().to_owned(),
+            "status" => session.get::<String>("status"),
+            "message" => session.get::<String>("message"),
+        })
     }
 
     fn error_page(&self) -> Option<&str> {
@@ -104,6 +111,11 @@ fn app() -> Application {
                 });
                 route.post("/profile", || async {
                     laravel::http::Redirect::to("/status").with("status", "Profile saved!")
+                });
+                route.post("/admin/request", || async {
+                    laravel::http::Redirect::to("/admin")
+                        .with("status", "Request sent.")
+                        .with("message", "An admin will review it.")
                 });
                 route.post("/comments", || async {
                     laravel::http::Redirect::to("/status#comments").with("status", "Comment added!")
@@ -374,9 +386,30 @@ async fn errors_render_as_the_error_page() {
         .assert_status(403)
         .assert_inertia()
         .component("Error")
-        .equals("status", 403)
-        .equals("message", "Admins only.")
+        .equals("exception.status", 403)
+        .equals("exception.message", "Admins only.")
         .equals("appName", "Test");
+}
+
+#[tokio::test]
+async fn shared_props_named_status_and_message_keep_their_values_on_the_error_page() {
+    let app = app();
+    let requested = app.post("/admin/request").header("x-inertia", "true").await;
+
+    app.get("/admin")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .with_cookies_from(&requested)
+        .await
+        .assert_status(403)
+        .assert_inertia()
+        .component("Error")
+        .equals(
+            "exception",
+            serde_json::json!({ "status": 403, "message": "Admins only." }),
+        )
+        .equals("status", "Request sent.")
+        .equals("message", "An admin will review it.");
 }
 
 #[tokio::test]
@@ -390,7 +423,7 @@ async fn errors_from_web_group_middleware_render_as_the_error_page() {
         .assert_forbidden()
         .assert_inertia()
         .component("Error")
-        .equals("status", 403)
+        .equals("exception.status", 403)
         .equals("appName", "Test");
 }
 
@@ -405,8 +438,8 @@ async fn unrelated_headers_do_not_override_the_configured_error_page() {
         .assert_status(403)
         .assert_inertia()
         .component("Error")
-        .equals("status", 403)
-        .equals("message", "Admins only.");
+        .equals("exception.status", 403)
+        .equals("exception.message", "Admins only.");
 }
 
 #[tokio::test]
@@ -419,7 +452,7 @@ async fn the_error_page_leaves_out_the_errors_context() {
         .assert_not_found()
         .assert_inertia()
         .component("Error")
-        .equals("message", "Not Found");
+        .equals("exception.message", "Not Found");
 }
 
 #[cfg(feature = "database")]
@@ -459,8 +492,8 @@ async fn the_error_page_shows_a_missing_models_status() {
             .assert_not_found()
             .assert_inertia()
             .component("Error")
-            .equals("status", 404)
-            .equals("message", "Not Found");
+            .equals("exception.status", 404)
+            .equals("exception.message", "Not Found");
     }
 }
 
@@ -475,7 +508,7 @@ async fn a_failing_prop_renders_as_any_error_does() {
         .assert_nothing_reported()
         .assert_inertia()
         .component("Error")
-        .equals("status", 404)
+        .equals("exception.status", 404)
         .equals("appName", "Test")
         .equals("path", "/stats/missing");
 
@@ -488,7 +521,7 @@ async fn a_failing_prop_renders_as_any_error_does() {
         .assert_reported::<CardDeclined>()
         .assert_inertia()
         .component("Error")
-        .equals("status", 500);
+        .equals("exception.status", 500);
 
     let declined = app()
         .get("/stats/declined/directly")
@@ -514,7 +547,7 @@ async fn panics_render_as_the_error_page() {
         .assert_internal_server_error()
         .assert_inertia()
         .component("Error")
-        .equals("status", 500)
+        .equals("exception.status", 500)
         .equals("appName", "Test");
 }
 
@@ -754,7 +787,7 @@ async fn a_shared_prop_that_fails_is_left_out_of_the_error_page() {
         .assert_nothing_reported()
         .assert_inertia()
         .component("Error")
-        .equals("status", 404)
+        .equals("exception.status", 404)
         .equals("eagerCount", 0)
         .missing("missing")
         .has("head");

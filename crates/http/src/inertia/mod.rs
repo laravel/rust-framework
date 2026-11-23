@@ -620,7 +620,8 @@ impl fmt::Debug for RootPage<'_> {
 
 fn error_pages(inertia: Inertia, component: String) -> ErrorPages {
     ErrorPages(Arc::new(move |status, message| {
-        let props = props! { status => status.as_u16(), message };
+        // One nested prop, so shared props such as a flashed `status` or `message` keep their values here...
+        let props = props! { exception => serde_json::json!({ "status": status.as_u16(), "message": message }) };
 
         (status, inertia.render(component.as_str(), props)).into_response()
     }))
