@@ -14,32 +14,31 @@ use crate::exceptions::panic;
 use futures_util::{FutureExt, future::FusedFuture};
 
 impl Application {
-    /// Run the console command given on the command line, serving the
-    /// application by default. Besides the commands that the application and
-    /// its providers register, the framework's own commands are built in, such
-    /// as `serve`, `route:list`, and `key:generate`. `list` shows them all.
+    /// Run the console command given on the command line, or serve the application when there's
+    /// no command.
     ///
-    /// Commands run in the app's own binary, so they see its routes:
+    /// Besides the commands that the application and its providers register, the framework's own
+    /// commands are built in, such as `serve`, `route:list`, and `key:generate`. The `list` command
+    /// shows them all. Commands run in the application's own binary, so they see its routes, as in
     /// `cargo run -- route:list`.
     ///
-    /// It starts its own async runtime, so call it from a synchronous `main`,
-    /// outside any runtime. Inside a runtime, `run` fails with exit status `1`.
-    /// Use [`serve`](Self::serve) there instead.
+    /// `run` starts its own async runtime, so call it from a synchronous `main`, outside any
+    /// runtime. Inside a runtime, `run` fails with exit status `1`, so use [`serve`](Self::serve)
+    /// there instead.
     ///
-    /// It loads `.env` into the process's environment first, for libraries
-    /// that read it directly, so call it from `main` before starting threads
-    /// of your own.
+    /// `run` first loads `.env` into the process's environment, for libraries that read the
+    /// environment directly. Call it from `main` before you start threads of your own.
     ///
-    /// It also installs the application's [logger](Self::init_logging). When
-    /// a log channel can't be written, such as a `daily` channel whose
-    /// directory isn't writable, `run` stops with exit status `1` rather than
-    /// run without logs. If a `tracing` subscriber was installed before `run`, `run` keeps it.
+    /// `run` also installs the application's [logger](Self::init_logging). If a log channel can't
+    /// be written, such as a `daily` channel whose directory isn't writable, `run` stops with exit
+    /// status `1` rather than run without logs. If a `tracing` subscriber was installed before
+    /// `run`, `run` keeps that subscriber.
     ///
-    /// Once a command finishes, admitted [background work](crate::task::background)
-    /// gets up to the `server` section's `shutdown_timeout` to finish before
-    /// the process exits. `run` cuts the work off at that deadline, or on Ctrl+C
-    /// or `SIGTERM`. The command's exit code is kept either way. The process
-    /// exits without waiting for blocking work still running a second after that.
+    /// Once a command finishes, admitted [background work](crate::task::background) gets up to the
+    /// `server` section's `shutdown_timeout` to finish before the process exits. `run` cuts the
+    /// work off at that deadline, or on Ctrl+C or `SIGTERM`, and keeps the command's exit code
+    /// either way. A second after that, the process exits without waiting for blocking work that's
+    /// still running.
     pub fn run(self) -> ExitCode {
         let mut arguments = std::env::args_os();
         let program = arguments.next().unwrap_or_else(|| OsString::from("app"));
@@ -166,18 +165,17 @@ impl Application {
         1
     }
 
-    /// Boot the application, then serve it until Ctrl+C or `SIGTERM` tells it
-    /// to stop. Process managers and containers send `SIGTERM`.
+    /// Boot the application, then serve it until Ctrl+C or `SIGTERM` tells it to stop.
     ///
-    /// Stopping is graceful. The server stops accepting connections, and
-    /// requests in progress get up to the `server` section's
-    /// `shutdown_timeout` to finish, so a deploy doesn't cut them off.
-    /// The server cuts off requests still running after that with a `503`,
-    /// even if the runtime goes on running other work.
+    /// Process managers and containers stop the application with `SIGTERM`. Stopping is graceful.
+    /// The server stops accepting connections, and requests in progress get up to the `server`
+    /// section's `shutdown_timeout` to finish, so a deploy doesn't cut them off. After that, the
+    /// server answers requests that are still running with a `503`, even if the runtime keeps
+    /// running other work.
     ///
     /// # Errors
     ///
-    /// Fails when the application fails to boot, or when the address can't be bound.
+    /// Returns an error when the application fails to boot, or when the server can't bind its address.
     pub async fn serve(self, address: impl tokio::net::ToSocketAddrs) -> std::io::Result<()> {
         self.serve_with_output(address, &mut Console::terminal()).await
     }
@@ -1103,8 +1101,9 @@ impl Application {
         }))
     }
 
-    /// The application of the running command, which `#[command]` passes to a handler that takes
-    /// `&Application`.
+    /// The application of the running command.
+    ///
+    /// `#[command]` passes this application to a handler that takes `&Application`.
     ///
     /// # Panics
     ///

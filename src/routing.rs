@@ -1,9 +1,10 @@
 //! Every request your application answers starts with a route that maps its method and URI to a
 //! handler.
 //!
-//! This module provides the [`Router`] that route files receive, groups and resources, route
-//! model binding with [`RouteModel`] and [`Bound`], and typed parameters with [`Params`]. The
-//! [`url`](crate::url) module generates URLs to routes from their handlers. See the
+//! Route files receive a [`Router`], which registers routes, groups, and resources. Handlers read
+//! typed route parameters with [`Params`], and load models from them with [`RouteModel`] and
+//! [`Bound`]. To generate a URL to a route from its handler, use the [`url`](crate::url) module.
+//! To learn more, check out the
 //! [routing guide](https://github.com/laravel/rust-framework/blob/1.x/docs/routing.md).
 //!
 //! ```

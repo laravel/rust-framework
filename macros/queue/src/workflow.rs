@@ -128,8 +128,10 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
         }
 
         impl #ty {
-            /// Start a run of this workflow: await the returned start to save the run and queue its
-            /// first advance. See [`laravel::workflow::Workflow::start`](::laravel::workflow::Workflow::start).
+            /// Start a run of this workflow.
+            ///
+            /// Await the returned start to save the run and queue its first advance. To learn more, see
+            /// [`laravel::workflow::Workflow::start`](::laravel::workflow::Workflow::start).
             #[track_caller]
             pub fn start(self) -> ::laravel::workflow::PendingStart<Self> {
                 <Self as ::laravel::workflow::Workflow>::start(self)

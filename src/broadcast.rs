@@ -4,9 +4,10 @@
 //! An event with `#[event(broadcast(..))]` publishes its `pub` fields to the channels it names,
 //! through a [Reverb](https://reverb.laravel.com) server, each time you dispatch it. Use
 //! `#[event(broadcast)]` and implement [`Broadcast`] when the channels or the payload need code.
-//! [`event`] dispatches with options such as [`to_others`](PendingBroadcast::to_others), and
-//! [`private`] and its siblings publish a message that isn't an event. [`Channels`] authorizes
-//! subscriptions to private and presence channels, and [`fake`](fake()) records broadcasts in tests.
+//! [`event`] dispatches with options such as [`to_others`](PendingBroadcast::to_others).
+//! [`public`], [`private`], and [`presence`] publish a message that isn't an event. [`Channels`]
+//! authorizes subscriptions to private and presence channels, and [`fake`](fake()) records
+//! broadcasts in tests.
 //!
 //! ```no_run
 //! use laravel::event::Event;
@@ -23,23 +24,23 @@
 //! # Ok(()) }
 //! ```
 //!
-//! The [broadcasting guide](https://github.com/laravel/rust-framework/blob/1.x/docs/broadcasting.md)
-//! covers configuration, authorization, and receiving broadcasts with Echo.
+//! To learn how to configure broadcasting, authorize channels, and receive broadcasts with Echo,
+//! check out the [broadcasting guide](https://github.com/laravel/rust-framework/blob/1.x/docs/broadcasting.md).
 //!
 //! # Delivery
 //!
-//! Dispatch publishes through a queued delivery job, unless the attribute says `immediately`.
-//! Preparing the broadcast and queueing it run before the event's listeners, and an error in either
-//! stops the dispatch. Inside a database transaction, they wait for the commit, after the
+//! A dispatch publishes through a queued delivery job, unless the attribute says `immediately`.
+//! Laravel prepares and queues the broadcast before the event's listeners run, and an error in
+//! either step stops the dispatch. Inside a database transaction, they wait for the commit, after the
 //! event's `at_dispatch` listeners. A later listener failure doesn't undo a delivery job the
 //! queue already accepted. The dispatcher evaluates the event's condition, channels, name, and
 //! payload once, and stores them in the delivery job, so every attempt publishes the same values.
 //! Credentials come from the worker's configuration. Delivery jobs allow three attempts, with
-//! one-second and five-second backoffs, and store the payload in queue storage. When Reverb
-//! refuses a broadcast with a `4xx` status other than `408`, `409`, or `429`, such as a `401` for
-//! a wrong secret, the job fails without another attempt. The `sync` queue
-//! connection publishes in the dispatching process. The `log` and `discard` connections follow
-//! the same queue and transaction rules, and issue no subscription grants.
+//! one-second and five-second backoffs, and store the payload in queue storage. If Reverb refuses
+//! a broadcast with a `4xx` status other than `408`, `409`, or `429`, such as a `401` for a wrong
+//! secret, the job fails without another attempt. The `sync` queue connection publishes in the
+//! dispatching process. The `log` and `discard` connections follow the same queue and transaction
+//! rules, and issue no subscription grants.
 //!
 //! With `dispatch_background`, Laravel reports broadcast errors rather than returning them,
 //! and a background event isn't durable until its delivery job reaches the queue. A process

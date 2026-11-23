@@ -1,13 +1,14 @@
 //! Views keep your HTML in templates under `resources/views`, apart from the handlers that
 //! gather the data a page displays.
 //!
-//! This module provides [`view`] and the [`View`] it returns, the [`data!`] macro, sharing with
-//! [`share`] and [`ViewConfig::share`], Vite tags, and the [`Engine`] trait for other template
-//! languages. See the [views guide](https://github.com/laravel/rust-framework/blob/1.x/docs/views.md)
-//! and the [templates guide](https://github.com/laravel/rust-framework/blob/1.x/docs/templates.md).
+//! [`view`] returns a [`View`], and the [`data!`] macro builds the data it displays. [`share`] and
+//! [`ViewConfig::share`] give data to every view, [`vite`](vite()) renders Vite's asset tags, and the
+//! [`Engine`] trait adds other template languages. To learn more, check out the
+//! [views guide](https://github.com/laravel/rust-framework/blob/1.x/docs/views.md) and the
+//! [templates guide](https://github.com/laravel/rust-framework/blob/1.x/docs/templates.md).
 //!
-//! Render a view with [`view`], by its name and the data it displays. Names use dots for
-//! directories: `users.index` is `resources/views/users/index.html`.
+//! Render a view with [`view`], passing its name and the data it displays. Names use dots for
+//! directories, so `users.index` is `resources/views/users/index.html`.
 //!
 //! ```no_run
 //! use laravel::view::{View, data, view};
@@ -19,8 +20,9 @@
 //! }
 //! ```
 //!
-//! The [`Engine`] for a view's extension renders the view's file. The built-in engine is
-//! [`MiniJinja`], for `.html` files in Jinja's syntax, behind the `minijinja` feature:
+//! The [`Engine`] registered for a view's extension renders the view's file. The built-in engine,
+//! [`MiniJinja`], renders `.html` files written in Jinja's syntax. It needs the `minijinja`
+//! feature:
 //!
 //! ```html
 //! {% extends "layouts.app" %}

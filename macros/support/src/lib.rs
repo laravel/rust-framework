@@ -1,5 +1,6 @@
-//! The syntax checks and entry points that Laravel for Rust's procedural macro crates share. This crate is internal:
-//! its API changes without notice.
+//! The syntax checks and entry points that Laravel for Rust's procedural macro crates share.
+//!
+//! This crate is internal, and its API changes without notice.
 
 extern crate proc_macro;
 

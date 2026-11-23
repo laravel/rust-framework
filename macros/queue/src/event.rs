@@ -51,15 +51,17 @@ pub(crate) fn expand(event: DeriveInput) -> syn::Result<TokenStream> {
             Self: ::std::marker::Send + ::std::marker::Sync + 'static,
             #predicates
         {
-            /// Dispatch this event to its listeners, awaiting each in turn.
-            /// See [`laravel::event::dispatch`](::laravel::event::dispatch).
+            /// Dispatch this event to its listeners, awaiting each listener in turn.
+            ///
+            /// To learn more, see [`laravel::event::dispatch`](::laravel::event::dispatch).
             #[track_caller]
             pub fn dispatch(self) -> impl ::std::future::Future<Output = ::laravel::Result<()>> + ::std::marker::Send {
                 ::laravel::event::dispatch(self)
             }
 
             /// Dispatch this event in a background task, without waiting for its listeners.
-            /// See [`laravel::event::dispatch_background`](::laravel::event::dispatch_background).
+            ///
+            /// To learn more, see [`laravel::event::dispatch_background`](::laravel::event::dispatch_background).
             #[track_caller]
             pub fn dispatch_background(self) -> ::laravel::Result<()> {
                 ::laravel::event::dispatch_background(self)

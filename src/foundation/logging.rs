@@ -26,8 +26,9 @@ use crate::context::{Context, Internals};
 
 pub(super) type BoxedLayer = Box<dyn Layer<Registry> + Send + Sync>;
 
-/// Extra places for log events to go alongside the configured channels.
-/// Each one is a `tracing` [`Layer`], such as Sentry's.
+/// Extra destinations for log events, alongside the configured channels.
+///
+/// Each destination is a `tracing` [`Layer`], such as Sentry's.
 ///
 /// ```no_run
 /// # fn sentry_layer() -> impl tracing_subscriber::Layer<tracing_subscriber::Registry> + Send + Sync { tracing_subscriber::layer::Identity::new() }
@@ -39,7 +40,7 @@ pub(super) type BoxedLayer = Box<dyn Layer<Registry> + Send + Sync>;
 /// });
 /// ```
 ///
-/// Service providers add layers too, so a package can bring its own.
+/// Service providers can add layers too, so a package can bring its own.
 #[derive(Default)]
 pub struct LogLayers {
     layers: Vec<BoxedLayer>,
@@ -48,8 +49,9 @@ pub struct LogLayers {
 }
 
 impl LogLayers {
-    /// Send log events to a layer too. Filter the layer itself to choose
-    /// which events it gets, such as only errors.
+    /// Send log events to this layer as well as the configured channels.
+    ///
+    /// To choose which events the layer gets, such as only errors, filter the layer itself.
     pub fn layer<L>(&mut self, layer: L) -> &mut Self
     where
         L: Layer<Registry> + Send + Sync + 'static,
@@ -58,15 +60,15 @@ impl LogLayers {
         self
     }
 
-    /// Export spans to this OpenTelemetry tracer provider, instead of the
-    /// OTLP exporter that the `OTEL_*` variables configure. Dropping the
-    /// logger's [guard](LogGuard) shuts the provider down, which exports
-    /// the spans it holds.
+    /// Export spans to this OpenTelemetry tracer provider, instead of the OTLP exporter that the
+    /// `OTEL_*` variables configure.
     ///
-    /// [`Application::run`](crate::Application::run) installs the logger
-    /// before its Tokio runtime starts, and a batch exporter runs on its own
-    /// thread. An exporter that needs a Tokio runtime, such as OTLP over gRPC
-    /// with `tonic`, panics.
+    /// Dropping the logger's [guard](LogGuard) shuts the provider down, which exports the spans it
+    /// still holds.
+    ///
+    /// [`Application::run`](crate::Application::run) installs the logger before its Tokio runtime
+    /// starts, and a batch exporter runs on its own thread. An exporter that needs a Tokio runtime,
+    /// such as OTLP over gRPC with `tonic`, therefore panics.
     ///
     /// ```no_run
     /// use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
@@ -110,10 +112,11 @@ impl PendingLayers {
     }
 }
 
-/// Keeps the logger writing. Background threads write the lines, and
-/// dropping the guard flushes them. With the `opentelemetry` feature,
-/// dropping the guard also exports the spans that are still waiting. Hold the
-/// guard for as long as the application runs.
+/// Keeps the logger writing until it's dropped.
+///
+/// Background threads write the log lines, and dropping the guard flushes them. With the
+/// `opentelemetry` feature, dropping the guard also exports the spans that are still waiting.
+/// Hold the guard for as long as the application runs.
 #[derive(Debug)]
 #[must_use = "logs stop being written when the guard is dropped"]
 pub struct LogGuard {
@@ -148,30 +151,29 @@ pub enum LoggingError {
     /// The process already has a `tracing` subscriber, such as one a test installed.
     #[error("a logger is already installed")]
     AlreadyInstalled,
-    /// The OpenTelemetry exporter's configuration is invalid, such as an
-    /// endpoint that isn't a URL.
+    /// The OpenTelemetry exporter's configuration is invalid, such as an endpoint that isn't a URL.
     #[cfg(feature = "opentelemetry")]
     #[error("traces can't be exported to OpenTelemetry")]
     OpenTelemetry(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
 impl Application {
-    /// Install the application's logger. From then on, the logger writes
-    /// every `tracing` event from the application and its packages to each
-    /// configured channel, and sends the event to the layers added with
-    /// [`with_logging`](super::ApplicationBuilder::with_logging).
-    /// [`Application::run`] installs the logger for every command.
+    /// Install the application's logger.
+    ///
+    /// From then on, the logger writes every `tracing` event from the application and its packages
+    /// to each configured channel, and sends the event to the layers added with
+    /// [`with_logging`](super::ApplicationBuilder::with_logging). [`Application::run`] installs the
+    /// logger for every command.
     ///
     /// With the `opentelemetry` feature, the logger also exports spans when the
-    /// [`opentelemetry`](crate::config::Config::opentelemetry) section
-    /// enables exporting or the application gave a
-    /// [tracer provider](LogLayers::tracer_provider).
+    /// [`opentelemetry`](crate::config::Config::opentelemetry) section enables exporting, or when
+    /// the application set a [tracer provider](LogLayers::tracer_provider).
     ///
     /// # Errors
     ///
-    /// Fails when the `daily` channel can't write its directory, when the
-    /// OpenTelemetry exporter's configuration is invalid, or when the process
-    /// already has a `tracing` subscriber.
+    /// Returns an error when the `daily` channel can't write to its directory, when the
+    /// OpenTelemetry exporter's configuration is invalid, or when the process already has a
+    /// `tracing` subscriber.
     pub fn init_logging(&self) -> Result<LogGuard, LoggingError> {
         let config = &self.config().logging;
         let mut layers = Vec::with_capacity(config.channels.len());

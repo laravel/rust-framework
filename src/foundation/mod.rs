@@ -1,13 +1,14 @@
 //! The application: configuring, building, and running it.
 //!
-//! Every Laravel application starts in `src/app.rs` with
-//! [`Application::configure`]. The [`ApplicationBuilder`] it returns collects your providers,
-//! routes, middleware, and other settings, then [`run`](ApplicationBuilder::run) serves the
-//! application or runs a console command, and [`create`](ApplicationBuilder::create) builds it
-//! for tests. [`ServiceProvider`] lets a package register services and routes of its own.
+//! Every Laravel application starts in `src/app.rs` with [`Application::configure`]. The
+//! [`ApplicationBuilder`] it returns collects your providers, routes, middleware, and other
+//! settings. [`run`](ApplicationBuilder::run) then serves the application or runs a console
+//! command, and [`create`](ApplicationBuilder::create) builds the application for tests. A
+//! package registers services and routes of its own with a [`ServiceProvider`].
 //!
-//! See [Request lifecycle](https://github.com/laravel/rust-framework/blob/1.x/docs/lifecycle.md)
-//! and [Package development](https://github.com/laravel/rust-framework/blob/1.x/docs/packages.md).
+//! To learn more, check out the
+//! [request lifecycle guide](https://github.com/laravel/rust-framework/blob/1.x/docs/lifecycle.md)
+//! and the [package development guide](https://github.com/laravel/rust-framework/blob/1.x/docs/packages.md).
 
 mod boot;
 mod commands;
@@ -58,7 +59,9 @@ use crate::schedule::Schedule;
 use crate::task::Ticks;
 use crate::view::ViewConfig;
 
-/// A built application: its configuration, services, routes, and providers. Clones share them.
+/// A built application, with its configuration, services, routes, and providers.
+///
+/// Clones of an application share the same configuration, services, routes, and providers.
 ///
 /// ```no_run
 /// use std::process::ExitCode;
@@ -79,10 +82,9 @@ use crate::view::ViewConfig;
 /// }
 /// ```
 ///
-/// [`Application::run`] serves it, or runs a console command such as
-/// `route:list`. In tests, send requests to it directly with
-/// [`MakesHttpRequests`](crate::testing::MakesHttpRequests)'s `get` and
-/// other request methods.
+/// [`Application::run`] serves the application, or runs a console command such as
+/// `route:list`. In tests, send requests to the application directly with `get` and the other
+/// request methods of [`MakesHttpRequests`](crate::testing::MakesHttpRequests).
 #[derive(Debug, Clone)]
 pub struct Application {
     router: axum::Router,
@@ -93,8 +95,9 @@ pub struct Application {
 }
 
 impl Application {
-    /// Start configuring an application. The application reads its
-    /// configuration from the environment and `.env` when it's created.
+    /// Start configuring an application.
+    ///
+    /// The application reads its configuration from the environment and `.env` when it's created.
     pub fn configure() -> ApplicationBuilder {
         ApplicationBuilder {
             env: None,
@@ -107,29 +110,30 @@ impl Application {
         }
     }
 
-    /// Boot the application: run every provider's `boot` hook, then the
-    /// application's `booted` callbacks. Booting doesn't build services.
-    /// Each service is built the first time it's resolved. Serving boots
-    /// the application first, and so does the first test request. Call
-    /// this to serve the application yourself from [`Application::into_router`].
+    /// Boot the application by running every provider's `boot` hook, then the application's
+    /// `booted` callbacks.
     ///
-    /// The application boots once, and later calls return the first result.
+    /// Booting doesn't build services. Each service is built the first time something resolves it.
+    /// Serving the application boots it first, and so does the first test request. Call `boot`
+    /// yourself when you serve the application from [`Application::into_router`].
+    ///
+    /// The application boots once, and later calls return the result of the first boot.
     ///
     /// # Errors
     ///
-    /// Fails when a boot hook fails, when a service it resolves fails to
-    /// build, or when the default cache store isn't defined after every
-    /// provider and `booted` callback has run.
+    /// Returns an error when a boot hook fails, when a service that a hook resolves fails to build,
+    /// or when the default cache store isn't defined after every provider and `booted` callback has
+    /// run.
     pub async fn boot(&self) -> Result<()> {
         self.shared.part::<Boot>().run().await
     }
 
-    /// Run work inside the application, the way it runs a request.
-    /// Helpers such as [`resolve`](crate::resolve), [`url::route`](crate::url::route)
-    /// and [`once`](crate::once()) work inside the async closure or function, and `once` keeps
-    /// its results until it returns. There's no request, so URLs start with
-    /// `APP_URL`, and request helpers such as [`laravel::cookie`](crate::cookie)
-    /// can't be used.
+    /// Run work inside the application, the way the application runs a request.
+    ///
+    /// Helpers such as [`resolve`](crate::resolve), [`url::route`](crate::url::route), and
+    /// [`once`](crate::once()) work inside the async closure or function, and `once` keeps its
+    /// results until the closure returns. There's no request, so URLs start with `APP_URL`, and
+    /// request helpers such as [`laravel::cookie`](crate::cookie) aren't available.
     ///
     /// ```no_run
     /// # pub struct Teams;
@@ -143,21 +147,22 @@ impl Application {
     /// # }
     /// ```
     ///
-    /// Boots the application first, if it hasn't yet.
+    /// `scope` boots the application first if it hasn't booted yet.
     ///
     /// # Panics
     ///
-    /// Panics when the application fails to boot. Call [`Application::boot`]
-    /// first to handle the error instead.
+    /// Panics when the application fails to boot. To handle the error instead, call
+    /// [`Application::boot`] first.
     pub async fn scope<T>(&self, callback: impl AsyncFnOnce() -> T) -> T {
         self.boot_or_panic().await;
 
         Context::new(Arc::clone(&self.shared), None).scope(callback()).await
     }
 
-    /// One of the application's services, resolved using its binding's lifetime,
-    /// for code that holds the application rather than handling
-    /// a request, such as a test seeding data.
+    /// Resolve one of the application's services, using its binding's lifetime.
+    ///
+    /// Use this in code that holds the application instead of handling a request, such as a test
+    /// that seeds data.
     ///
     /// ```no_run
     /// # pub struct Posts;
@@ -168,17 +173,16 @@ impl Application {
     /// # }
     /// ```
     ///
-    /// Boots the application first, if it hasn't yet. Singletons are built once,
-    /// and transient bindings are built on every resolution. Resolving needs no
-    /// scope. If a service's methods use helpers such as [`url::route`](crate::url::route),
-    /// [`once`](crate::once()) or cache stores, call those methods inside
-    /// [`scope`](Self::scope). Tests with an `Application` argument already
-    /// run in a scope.
+    /// `resolve` boots the application first if it hasn't booted yet. A singleton is built once,
+    /// and a transient binding is built on every resolution. Resolving needs no scope. If a
+    /// service's methods use helpers such as [`url::route`](crate::url::route),
+    /// [`once`](crate::once()), or cache stores, call those methods inside [`scope`](Self::scope).
+    /// Tests that take an `Application` argument already run in a scope.
     ///
     /// # Panics
     ///
-    /// Panics when the application fails to boot, when no service provider
-    /// registered the service, or when building it fails.
+    /// Panics when the application fails to boot, when no service provider registered the
+    /// service, or when building the service fails.
     pub async fn resolve<T: ?Sized + Send + Sync + 'static>(&self) -> Inject<T> {
         self.boot_or_panic().await;
 
@@ -188,14 +192,15 @@ impl Application {
         }
     }
 
-    /// Run the [tick](crate::task::Ticks) named `name` once, in a context of
-    /// its own, the way the server runs it, and return its result.
-    /// Ticks don't run on their own in tests.
+    /// Run the [tick](crate::task::Ticks) named `name` once and return its result.
+    ///
+    /// The tick runs in a context of its own, the way the server runs it. Ticks don't run on their
+    /// own in tests, so call this to run one.
     ///
     /// # Errors
     ///
-    /// Returns the tick's error, a panic in the tick as an error, or an
-    /// error resolving a service it injects.
+    /// Returns the tick's error, a panic in the tick as an error, or an error from resolving a
+    /// service the tick injects.
     ///
     /// # Panics
     ///
@@ -231,7 +236,7 @@ impl Application {
         }
     }
 
-    /// The explicitly registered service providers, in order, excluding internal providers.
+    /// The service providers the application registered, in order, without the framework's internal providers.
     #[must_use]
     pub const fn providers(&self) -> &Providers {
         &self.providers
@@ -276,13 +281,15 @@ impl Application {
     ///
     /// # Errors
     ///
-    /// Fails when the application has no encryption key, or a key isn't valid for the cipher.
+    /// Returns an error when the application has no encryption key, or when a key isn't valid for
+    /// the cipher.
     pub fn encrypter(&self) -> Result<&Encrypter, KeyError> {
         self.shared.encrypter.as_ref().map_err(Clone::clone)
     }
 
-    /// The underlying Axum router, to serve the application yourself. Call
-    /// [`boot`](Self::boot) before serving it.
+    /// Convert the application into its Axum router, to serve the application yourself.
+    ///
+    /// Call [`boot`](Self::boot) before serving the router.
     pub fn into_router(self) -> axum::Router {
         self.router
     }
@@ -291,9 +298,10 @@ impl Application {
         &self.router
     }
 
-    /// The problems with the `#[laravel::auth::page(..)]` handlers, which stop the application from serving
-    /// requests. Console commands run without checking them, so `migrate` works before the pages
-    /// exist.
+    /// The problems with the `#[laravel::auth::page(..)]` handlers.
+    ///
+    /// These problems stop the application from serving requests. Console commands run without
+    /// checking them, so `migrate` works before the pages exist.
     pub(crate) fn check_auth_pages(&self) -> Result<(), StartupError> {
         match self.shared.part::<AuthProblems>().0.as_slice() {
             [] => Ok(()),
@@ -313,8 +321,9 @@ pub struct ApplicationBuilder {
     env: Option<Env>,
     env_vars: Vec<(String, String)>,
     config_files: Vec<ConfigFile>,
-    /// The application's own registrations, in the order they were added, which run after every
-    /// provider's `register` and the `app` crate's discovery.
+    /// The application's own registrations, in the order it added them.
+    ///
+    /// They run after every provider's `register` hook and after the `app` crate's discovery.
     registrations: Vec<Registration>,
     booted: Vec<boot::Booted>,
     providers: Providers,
@@ -322,20 +331,22 @@ pub struct ApplicationBuilder {
 }
 
 impl ApplicationBuilder {
-    /// Read configuration from this environment alone, instead of the
-    /// process's environment and `.env`. Use it in tests that need full control
-    /// over the variables. To add variables instead, use [`with_env`](Self::with_env)
-    /// or [`with_envs`](Self::with_envs).
+    /// Read configuration from this environment alone, instead of the process's environment and
+    /// `.env`.
+    ///
+    /// Use this in tests that need full control over the variables. To add variables instead, use
+    /// [`with_env`](Self::with_env) or [`with_envs`](Self::with_envs).
     pub fn replace_env(mut self, env: Env) -> Self {
         self.env = Some(env);
         self
     }
 
-    /// Configure the application for tests. It reads a fixed environment
-    /// instead of the process's and `.env`, with a fresh `APP_KEY`, debug
-    /// mode, sessions and cache in memory, and fast password hashing.
-    /// `base_path` is usually the crate's directory, so views and other files
-    /// resolve from it:
+    /// Configure the application for tests.
+    ///
+    /// The application reads a fixed environment instead of the process's environment and `.env`.
+    /// That environment has a new `APP_KEY`, turns on debug mode, keeps sessions and the cache in
+    /// memory, and hashes passwords fast. `base_path` is usually the crate's directory, so views and
+    /// other files resolve from it:
     ///
     /// ```
     /// use laravel::config::app::Environment;
@@ -365,8 +376,8 @@ impl ApplicationBuilder {
     /// The `testing` environment also sends every queued job to the default connection, even a
     /// job that names its own, so queued work runs during the test.
     ///
-    /// To set other variables, or replace these, use
-    /// [`with_env`](Self::with_env) or [`with_envs`](Self::with_envs).
+    /// To set other variables, or replace these values, use [`with_env`](Self::with_env) or
+    /// [`with_envs`](Self::with_envs).
     pub fn for_testing(self, base_path: impl AsRef<Path>) -> Self {
         let key = Encrypter::generate_key(Cipher::Aes256Cbc);
 
@@ -384,8 +395,9 @@ impl ApplicationBuilder {
         ]))
     }
 
-    /// Set an environment variable on top of the ones the application reads,
-    /// replacing any with the same name, as [`with_envs`](Self::with_envs) does:
+    /// Set an environment variable on top of the variables the application reads.
+    ///
+    /// The value replaces any variable with the same name, as [`with_envs`](Self::with_envs) does:
     ///
     /// ```
     /// let app = laravel::Application::configure()
@@ -399,11 +411,12 @@ impl ApplicationBuilder {
         self.with_envs([(key, value)])
     }
 
-    /// Set environment variables on top of the ones the application reads,
-    /// replacing any with the same name. They apply to whichever environment
-    /// the application reads: [`for_testing`](Self::for_testing)'s,
-    /// [`replace_env`](Self::replace_env)'s, or the process's and `.env`.
-    /// The order of the calls doesn't matter:
+    /// Set environment variables on top of the variables the application reads.
+    ///
+    /// Each value replaces any variable with the same name. The values apply to whichever
+    /// environment the application reads, whether that's the one from
+    /// [`for_testing`](Self::for_testing), the one from [`replace_env`](Self::replace_env), or the
+    /// process's environment and `.env`. The order of the calls doesn't matter:
     ///
     /// ```
     /// use laravel::config::Env;
@@ -421,28 +434,31 @@ impl ApplicationBuilder {
         self
     }
 
-    /// Adjust the configuration read from the environment. The callbacks run after every service
-    /// provider has set its config defaults and after the application's
-    /// [`#[config::section]`](macro@crate::config::section) functions, so they can replace both.
-    /// They run before providers register services.
+    /// Adjust the configuration read from the environment.
+    ///
+    /// The callbacks run after every service provider has set its config defaults and after the
+    /// application's [`#[config::section]`](macro@crate::config::section) functions, so they can
+    /// replace both. They run before providers register services.
     pub fn with_config(mut self, configure: impl FnOnce(&mut Config, &Env) + 'static) -> Self {
         self.config_files.push(Box::new(configure));
         self
     }
 
-    /// Add service providers, from packages or the application itself. They
-    /// run in the order they're added, after the framework's internal providers.
+    /// Add service providers, from packages or the application itself.
+    ///
+    /// The providers run in the order you add them, after the framework's internal providers.
     pub fn with_providers(mut self, configure: impl FnOnce(&mut Providers)) -> Self {
         configure(&mut self.providers);
         self
     }
 
-    /// Register the application's services, as a provider's `register`
-    /// does. The callback runs after every service provider has registered its own, and
-    /// after the `app` crate's [`#[singleton]`](crate::container::singleton) and
-    /// [`#[bind]`](crate::container::bind) services are discovered, so registering a type again
-    /// replaces them. Register drivers here too,
-    /// such as [cache drivers](crate::cache::Drivers) with `app.cache().extend(..)`.
+    /// Register the application's services, as a provider's `register` hook does.
+    ///
+    /// The callback runs after every service provider has registered its services, and after
+    /// Laravel discovers the `app` crate's [`#[singleton]`](crate::container::singleton) and
+    /// [`#[bind]`](crate::container::bind) services. Registering one of those types again replaces
+    /// it. Register drivers here too, such as [cache drivers](crate::cache::Drivers) with
+    /// `app.cache().extend(..)`.
     ///
     /// ```
     /// use laravel::Application;
@@ -459,9 +475,10 @@ impl ApplicationBuilder {
         self.registration(|app, _| register(app))
     }
 
-    /// Register event listeners with the final configuration, after every provider's
-    /// registrations and automatic discovery of tagged listeners in the `app` crate.
-    /// Listeners run in the order they are registered.
+    /// Register event listeners with the final configuration.
+    ///
+    /// The callback runs after every provider's registrations and after Laravel discovers the
+    /// tagged listeners in the `app` crate. Listeners run in the order they're registered.
     ///
     /// ```
     /// use laravel::{Application, event::Event};
@@ -473,8 +490,7 @@ impl ApplicationBuilder {
         self.registration(|app, config| configure(app.events(), config))
     }
 
-    /// Register the application's [session guard](crate::auth::AuthConfig), which logs users in
-    /// and out.
+    /// Register the application's [session guard](crate::auth::AuthConfig), which logs users in and out.
     ///
     /// ```
     /// # use laravel::auth::{Authenticatable, UserProvider};
@@ -502,13 +518,14 @@ impl ApplicationBuilder {
         self.registration(|app, config| configure(&mut app.auth, config))
     }
 
-    /// Validate shared services and initialize integrations when the
-    /// application boots, after every provider's `boot`. Resolving a service
-    /// builds it, if it isn't built yet. Configure services in their factories.
-    /// Callbacks run once, in registration order.
+    /// Validate shared services and initialize integrations when the application boots.
     ///
-    /// A callback's future returns nothing, or an [`laravel::Result`](crate::Result)
-    /// when it can fail. An error stops the application from booting.
+    /// The callbacks run once, in registration order, after every provider's `boot` hook. Resolving
+    /// a service in a callback builds the service if it isn't built yet, so configure services in
+    /// their factories rather than here.
+    ///
+    /// A callback's future returns nothing, or a [`laravel::Result`](crate::Result) when it can
+    /// fail. An error stops the application from booting.
     ///
     /// ```
     /// use laravel::Application;
@@ -533,17 +550,19 @@ impl ApplicationBuilder {
         self
     }
 
-    /// Register the route files, and the health check. The callback runs after
-    /// every service provider has added its routes. It receives the final
-    /// config, so it can decide which routes to add.
+    /// Register the route files and the health check.
+    ///
+    /// The callback runs after every service provider has added its routes. It receives the final
+    /// configuration, so it can decide which routes to add.
     pub fn with_routing(self, configure: impl FnOnce(&mut Routing, &Config) + 'static) -> Self {
         self.registration(|app, config| configure(app.routing(), config))
     }
 
-    /// Configure global middleware and the `web` and `api` groups. The callback
-    /// runs after every service provider's middleware, so it can remove
-    /// what a provider added. It receives the final config, so it can decide
-    /// which middleware to add.
+    /// Configure global middleware and the `web` and `api` groups.
+    ///
+    /// The callback runs after every service provider has added its middleware, so it can remove
+    /// middleware a provider added. It receives the final configuration, so it can decide which
+    /// middleware to add.
     ///
     /// ```
     /// use laravel::Application;
@@ -569,29 +588,33 @@ impl ApplicationBuilder {
         self.registration(|app, config| configure(app.middleware(), config))
     }
 
-    /// Send log events to any `tracing` layer, such as Sentry's, alongside the
-    /// configured channels. The callback runs after every service provider has
-    /// added its own layers, and it receives the final config.
+    /// Send log events to any `tracing` layer, such as Sentry's, alongside the configured channels.
+    ///
+    /// The callback runs after every service provider has added its own layers, and it receives the
+    /// final configuration.
     pub fn with_logging(self, configure: impl FnOnce(&mut LogLayers, &Config) + 'static) -> Self {
         self.registration(|app, config| configure(app.logging(), config))
     }
 
-    /// Configure views: template engines, namespaces, and data shared with
-    /// every view. The callback runs after every service provider's registrations.
+    /// Configure views, including template engines, namespaces, and data shared with every view.
+    ///
+    /// The callback runs after every service provider's registrations.
     pub fn with_views(self, configure: impl FnOnce(&mut ViewConfig, &Config) + 'static) -> Self {
         self.registration(|app, config| configure(app.views(), config))
     }
 
-    /// Configure how errors are reported and rendered. The callback runs after
-    /// every service provider's registrations and receives the final config.
-    /// Its statuses and renderers replace a package's.
+    /// Configure how errors are reported and rendered.
+    ///
+    /// The callback runs after every service provider's registrations and receives the final
+    /// configuration. The statuses and renderers it sets replace a package's.
     pub fn with_exceptions(self, configure: impl FnOnce(&mut Exceptions, &Config) + 'static) -> Self {
         self.registration(|app, config| configure(app.exceptions(), config))
     }
 
-    /// Configure the document head: defaults for every page and metadata for error pages. The
-    /// callback runs after every service provider's registrations and receives the final config,
-    /// so its settings win over a package's.
+    /// Configure the document head, with defaults for every page and metadata for error pages.
+    ///
+    /// The callback runs after every service provider's registrations and receives the final
+    /// configuration, so its settings win over a package's.
     ///
     /// ```
     /// use laravel::Application;
@@ -611,15 +634,18 @@ impl ApplicationBuilder {
         self.registration(|app, config| configure(app.head(), config))
     }
 
-    /// Register console commands with the final configuration. The callback runs after every
-    /// service provider's [`register`](ServiceProvider::register) hook, so the
-    /// application's commands replace package commands with the same name.
+    /// Register console commands with the final configuration.
+    ///
+    /// The callback runs after every service provider's [`register`](ServiceProvider::register)
+    /// hook, so the application's commands replace package commands with the same name.
     pub fn with_commands(self, configure: impl FnOnce(&mut Commands, &Config) + 'static) -> Self {
         self.registration(|app, config| configure(app.commands(), config))
     }
 
-    /// Add seeders that `db:seed` can run by name, with the final configuration. Applications
-    /// discover the seeders in their `app` crate. Package providers can't add seeders.
+    /// Add seeders that `db:seed` can run by name, with the final configuration.
+    ///
+    /// Applications usually discover the seeders in their `app` crate. Package providers can't add
+    /// seeders.
     ///
     /// ```
     /// laravel::Application::configure().with_seeders(|seeders, _| {
@@ -631,10 +657,11 @@ impl ApplicationBuilder {
         self.registration(|app, config| configure(&mut app.seeders, config))
     }
 
-    /// Append scheduled tasks after every provider's and the application's
-    /// [`#[schedule::tasks]`](macro@crate::schedule::tasks) function's, with final configuration.
-    /// The application's `schedule:run` command runs due tasks concurrently, unless they're
-    /// marked [`blocking`](crate::schedule::Task::blocking).
+    /// Add scheduled tasks with the final configuration.
+    ///
+    /// The tasks come after every provider's tasks and the tasks from the application's
+    /// [`#[schedule::tasks]`](macro@crate::schedule::tasks) function. The `schedule:run` command runs
+    /// due tasks concurrently, unless they're marked [`blocking`](crate::schedule::Task::blocking).
     ///
     /// ```
     /// laravel::Application::configure().with_schedule(|schedule, _| {
@@ -645,8 +672,10 @@ impl ApplicationBuilder {
         self.registration(|app, config| configure(app.schedule(), config))
     }
 
-    /// Add ticks, which repeat while the application serves. The callback runs after
-    /// every provider has added its ticks, and it receives the final configuration.
+    /// Add ticks, which repeat while the application serves requests.
+    ///
+    /// The callback runs after every provider has added its ticks, and it receives the final
+    /// configuration.
     ///
     /// ```
     /// use laravel::time::ToSpan;
@@ -659,8 +688,9 @@ impl ApplicationBuilder {
         self.registration(|app, config| configure(app.ticks(), config))
     }
 
-    /// Register the application's migrations. The `migrate` commands run them, and every
-    /// package's, in name order.
+    /// Register the application's migrations.
+    ///
+    /// The `migrate` commands run these migrations and every package's migrations, in name order.
     ///
     /// ```ignore
     /// laravel::Application::configure().with_migrations(laravel::db::migrations!("database/migrations"));
@@ -673,7 +703,9 @@ impl ApplicationBuilder {
     }
 
     /// Give each test a database of its own, built by the migrations, and roll back what the test
-    /// changed. Use it in a test application, which runs with `APP_ENV=testing`:
+    /// changed.
+    ///
+    /// Call this on a test application, which runs with `APP_ENV=testing`:
     ///
     /// ```no_run
     /// use laravel::foundation::ApplicationBuilder;
@@ -687,20 +719,21 @@ impl ApplicationBuilder {
     /// ```
     ///
     /// When the application boots, it borrows a numbered copy of the default connection's
-    /// database, such as `laravel_test_1`, that no other running test uses. Laravel creates
-    /// the copy if it doesn't exist. It rebuilds the copy as `migrate:fresh` does when the
-    /// application has recompiled since the copy was built, or a previous test committed to it.
-    /// Each connection runs the test on one
-    /// physical connection, inside a transaction that's never committed. The application's own
-    /// transactions are savepoints in it, and `db::after_commit` callbacks run when they commit.
-    /// An in-memory SQLite database starts empty, so each test migrates its own.
+    /// database, such as `laravel_test_1`, that no other running test uses. Laravel creates the
+    /// copy if it doesn't exist. Laravel rebuilds the copy, as `migrate:fresh` does, when the
+    /// application has recompiled since the copy was built or when a previous test committed to it.
+    /// Each connection runs the test on one physical connection, inside a transaction that's never
+    /// committed. The application's own transactions become savepoints in that transaction, and
+    /// `db::after_commit` callbacks run when the savepoints commit. An in-memory SQLite database
+    /// starts empty, so each test migrates its own.
     ///
     /// Lock files in the temporary directory mark the copies in use, so tests in other threads and
-    /// processes, under `cargo test` or `cargo nextest`, borrow other copies. Each
-    /// [`migrations!`](crate::db::migrations!) call records a number that's new each time its crate
-    /// compiles, so any change to the application's code, or to a dependency, rebuilds the copies
-    /// on the next run. Editing only the tests doesn't. To rebuild them anyway, such as after
-    /// changing a file that a migration reads, touch a source file such as `src/app.rs`.
+    /// processes borrow other copies, under both `cargo test` and `cargo nextest`. Each
+    /// [`migrations!`](crate::db::migrations!) call records a number that changes each time its
+    /// crate compiles. Any change to the application's code or to a dependency therefore rebuilds
+    /// the copies on the next run, but editing only the tests doesn't. To rebuild the copies anyway,
+    /// such as after you change a file that a migration reads, touch a source file such as
+    /// `src/app.rs`.
     ///
     /// Inside the transaction:
     ///
@@ -715,11 +748,12 @@ impl ApplicationBuilder {
     ///   see the test's rows. On SQLite it uses the test's connection, so its writes roll back
     ///   with the test.
     /// - Auto-increment IDs keep counting between tests on PostgreSQL and MySQL.
-    /// - A query canceled before the database answers, such as by a timeout, discards the
-    ///   connection and what the test wrote, and later queries start a new transaction.
-    /// - On MySQL, a DDL statement such as `CREATE TABLE` commits the transaction, so later
-    ///   statements commit as they run and the application's transactions fail. The copy is
-    ///   rebuilt before the next test uses it.
+    /// - If a query is canceled before the database answers, such as by a timeout, Laravel
+    ///   discards the connection and what the test wrote, and later queries start a new
+    ///   transaction.
+    /// - On MySQL, a DDL statement such as `CREATE TABLE` commits the transaction. Later statements
+    ///   then commit as they run, and the application's transactions fail. Laravel rebuilds the copy
+    ///   before the next test uses it.
     #[cfg(feature = "database")]
     pub fn refresh_database(self) -> Self {
         self.registration(|app, _| {
@@ -727,8 +761,9 @@ impl ApplicationBuilder {
         })
     }
 
-    /// Run a seeder in each test's transaction, when the application boots. Use it with
-    /// [`refresh_database`](Self::refresh_database), in a test application:
+    /// Run a seeder in each test's transaction when the application boots.
+    ///
+    /// Call this together with [`refresh_database`](Self::refresh_database) on a test application:
     ///
     /// ```no_run
     /// # use laravel::Application;
@@ -742,10 +777,10 @@ impl ApplicationBuilder {
     /// ```
     ///
     /// The seeder's rows roll back with the rest of the test. Any `async fn` that returns
-    /// [`laravel::Result<()>`](crate::Result) works, and a [`#[seeder]`](macro@crate::db::seeder)
-    /// that the database's [`seed_once`](Self::seed_once) seeder already ran doesn't run again.
-    /// Without `refresh_database`, the application fails to boot instead of seeding a database that
-    /// isn't a test's.
+    /// [`laravel::Result<()>`](crate::Result) works as a seeder. A
+    /// [`#[seeder]`](macro@crate::db::seeder) that the database's [`seed_once`](Self::seed_once)
+    /// seeder already ran doesn't run again. Without `refresh_database`, the application fails to
+    /// boot rather than seed a database that isn't a test's.
     #[cfg(feature = "database")]
     pub fn seed<S, F>(self, seeder: S) -> Self
     where
@@ -758,8 +793,9 @@ impl ApplicationBuilder {
         })
     }
 
-    /// Seed each test database once, when [`refresh_database`](Self::refresh_database) builds it,
-    /// so every test starts with the seeder's rows in place:
+    /// Seed each test database once, when [`refresh_database`](Self::refresh_database) builds it.
+    ///
+    /// Every test then starts with the seeder's rows in place:
     ///
     /// ```no_run
     /// # use laravel::Application;
@@ -774,18 +810,19 @@ impl ApplicationBuilder {
     /// }
     /// ```
     ///
-    /// The seeder runs after the migrations and commits, and each test rolls back only its own
-    /// changes. A test database is rebuilt and seeded again when the application has recompiled,
-    /// as `refresh_database` describes. Each seeder seeds test databases of its own, named after
-    /// it, such as `laravel_test_database_1`, so tests seeded with different seeders run at the
-    /// same time without rebuilding each other's. A later `seed_once` replaces an earlier one.
+    /// The seeder runs after the migrations and commits its rows, and each test rolls back only its
+    /// own changes. Laravel rebuilds and seeds a test database again when the application has
+    /// recompiled, as `refresh_database` describes. Each seeder gets test databases of its own,
+    /// named after the seeder, such as `laravel_test_database_1`. Tests that use different seeders
+    /// can then run at the same time without rebuilding each other's databases. A later `seed_once`
+    /// call replaces an earlier one.
     ///
     /// Without `refresh_database`, the application doesn't start.
     ///
     /// # Panics
     ///
-    /// Panics when `seeder` isn't a function marked [`#[seeder]`](macro@crate::db::seeder), which
-    /// names the test databases.
+    /// Panics when `seeder` isn't a function marked [`#[seeder]`](macro@crate::db::seeder). The
+    /// attribute provides the name that the test databases use.
     #[cfg(feature = "database")]
     #[track_caller]
     pub fn seed_once<S, F>(self, seeder: S) -> Self
@@ -809,9 +846,10 @@ impl ApplicationBuilder {
         self
     }
 
-    /// Build the application, then run the console command given on the
-    /// command line, serving the application by default, as
-    /// [`Application::run`] does. Call it from a binary's `main`:
+    /// Build the application, then run the console command given on the command line.
+    ///
+    /// With no command, the application serves requests, as [`Application::run`] does. Call this
+    /// from a binary's `main`:
     ///
     /// ```no_run
     /// use std::process::ExitCode;
@@ -821,8 +859,8 @@ impl ApplicationBuilder {
     /// }
     /// ```
     ///
-    /// When the application can't be built, `run` prints the [`StartupError`],
-    /// and the process exits with status `1`.
+    /// When the application can't be built, `run` prints the [`StartupError`], and the process
+    /// exits with status `1`.
     #[must_use = "return the exit code from `main`, or the process exits with status 0 when startup fails"]
     pub fn run(self) -> ExitCode {
         match self.try_create() {
@@ -834,14 +872,15 @@ impl ApplicationBuilder {
         }
     }
 
-    /// Build the application, for tests and anywhere a startup failure
-    /// may panic. A binary's `main` uses [`ApplicationBuilder::run`], which
-    /// prints the failure instead.
+    /// Build the application, panicking if it can't start.
+    ///
+    /// Use this in tests and anywhere else a startup failure may panic. A binary's `main` uses
+    /// [`ApplicationBuilder::run`], which prints the failure instead.
     ///
     /// # Panics
     ///
-    /// Panics with the [`StartupError`]. The panic happens on startup and
-    /// in every test, never in the middle of a request.
+    /// Panics with the [`StartupError`] when the application can't be built. The panic happens at
+    /// startup and in every test, never in the middle of a request.
     #[track_caller]
     pub fn create(self) -> Application {
         match self.try_create() {
@@ -850,8 +889,9 @@ impl ApplicationBuilder {
         }
     }
 
-    /// Build the application, or say why it can't be built, such as in a
-    /// test that a mistake stops it from starting:
+    /// Build the application, or return why it can't be built.
+    ///
+    /// For example, a test may check that a mistake stops the application from starting:
     ///
     /// ```
     /// use laravel::config::Env;
@@ -867,12 +907,11 @@ impl ApplicationBuilder {
     ///
     /// # Errors
     ///
-    /// Fails when environment variables are invalid for their settings,
-    /// such as `APP_DEBUG=maybe`, or when routes are invalid, such as two
-    /// routes for the same method and URI. Each error lists every problem of
-    /// its kind. Building also checks console commands, scheduled tasks, ticks,
-    /// log channels, drivers, queue and mail settings, and more. Each
-    /// [`StartupError`] variant names one check.
+    /// Returns an error when environment variables are invalid for their settings, such as
+    /// `APP_DEBUG=maybe`, or when routes are invalid, such as two routes for the same method and
+    /// URI. Each error lists every problem of its kind. Building also checks console commands,
+    /// scheduled tasks, ticks, log channels, drivers, and queue and mail settings, among others.
+    /// Each [`StartupError`] variant names one check.
     pub fn try_create(self) -> Result<Application, StartupError> {
         crate::exceptions::panic::capture_locations();
         crate::tls::install_crypto_provider();
@@ -1145,8 +1184,10 @@ fn assemble(
     })
 }
 
-/// The problems with the `#[laravel::auth::page(..)]` handlers, which stop the application from
-/// serving requests but not from running console commands.
+/// The problems with the `#[laravel::auth::page(..)]` handlers.
+///
+/// These problems stop the application from serving requests, but not from running console
+/// commands.
 struct AuthProblems(Vec<String>);
 
 /// What the providers and the application registered, checked and ready to assemble.
@@ -1167,21 +1208,21 @@ pub enum StartupError {
     /// Console command definitions conflict or contain invalid argument declarations.
     #[error("the application's console commands are invalid: {0}")]
     Commands(String),
-    /// A scheduled task contains invalid frequencies, options or an unknown command,
-    /// or one of its callbacks injects a service that isn't registered.
+    /// A scheduled task has an invalid frequency or option or names an unknown command, or one of
+    /// its callbacks injects a service that isn't registered.
     #[error("the application's schedule is invalid: {0}")]
     Schedule(String),
-    /// A tick's name, interval or jitter is invalid, two ticks have the same name,
-    /// or a tick injects a service that isn't registered.
+    /// A tick's name, interval, or jitter is invalid, two ticks have the same name, or a tick
+    /// injects a service that isn't registered.
     #[error("the application's ticks are invalid: {0}")]
     Ticks(String),
-    /// The selected session driver is not registered.
+    /// The selected session driver isn't registered.
     #[error("the application's session driver is invalid: {0}")]
     Session(String),
-    /// The selected feature store is not registered.
+    /// The selected feature store isn't registered.
     #[error("the application's feature store is invalid: {0}")]
     Features(String),
-    /// A cache store uses a driver that is not registered.
+    /// A cache store uses a driver that isn't registered.
     #[error("the application's cache stores are invalid: {0}")]
     Cache(String),
     /// The default queue connection isn't defined, a connection is invalid, or two jobs share a name.
@@ -1204,7 +1245,7 @@ pub enum StartupError {
     /// The application calls `seed_once` without `refresh_database`.
     #[error("`seed_once` seeds the databases that `refresh_database` builds, so it needs `refresh_database` too")]
     SeedOnce,
-    /// Broadcasting selects an undefined connection or invalid Reverb settings.
+    /// Broadcasting selects a connection that isn't defined, or its Reverb settings are invalid.
     #[error("the application's broadcasting is invalid: {0}")]
     Broadcast(String),
     /// The default mailer isn't defined, a mailer uses a driver that isn't registered, a failover
@@ -1220,9 +1261,11 @@ pub enum StartupError {
     /// Environment variables are set to values that are invalid for their settings.
     #[error(transparent)]
     Env(#[from] InvalidEnv),
-    /// Two handlers are marked as the same `#[laravel::auth::page(..)]`. Serving requests also fails when no
-    /// route uses a marked handler, a page's route lacks a parameter its links fill, or the
-    /// verification pages and `MustVerifyEmail` don't come together.
+    /// Two handlers are marked as the same `#[laravel::auth::page(..)]`.
+    ///
+    /// Serving requests also fails when no route uses a marked handler, or when a page's route lacks
+    /// a parameter that its links fill. It also fails when the application has a verification page
+    /// but its user type doesn't derive `MustVerifyEmail`, or derives it without a verification page.
     #[error("the application's authentication pages are invalid:\n  - {}", .0.join("\n  - "))]
     Auth(Vec<String>),
     /// Routes are invalid, such as two for the same method and URI.

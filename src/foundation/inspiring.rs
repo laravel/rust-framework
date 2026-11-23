@@ -18,8 +18,8 @@ use std::hash::BuildHasher;
 /// # fn main() {}
 /// ```
 ///
-/// Register an instance of your own with [`Registrar::instance`](crate::container::Registrar::instance)
-/// to choose the quotes.
+/// To choose the quotes, register an instance of your own with
+/// [`Registrar::instance`](crate::container::Registrar::instance).
 #[derive(Debug, Clone)]
 pub struct Inspiring {
     quotes: Vec<String>,
@@ -32,7 +32,7 @@ impl Default for Inspiring {
 }
 
 impl Inspiring {
-    /// Quotes of your own, instead of the built-in ones.
+    /// Create an `Inspiring` with quotes of your own instead of the built-in ones.
     ///
     /// # Panics
     ///

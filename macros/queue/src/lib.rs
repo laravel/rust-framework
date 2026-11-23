@@ -1,5 +1,6 @@
-//! Laravel for Rust's procedural macros for jobs and the services that queue work. Use them through the `laravel`
-//! crate, which re-exports and documents them:
+//! Laravel for Rust's procedural macros for jobs and the services that queue work.
+//!
+//! Use these macros through the `laravel` crate, which re-exports and documents them:
 //!
 //! - `#[laravel::queue::job]`, `#[laravel::queue::middleware]`, `#[laravel::queue::callback]` and
 //!   `laravel::queue::Queueable`

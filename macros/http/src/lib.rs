@@ -1,5 +1,6 @@
-//! Laravel for Rust's procedural macros for requests, authentication, and routing. Use them through the `laravel`
-//! crate, which re-exports and documents them:
+//! Laravel for Rust's procedural macros for requests, authentication, and routing.
+//!
+//! Use these macros through the `laravel` crate, which re-exports and documents them:
 //!
 //! - `#[laravel::auth::page]` and `laravel::auth::{Authenticatable, MustVerifyEmail, policy}`
 //! - `#[laravel::form]`

@@ -4,9 +4,9 @@
 //! Files live on named disks from `config.filesystems`. The functions in this module use the
 //! default disk, which `FILESYSTEM_DISK` names, and [`disk`] picks another disk by name. A [`Disk`]
 //! reads and writes files, streams them to other disks, and serves them as
-//! [downloads](Disk::download) or through [URLs](Disk::url). The
-//! [file storage guide](https://github.com/laravel/rust-framework/blob/1.x/docs/filesystem.md)
-//! covers configuration, uploads, and testing.
+//! [downloads](Disk::download) or through [URLs](Disk::url). To learn how to configure disks,
+//! store uploads, and test file storage, check out the
+//! [file storage guide](https://github.com/laravel/rust-framework/blob/1.x/docs/filesystem.md).
 //!
 //! ```no_run
 //! # async fn example() -> laravel::Result<()> {
@@ -30,15 +30,16 @@
 //! leave an unfinished upload in the bucket, which a bucket lifecycle rule can remove.
 //!
 //! Moving a file within a local disk renames it and keeps its metadata. Other transfers copy the
-//! bytes and may not keep all of it. A local disk from [`build`] isn't mounted, so it can't
-//! generate file URLs, though a handler can still return its [download responses](Disk::download).
+//! bytes and may not keep all of the metadata. A local disk from [`build`] isn't mounted, so it
+//! can't generate file URLs, but a handler can still return its
+//! [download responses](Disk::download).
 //! An S3 disk from [`build`] generates public and temporary URLs as usual.
 //!
 //! # Read-through disks
 //!
 //! A [read-through disk](crate::config::filesystems::ReadThroughDisk) reads from its primary disk,
 //! then from its fallback when the primary has no file. If the primary has the file but can't
-//! read it, the read fails rather than trying the fallback. Other operations go here:
+//! read it, the read fails rather than trying the fallback. Other operations use these disks:
 //!
 //! | Operation | Disk |
 //! | --- | --- |
@@ -50,9 +51,9 @@
 //! | Delete a file or directory | Fallback first, then primary |
 //!
 //! If an operation fails after changing one disk, the change stays. `copy` writes to the primary
-//! without promoting the original path. `move_to` moves the primary's file if it has one,
-//! otherwise copies the fallback's file to the new path on the primary and deletes the original
-//! from the fallback. Transfers to another disk read through the source, promotion included. A
+//! without promoting the original path. If the primary has the file, `move_to` moves it.
+//! Otherwise, `move_to` copies the fallback's file to the new path on the primary and deletes the
+//! original from the fallback. Transfers to another disk read through the source, promotion included. A
 //! range request reads and discards the bytes before the range, and with promotion, copies the
 //! whole file to the primary.
 //!
@@ -69,10 +70,10 @@
 //! single byte range. On S3, a request whose object changes between the size check and the read
 //! fails rather than sending bytes with wrong range headers.
 //!
-//! A [fake](fake()) disk without a mount, such as a faked S3 disk, still generates URLs: `url`
+//! A [fake](fake()) disk without a mount, such as a faked S3 disk, still generates URLs. `url`
 //! returns an application URL under the disk's name, such as `https://example.com/s3/avatar.png`,
 //! and temporary URLs add `expires` and `operation` parameters without a signature. The
-//! application doesn't serve them.
+//! application doesn't serve these URLs.
 
 pub(crate) use laravel_http::storage::*;
 #[doc(inline)]

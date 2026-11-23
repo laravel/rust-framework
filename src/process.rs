@@ -6,8 +6,9 @@
 //! [processes guide](https://github.com/laravel/rust-framework/blob/1.x/docs/processes.md)
 //! walks through each of these.
 //!
-//! Commands are lists of arguments, passed to the program without a shell, so input can't change
-//! what runs. [`Process::shell`] opts in to a shell for pipes and globs. Processes start in the
+//! A command is a list of arguments that Laravel passes to the program without a shell, so input
+//! can't change what runs. When you need pipes or globs, [`Process::shell`] runs the command
+//! through a shell instead. Processes start in the
 //! application's base path, inherit its environment, and time out after 60 seconds.
 //!
 //! ```no_run
@@ -32,8 +33,8 @@
 //!
 //! A run returns once the process exits. It doesn't wait for programs the process started in the
 //! background, such as a server launched with `&`, and its result leaves out what they write
-//! afterward. Passing a whole command line as one argument, such as
-//! `Process::new(["node report.js"])`, fails to start, with an error that says to split the
+//! afterward. If you pass a whole command line as one argument, such as
+//! `Process::new(["node report.js"])`, the process fails to start, and the error says to split the
 //! arguments. Without an inherited `PATH`, Unix looks for the program in a short default list of
 //! directories. A zero or negative timeout means no timeout.
 //!
