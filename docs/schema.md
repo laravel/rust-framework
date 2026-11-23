@@ -143,7 +143,7 @@ The schema builder provides methods for adding every common column type to your 
 | `enumeration(name, ["draft", "published"])` | Text restricted to the listed allowed values |
 | `set(name, values)` | A MySQL and MariaDB `set` |
 | `json`, `jsonb` | A JSON document. Only PostgreSQL distinguishes `jsonb` |
-| `date`, `time`, `time_tz`, `date_time`, `date_time_tz`, `timestamp`, `timestamp_tz` | Dates and times, to the connection's [time precision](database.md#time-precision), microseconds by default. Only PostgreSQL stores the time zone of the `_tz` types |
+| `date`, `time`, `time_tz`, `date_time`, `date_time_tz`, `timestamp`, `timestamp_tz` | Dates and times. Time columns use the connection's [time precision](database.md#time-precision) (microseconds by default), and only PostgreSQL stores the time zone of the `_tz` types |
 | `timestamps()`, `timestamps_tz()` | Nullable `created_at` and `updated_at` columns |
 | `soft_deletes()`, `soft_deletes_tz()` | A nullable `deleted_at` column |
 | `year` | A year |
@@ -202,7 +202,7 @@ tx.schema()
 | `.auto_increment()` | Makes an integer auto-incrementing, which also makes it the primary key |
 | `.starting_value(1000)` | Sets the first value of an auto-incrementing column on PostgreSQL, MySQL, and MariaDB |
 | `.length(n)` | Sets the length of a `string`, `char`, or `binary` column |
-| `.precision(n)` | Sets the fractional digits of seconds a time column keeps, instead of the connection's [time precision](database.md#time-precision), or the bits of a float |
+| `.precision(n)` | Sets the fractional digits of seconds for a time column (overriding the connection's [time precision](database.md#time-precision)), or sets the bits of a float |
 | `.comment(text)` | Adds a comment on PostgreSQL, MySQL, and MariaDB |
 | `.charset(name)`, `.collation(name)` | Sets a text column's character set on MySQL and MariaDB, or its collation |
 | `.after(column)`, `.first()` | Places a new column on MySQL and MariaDB |
