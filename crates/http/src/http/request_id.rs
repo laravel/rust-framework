@@ -6,17 +6,18 @@ use axum::extract::FromRequestParts;
 use http::HeaderMap;
 use http::request::Parts;
 
-/// The header a request ID arrives in, and is returned in.
+/// The header that carries a request ID, both on the request and on the response.
 pub const HEADER: &str = "x-request-id";
 
-/// The ID of a request. Every log line written while handling the request carries it, and the
-/// response returns it in `X-Request-Id`, so a user who reports a failed request can give you the
-/// ID to find its logs.
+/// The ID of a request. Every log line written while handling the request carries the ID, and the
+/// response returns it in the `X-Request-Id` header. A user who reports a failed request can give
+/// you the ID, and you can use it to find the request's logs.
 ///
-/// A request that arrives with an `X-Request-Id`, such as from a load balancer, keeps it, so the
-/// same ID follows the request through every service. The ID must be 1 to 128 ASCII letters,
-/// digits, `-`, `_`, `.`, or `:`. Otherwise the request gets a new ID of 32 hex digits. Take it as
-/// a handler argument, or with [`Request::id`](crate::http::Request::id).
+/// A request that arrives with an `X-Request-Id` header, such as one set by a load balancer, keeps
+/// that ID, so the same ID follows the request through every service. The incoming ID must be 1 to
+/// 128 ASCII letters, digits, `-`, `_`, `.`, or `:`. Otherwise, the request gets a new ID of 32 hex
+/// digits. You may take a `RequestId` as a handler argument, or read the ID with
+/// [`Request::id`](crate::http::Request::id).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RequestId(Arc<str>);
 
@@ -51,9 +52,9 @@ impl RequestId {
     }
 }
 
-/// The logs include a client's ID, so the ID is accepted only when it can't
-/// forge a log line. It must be 1 to 128 characters long, using only ASCII
-/// letters, digits, `-`, `_`, `.` and `:`.
+/// Whether a client's ID is safe to keep. The logs include the ID, so it's accepted only when it
+/// can't forge a log line. It must be 1 to 128 characters long and use only ASCII letters, digits,
+/// `-`, `_`, `.`, and `:`.
 fn is_reasonable(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && id

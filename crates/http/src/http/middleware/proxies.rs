@@ -1,4 +1,4 @@
-//! Trusted proxy headers.
+//! Which proxies' forwarded headers the kernel trusts.
 
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
@@ -9,13 +9,14 @@ use ipnet::IpNet;
 
 /// Which proxies' `X-Forwarded-*` headers to believe.
 ///
-/// Behind a load balancer, the client's IP address, scheme and host arrive
-/// in `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`. Any
-/// client can send those headers, so the kernel trusts them only from
-/// the configured proxies, and removes them from every other request.
+/// Behind a load balancer, the client's IP address, scheme, and host arrive in the
+/// `X-Forwarded-For`, `X-Forwarded-Proto`, and `X-Forwarded-Host` headers. Any client can send
+/// those headers, so the kernel trusts them only from the configured proxies and removes them from
+/// every other request.
 ///
-/// Configure it with [`MiddlewareConfig::trust_proxies`](super::MiddlewareConfig::trust_proxies).
-/// The kernel applies it first, before any middleware.
+/// You configure the trusted proxies with
+/// [`MiddlewareConfig::trust_proxies`](super::MiddlewareConfig::trust_proxies). The kernel applies
+/// them first, before any middleware runs.
 #[derive(Debug, Clone, Default)]
 pub enum TrustProxies {
     #[default]
@@ -24,7 +25,7 @@ pub enum TrustProxies {
     Networks(Vec<IpNet>),
 }
 
-/// The client's IP address, as reported by a trusted proxy.
+/// The client's IP address, as a trusted proxy reports it.
 #[derive(Debug, Clone, Copy)]
 pub struct TrustedClient(pub(crate) IpAddr);
 
@@ -37,7 +38,7 @@ const FORWARDED_HEADERS: [&str; 6] = [
     "x-forwarded-proto",
 ];
 
-/// The error when a proxy given to
+/// The error returned when a proxy given to
 /// [`MiddlewareConfig::try_trust_proxies`](super::pipeline::MiddlewareConfig::try_trust_proxies)
 /// isn't an IP address, a network such as `10.0.0.0/8`, or `*`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -80,8 +81,8 @@ impl TrustProxies {
         Ok(Self::Networks(networks))
     }
 
-    /// An application that doesn't say which proxies to trust trusts every one on Laravel
-    /// Cloud, whose load balancers' addresses it can't know.
+    /// On Laravel Cloud, an application that doesn't say which proxies to trust trusts every
+    /// proxy, because it can't know the addresses of Laravel Cloud's load balancers.
     #[doc(hidden)]
     #[must_use]
     pub fn on_laravel_cloud(self, laravel_cloud: bool) -> Self {
@@ -127,13 +128,12 @@ impl TrustProxies {
     }
 }
 
-/// An `X-Forwarded-For` entry's address. Proxies such as Azure's Application
-/// Gateway add the client's port, so the port is removed:
-/// `203.0.113.5:54321`, or `[2001:db8::1]:443`. An IPv4 address
-/// written as IPv6, such as `::ffff:203.0.113.5`, is read as IPv4, so it
-/// matches IPv4 networks. A server listening on `::` sees IPv4 clients that way.
+/// The address in an `X-Forwarded-For` entry. Proxies such as Azure's Application Gateway add the
+/// client's port, as in `203.0.113.5:54321` or `[2001:db8::1]:443`, so this function removes it.
+/// An IPv4 address written as IPv6, such as `::ffff:203.0.113.5`, is read as IPv4, so it matches
+/// IPv4 networks. A server listening on `::` sees IPv4 clients written that way.
 ///
-/// Entries that aren't addresses are skipped.
+/// Returns `None` for an entry that isn't an address, so the caller skips it.
 fn forwarded_address(entry: &str) -> Option<IpAddr> {
     let entry = entry.trim();
 

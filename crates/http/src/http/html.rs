@@ -4,19 +4,20 @@ use serde::Serialize;
 
 use super::{IntoResponse, Response};
 
-/// HTML markup, sent as `text/html`: a rendered [`View`](crate::view::View), or markup of your own from
-/// [`Html::raw`].
+/// HTML markup that a response sends as `text/html`. It holds either a rendered
+/// [`View`](crate::view::View) or markup of your own from [`Html::raw`].
 ///
-/// In a view's data, it's a string, so a template escapes it unless it's marked safe, as with
-/// `MiniJinja`'s `|safe`. To pass it unescaped, use [`View::with_html`](crate::view::View::with_html).
+/// In a view's data, `Html` serializes as a plain string, so the template escapes it unless the
+/// template marks it safe, as `MiniJinja`'s `|safe` filter does. To pass markup to a view
+/// unescaped, use [`View::with_html`](crate::view::View::with_html).
 #[must_use = "rendered markup does nothing unless it's sent or used"]
 #[derive(Clone, Default, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]
 pub struct Html(String);
 
 impl Html {
-    /// Markup to send as it is, without escaping. Use it only for markup you trust, since other
-    /// markup could inject scripts into the page.
+    /// Wrap markup to send as it is, without escaping. Use it only for markup you trust, because
+    /// untrusted markup could inject scripts into the page.
     pub fn raw(markup: impl Into<String>) -> Self {
         Self(markup.into())
     }

@@ -1,4 +1,4 @@
-//! Cross-site request forgery protection.
+//! Cross-site request forgery (CSRF) protection.
 
 use http::{Method, header};
 use subtle::ConstantTimeEq;
@@ -15,21 +15,22 @@ const XSRF_COOKIE: &str = "XSRF-TOKEN";
 /// Rejects cross-site requests that change state, with a `419` response.
 ///
 /// `GET`, `HEAD`, and `OPTIONS` requests always pass. Any other request passes when the browser
-/// says it comes from the same origin, with `Sec-Fetch-Site: same-origin`. Otherwise it must carry
-/// the session's CSRF token: in a `_token` field, an `X-CSRF-TOKEN` header, or the `X-XSRF-TOKEN`
-/// header that JavaScript clients, including Inertia, send from the `XSRF-TOKEN` cookie. The
-/// middleware sets that cookie on every response.
+/// says it comes from the same origin, with `Sec-Fetch-Site: same-origin`. Otherwise, the request
+/// must carry the session's CSRF token in one of three places: a `_token` field, an
+/// `X-CSRF-TOKEN` header, or the `X-XSRF-TOKEN` header that JavaScript clients, including
+/// Inertia, send from the `XSRF-TOKEN` cookie. The middleware sets that cookie on every response.
 ///
-/// It reads the session, so it must run after [`StartSession`](super::StartSession), as
-/// it does in the `web` group. Without a session, it responds with a `500`.
+/// `PreventRequestForgery` reads the session, so it must run after
+/// [`StartSession`](super::StartSession), as it does in the `web` group. Without a session, it
+/// responds with a `500`.
 ///
-/// When a request carries more than one token, the `_token` field wins, then `X-CSRF-TOKEN`,
-/// then `X-XSRF-TOKEN`. The middleware looks for `_token` only in form and JSON bodies, and
-/// never reads the body of a route without a body limit, such as one with
-/// [`LimitBody::none`](crate::http::middleware::LimitBody::none). Send the token in a header for those routes. In a
-/// multipart form, the middleware reads a `_token` field that comes before the first file
-/// without consuming the upload. A `_token` after a file counts only when the request has no
-/// token header.
+/// When a request carries more than one token, the `_token` field wins, then `X-CSRF-TOKEN`, then
+/// `X-XSRF-TOKEN`. The middleware looks for `_token` only in form and JSON bodies. It never reads
+/// the body of a route without a body limit, such as a route with
+/// [`LimitBody::none`](crate::http::middleware::LimitBody::none), so send the token in a header
+/// for those routes. In a multipart form, the middleware reads a `_token` field that comes before
+/// the first file without consuming the upload. A `_token` after a file counts only when the
+/// request has no token header.
 ///
 /// ```
 /// use laravel::http::MiddlewareConfig;
@@ -47,14 +48,14 @@ pub struct PreventRequestForgery {
 }
 
 impl PreventRequestForgery {
-    /// Protection for every path, with the CSRF token as a fallback to the origin check. This is
+    /// Protect every path, with the CSRF token as a fallback when the origin check fails. This is
     /// the default in the `web` group.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Don't protect these paths, where `*` is a wildcard, as in `webhooks/*`. Leading and
+    /// Leave these paths unprotected. A `*` is a wildcard, as in `webhooks/*`. Leading and
     /// trailing slashes don't matter.
     #[must_use]
     pub fn except<I, S>(mut self, paths: I) -> Self
@@ -66,11 +67,11 @@ impl PreventRequestForgery {
         self
     }
 
-    /// Check only `Sec-Fetch-Site`, with no CSRF token fallback, and stop setting the
-    /// `XSRF-TOKEN` cookie. A request that fails the check gets a `403`.
+    /// Check only `Sec-Fetch-Site`, with no CSRF token fallback, and stop setting the `XSRF-TOKEN`
+    /// cookie. A request that fails the check gets a `403`.
     ///
-    /// Browsers send `Sec-Fetch-Site` only over HTTPS, so every state-changing request over plain
-    /// HTTP fails.
+    /// Browsers send `Sec-Fetch-Site` only over HTTPS, so with this setting, every state-changing
+    /// request over plain HTTP fails.
     #[must_use]
     pub const fn origin_only(mut self) -> Self {
         self.origin_only = true;

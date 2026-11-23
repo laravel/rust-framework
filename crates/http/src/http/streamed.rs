@@ -15,9 +15,8 @@ use crate::context::{Context, Internals};
 use crate::error::{Error, Result};
 use laravel_core::exceptions::panic;
 
-/// A response sent as it's made, chunk by chunk, such as an AI model's
-/// answer as it arrives. It's compatible with the `useStream` hooks in
-/// `@laravel/stream-react` and `@laravel/stream-vue`.
+/// A response sent chunk by chunk as it's made, such as an AI model's answer as it arrives. It
+/// works with the `useStream` hooks in `@laravel/stream-react` and `@laravel/stream-vue`.
 ///
 /// ```no_run
 /// use laravel::http::Streamed;
@@ -28,19 +27,20 @@ use laravel_core::exceptions::panic;
 ///         while let Some(token) = next_token().await {
 ///             sender.send(token).await?;
 ///         }
+///
 ///         Ok(())
 ///     })
 /// }
 /// ```
 ///
-/// It's `text/plain` unless you set a [`content_type`](Streamed::content_type).
-/// It tells proxies such as nginx not to buffer it, so each chunk reaches the
-/// client as soon as it's sent. The framework's middleware, including the `web` group's,
-/// pass it through without buffering.
+/// The response is `text/plain` unless you set a [`content_type`](Streamed::content_type). It
+/// tells proxies such as nginx not to buffer it, so each chunk reaches the client as soon as it's
+/// sent. The framework's middleware, including the `web` group's, pass the response through
+/// without buffering it.
 ///
-/// A stream runs in the request's context, so helpers such as `view()` and `url::route` work in
-/// it, and its logs are tagged with the request. A stream that panics is reported, and the
-/// response ends abruptly.
+/// The stream runs in the request's context, so helpers such as `view()` and `url::route` work
+/// inside it, and its logs are tagged with the request. If the stream panics, Laravel reports the
+/// panic and ends the response early.
 #[must_use = "a streamed response does nothing unless it's returned"]
 pub struct Streamed {
     body: Body,
@@ -51,8 +51,8 @@ pub struct Streamed {
 impl Streamed {
     super::response_headers::header_methods!(headers);
 
-    /// Send a stream's chunks as they come. For a producer that can fail or that needs to know
-    /// when the client goes, use [`channel`](Self::channel).
+    /// Send a stream's chunks as they arrive. For a producer that can fail, or that needs to know
+    /// when the client disconnects, use [`channel`](Self::channel).
     pub fn new<S>(chunks: S) -> Self
     where
         S: Stream + Send + 'static,
@@ -62,14 +62,14 @@ impl Streamed {
         Self::with_body(Body::from_stream(chunks))
     }
 
-    /// Send what a producer sends, as it sends it. The producer runs as its own task in the
-    /// request's context, so helpers such as `view()` work in it. It starts when the response is
-    /// built from this value.
+    /// Send each chunk a producer sends, as soon as it sends it. The producer runs as its own task
+    /// in the request's context, so helpers such as `view()` work inside it. The task starts when
+    /// Laravel builds the response from this value.
     ///
-    /// [`Sender::send`] fails once the client has gone, so `?` stops the
-    /// producer without reporting anything. Any other error the
-    /// producer returns, or a panic, is [reported](crate::exceptions), and
-    /// the response ends abruptly, so the client can tell it was cut short.
+    /// [`Sender::send`] fails once the client disconnects, so `?` stops the producer without
+    /// reporting anything. When the producer returns any other error, or panics, Laravel
+    /// [reports](crate::exceptions) it and ends the response early, so the client can tell that
+    /// the response was cut short.
     pub fn channel<F, Fut>(produce: F) -> Self
     where
         F: FnOnce(Sender) -> Fut,
@@ -102,8 +102,8 @@ impl Streamed {
         }
     }
 
-    /// The response's content type, such as `text/markdown`, rather than `text/plain;
-    /// charset=utf-8`. A content type that isn't a valid header value fails the response.
+    /// Send this content type, such as `text/markdown`, instead of `text/plain; charset=utf-8`. A
+    /// content type that isn't a valid header value turns the response into a `500`.
     #[track_caller]
     pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
         self.headers.content_type(&content_type.into());
@@ -151,11 +151,12 @@ impl fmt::Debug for Streamed {
 pub struct Sender(mpsc::Sender<std::result::Result<Bytes, StreamFailed>>);
 
 impl Sender {
-    /// Send a chunk. While 16 earlier chunks are still waiting for the client, it waits.
+    /// Send a chunk. When 16 earlier chunks are still waiting for the client, `send` waits until
+    /// one of them is sent.
     ///
     /// # Errors
     ///
-    /// Fails with [`ClientGone`], a `499`, once the client has gone, so `?` stops the producer.
+    /// Fails with [`ClientGone`], a `499`, once the client disconnects, so `?` stops the producer.
     /// [`Streamed::channel`] doesn't report that error.
     pub async fn send(&self, chunk: impl Into<Bytes>) -> Result<()> {
         self.0
@@ -165,7 +166,7 @@ impl Sender {
     }
 }
 
-/// The error [`Sender::send`] returns once the client of a streamed response has gone.
+/// The error that [`Sender::send`] returns once the client of a streamed response disconnects.
 #[derive(Debug, Clone, Copy, thiserror::Error)]
 #[error("the client is no longer receiving the response")]
 pub struct ClientGone;
@@ -174,7 +175,7 @@ pub struct ClientGone;
 #[error("the response failed part way")]
 pub(super) struct StreamFailed;
 
-/// Report an error a stream produced part way through a response, and end the response.
+/// Report an error that a stream produced partway through a response, and end the response.
 pub(super) fn failed(error: impl Into<Error>) -> StreamFailed {
     if let Some(context) = Context::current() {
         context.report(error.into());
@@ -182,8 +183,8 @@ pub(super) fn failed(error: impl Into<Error>) -> StreamFailed {
     StreamFailed
 }
 
-/// A JSON array sent as its items are made, such as the rows of a large query, so they don't all
-/// have to be in memory at once.
+/// A JSON array sent as its items are made, such as the rows of a large query, so the items never
+/// have to be in memory all at once.
 ///
 /// ```no_run
 /// use laravel::http::JsonStream;
@@ -192,14 +193,15 @@ pub(super) fn failed(error: impl Into<Error>) -> StreamFailed {
 /// # fn every_user() -> impl Stream<Item = User> + Send + 'static { stream::empty() }
 ///
 /// async fn users() -> JsonStream {
-///     JsonStream::new(every_user()).key("users")    // {"users":[{"name":"Taylor"},...]}...
+///     // Sends {"users":[{"name":"Taylor"},...]}...
+///     JsonStream::new(every_user()).key("users")
 /// }
 /// ```
 ///
 /// For a stream that can fail, such as a model's [`cursor`](crate::db::Builder::cursor), use
-/// [`try_new`](Self::try_new). An error from the stream, or an item that can't be serialized, is
-/// reported, and the response ends abruptly, so the client sees broken JSON rather than a list
-/// that looks complete.
+/// [`try_new`](Self::try_new). When the stream fails or an item can't be serialized, Laravel
+/// reports the error and ends the response early. The client then sees broken JSON rather than
+/// a list that looks complete.
 #[must_use = "a JSON stream does nothing unless it's returned"]
 pub struct JsonStream {
     items: stream::BoxStream<'static, std::result::Result<Bytes, StreamFailed>>,
@@ -219,7 +221,7 @@ impl JsonStream {
         Self::try_new(items.map(Ok::<_, Error>))
     }
 
-    /// Send the items of a stream that can fail as a JSON array, such as a model's rows:
+    /// Send the items of a stream that can fail, such as a model's rows, as a JSON array:
     ///
     /// ```no_run
     /// use laravel::http::JsonStream;
@@ -228,11 +230,12 @@ impl JsonStream {
     /// # fn cursor() -> impl Stream<Item = laravel::Result<User>> + Send + 'static { stream::empty() }
     ///
     /// async fn users() -> JsonStream {
-    ///     JsonStream::try_new(cursor()) // User::query().cursor()...
+    ///     // Such as User::query().cursor()...
+    ///     JsonStream::try_new(cursor())
     /// }
     /// ```
     ///
-    /// The first error is reported, and the response ends abruptly.
+    /// When the stream fails, Laravel reports the first error and ends the response early.
     pub fn try_new<S, T, E>(items: S) -> Self
     where
         S: Stream<Item = std::result::Result<T, E>> + Send + 'static,

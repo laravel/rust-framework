@@ -1,5 +1,5 @@
-//! What an application starts with: the middleware of the global, `web`, and `api` groups, and the renderers of
-//! the errors the framework itself raises. They're assembled here because they draw on every subsystem.
+//! The defaults every application starts with: the middleware in the global, `web`, and `api` groups, and the
+//! renderers for errors that the framework raises. This module assembles them because they draw on every subsystem.
 
 use crate::cookie::EncryptCookies;
 use crate::exceptions::Exceptions;

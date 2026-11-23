@@ -14,7 +14,7 @@ use crate::head::Head;
 use crate::http::redirect::Redirect;
 use crate::http::{IntoMiddleware, MiddlewareGroup};
 
-/// Registers routes. Route files are functions that receive a `Router`:
+/// Registers routes. Each route file is a function that receives a `Router`:
 ///
 /// ```
 /// use laravel::routing::Router;
@@ -34,33 +34,33 @@ use crate::http::{IntoMiddleware, MiddlewareGroup};
 /// ```
 ///
 /// Handlers are async functions whose arguments are extractors, such as
-/// [`Request`](crate::http::Request), and whose return value is a response.
-/// A route's handler identifies it: [`route(show_user, 1)`](crate::url::route)
-/// is the URL of the route that `show_user` handles.
+/// [`Request`](crate::http::Request), and which return a response. A route's handler identifies the
+/// route, so [`route(show_user, 1)`](crate::url::route) is the URL of the route that `show_user`
+/// handles.
 ///
-/// Write URIs as readable text. The router percent-encodes their static text the way browsers
-/// do, so `/café` matches `/caf%C3%A9`, and links use the encoded form. To match literal braces,
-/// write `{{` and `}}`, so `/{{draft}}` matches `/%7Bdraft%7D`.
+/// Write URIs as readable text. The router percent-encodes their static text as browsers do, so
+/// `/café` matches `/caf%C3%A9`, and links use the encoded form. To match literal braces, write
+/// `{{` and `}}`, so `/{{draft}}` matches `/%7Bdraft%7D`.
 ///
-/// A parameter ends its segment, though text may come before it, so `/users/user-{id}` is a
-/// valid URI and `/posts/{post}.html` isn't. Routing ignores a request's trailing slash, so
+/// A parameter must end its segment, though text may come before it. So `/users/user-{id}` is a
+/// valid URI, and `/posts/{post}.html` isn't. Routing ignores a request's trailing slash, so
 /// `/users/` reaches the `/users` route.
 ///
-/// A parameter that binds a [model](crate::model) may name the field to find it by after a colon,
-/// as `/posts/{post:slug}` does. The parameter is still `post`, and a model fills it with its
-/// `slug` when you build the URL.
+/// A parameter that binds a [model](crate::model) may name the field to find the model by, after a
+/// colon, as `/posts/{post:slug}` does. The parameter is still named `post`, and a model fills it
+/// with its `slug` when you build the URL.
 ///
 /// Optional parameters, such as `{page?}`, must be whole segments at the end of the URI. A route
-/// with optional parameters is one route for URL generation and `route:list`, so registering
-/// another route for one of its paths and the same method is an error.
+/// with optional parameters counts as one route for URL generation and `route:list`, so
+/// registering another route for one of its paths with the same method is an error.
 ///
-/// The application checks its routes when it starts, and fails to start if two routes share a
+/// The application checks its routes when it starts. It fails to start if two routes share a
 /// method, domain, and URI, or if the router can't tell two URIs apart.
 ///
 /// A request that matches no route and no file in `public/` reaches the
-/// [`fallback`](Self::fallback), or gets a `404`. A request with the wrong method for a route
-/// gets a `405` with an `Allow` header listing the route's methods. An `OPTIONS` request to a
-/// route that doesn't handle `OPTIONS` gets that `Allow` header with a `200`.
+/// [`fallback`](Self::fallback), or else gets a `404`. A request with the wrong method for a route
+/// gets a `405` with an `Allow` header that lists the route's methods. An `OPTIONS` request to a
+/// route that doesn't handle `OPTIONS` gets a `200` with that `Allow` header.
 #[derive(Debug, Default)]
 pub struct Router {
     routes: Vec<Route>,
@@ -78,16 +78,16 @@ struct Attributes {
     scoped_bindings: ScopedBindings,
 }
 
-/// Which nested model bindings of a route must belong to the model of the parameter before them,
-/// as `/users/{user}/posts/{post:slug}` finds only the user's posts.
+/// Which nested model bindings of a route must belong to the model of the parameter before them.
+/// For example, `/users/{user}/posts/{post:slug}` finds only the user's posts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ScopedBindings {
     /// Only bindings with a custom key, such as `{post:slug}`.
     #[default]
     CustomKeys,
-    /// Every nested binding: [`Route::scope_bindings`].
+    /// Every nested binding, as [`Route::scope_bindings`] sets.
     All,
-    /// None, not even those with a custom key: [`Route::without_scoped_bindings`].
+    /// No bindings, not even those with a custom key, as [`Route::without_scoped_bindings`] sets.
     None,
 }
 
@@ -165,7 +165,7 @@ impl Router {
     /// Register a route for the given methods.
     ///
     /// The router supports `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `TRACE`,
-    /// and `CONNECT`. The application fails to start if `methods` is empty or holds another
+    /// and `CONNECT`. The application fails to start if `methods` is empty or holds any other
     /// method.
     #[track_caller]
     pub fn on<H, T>(&mut self, methods: &[Method], uri: &str, handler: H) -> &mut Route
@@ -178,10 +178,10 @@ impl Router {
     }
 
     /// Register a [resource](Resource)'s routes under its name, such as `photos`, or
-    /// `photos.comments` for comments on a photo.
+    /// `photos.comments` for the comments on a photo.
     ///
     /// Each action the resource handles gets its conventional route. The
-    /// [`resource!`](crate::routing::resource) macro calls this with a module's handlers:
+    /// [`resource!`](crate::routing::resource) macro calls this method with a module's handlers:
     ///
     /// ```
     /// use laravel::routing::{Resource, Router};
@@ -196,12 +196,13 @@ impl Router {
     /// }
     /// ```
     ///
-    /// The parameter naming one resource is the singular of its segment, `{photo}` for `photos`.
+    /// The parameter that names one item of the resource is the singular of its segment, such as
+    /// `{photo}` for `photos`.
     pub fn resource(&mut self, name: &str, resource: Resource) -> ResourceRoutes<'_> {
         ResourceRoutes::register(self, name, resource)
     }
 
-    /// A route for the handler, with the group's attributes, that isn't registered yet.
+    /// A route for the handler, with the group's attributes, that hasn't been registered yet.
     #[track_caller]
     pub(super) fn handler_route<H, T>(&self, methods: &[Method], uri: &str, handler: H) -> Route
     where
@@ -221,8 +222,8 @@ impl Router {
 
     /// Redirect one URI to another with a `302 Found`, for any method.
     ///
-    /// The redirect fills each parameter that the destination names from the request's
-    /// parameters, wherever it appears, and percent-encodes each value. A wildcard such as
+    /// The redirect fills each parameter that the destination names with the request's value for
+    /// that parameter, wherever it appears, and percent-encodes each value. A wildcard such as
     /// `{*slug}` keeps its slashes. In an absolute destination, only the path, query string, and
     /// fragment take parameters.
     ///
@@ -237,13 +238,13 @@ impl Router {
     /// ```
     ///
     /// Write a parameter that's optional in the route as `{name?}` in the destination too. When the
-    /// request leaves it out, the redirect drops a placeholder that is a whole segment with its
-    /// slash, so `/old` redirects to `/posts`. A placeholder within a segment or in the query string becomes
-    /// empty.
+    /// request leaves the parameter out, the redirect drops a placeholder that is a whole segment,
+    /// along with its slash, so `/old` redirects to `/posts`. A placeholder within a segment or in
+    /// the query string becomes empty.
     ///
     /// The application fails to start if the destination names a parameter the route doesn't
-    /// have, names an optional parameter without `?`, or fills in a segment after one that may be
-    /// left out.
+    /// have, names an optional parameter without `?`, or fills in a segment after a segment that
+    /// may be left out.
     #[track_caller]
     pub fn redirect(&mut self, from: &str, to: &str) -> &mut Route {
         self.redirect_with(from, to, StatusCode::FOUND)
@@ -276,12 +277,12 @@ impl Router {
     /// `404`.
     ///
     /// In a group with a prefix, the fallback handles the URIs under that prefix, so a fallback in
-    /// the API's routes handles `/api/...`. The longest matching prefix wins. A later fallback for
-    /// the same domain and prefix replaces an earlier one, so the application's fallback takes the
-    /// place of a package's. A fallback accepts the same methods as [`any`](Self::any).
+    /// `src/routes/api.rs` handles `/api/...`. The longest matching prefix wins. A later fallback
+    /// for the same domain and prefix replaces an earlier one, so the application's fallback takes
+    /// the place of a package's. A fallback accepts the same methods as [`any`](Self::any).
     ///
-    /// Like other routes, a fallback can add or opt out of middleware. It has no URL of its own,
-    /// so [`url::route`](crate::url::route) doesn't link to it.
+    /// Like other routes, a fallback can add middleware or opt out of it. A fallback has no URL of
+    /// its own, so [`url::route`](crate::url::route) doesn't link to it.
     ///
     /// ```
     /// use laravel::http::middleware::PreventRequestForgery;
@@ -314,14 +315,14 @@ impl Router {
 
     /// Start a group of routes on a host, optionally capturing labels such as `{account}`.
     ///
-    /// A pattern is a host without a scheme or port. Matching ignores case and the port, and uses
-    /// the host that [trusted proxies](crate::http::MiddlewareConfig::trust_proxies) report. Each
-    /// parameter matches exactly one nonempty label, so `{account}.example.com` doesn't match
-    /// `example.com` or `a.b.example.com`. Captured labels are lowercase. Parameter names must be
-    /// distinct across the domain and the path.
+    /// A pattern is a host without a scheme or port. Matching ignores letter case and the port,
+    /// and uses the host that [trusted proxies](crate::http::MiddlewareConfig::trust_proxies)
+    /// report. Each parameter matches exactly one nonempty label, so `{account}.example.com`
+    /// doesn't match `example.com` or `a.b.example.com`. Captured labels are lowercase. Parameter
+    /// names must be distinct across the domain and the path.
     ///
-    /// Routes with a domain take precedence over routes without one, which answer on every
-    /// trusted host. Among routes with a domain, the first registered wins.
+    /// Routes with a domain take precedence over routes without one, which answer on every trusted
+    /// host. Among routes with a domain, the route registered first wins.
     ///
     /// ```
     /// use laravel::routing::Router;
@@ -341,25 +342,25 @@ impl Router {
         RouteGroup::new(self).middleware(middleware)
     }
 
-    /// Start a group of routes that share head metadata. See [`RouteGroup::with_head`].
+    /// Start a group of routes that share head metadata, as [`RouteGroup::with_head`] describes.
     pub fn with_head(&mut self, head: Head) -> RouteGroup<'_> {
         RouteGroup::new(self).with_head(head)
     }
 
-    /// Start a group of routes that opt out of middleware of the given type.
-    /// See [`RouteGroup::without_middleware`].
+    /// Start a group of routes that opt out of middleware of the given type, as
+    /// [`RouteGroup::without_middleware`] describes.
     pub fn without_middleware<M: 'static>(&mut self) -> RouteGroup<'_> {
         RouteGroup::new(self).without_middleware::<M>()
     }
 
-    /// Start a group of routes that scope every nested model binding to its parent.
-    /// See [`RouteGroup::scope_bindings`].
+    /// Start a group of routes that scope every nested model binding to its parent, as
+    /// [`RouteGroup::scope_bindings`] describes.
     pub fn scope_bindings(&mut self) -> RouteGroup<'_> {
         RouteGroup::new(self).scope_bindings()
     }
 
-    /// Start a group of routes that bind models without scoping them to their parents.
-    /// See [`RouteGroup::without_scoped_bindings`].
+    /// Start a group of routes that bind models without scoping them to their parents, as
+    /// [`RouteGroup::without_scoped_bindings`] describes.
     pub fn without_scoped_bindings(&mut self) -> RouteGroup<'_> {
         RouteGroup::new(self).without_scoped_bindings()
     }
@@ -406,8 +407,8 @@ impl Router {
     }
 }
 
-/// A group of routes being configured, from [`Router::prefix`] and the other group methods.
-/// Finish it with [`RouteGroup::group`].
+/// A group of routes being configured, from [`Router::prefix`] and the other group methods. You
+/// finish the group with [`RouteGroup::group`].
 #[derive(Debug)]
 #[must_use = "a route group does nothing until `.group(..)` is called"]
 pub struct RouteGroup<'a> {
@@ -427,8 +428,8 @@ impl<'a> RouteGroup<'a> {
         self
     }
 
-    /// Set the group's host pattern, replacing an inherited domain.
-    /// Parameters capture whole labels: `{account}.example.com`.
+    /// Set the group's host pattern, replacing any domain it inherits. Parameters capture whole
+    /// labels, as in `{account}.example.com`.
     ///
     /// ```
     /// use laravel::routing::Router;
@@ -462,16 +463,20 @@ impl<'a> RouteGroup<'a> {
         self
     }
 
-    /// Merge head metadata into the group's routes. Nested groups merge outer to inner, and a
-    /// route's own [`with_head`](Route::with_head) merges last.
+    /// Merge head metadata into the group's routes. Nested groups merge from the outer group to
+    /// the inner one, and a route's own [`with_head`](Route::with_head) merges last.
     ///
     /// ```
     /// use laravel::head::{Head, Robots};
     /// use laravel::routing::Router;
     ///
     /// fn routes(route: &mut Router) {
-    ///     route.with_head(Head::new().robots(Robots::None)).prefix("/admin").group(|route| {
-    ///         route.get("/", || async { "Admin" }).with_head(Head::new().title("Dashboard"));
+    ///     let private = Head::new().robots(Robots::None);
+    ///
+    ///     route.with_head(private).prefix("/admin").group(|route| {
+    ///         route
+    ///             .get("/", || async { "Admin" })
+    ///             .with_head(Head::new().title("Dashboard"));
     ///     });
     /// }
     /// ```
@@ -480,18 +485,21 @@ impl<'a> RouteGroup<'a> {
         self
     }
 
-    /// Opt the group's routes out of middleware of type `M`, even if it comes from an enclosing
-    /// group or the `web` and `api` groups. Nested groups inherit the exclusion.
+    /// Opt the group's routes out of middleware of type `M`, even when the middleware comes from
+    /// an enclosing group or from the `web` or `api` group. Nested groups inherit the exclusion.
     ///
     /// ```
     /// use laravel::http::middleware::PreventRequestForgery;
     /// use laravel::routing::Router;
     ///
     /// fn routes(route: &mut Router) {
-    ///     route.prefix("/webhooks").without_middleware::<PreventRequestForgery>().group(|route| {
-    ///         route.post("/stripe", || async { "Received" });
-    ///         route.post("/github", || async { "Received" });
-    ///     });
+    ///     route
+    ///         .prefix("/webhooks")
+    ///         .without_middleware::<PreventRequestForgery>()
+    ///         .group(|route| {
+    ///             route.post("/stripe", || async { "Received" });
+    ///             route.post("/github", || async { "Received" });
+    ///         });
     /// }
     /// ```
     pub fn without_middleware<M: 'static>(mut self) -> Self {
@@ -501,16 +509,16 @@ impl<'a> RouteGroup<'a> {
     }
 
     /// Scope every nested model binding of the group's routes to its parent, as
-    /// [`Route::scope_bindings`] does. Nested groups and routes inherit it, unless they call
-    /// `without_scoped_bindings`.
+    /// [`Route::scope_bindings`] does. Nested groups and routes inherit the setting unless they
+    /// call `without_scoped_bindings`.
     pub fn scope_bindings(mut self) -> Self {
         self.attributes.scoped_bindings = ScopedBindings::All;
         self
     }
 
     /// Bind each model of the group's routes by its own parameter alone, even with a custom key,
-    /// as [`Route::without_scoped_bindings`] does. Nested groups and routes inherit it, unless
-    /// they call `scope_bindings`.
+    /// as [`Route::without_scoped_bindings`] does. Nested groups and routes inherit the setting
+    /// unless they call `scope_bindings`.
     pub fn without_scoped_bindings(mut self) -> Self {
         self.attributes.scoped_bindings = ScopedBindings::None;
         self
@@ -531,7 +539,7 @@ impl<'a> RouteGroup<'a> {
     }
 }
 
-/// A registered route, returned by the [`Router`] methods that register one, so you can chain
+/// A registered route. The [`Router`] methods that register a route return it, so you can chain
 /// route-specific settings onto it.
 #[derive(Debug)]
 pub struct Route {
@@ -549,8 +557,8 @@ pub struct Route {
     pub(crate) location: &'static Location<'static>,
 }
 
-/// What a route runs, which decides whether [`url::route`](crate::url::route) can link to it.
-/// It displays as the route's handler in `route:list`.
+/// What a route runs, which decides whether [`url::route`](crate::url::route) can link to the
+/// route. It displays as the route's handler in `route:list`.
 #[derive(Debug)]
 pub(crate) enum Target {
     /// A handler, which links to the route.
@@ -595,7 +603,7 @@ impl Route {
         self
     }
 
-    /// Merge head metadata into the route's, over its groups' metadata.
+    /// Merge head metadata into the route's metadata, over the metadata of its groups.
     ///
     /// ```
     /// use laravel::head::Head;
@@ -608,14 +616,15 @@ impl Route {
     /// }
     /// ```
     ///
-    /// Handlers and middleware merge over it with [`head::merge`](crate::head::merge).
+    /// Handlers and middleware may merge their own metadata over the route's with
+    /// [`head::merge`](crate::head::merge).
     pub fn with_head(&mut self, head: Head) -> &mut Self {
         self.head = std::mem::take(&mut self.head).overlay(head);
         self
     }
 
-    /// Opt the route out of middleware of type `M`, even if it comes from a group, such as
-    /// `PreventRequestForgery` for a webhook.
+    /// Opt the route out of middleware of type `M`, even when the middleware comes from a group.
+    /// For example, a webhook route may opt out of `PreventRequestForgery`.
     pub fn without_middleware<M: 'static>(&mut self) -> &mut Self {
         self.middleware.remove::<M>();
         self.excluded.push(TypeId::of::<M>());
@@ -623,8 +632,9 @@ impl Route {
     }
 
     /// Scope every nested model binding to the model of the parameter before it, through a
-    /// relationship between the two, so `/users/{user}/posts/{post}` finds only the user's posts.
-    /// By default, only a binding with a custom key, such as `{post:slug}`, is scoped.
+    /// relationship between the two models. For example, `/users/{user}/posts/{post}` then finds
+    /// only the user's posts. By default, only a binding with a custom key, such as `{post:slug}`,
+    /// is scoped.
     ///
     /// ```
     /// use laravel::routing::Router;
@@ -639,15 +649,17 @@ impl Route {
         self
     }
 
-    /// Bind each model by its own parameter alone, even one with a custom key, so
-    /// `/users/{user}/posts/{post:slug}` finds any post with that slug.
+    /// Bind each model by its own parameter alone, even a parameter with a custom key. For
+    /// example, `/users/{user}/posts/{post:slug}` then finds any post with that slug.
     ///
     /// ```
     /// use laravel::routing::Router;
     ///
     /// # async fn show_post() -> &'static str { "" }
     /// fn routes(route: &mut Router) {
-    ///     route.get("/users/{user}/posts/{post:slug}", show_post).without_scoped_bindings();
+    ///     route
+    ///         .get("/users/{user}/posts/{post:slug}", show_post)
+    ///         .without_scoped_bindings();
     /// }
     /// ```
     pub fn without_scoped_bindings(&mut self) -> &mut Self {
@@ -666,8 +678,8 @@ pub(super) const ANY: &[Method] = &[
     Method::OPTIONS,
 ];
 
-/// The filter matching every given method, or `None` when one of the methods
-/// can't be routed or there are none.
+/// The filter that matches every given method. Returns `None` when one of the methods can't be
+/// routed, or when there are no methods.
 pub(super) fn method_filter(methods: &[Method]) -> Option<MethodFilter> {
     methods
         .iter()
@@ -676,7 +688,7 @@ pub(super) fn method_filter(methods: &[Method]) -> Option<MethodFilter> {
         .flatten()
 }
 
-/// Join a prefix and a URI, without trailing slashes: `/admin` and `/` make `/admin`.
+/// Join a prefix and a URI without trailing slashes, so `/admin` and `/` make `/admin`.
 pub(crate) fn join(prefix: &str, uri: &str) -> String {
     let joined = format!("{}/{}", prefix.trim_end_matches('/'), uri.trim_start_matches('/'));
     let joined = joined.trim_end_matches('/');

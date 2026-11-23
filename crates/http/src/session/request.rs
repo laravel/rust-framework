@@ -19,17 +19,16 @@ impl Request {
     ///
     /// # Errors
     ///
-    /// Fails with a server error when the request has no session. Only
-    /// routes in the `web` group have one, which
-    /// [`StartSession`](crate::session::StartSession) starts. Global middleware
-    /// run first, so they don't see it either.
+    /// Fails with a `500` when the request has no session. Only routes in the `web` group have a
+    /// session, which [`StartSession`](crate::session::StartSession) starts. Global middleware run
+    /// before the session starts, so they don't see it either.
     pub fn session(&self) -> Result<&Session> {
         self.extension::<Session>().ok_or_else(super::missing)
     }
 
-    /// Input flashed for this request after a previous form submission, by dot-notation path.
-    /// Reading it doesn't consume it. `None` when the field was absent, its value isn't a `T`,
-    /// or this request has no session.
+    /// The input flashed for this request by a previous form submission, by dot-notation path.
+    /// Reading the input doesn't consume it. Returns `None` when the field was absent, its value
+    /// isn't a `T`, or this request has no session.
     ///
     /// ```
     /// # fn form(request: laravel::http::Request) {

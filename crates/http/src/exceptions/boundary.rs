@@ -1,5 +1,5 @@
-//! The boundary around each handler, which reports and renders the errors it returns and serves the files it
-//! responds with.
+//! The boundary around each handler. It reports and renders the errors that the handler returns, and serves
+//! the files that the handler responds with.
 
 use std::convert::Infallible;
 use std::panic::AssertUnwindSafe;
@@ -142,8 +142,9 @@ async fn serve_pending_file(mut response: Response, request: &http::request::Par
     response
 }
 
-/// The placeholder a handler returned, with the served file's body. The placeholder keeps its extensions,
-/// such as flash data, and its headers win over the file's, except those that frame the file's body.
+/// The placeholder response a handler returned, with the served file's body. The placeholder keeps its
+/// extensions, such as flash data. Its headers win over the file's, except the headers that frame the file's
+/// body.
 fn in_place_of(placeholder: Response, served: crate::http::Response) -> Response {
     let (served, body) = served.into_http().into_parts();
     let (mut parts, _) = placeholder.into_parts();

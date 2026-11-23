@@ -10,9 +10,9 @@ use crate::error::{Error, abort};
 
 /// A handler argument that parses the route's domain and path parameters into `T`.
 ///
-/// `T` may be one value, a tuple in parameter order, or a deserializable struct whose fields
-/// name the parameters. Optional parameters can be `Option` fields or `Option` tuple elements,
-/// which are `None` when the request leaves them out.
+/// `T` may be one value, a tuple in parameter order, or a deserializable struct whose fields name
+/// the parameters. Optional parameters may be `Option` fields or `Option` tuple elements, which are
+/// `None` when the request leaves the parameter out.
 ///
 /// ```
 /// use laravel::routing::Params;
@@ -31,12 +31,13 @@ use crate::error::{Error, abort};
 /// }
 /// ```
 ///
-/// Domain parameters come before path parameters in tuples.
+/// In a tuple, domain parameters come before path parameters.
 ///
-/// A parameter that doesn't parse, such as `/users/taylor` for a `u64`, is a `404`, since
-/// there's no such page. Parameters that don't fit `T` at all are a mistake in the route, so
-/// they're a `500`: two parameters for one value, a struct field the route has no parameter
-/// for, or an absent parameter for a tuple element that isn't an `Option`.
+/// A parameter that doesn't parse, such as `/users/taylor` for a `u64`, responds with a `404`,
+/// because there's no such page. Parameters that don't fit `T` at all are a mistake in the route,
+/// so they respond with a `500`. That happens when the route has two parameters for one value, a
+/// struct field has no matching parameter, or a parameter is absent for a tuple element that
+/// isn't an `Option`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Params<T>(pub T);
 
@@ -60,12 +61,13 @@ where
     }
 }
 
-/// Parse route parameters into `T`. A value that doesn't parse is a `404`. Parameters that don't
-/// fit `T` at all are a mistake in the code, so they're a `500` with `describe`'s message.
+/// Parse route parameters into `T`. Parameters that don't fit `T` at all are a mistake in the code,
+/// so they fail with a `500` and `describe`'s message.
 ///
 /// # Errors
 ///
-/// Fails with a `404` when a parameter value can't be parsed, or a `500` when `T` doesn't match the route parameters.
+/// Fails with a `404` when a parameter value can't be parsed, or with a `500` when `T` doesn't
+/// match the route parameters.
 #[track_caller]
 pub fn parse<T: DeserializeOwned>(
     params: &[(String, String)],

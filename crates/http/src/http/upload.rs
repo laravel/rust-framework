@@ -19,7 +19,7 @@ use super::request::{BodyKind, is_over_limit};
 use crate::error::{Error, Result};
 use crate::http::client::Attachment;
 
-/// A file uploaded with a `multipart/form-data` form. Get one with
+/// A file uploaded with a `multipart/form-data` form. You get one from
 /// [`Request::file`](crate::http::Request::file), or as a field of a validated struct.
 ///
 /// ```no_run
@@ -31,18 +31,22 @@ use crate::http::client::Attachment;
 ///     };
 ///
 ///     let image = avatar.content_type().is_some_and(|kind| kind.starts_with("image/"));
-///     Ok(format!("{} ({} bytes, an image: {image})", avatar.client_name(), avatar.size()))
+///     let name = avatar.client_name();
+///
+///     Ok(format!("{name} ({} bytes, an image: {image})", avatar.size()))
 /// }
 /// ```
 ///
-/// The upload is written to a temporary file as it arrives, rather than kept in memory. Cloning
-/// one shares that file, which is deleted when the request and every clone are done with it. To
-/// keep it, copy it to a storage disk with [`store`](UploadedFile::store).
+/// Laravel writes the upload to a temporary file as it arrives, rather than keeping it in memory.
+/// Clones share that file, and Laravel deletes it once the request and every clone are done with
+/// it. To keep the upload, copy it to a storage disk with [`store`](UploadedFile::store).
 ///
-/// Temporary files go in the system's temporary directory, which `TMPDIR` changes. Some
-/// containers keep that directory in memory, so make sure it has room for the largest uploads.
+/// Temporary files go in the system's temporary directory, which you may change with the `TMPDIR`
+/// environment variable. Some containers keep that directory in memory, so make sure it has room
+/// for the largest uploads.
 ///
-/// A [validated struct](crate::validation) may hold one, with the file's rules on the field.
+/// A [validated struct](crate::validation) may also hold an `UploadedFile` field, with the file's
+/// validation rules on that field.
 #[derive(Clone)]
 pub struct UploadedFile(Arc<Stored>);
 
@@ -58,7 +62,7 @@ impl UploadedFile {
     /// Copy this upload into a directory of the default disk, under a random name. The name gets
     /// an [`extension`](Self::extension) when the file's contents are a recognized format.
     ///
-    /// Call `.disk("s3")` before awaiting to use another disk. Awaiting returns the file's path
+    /// To use another disk, call `.disk("s3")` before awaiting. Awaiting returns the file's path
     /// relative to the disk's root, such as `avatars/7kQ2...x9.png`.
     ///
     /// ```no_run
@@ -89,8 +93,8 @@ impl UploadedFile {
         }
     }
 
-    /// Copy this upload into a directory of the default disk, under the name you give. Call
-    /// `.disk("s3")` before awaiting to use another disk.
+    /// Copy this upload into a directory of the default disk, under the name you give. To use
+    /// another disk, call `.disk("s3")` before awaiting.
     ///
     /// # Errors
     ///
@@ -106,9 +110,9 @@ impl UploadedFile {
         }
     }
 
-    /// The file's name on the user's computer: the part of what the browser sent after its last
-    /// `/` or `\`, so it's never a path to somewhere else. The user still chooses it, and it may
-    /// be `..`, so never use it as a file name as it is.
+    /// The file's name on the user's computer. It's the part of the name the browser sent after
+    /// the last `/` or `\`, so it's never a path into another directory. The user still chooses the
+    /// name, and it may be `..`, so never use it as a file name without changing it.
     #[must_use]
     pub fn client_name(&self) -> &str {
         &self.0.client_name
@@ -122,23 +126,23 @@ impl UploadedFile {
             .and_then(|extension| extension.to_str())
     }
 
-    /// The content type the browser sent, which the user controls. For the type the file's bytes
-    /// show, use [`content_type`](Self::content_type).
+    /// The content type the browser sent, which the user controls. For the type detected from the
+    /// file's bytes, use [`content_type`](Self::content_type).
     #[must_use]
     pub fn client_content_type(&self) -> Option<&str> {
         self.0.client_content_type.as_deref()
     }
 
-    /// The file's content type, as its bytes show it, such as `image/png`. `None` unless the
-    /// bytes are a recognized format, such as an image, audio, video, archive, or document. Plain
-    /// text isn't recognized.
+    /// The file's content type, detected from its bytes, such as `image/png`. Returns `None`
+    /// unless the bytes are in a recognized format, such as an image, audio, video, archive, or
+    /// document. Plain text isn't a recognized format.
     #[must_use]
     pub fn content_type(&self) -> Option<&str> {
         self.0.detected.map(|detected| detected.mime_type())
     }
 
-    /// The extension for the file's content, as its bytes show it, such as `png`, whatever the
-    /// user named it. `None` when [`content_type`](Self::content_type) is.
+    /// The extension for the file's content, detected from its bytes, such as `png`, whatever name
+    /// the user gave the file. Returns `None` when [`content_type`](Self::content_type) does.
     #[must_use]
     pub fn extension(&self) -> Option<&str> {
         self.0.detected.map(|detected| detected.extension())
@@ -150,8 +154,8 @@ impl UploadedFile {
         self.0.size
     }
 
-    /// The temporary file's path. The file is deleted once the request and every clone are done
-    /// with it.
+    /// The temporary file's path. Laravel deletes the file once the request and every clone are
+    /// done with it.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.0.path
@@ -187,7 +191,7 @@ impl PendingStore<'_> {
 }
 
 /// Only [`Request::validate`](crate::http::Request::validate) and the extractors that call it can
-/// decode a file, since the file isn't part of the input.
+/// decode a file, because files aren't part of the input.
 impl<'de> serde::Deserialize<'de> for UploadedFile {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         struct FileVisitor;
@@ -222,8 +226,8 @@ fn base_name(name: &str) -> String {
     name.rsplit(['/', '\\']).next().unwrap_or_default().to_owned()
 }
 
-/// A request's uploaded files, by their input path: `avatar`, or
-/// `photos.0` for the first of `photos[]`.
+/// A request's uploaded files, by their input path, such as `avatar`, or `photos.0` for the first
+/// file of `photos[]`.
 #[derive(Debug, Clone, Default)]
 pub struct Files(Arc<Vec<(String, UploadedFile)>>);
 
@@ -309,8 +313,8 @@ fn decoded(token: &str) -> Option<UploadedFile> {
 
 const SNIFFED: usize = 8192;
 
-/// Read a `multipart/form-data` body: its text fields as input, as a form's
-/// would be, up to `text_limit` bytes together, and its files into temporary files.
+/// Read a `multipart/form-data` body. Its text fields become input, as a form's fields do, up to
+/// `text_limit` bytes together, and its files are written to temporary files.
 pub async fn read(
     body: Body,
     content_type: &str,
@@ -460,14 +464,13 @@ fn multipart_error(error: &multer::Error, limit: usize) -> Error {
 
 const PEEKED: usize = 64 * 1024;
 
-/// A text field of a multipart body, such as `_method` or `_token`, if it
-/// comes before any file. It doesn't consume the body. The body returned
-/// replays what was read, followed by the rest. So middleware writes no files,
-/// and the route reads the upload once, under its own limit, even through an
-/// extractor that streams it.
+/// A text field of a multipart body, such as `_method` or `_token`, when the field comes before
+/// any file. Reading the field doesn't consume the body. The returned body replays the bytes
+/// already read, followed by the rest. That way, middleware writes no files, and the route reads
+/// the upload once, under its own limit, even through an extractor that streams it.
 ///
-/// One parser reads the body as it arrives, so each byte is parsed once,
-/// however the client splits it up.
+/// One parser reads the body as it arrives, so each byte is parsed once, however the client
+/// splits the body into chunks.
 pub async fn peek_field(body: Body, content_type: &str, name: &str) -> (Option<String>, Body) {
     let Ok(boundary) = multer::parse_boundary(content_type) else {
         return (None, body);
@@ -544,8 +547,9 @@ impl Peeking {
     }
 }
 
-/// A file the application received, streamed from where it was uploaded to. It's sent with its
-/// original name, and with the content type its bytes show, when they're recognized.
+/// Attach an uploaded file to an outgoing request. The client streams the file from its temporary
+/// path and sends it with its original name. When the file's bytes are in a recognized format, the
+/// client also sends the content type detected from them.
 ///
 /// ```no_run
 /// use laravel::OrAbort;

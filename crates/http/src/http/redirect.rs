@@ -30,7 +30,7 @@ pub struct Redirect {
 impl Redirect {
     super::response_headers::header_methods!(headers);
 
-    /// Redirect to a path or URL. A target that isn't a valid header value responds with a
+    /// Redirect to a path or URL. If the target isn't a valid header value, the response is a
     /// `500` instead.
     pub fn to(uri: impl Into<String>) -> Self {
         Self::to_built(Ok(uri.into()))
@@ -46,20 +46,20 @@ impl Redirect {
         }
     }
 
-    /// Respond with the given status, as a number or a [`StatusCode`],
-    /// such as `303` for See Other.
+    /// Respond with the given status, as a number or a [`StatusCode`], such as `303` for See
+    /// Other.
     ///
     /// # Panics
     ///
-    /// Panics when the number isn't a status code.
+    /// Panics when the number isn't a valid status code.
     #[track_caller]
     pub fn status(mut self, status: impl IntoStatusCode) -> Self {
         self.status = status.into_status_code();
         self
     }
 
-    /// Flash data to the session along with the redirect, such as a status
-    /// message for the next page.
+    /// Flash data to the session along with the redirect, such as a status message for the next
+    /// page.
     ///
     /// ```no_run
     /// use laravel::http::Redirect;
@@ -70,9 +70,9 @@ impl Redirect {
     /// }
     /// ```
     ///
-    /// It needs the session, so it's for routes in the `web` group. Elsewhere
-    /// the data is dropped, with a warning in the log. A value that can't be
-    /// serialized as JSON is logged as an error and not flashed, as with
+    /// Flashing needs the session, so `with` is for routes in the `web` group. On other routes,
+    /// the redirect drops the data and logs a warning. A value that can't be serialized as JSON
+    /// isn't flashed and is logged as an error, as with
     /// [`Session::flash`](crate::session::Session::flash).
     pub fn with(mut self, key: impl Into<String>, value: impl Serialize) -> Self {
         self.flash.push(key, value);
@@ -80,7 +80,7 @@ impl Redirect {
     }
 
     /// Add a fragment to the target URL, such as `comment-12` for `#comment-12`, replacing any
-    /// fragment it has.
+    /// fragment the URL already has.
     ///
     /// ```no_run
     /// use laravel::http::Redirect;

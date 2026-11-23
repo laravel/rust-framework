@@ -3,7 +3,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-/// The keys and values a response flashes, which `StartSession` writes to the session as the response leaves.
+/// The keys and values that a response flashes. `StartSession` writes them to the session as the response leaves.
 #[derive(Debug, Clone, Default)]
 pub struct Flash(pub(crate) Vec<(String, Value)>);
 

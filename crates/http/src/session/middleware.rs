@@ -17,11 +17,11 @@ use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
 use crate::str::try_random;
 
-/// The longest cookie, name and value together, that browsers keep.
+/// The longest cookie that browsers keep, counting the name and value together.
 const BROWSER_COOKIE_LIMIT: usize = 4096;
 
-/// Middleware that starts the session before the request is handled and saves it after, with
-/// the configured driver. The `web` group includes it.
+/// Starts the session before the request is handled and saves it afterward, with the configured
+/// driver. The `web` group includes this middleware.
 ///
 /// The session is saved after the handler returns and before the response body is sent, so
 /// changes made while a streamed body is sent are lost.
@@ -29,10 +29,10 @@ const BROWSER_COOKIE_LIMIT: usize = 4096;
 /// Browsers ignore cookies larger than 4 KB. When the `cookie` driver's encrypted session is
 /// larger, the request fails in debug mode and in tests. Otherwise, the middleware reports the
 /// error and sends the response, and the browser keeps its previous session. The session cookie
-/// must stay encrypted, so excluding it from `EncryptCookies` fails each request.
+/// must stay encrypted, so excluding it from `EncryptCookies` makes every request fail.
 ///
-/// To keep sessions in a store of your own, such as a package's Memcached store, register it as
-/// a driver with [`Drivers::extend`](super::Drivers::extend) and select it with
+/// To keep sessions in a store of your own, such as a package's Memcached store, register the
+/// store as a driver with [`Drivers::extend`](super::Drivers::extend) and select it with
 /// `SESSION_DRIVER`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StartSession;
@@ -113,7 +113,8 @@ impl Middleware for StartSession {
 }
 
 impl Backend {
-    /// The encrypter for the session's data: the cookie's, or a store's when `SESSION_ENCRYPT` is on.
+    /// The encrypter for the session's data: the cookie driver's, or a store's when
+    /// `SESSION_ENCRYPT` is on.
     fn encrypter(&self, request: &Request, config: &SessionConfig) -> Result<Option<Encrypter>> {
         match self {
             Self::Cookie => {
@@ -221,8 +222,8 @@ fn ensure_cookie_is_encrypted(request: &Request, cookie: &str) -> Result<()> {
     }
 }
 
-/// Fail the request in debug mode and tests when browsers would ignore the session cookie, and report it
-/// elsewhere, since the user's next request would silently start an empty session.
+/// Fail the request in debug mode and tests when browsers would ignore the session cookie, and report the
+/// error elsewhere, because the user's next request would silently start an empty session.
 fn ensure_browsers_keep(name: &str, value: &str, encrypter: &Encrypter, config: &Config) -> Result<()> {
     // EncryptCookies encrypts the value on the way out, so measure the value it will send...
     let sent = cookie::Cookie::new(name, crate::cookie::encrypt_value(name, value, encrypter)?);

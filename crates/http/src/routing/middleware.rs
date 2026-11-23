@@ -1,11 +1,11 @@
-//! Validation of absolute signed URLs.
+//! The middleware that validates signed URLs.
 
 use crate::error::{Error, Result};
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
 
-/// Rejects requests whose URL isn't [signed](crate::url::signed_route), or whose
-/// signature has expired, with a `403 Forbidden`.
+/// Rejects requests whose URL isn't [signed](crate::url::signed_route), or whose signature has
+/// expired, with a `403 Forbidden`.
 ///
 /// ```
 /// # use laravel::routing::Router;
@@ -17,9 +17,8 @@ use crate::http::{Request, Response};
 /// # }
 /// ```
 ///
-/// The error is an [`InvalidSignature`](crate::url::InvalidSignature). It
-/// says whether the link expired or was never valid, so you can render a
-/// page that offers a new link when the link expired.
+/// The error is an [`InvalidSignature`](crate::url::InvalidSignature), which says whether the link
+/// expired or was never valid. When the link expired, you may render a page that offers a new one.
 #[derive(Debug, Clone, Default)]
 pub struct ValidateSignature {
     ignore: Vec<String>,
@@ -32,9 +31,9 @@ impl ValidateSignature {
         Self::default()
     }
 
-    /// Let these query parameters be added or changed, such as the `utm_source` an email service
-    /// adds to links. Your handler can't trust their values. The middleware always validates
-    /// `expires`, even when you list it.
+    /// Allow these query parameters to be added or changed, such as the `utm_source` that an email
+    /// service adds to links. Your handler can't trust their values. The middleware always
+    /// validates `expires`, even when you list it.
     #[must_use]
     pub fn ignore<I, S>(mut self, parameters: I) -> Self
     where

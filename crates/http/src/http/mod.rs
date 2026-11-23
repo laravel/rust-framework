@@ -1,4 +1,4 @@
-//! `laravel::http`, which the `laravel-rust` package documents.
+//! The items behind `laravel::http`. The `laravel-rust` package re-exports them and documents the module.
 
 mod download;
 pub(crate) mod file;
@@ -46,16 +46,17 @@ pub use self::success::{Created, NoContent};
 pub use self::upload::{PendingStore, UploadedFile};
 /// Turn an async function into middleware.
 ///
-/// The function takes `request: Request, next: Next` and returns a `Response`, or a
+/// The function takes `request: Request` and `next: Next`. It returns a `Response`, or a
 /// `laravel::Result<Response>` when it can fail, as [`Middleware::handle`] does.
 ///
-/// Arguments before `request` come from the request, the same way a handler's arguments do:
-/// [`Inject<T>`](crate::container::Inject) services, [`Section<T>`](struct@crate::config::Section)
-/// config sections, route [`Params<T>`](crate::routing::Params), or your own extractors. If one
-/// can't be extracted, the function doesn't run, and the response is the rejection.
+/// The arguments before `request` are extracted from the request, as a handler's arguments are.
+/// They may be [`Inject<T>`](crate::container::Inject) services,
+/// [`Section<T>`](struct@crate::config::Section) config sections, route
+/// [`Params<T>`](crate::routing::Params), or your own extractors. If an argument can't be
+/// extracted, the function doesn't run, and the extractor's rejection becomes the response.
 ///
 /// The attribute turns the function into a struct with the same name. You attach, remove, and
-/// list it like any other middleware:
+/// list that struct like any other middleware:
 ///
 /// ```
 /// use laravel::container::Inject;
@@ -63,11 +64,20 @@ pub use self::upload::{PendingStore, UploadedFile};
 /// use laravel::routing::Router;
 ///
 /// pub struct Maintenance;
-/// impl Maintenance { fn is_down(&self) -> bool { false } }
+///
+/// impl Maintenance {
+///     fn is_down(&self) -> bool {
+///         false
+///     }
+/// }
 ///
 /// /// Respond with a `503` while the application is down for maintenance.
 /// #[middleware]
-/// pub async fn check_maintenance(maintenance: Inject<Maintenance>, request: Request, next: Next) -> laravel::Result<Response> {
+/// pub async fn check_maintenance(
+///     maintenance: Inject<Maintenance>,
+///     request: Request,
+///     next: Next,
+/// ) -> laravel::Result<Response> {
 ///     laravel::abort_if(maintenance.is_down(), 503)?;
 ///
 ///     Ok(next.run(request).await)
@@ -79,9 +89,9 @@ pub use self::upload::{PendingStore, UploadedFile};
 /// }
 /// ```
 ///
-/// Arguments after `next` are parameters, which come from the route. To attach the middleware,
-/// call its name with the parameters, in the order you declare them. They become the struct's
-/// fields, and each request gets a clone:
+/// The arguments after `next` are parameters that the route supplies. To attach the middleware,
+/// call its name with the parameters in the order you declare them. The parameters become the
+/// struct's fields, and each request gets a clone of them:
 ///
 /// ```
 /// use laravel::http::{Next, Request, Response, middleware};
@@ -95,17 +105,28 @@ pub use self::upload::{PendingStore, UploadedFile};
 ///
 /// # fn role_of(_: &Request) -> Role { Role::Admin }
 /// #[middleware]
-/// pub async fn ensure_role(request: Request, next: Next, role: Role) -> laravel::Result<Response> {
+/// pub async fn ensure_role(
+///     request: Request,
+///     next: Next,
+///     role: Role,
+/// ) -> laravel::Result<Response> {
 ///     laravel::abort_unless(role_of(&request) == role, 403)?;
 ///
 ///     Ok(next.run(request).await)
 /// }
 ///
 /// fn routes(route: &mut Router) {
-///     route.get("/drafts", || async { "Drafts" }).middleware(ensure_role(Role::Editor));
-///     route.get("/settings", || async { "Settings" }).middleware(ensure_role(Role::Admin));
+///     route
+///         .get("/drafts", || async { "Drafts" })
+///         .middleware(ensure_role(Role::Editor));
+///
+///     route
+///         .get("/settings", || async { "Settings" })
+///         .middleware(ensure_role(Role::Admin));
 /// }
 /// ```
+///
+/// A function without a `next` argument isn't middleware, so it fails to compile:
 ///
 /// ```compile_fail
 /// #[laravel::http::middleware]

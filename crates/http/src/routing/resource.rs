@@ -10,7 +10,9 @@ use crate::head::Head;
 use crate::http::{IntoMiddleware, MiddlewareGroup};
 use crate::str::Str;
 
-/// One of a resource's conventional actions.
+/// One of a resource's conventional actions. The table lists each action's method and URI, both
+/// for a resource such as `photos` and for a [single](ResourceRoutes::single) resource such as
+/// `profile`.
 ///
 /// | Action | Method | URI | Single URI |
 /// | --- | --- | --- | --- |
@@ -62,7 +64,7 @@ impl Action {
     }
 }
 
-/// One action, or several, for the [`ResourceRoutes`] methods that take actions:
+/// One action or several actions, for the [`ResourceRoutes`] methods that take actions, such as
 /// `Action::Show` or `[Action::Show, Action::Update]`.
 pub trait Actions {
     /// The actions, in the order given.
@@ -91,9 +93,9 @@ type Register = Box<dyn FnOnce(&Router) -> Route>;
 
 /// A resource's handlers, one for each action it handles, for [`Router::resource`].
 ///
-/// The [`resource!`](crate::routing::resource) macro builds one from a module's handlers named
-/// after their actions. Build one yourself for handlers with other names. Setting an action
-/// twice keeps the later handler:
+/// The [`resource!`](crate::routing::resource) macro builds a `Resource` from a module's handlers
+/// that are named after their actions. For handlers with other names, build one yourself. If you
+/// set an action twice, the later handler wins:
 ///
 /// ```
 /// # use laravel::routing::{Resource, Router};
@@ -203,11 +205,11 @@ where
     }
 }
 
-/// A resource's routes, returned by [`Router::resource`] and
-/// [`resource!`](crate::routing::resource) so you can configure them further.
+/// A resource's routes. [`Router::resource`] and [`resource!`](crate::routing::resource) return
+/// them so you can configure them further.
 ///
-/// The routes are registered when this value drops, at the end of the statement that registers
-/// the resource.
+/// Laravel registers the routes when this value drops, at the end of the statement that registers
+/// the resource:
 ///
 /// ```
 /// use laravel::http::middleware::PreventRequestForgery;
@@ -286,8 +288,9 @@ impl<'a> ResourceRoutes<'a> {
         self
     }
 
-    /// Add middleware to some actions' routes: `.middleware_for(Action::Show, authenticate)`
-    /// or `.middleware_for([Action::Store, Action::Update], authenticate)`.
+    /// Add middleware to the routes of some actions, such as
+    /// `.middleware_for(Action::Show, authenticate)` or
+    /// `.middleware_for([Action::Store, Action::Update], authenticate)`.
     pub fn middleware_for(&mut self, actions: impl Actions, middleware: impl IntoMiddleware) -> &mut Self {
         let middleware: MiddlewareGroup = middleware.into_group();
         for route in self.routes_for(actions) {
@@ -296,7 +299,8 @@ impl<'a> ResourceRoutes<'a> {
         self
     }
 
-    /// Opt every action's route out of middleware of type `M`, even if it comes from a group.
+    /// Opt every action's route out of middleware of type `M`, even when the middleware comes from
+    /// a group.
     pub fn without_middleware<M: 'static>(&mut self) -> &mut Self {
         for (_, route) in &mut self.routes {
             route.without_middleware::<M>();
@@ -304,8 +308,8 @@ impl<'a> ResourceRoutes<'a> {
         self
     }
 
-    /// Opt some actions' routes out of middleware of type `M`, even if it comes from a group:
-    /// `.without_middleware_for::<PreventRequestForgery>(Action::Store)`.
+    /// Opt the routes of some actions out of middleware of type `M`, even when the middleware comes
+    /// from a group, such as `.without_middleware_for::<PreventRequestForgery>(Action::Store)`.
     pub fn without_middleware_for<M: 'static>(&mut self, actions: impl Actions) -> &mut Self {
         for route in self.routes_for(actions) {
             route.without_middleware::<M>();
@@ -313,14 +317,15 @@ impl<'a> ResourceRoutes<'a> {
         self
     }
 
-    /// Name the resource, instead of naming it after its module's path: `.name("photos.comments")` for
-    /// comments on a photo, with URIs such as `/photos/{photo}/comments`.
+    /// Name the resource instead of naming it after its module's path. For example,
+    /// `.name("photos.comments")` names the comments on a photo, with URIs such as
+    /// `/photos/{photo}/comments`.
     pub fn name(&mut self, name: &str) -> &mut Self {
         self.name = name.trim_matches('/').to_owned();
         self
     }
 
-    /// Leave out some of the module's actions: `.except(Action::Destroy)` or
+    /// Leave out some of the module's actions, such as `.except(Action::Destroy)` or
     /// `.except([Action::Create, Action::Edit])`.
     pub fn except(&mut self, actions: impl Actions) -> &mut Self {
         let actions = actions.into_actions();
@@ -328,8 +333,9 @@ impl<'a> ResourceRoutes<'a> {
         self
     }
 
-    /// Make this a single resource, such as the user's `profile`, so its URIs don't name an instance:
-    /// `/profile` and `/profile/edit`. A single resource can't have an `index` action.
+    /// Make this a single resource, such as the user's `profile`, whose URIs don't name an
+    /// instance, such as `/profile` and `/profile/edit`. A single resource can't have an `index`
+    /// action.
     ///
     /// ```
     /// use laravel::routing::{Router, resource};
@@ -349,9 +355,10 @@ impl<'a> ResourceRoutes<'a> {
         self
     }
 
-    /// For a nested resource, such as `photos.comments`, register the actions on one existing
-    /// resource without their parent: `/comments/{comment}` rather than
-    /// `/photos/{photo}/comments/{comment}`. Listing, creating, and storing keep the parent.
+    /// For a nested resource, such as `photos.comments`, register the actions on one existing item
+    /// without the parent in the URI. The routes use `/comments/{comment}` rather than
+    /// `/photos/{photo}/comments/{comment}`. The `index`, `create`, and `store` actions keep the
+    /// parent.
     pub fn shallow(&mut self) -> &mut Self {
         if self.shape == Shape::Nested {
             self.shape = Shape::Shallow;
@@ -360,9 +367,10 @@ impl<'a> ResourceRoutes<'a> {
     }
 
     /// Name the parameters of some of the resource's segments, instead of using each segment's
-    /// singular: `.parameters([("users", "admin_user")])` routes `/users/{admin_user}`. Write a
-    /// segment as its module or as its URI, `blog_posts` or `blog-posts`. The application fails
-    /// to start if a segment isn't one of the resource's.
+    /// singular. For example, `.parameters([("users", "admin_user")])` routes
+    /// `/users/{admin_user}`. Write a segment as its module name or as its URI, such as
+    /// `blog_posts` or `blog-posts`. The application fails to start if a segment isn't one of the
+    /// resource's segments.
     pub fn parameters<'n>(&mut self, names: impl IntoIterator<Item = (&'n str, &'n str)>) -> &mut Self {
         self.parameters.extend(
             names

@@ -1,4 +1,4 @@
-//! Input normalization.
+//! Middleware that normalize string input before handlers read it.
 
 use std::sync::Arc;
 
@@ -12,8 +12,9 @@ use crate::http::{Request, Response};
 /// Trims leading and trailing whitespace from string input, except passwords and the fields you
 /// name.
 ///
-/// It's in the default global middleware. It trims input when the handler reads it, including
-/// strings inside arrays and nested objects, and never reads the body just to trim it.
+/// `TrimStrings` is in the default global middleware. It trims the input when the handler reads
+/// it, including strings inside arrays and nested objects, and it never reads the body only to
+/// trim it.
 ///
 /// ```
 /// use laravel::http::MiddlewareConfig;
@@ -81,8 +82,9 @@ impl Middleware for TrimStrings {
 
 /// Turns empty string input into `null`, except the fields you name.
 ///
-/// It's in the default global middleware, after [`TrimStrings`], so a field of only whitespace
-/// also becomes `null`. Like `TrimStrings`, it converts input when the handler reads it.
+/// `ConvertEmptyStringsToNull` is in the default global middleware, after [`TrimStrings`], so a
+/// field that holds only whitespace also becomes `null`. Like `TrimStrings`, it converts the input
+/// when the handler reads it.
 #[derive(Debug, Clone)]
 pub struct ConvertEmptyStringsToNull {
     except: Arc<[String]>,

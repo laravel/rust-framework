@@ -21,8 +21,8 @@ use super::status::IntoStatusCode;
 /// }
 /// ```
 ///
-/// It dereferences to the `http` crate's response, as Axum uses it, for `headers_mut()`,
-/// `status()`, `extensions()`, and the rest.
+/// `Response` dereferences to the `http` crate's response type, which Axum also uses, so its
+/// methods such as `headers_mut()`, `status()`, and `extensions()` work here too.
 #[derive(Default)]
 #[must_use = "a response does nothing unless it's returned"]
 pub struct Response(http::Response<Body>);
@@ -34,12 +34,12 @@ impl Response {
         response.into_response()
     }
 
-    /// Wrap a response from the `http` crate, as Axum and tower use.
+    /// Wrap a response from the `http` crate, the type that Axum and tower use.
     pub const fn from_http(response: http::Response<Body>) -> Self {
         Self(response)
     }
 
-    /// The `http` crate's response, as Axum and tower use.
+    /// Unwrap into the `http` crate's response, the type that Axum and tower use.
     #[must_use]
     pub fn into_http(self) -> http::Response<Body> {
         self.0
@@ -51,17 +51,18 @@ impl Response {
     ///
     /// # Panics
     ///
-    /// Panics when the number isn't a status code.
+    /// Panics when the number isn't a valid status code.
     #[track_caller]
     pub fn with_status(mut self, status: impl IntoStatusCode) -> Self {
         *self.0.status_mut() = status.into_status_code();
         self
     }
 
-    /// Flash data to the session for the next request, as
-    /// [`Redirect::with`](super::Redirect::with) does, for a response that leads to another page
-    /// without being a redirect. It needs the `web` group's session. Elsewhere, the data is
-    /// dropped with a warning in the log.
+    /// Flash data to the session for the next request, as [`Redirect::with`](super::Redirect::with)
+    /// does. Use it for a response that leads to another page without being a redirect.
+    ///
+    /// Flashing needs the session that the `web` group starts. On other routes, the response drops
+    /// the data and logs a warning.
     pub fn with(mut self, key: impl Into<String>, value: impl Serialize) -> Self {
         self.0
             .extensions_mut()

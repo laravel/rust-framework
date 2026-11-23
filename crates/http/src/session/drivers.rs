@@ -13,7 +13,7 @@ use crate::error::Result;
 
 type Factory = Arc<dyn Fn(Container) -> BoxFuture<'static, Result<Backend>> + Send + Sync>;
 
-/// The session drivers that `SESSION_DRIVER` selects from, so you can add a store of your own.
+/// The session drivers that `SESSION_DRIVER` selects from. You may add a store of your own here.
 ///
 /// Only the selected driver's factory runs, when a request first uses the session. A later
 /// registration under the same name replaces an earlier one, including a built-in driver.
@@ -23,7 +23,8 @@ type Factory = Arc<dyn Fn(Container) -> BoxFuture<'static, Result<Backend>> + Se
 ///
 /// Application::configure().with_services(|app| {
 ///     app.singleton(|_| async { Ok(MemoryStore::default()) });
-///     app.sessions().extend("shared", |app| async move { app.resolve::<MemoryStore>().await });
+///     app.sessions()
+///         .extend("shared", |app| async move { app.resolve::<MemoryStore>().await });
 /// });
 /// ```
 #[derive(Default)]
@@ -43,7 +44,7 @@ impl Drivers {
     /// Register a store factory under a case-insensitive driver name.
     ///
     /// The factory receives the container, with the final configuration, and may resolve
-    /// services. When it fails, the request fails, and the next request calls the factory
+    /// services. When the factory fails, the request fails, and the next request calls the factory
     /// again.
     pub fn extend<S, F, Fut>(&mut self, name: &str, factory: F) -> &mut Self
     where
@@ -63,8 +64,9 @@ impl Drivers {
 
     /// Register the configured driver's backend.
     ///
-    /// The `database` driver isn't built in here, since the database builds beside this crate:
-    /// `laravel-rust` adds it with [`extend`](Self::extend) before the application's providers run.
+    /// The `database` driver isn't built in here, because the database crate builds beside this
+    /// crate. `laravel-rust` adds the driver with [`extend`](Self::extend) before the application's
+    /// providers run.
     #[doc(hidden)]
     pub fn register(mut self, app: &mut Bindings) -> Result<()> {
         let config = app.config();

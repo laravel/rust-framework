@@ -87,8 +87,8 @@ fn validate_segment(segment: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The paths under a fallback's prefix, or none for the root fallback, which
-/// handles every path. The caller has already checked the URI with [`paths`].
+/// The paths under a fallback's prefix, or no paths for the root fallback, which handles every
+/// path. The caller has already checked the URI with [`paths`].
 pub(super) fn fallback_paths(uri: &str) -> Vec<String> {
     let prefix = uri.trim_end_matches("{fallback}").trim_end_matches('/');
     if prefix.is_empty() {
@@ -99,7 +99,8 @@ pub(super) fn fallback_paths(uri: &str) -> Vec<String> {
     }
 }
 
-/// A segment of a route's URI: static text, then perhaps a placeholder, as in `post-{id}`.
+/// A segment of a route's URI: static text, optionally followed by a placeholder, as in
+/// `post-{id}`.
 pub(super) struct Segment<'a> {
     pub(super) text: String,
     pub(super) placeholder: Option<Placeholder<'a>>,
@@ -136,9 +137,9 @@ impl<'a> Segment<'a> {
     }
 }
 
-/// A placeholder between braces: `{name}`, the wildcard `{*name}` that spans
-/// segments, or the optional `{name?}`. `{post:slug}` names the field that
-/// route model binding finds the post by.
+/// A placeholder between braces: `{name}`, the wildcard `{*name}` that spans segments, or the
+/// optional `{name?}`. `{post:slug}` names the field that route model binding uses to find the
+/// post.
 pub(super) struct Placeholder<'a> {
     pub(super) name: &'a str,
     pub(super) field: Option<&'a str>,
@@ -147,7 +148,7 @@ pub(super) struct Placeholder<'a> {
 }
 
 impl<'a> Placeholder<'a> {
-    /// The placeholder written between braces. Whether its name is valid is up to the caller.
+    /// Parse the placeholder written between braces. The caller checks whether its name is valid.
     pub(crate) fn parse(placeholder: &'a str) -> Self {
         let (name, optional) = placeholder
             .strip_suffix('?')
@@ -204,8 +205,8 @@ impl fmt::Display for Placeholder<'_> {
     }
 }
 
-/// Percent-encode a route's static text as browsers do in a path, with
-/// uppercase hex. Other characters, including `%`, stay as written.
+/// Percent-encode a route's static text as browsers do in a path, with uppercase hex digits. Other
+/// characters, including `%`, stay as written.
 pub(super) fn encode_text(text: &str) -> String {
     let mut encoded = String::with_capacity(text.len());
 
