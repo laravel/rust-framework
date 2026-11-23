@@ -1,4 +1,5 @@
-//! Fluent, driver-neutral queries that compile to [`AnyQuery`](crate::db::AnyQuery).
+//! Queries you build clause by clause, which compile to an [`AnyQuery`](crate::db::AnyQuery) for
+//! the connection's driver.
 
 mod compile;
 mod execute;
@@ -24,15 +25,21 @@ pub(crate) use self::model::{Creates, Entries, Loader, Timestamps};
 
 pub(crate) use self::expr::{ColumnName, ExprKind, Requalify, SourceKind, row_number};
 
-/// Start a query on a table of the default connection. The connection is resolved when the query
-/// runs, so `db::using_connection` and open transactions apply.
+/// Start a query on a table of the default connection.
+///
+/// The query resolves its connection when it runs, not when you build it. It therefore runs on
+/// the connection that `db::using_connection` selects, and inside any transaction that is open at
+/// that point.
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
 /// use laravel::db::{self, col};
 ///
 /// #[derive(db::FromRow)]
-/// struct User { id: i64, name: String }
+/// struct User {
+///     id: i64,
+///     name: String,
+/// }
 ///
 /// let users: Vec<User> = db::table("users")
 ///     .filter(col("active").eq(true) & col("votes").gt(100))
@@ -46,7 +53,7 @@ pub fn table(source: impl Into<Source>) -> Builder {
     Builder::new(On::Default, source.into())
 }
 
-/// A query used as a table, under `alias`, for [`table`] or a join.
+/// Use a query as a table named `alias`, which you may pass to [`table`] or to a join.
 ///
 /// ```
 /// use laravel::db::{self, col};
@@ -54,7 +61,9 @@ pub fn table(source: impl Into<Source>) -> Builder {
 /// let latest = db::table("posts")
 ///     .select(("user_id", col("created_at").max().alias("last_posted_at")))
 ///     .group_by(["user_id"]);
-/// let authors = db::table("users").join(db::sub(latest, "latest"), col("latest.user_id").eq(col("users.id")));
+///
+/// let authors = db::table("users")
+///     .join(db::sub(latest, "latest"), col("latest.user_id").eq(col("users.id")));
 /// ```
 pub fn sub<M>(query: Builder<M>, alias: impl Into<String>) -> Source {
     Source(SourceKind::Subquery {
@@ -70,7 +79,11 @@ impl AnyConnection {
     /// # async fn example() -> laravel::Result<()> {
     /// use laravel::db::{self, col};
     ///
-    /// let signups = db::connection("reporting")?.table("events").filter(col("kind").eq("signup")).count().await?;
+    /// let signups = db::connection("reporting")?
+    ///     .table("events")
+    ///     .filter(col("kind").eq("signup"))
+    ///     .count()
+    ///     .await?;
     /// # Ok(()) }
     /// ```
     pub fn table(&self, source: impl Into<Source>) -> Builder {
@@ -81,13 +94,15 @@ impl AnyConnection {
 /// A query you build clause by clause and run with a method such as [`get`](Self::get),
 /// [`first`](Self::first), or [`update`](Self::update).
 ///
-/// Clause methods take the query and return it. Running it borrows it, so one query can both
-/// count and fetch. A query owns its values, so it's `Send` and `'static`, and you may store it,
-/// clone it to build on it in several directions, or return it from a function. The future that
-/// runs a query doesn't borrow it.
+/// Each clause method takes the query by value and returns the changed query. The methods that
+/// run a query borrow it, so you may count a query's rows and then fetch them with the same
+/// query. A query owns its values, which makes it `Send` and `'static`. You may store a query,
+/// return it from a function, or clone it to build several different queries from it. The future
+/// that runs a query doesn't borrow the query.
 ///
 /// `M` is the model a query returns, such as `User` for `User::query()`. A query from
-/// [`db::table`](table) has no model, so it maps rows into the type each terminal method names.
+/// [`db::table`](table) has no model, so each method that runs it maps the rows into the type
+/// that method names.
 #[must_use = "a query does nothing until it runs"]
 pub struct Builder<M = ()> {
     #[doc(hidden)]
@@ -234,8 +249,10 @@ impl Select {
 
 /// Methods of queries that map rows themselves, rather than into a model.
 impl Builder {
-    /// Replace the selected columns. Strings are names, with an optional alias:
-    /// `["id", "users.name as author"]`. A tuple mixes item types:
+    /// Replace the selected columns.
+    ///
+    /// A string names a column and may give it an alias, as in `["id", "users.name as author"]`.
+    /// To mix column names and expressions, pass a tuple, such as
     /// `("user_id", col("votes").sum().alias("total"))`.
     ///
     /// A model query has no `select`, because a model needs every column.
@@ -246,10 +263,10 @@ impl Builder {
 
     /// Add columns to the selection.
     ///
-    /// A model query has no `add_select`, because a model reads only its own columns. Its
-    /// relation fields hold what `with_count`, `with_sum`, and their
-    /// relatives compute, and a query that reads other values maps its rows into a
-    /// [`FromRow`](super::FromRow) type.
+    /// A model query has no `add_select`, because a model reads only its own columns. A model's
+    /// relation fields hold the values that `with_count`, `with_sum`, and the other `with_*`
+    /// aggregate methods compute. To read other values, map the rows into a
+    /// [`FromRow`](super::FromRow) type instead.
     pub fn add_select(mut self, columns: impl IntoSelections) -> Self {
         self.select.columns.extend(columns.into_selections());
         self
@@ -320,7 +337,10 @@ impl<M> Builder<M> {
     /// ```
     /// use laravel::db::{self, col};
     ///
-    /// let posts = db::table("posts").select([col("*").count()]).filter(col("posts.user_id").eq(col("users.id")));
+    /// let posts = db::table("posts")
+    ///     .select([col("*").count()])
+    ///     .filter(col("posts.user_id").eq(col("users.id")));
+    ///
     /// let users = db::table("users").select(("name", posts.alias("posts_count")));
     /// ```
     pub fn alias(self, alias: impl Into<String>) -> Selection {
@@ -333,7 +353,10 @@ impl<M> Builder<M> {
         self
     }
 
-    /// `inner join`. `on` is any condition, so it can compare columns, compare with values, or group.
+    /// Add an `inner join` on `source`, which keeps only the rows that match `on`.
+    ///
+    /// `on` may be any condition. It may compare two columns, compare a column with a value, or
+    /// group several conditions.
     ///
     /// ```
     /// use laravel::db::{self, col};
@@ -345,17 +368,20 @@ impl<M> Builder<M> {
         self.push_join(source.into(), JoinKind::Inner(on.into()))
     }
 
-    /// `left join`.
+    /// Add a `left join` on `source`, which keeps every row of the query and fills the joined
+    /// columns with NULL where no row matches `on`.
     pub fn left_join(self, source: impl Into<Source>, on: impl Into<Condition>) -> Self {
         self.push_join(source.into(), JoinKind::Left(on.into()))
     }
 
-    /// `right join`.
+    /// Add a `right join` on `source`, which keeps every row of `source` and fills the query's
+    /// columns with NULL where no row matches `on`.
     pub fn right_join(self, source: impl Into<Source>, on: impl Into<Condition>) -> Self {
         self.push_join(source.into(), JoinKind::Right(on.into()))
     }
 
-    /// `cross join`.
+    /// Add a `cross join` on `source`, which pairs every row of the query with every row of
+    /// `source`.
     pub fn cross_join(self, source: impl Into<Source>) -> Self {
         self.push_join(source.into(), JoinKind::Cross)
     }
@@ -365,8 +391,10 @@ impl<M> Builder<M> {
         self
     }
 
-    /// Keep rows that meet `condition`. Each call adds a condition that must also hold, so one
-    /// call's `|` never regroups another's. `None` adds nothing.
+    /// Keep the rows that meet `condition`.
+    ///
+    /// Each call adds its condition with `and`. An `|` inside one call's condition never regroups
+    /// the conditions of other calls. Passing `None` adds no condition.
     ///
     /// ```
     /// use laravel::db::{self, col};
@@ -381,7 +409,7 @@ impl<M> Builder<M> {
         self
     }
 
-    /// Group rows by columns or expressions.
+    /// Group the rows by columns or expressions.
     pub fn group_by(mut self, columns: impl IntoIterator<Item: IntoColumn>) -> Self {
         self.select
             .group_by
@@ -389,22 +417,24 @@ impl<M> Builder<M> {
         self
     }
 
-    /// Keep groups that meet `condition`, such as `col("*").count().gt(10)`.
+    /// Keep the groups that meet `condition`, such as `col("*").count().gt(10)`.
     pub fn having(mut self, condition: impl IntoCondition) -> Self {
         self.select.having.extend(condition.into_condition());
         self
     }
 
-    /// Order by a column name, ascending, or by an expression with a direction, such as
-    /// `col("created_at").desc()`. Calls add to the ordering.
+    /// Order the rows by a column name in ascending order, or by an expression with a direction,
+    /// such as `col("created_at").desc()`. Each call adds to the existing ordering.
     pub fn order_by(mut self, order: impl Into<Order>) -> Self {
         self.select.order_by.push(order.into());
         self
     }
 
-    /// Order by `column`, newest first: a name on a [`db::table`](super::table) query, or a column
-    /// of the query's model or of a join row, as [`OrderColumn`] describes, such as
-    /// `Post::created_at`. Calls add to the ordering, as [`order_by`](Self::order_by) does.
+    /// Order the rows by `column`, newest first.
+    ///
+    /// On a [`db::table`](super::table) query, `column` is a column name. On a model query, it is
+    /// a column of the model or of a join row, such as `Post::created_at`, as [`OrderColumn`]
+    /// describes. Each call adds to the existing ordering, as [`order_by`](Self::order_by) does.
     ///
     /// ```no_run
     /// # use laravel::model::model;
@@ -418,14 +448,17 @@ impl<M> Builder<M> {
         self.order_by(column.__order(Direction::Desc))
     }
 
-    /// Order by `column`, oldest first, as [`latest`](Self::latest) takes it.
+    /// Order the rows by `column`, oldest first. `column` takes the same forms as it does for
+    /// [`latest`](Self::latest).
     pub fn oldest(self, column: impl OrderColumn<M>) -> Self {
         self.order_by(column.__order(Direction::Asc))
     }
 
-    /// Order by the position of each row's `column` value in `values`, with the rows whose value
-    /// isn't listed last. Values bind as parameters, and a model column takes only values of its
-    /// type, as [`InOrderOfColumn`] describes. A `None` value matches NULL. An empty list adds no
+    /// Order the rows by the position of their `column` value in `values`. Rows whose value isn't
+    /// in the list come last.
+    ///
+    /// The values bind as parameters. A model column accepts only values of its own type, as
+    /// [`InOrderOfColumn`] describes. A `None` value matches NULL, and an empty list adds no
     /// ordering. `cursor_paginate` and union queries can't order by the list.
     ///
     /// ```
@@ -446,7 +479,7 @@ impl<M> Builder<M> {
         self
     }
 
-    /// Remove every ordering, so `order_by` calls after it start a new one.
+    /// Remove every ordering, so that later `order_by` calls start a new ordering.
     ///
     /// ```
     /// use laravel::db::{self, col};
@@ -471,14 +504,15 @@ impl<M> Builder<M> {
         self
     }
 
-    /// Return page `page` of `per_page` rows. Pages start at 1, and page 0 is page 1.
+    /// Return page `page`, with `per_page` rows on each page. Pages start at 1, and page 0 returns
+    /// the same rows as page 1.
     pub const fn for_page(self, page: u64, per_page: u64) -> Self {
         self.offset(page.saturating_sub(1).saturating_mul(per_page))
             .limit(per_page)
     }
 
-    /// Add the rows of another query, without duplicates. This query's ordering, limit, and offset
-    /// apply to the combined rows.
+    /// Add the rows of another query and remove duplicate rows. This query's ordering, limit, and
+    /// offset apply to the combined rows.
     pub fn union(mut self, query: Self) -> Self {
         self.select.unions.push(Union {
             all: false,
@@ -497,34 +531,42 @@ impl<M> Builder<M> {
     }
 
     /// Lock the selected rows for update until the transaction ends. A locking query reads from
-    /// the writer. SQLite has no row locks and leaves the clause out.
+    /// the write connection. SQLite has no row locks, so the query leaves the clause out there.
     pub const fn lock_for_update(self) -> Self {
         self.lock(Strength::Update, Wait::Block)
     }
 
     /// Lock the selected rows against writes by other transactions until the transaction ends. A
-    /// locking query reads from the writer. SQLite leaves the clause out.
+    /// locking query reads from the write connection. On SQLite, the query leaves the clause out.
     pub const fn shared_lock(self) -> Self {
         self.lock(Strength::Share, Wait::Block)
     }
 
-    /// Leave out rows that another transaction has locked, instead of waiting for them, so several
-    /// workers can each claim different rows. It applies to the query's lock, and locks for update
-    /// when the query has none. MySQL needs 8.0 or later, and MariaDB 10.6 or later.
+    /// Leave out the rows that another transaction has locked instead of waiting for them, so
+    /// that several workers can each claim different rows.
+    ///
+    /// `skip_locked` changes the query's existing lock. If the query has no lock, it locks the
+    /// rows for update. It needs MySQL 8.0 or later, or MariaDB 10.6 or later.
     ///
     /// ```
     /// use laravel::db::{self, col};
     ///
-    /// let next_job = db::table("jobs").filter(col("reserved_at").is_null()).order_by("id").limit(1).skip_locked();
+    /// let next_job = db::table("jobs")
+    ///     .filter(col("reserved_at").is_null())
+    ///     .order_by("id")
+    ///     .limit(1)
+    ///     .skip_locked();
     /// ```
     pub const fn skip_locked(self) -> Self {
         let strength = self.lock_strength();
         self.lock(strength, Wait::SkipLocked)
     }
 
-    /// Fail at once when another transaction has locked a selected row, instead of waiting for it.
-    /// It applies to the query's lock, and locks for update when the query has none. MySQL needs 8.0
-    /// or later, and MariaDB 10.3 or later.
+    /// Fail at once when another transaction has locked a selected row, instead of waiting for the
+    /// lock.
+    ///
+    /// `no_wait` changes the query's existing lock. If the query has no lock, it locks the rows
+    /// for update. It needs MySQL 8.0 or later, or MariaDB 10.3 or later.
     pub const fn no_wait(self) -> Self {
         let strength = self.lock_strength();
         self.lock(strength, Wait::Fail)
@@ -543,10 +585,12 @@ impl<M> Builder<M> {
     }
 
     /// Keep the rows whose vector `column` has a cosine similarity of at least `min_similarity` to
-    /// `embedding`, most similar first. Similarity is 1 minus the
-    /// [cosine distance](Expr::cosine_distance), so 1 means the same direction. It runs on
-    /// PostgreSQL with the pgvector extension and on MariaDB 11.7 or later. `embedding` must have as
-    /// many dimensions as the column: PostgreSQL fails when it doesn't, and MariaDB returns no rows.
+    /// `embedding`, and order them from most to least similar.
+    ///
+    /// The similarity is 1 minus the [cosine distance](Expr::cosine_distance), so a similarity of
+    /// 1 means the vectors point in the same direction. The query runs on PostgreSQL with the
+    /// pgvector extension and on MariaDB 11.7 or later. `embedding` must have as many dimensions as
+    /// the column. If it doesn't, PostgreSQL fails the query and MariaDB returns no rows.
     ///
     /// ```
     /// use laravel::db;
@@ -566,13 +610,15 @@ impl<M> Builder<M> {
     /// use laravel::db::{self, col};
     ///
     /// let newest_first = true;
-    /// let query = db::table("posts").when(newest_first, |query| query.order_by(col("created_at").desc()));
+    /// let query = db::table("posts").when(newest_first, |query| {
+    ///     query.order_by(col("created_at").desc())
+    /// });
     /// ```
     pub fn when(self, condition: bool, clauses: impl FnOnce(Self) -> Self) -> Self {
         if condition { clauses(self) } else { self }
     }
 
-    /// Apply `clauses` with the value when `value` is `Some`.
+    /// Apply `clauses` when `value` is `Some`, passing them the value inside it.
     ///
     /// ```
     /// use laravel::db::{self, col};
@@ -587,8 +633,8 @@ impl<M> Builder<M> {
         }
     }
 
-    /// Run on the connection named `name`, resolved when the query runs. A name the application
-    /// doesn't define fails the query.
+    /// Run the query on the connection named `name`. The query resolves the connection when it
+    /// runs, and fails then if the application defines no connection with that name.
     ///
     /// ```
     /// use laravel::db::{self, col};
@@ -600,16 +646,19 @@ impl<M> Builder<M> {
         self
     }
 
-    /// Read from the writer, for reads that must see this request's writes.
+    /// Read from the write connection, for reads that must see writes made earlier in the same
+    /// request.
     pub const fn use_write_connection(mut self) -> Self {
         self.use_write_connection = true;
         self
     }
 }
 
-/// Build [`Values`] from `column: value` pairs. A key is a column name, or a string for a JSON
-/// path such as `"options->theme"`. A value is anything that converts into an expression, so
-/// `col("votes") + 1` increments.
+/// Build [`Values`] from `column: value` pairs.
+///
+/// Each key is a column name, or a string that names a JSON path, such as `"options->theme"`.
+/// Each value may be anything that converts into an expression, so `votes: col("votes") + 1`
+/// increments the column.
 ///
 /// ```
 /// use laravel::db::{self, col};

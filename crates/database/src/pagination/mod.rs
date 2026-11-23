@@ -1,4 +1,4 @@
-//! Pagination. `laravel::pagination` in the `laravel-rust` package documents it.
+//! Pagination. The `laravel::pagination` module of the `laravel-rust` package documents it.
 
 use std::borrow::Cow;
 #[cfg(feature = "database")]
@@ -27,14 +27,17 @@ pub use self::cursor::{CursorPaginator, IntoCursor};
 const QUERY_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
 
 /// A page of items, with the total number of items and a link to every page. A query's
-/// [`paginate`](crate::db::Builder::paginate) counts the matching rows, then fetches one page.
+/// [`paginate`](crate::db::Builder::paginate) counts the matching rows and then fetches one page.
 ///
-/// It serializes with the items under `data`, and with `current_page`, `last_page`, `per_page`,
-/// `total`, `from`, `to`, `path`, `first_page_url`, `last_page_url`, `prev_page_url`,
-/// `next_page_url`, and `links`. `from` and `to` are the 1-based positions of the page's first
-/// and last items, or `null` on an empty page. `links` is a list of `{ url, label, page, active }`
-/// entries to render: the previous page, the pages around the current page with the first and
-/// last two pages, and the next page. A `...` entry with a `null` URL stands for pages left out.
+/// A `Paginator` serializes with its items under `data`, along with `current_page`, `last_page`,
+/// `per_page`, `total`, `from`, `to`, `path`, `first_page_url`, `last_page_url`, `prev_page_url`,
+/// `next_page_url`, and `links`.
+///
+/// `from` and `to` are the 1-based positions of the page's first and last items, or `null` on an
+/// empty page. `links` is a list of `{ url, label, page, active }` entries to render. The list
+/// holds the previous page, the pages around the current page, the first two and last two pages,
+/// and the next page. A `...` entry with a `null` URL stands for the pages that the list leaves
+/// out.
 #[derive(Clone, Debug)]
 pub struct Paginator<T> {
     items: Vec<T>,
@@ -43,12 +46,13 @@ pub struct Paginator<T> {
     on_each_side: u64,
 }
 
-/// A page of items that knows only whether another page follows. A query's
-/// [`simple_paginate`](crate::db::Builder::simple_paginate) fetches one row more than the page
-/// holds instead of counting every row, which suits large tables and "load more" lists.
+/// A page of items that knows only whether another page follows.
 ///
-/// It serializes like [`Paginator`], without `last_page`, `total`, `last_page_url`, and `links`,
-/// and with `current_page_url`.
+/// A query's [`simple_paginate`](crate::db::Builder::simple_paginate) fetches one row more than
+/// the page holds instead of counting every row, which suits large tables and "load more" lists.
+///
+/// A `SimplePaginator` serializes like a [`Paginator`], but without `last_page`, `total`,
+/// `last_page_url`, and `links`, and with `current_page_url`.
 #[derive(Clone, Debug)]
 pub struct SimplePaginator<T> {
     items: Vec<T>,
@@ -60,10 +64,12 @@ pub struct SimplePaginator<T> {
 #[cfg(feature = "database")]
 const MAX_ROWS: u64 = i64::MAX as u64;
 
-/// The page the current request asks for in its `page` query parameter, read as
-/// [`paginate`](crate::db::Builder::paginate) reads it, for building a [`Paginator`] yourself. A
-/// missing page, or one that isn't a whole number of at least 1, is page 1. Pages stop at
-/// `u32::MAX`, so an offset such as `(page - 1) * 15` can't overflow.
+/// Return the page that the current request asks for in its `page` query parameter, for building a
+/// [`Paginator`] yourself.
+///
+/// `current_page` reads the parameter the same way [`paginate`](crate::db::Builder::paginate)
+/// does. If the parameter is missing, or isn't a whole number of at least 1, the page is 1. Pages
+/// stop at `u32::MAX`, so an offset such as `(page - 1) * 15` can't overflow.
 ///
 /// ```
 /// assert_eq!(laravel::pagination::current_page(), 1);
@@ -207,14 +213,16 @@ impl Urls {
 }
 
 impl<T> Paginator<T> {
-    /// A paginator for one page of items, out of `total` items. Page URLs start from the current
-    /// request's URL, or the application's URL outside a request. Page numbers run from 1 to
-    /// `u32::MAX`, and page sizes have a minimum of 1.
+    /// Create a paginator for one page of items, out of `total` items.
+    ///
+    /// The page URLs start from the current request's URL, or from the application's URL outside a
+    /// request. Page numbers run from 1 to `u32::MAX`, and a page holds at least 1 item.
     ///
     /// ```
     /// use laravel::pagination::Paginator;
     ///
     /// let page = Paginator::new(vec!["Taylor", "Abigail"], 12, 2, 3);
+    ///
     /// assert_eq!(page.last_page(), 6);
     /// assert!(page.has_more_pages());
     /// ```
@@ -232,17 +240,18 @@ impl<T> Paginator<T> {
         }
     }
 
-    /// The items on this page.
+    /// Return the items on this page.
     pub fn items(&self) -> &[T] {
         &self.items
     }
 
-    /// The items on this page, by value.
+    /// Return the items on this page by value.
     pub fn into_items(self) -> Vec<T> {
         self.items
     }
 
-    /// Replace each item with what `map` returns, such as a response struct for a model.
+    /// Replace each item with the value that `map` returns for it, such as a response struct for a
+    /// model.
     pub fn map<U>(self, map: impl FnMut(T) -> U) -> Paginator<U> {
         Paginator {
             items: self.items.into_iter().map(map).collect(),
@@ -252,66 +261,68 @@ impl<T> Paginator<T> {
         }
     }
 
-    /// The page number, starting at 1.
+    /// Return the page number, starting at 1.
     pub const fn current_page(&self) -> u64 {
         self.pages.current
     }
 
-    /// The number of the last page. With no items, it's 1.
+    /// Return the number of the last page. When there are no items, the last page is 1.
     pub fn last_page(&self) -> u64 {
         self.total.div_ceil(self.pages.per_page).max(1)
     }
 
-    /// The number of items a page holds.
+    /// Return the number of items that a page holds.
     pub const fn per_page(&self) -> u64 {
         self.pages.per_page
     }
 
-    /// The number of items across all pages.
+    /// Return the number of items across all pages.
     pub const fn total(&self) -> u64 {
         self.total
     }
 
-    /// Whether a page follows this one.
+    /// Return whether another page follows this one.
     pub fn has_more_pages(&self) -> bool {
         self.current_page() < self.last_page()
     }
 
-    /// The URL of page `page`.
+    /// Return the URL of page `page`.
     pub fn url(&self, page: u64) -> String {
         self.pages.url(page)
     }
 
-    /// The URL of the previous page, or `None` on the first page.
+    /// Return the URL of the previous page, or `None` on the first page.
     pub fn previous_page_url(&self) -> Option<String> {
         (self.current_page() > 1).then(|| self.url(self.current_page() - 1))
     }
 
-    /// The URL of the next page, or `None` on the last page.
+    /// Return the URL of the next page, or `None` on the last page.
     pub fn next_page_url(&self) -> Option<String> {
         self.has_more_pages().then(|| self.url(self.current_page() + 1))
     }
 
-    /// Keep the current request's query parameters, such as filters and sorting, in page URLs.
+    /// Keep the current request's query parameters, such as filters and sorting, in the page URLs.
     #[must_use]
     pub fn with_query_string(mut self) -> Self {
         self.pages.urls.with_query_string();
         self
     }
 
-    /// Add query parameters to page URLs, from key-value pairs such as `[("view", "grid")]`, or
-    /// from a struct, such as the request's filters. A `None` value adds nothing.
+    /// Add query parameters to the page URLs. Pass key-value pairs, such as `[("view", "grid")]`,
+    /// or a struct, such as the request's filters. A `None` value adds no parameter.
     ///
     /// ```
     /// use laravel::pagination::Paginator;
     ///
-    /// let page = Paginator::new(vec!["Taylor"], 30, 15, 1).appends([("view", Some("grid")), ("sort", None)]);
+    /// let page = Paginator::new(vec!["Taylor"], 30, 15, 1)
+    ///     .appends([("view", Some("grid")), ("sort", None)]);
+    ///
     /// assert_eq!(page.next_page_url().unwrap(), "/?view=grid&page=2");
     /// ```
     ///
     /// # Panics
-    /// Panics when `query` isn't pairs or a struct of single values, such as a field that holds a
-    /// struct or a list.
+    /// Panics when `query` isn't a list of pairs or a struct of single values. For example, a field
+    /// that holds a struct or a list panics.
     #[must_use]
     #[track_caller]
     pub fn appends(mut self, query: impl Serialize) -> Self {
@@ -319,14 +330,14 @@ impl<T> Paginator<T> {
         self
     }
 
-    /// Build page URLs from `path` instead of the request's URL, such as `/admin/users`.
+    /// Build the page URLs from `path`, such as `/admin/users`, instead of from the request's URL.
     #[must_use]
     pub fn with_path(mut self, path: impl Into<String>) -> Self {
         self.pages.urls.path = path.into();
         self
     }
 
-    /// Link to `count` pages on each side of the current page in `links`. The default is 3.
+    /// Set how many pages on each side of the current page `links` includes. The default is 3.
     #[must_use]
     pub const fn on_each_side(mut self, count: u64) -> Self {
         self.on_each_side = count;
@@ -386,17 +397,18 @@ impl<T> Paginator<T> {
 }
 
 impl<T> SimplePaginator<T> {
-    /// The items on this page.
+    /// Return the items on this page.
     pub fn items(&self) -> &[T] {
         &self.items
     }
 
-    /// The items on this page, by value.
+    /// Return the items on this page by value.
     pub fn into_items(self) -> Vec<T> {
         self.items
     }
 
-    /// Replace each item with what `map` returns, such as a response struct for a model.
+    /// Replace each item with the value that `map` returns for it, such as a response struct for a
+    /// model.
     pub fn map<U>(self, map: impl FnMut(T) -> U) -> SimplePaginator<U> {
         SimplePaginator {
             items: self.items.into_iter().map(map).collect(),
@@ -405,49 +417,49 @@ impl<T> SimplePaginator<T> {
         }
     }
 
-    /// The page number, starting at 1.
+    /// Return the page number, starting at 1.
     pub const fn current_page(&self) -> u64 {
         self.pages.current
     }
 
-    /// The number of items a page holds.
+    /// Return the number of items that a page holds.
     pub const fn per_page(&self) -> u64 {
         self.pages.per_page
     }
 
-    /// Whether a page follows this one.
+    /// Return whether another page follows this one.
     pub const fn has_more_pages(&self) -> bool {
         self.has_more
     }
 
-    /// The URL of page `page`.
+    /// Return the URL of page `page`.
     pub fn url(&self, page: u64) -> String {
         self.pages.url(page)
     }
 
-    /// The URL of the previous page, or `None` on the first page.
+    /// Return the URL of the previous page, or `None` on the first page.
     pub fn previous_page_url(&self) -> Option<String> {
         (self.current_page() > 1).then(|| self.url(self.current_page() - 1))
     }
 
-    /// The URL of the next page, or `None` on the last page.
+    /// Return the URL of the next page, or `None` on the last page.
     pub fn next_page_url(&self) -> Option<String> {
         self.has_more.then(|| self.url(self.current_page() + 1))
     }
 
-    /// Keep the current request's query parameters, such as filters and sorting, in page URLs.
+    /// Keep the current request's query parameters, such as filters and sorting, in the page URLs.
     #[must_use]
     pub fn with_query_string(mut self) -> Self {
         self.pages.urls.with_query_string();
         self
     }
 
-    /// Add query parameters to page URLs, from key-value pairs such as `[("view", "grid")]`, or
-    /// from a struct, such as the request's filters. A `None` value adds nothing.
+    /// Add query parameters to the page URLs. Pass key-value pairs, such as `[("view", "grid")]`,
+    /// or a struct, such as the request's filters. A `None` value adds no parameter.
     ///
     /// # Panics
-    /// Panics when `query` isn't pairs or a struct of single values, such as a field that holds a
-    /// struct or a list.
+    /// Panics when `query` isn't a list of pairs or a struct of single values. For example, a field
+    /// that holds a struct or a list panics.
     #[must_use]
     #[track_caller]
     pub fn appends(mut self, query: impl Serialize) -> Self {
@@ -455,7 +467,7 @@ impl<T> SimplePaginator<T> {
         self
     }
 
-    /// Build page URLs from `path` instead of the request's URL, such as `/admin/users`.
+    /// Build the page URLs from `path`, such as `/admin/users`, instead of from the request's URL.
     #[must_use]
     pub fn with_path(mut self, path: impl Into<String>) -> Self {
         self.pages.urls.path = path.into();
@@ -607,7 +619,8 @@ impl<T> ::inertia::ProvidesScrollMetadata for SimplePaginator<T> {
     }
 }
 
-/// A query's page, fetched when awaited. [`paginate`](crate::db::Builder::paginate),
+/// A page of a query, which the query fetches when you `.await` it.
+/// [`paginate`](crate::db::Builder::paginate),
 /// [`simple_paginate`](crate::db::Builder::simple_paginate), and
 /// [`cursor_paginate`](crate::db::Builder::cursor_paginate) return one.
 #[cfg(feature = "database")]
@@ -636,15 +649,16 @@ impl<P> fmt::Debug for Paginate<P> {
 
 #[cfg(feature = "database")]
 impl<T> Paginate<Paginator<T>> {
-    /// Fetch page `page` instead of the page the request asks for, such as one from a JSON body.
-    /// `None` fetches the page the request asks for.
+    /// Fetch page `page`, such as a page number from a JSON body, instead of the page that the
+    /// request asks for. Passing `None` fetches the page that the request asks for.
     pub fn page(mut self, page: impl Into<Option<u64>>) -> Self {
         self.requested = page.into().map(|page| page.to_string());
         self
     }
 
-    /// Read the page from the query parameter `name` instead of `page`, and put it there in page
-    /// URLs, so one page can show two paginated lists.
+    /// Read the page number from the query parameter `name` instead of `page`, and write it to
+    /// that parameter in the page URLs. With different names, one page may show two paginated
+    /// lists.
     pub fn page_name(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
         self
@@ -653,15 +667,16 @@ impl<T> Paginate<Paginator<T>> {
 
 #[cfg(feature = "database")]
 impl<T> Paginate<SimplePaginator<T>> {
-    /// Fetch page `page` instead of the page the request asks for, such as one from a JSON body.
-    /// `None` fetches the page the request asks for.
+    /// Fetch page `page`, such as a page number from a JSON body, instead of the page that the
+    /// request asks for. Passing `None` fetches the page that the request asks for.
     pub fn page(mut self, page: impl Into<Option<u64>>) -> Self {
         self.requested = page.into().map(|page| page.to_string());
         self
     }
 
-    /// Read the page from the query parameter `name` instead of `page`, and put it there in page
-    /// URLs, so one page can show two paginated lists.
+    /// Read the page number from the query parameter `name` instead of `page`, and write it to
+    /// that parameter in the page URLs. With different names, one page may show two paginated
+    /// lists.
     pub fn page_name(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
         self

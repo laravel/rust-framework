@@ -1,4 +1,5 @@
-//! One compiler from schema changes to DDL, with each dialect difference as a `match` on the driver.
+//! A compiler that turns schema changes into DDL. Each difference between dialects is a `match` on
+//! the driver.
 //!
 //! DDL can't bind parameters, so values in defaults, checks, and generated columns become SQL
 //! literals through [`Literal`].

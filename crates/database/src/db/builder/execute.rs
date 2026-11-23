@@ -1,4 +1,5 @@
-//! Running queries: retrieval, aggregates, streaming, and writes.
+//! The methods that run a query, which read rows, compute aggregates, stream results, and write
+//! rows.
 
 use std::panic::Location;
 use std::sync::Arc;
@@ -16,15 +17,18 @@ use crate::Result;
 use crate::db::sqlx::AssertSqlSafe;
 use crate::db::{AnyConnection, AnyQuery, AnyRow, Decode, Driver, FromRow, RowReader, read};
 
-/// The error when no row matched a query that needed one, such as [`Builder::sole`]. It responds
-/// with a 404.
+/// The error a query returns when it needs a row and no row matches, such as [`Builder::sole`].
+///
+/// When a handler returns this error, the response has status 404.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, crate::exceptions::Status)]
 #[error("No query results.")]
 #[status(404)]
 pub struct RecordNotFound;
 
-/// The error when several rows matched a query that needed exactly one, such as [`Builder::sole`].
-/// It responds with a 500.
+/// The error a query returns when it needs exactly one row and several rows match, such as
+/// [`Builder::sole`].
+///
+/// When a handler returns this error, the response has status 500.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, crate::exceptions::Status)]
 #[error("several records match the query")]
 #[status(500)]
@@ -63,7 +67,10 @@ impl Builder {
     /// use laravel::db::{self, col};
     ///
     /// #[derive(db::FromRow)]
-    /// struct User { id: i64, name: String }
+    /// struct User {
+    ///     id: i64,
+    ///     name: String,
+    /// }
     ///
     /// let users: Vec<User> = db::table("users").filter(col("active").eq(true)).get().await?;
     /// let names: Vec<String> = db::table("users").select(["name"]).get().await?;
@@ -71,7 +78,8 @@ impl Builder {
     /// ```
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or mapping errors.
+    /// Fails when the query's connection can't be resolved, when the query fails, or when a row
+    /// doesn't map into `T`.
     #[track_caller]
     pub fn get<T: FromRow>(&self) -> impl Future<Output = Result<Vec<T>>> + use<T> {
         let query = self.prepare(Statement::Select(&self.select));
@@ -81,14 +89,16 @@ impl Builder {
     /// Run the query and return the first row, or `None` when no row matches.
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or mapping errors.
+    /// Fails when the query's connection can't be resolved, when the query fails, or when a row
+    /// doesn't map into `T`.
     #[track_caller]
     pub fn first<T: FromRow>(&self) -> impl Future<Output = Result<Option<T>>> + use<T> {
         let query = self.prepare(Statement::Select(&self.limited(1)));
         async move { query.select_one_as::<T>().await }
     }
 
-    /// Run the query and return the row whose `id` column equals `id`, or `None`.
+    /// Run the query and return the row whose `id` column equals `id`, or `None` when no row has
+    /// that `id`.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -99,7 +109,8 @@ impl Builder {
     /// ```
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or mapping errors.
+    /// Fails when the query's connection can't be resolved, when the query fails, or when a row
+    /// doesn't map into `T`.
     #[track_caller]
     pub fn find<T: FromRow + Send + 'static>(&self, id: impl IntoExpr) -> BoxFuture<'static, Result<Option<T>>> {
         // A filter applies to a union's first query only...
@@ -116,9 +127,10 @@ impl Builder {
     /// Run the query and return the only matching row.
     ///
     /// # Errors
-    /// Fails with [`RecordNotFound`], a 404, when no row matches, and with [`MultipleRecordsFound`], a
-    /// 500, when several rows match. Match them with `error.is::<db::RecordNotFound>()`.
-    /// Also fails when the connection can't be resolved, or on query or mapping errors.
+    /// Fails with [`RecordNotFound`] when no row matches, which responds with a 404, and with
+    /// [`MultipleRecordsFound`] when several rows match, which responds with a 500. To tell them
+    /// apart, check `error.is::<db::RecordNotFound>()`. Also fails when the query's connection
+    /// can't be resolved, when the query fails, or when the row doesn't map into `T`.
     #[track_caller]
     pub fn sole<T: FromRow>(&self) -> impl Future<Output = Result<T>> + use<T> {
         let location = Location::caller();
@@ -134,19 +146,25 @@ impl Builder {
     }
 
     /// Run the query and return one column of the first row, or `None` when no row matches or the
-    /// value is NULL. When the query's select returns the column, such as an alias, the query keeps
-    /// its select.
+    /// value is NULL.
+    ///
+    /// If the query's select already returns `column`, such as under an alias, the query keeps
+    /// its select. Otherwise it selects only `column`.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
     /// use laravel::db::{self, col};
     ///
-    /// let email: Option<String> = db::table("users").filter(col("name").eq("Taylor")).value("email").await?;
+    /// let email: Option<String> = db::table("users")
+    ///     .filter(col("name").eq("Taylor"))
+    ///     .value("email")
+    ///     .await?;
     /// # Ok(()) }
     /// ```
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or decoding errors.
+    /// Fails when the query's connection can't be resolved, when the query fails, or when the value
+    /// doesn't decode into `T`.
     #[track_caller]
     pub fn value<T: Decode + Send + 'static>(&self, column: impl IntoColumn) -> BoxFuture<'static, Result<Option<T>>> {
         let values = self.clone().limit(1).pluck::<Option<T>>(column);
@@ -154,20 +172,30 @@ impl Builder {
     }
 
     /// Run the query and return one column of every row. Use `Option<T>` when the column can be
-    /// NULL. When the query's select returns the column, such as an alias, the query keeps its
-    /// select.
+    /// NULL.
+    ///
+    /// If the query's select already returns `column`, such as under an alias, the query keeps
+    /// its select. Otherwise it selects only `column`.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
     /// use laravel::db::{self, col};
     ///
-    /// let titles: Vec<String> = db::table("posts").filter(col("featured").eq(true)).pluck("title").await?;
-    /// let loud: Vec<String> = db::table("posts").select([db::raw!("upper(title)").alias("loud")]).pluck("loud").await?;
+    /// let titles: Vec<String> = db::table("posts")
+    ///     .filter(col("featured").eq(true))
+    ///     .pluck("title")
+    ///     .await?;
+    ///
+    /// let headlines: Vec<String> = db::table("posts")
+    ///     .select([db::raw!("upper(title)").alias("headline")])
+    ///     .pluck("headline")
+    ///     .await?;
     /// # Ok(()) }
     /// ```
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or decoding errors.
+    /// Fails when the query's connection can't be resolved, when the query fails, or when the value
+    /// doesn't decode into `T`.
     #[track_caller]
     pub fn pluck<T: Decode + Send + 'static>(&self, column: impl IntoColumn) -> BoxFuture<'static, Result<Vec<T>>> {
         let column = Selection::from(column.into_column());
@@ -194,10 +222,10 @@ impl Builder {
 }
 
 impl<M> Builder<M> {
-    /// Return whether any row matches.
+    /// Return whether any row matches the query.
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query errors.
+    /// Fails when the query's connection can't be resolved or when the query fails.
     #[track_caller]
     pub fn exists(&self) -> impl Future<Output = Result<bool>> + use<M> {
         let mut query = self.select.clone();
@@ -206,11 +234,11 @@ impl<M> Builder<M> {
         async move { Ok(query.scalar::<bool>().await?.unwrap_or(false)) }
     }
 
-    /// Return the number of matching rows. With `distinct`, grouping, unions, a limit, or an offset, it
-    /// counts the rows the query returns.
+    /// Return the number of matching rows. When the query has `distinct`, grouping, unions, a
+    /// limit, or an offset, `count` counts the rows that the query returns.
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query errors.
+    /// Fails when the query's connection can't be resolved or when the query fails.
     #[track_caller]
     pub fn count(&self) -> impl Future<Output = Result<u64>> + use<M> {
         let query = self.prepare(Statement::Select(&self.aggregate(Aggregate::Count, col("*"))));
@@ -220,7 +248,8 @@ impl<M> Builder<M> {
     /// Return the smallest value of a column, or `None` when no row matches.
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or decoding errors.
+    /// Fails when the query's connection can't be resolved, when the query fails, or when the value
+    /// doesn't decode into `T`.
     #[track_caller]
     pub fn min<T: Decode + Send + 'static>(&self, column: impl IntoColumn) -> BoxFuture<'static, Result<Option<T>>> {
         self.aggregate_value(Aggregate::Min, column.into_column())
@@ -229,26 +258,33 @@ impl<M> Builder<M> {
     /// Return the largest value of a column, or `None` when no row matches.
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or decoding errors.
+    /// Fails when the query's connection can't be resolved, when the query fails, or when the value
+    /// doesn't decode into `T`.
     #[track_caller]
     pub fn max<T: Decode + Send + 'static>(&self, column: impl IntoColumn) -> BoxFuture<'static, Result<Option<T>>> {
         self.aggregate_value(Aggregate::Max, column.into_column())
     }
 
-    /// Return the sum of a column, or `None` when no row matches. A sum of integers decodes into `i64` or
-    /// [`Decimal`](crate::numeric::Decimal) on every driver, though PostgreSQL and MySQL return it
-    /// as a decimal.
+    /// Return the sum of a column, or `None` when no row matches.
+    ///
+    /// A sum of integers decodes into `i64` or [`Decimal`](crate::numeric::Decimal) on every
+    /// driver, even though PostgreSQL and MySQL compute it as a decimal.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
-    /// use laravel::{db::{self, col}, numeric::Decimal};
+    /// use laravel::db::{self, col};
+    /// use laravel::numeric::Decimal;
     ///
-    /// let revenue: Option<Decimal> = db::table("orders").filter(col("status").eq("paid")).sum("total").await?;
+    /// let revenue: Option<Decimal> = db::table("orders")
+    ///     .filter(col("status").eq("paid"))
+    ///     .sum("total")
+    ///     .await?;
     /// # Ok(()) }
     /// ```
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or decoding errors.
+    /// Fails when the query's connection can't be resolved, when the query fails, or when the value
+    /// doesn't decode into `T`.
     #[track_caller]
     pub fn sum<T: Decode + Send + 'static>(&self, column: impl IntoColumn) -> BoxFuture<'static, Result<Option<T>>> {
         self.aggregate_value(Aggregate::Sum, column.into_column())
@@ -263,7 +299,7 @@ impl<M> Builder<M> {
     /// ```
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query errors.
+    /// Fails when the query's connection can't be resolved or when the query fails.
     #[track_caller]
     pub fn avg(&self, column: impl IntoColumn) -> BoxFuture<'static, Result<Option<f64>>> {
         self.aggregate_value(Aggregate::Avg, column.into_column())
@@ -305,7 +341,8 @@ impl<M> Builder<M> {
 
 /// Methods that map rows into a type the caller names.
 impl Builder {
-    /// Stream mapped rows from one query, without loading them all.
+    /// Stream the rows of one query, mapping each row into `T`, without loading every row into
+    /// memory.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -313,20 +350,26 @@ impl Builder {
     /// use laravel::stream::TryStreamExt;
     ///
     /// let mut emails = db::table("users").select(["email"]).cursor::<String>();
+    ///
     /// while let Some(email) = emails.try_next().await? {
     ///     println!("{email}");
     /// }
     /// # Ok(()) }
     /// ```
+    ///
+    /// # Errors
+    /// The stream yields an error when the query's connection can't be resolved, when the query
+    /// fails, or when a row doesn't map into `T`.
     #[track_caller]
     pub fn cursor<T: FromRow + Send + 'static>(&self) -> BoxStream<'static, Result<T>> {
         self.prepare(Statement::Select(&self.select)).cursor_as::<T>()
     }
 
-    /// Stream pages of `size` rows, fetched with a limit and an offset. The query needs an
-    /// `order_by`, so pages don't overlap. Each page is fetched when the stream is polled for it, so
-    /// the loop body runs between queries. When the body changes the rows the query matches, use
-    /// [`Self::chunk_by_id`] instead.
+    /// Stream pages of `size` rows, fetching each page with a limit and an offset.
+    ///
+    /// The query needs an `order_by` so that pages don't overlap. The stream fetches each page
+    /// only when you poll it for that page, so your loop body runs between the queries. If the
+    /// loop body changes which rows the query matches, use [`Self::chunk_by_id`] instead.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -342,8 +385,8 @@ impl Builder {
     /// ```
     ///
     /// # Errors
-    /// The stream's first item is an error, without a query, when the query has no `order_by` or
-    /// `size` is 0. The stream ends after the first query or mapping error.
+    /// When the query has no `order_by` or `size` is 0, the stream's first item is an error and
+    /// no query runs. The stream ends after the first error from a query or from mapping a row.
     #[track_caller]
     pub fn chunk<T: FromRow + Send + 'static>(&self, size: u64) -> BoxStream<'static, Result<Vec<T>>> {
         let execution = self.execution();
@@ -381,10 +424,13 @@ impl Builder {
         })
     }
 
-    /// Stream pages of `size` rows ordered by an integer key column, each starting after the last
-    /// key of the previous page. Pages stay correct when the loop body updates or deletes rows.
-    /// Pass the column name for ascending keys, or `col("id").desc()` for descending ones. The
-    /// selected columns must include the key, and this replaces the query's ordering.
+    /// Stream pages of `size` rows ordered by an integer key column. Each page starts after the
+    /// last key of the previous page, so the pages stay correct when the loop body updates or
+    /// deletes rows.
+    ///
+    /// Pass the column name for ascending keys, or `col("id").desc()` for descending keys. The
+    /// selected columns must include the key column, and `chunk_by_id` replaces the query's
+    /// ordering.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -392,19 +438,29 @@ impl Builder {
     /// use laravel::stream::TryStreamExt;
     ///
     /// #[derive(db::FromRow)]
-    /// struct User { id: i64 }
+    /// struct User {
+    ///     id: i64,
+    /// }
     ///
-    /// let mut pages = db::table("users").filter(col("active").eq(false)).chunk_by_id::<User>(100, "id");
+    /// let mut pages = db::table("users")
+    ///     .filter(col("active").eq(false))
+    ///     .chunk_by_id::<User>(100, "id");
+    ///
     /// while let Some(users) = pages.try_next().await? {
     ///     let ids: Vec<i64> = users.iter().map(|user| user.id).collect();
-    ///     db::table("users").filter(col("id").is_in(&ids)).update(values! { archived: true }).await?;
+    ///
+    ///     db::table("users")
+    ///         .filter(col("id").is_in(&ids))
+    ///         .update(values! { archived: true })
+    ///         .await?;
     /// }
     /// # Ok(()) }
     /// ```
     ///
     /// # Errors
-    /// The stream's first item is an error, without a query, when `size` is 0 or the key isn't a
-    /// column name. The stream ends after the first query, key decoding, or mapping error.
+    /// When `size` is 0 or the key isn't a column name, the stream's first item is an error and no
+    /// query runs. The stream ends after the first error from a query, from decoding a key, or
+    /// from mapping a row.
     #[track_caller]
     pub fn chunk_by_id<T: FromRow + Send + 'static>(
         &self,
@@ -473,8 +529,10 @@ impl Builder {
         })
     }
 
-    /// Stream rows one at a time, fetched in pages of `size` like [`Self::chunk_by_id`], with the
-    /// same key rules: a column name for ascending keys, or `col("id").desc()` for descending ones.
+    /// Stream rows one at a time, fetching them in pages of `size` as [`Self::chunk_by_id`] does.
+    ///
+    /// The key follows the same rules. Pass a column name for ascending keys, or
+    /// `col("id").desc()` for descending keys.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -482,7 +540,10 @@ impl Builder {
     /// use laravel::stream::TryStreamExt;
     ///
     /// #[derive(db::FromRow)]
-    /// struct User { id: i64, email: String }
+    /// struct User {
+    ///     id: i64,
+    ///     email: String,
+    /// }
     ///
     /// let mut newest_first = db::table("users").lazy_by_id::<User>(500, col("id").desc());
     /// while let Some(user) = newest_first.try_next().await? {
@@ -492,7 +553,7 @@ impl Builder {
     /// ```
     ///
     /// # Errors
-    /// Fails as [`Self::chunk_by_id`] does.
+    /// The stream yields the same errors as [`Self::chunk_by_id`].
     #[track_caller]
     pub fn lazy_by_id<T: FromRow + Send + 'static>(
         &self,
@@ -510,8 +571,8 @@ impl Builder {
     }
 }
 
-/// Writes of plain rows, which only `db::table` queries take. A model writes rows with its own
-/// typed functions, such as `Post::insert` and `Post::upsert`.
+/// Methods that write plain rows, which only `db::table` queries have. A model writes rows with
+/// its own typed functions, such as `Post::insert` and `Post::upsert`.
 impl Builder {
     /// Insert one row, or several rows from an array or a `Vec`, and return the number of rows
     /// inserted. Inserting no rows runs no query.
@@ -528,7 +589,7 @@ impl Builder {
     /// ```
     ///
     /// # Errors
-    /// Fails when rows have different columns, or on query errors.
+    /// Fails when the rows have different columns or when the query fails.
     #[track_caller]
     pub fn insert<R: IntoRows>(&self, rows: R) -> impl Future<Output = Result<u64>> + use<R> {
         self.insert_rows(&rows.into_rows(), Conflict::Fail)
@@ -538,16 +599,18 @@ impl Builder {
     /// rows inserted.
     ///
     /// # Errors
-    /// Fails when rows have different columns, or on query errors.
+    /// Fails when the rows have different columns or when the query fails.
     #[track_caller]
     pub fn insert_or_ignore<R: IntoRows>(&self, rows: R) -> impl Future<Output = Result<u64>> + use<R> {
         self.insert_rows(&rows.into_rows(), Conflict::Ignore)
     }
 
-    /// Insert rows, and update the rows that conflict on the `unique_by` columns instead.
-    /// `updates` lists the columns to copy from the incoming row, or is a [`Values`] map that can
-    /// use [`excluded`](crate::db::excluded) for the incoming value. Returns the driver's affected
-    /// row count, which counts an updated row twice on MySQL.
+    /// Insert rows, and update the existing rows that conflict with them on the `unique_by`
+    /// columns instead.
+    ///
+    /// `updates` is either a list of the columns to copy from the incoming row, or a [`Values`]
+    /// map that may use [`excluded`](crate::db::excluded) to read the incoming value. `upsert`
+    /// returns the driver's count of affected rows, and MySQL counts each updated row twice.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -566,13 +629,13 @@ impl Builder {
     /// # Ok(()) }
     /// ```
     ///
-    /// MySQL updates rows that conflict on any unique index, whatever `unique_by` says, and needs
-    /// version 8.0.19 or later. PostgreSQL and SQLite need a unique index on exactly the `unique_by`
-    /// columns.
+    /// MySQL updates the rows that conflict on any unique index, whatever `unique_by` names, and
+    /// needs version 8.0.19 or later. PostgreSQL and SQLite need a unique index on exactly the
+    /// `unique_by` columns.
     ///
     /// # Errors
-    /// Fails when `unique_by` or `updates` is empty, when rows have different columns, or on query
-    /// errors.
+    /// Fails when `unique_by` or `updates` is empty, when the rows have different columns, or when
+    /// the query fails.
     #[track_caller]
     pub fn upsert<R, K, U>(&self, rows: R, unique_by: K, updates: U) -> impl Future<Output = Result<u64>> + use<R, K, U>
     where
@@ -614,21 +677,28 @@ impl Builder {
         }
     }
 
-    /// Insert the rows that `query` returns, and return the number of rows inserted. `columns`
-    /// names the columns to fill, in the order `query` selects them. With no columns, the selected
-    /// columns fill the table's columns in order. `query` runs on this query's connection.
+    /// Insert the rows that `query` returns, and return the number of rows inserted.
+    ///
+    /// `columns` names the columns to fill, in the order that `query` selects them. If `columns` is
+    /// empty, the selected values fill the table's columns in order. `query` runs on this query's
+    /// connection.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
     /// use laravel::db::{self, col};
     ///
-    /// let inactive = db::table("users").select(["id", "email"]).filter(col("active").eq(false));
-    /// let archived = db::table("archived_users").insert_using(["user_id", "email"], inactive).await?;
+    /// let inactive = db::table("users")
+    ///     .select(["id", "email"])
+    ///     .filter(col("active").eq(false));
+    ///
+    /// let archived = db::table("archived_users")
+    ///     .insert_using(["user_id", "email"], inactive)
+    ///     .await?;
     /// # Ok(()) }
     /// ```
     ///
     /// # Errors
-    /// Fails when a column isn't a plain column name, or on query errors.
+    /// Fails when a column isn't a plain column name or when the query fails.
     #[track_caller]
     #[expect(
         clippy::needless_pass_by_value,
@@ -647,20 +717,23 @@ impl Builder {
         async move { Ok(query.insert().await?.rows_affected()) }
     }
 
-    /// Insert one row and return the value of its integer key column, `column`. PostgreSQL and
-    /// SQLite return it with `returning`, and MySQL and MariaDB report the row's auto-increment
-    /// value.
+    /// Insert one row and return the value of its integer key column, `column`.
+    ///
+    /// On PostgreSQL and SQLite, the insert reads the key with `returning`. On MySQL and MariaDB,
+    /// it reads the row's auto-increment value.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
     /// use laravel::db::{self, values};
     ///
-    /// let id = db::table("users").insert_get_id(values! { name: "Taylor", email: "taylor@example.com" }, "id").await?;
+    /// let id = db::table("users")
+    ///     .insert_get_id(values! { name: "Taylor", email: "taylor@example.com" }, "id")
+    ///     .await?;
     /// # Ok(()) }
     /// ```
     ///
     /// # Errors
-    /// Fails when the insert returns no key, or on query errors.
+    /// Fails when the insert returns no key or when the query fails.
     #[track_caller]
     #[expect(
         clippy::needless_pass_by_value,
@@ -683,9 +756,11 @@ impl Builder {
         }
     }
 
-    /// Update the rows that match `attributes` with `values`, or insert `attributes` and `values`
-    /// together as a new row when none match. This checks, then writes, so concurrent callers can
-    /// both insert. Use [`Self::upsert`] for an atomic write.
+    /// Update the rows that match `attributes` with `values`. If no row matches, insert
+    /// `attributes` and `values` together as a new row.
+    ///
+    /// `update_or_insert` checks for a match and then writes in a separate query, so two
+    /// concurrent callers may both insert a row. Use [`Self::upsert`] for an atomic write.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -698,7 +773,7 @@ impl Builder {
     /// ```
     ///
     /// # Errors
-    /// Fails like [`Self::update`] and [`Self::insert`].
+    /// Fails in the same cases as [`Self::update`] and [`Self::insert`].
     #[track_caller]
     pub fn update_or_insert(&self, attributes: Values, values: Values) -> impl Future<Output = Result<()>> + use<> {
         let execution = self.execution();
@@ -793,11 +868,11 @@ impl<M> Builder<M> {
         async move { query.delete().await }
     }
 
-    /// Delete every row of the table and reset its auto-increment counter. On PostgreSQL this
-    /// also truncates tables with foreign keys to it.
+    /// Delete every row of the table and reset its auto-increment counter. On PostgreSQL,
+    /// `truncate` also truncates the tables whose foreign keys reference this table.
     ///
     /// # Errors
-    /// Fails when the query's source isn't a table, or on query errors.
+    /// Fails when the query's source isn't a table or when the query fails.
     #[track_caller]
     pub fn truncate(&self) -> impl Future<Output = Result<()>> + use<M> {
         let execution = self.execution();
@@ -836,8 +911,8 @@ impl<M> Builder<M> {
         }
     }
 
-    /// Return the SQL and bindings this query runs as a select on its connection, for debugging and
-    /// tests.
+    /// Return the SQL and bindings that this query runs as a select on its connection, for
+    /// debugging and tests.
     ///
     /// ```
     /// # #[cfg(feature = "database-sqlite")]
@@ -845,9 +920,13 @@ impl<M> Builder<M> {
     /// use laravel::config::database::{ConnectionConfig, Database};
     /// use laravel::db::{DatabaseManager, Value, col};
     ///
-    /// let connection = DatabaseManager::new(&Database::default(), "/tmp").connect(ConnectionConfig::new("sqlite::memory:"))?;
+    /// let connection = DatabaseManager::new(&Database::default(), "/tmp")
+    ///     .connect(ConnectionConfig::new("sqlite::memory:"))?;
+    ///
     /// let sql = connection.table("users").filter(col("votes").gt(100)).to_sql()?;
+    ///
     /// assert_eq!(sql.text(), "select * from `users` where `votes` > ?");
+    ///
     /// let votes: Value = 100.into();
     /// assert_eq!(sql.bindings(), [votes]);
     /// # Ok(()) }
@@ -856,7 +935,7 @@ impl<M> Builder<M> {
     /// ```
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved or the query can't compile.
+    /// Fails when the query's connection can't be resolved or when the query can't compile.
     #[track_caller]
     pub fn to_sql(&self) -> Result<Sql> {
         let location = Location::caller();
@@ -865,8 +944,10 @@ impl<M> Builder<M> {
     }
 
     /// Return the compiled select as a raw query, for reading [`AnyRow`]s or setting [`AnyQuery`]
-    /// options. When the connection can't be resolved or the query can't compile, the returned
-    /// query returns that error when it runs.
+    /// options.
+    ///
+    /// If the connection can't be resolved or the query can't compile, the returned query fails
+    /// with that error when it runs.
     #[track_caller]
     pub fn into_query(self) -> AnyQuery<'static> {
         self.prepare(Statement::Select(&self.select))
@@ -949,7 +1030,7 @@ impl<M> Builder<M> {
     }
 }
 
-/// One row or several, for [`Builder::insert`] and [`Builder::upsert`].
+/// One row or several rows, for [`Builder::insert`] and [`Builder::upsert`].
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be the rows of an insert",
     label = "expected one row or a list of rows",
@@ -978,8 +1059,8 @@ impl IntoRows for Vec<Values> {
     }
 }
 
-/// What [`Builder::upsert`] sets on a conflicting row: column names, each copied from the incoming
-/// row, or a [`Values`] map.
+/// The values that [`Builder::upsert`] sets on a conflicting row. These are either column names,
+/// whose values it copies from the incoming row, or a [`Values`] map.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be the updates of an upsert",
     label = "expected column names or values",
@@ -1010,11 +1091,14 @@ impl IntoUpdates for Values {
     }
 }
 
-/// Writes that name columns by string. A model query takes typed columns instead, through its own
-/// `update`, `increment`, and `decrement`, and string-keyed values through `update_values`.
+/// Methods that write columns named by strings. A model query takes typed columns instead, through
+/// its own `update`, `increment`, and `decrement`, and takes string-keyed values through
+/// `update_values`.
 impl Builder {
-    /// Update matching rows and return how many changed. Values are expressions, so
-    /// `col("votes") + 1` increments, and a JSON path key sets one key of a JSON column.
+    /// Update the matching rows and return how many rows changed.
+    ///
+    /// Each value is an expression, so `col("votes") + 1` increments the column. A JSON path key,
+    /// such as `"options->theme"`, sets one key of a JSON column.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -1029,35 +1113,35 @@ impl Builder {
     ///
     /// # Errors
     /// Fails when `values` is empty, when the query has joins, a `having`, a union, an ordering, a
-    /// limit, or an offset, or on query errors.
+    /// limit, or an offset, or when the query fails.
     #[track_caller]
     pub fn update(&self, values: Values) -> impl Future<Output = Result<u64>> + use<> {
         self.update_rows(values)
     }
 
-    /// Add `amount` to a column of matching rows, and return how many changed.
+    /// Add `amount` to a column of the matching rows, and return how many rows changed.
     ///
     /// # Errors
-    /// Fails like [`Self::update`].
+    /// Fails in the same cases as [`Self::update`].
     #[track_caller]
     pub fn increment<A: IntoExpr>(&self, column: &str, amount: A) -> impl Future<Output = Result<u64>> + use<A> {
         self.update(Values::new().set(column, col(column) + amount))
     }
 
-    /// Subtract `amount` from a column of matching rows, and return how many changed.
+    /// Subtract `amount` from a column of the matching rows, and return how many rows changed.
     ///
     /// # Errors
-    /// Fails like [`Self::update`].
+    /// Fails in the same cases as [`Self::update`].
     #[track_caller]
     pub fn decrement<A: IntoExpr>(&self, column: &str, amount: A) -> impl Future<Output = Result<u64>> + use<A> {
         self.update(Values::new().set(column, col(column) - amount))
     }
 
-    /// Delete matching rows and return how many were deleted.
+    /// Delete the matching rows and return how many rows were deleted.
     ///
     /// # Errors
-    /// Fails when the query has joins, a `having`, a union, an ordering, a limit, or an offset, or on
-    /// query errors.
+    /// Fails when the query has joins, a `having`, a union, an ordering, a limit, or an offset, or
+    /// when the query fails.
     #[track_caller]
     pub fn delete(&self) -> impl Future<Output = Result<u64>> + use<> {
         self.delete_rows()

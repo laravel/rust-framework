@@ -1,6 +1,6 @@
-//! Changes SQLite can't make with `alter table`. SQLite keeps each table's and index's
-//! definition as the SQL that created it, so these read that SQL, edit it, and recreate the table
-//! or index from it.
+//! The changes that SQLite can't make with `alter table`. SQLite keeps the definition of each
+//! table and index as the SQL that created it, so these changes read that SQL, edit it, and
+//! recreate the table or index from it.
 
 use std::panic::Location;
 

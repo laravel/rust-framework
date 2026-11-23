@@ -1,6 +1,7 @@
-//! The parts of a query that only a model's query has: the relations to load into the models it returns, the
-//! columns a create through it sets, and the timestamp columns its writes set. The model layer fills them in, and
-//! a query from [`db::table`](crate::db::table) leaves them empty.
+//! The parts of a query that only a model's query has. These are the relations it loads into the
+//! models it returns, the columns that a create through it sets, and the timestamp columns that
+//! its writes set. The model layer fills them in, and a query from
+//! [`db::table`](crate::db::table) leaves them empty.
 
 use std::any::Any;
 use std::fmt;

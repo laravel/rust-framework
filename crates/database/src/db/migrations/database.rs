@@ -1,4 +1,4 @@
-//! Dropping every table and view in a database, for `migrate:fresh`.
+//! Drops every table and view in a database, for `migrate:fresh`.
 
 use crate::Result;
 #[cfg(any(feature = "database-mysql", feature = "database-sqlite"))]

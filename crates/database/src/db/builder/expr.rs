@@ -1,4 +1,4 @@
-//! Columns, values, and conditions as values that queries take.
+//! The columns, values, expressions, and conditions that you pass to a query.
 
 use std::any::Any;
 use std::str::FromStr;
@@ -9,11 +9,11 @@ use crate::db::Value;
 use crate::db::identifier::TableName;
 use crate::db::sqlx::{SqlSafeStr, SqlStr};
 
-/// A column by name: `col("email")`, `col("users.email")`, `col("users.*")`, or a JSON path such
-/// as `col("options->theme")` or `col("options->languages[0]")`.
+/// Name a column, such as `col("email")`, `col("users.email")`, or `col("users.*")`, or a path
+/// into a JSON column, such as `col("options->theme")` or `col("options->languages[0]")`.
 ///
-/// Names are always quoted, so a name can never run as SQL. JSON path keys may contain only
-/// letters, digits, `_`, and `-`. A query with any other key returns an error when it runs.
+/// The query always quotes column names, so a name never runs as SQL. JSON path keys may contain
+/// only letters, digits, `_`, and `-`. A query with any other key fails when it runs.
 ///
 /// ```
 /// use laravel::db::col;
@@ -26,21 +26,27 @@ pub fn col(name: impl AsRef<str>) -> Expr {
     Target::parse(name.as_ref()).into()
 }
 
-/// A value or a subquery as an expression, so it can be the left side of a comparison.
+/// Turn a value or a subquery into an expression, so that it may be the left side of a
+/// comparison.
 ///
 /// ```
 /// use laravel::db::{self, col};
 ///
-/// let plan = db::table("plans").select(["name"]).filter(col("plans.id").eq(col("users.plan_id")));
+/// let plan = db::table("plans")
+///     .select(["name"])
+///     .filter(col("plans.id").eq(col("users.plan_id")));
+///
 /// let pro_users = db::table("users").filter(db::expr(plan).eq("Pro"));
-/// let in_range = db::table("products").filter(db::expr(100).between(col("min_price"), col("max_price")));
+///
+/// let in_range = db::table("products")
+///     .filter(db::expr(100).between(col("min_price"), col("max_price")));
 /// ```
 pub fn expr(value: impl IntoExpr) -> Expr {
     value.into_expr()
 }
 
-/// An embedding as a vector value, to store in a vector column. It runs on PostgreSQL with the
-/// pgvector extension and on MariaDB 11.7 or later.
+/// Turn an embedding into a vector value that you may store in a vector column. Vector values work
+/// on PostgreSQL with the pgvector extension and on MariaDB 11.7 or later.
 ///
 /// ```
 /// use laravel::db::{self, values};
@@ -55,17 +61,26 @@ pub fn vector(embedding: &[f32]) -> Expr {
     Expr(ExprKind::Vector(embedding.into()))
 }
 
-/// An embedding stored in a vector column. It decodes from a row and writes as a value, and it
-/// derefs to its components, so the vector search methods take it as an embedding.
+/// An embedding stored in a vector column.
+///
+/// A `Vector` decodes from a row and writes as a value. It derefs to its components, so you may
+/// pass it to the vector search methods as an embedding.
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
 /// use laravel::db::{self, Vector, col, values};
 ///
-/// let embedding: Option<Vector> = db::table("documents").filter(col("id").eq(1)).value("embedding").await?;
+/// let embedding: Option<Vector> = db::table("documents")
+///     .filter(col("id").eq(1))
+///     .value("embedding")
+///     .await?;
+///
 /// if let Some(embedding) = embedding {
 ///     let similar = db::table("documents").similar_to("embedding", &embedding, 0.8).limit(5);
-///     db::table("drafts").insert(values! { title: "Copy", embedding: embedding }).await?;
+///
+///     db::table("drafts")
+///         .insert(values! { title: "Copy", embedding: embedding })
+///         .await?;
 /// }
 /// # Ok(()) }
 /// ```
@@ -110,7 +125,7 @@ impl IntoExpr for &Vector {
     }
 }
 
-/// `None` is SQL `null`, so a nullable vector writes the value or NULL.
+/// `None` writes SQL `null`, so an optional vector writes either the vector or NULL.
 impl IntoExpr for Option<Vector> {
     fn into_expr(self) -> Expr {
         self.map(Expr::from).into_expr()
@@ -123,7 +138,8 @@ impl IntoExpr for &Option<Vector> {
     }
 }
 
-/// A random number for each row, to sort rows in random order: `order_by(db::random())`.
+/// Return a random number for each row, which sorts the rows in random order when you pass it to
+/// `order_by`.
 ///
 /// ```
 /// use laravel::db;
@@ -134,11 +150,14 @@ pub fn random() -> Expr {
     Expr(ExprKind::Random)
 }
 
-/// A full-text search of `columns` for `terms`, as a condition for `filter`. The columns need a
-/// full-text index. PostgreSQL, MySQL, and MariaDB run it, each with its own index and matching
-/// rules, and a query with a search fails on SQLite. Without the index, PostgreSQL reads every row,
-/// and MySQL fails with error 1191.
-/// Filtering doesn't order the rows. Pass the search to `order_by` for the most relevant first.
+/// Search `columns` for `terms` with a full-text search, as a condition for `filter`.
+///
+/// The columns need a full-text index. PostgreSQL, MySQL, and MariaDB run the search, each with
+/// its own index and matching rules, and a query with a search fails on SQLite. Without the index,
+/// PostgreSQL reads every row and MySQL fails with error 1191.
+///
+/// Filtering by a search doesn't order the rows. To put the most relevant rows first, also pass
+/// the search to `order_by`.
 ///
 /// ```
 /// use laravel::db;
@@ -156,7 +175,8 @@ pub fn search(columns: impl IntoIterator<Item: IntoColumn>, terms: impl Into<Str
     }
 }
 
-/// A full-text search from [`search`]. Its methods choose how the database reads the terms.
+/// A full-text search that [`search`] returns. Its methods choose how the database reads the
+/// terms.
 #[derive(Clone, Debug)]
 #[must_use]
 pub struct Search {
@@ -178,9 +198,11 @@ pub(crate) enum SearchMode {
 }
 
 impl Search {
-    /// The PostgreSQL text search configuration that splits the columns and the terms into words,
-    /// `english` unless you set one. It can contain only letters, digits, and `_`. MySQL uses the
-    /// full-text index's parser instead and ignores this.
+    /// Set the PostgreSQL text search configuration, which splits the columns and the terms into
+    /// words. The default is `english`.
+    ///
+    /// The name may contain only letters, digits, and `_`. MySQL ignores the configuration and
+    /// uses the full-text index's parser instead.
     pub fn language(mut self, language: impl Into<String>) -> Self {
         self.language = Some(language.into());
         self
@@ -192,27 +214,31 @@ impl Search {
         self.mode(SearchMode::Phrase)
     }
 
-    /// On PostgreSQL, read the terms as a search engine does: quotes for a phrase, `or` between
-    /// alternatives, and `-` before a word to exclude. The query fails on MySQL.
+    /// On PostgreSQL, read the terms as a web search engine does. Quotes mark a phrase, `or` joins
+    /// alternatives, and `-` before a word excludes it. The query fails on MySQL.
     pub fn websearch(self) -> Self {
         self.mode(SearchMode::Websearch)
     }
 
-    /// On MySQL, read the terms in boolean mode: `+` before a required word, `-` before an excluded
-    /// one, and `*` after a prefix. The query fails on PostgreSQL.
+    /// On MySQL, read the terms in boolean mode. A `+` before a word requires it, a `-` before a
+    /// word excludes it, and a `*` after a word matches it as a prefix. The query fails on
+    /// PostgreSQL.
     pub fn boolean(self) -> Self {
         self.mode(SearchMode::Boolean)
     }
 
-    /// On MySQL, search again with words from the best matches added, which finds related rows. The
-    /// query fails on PostgreSQL.
+    /// On MySQL, run the search a second time with words added from the best matches, which finds
+    /// related rows. The query fails on PostgreSQL.
     pub fn expanded(self) -> Self {
         self.mode(SearchMode::Expanded)
     }
 
-    /// How well each row matches, as a number to select or order by. Higher is more relevant.
-    /// PostgreSQL scores with `ts_rank`, and MySQL with `match .. against`. Ordering by the
-    /// search itself, as in `order_by(search)`, orders by this score, most relevant first.
+    /// Return how well each row matches, as a number that you may select or order by. A higher
+    /// number means a more relevant row.
+    ///
+    /// PostgreSQL computes the score with `ts_rank`, and MySQL with `match .. against`. Ordering
+    /// by the search itself, as in `order_by(search)`, orders by this score with the most relevant
+    /// rows first.
     ///
     /// ```
     /// use laravel::db;
@@ -240,7 +266,7 @@ impl From<Search> for Condition {
     }
 }
 
-/// The most relevant rows first. See [`Search::relevance`].
+/// Order by the search's [relevance](Search::relevance), with the most relevant rows first.
 impl From<Search> for Order {
     fn from(search: Search) -> Self {
         search.relevance().desc()
@@ -277,19 +303,20 @@ impl IntoCondition for Search {
     }
 }
 
-/// True when the query returns at least one row.
+/// Return a condition that holds when `query` returns at least one row.
 ///
 /// ```
 /// use laravel::db::{self, col};
 ///
-/// let has_orders = db::exists(db::table("orders").filter(col("orders.user_id").eq(col("users.id"))));
+/// let orders = db::table("orders").filter(col("orders.user_id").eq(col("users.id")));
+/// let customers = db::table("users").filter(db::exists(orders));
 /// ```
 pub fn exists<M>(query: Builder<M>) -> Condition {
     Condition(ConditionKind::Exists(Arc::new(query.select)))
 }
 
-/// True when any of the conditions holds. `None` items are skipped, and a list with no conditions
-/// matches no rows.
+/// Return a condition that holds when any of `conditions` holds. It skips `None` items, and a list
+/// with no conditions matches no rows.
 ///
 /// ```
 /// use laravel::db::{self, col};
@@ -306,8 +333,8 @@ pub fn any(conditions: impl IntoIterator<Item: IntoCondition>) -> Condition {
         })
 }
 
-/// True when every condition holds. `None` items are skipped, and a list with no conditions
-/// matches every row.
+/// Return a condition that holds when every one of `conditions` holds. It skips `None` items, and
+/// a list with no conditions matches every row.
 ///
 /// ```
 /// use laravel::db::{self, col};
@@ -321,7 +348,8 @@ pub fn all(conditions: impl IntoIterator<Item: IntoCondition>) -> Condition {
         .fold(Condition::always(), |all, condition| all & condition)
 }
 
-/// The incoming row's value of `column`, for the updates of an upsert.
+/// Read the incoming row's value of `column` in the updates of an
+/// [`upsert`](Builder::upsert).
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
@@ -539,11 +567,12 @@ fn parse_json_segment(segment: &str) -> Vec<JsonKey> {
     keys
 }
 
-/// A column, a bound value, arithmetic, a function, an aggregate, a subquery, or raw SQL.
+/// A SQL expression, which may be a column, a bound value, arithmetic, a function, an aggregate,
+/// a subquery, or raw SQL.
 ///
-/// Build one with [`col`], [`expr`], [`db::raw!`](crate::db::raw), or arithmetic on another
-/// expression, such as `col("votes") + 1`. Compare it with methods such as [`Expr::eq`] to get a
-/// [`Condition`].
+/// Build an expression with [`col`], [`expr`], [`db::raw!`](crate::db::raw), or arithmetic on
+/// another expression, such as `col("votes") + 1`. Compare it with methods such as [`Expr::eq`]
+/// to get a [`Condition`].
 #[derive(Clone, Debug)]
 pub struct Expr(pub(crate) ExprKind);
 
@@ -654,32 +683,34 @@ impl Expr {
         }
     }
 
-    /// `=`. Comparing with a NULL value, such as `None::<i64>`, matches rows where this is NULL.
+    /// Compare with `=`, which holds when this expression equals `other`. Comparing with a NULL
+    /// value, such as `None::<i64>`, matches the rows where this expression is NULL.
     pub fn eq(self, other: impl IntoExpr) -> Condition {
         self.compare(Comparison::Eq, other)
     }
 
-    /// `<>`. Comparing with a NULL value, such as `None::<i64>`, matches rows where this isn't NULL.
+    /// Compare with `<>`, which holds when this expression doesn't equal `other`. Comparing with a
+    /// NULL value, such as `None::<i64>`, matches the rows where this expression isn't NULL.
     pub fn ne(self, other: impl IntoExpr) -> Condition {
         self.compare(Comparison::Ne, other)
     }
 
-    /// `<`.
+    /// Compare with `<`, which holds when this expression is less than `other`.
     pub fn lt(self, other: impl IntoExpr) -> Condition {
         self.compare(Comparison::Lt, other)
     }
 
-    /// `<=`.
+    /// Compare with `<=`, which holds when this expression is less than or equal to `other`.
     pub fn le(self, other: impl IntoExpr) -> Condition {
         self.compare(Comparison::Le, other)
     }
 
-    /// `>`.
+    /// Compare with `>`, which holds when this expression is greater than `other`.
     pub fn gt(self, other: impl IntoExpr) -> Condition {
         self.compare(Comparison::Gt, other)
     }
 
-    /// `>=`.
+    /// Compare with `>=`, which holds when this expression is greater than or equal to `other`.
     pub fn ge(self, other: impl IntoExpr) -> Condition {
         self.compare(Comparison::Ge, other)
     }
@@ -695,8 +726,8 @@ impl Expr {
         }
     }
 
-    /// `in (...)` with a list of values, such as `[1, 2]` or `&ids`, or with a query.
-    /// An empty list matches no rows.
+    /// Check with `in (...)` that this expression is in a list of values, such as `[1, 2]` or
+    /// `&ids`, or in the rows of a query. An empty list matches no rows.
     ///
     /// ```
     /// use laravel::db::{self, col};
@@ -709,34 +740,43 @@ impl Expr {
         list.__in(self)
     }
 
-    /// `is null`. Negate it with `!` for `is not null`.
+    /// Check with `is null` that this expression is NULL. Negate the condition with `!` for
+    /// `is not null`.
     pub fn is_null(self) -> Condition {
         Condition(ConditionKind::Null(self))
     }
 
-    /// True when this and `other` differ, with NULL as a value of its own: NULL is distinct from every
-    /// value, and not from NULL. Negate it with `!` for an equality that matches NULL to NULL. It
-    /// compiles to `is distinct from` on PostgreSQL, `is not` on SQLite, and `<=>` on MySQL.
+    /// Return a condition that holds when this expression and `other` differ, treating NULL as a
+    /// value of its own.
+    ///
+    /// NULL is distinct from every other value, and not distinct from NULL. Negate the condition
+    /// with `!` for an equality that matches NULL to NULL. It compiles to `is distinct from` on
+    /// PostgreSQL, `is not` on SQLite, and `<=>` on MySQL.
     ///
     /// ```
     /// use laravel::db::{self, col};
     ///
     /// let manager_id: Option<i64> = None;
     /// let changed = db::table("teams").filter(col("manager_id").is_distinct_from(manager_id));
-    /// let same_parent = db::table("folders").filter(!col("parent_id").is_distinct_from(col("origin_parent_id")));
+    ///
+    /// let same_parent = db::table("folders")
+    ///     .filter(!col("parent_id").is_distinct_from(col("origin_parent_id")));
     /// ```
     pub fn is_distinct_from(self, other: impl IntoExpr) -> Condition {
         Condition(ConditionKind::Distinct(self, other.into_expr()))
     }
 
-    /// `between low and high`. The bounds are expressions, so they can be columns.
+    /// Check with `between low and high` that this expression lies between the two bounds,
+    /// inclusive. The bounds are expressions, so they may be columns.
     pub fn between(self, low: impl IntoExpr, high: impl IntoExpr) -> Condition {
         Condition(ConditionKind::Between(self, low.into_expr(), high.into_expr()))
     }
 
-    /// A `like` match, such as `col("name").like("%taylor%")`. PostgreSQL compares the column as
-    /// text with `ilike`, so the match ignores case. MySQL and SQLite use `like`, which ignores
-    /// case with MySQL's default collations and for ASCII letters on SQLite.
+    /// Match a `like` pattern, such as `col("name").like("%taylor%")`.
+    ///
+    /// PostgreSQL compares the column as text with `ilike`, so the match ignores case. MySQL and
+    /// SQLite use `like`, which ignores case with MySQL's default collations and for ASCII letters
+    /// on SQLite.
     pub fn like(self, pattern: impl IntoExpr) -> Condition {
         Condition(ConditionKind::Like(
             self,
@@ -746,9 +786,11 @@ impl Expr {
         ))
     }
 
-    /// A `like` match that tells upper and lower case apart, on every database and with any
-    /// collation. PostgreSQL compares the column as text with `like`, MySQL and MariaDB compare it
-    /// with the `utf8mb4_bin` collation, and SQLite turns the pattern into a `glob` pattern.
+    /// Match a `like` pattern that tells upper and lower case apart, on every database and with
+    /// any collation.
+    ///
+    /// PostgreSQL compares the column as text with `like`. MySQL and MariaDB compare it with the
+    /// `utf8mb4_bin` collation, and SQLite turns the pattern into a `glob` pattern.
     ///
     /// ```
     /// use laravel::db::{self, col};
@@ -757,8 +799,8 @@ impl Expr {
     /// let lowercase = db::table("coupons").filter(!col("code").like_case_sensitive("%SUMMER%"));
     /// ```
     ///
-    /// On SQLite, the pattern must be a text value, not a column or SQL. Another pattern makes the
-    /// query fail when it runs.
+    /// On SQLite, the pattern must be a text value, not a column or SQL. If it isn't, the query
+    /// fails when it runs.
     pub fn like_case_sensitive(self, pattern: impl IntoExpr) -> Condition {
         Condition(ConditionKind::Like(
             self,
@@ -787,24 +829,30 @@ impl Expr {
         ))
     }
 
-    /// True when the JSON value at this column's path contains `value`. A scalar matches an
-    /// equal value or an array element equal to it, and an array matches when every one of its
-    /// elements is contained. Negate it with `!`. Where the path is missing or NULL, the check
-    /// doesn't match, so its negation does.
+    /// Return a condition that holds when the JSON value at this column's path contains `value`.
+    ///
+    /// A scalar `value` matches an equal value, or an array that has an element equal to it. An
+    /// array `value` matches when the JSON value contains every one of its elements. Negate the
+    /// condition with `!`. When the path is missing or NULL, the condition doesn't match, so its
+    /// negation does.
     ///
     /// ```
     /// use laravel::db::{self, col};
     ///
     /// let english = db::table("users").filter(col("options->languages").json_contains("en"));
-    /// let both = db::table("users").filter(col("options->languages").json_contains(["en", "de"]));
+    ///
+    /// let both = db::table("users")
+    ///     .filter(col("options->languages").json_contains(["en", "de"]));
+    ///
     /// let not_admin = db::table("users").filter(!col("roles").json_contains("admin"));
     /// ```
     pub fn json_contains<'a>(self, value: impl Into<Value<'a>>) -> Condition {
         Condition(ConditionKind::JsonContains(self, value.into().into_owned()))
     }
 
-    /// True when the last key of this column's JSON path exists, even when it holds JSON null. An
-    /// index such as `options->languages[1]` checks that the array has that element.
+    /// Return a condition that holds when the last key of this column's JSON path exists, even
+    /// when the key holds JSON null. An index such as `options->languages[1]` checks that the
+    /// array has that element.
     ///
     /// ```
     /// use laravel::db::{self, col};
@@ -813,29 +861,32 @@ impl Expr {
     /// let unconfigured = db::table("users").filter(!col("options->theme").json_has_key());
     /// ```
     ///
-    /// A column without a JSON path makes the query fail when it runs.
+    /// If the column has no JSON path, the query fails when it runs.
     pub fn json_has_key(self) -> Condition {
         Condition(ConditionKind::JsonHasKey(self))
     }
 
-    /// The number of elements of the JSON array at this column's path.
+    /// Return the number of elements in the JSON array at this column's path.
     ///
     /// ```
     /// use laravel::db::{self, col};
     ///
-    /// let multilingual = db::table("users").filter(col("options->languages").json_length().gt(1));
+    /// let multilingual = db::table("users")
+    ///     .filter(col("options->languages").json_length().gt(1));
     /// ```
     #[must_use]
     pub fn json_length(self) -> Self {
         Self(ExprKind::JsonLength(Box::new(self)))
     }
 
-    /// The cosine distance between this vector column and `embedding`: 0 when they point the same
-    /// way, 1 when they're perpendicular, and up to 2 when they're opposite. It runs on PostgreSQL with
-    /// the pgvector extension and on MariaDB 11.7 or later. A NULL vector has no distance, and
+    /// Return the cosine distance between this vector column and `embedding`.
+    ///
+    /// The distance is 0 when the vectors point in the same direction, 1 when they're
+    /// perpendicular, and up to 2 when they point in opposite directions. It works on PostgreSQL
+    /// with the pgvector extension and on MariaDB 11.7 or later. A NULL vector has no distance, and
     /// ordering by the distance puts those rows last in both directions.
     ///
-    /// Filter, order, and select with it like any other expression:
+    /// You may filter, order, and select with the distance as with any other expression:
     ///
     /// ```
     /// use laravel::db::{self, col};
@@ -853,31 +904,31 @@ impl Expr {
         Self(ExprKind::CosineDistance(Box::new(self), Box::new(vector(embedding))))
     }
 
-    /// The date part of a date and time.
+    /// Return the date part of a date and time.
     #[must_use]
     pub fn date(self) -> Self {
         self.function(Function::Date)
     }
 
-    /// The time part of a date and time.
+    /// Return the time part of a date and time.
     #[must_use]
     pub fn time(self) -> Self {
         self.function(Function::Time)
     }
 
-    /// The year, as an integer.
+    /// Return the year of a date, as an integer.
     #[must_use]
     pub fn year(self) -> Self {
         self.function(Function::Year)
     }
 
-    /// The month, as an integer from 1 to 12.
+    /// Return the month of a date, as an integer from 1 to 12.
     #[must_use]
     pub fn month(self) -> Self {
         self.function(Function::Month)
     }
 
-    /// The day of the month, as an integer from 1 to 31.
+    /// Return the day of the month of a date, as an integer from 1 to 31.
     #[must_use]
     pub fn day(self) -> Self {
         self.function(Function::Day)
@@ -887,10 +938,13 @@ impl Expr {
         Self(ExprKind::Function(function, Box::new(self)))
     }
 
-    /// True when this date and time is earlier than [`laravel::now()`](crate::now). It reads the
-    /// clock when you call it, so a test [travels](crate::Application::travel) before it builds the
-    /// condition. Negate it with `!` for now or earlier. A NULL value is neither past nor future, so
-    /// the negation leaves it out too.
+    /// Return a condition that holds when this date and time is earlier than
+    /// [`laravel::now()`](crate::now).
+    ///
+    /// `is_past` reads the clock when you call it, so a test must
+    /// [travel](crate::Application::travel) before it builds the condition. Negate the condition
+    /// with `!` to match now or later. A NULL value is neither in the past nor in the future, so
+    /// the negated condition leaves it out too.
     ///
     /// ```
     /// use laravel::db::{self, col};
@@ -909,8 +963,9 @@ impl Expr {
         self.lt(crate::now())
     }
 
-    /// True when this date and time is later than [`laravel::now()`](crate::now). Negate it with `!`
-    /// for now or later. As for [`Self::is_past`], a NULL value doesn't match either.
+    /// Return a condition that holds when this date and time is later than
+    /// [`laravel::now()`](crate::now). Negate the condition with `!` to match now or earlier. As
+    /// with [`Self::is_past`], a NULL value matches neither condition.
     ///
     /// # Panics
     ///
@@ -920,8 +975,9 @@ impl Expr {
         self.gt(crate::now())
     }
 
-    /// True when this date and time falls on [today](crate::time::today) in UTC, the timezone of
-    /// the application's clock. As [`Self::is_past`] does, it reads the clock when you call it.
+    /// Return a condition that holds when this date and time falls on
+    /// [today](crate::time::today) in UTC, which is the timezone of the application's clock. Like
+    /// [`Self::is_past`], it reads the clock when you call it.
     ///
     /// ```
     /// use laravel::db::{self, col};
@@ -940,8 +996,8 @@ impl Expr {
         self.date().eq(crate::time::today())
     }
 
-    /// True when this date and time falls on a day before [today](crate::time::today) in UTC.
-    /// Negate it with `!` for today or later.
+    /// Return a condition that holds when this date and time falls on a day before
+    /// [today](crate::time::today) in UTC. Negate the condition with `!` to match today or later.
     ///
     /// # Panics
     ///
@@ -951,8 +1007,9 @@ impl Expr {
         self.date().lt(crate::time::today())
     }
 
-    /// True when this date and time falls on a day after [today](crate::time::today) in UTC.
-    /// Negate it with `!` for today or earlier.
+    /// Return a condition that holds when this date and time falls on a day after
+    /// [today](crate::time::today) in UTC. Negate the condition with `!` to match today or
+    /// earlier.
     ///
     /// # Panics
     ///
@@ -962,13 +1019,14 @@ impl Expr {
         self.date().gt(crate::time::today())
     }
 
-    /// `count(...)`. `col("*").count()` counts rows.
+    /// Count the non-NULL values of this expression with `count(...)`. `col("*").count()` counts
+    /// rows.
     #[must_use]
     pub fn count(self) -> Self {
         self.aggregate(Aggregate::Count)
     }
 
-    /// `count(distinct ...)`, the number of different non-NULL values.
+    /// Count the different non-NULL values of this expression with `count(distinct ...)`.
     ///
     /// ```
     /// use laravel::db::{self, col};
@@ -980,25 +1038,25 @@ impl Expr {
         self.aggregate(Aggregate::CountDistinct)
     }
 
-    /// `sum(...)`.
+    /// Add up the values of this expression with `sum(...)`.
     #[must_use]
     pub fn sum(self) -> Self {
         self.aggregate(Aggregate::Sum)
     }
 
-    /// `avg(...)`.
+    /// Average the values of this expression with `avg(...)`.
     #[must_use]
     pub fn avg(self) -> Self {
         self.aggregate(Aggregate::Avg)
     }
 
-    /// `min(...)`.
+    /// Return the smallest value of this expression with `min(...)`.
     #[must_use]
     pub fn min(self) -> Self {
         self.aggregate(Aggregate::Min)
     }
 
-    /// `max(...)`.
+    /// Return the largest value of this expression with `max(...)`.
     #[must_use]
     pub fn max(self) -> Self {
         self.aggregate(Aggregate::Max)
@@ -1008,7 +1066,8 @@ impl Expr {
         Self(ExprKind::Aggregate(aggregate, Box::new(self)))
     }
 
-    /// Select this expression under another name: `col("created_at").max().alias("last_posted_at")`.
+    /// Select this expression under another name, such as
+    /// `col("created_at").max().alias("last_posted_at")`.
     pub fn alias(self, alias: impl Into<String>) -> Selection {
         Selection {
             expr: self,
@@ -1016,12 +1075,12 @@ impl Expr {
         }
     }
 
-    /// Order by this expression, ascending.
+    /// Order by this expression in ascending order.
     pub fn asc(self) -> Order {
         self.order(Direction::Asc)
     }
 
-    /// Order by this expression, descending.
+    /// Order by this expression in descending order.
     pub fn desc(self) -> Order {
         self.order(Direction::Desc)
     }
@@ -1056,12 +1115,14 @@ impl From<Raw> for Expr {
     }
 }
 
-/// A condition that rows must meet. Combine conditions with `&` (and), `|` (or), and `!` (not).
-/// They group as SQL does, so `a & b | c` means `(a and b) or c`. The right side of `&` and `|`
-/// can also be a boolean expression or raw SQL, such as `col("active")` or `db::raw!(..)`.
+/// A condition that rows must meet.
 ///
-/// `filter`, `having`, [`any`], and [`all`] also take an `Option<Condition>`, and `None` adds
-/// nothing, so optional filters need no branching.
+/// Combine conditions with `&` for and, `|` for or, and `!` for not. The operators group as SQL
+/// does, so `a & b | c` means `(a and b) or c`. The right side of `&` and `|` may also be a
+/// boolean expression or raw SQL, such as `col("active")` or `db::raw!(..)`.
+///
+/// `filter`, `having`, [`any`], and [`all`] also take an `Option<Condition>`. A `None` adds no
+/// condition, so optional filters need no branching.
 ///
 /// ```
 /// use laravel::db::{self, col};
@@ -1274,15 +1335,16 @@ impl<T: Into<Self>> std::ops::BitOrAssign<T> for Condition {
     }
 }
 
-/// What `filter`, `having`, [`any`], and [`all`] take: a condition, a boolean expression, raw SQL,
-/// or an `Option` of one. `None` adds nothing, so optional filters need no branching.
+/// A type that `filter`, `having`, [`any`], and [`all`] accept. It may be a condition, a boolean
+/// expression, raw SQL, or an `Option` of one of these. A `None` adds no condition, so optional
+/// filters need no branching.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be a condition",
     label = "expected a condition",
     note = "build one with a comparison such as `col(\"votes\").gt(100)`, or wrap SQL in `db::raw!(..)`"
 )]
 pub trait IntoCondition {
-    /// The condition, or `None` when there's nothing to add.
+    /// Return the condition, or `None` when there is no condition to add.
     fn into_condition(self) -> Option<Condition>;
 }
 
@@ -1310,7 +1372,7 @@ impl<C: IntoCondition> IntoCondition for Option<C> {
     }
 }
 
-/// A boolean expression, such as a boolean column: `filter(col("active"))`.
+/// Use a boolean expression as a condition, such as a boolean column in `filter(col("active"))`.
 impl From<Expr> for Condition {
     fn from(expr: Expr) -> Self {
         Self(ConditionKind::Expr(expr))
@@ -1323,7 +1385,7 @@ impl From<Raw> for Condition {
     }
 }
 
-/// SQL from [`db::raw!`](crate::db::raw) with its bound values.
+/// Raw SQL with its bound values, which [`db::raw!`](crate::db::raw) returns.
 #[derive(Clone, Debug)]
 pub struct Raw {
     pub(crate) parts: Vec<RawPart>,
@@ -1343,13 +1405,13 @@ impl Raw {
         Expr::from(self).alias(alias)
     }
 
-    /// Order by this SQL, ascending.
+    /// Order by this SQL in ascending order.
     pub fn asc(self) -> Order {
         Expr::from(self).asc()
     }
 
-    /// Order by this SQL, descending. Write the direction here, not in the SQL, because the
-    /// builder adds a direction after it.
+    /// Order by this SQL in descending order. Set the direction with this method instead of
+    /// writing it in the SQL, because the builder adds a direction after the SQL.
     ///
     /// ```
     /// use laravel::db;
@@ -1394,15 +1456,15 @@ impl Raw {
     }
 }
 
-/// A position that takes a value. Strings, numbers, and other values become bound parameters, and
-/// expressions, raw SQL, conditions, and queries pass through.
+/// A type that a query accepts where it takes a value. Strings, numbers, and other values become
+/// bound parameters. Expressions, raw SQL, conditions, and queries pass through unchanged.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be used as a value in a query",
     label = "expected a value or an expression",
     note = "use `col(..)` for a column, `db::raw!(..)` for SQL, or a type that converts into `db::Value`"
 )]
 pub trait IntoExpr {
-    /// Convert into an expression.
+    /// Convert the value into an expression.
     fn into_expr(self) -> Expr;
 }
 
@@ -1430,29 +1492,30 @@ impl IntoExpr for Condition {
     }
 }
 
-/// `None` is SQL `null`, so an optional expression such as `embedding.map(db::vector)` writes
-/// the value or NULL.
+/// `None` writes SQL `null`, so an optional expression such as `embedding.map(db::vector)` writes
+/// either the expression or NULL.
 impl IntoExpr for Option<Expr> {
     fn into_expr(self) -> Expr {
         self.unwrap_or(Expr(ExprKind::Null))
     }
 }
 
-/// A query in a value position is a subquery that returns one value.
+/// A query in a value position becomes a subquery that returns one value.
 impl<M> IntoExpr for Builder<M> {
     fn into_expr(self) -> Expr {
         Expr(ExprKind::Subquery(Arc::new(self.select)))
     }
 }
 
-/// A position that takes a name. Strings parse as column names, and expressions pass through.
+/// A type that a query accepts where it takes a column. Strings parse as column names, and
+/// expressions pass through unchanged.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't name a column",
     label = "expected a column name or an expression",
     note = "pass a name such as `\"users.email\"`, or an expression such as `col(..)` or `db::raw!(..)`"
 )]
 pub trait IntoColumn {
-    /// Convert into a column expression.
+    /// Convert the value into a column expression.
     fn into_column(self) -> Expr;
 }
 
@@ -1486,9 +1549,10 @@ impl IntoColumn for Raw {
     }
 }
 
-/// The column that [`Builder::in_order_of`] orders by, for values of type `V`. A column name or an
-/// expression takes values of any type, and a model column takes values of its own type, as its
-/// comparisons do.
+/// A column that [`Builder::in_order_of`] orders by, for values of type `V`.
+///
+/// A column name or an expression accepts values of any type. A model column accepts only values
+/// of its own type, as its comparisons do.
 ///
 /// ```no_run
 /// # use laravel::model::model;
@@ -1525,10 +1589,12 @@ macro_rules! untyped_in_order_of_columns {
 
 untyped_in_order_of_columns!(&str, String, &String, Expr, Raw);
 
-/// The column [`latest`](Builder::latest) and [`oldest`](Builder::oldest) order by: a name on a
-/// [`db::table`](super::table) query, or a column of the query's model on a model query, such as
-/// `Post::created_at`. The query of a `#[belongs_to_many]` relation's related models also takes a
-/// column of its [`JoinRow`](crate::model::JoinRow), such as `Membership::created_at`.
+/// A column that [`latest`](Builder::latest) and [`oldest`](Builder::oldest) order by.
+///
+/// On a [`db::table`](super::table) query, the column is a name. On a model query, it is a column
+/// of the query's model, such as `Post::created_at`. The query of a `#[belongs_to_many]`
+/// relation's related models also accepts a column of its [`JoinRow`](crate::model::JoinRow),
+/// such as `Membership::created_at`.
 ///
 /// ```no_run
 /// # use laravel::model::model;
@@ -1568,7 +1634,8 @@ impl OrderColumn<()> for String {
     }
 }
 
-/// The right side of [`Expr::is_in`]: a collection of values, or a query.
+/// A type that [`Expr::is_in`] accepts as its list, which may be a collection of values or a
+/// query.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be the list of `is_in`",
     label = "expected a list of values or a query",
@@ -1592,7 +1659,7 @@ impl<M> IntoList for Builder<M> {
     }
 }
 
-/// One item of a select list. A string is a column name with an optional alias, such as
+/// One item of a select list. A string names a column and may give it an alias, such as
 /// `"users.name as author"`.
 #[derive(Clone, Debug)]
 pub struct Selection {
@@ -1652,14 +1719,15 @@ fn split_alias(text: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// A select list: an array or `Vec` of one item type, or a tuple to mix item types.
+/// A type that a query accepts as a select list. It may be an array or `Vec` of one item type, or
+/// a tuple that mixes item types.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be a select list",
     label = "expected an array of names or a tuple of items",
     note = "pass names such as `[\"id\", \"name\"]`, or a tuple to mix names and expressions, such as `(\"id\", col(\"votes\").sum().alias(\"total\"))`"
 )]
 pub trait IntoSelections {
-    /// Convert into select list items.
+    /// Convert the value into select list items.
     fn into_selections(self) -> Vec<Selection>;
 }
 
@@ -1729,8 +1797,10 @@ selection_tuples!(
     (A, B, C, D, E, F, G, H, I, J, K, L)
 );
 
-/// A sort direction. Parse one from a request with `"desc".parse()`, which ignores case. Any text
-/// other than `asc` or `desc` fails with an error that responds with a 400.
+/// A sort direction.
+///
+/// Parse a direction from a request with `"desc".parse()`, which ignores case. Any text other than
+/// `asc` or `desc` fails with an error that responds with a 400.
 ///
 /// ```
 /// use laravel::db::{Direction, col};
@@ -1741,9 +1811,9 @@ selection_tuples!(
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Direction {
-    /// Smallest first.
+    /// Smallest values first.
     Asc,
-    /// Largest first.
+    /// Largest values first.
     Desc,
 }
 
@@ -1761,7 +1831,8 @@ impl FromStr for Direction {
     }
 }
 
-/// One item of an `order by`: a column name (ascending), or an expression with a direction.
+/// One item of an `order by`, which is either a column name in ascending order or an expression
+/// with a direction.
 #[derive(Clone, Debug)]
 pub struct Order {
     pub(crate) expr: Expr,
@@ -1794,8 +1865,8 @@ impl From<Raw> for Order {
     }
 }
 
-/// What a query reads from or joins: a table name with an optional alias, such as
-/// `"users as u"`, a subquery from [`sub`](crate::db::sub), or raw SQL.
+/// A table that a query reads from or joins. It may be a table name with an optional alias, such
+/// as `"users as u"`, a subquery from [`sub`](crate::db::sub), or raw SQL.
 #[derive(Clone, Debug)]
 pub struct Source(pub(crate) SourceKind);
 
@@ -1829,7 +1900,7 @@ impl From<Raw> for Source {
 }
 
 /// Column names and the values to write to them, in order. Build them with
-/// [`values!`](crate::db::values) or [`Values::set`].
+/// [`values!`](crate::db::values) or with [`Values::set`].
 ///
 /// ```
 /// use laravel::db::{Values, col};
@@ -1846,8 +1917,8 @@ impl Values {
         Self::default()
     }
 
-    /// Set `column`, replacing an earlier value for the same column. A JSON path such as
-    /// `"options->theme"` sets one key inside a JSON column when updating.
+    /// Set `column` to `value`, replacing any earlier value for the same column. In an update, a
+    /// JSON path such as `"options->theme"` sets one key inside a JSON column.
     #[must_use]
     pub fn set(mut self, column: impl AsRef<str>, value: impl IntoExpr) -> Self {
         self.put(Target::parse(column.as_ref()), value.into_expr());
