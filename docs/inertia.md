@@ -792,22 +792,7 @@ impl inertia::Middleware for HandleInertiaRequests {
 }
 ```
 
-Your `Error` component receives an `exception` prop holding the error's `status` and `message` (the message shown on built-in [error pages](errors.md#error-pages)), along with your shared props. Keeping both values inside one prop leaves shared props such as a flashed `status` or `message` untouched on the error page:
-
-```tsx
-interface Props {
-    exception: {
-        status: number;
-        message: string;
-    };
-}
-
-export default function Error({ exception }: Props) {
-    return <p>{exception.status}: {exception.message}</p>;
-}
-```
-
-Treat shared props as optional inside `Error`, because any shared prop that fails to resolve is omitted from the error page. API requests that want JSON still receive JSON, and server failures in [debug mode](errors.md#debug-mode) still display the debug page.
+Your `Error` component receives an `exception` prop holding the error's `status` and `message` (matching the message shown on built-in [error pages](errors.md#error-pages)) along with your shared props. Treat shared props as optional inside `Error`, because any shared prop that fails to resolve is omitted from the error page. API requests that want JSON still receive JSON, and server failures in [debug mode](errors.md#debug-mode) still display the debug page.
 
 On routes that run `HandleInertiaRequests`, this component replaces HTML [error views](errors.md#error-pages). Because an unmatched URL doesn't run route middleware, new applications end `src/routes/web.rs` with `route.fallback(async || laravel::abort(404))` so `404` pages render through your Inertia `Error` component as well.
 
