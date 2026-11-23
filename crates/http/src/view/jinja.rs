@@ -15,7 +15,7 @@ use crate::session::Session;
 
 pub(crate) type Configure = Arc<dyn Fn(&mut Environment<'static>) + Send + Sync>;
 
-/// Renders views in Jinja's syntax with `MiniJinja`. It's the default engine, for `.html`
+/// Renders views in Jinja's syntax with `MiniJinja`. It is the default engine, for `.html`
 /// files.
 ///
 /// Templates find each other with view names, as in `{% extends "layouts.app" %}`, and have
@@ -49,7 +49,7 @@ struct Prepared {
 }
 
 impl MiniJinja {
-    /// The engine, with the framework's helpers.
+    /// Creates the engine with the framework's helpers.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -256,8 +256,8 @@ struct TemplateSession(Session);
 
 impl Object for TemplateSession {}
 
-/// The session the template was rendered with, never the current request's: an email
-/// rendered during a request has none.
+/// The session that the template was rendered with, never the current request's session. An
+/// email rendered during a request has no session.
 fn session(state: &State<'_, '_>) -> Option<Session> {
     state
         .lookup(SESSION)?
@@ -274,7 +274,7 @@ fn needed_session(state: &State<'_, '_>, helper: &str) -> Result<Session, miniji
     })
 }
 
-/// A helper's arguments as one list of strings. Each argument is a string or a list of them.
+/// A helper's arguments as one list of strings. Each argument is a string or a list of strings.
 fn strings(args: &[Value]) -> Result<Vec<String>, minijinja::Error> {
     let mut strings = Vec::new();
     for arg in args {
@@ -296,10 +296,10 @@ fn json_map(map: &serde_json::Map<String, serde_json::Value>) -> Value {
         .collect()
 }
 
-/// A JSON value as a template value.
+/// Converts a JSON value into a template value.
 ///
-/// `Value::from_serialize` doesn't do this: `serde_json` serializes a number as a map when its
-/// `arbitrary_precision` feature is on, as it is here.
+/// `Value::from_serialize` can't do this, because `serde_json` serializes a number as a map when
+/// its `arbitrary_precision` feature is on, as it is here.
 pub fn json_value(value: &serde_json::Value) -> Value {
     match value {
         serde_json::Value::Null => Value::from(()),

@@ -4,14 +4,19 @@ use serde_json::Value;
 
 use crate::html::{decode, start_tag};
 
-/// The `<title>`, `<meta>`, `<link>` and JSON-LD tags of a response's head, from
+/// The `<title>`, `<meta>`, `<link>`, and JSON-LD tags of a response's head, from
 /// [`TestResponse::assert_head`](crate::testing::TestResponse::assert_head).
 ///
-/// A key names a tag the way [`has`](Self::has) and [`missing`](Self::missing) read it. A tag
-/// matches a key when its `data-inertia` key is the key, when it's the `<title>` and the key is
-/// `title`, when it's a `<meta>` whose `name` or `property` is the key, or when it's a `<link>`
-/// whose `rel` is the key. So `robots`, `og:title` and `canonical` work for plain views and
-/// Inertia pages alike.
+/// [`has`](Self::has) and [`missing`](Self::missing) find tags by key. A tag matches a key in
+/// any of these cases:
+///
+/// - The tag's `data-inertia` key is the key.
+/// - The tag is the `<title>` and the key is `title`.
+/// - The tag is a `<meta>` whose `name` or `property` is the key.
+/// - The tag is a `<link>` whose `rel` is the key.
+///
+/// So keys such as `robots`, `og:title`, and `canonical` work for both plain views and Inertia
+/// pages.
 #[derive(Debug)]
 pub struct AssertableHead {
     tags: Vec<Tag>,
@@ -50,7 +55,7 @@ impl Tag {
     reason = "an assertion often ends its statement, so its result goes unused"
 )]
 impl AssertableHead {
-    /// Read the head of an HTML document, or of head elements such as an Inertia page's.
+    /// Reads the head of an HTML document, or a list of head elements such as an Inertia page's.
     #[doc(hidden)]
     pub fn from_markup(markup: &str) -> Self {
         let markup = head_section(markup);
@@ -89,7 +94,7 @@ impl AssertableHead {
         }
     }
 
-    /// Assert that the head has one `<title>`, with this text.
+    /// Asserts that the head has exactly one `<title>`, with this text.
     ///
     /// # Panics
     ///
@@ -110,7 +115,7 @@ impl AssertableHead {
         self
     }
 
-    /// Assert that the head has a `<meta>` tag with this `name` or `property` and content.
+    /// Asserts that the head has a `<meta>` tag with this `name` or `property` and this content.
     ///
     /// # Panics
     ///
@@ -129,7 +134,7 @@ impl AssertableHead {
         self
     }
 
-    /// Assert that the head has a `<link>` tag with this `rel` and URL.
+    /// Asserts that the head has a `<link>` tag with this `rel` and URL.
     ///
     /// # Panics
     ///
@@ -143,7 +148,7 @@ impl AssertableHead {
         self
     }
 
-    /// Assert that the head has a JSON-LD schema with this `@type`, such as `Product`.
+    /// Asserts that the head has a JSON-LD schema with this `@type`, such as `Product`.
     ///
     /// # Panics
     ///
@@ -158,7 +163,7 @@ impl AssertableHead {
         self
     }
 
-    /// Assert that a tag matches the key. See [`AssertableHead`] for how keys match.
+    /// Asserts that a tag matches the key. [`AssertableHead`] describes how keys match.
     ///
     /// # Panics
     ///
@@ -173,7 +178,7 @@ impl AssertableHead {
         self
     }
 
-    /// Assert that no tag matches the key. See [`AssertableHead`] for how keys match.
+    /// Asserts that no tag matches the key. [`AssertableHead`] describes how keys match.
     ///
     /// # Panics
     ///
@@ -193,8 +198,8 @@ impl AssertableHead {
     }
 }
 
-/// The contents of a document's `<head>` element. Without one, the head is the markup before
-/// `<body>`, as HTML parsers read it.
+/// The contents of a document's `<head>` element. When the document has no `<head>` element,
+/// the head is the markup before `<body>`, as HTML parsers read it.
 fn head_section(markup: &str) -> &str {
     let lower = markup.to_ascii_lowercase();
     let Some(index) = opening_tag(&lower, "head") else {

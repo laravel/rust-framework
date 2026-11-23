@@ -61,8 +61,8 @@ impl Local {
         }
     }
 
-    /// The error, with the operation and the file's full path, unless it's a [`NotFound`](super::NotFound),
-    /// which already names its path.
+    /// Adds the operation and the file's full path to `error`, unless it's a
+    /// [`NotFound`](super::NotFound), which already names its path.
     pub fn failed(&self, operation: &str, path: &str, error: crate::Error) -> crate::Error {
         if error.is::<super::NotFound>() {
             return error;
@@ -198,7 +198,8 @@ impl Local {
         .await?
     }
 
-    /// Rename a regular file within this root, returning `false` when only a copy can move it.
+    /// Renames a regular file within this root. Returns `false` when only a copy can move the
+    /// file.
     pub async fn rename(&self, path: &str, destination: &str) -> Result<bool> {
         let dir = self.dir().await?;
         let path = path.to_owned();

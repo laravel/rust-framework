@@ -186,7 +186,7 @@ impl Marks {
     }
 }
 
-/// Run the registrations of the pages marked in `crate_name`.
+/// Runs the registrations of the pages marked in `crate_name`.
 pub(crate) fn discover(auth: &mut AuthConfig, crate_name: &str) {
     for page in inventory::iter::<__Page>
         .into_iter()

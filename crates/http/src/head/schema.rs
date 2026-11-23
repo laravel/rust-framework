@@ -1,7 +1,7 @@
 //! JSON-LD structured data, added to a head with [`Head::schema`](super::Head::schema).
 //!
-//! The built-in types cover common schema.org types. [`Thing`] builds any other type property by
-//! property, and any `Serialize` struct that implements [`Schema`] is a type of its own:
+//! The built-in types cover common schema.org types. [`Thing`] builds any other type one property
+//! at a time, and any `Serialize` struct that implements [`Schema`] becomes a type of its own:
 //!
 //! ```
 //! use laravel::head::Head;
@@ -37,8 +37,8 @@ use serde_json::{Map, Value, json};
 
 use crate::time::Timestamp;
 
-/// A JSON-LD value with a schema.org type. Implement it for a `Serialize` struct to add a type of
-/// your own. The head adds `@context` and `@type` to the struct's properties.
+/// A JSON-LD value with a schema.org type. Implement `Schema` for a `Serialize` struct to add a
+/// type of your own. The head adds `@context` and `@type` to the struct's properties.
 ///
 /// Nested structs don't get an `@type` of their own. Use [`Thing`] or a built-in type for a nested
 /// value that needs one.
@@ -53,7 +53,7 @@ impl<T: Schema + ?Sized> Schema for &T {
     }
 }
 
-/// Any schema.org type, built property by property:
+/// Any schema.org type, built one property at a time:
 ///
 /// ```
 /// use laravel::head::schema::Thing;
@@ -70,7 +70,7 @@ pub struct Thing {
 }
 
 impl Thing {
-    /// An empty value of a schema.org type.
+    /// Creates an empty value of the schema.org type `kind`.
     pub fn new(kind: impl Into<String>) -> Self {
         Self {
             kind: kind.into(),
@@ -78,7 +78,7 @@ impl Thing {
         }
     }
 
-    /// Set a property, replacing an earlier value.
+    /// Sets a property, replacing any earlier value.
     ///
     /// # Panics
     ///
@@ -136,7 +136,7 @@ macro_rules! built_in {
                 Self(Thing::new($kind))
             }
 
-            /// Set any other property, as [`Thing::set`] does.
+            /// Sets any other property, as [`Thing::set`] does.
             ///
             /// # Panics
             ///
@@ -239,22 +239,22 @@ text_properties!(WebSite { name => "name", url => "url" });
 macro_rules! authored {
     ($name:ident) => {
         impl $name {
-            /// Set `author`.
+            /// Sets `author`.
             pub fn author(self, author: Person) -> Self {
                 Self(self.0.nest("author", author.0))
             }
 
-            /// Set `publisher`.
+            /// Sets `publisher`.
             pub fn publisher(self, publisher: Organization) -> Self {
                 Self(self.0.nest("publisher", publisher.0))
             }
 
-            /// Set `datePublished`, in RFC 3339.
+            /// Sets `datePublished`, in RFC 3339 format.
             pub fn date_published(self, date: impl Into<Timestamp>) -> Self {
                 Self(self.0.insert("datePublished", date.into().to_string()))
             }
 
-            /// Set `dateModified`, in RFC 3339.
+            /// Sets `dateModified`, in RFC 3339 format.
             pub fn date_modified(self, date: impl Into<Timestamp>) -> Self {
                 Self(self.0.insert("dateModified", date.into().to_string()))
             }
@@ -268,7 +268,7 @@ authored!(BlogPosting);
 macro_rules! same_as {
     ($name:ident) => {
         impl $name {
-            /// Set `sameAs`: the URLs of the same entity elsewhere, such as social profiles.
+            /// Sets `sameAs` to the URLs of the same entity elsewhere, such as social profiles.
             pub fn same_as<U: Into<String>>(self, urls: impl IntoIterator<Item = U>) -> Self {
                 let urls: Vec<Value> = urls.into_iter().map(|url| Value::from(url.into())).collect();
                 Self(self.0.insert("sameAs", urls))
@@ -281,24 +281,24 @@ same_as!(Organization);
 same_as!(Person);
 
 impl Product {
-    /// Set `brand`.
+    /// Sets `brand`.
     pub fn brand(self, brand: Brand) -> Self {
         Self(self.0.nest("brand", brand.0))
     }
 
-    /// Set `offers`.
+    /// Sets `offers`.
     pub fn offers(self, offer: Offer) -> Self {
         Self(self.0.nest("offers", offer.0))
     }
 }
 
 impl Offer {
-    /// Set `price`, as a number or a string such as `"19.99"`.
+    /// Sets `price`, as a number or a string such as `"19.99"`.
     pub fn price(self, price: impl Into<Value>) -> Self {
         Self(self.0.insert("price", price))
     }
 
-    /// Set `availability`.
+    /// Sets `availability`.
     pub fn availability(self, availability: Availability) -> Self {
         Self(self.0.insert("availability", availability.url()))
     }
@@ -348,7 +348,8 @@ impl Serialize for Availability {
     }
 }
 
-/// A breadcrumb trail: `BreadcrumbList`. Positions number themselves in the order the items are added.
+/// A breadcrumb trail, which serializes as `BreadcrumbList`. Items are numbered in the order you
+/// add them.
 ///
 /// ```
 /// use laravel::head::schema::Breadcrumbs;
@@ -364,12 +365,12 @@ pub struct Breadcrumbs {
 }
 
 impl Breadcrumbs {
-    /// An empty trail.
+    /// Creates an empty trail.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Add a page to the end of the trail.
+    /// Adds a page to the end of the trail.
     pub fn item(mut self, name: impl Into<String>, url: impl Into<String>) -> Self {
         self.items.push((name.into(), url.into()));
         self
@@ -397,7 +398,7 @@ impl Schema for Breadcrumbs {
     }
 }
 
-/// Frequently asked questions and their answers: `FAQPage`.
+/// Frequently asked questions and their answers, which serialize as `FAQPage`.
 ///
 /// ```
 /// use laravel::head::schema::Faq;
@@ -411,12 +412,12 @@ pub struct Faq {
 }
 
 impl Faq {
-    /// No questions yet.
+    /// Creates an empty list of questions.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Add a question and its answer.
+    /// Adds a question and its answer.
     pub fn question(mut self, question: impl Into<String>, answer: impl Into<String>) -> Self {
         self.questions.push((question.into(), answer.into()));
         self
@@ -447,7 +448,8 @@ impl Schema for Faq {
     }
 }
 
-/// A schema serialized when it's added to a head, so rendering runs no application code.
+/// A schema that was serialized when it was added to a head, so that rendering runs no
+/// application code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SchemaEntry {
     /// The JSON-LD document.

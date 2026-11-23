@@ -14,14 +14,14 @@ use crate::http::file::content_disposition;
 use crate::routing::{signed, url::encode_segment};
 use crate::time::Moment;
 
-/// A temporary upload URL, which [`Disk::temporary_upload_url`] returns, with the method and
-/// headers the client must send with it unchanged.
+/// A temporary upload URL that [`Disk::temporary_upload_url`] returns, along with the method and
+/// headers that the client must send with it unchanged.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SignedRequest {
-    /// The signed URL to upload to. An S3 URL sends the client to the S3 endpoint.
+    /// The signed URL to upload to. For an S3 disk, the URL points at the S3 endpoint.
     pub url: String,
-    /// The method to send, which is `PUT`.
+    /// The method to send, which is always `PUT`.
     pub method: Method,
     /// The headers to send, which the signature covers.
     pub headers: HeaderMap,
@@ -29,9 +29,9 @@ pub struct SignedRequest {
 
 /// A response that sends a file from a disk, which [`Disk::download`] and [`Disk::response`] return.
 ///
-/// Return it from a handler. The file is read after the handler returns, and a missing file is a
-/// `404`. The response supports `HEAD` requests and a single byte range, and streams the file
-/// without reading it into memory.
+/// Return it from a handler. The response reads the file after the handler returns, and a missing
+/// file gets a `404`. The response supports `HEAD` requests and a single byte range, and it
+/// streams the file without reading it into memory.
 ///
 /// ```no_run
 /// use laravel::storage::{self, FileResponse};
@@ -51,15 +51,15 @@ pub struct FileResponse {
 }
 
 impl FileResponse {
-    /// Set the filename the browser shows and saves the file as. Defaults to the last segment of
-    /// the file's path.
+    /// Sets the filename that the browser shows and saves the file as. Defaults to the last
+    /// segment of the file's path.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
         self
     }
 
-    /// Set the `Content-Type`, instead of the type the disk reports. Without either, the response
-    /// sends `application/octet-stream`.
+    /// Sets the `Content-Type` instead of the type that the disk reports. When neither is set, the
+    /// response sends `application/octet-stream`.
     pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
         self.content_type = Some(content_type.into());
         self
@@ -151,9 +151,9 @@ impl IntoResponse for FileResponse {
 }
 
 impl Disk {
-    /// A public URL for a file. A public local disk's URL is under its mount, and an S3 disk's is
-    /// under its public URL or bucket URL. A read-through disk uses the disk that has the file,
-    /// without copying it.
+    /// Returns a public URL for a file. A public local disk's URL is under its mount, and an S3
+    /// disk's URL is under its public URL or bucket URL. A read-through disk uses whichever disk
+    /// has the file, without copying it.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -163,8 +163,9 @@ impl Disk {
     ///
     /// # Errors
     ///
-    /// Fails when the disk has no public URL, such as a local disk that isn't public or has no
-    /// mount, or one from [`storage::build`](super::build), when the path is invalid, or when a read-through disk can't check its primary.
+    /// Fails when the disk has no public URL, such as a local disk that isn't public, has no
+    /// mount, or came from [`storage::build`](super::build). Also fails when the path is invalid,
+    /// or when a read-through disk can't check its primary.
     ///
     /// # Panics
     ///
@@ -187,9 +188,9 @@ impl Disk {
         Ok(url)
     }
 
-    /// A URL that downloads a file until `expiration`, a time or a span from now, such as
-    /// `5.minutes()`. A local disk needs a mount, and the application signs the URL with its key.
-    /// An S3 disk returns a presigned S3 URL.
+    /// Returns a URL that downloads a file until `expiration`, which is a time or a span from
+    /// now, such as `5.minutes()`. A local disk needs a mount, and the application signs the URL
+    /// with its key. An S3 disk returns a presigned S3 URL.
     ///
     /// # Errors
     ///
@@ -205,9 +206,9 @@ impl Disk {
         Ok(signed_request(store, &path, expiration.into().time(), false).await?.url)
     }
 
-    /// A signed request that uploads a file to `path` until `expiration`, a time or a span from
-    /// now. Send its URL, method, and headers from the client unchanged. A read-through disk
-    /// uploads to its primary.
+    /// Returns a signed request that uploads a file to `path` until `expiration`, which is a time
+    /// or a span from now. Send the request's URL, method, and headers from the client unchanged.
+    /// A read-through disk uploads to its primary.
     ///
     /// # Errors
     ///
@@ -226,8 +227,9 @@ impl Disk {
         signed_request(self.write_store(), &path, expiration.into().time(), true).await
     }
 
-    /// A response that sends a file as a download, named after the last segment of its path. The
-    /// response reads the file after the handler returns. See [`FileResponse`].
+    /// Returns a response that sends a file as a download, named after the last segment of its
+    /// path. The response reads the file after the handler returns, as [`FileResponse`]
+    /// describes.
     ///
     /// # Errors
     ///
@@ -239,8 +241,8 @@ impl Disk {
         Ok(response)
     }
 
-    /// A response that shows a file in the browser, rather than downloading it. See
-    /// [`download`](Self::download).
+    /// Returns a response that shows a file in the browser rather than downloading it. Otherwise,
+    /// it works like [`download`](Self::download).
     ///
     /// # Errors
     ///

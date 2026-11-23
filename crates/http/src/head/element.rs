@@ -5,8 +5,8 @@ use sha2::{Digest, Sha256};
 use super::render::{Tag, Urls};
 use super::schema::SchemaEntry;
 
-/// The identity of an element in the document, also its `data-inertia` key. Only [`Element::key`]
-/// derives keys, so an element and its key always agree.
+/// The identity of an element in the document, which is also its `data-inertia` key. Only
+/// [`Element::key`] derives keys, so an element and its key always agree.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Key(String);
 
@@ -19,8 +19,8 @@ impl Key {
         self.0.as_str()
     }
 
-    /// `{prefix}:{h}`, where `h` is the first 16 hex digits of the value's SHA-256. The hash stays
-    /// stable across processes, since the client compares keys between visits.
+    /// Builds `{prefix}:{h}`, where `h` is the first 16 hex digits of the value's SHA-256. The
+    /// hash stays stable across processes, because the client compares keys between visits.
     fn hashed(prefix: &str, value: &str) -> Self {
         let digest = Sha256::digest(value.as_bytes());
 
@@ -40,8 +40,8 @@ fn is_readable(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b":_-".contains(&byte))
 }
 
-/// Names whose readable keys belong to other elements, so a `<meta name="title">` can't take the
-/// `<title>`'s key.
+/// Names whose readable keys belong to other elements, so that a `<meta name="title">` can't take
+/// the `<title>`'s key.
 fn is_reserved(name: &str) -> bool {
     let first = name.split(':').next().unwrap_or(name);
 
@@ -60,7 +60,8 @@ fn is_reserved(name: &str) -> bool {
     .contains(&first)
 }
 
-/// Render order and merge policy. Declaration order is render order, after the `<title>`.
+/// The groups that decide how elements render and merge. Elements render in the order these
+/// variants are declared, after the `<title>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Family {
     Description,
@@ -103,8 +104,8 @@ pub(crate) enum Element {
 }
 
 impl Element {
-    /// Where a `<meta>` lands. Names with a typed element, such as `og:image`, become that element,
-    /// so `meta("og:image", ..)` and `og_image(..)` write the same entry.
+    /// The element that a `<meta>` becomes. A name with a typed element, such as `og:image`,
+    /// becomes that element, so `meta("og:image", ..)` and `og_image(..)` write the same entry.
     pub(crate) fn from_meta(meta: Meta) -> Self {
         if meta.media.is_some() {
             return Self::Meta(meta);
@@ -163,7 +164,8 @@ impl Element {
         }
     }
 
-    /// The element's tags. A schema renders nothing here: the renderer handles its problems.
+    /// Appends the element's tags to `out`. A schema appends nothing, because the renderer
+    /// renders schemas and reports their problems separately.
     pub(crate) fn tags(&self, urls: &Urls<'_>, out: &mut Vec<Tag>) {
         let key = self.key();
 
@@ -235,24 +237,25 @@ impl MetaAttribute {
 }
 
 impl Meta {
-    /// A `<meta name=".." content="..">`.
+    /// Creates a `<meta name=".." content="..">` tag.
     pub fn name(name: impl Into<String>, content: impl Into<String>) -> Self {
         Self::with(MetaAttribute::Name, name.into(), content.into())
     }
 
-    /// A `<meta property=".." content="..">`, as Open Graph uses.
+    /// Creates a `<meta property=".." content="..">` tag, the form Open Graph uses.
     pub fn property(name: impl Into<String>, content: impl Into<String>) -> Self {
         Self::with(MetaAttribute::Property, name.into(), content.into())
     }
 
-    /// Apply the tag only to a media query, such as [`Media::Dark`]. Tags with different media
-    /// queries are different tags.
+    /// Applies the tag only when a media query matches, such as [`Media::Dark`]. Tags with
+    /// different media queries are separate tags.
     pub fn media(mut self, media: impl Into<Media>) -> Self {
         self.media = Some(media.into());
         self
     }
 
-    /// `property` for Open Graph names, such as `og:type` and `article:author`, and `name` otherwise.
+    /// Creates a tag with `property` for Open Graph names, such as `og:type` and `article:author`,
+    /// and with `name` for any other name.
     pub(crate) fn auto(name: impl Into<String>, content: impl Into<String>) -> Self {
         let name = name.into();
         let attribute = if is_open_graph_name(&name) {
@@ -330,8 +333,8 @@ enum Href {
 }
 
 impl Link {
-    /// A `<link rel=".." href="..">`. A `canonical` link's relative URL, such as `/about`,
-    /// resolves against the request's root, as [`url::to`](crate::url::to) does.
+    /// Creates a `<link rel=".." href="..">` tag. A `canonical` link's relative URL, such as
+    /// `/about`, resolves against the request's origin, as [`url::to`](crate::url::to) does.
     pub fn new(rel: impl Into<String>, href: impl Into<String>) -> Self {
         Self {
             rel: rel.into(),
@@ -348,19 +351,19 @@ impl Link {
         }
     }
 
-    /// Add an attribute, such as `type` or `sizes`.
+    /// Adds an attribute, such as `type` or `sizes`.
     ///
     /// # Panics
     ///
-    /// Panics when the name can't be an HTML attribute name, such as one with a space, a quote,
-    /// `=`, `/` or `>`.
+    /// Panics when the name can't be an HTML attribute name, such as a name with a space, a
+    /// quote, `=`, `/`, or `>`.
     #[track_caller]
     pub fn attr(mut self, name: &str, value: impl Into<String>) -> Self {
         self.attributes.push((attribute_name(name), Some(value.into())));
         self
     }
 
-    /// Add an attribute without a value, such as `crossorigin`.
+    /// Adds an attribute without a value, such as `crossorigin`.
     ///
     /// # Panics
     ///
@@ -688,8 +691,8 @@ impl ImagePreview {
     }
 }
 
-/// An icon, for [`Head::icon`](super::Head::icon) and [`Head::apple_touch_icon`](super::Head::apple_touch_icon).
-/// A URL converts into one.
+/// An icon, for [`Head::icon`](super::Head::icon) and
+/// [`Head::apple_touch_icon`](super::Head::apple_touch_icon). A URL converts into an `Icon`.
 ///
 /// ```
 /// use laravel::head::{Head, Icon, ImageType};
@@ -708,7 +711,7 @@ pub struct Icon {
 }
 
 impl Icon {
-    /// The icon at a URL.
+    /// Creates an icon with the image at `href`.
     pub fn new(href: impl Into<String>) -> Self {
         Self {
             href: href.into(),
@@ -718,19 +721,19 @@ impl Icon {
         }
     }
 
-    /// The image's type.
+    /// Sets the image's MIME type.
     pub const fn mime(mut self, mime: ImageType) -> Self {
         self.mime = Some(mime);
         self
     }
 
-    /// The image's sizes, such as `32x32` or `any`.
+    /// Sets the image's sizes, such as `32x32` or `any`.
     pub fn sizes(mut self, sizes: impl Into<String>) -> Self {
         self.sizes = Some(sizes.into());
         self
     }
 
-    /// Use the icon only for a media query, such as [`Media::Dark`].
+    /// Uses the icon only when a media query matches, such as [`Media::Dark`].
     pub fn media(mut self, media: impl Into<Media>) -> Self {
         self.media = Some(media.into());
         self
@@ -786,7 +789,7 @@ pub struct Feed {
 }
 
 impl Feed {
-    /// An RSS feed.
+    /// Creates a link to the RSS feed at `href`.
     pub fn rss(href: impl Into<String>) -> Self {
         Self {
             href: href.into(),
@@ -795,7 +798,7 @@ impl Feed {
         }
     }
 
-    /// An Atom feed.
+    /// Creates a link to the Atom feed at `href`.
     pub fn atom(href: impl Into<String>) -> Self {
         Self {
             href: href.into(),
@@ -804,7 +807,7 @@ impl Feed {
         }
     }
 
-    /// The feed's title.
+    /// Sets the feed's title.
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = Some(title.into());
         self
@@ -837,7 +840,7 @@ impl MediaKind {
     }
 }
 
-/// An Open Graph image, video or audio file and its structured properties.
+/// An Open Graph image, video, or audio file, with its structured properties.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OgMedia {
     kind: MediaKind,
@@ -890,7 +893,8 @@ impl OgMedia {
     }
 }
 
-/// An Open Graph image: `og:image` and its properties. A URL converts into one.
+/// An Open Graph image, which renders as `og:image` and its properties. A URL converts into an
+/// `OgImage`.
 ///
 /// ```
 /// use laravel::head::{Head, ImageType, OgImage};
@@ -904,30 +908,32 @@ impl OgMedia {
 pub struct OgImage(pub(crate) OgMedia);
 
 impl OgImage {
-    /// The image at a URL.
+    /// Creates an Open Graph image at `url`.
     pub fn new(url: impl Into<String>) -> Self {
         Self(OgMedia::new(MediaKind::Image, url.into()))
     }
 
-    /// The image's `https` URL: `og:image:secure_url`.
+    /// Sets the image's `https` URL, which renders as `og:image:secure_url`.
     pub fn secure_url(mut self, url: impl Into<String>) -> Self {
         self.0.secure_url = Some(url.into());
         self
     }
 
-    /// The image's type: `og:image:type`.
+    /// Sets the image's MIME type, which renders as `og:image:type`.
     pub fn mime(mut self, mime: ImageType) -> Self {
         self.0.mime = Some(mime.mime().to_owned());
         self
     }
 
-    /// The image's width and height in pixels: `og:image:width` and `og:image:height`.
+    /// Sets the image's width and height in pixels, which render as `og:image:width` and
+    /// `og:image:height`.
     pub const fn size(mut self, width: u32, height: u32) -> Self {
         self.0.size = Some((width, height));
         self
     }
 
-    /// A description of the image: `og:image:alt`. Twitter's `twitter:image:alt` falls back to it.
+    /// Sets a description of the image, which renders as `og:image:alt`. When the head has no
+    /// `twitter:image:alt`, Twitter cards use this description.
     pub fn alt(mut self, alt: impl Into<String>) -> Self {
         self.0.alt = Some(alt.into());
         self
@@ -952,30 +958,32 @@ impl From<&String> for OgImage {
     }
 }
 
-/// An Open Graph video: `og:video` and its properties. A URL converts into one.
+/// An Open Graph video, which renders as `og:video` and its properties. A URL converts into an
+/// `OgVideo`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct OgVideo(pub(crate) OgMedia);
 
 impl OgVideo {
-    /// The video at a URL.
+    /// Creates an Open Graph video at `url`.
     pub fn new(url: impl Into<String>) -> Self {
         Self(OgMedia::new(MediaKind::Video, url.into()))
     }
 
-    /// The video's `https` URL: `og:video:secure_url`.
+    /// Sets the video's `https` URL, which renders as `og:video:secure_url`.
     pub fn secure_url(mut self, url: impl Into<String>) -> Self {
         self.0.secure_url = Some(url.into());
         self
     }
 
-    /// The video's MIME type, such as `video/mp4`: `og:video:type`.
+    /// Sets the video's MIME type, such as `video/mp4`, which renders as `og:video:type`.
     pub fn mime(mut self, mime: impl Into<String>) -> Self {
         self.0.mime = Some(mime.into());
         self
     }
 
-    /// The video's width and height in pixels: `og:video:width` and `og:video:height`.
+    /// Sets the video's width and height in pixels, which render as `og:video:width` and
+    /// `og:video:height`.
     pub const fn size(mut self, width: u32, height: u32) -> Self {
         self.0.size = Some((width, height));
         self
@@ -1000,24 +1008,25 @@ impl From<&String> for OgVideo {
     }
 }
 
-/// An Open Graph audio file: `og:audio` and its properties. A URL converts into one.
+/// An Open Graph audio file, which renders as `og:audio` and its properties. A URL converts into
+/// an `OgAudio`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct OgAudio(pub(crate) OgMedia);
 
 impl OgAudio {
-    /// The audio file at a URL.
+    /// Creates an Open Graph audio file at `url`.
     pub fn new(url: impl Into<String>) -> Self {
         Self(OgMedia::new(MediaKind::Audio, url.into()))
     }
 
-    /// The file's `https` URL: `og:audio:secure_url`.
+    /// Sets the audio file's `https` URL, which renders as `og:audio:secure_url`.
     pub fn secure_url(mut self, url: impl Into<String>) -> Self {
         self.0.secure_url = Some(url.into());
         self
     }
 
-    /// The file's MIME type, such as `audio/mpeg`: `og:audio:type`.
+    /// Sets the audio file's MIME type, such as `audio/mpeg`, which renders as `og:audio:type`.
     pub fn mime(mut self, mime: impl Into<String>) -> Self {
         self.0.mime = Some(mime.into());
         self
@@ -1042,9 +1051,10 @@ impl From<&String> for OgAudio {
     }
 }
 
-/// A Twitter card image: `twitter:image` and `twitter:image:alt`. A URL converts into one.
+/// A Twitter card image, which renders as `twitter:image` and `twitter:image:alt`. A URL converts
+/// into a `TwitterImage`.
 ///
-/// Without one, a card uses the first Open Graph image.
+/// Without a Twitter image, a card uses the first Open Graph image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct TwitterImage {
@@ -1053,7 +1063,7 @@ pub struct TwitterImage {
 }
 
 impl TwitterImage {
-    /// The image at a URL.
+    /// Creates a Twitter card image at `url`.
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: url.into(),
@@ -1061,7 +1071,7 @@ impl TwitterImage {
         }
     }
 
-    /// A description of the image.
+    /// Sets a description of the image, which renders as `twitter:image:alt`.
     pub fn alt(mut self, alt: impl Into<String>) -> Self {
         self.alt = Some(alt.into());
         self

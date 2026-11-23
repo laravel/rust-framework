@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 use super::{Engine, ViewError, ViewFile, ViewFinder, ViewSource};
 use crate::config::Config;
 
-/// Configures views: engines, namespaces, shared data, and the `MiniJinja` environment. You
-/// receive it through a service provider's registrar or with
+/// Configures views: engines, namespaces, shared data, and the `MiniJinja` environment. A service
+/// provider receives it through its registrar, and an application receives it in
 /// [`with_views`](crate::foundation::ApplicationBuilder::with_views).
 ///
 /// ```
@@ -45,7 +45,7 @@ impl ViewConfig {
         }
     }
 
-    /// Render views with this extension, such as `"twig"`, through `engine`, replacing any
+    /// Renders views with this extension, such as `"twig"`, through `engine`, replacing any
     /// engine for it. A leading dot is ignored. For a view whose name has no extension, the
     /// finder tries the most recently registered engine's extension first.
     pub fn engine(&mut self, extension: &str, engine: impl Engine) -> &mut Self {
@@ -55,7 +55,7 @@ impl ViewConfig {
         self
     }
 
-    /// Find views named `namespace::name` in a directory, or in files embedded with
+    /// Finds views named `namespace::name` in a directory, or in files embedded with
     /// [`embed!`](crate::embed!), replacing any source for the namespace. A relative directory
     /// resolves against the application's base path.
     ///
@@ -67,7 +67,7 @@ impl ViewConfig {
     /// }
     /// ```
     ///
-    /// A package embeds its views, so a deployed binary has them:
+    /// A package embeds its views so that a deployed binary includes them, as in
     /// `views.namespace("billing", laravel::embed!("resources/views"))`.
     pub fn namespace(&mut self, namespace: &str, source: impl Into<ViewSource>) -> &mut Self {
         let source = match source.into() {
@@ -80,7 +80,7 @@ impl ViewConfig {
         self
     }
 
-    /// Share a value with every view the application renders, under `key`. A view's own data
+    /// Shares a value with every view the application renders, under `key`. A view's own data
     /// replaces the shared value when the names match.
     ///
     /// To share data with the views of one request, such as the signed-in user, call
@@ -100,12 +100,12 @@ impl ViewConfig {
         self
     }
 
-    /// Configure the built-in `MiniJinja` environment, such as to add filters and functions of
+    /// Configures the built-in `MiniJinja` environment, such as to add filters and functions of
     /// your own.
     ///
-    /// Each call adds to the environment, whichever extensions the engine is registered for, so
-    /// a package's provider and the application can each configure it without replacing the
-    /// other's configuration. The application's `with_views` runs last.
+    /// Each call adds to the environment, whichever extensions the engine is registered for. A
+    /// package's provider and the application can each configure the environment without
+    /// replacing the other's configuration. The application's `with_views` runs last.
     ///
     /// ```
     /// use laravel::view::ViewConfig;
@@ -169,7 +169,7 @@ pub struct Views {
 }
 
 impl Views {
-    /// A view's file, and the engine for its extension.
+    /// Finds a view's file and the engine for its extension.
     pub(crate) fn find(&self, name: &str) -> Result<(Arc<ViewFile>, &dyn Engine), ViewError> {
         if self.engines.is_empty() {
             return Err(ViewError::NoEngines { name: name.to_owned() });

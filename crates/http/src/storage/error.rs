@@ -2,11 +2,11 @@ use std::{fmt, io};
 
 use crate::Error;
 
-/// A file that doesn't exist on its disk. As a handler's error, it's a reported server error,
-/// since a file the application expects is usually one it stored itself.
+/// The error for a file that doesn't exist on its disk. When a handler returns it, it is reported
+/// as a server error, because a file that the application expects is usually one it stored itself.
 ///
-/// Match it with `error.is::<NotFound>()` to handle a missing file, such as with a `404` for a
-/// file the request named. Read the path with [`path`](Self::path).
+/// Match it with `error.is::<NotFound>()` to handle a missing file, such as by returning a `404`
+/// for a file that the request named. Read the path with [`path`](Self::path).
 ///
 /// ```no_run
 /// use laravel::storage::{self, NotFound};
@@ -39,8 +39,9 @@ impl fmt::Display for NotFound {
 
 impl std::error::Error for NotFound {}
 
-/// A path that can't name a file on a disk, such as one with a `..` segment. As a handler's error,
-/// it's a reported server error. Match it with `error.is::<InvalidPath>()`.
+/// The error for a path that can't name a file on a disk, such as a path with a `..` segment.
+/// When a handler returns it, it is reported as a server error. Match it with
+/// `error.is::<InvalidPath>()`.
 #[derive(Debug)]
 pub struct InvalidPath {
     path: String,
@@ -48,7 +49,7 @@ pub struct InvalidPath {
 }
 
 impl InvalidPath {
-    /// The path as given.
+    /// The path exactly as it was given.
     #[must_use]
     pub fn path(&self) -> &str {
         &self.path
@@ -74,9 +75,9 @@ impl fmt::Display for InvalidPath {
 
 impl std::error::Error for InvalidPath {}
 
-/// A file larger than the limit of a read into memory, such as [`Disk::get`](super::Disk::get)'s
-/// 8 MiB. Match it with `error.is::<TooLarge>()`, and read larger files with
-/// [`Disk::read_stream`](super::Disk::read_stream).
+/// The error for a file larger than the limit of a read into memory, such as the 8 MiB limit of
+/// [`Disk::get`](super::Disk::get). Match it with `error.is::<TooLarge>()`, and read larger files
+/// with [`Disk::read_stream`](super::Disk::read_stream).
 #[derive(Debug)]
 pub struct TooLarge {
     limit: u64,
@@ -134,7 +135,8 @@ pub(crate) fn unsupported(operation: impl fmt::Display) -> Error {
     crate::error::fail(format!("unsupported storage operation: {operation}"))
 }
 
-/// An I/O error on a file, as [`NotFound`] when the file doesn't exist...
+/// Converts an I/O error on a file into an error, or into [`NotFound`] when the file doesn't
+/// exist.
 #[track_caller]
 pub(crate) fn io(path: &str, error: io::Error) -> Error {
     if error.kind() == io::ErrorKind::NotFound {

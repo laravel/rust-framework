@@ -7,9 +7,10 @@ use crate::session::SessionInternals as _;
 use crate::url::RouteParams;
 
 impl Redirect {
-    /// Redirect to the page a guest tried to visit before [`Authenticate`](super::Authenticate)
-    /// sent them to log in, or else to the route a handler handles, with parameters as [`route`](crate::url::route)
-    /// takes them. Each intended page is used once.
+    /// Redirects to the page a guest tried to visit before [`Authenticate`](super::Authenticate)
+    /// sent them to log in. Without an intended page, it redirects to `fallback`'s route, with
+    /// `parameters` given as [`route`](crate::url::route) takes them. The session forgets the
+    /// intended page once a redirect uses it.
     ///
     /// ```no_run
     /// use laravel::http::Redirect;

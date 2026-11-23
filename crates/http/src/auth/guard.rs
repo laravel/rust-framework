@@ -29,8 +29,8 @@ const FAILED: &str = "These credentials do not match our records.";
 /// The session guard's remember cookie.
 const COOKIE: &str = "remember_web";
 
-/// The session guard's provider, for its user type, and whether a user has verified their email,
-/// when the type derives `MustVerifyEmail`.
+/// The session guard's settings for user type `U`: how to resolve its user provider and, when `U`
+/// derives `MustVerifyEmail`, how to tell whether a user has verified their email.
 pub struct Definition<U: Authenticatable> {
     #[doc(hidden)]
     pub provider: ResolveProvider<U>,
@@ -100,9 +100,9 @@ impl<U: Authenticatable> ErasedGuard for Definition<U> {
     }
 }
 
-/// A user that something other than the session already authenticated for this request: a
-/// [`RequestGuard`](super::RequestGuard) that [`Authenticate::via`](super::Authenticate::via) ran, or
-/// [`TestRequest::acting_as`](crate::testing::TestRequest::acting_as).
+/// A user that a source other than the session authenticated for this request. The source is
+/// either a [`RequestGuard`](super::RequestGuard) that [`Authenticate::via`](super::Authenticate::via)
+/// ran, or [`TestRequest::acting_as`](crate::testing::TestRequest::acting_as).
 #[derive(Clone)]
 pub struct RequestUser<U>(pub(crate) U);
 
@@ -134,8 +134,8 @@ impl<U: Authenticatable> RequestUser<U> {
     }
 }
 
-/// The request's [`Auth`]s, one for each user type, so extractors, middleware and
-/// [`Request::user`] share them. Every request gets one before its middleware run.
+/// The request's [`Auth`] values, one for each user type, so that extractors, middleware, and
+/// [`Request::user`] share them. Every request gets an `AuthCache` before its middleware run.
 #[derive(Debug, Clone, Default)]
 pub struct AuthCache(Arc<Mutex<TypeMap>>);
 
@@ -144,7 +144,7 @@ impl AuthCache {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Forget the `Auth` for `U`, so the next one sees a user that a request guard found.
+    /// Forgets the `Auth` for `U`, so the next `Auth` sees the user that a request guard found.
     pub(crate) fn forget<U: Authenticatable>(&self) {
         let removed = self.lock().remove::<Auth<U>>();
         // Drop the `Auth` after the lock, since it can hold the last copy of a loaded user...
@@ -152,9 +152,9 @@ impl AuthCache {
     }
 }
 
-/// The current request's authentication, for users of type `U`. Clones share it.
+/// The current request's authentication for users of type `U`. Clones share the same state.
 ///
-/// Take it as a handler or middleware argument, on routes in the `web` group:
+/// Take `Auth` as a handler or middleware argument on routes in the `web` group:
 ///
 /// ```no_run
 /// # mod app {
@@ -181,13 +181,14 @@ impl AuthCache {
 ///
 /// A handler that only logged-in users reach can take [`Authenticated`] instead.
 ///
-/// It loads the user once per request, from the session or else from a remember cookie. A session
-/// or remember cookie made before the user's password changed doesn't log them in, so changing a
-/// password logs the user out everywhere else.
+/// `Auth` loads the user once per request, from the session or, failing that, from a remember
+/// cookie. A session or remember cookie created before the user's password changed doesn't log
+/// them in, so changing a password logs the user out on every other device.
 ///
 /// On a route that [`Authenticate::via`](super::Authenticate::via) protects, the user is the one
-/// that route's [`RequestGuard`](super::RequestGuard) authenticated. When `U` isn't the session guard's user
-/// type, the methods that use the session, such as `login` and `logout`, fail there.
+/// that the route's [`RequestGuard`](super::RequestGuard) authenticated. On such a route, when `U`
+/// isn't the session guard's user type, the methods that use the session, such as `login` and
+/// `logout`, fail.
 pub struct Auth<U: Authenticatable>(Arc<State<U>>);
 
 struct State<U: Authenticatable> {
@@ -195,8 +196,8 @@ struct State<U: Authenticatable> {
     current: Mutex<Current<U>>,
 }
 
-/// The session guard's parts, which only `Auth`s for the session guard's user type, on a route with a
-/// session, have.
+/// The session guard's parts. Only an `Auth` for the session guard's user type, on a route with a
+/// session, has them.
 struct Stateful<U: Authenticatable> {
     provider: Arc<dyn Provider<U>>,
     session: Session,
@@ -205,8 +206,8 @@ struct Stateful<U: Authenticatable> {
     remembered: Option<Remembered<U::Id>>,
 }
 
-/// What a request knows about its user. A user's remember token is kept once this request knows
-/// it, so a new remember cookie can reuse it.
+/// What a request knows about its user. Once the request learns the user's remember token, it
+/// keeps the token so that a new remember cookie can reuse it.
 struct Current<U> {
     user: Loaded<U>,
     remember_token: Option<String>,
@@ -262,13 +263,16 @@ impl<U: Authenticatable, S: Send + Sync> FromRequestParts<S> for Auth<U> {
     }
 }
 
-/// The logged-in user, for handlers that only logged-in users should reach. It derefs to the user.
+/// The logged-in user, for handlers that only logged-in users should reach. `Authenticated`
+/// dereferences to the user.
 ///
-/// A guest gets what [`Authenticate`](super::Authenticate) gives them: a redirect to the
-/// [login page](macro@super::page), which remembers the page for
-/// [`Redirect::intended`](crate::http::Redirect::intended), or a `401` for a request that expects
-/// JSON or an application without a login page. It rejects a guest with a [`laravel::Error`](Error)
-/// that renders as that response, so an extractor of your own can build on it with `?`.
+/// A guest gets the same response that [`Authenticate`](super::Authenticate) gives one. A browser
+/// is redirected to the [login page](macro@super::page), and the session remembers the page it
+/// asked for so that [`Redirect::intended`](crate::http::Redirect::intended) can return to it. A
+/// request that expects JSON, or any request in an application without a login page, gets a `401`.
+///
+/// The extractor rejects a guest with a [`laravel::Error`](Error) that renders as that response,
+/// so your own extractors can build on it with `?`.
 ///
 /// ```no_run
 /// # mod app {
@@ -313,8 +317,8 @@ impl<U: Authenticatable, S: Send + Sync> FromRequestParts<S> for Authenticated<U
 }
 
 impl<U: Authenticatable> Auth<U> {
-    /// The request's `Auth`, which the first extractor, middleware or [`Request::user`] call to
-    /// need it creates.
+    /// Returns the request's `Auth`. The first extractor, middleware, or [`Request::user`] call
+    /// that needs it creates it.
     #[doc(hidden)]
     pub async fn of(parts: &Parts) -> Result<Self> {
         let cache = parts.extensions.get::<AuthCache>();
@@ -386,9 +390,9 @@ impl<U: Authenticatable> Auth<U> {
     ///
     /// # Errors
     ///
-    /// Fails when the [`UserProvider`](super::UserProvider) fails, or when the session can't be
-    /// regenerated after a remember cookie logs the user in, or invalidated after a password change
-    /// logs them out.
+    /// Fails when the [`UserProvider`](super::UserProvider) fails. Also fails when the session
+    /// can't be regenerated after a remember cookie logs the user in, or can't be invalidated after
+    /// a password change logs the user out.
     pub async fn user(&self) -> Result<Option<U>> {
         // Clone the user after the lock, since the user type's `Clone` is application code...
         let loaded = self.current().user.clone();
@@ -408,7 +412,7 @@ impl<U: Authenticatable> Auth<U> {
     ///
     /// # Errors
     ///
-    /// Fails as [`user`](Self::user) does.
+    /// Fails when [`user`](Self::user) fails.
     pub async fn id(&self) -> Result<Option<U::Id>> {
         Ok(self.user().await?.map(|user| user.auth_id()))
     }
@@ -422,44 +426,45 @@ impl<U: Authenticatable> Auth<U> {
         Ok(self.user().await?.is_some())
     }
 
-    /// Whether the policy method allows the logged-in user the action, as
-    /// [`Authorizable::can`](super::Authorizable::can) does. A guest is denied unless the method
-    /// takes an `Option<&User>`.
+    /// Whether the policy method allows the logged-in user to perform the action, checked the
+    /// way [`Authorizable::can`](super::Authorizable::can) checks it. A guest is denied unless the
+    /// method takes an `Option<&User>`.
     ///
     /// # Errors
     ///
-    /// Fails as [`user`](Self::user) does, or when the method fails.
+    /// Fails when [`user`](Self::user) fails or the policy method fails.
     pub async fn can<Args: Send, M>(&self, ability: impl Ability<U, Args, M>, args: Args) -> Result<bool> {
         Ok(ability.check(self.user().await?.as_ref(), args).await?.allowed())
     }
 
-    /// `Ok` when the policy method allows the logged-in user the action, or else the HTTP error
-    /// for the denial, as [`Authorizable::authorize`](super::Authorizable::authorize) does. A guest
-    /// gets a `403` unless the method takes an `Option<&User>`.
+    /// Returns `Ok` when the policy method allows the logged-in user to perform the action, as
+    /// [`Authorizable::authorize`](super::Authorizable::authorize) does. A guest gets a `403`
+    /// unless the method takes an `Option<&User>`.
     ///
     /// # Errors
     ///
-    /// The denial's HTTP error, or the error of [`user`](Self::user) or the method.
+    /// Returns the denial's HTTP error when the policy denies the action. Also fails when
+    /// [`user`](Self::user) fails or the policy method fails.
     pub async fn authorize<Args: Send, M>(&self, ability: impl Ability<U, Args, M>, args: Args) -> Result<()> {
         ability.check(self.user().await?.as_ref(), args).await?.authorize()
     }
 
-    /// The user who logs in as `login` with this password, without logging them in. `None` when
-    /// the provider doesn't find the user, the user has no password, or the password doesn't
-    /// match.
+    /// Checks a login and password without logging the user in, and returns the matching user.
+    /// Returns `None` when the provider doesn't find a user for `login`, the user has no password,
+    /// or the password doesn't match.
     ///
-    /// A failure takes as long whether or not the user exists. When the user's hash
-    /// [needs rehashing](crate::hash::needs_rehash), it's replaced, and the user is found again
-    /// with the new hash.
+    /// A failed check takes the same time whether or not the user exists. When the user's
+    /// password hash [needs rehashing](crate::hash::needs_rehash), `validate` stores a new hash
+    /// and finds the user again so that the returned user has it.
     ///
-    /// Use it to decide yourself what a failed login does. [`attempt`](Self::attempt) also logs
-    /// the user in.
+    /// Use `validate` when you want to decide what a failed login does yourself. To check the
+    /// credentials and log the user in, use [`attempt`](Self::attempt).
     ///
     /// # Errors
     ///
-    /// Fails when the provider fails, or the new hash can't be made or stored. Fails with a `500`
-    /// when the request has no session guard for `U`, such as on a route without a session or one
-    /// whose user came from a [`RequestGuard`](super::RequestGuard).
+    /// Fails when the provider fails, or when the new hash can't be created or stored. Fails with
+    /// a `500` when the request has no session guard for `U`, such as on a route without a session
+    /// or a route whose user came from a [`RequestGuard`](super::RequestGuard).
     pub async fn validate(&self, login: &str, password: &Password) -> Result<Option<U>> {
         let provider = &self.stateful("validate")?.provider;
         let user = provider.find_for_login(login).await?;
@@ -478,8 +483,9 @@ impl<U: Authenticatable> Auth<U> {
         Ok(Some(user))
     }
 
-    /// Log a user in: give the session a new ID, against session fixation, and store the user in
-    /// it. Add [`remember`](PendingLogin::remember) to keep them logged in with a cookie, too.
+    /// Logs a user in. The session gets a new ID, which prevents session fixation, and stores the
+    /// user. Call [`remember`](PendingLogin::remember) to also keep the user logged in with a
+    /// cookie.
     ///
     /// ```no_run
     /// # use laravel::auth::{Auth, Authenticatable};
@@ -490,9 +496,10 @@ impl<U: Authenticatable> Auth<U> {
     ///
     /// # Errors
     ///
-    /// Fails when the session can't be regenerated, or a remember token can't be stored. A
-    /// remember cookie needs the `EncryptCookies` middleware, as in the `web` group. Fails with a
-    /// `500` when the request has no session guard for `U`, as [`validate`](Self::validate) does.
+    /// Fails when the session can't be regenerated or a remember token can't be stored. A
+    /// remember cookie needs the `EncryptCookies` middleware, which the `web` group includes.
+    /// Fails with a `500` when the request has no session guard for `U`, as
+    /// [`validate`](Self::validate) does.
     pub fn login<'a>(&'a self, user: &'a U) -> PendingLogin<'a, U> {
         PendingLogin {
             auth: self,
@@ -501,9 +508,9 @@ impl<U: Authenticatable> Auth<U> {
         }
     }
 
-    /// Log in the user who logs in as `login` with this password, as [`validate`](Self::validate)
-    /// finds them, and return them. Add [`remember`](PendingAttempt::remember) to keep them logged
-    /// in with a cookie, too.
+    /// Checks a login and password as [`validate`](Self::validate) does, logs the matching user
+    /// in, and returns the user. Call [`remember`](PendingAttempt::remember) to also keep the user
+    /// logged in with a cookie.
     ///
     /// ```no_run
     /// # use laravel::auth::{Auth, Authenticatable};
@@ -514,11 +521,11 @@ impl<U: Authenticatable> Auth<U> {
     ///
     /// # Errors
     ///
-    /// When no user matches, fails like a failed validation, with "These credentials do not match
-    /// our records." on the user type's [`LOGIN_FIELD`](Authenticatable::LOGIN_FIELD), such as
-    /// `email`. A browser form goes back with the error and its input, and a JSON client gets a
-    /// `422`. Otherwise, fails as [`validate`](Self::validate) and
-    /// [`login`](Self::login) do.
+    /// When no user matches, fails with a validation error that puts "These credentials do not
+    /// match our records." on the user type's [`LOGIN_FIELD`](Authenticatable::LOGIN_FIELD), such
+    /// as `email`. A browser is redirected back to the form with the error and its input, and a
+    /// JSON client gets a `422`. Also fails when [`validate`](Self::validate) or
+    /// [`login`](Self::login) fails.
     pub fn attempt<'a>(&'a self, login: &'a str, password: &'a Password) -> PendingAttempt<'a, U> {
         PendingAttempt {
             auth: self,
@@ -528,9 +535,9 @@ impl<U: Authenticatable> Auth<U> {
         }
     }
 
-    /// Log the user out: forget their remember cookie and give them a new remember token, which
-    /// logs out their remember cookies on other devices too, then remove the session's data and
-    /// give it a new ID and CSRF token.
+    /// Logs the user out. `logout` removes the remember cookie and gives the user a new remember
+    /// token, which also invalidates their remember cookies on other devices. It then removes the
+    /// session's data and gives the session a new ID and CSRF token.
     ///
     /// # Errors
     ///
@@ -562,12 +569,12 @@ impl<U: Authenticatable> Auth<U> {
         Ok(())
     }
 
-    /// Whether the password matches the logged-in user's, such as a "current password" field's.
-    /// `false` for a guest or a user without a password.
+    /// Whether the password matches the logged-in user's password, such as the value of a
+    /// "current password" field. Returns `false` for a guest or a user without a password.
     ///
     /// # Errors
     ///
-    /// Fails as [`user`](Self::user) does.
+    /// Fails when [`user`](Self::user) fails.
     pub async fn check_password(&self, password: &Password) -> Result<bool> {
         let Some(hash) = self.user().await?.and_then(|user| user.auth_password().cloned()) else {
             return Ok(false);
@@ -576,10 +583,11 @@ impl<U: Authenticatable> Auth<U> {
         Ok(hash::check(password, &hash).await)
     }
 
-    /// Hash and store a new password for the logged-in user, through the provider. Sessions and
-    /// remember cookies on the user's other devices stop working, and this one carries on with a
-    /// new session ID. With the `database` and `memory` session drivers, the user's other stored
-    /// sessions are deleted too. With other drivers, they last until they expire.
+    /// Hashes a new password for the logged-in user and stores it through the provider. Sessions
+    /// and remember cookies on the user's other devices stop working, and the current session
+    /// continues with a new ID. The `database` and `memory` session drivers also delete the
+    /// user's other stored sessions. With other drivers, those sessions remain stored until they
+    /// expire.
     ///
     /// ```no_run
     /// # use laravel::auth::{Auth, Authenticatable};
@@ -594,9 +602,10 @@ impl<U: Authenticatable> Auth<U> {
     ///
     /// # Errors
     ///
-    /// A guest gets what [`Authenticate`](super::Authenticate) gives them. Fails when the password
-    /// can't be hashed, such as one over [`MAX_PASSWORD_BYTES`], or the provider fails. Fails with a
-    /// `500` when the request has no session guard for `U`, as [`validate`](Self::validate) does.
+    /// A guest gets the response that [`Authenticate`](super::Authenticate) gives one. Fails when
+    /// the password can't be hashed, such as a password over [`MAX_PASSWORD_BYTES`], or when the
+    /// provider fails. Fails with a `500` when the request has no session guard for `U`, as
+    /// [`validate`](Self::validate) does.
     pub async fn update_password(&self, password: &Password) -> Result<()> {
         let state = self.stateful("update_password")?;
         let Some(user) = self.user().await? else {
@@ -653,8 +662,8 @@ impl<U: Authenticatable> Auth<U> {
         Ok(user)
     }
 
-    /// The user from the session, or else from the remember cookie. A session or cookie whose
-    /// password fingerprint is stale logs nobody in, and is removed.
+    /// Loads the user from the session or, failing that, from the remember cookie. A session or
+    /// cookie with a stale password fingerprint logs nobody in, and `load` removes it.
     async fn load(&self) -> Result<Option<U>> {
         let Some(state) = &self.0.session else {
             return Ok(None);
@@ -708,8 +717,9 @@ impl<U: Authenticatable> Auth<U> {
         Ok(())
     }
 
-    /// The remember token to reuse for a new remember cookie: one this request set or logged in
-    /// with, or the one in a remember cookie the browser sent for this user.
+    /// The remember token to reuse for a new remember cookie. It is the token that this request
+    /// set or logged in with, or else the token in a remember cookie that the browser sent for
+    /// this user.
     fn remember_token(&self, state: &Stateful<U>, user: &U) -> Option<String> {
         if let Some(token) = self.current().remember_token.clone() {
             return Some(token);
@@ -768,7 +778,7 @@ impl<U: Authenticatable> Auth<U> {
     }
 }
 
-/// A login, from [`Auth::login`]. Await it to log the user in.
+/// A pending login that [`Auth::login`] returns. Await it to log the user in.
 #[must_use = "a login does nothing unless awaited"]
 pub struct PendingLogin<'a, U: Authenticatable> {
     auth: &'a Auth<U>,
@@ -803,7 +813,8 @@ impl<'a, U: Authenticatable> IntoFuture for PendingLogin<'a, U> {
     }
 }
 
-/// A login attempt, from [`Auth::attempt`]. Await it to check the credentials and log the user in.
+/// A pending login attempt that [`Auth::attempt`] returns. Await it to check the credentials and
+/// log the user in.
 #[must_use = "a login attempt does nothing unless awaited"]
 pub struct PendingAttempt<'a, U: Authenticatable> {
     auth: &'a Auth<U>,
@@ -853,8 +864,8 @@ fn password_hash<U: Authenticatable>(user: &U) -> &[u8] {
     user.auth_password().map_or("", |hash| hash.as_str()).as_bytes()
 }
 
-/// An authenticated user, through the user type's own conversion, so a handler can write
-/// `mail::to(&user)` with an [`Authenticated`] user.
+/// Converts an [`Authenticated`] user into mail recipients through the user type's own
+/// conversion, so that a handler can write `mail::to(&user)`.
 impl<'a, U> crate::mail::address::Recipients for &'a Authenticated<U>
 where
     &'a U: Into<crate::mail::address::Address>,

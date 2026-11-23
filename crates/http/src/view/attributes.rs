@@ -4,11 +4,11 @@ use super::Html;
 use crate::error::Result;
 use crate::html::escape_into;
 
-/// The attributes of an element, such as those a component is given. They display as HTML,
-/// with each value escaped unless it's [`Html`]. In templates, the function is
+/// The attributes of an element, such as the attributes a component receives. They display as
+/// HTML, with each value escaped unless it's [`Html`]. In templates, the function is
 /// `attributes(..)`.
 ///
-/// A component [merges](Self::merge) its defaults with the attributes it's given. Given classes
+/// A component [merges](Self::merge) its defaults with the attributes it receives. Given classes
 /// and styles are added to the defaults, and other given attributes replace the defaults.
 ///
 /// ```
@@ -37,26 +37,26 @@ pub struct Attributes(Vec<(String, AttributeValue)>);
 pub enum AttributeValue {
     /// Text, escaped when it's displayed.
     Text(String),
-    /// Markup, displayed as it is, except for `"`, which can't be in a quoted attribute.
+    /// Markup, displayed as written, except for `"`, which can't appear in a quoted attribute.
     Html(Html),
-    /// `true` displays the attribute's bare name, as `disabled`, and `false` leaves the
-    /// attribute out.
+    /// A flag. `true` displays the attribute's bare name, such as `disabled`, and `false` leaves
+    /// the attribute out.
     Flag(bool),
 }
 
 impl Attributes {
-    /// No attributes.
+    /// Creates an empty set of attributes.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Set an attribute, keeping its current position, or else adding it last.
+    /// Sets an attribute. An existing attribute keeps its position, and a new one is added last.
     ///
     /// # Errors
     ///
-    /// Fails with a `500` when the name isn't a valid attribute name, such as one with a space
-    /// or a quote. Names can't be escaped, so such a name could add attributes of its own.
+    /// Fails with a `500` when the name isn't a valid attribute name, such as a name with a space
+    /// or a quote. Names can't be escaped, so such a name could inject attributes of its own.
     pub fn insert(&mut self, name: &str, value: impl Into<AttributeValue>) -> Result<()> {
         if !crate::html::is_attribute_name(name) {
             return Err(crate::error::fail(format!("`{name}` isn't a valid attribute name")));
@@ -69,13 +69,13 @@ impl Attributes {
         Ok(())
     }
 
-    /// The value of the attribute `name`, or `None` when there's none.
+    /// The value of the attribute `name`, or `None` when the attribute isn't set.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&AttributeValue> {
         self.position(name).map(|index| &self.0[index].1)
     }
 
-    /// Whether there's an attribute with the name.
+    /// Whether an attribute with this name is set.
     #[must_use]
     pub fn has(&self, name: &str) -> bool {
         self.position(name).is_some()
@@ -87,29 +87,29 @@ impl Attributes {
         self.0.is_empty()
     }
 
-    /// The names and values, in order.
+    /// The attributes' names and values, in order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &AttributeValue)> {
         self.0.iter().map(|(name, value)| (name.as_str(), value))
     }
 
-    /// Only the attributes with the given names.
+    /// Returns only the attributes with the given names.
     #[must_use]
     pub fn only(&self, names: &[&str]) -> Self {
         self.filter(|name| names.contains(&name))
     }
 
-    /// The attributes, except those with the given names.
+    /// Returns the attributes except those with the given names.
     #[must_use]
     pub fn except(&self, names: &[&str]) -> Self {
         self.filter(|name| !names.contains(&name))
     }
 
-    /// The attributes, with a component's defaults for any it wasn't given.
+    /// Returns these attributes merged with a component's defaults.
     ///
     /// A given `class` or `style` is added to its default. Given classes follow the default
-    /// ones, without any that are already there. Given styles follow the default ones, and each
-    /// ends with `;`. Other attributes replace their defaults. The defaults come first, in their
-    /// order, then the other attributes.
+    /// classes, skipping any that are already there. Given styles follow the default styles, and
+    /// each style ends with `;`. Other given attributes replace their defaults. The defaults come
+    /// first, in their order, followed by the remaining given attributes.
     #[must_use]
     pub fn merge(&self, defaults: Self) -> Self {
         let mut merged = defaults;

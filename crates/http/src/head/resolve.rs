@@ -1,4 +1,4 @@
-//! Combining a request's head layers with the defaults, and filling in the fallbacks.
+//! Combines a request's head layers with the defaults, and fills in the fallbacks.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -9,9 +9,9 @@ use indexmap::IndexMap;
 use super::element::{Element, Family, Key, Meta};
 use super::{Head, HeadConfig, Title};
 
-/// A request's head layers. Each has one writer: routing sets `route`, [`merge`](super::merge)
-/// writes `runtime`, and the exception handler sets `status`. Resolution combines them when the
-/// head renders.
+/// A request's head layers. Each layer has one writer: routing sets `route`,
+/// [`merge`](super::merge) writes `runtime`, and the exception handler sets `status`.
+/// [`resolve`] combines the layers when the head renders.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RequestHead {
     pub(crate) route: Option<Arc<Head>>,
@@ -26,9 +26,10 @@ pub(crate) struct Resolved {
     pub(super) elements: IndexMap<Key, Element>,
 }
 
-/// Lowest first: the application's name as the title, the defaults, the route, the runtime layer,
-/// then for an error the status reason as the title, `errors` and `error(status)`. An error page
-/// has no canonical URL, so only the error layer's own canonical link stays.
+/// Combines the layers, lowest first: the application's name as the title, the defaults, the
+/// route, and the runtime layer. For an error, the status reason as the title, `errors`, and
+/// `error(status)` follow. An error page has no canonical URL, so only a canonical link from the
+/// error layer remains.
 pub(crate) fn resolve(config: &HeadConfig, app_name: &str, request: RequestHead) -> Resolved {
     let mut page = Head::new();
     if let Some(route) = request.route {
@@ -57,7 +58,7 @@ pub(crate) fn resolve(config: &HeadConfig, app_name: &str, request: RequestHead)
     resolved
 }
 
-/// Lay the page over the defaults. Only this boundary has rules of its own: the defaults' title
+/// Lays the page over the defaults. Only this boundary has rules of its own: the defaults' title
 /// renders as written, and a page's media replace the defaults' media of the same family.
 fn combine(defaults: &Head, app_name: &str, page: Head) -> Resolved {
     let Head {
@@ -94,8 +95,8 @@ fn combine(defaults: &Head, app_name: &str, page: Head) -> Resolved {
     Resolved { title, elements }
 }
 
-/// Fills each absent target from its first present source, in table order, so a target such as
-/// `og:title` fills before `twitter:title` reads it.
+/// Fills each absent target from its first present source, in table order, so that a target such
+/// as `og:title` is filled before `twitter:title` reads it.
 const FALLBACKS: [Fallback; 5] = [
     Fallback {
         target: "og:title",
@@ -130,8 +131,8 @@ struct Fallback {
     sources: &'static [Source],
 }
 
-/// Which tags must be present for a fallback to apply, so a head without Open Graph or Twitter
-/// tags doesn't gain them.
+/// Which tags must be present for a fallback to apply, so that a head without Open Graph or
+/// Twitter tags doesn't gain them.
 #[derive(Clone, Copy)]
 enum Gate {
     OpenGraph,

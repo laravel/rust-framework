@@ -1,13 +1,14 @@
-//! Social login: let users log in with their Google, GitHub, or Microsoft account.
+//! Social login, which lets users log in with their Google, GitHub, or Microsoft account.
 //!
 //! Many users would rather sign in with an account they already have than make a new password.
 //! This module sends them to the provider and returns their verified profile, and the
 //! [social login guide](https://github.com/laravel/rust-framework/blob/1.x/docs/social-login.md)
 //! shows how to find or create the matching user.
 //!
-//! Set a provider's client ID and secret, as [`config::social`](crate::config::social) lists,
-//! then add two routes in the `web` group, which keeps the login's state in the session. The
-//! first sends the user to the provider, and the second receives them back with their profile:
+//! Set a provider's client ID and secret, as [`config::social`](crate::config::social) lists.
+//! Then add two routes in the `web` group, which keeps the login's state in the session. The
+//! first route sends the user to the provider, and the second receives the user back with their
+//! profile:
 //!
 //! ```no_run
 //! use laravel::auth::social::{self, Provider};
@@ -26,7 +27,7 @@
 //! ```
 //!
 //! The callback's route is `/auth/{provider}/callback` unless the provider's `*_REDIRECT_URI`
-//! names another. In tests, [`fake`] skips the provider.
+//! names another URI. In tests, [`fake`] replaces the providers.
 
 mod fake;
 mod providers;
@@ -65,8 +66,8 @@ const RESERVED: [&str; 7] = [
     "code_challenge_method",
 ];
 
-/// A provider users can log in with. As a route parameter, it parses from `google`, `github`,
-/// or `microsoft`, and any other name is a `404`.
+/// A provider that users can log in with. As a route parameter, it parses from `google`,
+/// `github`, or `microsoft`, and any other name gets a `404`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "database", derive(crate::db::Enum))]
 #[serde(rename_all = "lowercase")]
@@ -94,7 +95,8 @@ impl fmt::Display for Provider {
 pub struct User {
     /// The provider the user logged in with.
     pub provider: Provider,
-    /// The user's ID at the provider, which never changes. Look users up by it and `provider`.
+    /// The user's ID at the provider, which never changes. Look users up by this ID together
+    /// with `provider`.
     pub id: String,
     /// The user's full name.
     pub name: Option<String>,
@@ -106,14 +108,14 @@ pub struct User {
     pub avatar: Option<String>,
     /// The access token, for calling the provider's API as the user.
     pub token: Token,
-    /// The provider's profile as it sent it: the ID token's claims for Google and Microsoft, and
-    /// the `/user` response for GitHub.
+    /// The profile exactly as the provider sent it: the ID token's claims for Google and
+    /// Microsoft, or the `/user` response for GitHub.
     pub raw: serde_json::Value,
 }
 
 impl User {
-    /// The user's email address, only when the provider verified that the user owns it. Match
-    /// existing accounts by this address, never by an unverified one.
+    /// The user's email address, or `None` unless the provider verified that the user owns it.
+    /// Match existing accounts by this address, never by an unverified one.
     pub fn verified_email(&self) -> Option<&str> {
         self.email
             .as_ref()
@@ -131,15 +133,15 @@ pub struct Email {
     pub verified: bool,
 }
 
-/// The tokens the provider issued. Debug output never includes them, but serializing does, so
-/// [encrypt](crate::crypt::encrypt) a token before you store it.
+/// The tokens that the provider issued. Debug output never includes them, but serialized output
+/// does, so [encrypt](crate::crypt::encrypt) a token before you store it.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Token {
     /// The access token.
     pub access: String,
     /// The refresh token, when the provider issued one.
     pub refresh: Option<String>,
-    /// When the access token expires, when the provider said.
+    /// When the access token expires, if the provider said.
     pub expires_at: Option<Timestamp>,
     /// The scopes the provider granted.
     pub scopes: Vec<String>,
@@ -171,38 +173,39 @@ impl fmt::Debug for Token {
     }
 }
 
-/// Why a social login failed. With `?`, each variant responds with its own status.
+/// Why a social login failed. When returned with `?`, each variant responds with its own status.
 #[derive(Debug, thiserror::Error, crate::exceptions::Status)]
 pub enum Error {
-    /// The provider's client ID or secret isn't set. A `404` that says only "Not Found", so
-    /// visitors don't learn how the application is configured. A warning in the log names the
-    /// variables to set.
+    /// The provider's client ID or secret isn't set. The response is a `404` that says only "Not
+    /// Found", so visitors don't learn how the application is configured. A warning in the log
+    /// names the variables to set.
     #[error("Not Found")]
     #[status(404)]
     NotConfigured(Provider),
-    /// The user cancelled the login at the provider. A `403`.
+    /// The user cancelled the login at the provider. The response is a `403`.
     #[error("The login was cancelled.")]
     #[status(403)]
     Denied,
-    /// The callback doesn't belong to a login this session started: its state doesn't match,
-    /// the login already finished, or the provider sent no code. A `403`.
+    /// The callback doesn't belong to a login that this session started. Its state doesn't
+    /// match, the login already finished, or the provider sent no code. The response is a `403`.
     #[error("The login has expired. Please try again.")]
     #[status(403)]
     InvalidState,
-    /// The provider reported an error or sent a response that can't be trusted. A `502`.
+    /// The provider reported an error or sent a response that can't be trusted. The response is
+    /// a `502`.
     #[error("{0}")]
     #[status(502)]
     Provider(String),
 }
 
-/// Send the user to the provider to log in, with the provider's default scopes. From an Inertia
-/// visit, such as a `<Link>`, it responds with a `409` and `X-Inertia-Location`, so the browser
-/// leaves for the provider with a full page load.
+/// Sends the user to the provider to log in, with the provider's default scopes. For an Inertia
+/// visit, such as one from a `<Link>`, it responds with a `409` and `X-Inertia-Location`, so that
+/// the browser goes to the provider with a full page load.
 ///
 /// # Errors
 ///
 /// Fails with [`Error::NotConfigured`] when the provider's credentials aren't set, and with a
-/// server error when the request has no session. Only routes of the `web` group start one.
+/// server error when the request has no session. Only routes in the `web` group start a session.
 ///
 /// # Panics
 ///
@@ -212,7 +215,7 @@ pub fn redirect(provider: Provider) -> crate::Result<Redirect> {
     self::provider(provider).redirect()
 }
 
-/// Start a redirect to the provider with more scopes or authorization parameters.
+/// Starts a redirect to the provider with more scopes or authorization parameters.
 ///
 /// ```no_run
 /// use laravel::auth::social::{self, Provider};
@@ -232,7 +235,7 @@ pub fn provider(provider: Provider) -> PendingRedirect {
     }
 }
 
-/// A redirect to a provider, with its scopes and parameters. [`provider`] starts one.
+/// A pending redirect to a provider, with its scopes and parameters. [`provider`] returns one.
 #[derive(Debug, Clone)]
 #[must_use = "a pending redirect does nothing until `redirect()` builds it"]
 pub struct PendingRedirect {
@@ -242,13 +245,13 @@ pub struct PendingRedirect {
 }
 
 impl PendingRedirect {
-    /// Ask for these scopes as well as the provider's defaults.
+    /// Asks for these scopes in addition to the provider's defaults.
     pub fn scopes<S: Into<String>>(mut self, scopes: impl IntoIterator<Item = S>) -> Self {
         self.scopes.extend(scopes.into_iter().map(Into::into));
         self
     }
 
-    /// Add parameters to the authorization URL, such as `prompt` or `login_hint`.
+    /// Adds parameters to the authorization URL, such as `prompt` or `login_hint`.
     ///
     /// # Panics
     ///
@@ -269,11 +272,11 @@ impl PendingRedirect {
         self
     }
 
-    /// Send the user to the provider to log in.
+    /// Sends the user to the provider to log in.
     ///
     /// # Errors
     ///
-    /// Fails as [`redirect`] does.
+    /// Fails when [`redirect`] would fail.
     ///
     /// # Panics
     ///
@@ -325,9 +328,9 @@ impl PendingRedirect {
     }
 }
 
-/// A redirect to the provider. An Inertia visit fetches responses in the background, and can't
-/// follow a redirect to another site, so it gets a `409` with `X-Inertia-Location`, which Inertia's
-/// client answers with a full page load.
+/// A redirect to the provider. An Inertia visit fetches responses in the background and can't
+/// follow a redirect to another site, so it gets a `409` with `X-Inertia-Location` instead.
+/// Inertia's client answers that response with a full page load.
 fn leave_for(context: &Context, url: String) -> Redirect {
     if context.request().is_some_and(|request| request.is_inertia_visit()) {
         return Redirect::to(url.clone())
@@ -338,20 +341,20 @@ fn leave_for(context: &Context, url: String) -> Redirect {
     Redirect::to(url)
 }
 
-/// The profile of the user the provider sent back, on the callback route. Each login's callback
-/// works once.
+/// Returns the profile of the user that the provider sent back, on the callback route. Each
+/// login's callback works once.
 ///
 /// # Errors
 ///
 /// Fails with [`Error::Denied`] when the user cancelled, [`Error::InvalidState`] when the
-/// callback doesn't match a login this session started, [`Error::NotConfigured`] when the
+/// callback doesn't match a login that this session started, [`Error::NotConfigured`] when the
 /// provider's credentials aren't set, and [`Error::Provider`] when the provider reports an error
-/// or its response doesn't check out.
+/// or its response fails verification.
 ///
 /// # Panics
 ///
-/// Panics outside an application context, and when the request has no session, since only
-/// routes of the `web` group start one.
+/// Panics outside an application context, or when the request has no session. Only routes in
+/// the `web` group start a session.
 pub async fn user(provider: Provider) -> Result<User, Error> {
     let context = Context::expect("laravel::auth::social::user()");
     if let Some(fake) = Fakes::of(&context).active() {
@@ -366,8 +369,8 @@ pub async fn user(provider: Provider) -> Result<User, Error> {
     providers::profile(provider, credentials, &response, &config.app.name).await
 }
 
-/// Check the callback's query against the session's pending login, which it pulls so each state
-/// works once, and return the login with the callback's code.
+/// Checks the callback's query against the session's pending login, which it pulls so each state
+/// works once, and returns the login with the callback's code.
 fn callback(context: &Context, provider: Provider) -> Result<(PendingLogin, String), Error> {
     let Some(session) = Session::of(context) else {
         panic!("social login needs a session: use it in routes of the `web` group, which start one");
@@ -405,7 +408,7 @@ fn callback(context: &Context, provider: Provider) -> Result<(PendingLogin, Stri
     Ok((login, code))
 }
 
-/// Trade the callback's code for the provider's tokens.
+/// Exchanges the callback's code for the provider's tokens.
 async fn exchange(
     provider: Provider,
     social: &Social,

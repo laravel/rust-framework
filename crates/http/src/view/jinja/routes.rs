@@ -41,8 +41,8 @@ fn param(value: &Value) -> Result<Param<'static>, Error> {
     }
 }
 
-/// A string, a number, or a map, such as a post, which fills a placeholder with its `id`, or
-/// with the field that the placeholder names, as `{post:slug}` does.
+/// A route parameter from a template: a string, a number, or a map such as a post. A map fills a
+/// placeholder with its `id`, or with the field that the placeholder names, as `{post:slug}` does.
 struct TemplateParam(Value);
 
 impl RouteParam for TemplateParam {
