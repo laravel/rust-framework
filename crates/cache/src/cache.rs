@@ -1,4 +1,4 @@
-//! `laravel::cache`, which the `laravel-rust` package documents.
+//! The implementation of `laravel::cache`. The `laravel-rust` package documents this module.
 
 mod drivers;
 mod failover;
@@ -37,9 +37,9 @@ pub use self::memory::MemoryStore;
 pub use self::repository::Repository;
 pub use self::store::{DiscardStore, ErasedStore, Store, add_to_integer};
 
-/// The application's cache stores, by name. Looking a store up never opens its backend.
+/// The application's cache stores, looked up by name.
 ///
-/// Resolve it with [`manager`] or inject it with `Inject<CacheManager>`.
+/// Looking up a store never opens its backend. Resolve the manager with [`manager`] or inject it with `Inject<CacheManager>`.
 pub struct CacheManager {
     default: String,
     prefix: Arc<str>,
@@ -70,11 +70,11 @@ impl Slot {
     }
 }
 
-/// What Laravel's own crates construct and validate on [`CacheManager`].
+/// Methods that Laravel's own crates use to build and check a [`CacheManager`].
 ///
 /// The `laravel` crate doesn't export this trait, so applications can't call these methods.
 pub trait CacheManagerInternals: Sized {
-    /// Build a cache manager from configuration, registered drivers, and the container.
+    /// Build a cache manager from the configuration, the registered drivers, and the container.
     fn new(
         config: &CacheConfig,
         drivers: Factories,
@@ -133,7 +133,7 @@ impl CacheManagerInternals for CacheManager {
 }
 
 impl CacheManager {
-    /// A store by name. The first lookup creates the store, and later lookups share it.
+    /// The store with the given name. The first lookup creates the store, and later lookups share it.
     ///
     /// ```no_run
     /// # async fn example(cache: laravel::container::Inject<laravel::cache::CacheManager>) -> laravel::Result<()> {
@@ -181,7 +181,7 @@ impl CacheManager {
     ///
     /// # Errors
     ///
-    /// Fails when no store has the default name, or its configuration is invalid.
+    /// Fails when no store has the default name, or when its configuration is invalid.
     pub fn default_store(&self) -> Result<Repository> {
         self.store(&self.default)
     }
@@ -191,7 +191,7 @@ impl CacheManager {
         &self.default
     }
 
-    /// The names of every store, sorted, including stores not yet used.
+    /// The names of every configured store in sorted order, including stores that haven't been used yet.
     pub fn store_names(&self) -> Vec<String> {
         self.stores
             .lock()
@@ -201,8 +201,8 @@ impl CacheManager {
             .collect()
     }
 
-    /// Adds a store under `name`, or replaces the store with that name. Repositories already
-    /// handed out keep the store they had.
+    /// Add a store under `name`, or replace the store that has that name. Repositories that were
+    /// already returned keep the store they had.
     ///
     /// ```
     /// use laravel::{Application, cache::{MemoryStore, CacheManager}};
@@ -310,11 +310,11 @@ pub fn manager() -> Inject<CacheManager> {
     crate::container::built("laravel::cache::manager()")
 }
 
-/// A store by name, from the application context. See [`CacheManager::store`].
+/// The store with the given name, from the application's cache manager. See [`CacheManager::store`].
 ///
 /// # Errors
 ///
-/// Fails when no store has the name, or its configuration is invalid.
+/// Fails when no store has the name, or when its configuration is invalid.
 ///
 /// # Panics
 ///
@@ -324,12 +324,12 @@ pub fn store(name: &str) -> Result<Repository> {
     manager().store(name)
 }
 
-/// The default store, remembering the values it reads for the rest of the request.
-/// See [`Repository::memo`].
+/// The default store with a memo, which remembers the values it reads for the rest of the
+/// request. See [`Repository::memo`].
 ///
 /// # Errors
 ///
-/// Fails when the default store isn't defined, or its configuration is invalid.
+/// Fails when the default store isn't defined, or when its configuration is invalid.
 ///
 /// # Panics
 ///
@@ -378,7 +378,7 @@ pub async fn many<T: DeserializeOwned>(keys: impl IntoIterator<Item = impl AsRef
     default_store()?.many(keys).await
 }
 
-/// The value of a key in the default store, removing it. See [`Repository::pull`].
+/// Remove a key from the default store and return the value it had. See [`Repository::pull`].
 ///
 /// # Errors
 ///
@@ -395,7 +395,7 @@ pub async fn pull<T: DeserializeOwned>(key: &str) -> Result<Option<T>> {
 ///
 /// # Errors
 ///
-/// Fails when the value can't be serialized, or the store can't be written.
+/// Fails when the value can't be serialized, or when the store can't be written.
 ///
 /// # Panics
 ///
@@ -408,7 +408,7 @@ pub async fn put(key: &str, value: impl Serialize, ttl: impl Into<ZonedDateTimeA
 ///
 /// # Errors
 ///
-/// Fails when a value can't be serialized, or the store can't be written.
+/// Fails when a value can't be serialized, or when the store can't be written.
 ///
 /// # Panics
 ///
@@ -424,7 +424,7 @@ pub async fn put_many<K: AsRef<str>, V: Serialize>(
 ///
 /// # Errors
 ///
-/// Fails when the value can't be serialized, or the store can't be written.
+/// Fails when the value can't be serialized, or when the store can't be written.
 ///
 /// # Panics
 ///
@@ -433,7 +433,7 @@ pub async fn add(key: &str, value: impl Serialize, ttl: impl Into<ZonedDateTimeA
     default_store()?.add(key, value, ttl).await
 }
 
-/// Add to an integer in the default store. See [`Repository::increment`].
+/// Add `by` to an integer value in the default store. See [`Repository::increment`].
 ///
 /// # Errors
 ///
@@ -446,8 +446,8 @@ pub async fn increment(key: &str, by: i64) -> Result<Option<i64>> {
     default_store()?.increment(key, by).await
 }
 
-/// Add to an integer in the default store, or add it for `ttl` when it's missing. See
-/// [`Repository::increment_or_add`].
+/// Add `by` to an integer value in the default store, or store `by` for `ttl` when the key is
+/// missing. See [`Repository::increment_or_add`].
 ///
 /// # Errors
 ///
@@ -460,7 +460,7 @@ pub async fn increment_or_add(key: &str, by: i64, ttl: impl Into<ZonedDateTimeAr
     default_store()?.increment_or_add(key, by, ttl).await
 }
 
-/// Subtract from an integer in the default store. See [`Repository::decrement`].
+/// Subtract `by` from an integer value in the default store. See [`Repository::decrement`].
 ///
 /// # Errors
 ///
@@ -499,7 +499,8 @@ pub async fn touch(key: &str, ttl: impl Into<ZonedDateTimeArithmetic>) -> Result
     default_store()?.touch(key, ttl).await
 }
 
-/// The cached value of a key in the default store, or the callback's. See [`Repository::remember`].
+/// The cached value of a key in the default store, or else the callback's value, which is then
+/// cached. See [`Repository::remember`].
 ///
 /// # Errors
 ///
@@ -517,8 +518,8 @@ where
     default_store()?.remember(key, ttl, callback).await
 }
 
-/// The cached value of a key in the default store, served while it's stale and refreshed in
-/// the background. See [`Repository::flexible`].
+/// The cached value of a key in the default store. A stale value is still returned while a
+/// background task refreshes it. See [`Repository::flexible`].
 ///
 /// # Errors
 ///
@@ -546,7 +547,7 @@ where
 ///
 /// # Errors
 ///
-/// Fails when the default store isn't defined, or its configuration is invalid.
+/// Fails when the default store isn't defined, or when its configuration is invalid.
 ///
 /// # Panics
 ///
@@ -556,11 +557,11 @@ pub fn lock(name: &str, ttl: impl Into<ZonedDateTimeArithmetic>) -> Result<Lock>
     Ok(manager().default_store()?.lock(name, ttl))
 }
 
-/// A lock in the default store held by `owner`. See [`Repository::restore_lock`].
+/// A lock in the default store that `owner` holds. See [`Repository::restore_lock`].
 ///
 /// # Errors
 ///
-/// Fails when the default store isn't defined, or its configuration is invalid.
+/// Fails when the default store isn't defined, or when its configuration is invalid.
 ///
 /// # Panics
 ///

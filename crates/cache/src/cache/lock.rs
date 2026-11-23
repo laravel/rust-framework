@@ -15,7 +15,7 @@ use crate::time::ExactDuration;
 /// A named lock in a cache store, held by its owner until it's released or its duration passes.
 ///
 /// Only one owner holds a lock at a time, across every process using the store. Getting a
-/// `Lock` does no I/O. The [`acquire`](Self::acquire), [`get`](Self::get) and [`block`](Self::block)
+/// `Lock` does no I/O. The [`acquire`](Self::acquire), [`get`](Self::get), and [`block`](Self::block)
 /// methods take the lock.
 ///
 /// ```no_run
@@ -78,8 +78,8 @@ impl Lock {
         &self.name
     }
 
-    /// The owner token this lock holds the lock with. Pass it to another process, such as
-    /// a queued job, to release the lock there with [`restore_lock`](super::Repository::restore_lock).
+    /// The owner token that identifies this lock's holder. Pass it to another process, such as a
+    /// queued job, to release the lock there with [`restore_lock`](super::Repository::restore_lock).
     #[must_use]
     pub fn owner(&self) -> &str {
         &self.owner
@@ -92,9 +92,9 @@ impl Lock {
         self
     }
 
-    /// Take the lock, unless anyone holds it, and say whether it was taken. A lock this owner
-    /// already holds isn't taken again, so `acquire` returns `false`. [Refresh](Self::refresh)
-    /// the lock instead.
+    /// Take the lock, unless it's already held, and say whether it was taken. A lock this owner
+    /// already holds isn't taken again, so `acquire` returns `false`. To keep holding the lock,
+    /// [refresh](Self::refresh) it instead.
     ///
     /// # Errors
     ///
@@ -130,7 +130,8 @@ impl Lock {
     ///
     /// # Errors
     ///
-    /// Fails like [`acquire`](Self::acquire) and [`release`](Self::release), or with the callback's error.
+    /// Fails as [`acquire`](Self::acquire) and [`release`](Self::release) do, or with the callback's
+    /// error.
     ///
     /// # Panics
     ///
@@ -185,7 +186,7 @@ impl Lock {
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be written or doesn't support locks.
+    /// Fails when the store can't be written, or when it doesn't support locks.
     ///
     /// # Panics
     ///
@@ -194,11 +195,11 @@ impl Lock {
         self.store().release_lock(&self.key, &self.owner).await
     }
 
-    /// Release the lock whoever holds it.
+    /// Release the lock, whoever holds it.
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be written or doesn't support locks.
+    /// Fails when the store can't be written, or when it doesn't support locks.
     ///
     /// # Panics
     ///
@@ -207,7 +208,8 @@ impl Lock {
         self.store().force_release_lock(&self.key).await
     }
 
-    /// Extend the lock, if this owner still holds it, to its duration from now. Says whether it did.
+    /// Extend the lock to its duration from now, if this owner still holds it, and say whether it
+    /// was extended.
     ///
     /// # Errors
     ///
@@ -221,7 +223,8 @@ impl Lock {
         self.refresh_for(self.ttl).await
     }
 
-    /// Extend the lock, if this owner still holds it, to `ttl` from now. Says whether it did.
+    /// Extend the lock to `ttl` from now, if this owner still holds it, and say whether it was
+    /// extended.
     ///
     /// # Errors
     ///
@@ -240,7 +243,7 @@ impl Lock {
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be read or doesn't support locks.
+    /// Fails when the store can't be read, or when it doesn't support locks.
     ///
     /// # Panics
     ///
@@ -253,7 +256,7 @@ impl Lock {
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be read or doesn't support locks.
+    /// Fails when the store can't be read, or when it doesn't support locks.
     ///
     /// # Panics
     ///
@@ -377,11 +380,11 @@ impl fmt::Debug for Lock {
     }
 }
 
-/// Waiting for a [`Lock`], which [`Lock::block`] returns. Await it to take the lock, or call
+/// A wait for a [`Lock`], which [`Lock::block`] returns. Await it to take the lock, or call
 /// [`get`](Self::get) to run a callback while holding the lock.
 ///
-/// Awaiting it fails with [`LockTimeout`] when the lock isn't free within the wait, and otherwise
-/// as [`Lock::acquire`] does. It panics outside an application context.
+/// Awaiting a `Block` fails with [`LockTimeout`] when the lock isn't free within the wait, and
+/// otherwise fails as [`Lock::acquire`] does. Awaiting it outside an application context panics.
 #[derive(Debug)]
 #[must_use = "a lock is only taken when this is awaited"]
 pub struct Block<'a> {
@@ -450,7 +453,7 @@ impl<'a> IntoFuture for Block<'a> {
     }
 }
 
-/// A lock that wasn't free within the time [`Lock::block`] waited. Match it with
+/// The error for a lock that wasn't free within the time [`Lock::block`] waited. Match it with
 /// `error.is::<LockTimeout>()`.
 ///
 /// When a handler returns it, the response is `423 Locked`, and the error isn't reported. The

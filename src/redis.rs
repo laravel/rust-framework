@@ -18,8 +18,8 @@
 //! # Ok(()) }
 //! ```
 //!
-//! The [Redis guide](https://github.com/laravel/rust-framework/blob/1.x/docs/redis.md) covers
-//! configuration, clusters, pipelines, scripts, and pub/sub.
+//! To learn about configuration, clusters, pipelines, scripts, and pub/sub, check out the
+//! [Redis guide](https://github.com/laravel/rust-framework/blob/1.x/docs/redis.md).
 
 #[doc(inline)]
 pub use laravel_redis::redis::{

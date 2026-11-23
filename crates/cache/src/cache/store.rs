@@ -54,11 +54,11 @@ use crate::error::{Error, Result};
 /// ```
 ///
 /// Keys arrive with the cache prefix already applied. Values are JSON that the
-/// [`Repository`](super::Repository) encodes. Integers are their decimal digits, so stores can
-/// increment them in place. Every value has a TTL, and it's never zero.
+/// [`Repository`](super::Repository) encodes. An integer is stored as its decimal digits, so a
+/// store can increment it in place. Every value arrives with a TTL, which is never zero.
 ///
-/// `increment_or_add`, `touch`, `many`, and `put_many` combine the required methods unless a
-/// store overrides them with one step. `compare_and_swap` fails by default, and
+/// By default, `increment_or_add`, `touch`, `many`, and `put_many` call the required methods. A
+/// store may override them to do the work in one step. `compare_and_swap` fails by default, and
 /// [rate limiting](crate::rate_limit) needs it.
 ///
 /// [Locks](super::Lock) are optional. A store supports them by implementing the five lock methods,
@@ -70,7 +70,8 @@ pub trait Store: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be read. A missing or expired key isn't an error. It's `None`.
+    /// Fails when the store can't be read. A missing or expired key returns `None` rather than an
+    /// error.
     fn get(&self, key: &str) -> impl Future<Output = Result<Option<String>>> + Send;
 
     /// Store a value, replacing any value and expiry the key had.
@@ -88,7 +89,7 @@ pub trait Store: Send + Sync + 'static {
     fn add(&self, key: &str, value: String, ttl: Duration) -> impl Future<Output = Result<bool>> + Send;
 
     /// Add `by` to an integer value atomically, keeping its expiry, and return the result.
-    /// A missing or expired key is `None`, and is left missing.
+    /// A missing or expired key returns `None` and stays missing.
     ///
     /// # Errors
     ///
@@ -102,7 +103,7 @@ pub trait Store: Send + Sync + 'static {
     /// Fails when the store can't be written.
     fn forget(&self, key: &str) -> impl Future<Output = Result<bool>> + Send;
 
-    /// Remove every value in the store, whatever its prefix. Locks are kept.
+    /// Remove every value in the store, whatever its prefix. Locks stay held.
     ///
     /// # Errors
     ///
@@ -142,7 +143,8 @@ pub trait Store: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be read or written, or doesn't implement it.
+    /// Fails when the store can't be read or written, or when it doesn't implement
+    /// `compare_and_swap`.
     fn compare_and_swap(
         &self,
         key: &str,
@@ -160,7 +162,8 @@ pub trait Store: Send + Sync + 'static {
         }
     }
 
-    /// Give a value that hasn't expired a new expiry, `ttl` from now, and say whether it had one.
+    /// Give a value that hasn't expired a new expiry, `ttl` from now, and say whether the key had
+    /// a value.
     /// By default, `touch` reads the value and stores it again. A store can override `touch` to do
     /// it in one step.
     ///
@@ -178,7 +181,7 @@ pub trait Store: Send + Sync + 'static {
         }
     }
 
-    /// The values of several keys, in the order of `keys`. By default, each key is read in turn.
+    /// The values of several keys, in the order of `keys`. By default, `many` reads each key in turn.
     ///
     /// # Errors
     ///
@@ -194,7 +197,7 @@ pub trait Store: Send + Sync + 'static {
         }
     }
 
-    /// Store several values with one expiry. By default, each value is stored in turn.
+    /// Store several values with one expiry. By default, `put_many` stores each value in turn.
     ///
     /// # Errors
     ///
@@ -219,41 +222,43 @@ pub trait Store: Send + Sync + 'static {
         async { Ok(()) }
     }
 
-    /// Take a lock for `owner` until `ttl` passes, unless anyone holds it, and say whether it was taken.
+    /// Take a lock for `owner` until `ttl` passes, unless the lock is already held, and say whether
+    /// it was taken.
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be written, or doesn't support locks.
+    /// Fails when the store can't be written, or when it doesn't support locks.
     fn acquire_lock(&self, name: &str, owner: &str, ttl: Duration) -> impl Future<Output = Result<bool>> + Send {
         let _ = (name, owner, ttl);
         async { Err(locks_unsupported()) }
     }
 
-    /// Release a lock `owner` holds, and say whether it did.
+    /// Release a lock if `owner` holds it, and say whether it was released.
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be written, or doesn't support locks.
+    /// Fails when the store can't be written, or when it doesn't support locks.
     fn release_lock(&self, name: &str, owner: &str) -> impl Future<Output = Result<bool>> + Send {
         let _ = (name, owner);
         async { Err(locks_unsupported()) }
     }
 
-    /// Release a lock whoever holds it.
+    /// Release a lock, whoever holds it.
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be written, or doesn't support locks.
+    /// Fails when the store can't be written, or when it doesn't support locks.
     fn force_release_lock(&self, name: &str) -> impl Future<Output = Result<()>> + Send {
         let _ = name;
         async { Err(locks_unsupported()) }
     }
 
-    /// Extend a lock `owner` holds, that hasn't expired, to `ttl` from now, and say whether it did.
+    /// Extend a lock that `owner` holds and that hasn't expired to `ttl` from now, and say whether
+    /// it was extended.
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be written, or doesn't support locks.
+    /// Fails when the store can't be written, or when it doesn't support locks.
     fn refresh_lock(&self, name: &str, owner: &str, ttl: Duration) -> impl Future<Output = Result<bool>> + Send {
         let _ = (name, owner, ttl);
         async { Err(locks_unsupported()) }
@@ -263,7 +268,7 @@ pub trait Store: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be read, or doesn't support locks.
+    /// Fails when the store can't be read, or when it doesn't support locks.
     fn lock_owner(&self, name: &str) -> impl Future<Output = Result<Option<String>>> + Send {
         let _ = name;
         async { Err(locks_unsupported()) }

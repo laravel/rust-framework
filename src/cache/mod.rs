@@ -2,8 +2,8 @@
 //!
 //! The cache keeps typed values in named stores, each backed by a driver: `memory`, `database`,
 //! `redis`, `failover`, `discard`, or one you register with [`Drivers::extend`]. The functions in
-//! this module use the default store, which `CACHE_STORE` names, and [`store`] picks another store
-//! by name. [`lock`] gives you an atomic lock that every process using the store shares.
+//! this module use the default store, which `CACHE_STORE` names. To use another store, pick it by
+//! name with [`store`]. [`lock`] gives you an atomic lock that every process using the store shares.
 //!
 //! ```no_run
 //! # #[derive(serde::Serialize, serde::Deserialize)] struct User;
@@ -26,8 +26,8 @@
 //! it first reads or writes a value, so an unreachable database never stops the application from
 //! booting.
 //!
-//! The [cache guide](https://github.com/laravel/rust-framework/blob/1.x/docs/cache.md) covers
-//! configuration, locks, and testing.
+//! To learn about configuration, locks, and testing, check out the
+//! [cache guide](https://github.com/laravel/rust-framework/blob/1.x/docs/cache.md).
 
 mod commands;
 #[cfg(feature = "database")]
@@ -43,7 +43,7 @@ pub use laravel_cache::cache::{
 
 pub(crate) use self::commands::CacheServiceProvider;
 
-/// What creates the database store, when the application has a database.
+/// The factory for the database store, or `None` without the `database` feature.
 pub(crate) const DATABASE_STORE: Option<DatabaseStoreFactory> = {
     #[cfg(feature = "database")]
     {
