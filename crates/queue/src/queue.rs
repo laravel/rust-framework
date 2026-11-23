@@ -86,39 +86,43 @@ pub mod __queueable {
     };
 }
 
-/// Make a [`Queueable`](derive@Queueable) struct a queued job, from the `impl` holding its async
-/// `handle` method.
+/// Make a [`Queueable`](derive@Queueable) struct a queued job.
 ///
-/// `handle` consumes `self` and may take [`Inject<T>`](crate::container::Inject) services,
-/// [`Section<T>`](struct@crate::config::Section) config sections and an [`&Attempt`](Attempt), in any
-/// order. It returns `()` or `laravel::Result<()>`. An optional async `failed` method runs once
-/// the job has failed for good, with the error as an `&laravel::Error` argument and the same
-/// kinds of arguments as `handle`.
+/// Place the attribute on the `impl` block that holds the job's async `handle` method. `handle`
+/// consumes `self` and may take [`Inject<T>`](crate::container::Inject) services,
+/// [`Section<T>`](struct@crate::config::Section) config sections, and an [`&Attempt`](Attempt), in
+/// any order. It returns `()` or `laravel::Result<()>`.
 ///
-/// An optional `middleware` method taking `&self` returns the [`Middleware`] each attempt runs
-/// `handle` inside: one middleware, a tuple of them, an `Option` or a [`MiddlewareGroup`].
+/// The `impl` block may also define these optional methods:
 ///
-/// An optional `debounce_id` method taking `&self` returns the job's [debounce
-/// ID](Job::debounce_id), as any type that implements `Display`. The job needs `debounce_for`.
+/// - An async `failed` method, which runs once after the job has failed for good. It receives the
+///   error as an `&laravel::Error` argument and may take the same kinds of arguments as `handle`.
+/// - A `middleware` method that takes `&self` and returns the [`Middleware`] that wraps `handle`
+///   on each attempt. It may return one middleware, a tuple of middleware, an `Option`, or a
+///   [`MiddlewareGroup`].
+/// - A `debounce_id` method that takes `&self` and returns the job's [debounce
+///   ID](Job::debounce_id) as any type that implements `Display`. The job also needs the
+///   `debounce_for` option.
 ///
-/// The attribute adds `dispatch` and `dispatch_sync` methods, implements [`Job`] and registers
-/// the job, so a worker can find it by name. Its options are all optional:
+/// The attribute implements [`Job`], adds `dispatch` and `dispatch_sync` methods, and registers
+/// the job by name so that a worker can find it. Each of the following options is optional:
 ///
 /// | Option | Meaning |
 /// | --- | --- |
 /// | `name = "podcasts.process"` | The name the job is stored under. Defaults to the type's path |
-/// | `queue = "podcasts"` | The queue it joins unless its dispatch names another |
-/// | `tries = 3` | How many times it may run, releases included |
-/// | `max_errors = 2` | How many of its runs may fail |
+/// | `queue = "podcasts"` | The queue the job joins when its dispatch doesn't name another |
+/// | `tries = 3` | How many times the job may run, counting releases |
+/// | `max_errors = 2` | How many of the job's runs may fail |
 /// | `backoff = 30.seconds()` or `backoff = [10.seconds(), 1.minutes()]` | How long to wait before each retry |
 /// | `timeout = 2.minutes()` | How long one attempt may run |
-/// | `retry_for = 1.hours()` | How long after dispatch it may keep being retried, instead of `tries` |
-/// | `debounce_for = 30.seconds()` | How long each dispatch waits. Only the latest with the same debounce ID runs |
-/// | `max_wait = 2.minutes()` | How long a debounced job's dispatches may keep waiting, with `debounce_for` |
-/// | `delete_when_missing_models` | Delete the job, rather than fail it, when a model's row is gone |
+/// | `retry_for = 1.hours()` | How long after dispatch the job may be retried. Replaces the `tries` limit |
+/// | `debounce_for = 30.seconds()` | How long each dispatch waits. Only the latest dispatch with the same debounce ID runs |
+/// | `max_wait = 2.minutes()` | How long later dispatches may keep replacing earlier ones before one runs. Requires `debounce_for` |
+/// | `delete_when_missing_models` | Delete the job, rather than fail it, when one of its models' rows is gone |
 ///
-/// Durations are spans such as `30.seconds()`, or any other value that converts into
-/// `jiff::ZonedDateTimeArithmetic`. The attribute imports [`ToSpan`](crate::time::ToSpan) for them.
+/// Each duration is a span such as `30.seconds()`, or any other value that converts into
+/// `jiff::ZonedDateTimeArithmetic`. The attribute imports [`ToSpan`](crate::time::ToSpan) so that
+/// these spans compile without another `use`.
 ///
 /// ```no_run
 /// use laravel::container::Inject;
@@ -165,13 +169,13 @@ pub mod __queueable {
 /// ```
 pub use laravel_rust_queue_macros::job;
 
-/// Turn an async function into job [`Middleware`]: a struct named after the function.
+/// Turn an async function into a job [`Middleware`] struct with the function's name.
 ///
-/// The function takes `next: Next` and returns `laravel::Result<()>`, usually from
-/// `next.run().await`, which runs the rest of the job. Before `next`, it may take
+/// The function takes `next: Next` and returns `laravel::Result<()>`, usually by returning
+/// `next.run().await`, which runs the rest of the job. Before `next`, the function may take
 /// [`Inject<T>`](crate::container::Inject) services, [`Section<T>`](struct@crate::config::Section)
-/// config sections and an [`&Attempt`](Attempt), in any order. Parameters go after `next`, and
-/// become the struct's fields, so a job passes them when it lists the middleware:
+/// config sections, and an [`&Attempt`](Attempt), in any order. Any parameters after `next`
+/// become the struct's fields, and a job passes their values when it lists the middleware:
 ///
 /// ```no_run
 /// use laravel::container::Inject;
@@ -181,7 +185,12 @@ pub use laravel_rust_queue_macros::job;
 /// # impl Accounts { async fn is_active(&self, id: i64) -> laravel::Result<bool> { Ok(true) } }
 ///
 /// #[middleware]
-/// pub async fn skip_inactive(accounts: Inject<Accounts>, attempt: &Attempt, next: Next, account_id: i64) -> laravel::Result<()> {
+/// pub async fn skip_inactive(
+///     accounts: Inject<Accounts>,
+///     attempt: &Attempt,
+///     next: Next,
+///     account_id: i64,
+/// ) -> laravel::Result<()> {
 ///     if !accounts.is_active(account_id).await? {
 ///         attempt.delete();
 ///         return Ok(());
@@ -209,21 +218,24 @@ pub use laravel_rust_queue_macros::job;
 /// ```
 pub use laravel_rust_queue_macros::job_middleware as middleware;
 
-/// Make a [`Queueable`](derive@Queueable) struct a batch or chain [`Callback`], from the `impl`
-/// holding its async `then`, `catch` or `finally` methods. `#[callback(name = "..")]` stores it
-/// under another name.
+/// Make a [`Queueable`](derive@Queueable) struct a batch or chain [`Callback`].
 ///
-/// A worker calls the methods the moment a batch or chain reaches their point, rather than
-/// queueing them: `then` once every job of a batch has succeeded, `catch` when a job fails for
-/// good, and `finally` once every job of a batch has run. `then` and `finally` may take the
-/// [`&Batch`](Batch), and `catch` may take the `&Batch` and the job's [`&laravel::Error`](crate::Error).
-/// Each may also take [`Inject<T>`](crate::container::Inject) services and
-/// [`Section<T>`](struct@crate::config::Section) config sections, in any order. A chain calls only
-/// `catch` methods that don't take a `&Batch`.
+/// Place the attribute on the `impl` block that holds the struct's async `then`, `catch`, or
+/// `finally` methods. The callback is stored under the type's path, and
+/// `#[callback(name = "..")]` stores it under another name.
 ///
-/// A callback isn't retried. Its error or panic is reported, and the job still counts as it
-/// ended. If the worker stops before calling it, it doesn't run, so dispatch a job from it for
-/// work that must happen.
+/// A worker calls each method directly, without queueing it, as soon as the batch or chain
+/// reaches that method's point. It calls `then` once every job of a batch has succeeded, `catch`
+/// when a job fails for good, and `finally` once every job of a batch has run. `then` and
+/// `finally` may take the [`&Batch`](Batch), and `catch` may take the `&Batch` and the job's
+/// [`&laravel::Error`](crate::Error). Each method may also take
+/// [`Inject<T>`](crate::container::Inject) services and
+/// [`Section<T>`](struct@crate::config::Section) config sections, in any order. A chain calls
+/// only `catch` methods that don't take a `&Batch`.
+///
+/// The worker never retries a callback. It reports the callback's error or panic, and the job
+/// keeps the outcome it ended with. If the worker stops before it calls a callback, the callback
+/// never runs, so dispatch a job from the callback for work that must happen.
 ///
 /// ```no_run
 /// use laravel::container::Inject;
@@ -265,9 +277,11 @@ pub use laravel_rust_queue_macros::job_middleware as middleware;
 /// let chain = laravel::queue::chain(Ship).catch(BatchOnly);
 /// ```
 ///
-/// For one action, annotate an async function. Owned parameters become stored constructor
-/// arguments; services, config, `&Batch` and `&Error` are supplied when the worker calls it.
-/// A function taking `&Error` supports `catch`; other functions support `then` and `finally`.
+/// For a callback with a single action, place the attribute on an async function instead. The
+/// function's owned parameters become arguments that you pass when you construct the callback,
+/// and the worker supplies services, config sections, `&Batch`, and `&Error` when it calls the
+/// function. A function that takes `&Error` works as a `catch` callback, and any other function
+/// works as a `then` or `finally` callback.
 ///
 /// ```no_run
 /// use laravel::container::Inject;
@@ -293,8 +307,9 @@ type LazyConnection = LazyDriver<ConnectionDefinition, Arc<dyn ErasedDriver>>;
 
 /// The application's queue connections, by name.
 ///
-/// Resolve it with [`manager`] or inject it with `Inject<QueueManager>`. Each connection's driver
-/// is created on first use and kept for the life of the application.
+/// Resolve the manager with [`manager`] or inject it with `Inject<QueueManager>`. The manager
+/// creates each connection's driver the first time the connection is used, and keeps the driver
+/// for the life of the application.
 pub struct QueueManager {
     config: QueueConfig,
     fakes: Arc<fake::Fakes>,
@@ -316,14 +331,18 @@ pub trait QueueManagerInternals: Sized {
     /// Resolve the application's registered queue manager.
     fn of(services: &Services) -> Inject<Self>;
 
-    /// Where a job goes: the chosen connection or the default one, and the chosen queue or the connection's.
+    /// Return the connection and queue a job goes to.
+    ///
+    /// The job goes to `connection`, or to the default connection when it's `None`, and to
+    /// `queue`, or to the connection's own queue when it's `None`.
     ///
     /// # Errors
     ///
     /// Fails when the chosen connection isn't defined.
     fn route(&self, connection: Option<&str>, queue: Option<&str>) -> Result<(String, String)>;
 
-    /// Whether a job sent to `connection` runs as it's sent, on a `sync` connection.
+    /// Whether a job sent to `connection` runs as soon as it's sent, because it reaches a `sync`
+    /// connection.
     ///
     /// # Errors
     ///
@@ -393,10 +412,12 @@ impl QueueManager {
         }
     }
 
-    /// The connection a job sent to `connection` goes to. In the `testing` environment it's the
-    /// default connection, `sync` unless the test sets `QUEUE_CONNECTION`, so jobs, chains,
-    /// batches, and queued listeners, mail, and notifications that name their own connection
-    /// still run inline. The named connection must still be defined.
+    /// The connection that a job sent to `connection` reaches.
+    ///
+    /// In the `testing` environment, every job reaches the default connection, which is `sync`
+    /// unless the test sets `QUEUE_CONNECTION`. Jobs, chains, batches, queued listeners, mail, and
+    /// notifications that name their own connection therefore still run inline. The named
+    /// connection must still be defined.
     fn target<'a>(&'a self, connection: &'a str) -> Result<&'a str> {
         self.connection(connection)?;
 
@@ -427,15 +448,16 @@ impl QueueManager {
         self.driver(connection).await?.bulk(queue, payloads).await
     }
 
-    /// Count the jobs on a connection's queue by state, or return `None` when its driver can't.
+    /// Count the jobs on a connection's queue by state.
     ///
-    /// The `sync` and `discard` connections keep no jobs, so their counts are zero. On SQS, the
-    /// counts are estimates, `oldest_pending` is `None`, and a released job counts as reserved
-    /// until its delay passes.
+    /// Returns `None` when the connection's driver can't count its jobs. The `sync` and `discard`
+    /// connections keep no jobs, so all their counts are zero. On SQS, the counts are estimates,
+    /// `oldest_pending` is `None`, and a released job counts as reserved until its delay passes.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
     /// let manager = laravel::queue::manager();
+    ///
     /// if let Some(sizes) = manager.sizes(manager.default_connection(), "podcasts").await? {
     ///     println!("{} waiting, {} running", sizes.pending, sizes.reserved);
     /// }
@@ -593,7 +615,8 @@ impl fmt::Debug for QueueManager {
 ///
 /// # Errors
 ///
-/// Returns an error when the default connection isn't defined, a connection is invalid, or two jobs share a name.
+/// Returns an error when the default connection isn't defined, a connection is invalid, or two
+/// jobs share a name.
 pub fn validate(config: &QueueConfig) -> Result<(), String> {
     if !config.connections.contains_key(&config.default) {
         return Err(format!(
@@ -647,113 +670,132 @@ pub fn manager() -> Inject<QueueManager> {
     container::built("laravel::queue::manager()")
 }
 
-/// Dispatch a job: await the returned [`PendingDispatch`] to push it, after optionally choosing
-/// its connection, queue and delay. Jobs marked with [`#[job]`](macro@job) have a `dispatch`
-/// method that calls this.
+/// Dispatch a job to its queue.
+///
+/// Await the returned [`PendingDispatch`] to push the job. Before you await it, you may choose
+/// the job's connection, queue, and delay. The `dispatch` method that [`#[job]`](macro@job) adds
+/// to each job calls this function.
 ///
 /// Awaiting returns the job's [`JobId`]. Inside a database transaction, the job waits for the
-/// transaction to commit, and is discarded if it rolls back.
+/// transaction to commit, and Laravel discards the job if the transaction rolls back.
 ///
 /// # Errors
 ///
 /// Awaiting fails when the connection isn't defined, the job can't be encoded, or the connection
-/// can't take it. A job on the `sync` connection runs as it's pushed, so its error is returned too.
+/// can't accept the job. A job on the `sync` connection runs as soon as it's pushed, so awaiting
+/// also returns the job's own error.
 ///
 /// # Panics
 ///
-/// Awaiting panics outside a request, command or [`Application::scope`](crate::Application::scope).
+/// Awaiting panics outside a request, a command, or an
+/// [`Application::scope`](crate::Application::scope).
 #[track_caller]
 pub fn dispatch<J: Job>(job: J) -> PendingDispatch<J> {
     PendingDispatch::new(job)
 }
 
-/// Chain jobs: await the returned [`PendingChain`] to dispatch the first of `jobs`, then each
-/// later job once the one before it succeeds. `jobs` is a job, a tuple of jobs of any types, an
-/// iterable of jobs of one type, or a batch, and [`then`](PendingChain::then) adds more.
+/// Chain jobs so that each one runs after the one before it succeeds.
 ///
-/// Awaiting returns a [`ChainDispatched`] identifying the first step. The rest of the chain travels
-/// in each job's payload, so a worker that runs the job dispatches the next one. A job may add
-/// to its chain as it runs, with [`Attempt::prepend_to_chain`] and [`Attempt::append_to_chain`].
+/// Await the returned [`PendingChain`] to dispatch the first of `jobs`. Each later job is
+/// dispatched once the job before it succeeds. `jobs` is a job, a tuple of jobs of any types, an
+/// iterable of jobs of one type, or a batch, and [`then`](PendingChain::then) adds more steps.
+///
+/// Awaiting returns a [`ChainDispatched`] that identifies the first step. The rest of the chain
+/// travels in each job's payload, so the worker that runs a job dispatches the next one. A job
+/// may add steps to its chain while it runs, with [`Attempt::prepend_to_chain`] and
+/// [`Attempt::append_to_chain`].
 ///
 /// # Errors
 ///
-/// Awaiting fails as [`dispatch`] does: when the connection isn't defined, a job can't be encoded,
-/// or the connection can't take the first job. It also fails when the chain has no steps, or
-/// when a chain starting with a batch has a delay. A leading batch needs the batches tables.
-/// On the `sync` connection, jobs run as they're dispatched. A job's error returns, while a
-/// batch reports its jobs' errors and cancels unless it allows failures.
+/// Awaiting fails in the same cases as [`dispatch`]: when the connection isn't defined, a job
+/// can't be encoded, or the connection can't accept the first job. It also fails when the chain
+/// has no steps, or when a chain that starts with a batch has a delay. A chain that starts with a
+/// batch also needs the batches tables.
+///
+/// On the `sync` connection, each job runs as soon as it's dispatched. Awaiting returns a job's
+/// error, but a batch reports its jobs' errors instead, and cancels itself unless it allows
+/// failures.
 ///
 /// # Panics
 ///
-/// Awaiting panics outside a request, command or [`Application::scope`](crate::Application::scope).
+/// Awaiting panics outside a request, a command, or an
+/// [`Application::scope`](crate::Application::scope).
 #[track_caller]
 pub fn chain<Kind>(jobs: impl IntoJobs<Kind>) -> PendingChain {
     PendingChain::new(jobs)
 }
 
-/// Push several jobs at once: await the returned [`PendingBulk`] to push `jobs`, in order, in as
-/// few round trips as the connection's driver allows. `jobs` is a job, a tuple of jobs of any
-/// types, or an iterable of jobs of one type. Iterables are consumed and encoded immediately.
+/// Push several jobs at once.
 ///
-/// Awaiting returns the jobs' [`JobId`]s, in order. Unlike a [`batch`], the jobs aren't tracked
-/// together, so they need no batches tables. A debounced job is pushed on its own. Inside a
-/// database transaction, the jobs wait for the transaction to commit, and are discarded if it
-/// rolls back.
+/// Await the returned [`PendingBulk`] to push `jobs` in order, in as few round trips as the
+/// connection's driver allows. `jobs` is a job, a tuple of jobs of any types, or an iterable of
+/// jobs of one type. This function consumes and encodes an iterable immediately.
+///
+/// Awaiting returns the jobs' [`JobId`]s in order. Unlike a [`batch`], the jobs aren't tracked
+/// together, so they don't need the batches tables. A debounced job is pushed on its own. Inside
+/// a database transaction, the jobs wait for the transaction to commit, and Laravel discards them
+/// if the transaction rolls back.
 ///
 /// # Errors
 ///
 /// Awaiting fails when the connection isn't defined, a job can't be encoded, `jobs` holds a
-/// batch, or the connection can't take the jobs, in which case the jobs before the failing one
-/// may have been pushed. On the `sync` connection, the jobs run as they're pushed, and the first
-/// error returns.
+/// batch, or the connection can't accept the jobs. When the connection fails partway, the jobs
+/// before the failing one may already be pushed. On the `sync` connection, each job runs as soon
+/// as it's pushed, and awaiting returns the first job error.
 ///
 /// # Panics
 ///
-/// Awaiting panics outside a request, command or [`Application::scope`](crate::Application::scope).
+/// Awaiting panics outside a request, a command, or an
+/// [`Application::scope`](crate::Application::scope).
 #[track_caller]
 pub fn bulk<Kind>(jobs: impl IntoJobs<Kind>) -> PendingBulk {
     PendingBulk::new(jobs)
 }
 
-/// Batch jobs: await the returned [`PendingBatch`] to dispatch every one of `jobs` at once, and
-/// once they've all run, call the batch's [`then`](PendingBatch::then),
-/// [`catch`](PendingBatch::catch) and [`finally`](PendingBatch::finally)
-/// [callbacks](macro@callback). `jobs` is a job or [`chain`], a tuple of jobs and chains of any
-/// types, or an iterable of jobs or chains of one type. Iterables are consumed and encoded
-/// immediately.
+/// Dispatch jobs as a batch and call its callbacks once they've all run.
 ///
-/// Awaiting returns the batch's [`BatchId`], which [`find_batch`] reads the batch by. Each job of
-/// the batch can read the ID with [`Attempt::batch_id`], add jobs to the batch with
-/// [`Attempt::add_to_batch`], and cancel it with [`Attempt::cancel_batch`]. A batch passed to
-/// [`PendingChain::then`] is a step of the chain.
+/// Await the returned [`PendingBatch`] to dispatch every one of `jobs` at once. Once they've all
+/// run, the worker calls the batch's [`then`](PendingBatch::then),
+/// [`catch`](PendingBatch::catch), and [`finally`](PendingBatch::finally)
+/// [callbacks](macro@callback). `jobs` is a job or a [`chain`], a tuple of jobs and chains of any
+/// types, or an iterable of jobs or chains of one type. This function consumes and encodes an
+/// iterable immediately.
+///
+/// Awaiting returns the batch's [`BatchId`], which you pass to [`find_batch`] to read the batch.
+/// Each job of the batch can read the ID with [`Attempt::batch_id`], add jobs to the batch with
+/// [`Attempt::add_to_batch`], and cancel the batch with [`Attempt::cancel_batch`]. A batch that
+/// you pass to [`PendingChain::then`] becomes a step of the chain.
 ///
 /// # Errors
 ///
 /// Awaiting fails when a job can't be encoded, a job's connection isn't defined, the batches
-/// tables can't be written, or a job can't be dispatched, which cancels the batch. On the `sync` connection, the jobs run as
-/// they're dispatched, and their errors are reported rather than returned.
+/// tables can't be written, or a job can't be dispatched. A job that can't be dispatched also
+/// cancels the batch. On the `sync` connection, each job runs as soon as it's dispatched, and the
+/// worker reports the jobs' errors rather than returning them.
 ///
 /// # Panics
 ///
-/// Awaiting panics outside a request, command or [`Application::scope`](crate::Application::scope).
+/// Awaiting panics outside a request, a command, or an
+/// [`Application::scope`](crate::Application::scope).
 #[track_caller]
 pub fn batch<Kind>(jobs: impl IntoBatchJobs<Kind>) -> PendingBatch {
     PendingBatch::new(jobs)
 }
 
-/// Run a job straight away in this process, rather than queueing it, as the `sync` connection
-/// does. Jobs marked with [`#[job]`](macro@job) have a `dispatch_sync` method that calls this.
+/// Run a job immediately in this process instead of queueing it.
 ///
-/// The job runs in a fresh context of the application, with the dispatching context's values,
-/// and doesn't wait for a database transaction to commit. A failure runs its `failed` hook.
+/// The job runs the way the `sync` connection runs it. The `dispatch_sync` method that
+/// [`#[job]`](macro@job) adds to each job calls this function. The job runs in a fresh
+/// application context that starts with the dispatching context's values, and it doesn't wait
+/// for a database transaction to commit. When the job fails, its `failed` hook runs.
 ///
 /// # Errors
 ///
-/// Returns the job's error, or a failure to encode or decode it.
+/// Returns the job's error, or the error from encoding or decoding the job.
 ///
 /// # Panics
 ///
-/// Panics outside a request, command or [`Application::scope`](crate::Application::scope).
+/// Panics outside a request, a command, or an [`Application::scope`](crate::Application::scope).
 #[track_caller]
 pub fn dispatch_sync<J: Job>(job: J) -> impl Future<Output = Result<()>> + Send {
     dispatch::run_now(job, std::panic::Location::caller())

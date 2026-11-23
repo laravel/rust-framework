@@ -26,7 +26,7 @@ use self::store::Store;
 #[cfg(not(feature = "database"))]
 use self::unsupported::Store;
 
-/// A batch's unique ID: a time-ordered UUID.
+/// A batch's unique ID, which is a time-ordered UUID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct BatchId(uuid::Uuid);
@@ -81,8 +81,9 @@ pub(crate) struct Continuation {
     pub(crate) member_of: Option<BatchId>,
 }
 
-/// A batch waiting to be dispatched: its ID, name, jobs and options. Each of its jobs is a chain,
-/// most often of one job.
+/// A batch waiting to be dispatched, with its ID, name, jobs, and options.
+///
+/// Each of the batch's jobs is a chain, which most often holds a single job.
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BatchSpec {
@@ -509,11 +510,11 @@ pub(crate) fn is_cancelled(id: BatchId) -> BoxFuture<'static, Result<bool>> {
     })
 }
 
-/// Find a batch by its ID, to see how far along it is. Returns `None` when no batch has the ID,
-/// such as after `queue:prune-batches` deleted it.
+/// Find a batch by its ID, such as to show how far along the batch is.
 ///
-/// Under a [queue fake](super::fake), this returns a batch the fake recorded, with every job
-/// pending.
+/// Returns `None` when no batch has the ID, such as after `queue:prune-batches` deleted the
+/// batch. Under a [queue fake](super::fake), this function returns a batch that the fake
+/// recorded, with every job pending.
 ///
 /// # Errors
 ///
@@ -521,7 +522,7 @@ pub(crate) fn is_cancelled(id: BatchId) -> BoxFuture<'static, Result<bool>> {
 ///
 /// # Panics
 ///
-/// Panics outside a request, command or [`Application::scope`](crate::Application::scope).
+/// Panics outside a request, a command, or an [`Application::scope`](crate::Application::scope).
 pub async fn find_batch(id: BatchId) -> Result<Option<Batch>> {
     let manager = crate::container::built::<QueueManager>("laravel::queue::find_batch()");
     if let Some((spec, cancelled)) = manager.fakes.find_batch(id) {
@@ -531,10 +532,11 @@ pub async fn find_batch(id: BatchId) -> Result<Option<Batch>> {
     Store::open(&manager)?.find(id).await
 }
 
-/// Cancel a batch: its jobs that haven't run yet are skipped, and its `then` callbacks never run.
-/// Its `finally` callbacks run once the jobs already running finish.
+/// Cancel a batch.
 ///
-/// Under a [queue fake](super::fake), this marks a batch the fake recorded as cancelled.
+/// The batch skips its jobs that haven't run yet, and its `then` callbacks never run. Its
+/// `finally` callbacks run once the jobs that are already running finish. Under a
+/// [queue fake](super::fake), this function marks a batch that the fake recorded as cancelled.
 ///
 /// # Errors
 ///
@@ -542,7 +544,7 @@ pub async fn find_batch(id: BatchId) -> Result<Option<Batch>> {
 ///
 /// # Panics
 ///
-/// Panics outside a request, command or [`Application::scope`](crate::Application::scope).
+/// Panics outside a request, a command, or an [`Application::scope`](crate::Application::scope).
 pub async fn cancel_batch(id: BatchId) -> Result<()> {
     let manager = crate::container::built::<QueueManager>("laravel::queue::cancel_batch()");
     if manager.fakes.cancel_batch(id) {
@@ -552,10 +554,10 @@ pub async fn cancel_batch(id: BatchId) -> Result<()> {
     Store::open(&manager)?.cancel(id).await
 }
 
-/// A batch as it was when it was read: its counts, and when it was created, cancelled and
-/// finished.
+/// A snapshot of a batch at the time it was read, with its job counts and the times it was
+/// created, cancelled, and finished.
 ///
-/// It serializes to JSON, so a route can return it to show a batch's progress.
+/// `Batch` serializes to JSON, so a route can return it to show a batch's progress.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Batch {
     id: BatchId,
@@ -626,32 +628,35 @@ impl Batch {
         self.name.as_deref()
     }
 
-    /// How many jobs the batch has, including the later jobs of its chains and the jobs added to it.
+    /// The number of jobs in the batch, including the later jobs of its chains and the jobs added
+    /// to it.
     #[must_use]
     pub const fn total_jobs(&self) -> u64 {
         self.total_jobs
     }
 
-    /// How many of its jobs haven't succeeded or been skipped. A job that failed counts until a
-    /// retry succeeds.
+    /// The number of the batch's jobs that haven't succeeded or been skipped.
+    ///
+    /// A failed job counts as pending until a retry of it succeeds.
     #[must_use]
     pub const fn pending_jobs(&self) -> u64 {
         self.pending_jobs
     }
 
-    /// How many of its jobs have failed for good, and not succeeded since on a retry.
+    /// The number of the batch's jobs that have failed for good and haven't succeeded on a retry
+    /// since.
     #[must_use]
     pub const fn failed_jobs(&self) -> u64 {
         self.failed_jobs
     }
 
-    /// How many of its jobs have succeeded or been skipped.
+    /// The number of the batch's jobs that have succeeded or been skipped.
     #[must_use]
     pub const fn processed_jobs(&self) -> u64 {
         self.processed_jobs
     }
 
-    /// The share of its jobs that have been processed, from 0 to 100.
+    /// The percentage of the batch's jobs that have been processed, from 0 to 100.
     #[must_use]
     pub const fn progress(&self) -> u8 {
         self.progress
@@ -669,13 +674,14 @@ impl Batch {
         self.cancelled_at
     }
 
-    /// When every job of the batch had run, if they have.
+    /// When every job of the batch had run, or `None` if some jobs haven't run yet.
     #[must_use]
     pub const fn finished_at(&self) -> Option<Timestamp> {
         self.finished_at
     }
 
-    /// Whether every job of the batch has run: each has succeeded, failed or been skipped.
+    /// Whether every job of the batch has run, meaning each job has succeeded, failed, or been
+    /// skipped.
     #[must_use]
     pub const fn is_finished(&self) -> bool {
         self.finished_at.is_some()
@@ -687,27 +693,29 @@ impl Batch {
         self.cancelled_at.is_some()
     }
 
-    /// Whether any of its jobs has failed for good.
+    /// Whether any of the batch's jobs has failed for good.
     #[must_use]
     pub const fn has_failures(&self) -> bool {
         self.failed_jobs > 0
     }
 }
 
-/// The jobs of a batch: a job or chain, a tuple of jobs and chains of any types, or an iterable
-/// of jobs or chains of one type. Iterables are consumed and encoded immediately.
+/// The jobs of a batch.
 ///
+/// The jobs are a job or chain, a tuple of jobs and chains of any types, or an iterable of jobs
+/// or chains of one type. An iterable is consumed and encoded immediately.
 /// [`queue::batch`](super::batch) and [`Attempt::add_to_batch`](super::Attempt::add_to_batch)
-/// take it. Generic helpers forward the inferred `Kind` with a bound such as `impl IntoBatchJobs<Kind>`.
+/// accept this trait. A generic helper forwards the inferred `Kind` with a bound such as
+/// `impl IntoBatchJobs<Kind>`.
 pub trait IntoBatchJobs<Kind = ()>: Sealed<Kind> {
-    /// The jobs, each as a chain.
+    /// Encode the jobs, each as a chain.
     #[doc(hidden)]
     fn into_chains(self) -> Result<Vec<Chain>>;
 }
 
-/// One job of a batch: a job, or a chain of jobs.
+/// One job of a batch, which is either a job or a chain of jobs.
 pub trait IntoBatchJob: Sealed {
-    /// The job as a chain.
+    /// Encode the job as a chain.
     #[doc(hidden)]
     fn into_chain(self) -> Result<Chain>;
 }
@@ -784,17 +792,18 @@ tuple_batch_jobs!(A, B, C, D, E, F, G, H, I, K);
 tuple_batch_jobs!(A, B, C, D, E, F, G, H, I, K, L);
 tuple_batch_jobs!(A, B, C, D, E, F, G, H, I, K, L, M);
 
-/// A batch of jobs on its way to the queue. Await it to dispatch every job at once.
+/// A batch of jobs on its way to the queue.
 ///
-/// Awaiting returns the batch's [`BatchId`]. See [`queue::batch`](super::batch) for when it
-/// fails or panics.
+/// Await the batch to dispatch every job at once. Awaiting returns the batch's [`BatchId`]. The
+/// errors and panics of awaiting are listed on [`queue::batch`](super::batch).
 ///
-/// The jobs run side by side, on as many workers as take them. Once every job has run, the worker
-/// that ran the last one calls the batch's [`then`](Self::then) callbacks if they all succeeded,
-/// and its [`finally`](Self::finally) callbacks whatever happened. The first job that fails for
-/// good calls the [`catch`](Self::catch) callbacks with its error and cancels the batch, unless
-/// the batch [allows failures](Self::allow_failures). Inside a database transaction, the batch
-/// waits for the transaction to commit, as a [`dispatch`](super::dispatch) does.
+/// The jobs run side by side, on as many workers as pick them up. Once every job has run, the
+/// worker that ran the last job calls the batch's [`then`](Self::then) callbacks if every job
+/// succeeded, and its [`finally`](Self::finally) callbacks in every case. When the first job
+/// fails for good, its worker calls the [`catch`](Self::catch) callbacks with the job's error and
+/// cancels the batch, unless the batch [allows failures](Self::allow_failures). Inside a
+/// database transaction, the batch waits for the transaction to commit, as a
+/// [`dispatch`](super::dispatch) does.
 ///
 /// ```no_run
 /// # #[derive(laravel::queue::Queueable)] pub struct ImportCsv { pub import_id: i64, pub chunk: u32 }
@@ -841,7 +850,7 @@ impl PendingBatch {
         }
     }
 
-    /// Name the batch, as [`Batch::name`] reports it.
+    /// Give the batch a name, which [`Batch::name`] returns.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         if let Ok(spec) = &mut self.spec {
             spec.name = Some(name.into());
@@ -849,23 +858,27 @@ impl PendingBatch {
         self
     }
 
-    /// Call `callback`'s `then` once every job of the batch has succeeded. A cancelled batch
-    /// never calls it. Further calls add more callbacks.
+    /// Call `callback`'s `then` method once every job of the batch has succeeded.
+    ///
+    /// A cancelled batch never calls the callback. Each call adds another callback.
     pub fn then(self, callback: impl Then) -> Self {
         self.add_callback(callback, |options| &mut options.then)
     }
 
-    /// Call `callback`'s `catch` with the error when the first of the batch's jobs fails for
-    /// good. Further calls add more callbacks.
+    /// Call `callback`'s `catch` method with the error when the first of the batch's jobs fails
+    /// for good.
+    ///
+    /// Each call adds another callback.
     pub fn catch(self, callback: impl Catch) -> Self {
         self.add_callback(callback, |options| &mut options.catch)
     }
 
-    /// Call `callback`'s `finally` once every job of the batch has run, whether it succeeded,
-    /// failed or was skipped because the batch was cancelled. Further calls add more callbacks.
+    /// Call `callback`'s `finally` method once every job of the batch has run.
     ///
-    /// A retried job that adds jobs to a finished batch, or continues its chain, makes the batch
-    /// unfinished again. Once those jobs have run, the worker calls `finally` again.
+    /// The callback runs whether each job succeeded, failed, or was skipped because the batch was
+    /// cancelled. Each call adds another callback. A retried job that adds jobs to a finished batch,
+    /// or continues its chain, makes the batch unfinished again. Once those new jobs have run, the
+    /// worker calls `finally` again.
     pub fn finally(self, callback: impl Finally) -> Self {
         self.add_callback(callback, |options| &mut options.finally)
     }
@@ -886,7 +899,7 @@ impl PendingBatch {
         self
     }
 
-    /// Push every job of the batch to this queue, rather than the one each job's options or
+    /// Push every job of the batch to this queue, rather than the queue that each job's options or
     /// connection choose.
     pub fn on_queue(mut self, queue: impl Into<String>) -> Self {
         if let Ok(spec) = &mut self.spec {
@@ -924,7 +937,7 @@ impl IntoFuture for PendingBatch {
 
 impl super::chain::sealed::Sealed for PendingBatch {}
 
-/// A batch is a step of a chain: the chain goes on once every job of the batch has run.
+/// A batch can be a step of a chain, and the chain continues once every job of the batch has run.
 impl IntoJobs for PendingBatch {
     fn into_links(self) -> Result<Vec<Link>> {
         Ok(vec![Link::Batch {

@@ -10,16 +10,18 @@ use super::{Channel, Exclude, Message, Options, deliver};
 use crate::Result;
 use crate::context::{Context, Internals};
 
-/// A public channel to send a message on that isn't an event, such as an export's progress.
-/// An invalid channel name fails the send when it's awaited.
+/// Choose a public channel to send a message that isn't an event, such as an export's progress.
+///
+/// An invalid channel name fails the send when the send is awaited.
 #[track_caller]
 pub fn public(name: impl Into<String>) -> PendingChannel {
     PendingChannel::new(Channel::public(name))
 }
 
-/// A private channel to send a message on that isn't an event. Name it without the `private-`
-/// prefix.
-/// An invalid channel name fails the send when it's awaited.
+/// Choose a private channel to send a message that isn't an event.
+///
+/// Name the channel without the `private-` prefix. An invalid channel name fails the send when
+/// the send is awaited.
 ///
 /// ```no_run
 /// use laravel::broadcast;
@@ -37,16 +39,18 @@ pub fn private(name: impl Into<String>) -> PendingChannel {
     PendingChannel::new(Channel::private(name))
 }
 
-/// A presence channel to send a message on that isn't an event. Name it without the `presence-`
-/// prefix.
-/// An invalid channel name fails the send when it's awaited.
+/// Choose a presence channel to send a message that isn't an event.
+///
+/// Name the channel without the `presence-` prefix. An invalid channel name fails the send when
+/// the send is awaited.
 #[track_caller]
 pub fn presence(name: impl Into<String>) -> PendingChannel {
     PendingChannel::new(Channel::presence(name))
 }
 
-/// A channel to send a message on, which [`public`], [`private`], and [`presence`] return. Call
-/// [`send`](Self::send) or [`send_now`](Self::send_now), then set options on the returned
+/// A channel to send a message on, which [`public`], [`private`], and [`presence`] return.
+///
+/// Call [`send`](Self::send) or [`send_now`](Self::send_now), then set options on the returned
 /// [`PendingSend`] and await it.
 #[derive(Debug)]
 #[must_use = "a channel broadcast is sent only when send or send_now is awaited"]
@@ -64,9 +68,10 @@ impl PendingChannel {
         }
     }
 
-    /// Send a message through a queued delivery job, as broadcast events are sent. Subscribers
-    /// listen for `name`, and receive `payload`, which must serialize to a JSON object. The
-    /// payload is serialized when the send is awaited.
+    /// Send a message through a queued delivery job, the same way broadcast events are sent.
+    ///
+    /// Subscribers listen for `name` and receive `payload`, which must serialize to a JSON object.
+    /// The payload is serialized when the send is awaited.
     ///
     /// # Errors
     ///
@@ -90,13 +95,15 @@ impl PendingChannel {
         }
     }
 
-    /// Publish a message at once, as [`send`](Self::send) does but without the queue. Inside a
-    /// database transaction, it publishes without waiting for the commit.
+    /// Publish a message immediately, without a queued delivery job.
+    ///
+    /// This method works like [`send`](Self::send), except that it skips the queue. Inside a
+    /// database transaction, it publishes the message without waiting for the commit.
     ///
     /// # Errors
     ///
-    /// Awaiting the send fails as [`send`](Self::send) does, or when publishing fails, such as
-    /// when Reverb is unreachable.
+    /// Awaiting the send fails in the same cases as [`send`](Self::send), and also when publishing
+    /// fails, such as when Reverb is unreachable.
     ///
     /// # Panics
     ///
@@ -110,10 +117,12 @@ impl PendingChannel {
 }
 
 /// A message on its way to a channel, which [`PendingChannel::send`] and
-/// [`PendingChannel::send_now`] return. Set its options, then await it.
+/// [`PendingChannel::send_now`] return.
 ///
-/// It isn't an event, so no listener runs. A [broadcast fake](super::fake) records it, and
-/// [`broadcast_named`](super::BroadcastFake::broadcast_named) finds it. Dropping it sends nothing.
+/// Set its options, then await it to send the message. The message isn't an event, so no
+/// listener runs. A [broadcast fake](super::fake) records the message, and
+/// [`broadcast_named`](super::BroadcastFake::broadcast_named) finds it by name. Dropping the
+/// `PendingSend` without awaiting it sends nothing.
 #[must_use = "a broadcast is sent only when awaited"]
 pub struct PendingSend<'a, P> {
     channel: Result<Channel>,
@@ -139,35 +148,42 @@ impl<P> fmt::Debug for PendingSend<'_, P> {
 }
 
 impl<P> PendingSend<'_, P> {
-    /// Leave out the browser tab that sent the current request, named by its `X-Socket-ID`
-    /// header. Without the header, nobody is left out. A malformed header fails the send.
-    /// Replaces an earlier [`except_socket`](Self::except_socket).
+    /// Leave out the browser tab that sent the current request.
+    ///
+    /// The request's `X-Socket-ID` header names the tab. When the request has no such header, no
+    /// socket is left out. A malformed header fails the send. This method replaces an earlier
+    /// [`except_socket`](Self::except_socket) call.
     pub fn to_others(mut self) -> Self {
         self.exclude = Exclude::Others;
         self
     }
 
-    /// Leave out one socket, such as `123.456`, which works outside a request too. An ID without
-    /// the form `digits.digits` fails the send. Replaces an earlier [`to_others`](Self::to_others).
+    /// Leave out one socket by its ID, such as `123.456`.
+    ///
+    /// Unlike [`to_others`](Self::to_others), this method also works outside a request. An ID that
+    /// doesn't have the form `digits.digits` fails the send. This method replaces an earlier
+    /// `to_others` call.
     pub fn except_socket(mut self, socket: impl Into<String>) -> Self {
         self.exclude = Exclude::Socket(socket.into());
         self
     }
 
-    /// Publish through this broadcast connection instead of the default. To choose the queue
-    /// connection, use [`on_connection`](Self::on_connection).
+    /// Publish through this broadcast connection instead of the default one.
+    ///
+    /// To choose the queue connection for the delivery job, use
+    /// [`on_connection`](Self::on_connection).
     pub fn via(mut self, connection: impl Into<String>) -> Self {
         self.options.connection = Some(connection.into());
         self
     }
 
-    /// Queue the delivery job on this queue connection. Has no effect on `send_now`.
+    /// Push the delivery job to this queue connection. Has no effect on `send_now`.
     pub fn on_connection(mut self, connection: impl Into<String>) -> Self {
         self.options.placement.connection = Some(connection.into());
         self
     }
 
-    /// Queue the delivery job on this queue. Has no effect on `send_now`.
+    /// Push the delivery job to this queue. Has no effect on `send_now`.
     pub fn on_queue(mut self, queue: impl Into<String>) -> Self {
         self.options.placement.queue = Some(queue.into());
         self

@@ -9,16 +9,16 @@ use crate::testing::fake_stack::{FakeGuard, FakeStack};
 
 /// Record this application's events without broadcasting them or running their listeners.
 ///
-/// Keep the returned handle alive while exercising the application. Dropping it removes this
-/// fake, and an enclosing fake becomes active again. The newest fake controls dispatch, even when
-/// it selects only certain types. HTTP requests, console commands and application scopes share
-/// the same fake. Separate applications never share fake state.
+/// Keep the returned handle alive while you exercise the application. Dropping the handle
+/// removes this fake, and any enclosing fake becomes active again. The newest fake controls
+/// dispatch, even when it fakes only certain types. HTTP requests, console commands, and
+/// application scopes share the same fake, but separate applications never share fake state.
 ///
 /// A faked [`dispatch_background`](super::dispatch_background) records the event before it
 /// returns. Inside a database transaction, the fake records an event when the outermost
-/// transaction commits, and not at all if it rolls back. The exception is
+/// transaction commits, and doesn't record it if the transaction rolls back. The exception is
 /// [`dispatch`](super::dispatch) of an [`#[event(at_dispatch)]`](derive@super::Event) event,
-/// which the fake records straight away.
+/// which the fake records immediately.
 ///
 /// # Panics
 ///
@@ -26,16 +26,25 @@ use crate::testing::fake_stack::{FakeGuard, FakeStack};
 ///
 /// ```
 /// use laravel::{Application, event};
-/// struct OrderPlaced { id: u64 }
+///
+/// struct OrderPlaced {
+///     id: u64,
+/// }
+///
 /// let app = Application::configure()
 ///     .replace_env(laravel::config::Env::default())
 ///     .create();
-/// laravel::testing::__run(app.scope(async || {
+///
+/// # laravel::testing::__run(
+/// app.scope(async || {
 ///     let events = event::fake();
+///
 ///     event::dispatch(OrderPlaced { id: 42 }).await.unwrap();
+///
 ///     events.assert_dispatched::<OrderPlaced>();
 ///     events.assert_dispatched_where::<OrderPlaced>(|event| event.id == 42);
-/// }));
+/// })
+/// # );
 /// ```
 #[track_caller]
 pub fn fake() -> EventFake {
@@ -50,19 +59,20 @@ pub fn fake() -> EventFake {
 
 /// An active event fake and its typed dispatch assertions.
 ///
-/// The handle isn't cloneable, because its lifetime decides when the fake is active.
-/// The fake keeps dispatched events until this handle and any event snapshots are dropped.
-/// Event payloads need no `Clone`, `Debug` or serialization implementation.
+/// The handle isn't cloneable, because its lifetime decides when the fake is active. The fake
+/// keeps the dispatched events until this handle and every event snapshot are dropped. Event
+/// types don't need `Clone`, `Debug`, or serialization implementations.
 #[must_use = "bind the event fake to a name, as in `let events = event::fake();`, because dropping it restores dispatch, and `let _ = ..` drops it straight away"]
 pub struct EventFake {
     recording: FakeGuard<Recording>,
 }
 
 impl EventFake {
-    /// Fake only the selected types. Other events run normally, and the fake doesn't record them.
+    /// Fake only the selected event types.
     ///
-    /// The first call switches from all events to a selection. Further calls add
-    /// types. Configure the selection before dispatching events.
+    /// Events of other types run their listeners normally, and the fake doesn't record them. The
+    /// first call switches the fake from all events to a selection, and each later call adds a type.
+    /// Configure the selection before you dispatch events.
     ///
     /// ```
     /// # use laravel::{Application, event};
@@ -87,9 +97,10 @@ impl EventFake {
         self
     }
 
-    /// Fake every event except these types. Events of these types run their
-    /// listeners normally, and the fake doesn't record them. Further calls add
-    /// types. Configure the selection before dispatching events.
+    /// Fake every event type except this one.
+    ///
+    /// Events of the excluded types run their listeners normally, and the fake doesn't record them.
+    /// Each later call excludes another type. Configure the selection before you dispatch events.
     ///
     /// ```
     /// # use laravel::{Application, event};
@@ -108,10 +119,10 @@ impl EventFake {
         self
     }
 
-    /// A snapshot of recorded events of this exact type, in dispatch order.
+    /// Return a snapshot of the recorded events of this exact type, in dispatch order.
     ///
-    /// The snapshot clones the shared handles, never the events, and stays valid after the fake
-    /// is dropped. Use it for assertions beyond the built-in ones.
+    /// The snapshot clones the shared [`Event`] handles, never the events themselves, and stays
+    /// valid after the fake is dropped. Use it for assertions that the built-in ones don't cover.
     pub fn dispatched<E: Send + Sync + 'static>(&self) -> Vec<Event<E>> {
         self.recording
             .state()
@@ -126,7 +137,8 @@ impl EventFake {
     ///
     /// # Panics
     ///
-    /// Panics when none was recorded, naming the expected and recorded event types.
+    /// Panics when no event of this type was recorded. The message names the expected event type
+    /// and the recorded event types.
     #[track_caller]
     pub fn assert_dispatched<E: Send + Sync + 'static>(&self) -> &Self {
         assert!(
@@ -140,8 +152,8 @@ impl EventFake {
 
     /// Assert that at least one event of this type satisfies the predicate.
     ///
-    /// The predicate receives `&E` and runs outside the recording lock, so it may
-    /// inspect this fake or reenter application helpers.
+    /// The predicate receives `&E` and runs outside the recording lock, so it may inspect this fake
+    /// or call application helpers.
     ///
     /// # Panics
     ///
@@ -158,11 +170,12 @@ impl EventFake {
         self
     }
 
-    /// Assert the exact number of dispatches of this type, including zero.
+    /// Assert that events of this type were dispatched exactly `expected` times, which may be zero.
     ///
     /// # Panics
     ///
-    /// Panics when the count differs, naming the event, the expected count, and the actual count.
+    /// Panics when the count differs. The message names the event type, the expected count, and the
+    /// actual count.
     #[track_caller]
     pub fn assert_dispatched_times<E: Send + Sync + 'static>(&self, expected: usize) -> &Self {
         let actual = self.count::<E>();
@@ -185,10 +198,10 @@ impl EventFake {
         self.assert_dispatched_times::<E>(0)
     }
 
-    /// Assert that no event of this type satisfies the predicate, though others
-    /// of its type may have been dispatched.
+    /// Assert that no event of this type satisfies the predicate.
     ///
-    /// The predicate receives `&E` and runs outside the recording lock, as with
+    /// Other events of the same type may still have been dispatched. The predicate receives `&E`
+    /// and runs outside the recording lock, as it does for
     /// [`assert_dispatched_where`](Self::assert_dispatched_where).
     ///
     /// # Panics
@@ -209,11 +222,12 @@ impl EventFake {
 
     /// Assert that this fake recorded no events of any type.
     ///
-    /// For a selective fake, this checks only the selected event types.
+    /// A fake created with [`only`](Self::only) or [`except`](Self::except) checks only the event
+    /// types it fakes.
     ///
     /// # Panics
     ///
-    /// Panics when any event was recorded, naming the recorded event types.
+    /// Panics when any event was recorded. The message names the recorded event types.
     #[track_caller]
     pub fn assert_nothing_dispatched(&self) -> &Self {
         let names = self.recorded_names();

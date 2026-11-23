@@ -15,18 +15,18 @@ use crate::container::Inject;
 use crate::context::{Context, Internals};
 use crate::time::Moment;
 
-/// A job on its way to the queue. Await it to push the job, after choosing where it goes.
+/// A job on its way to the queue.
 ///
-/// Awaiting returns the job's [`JobId`].
+/// Choose where the job goes, then await the `PendingDispatch` to push the job. Awaiting returns
+/// the job's [`JobId`]. The errors and panics of awaiting are listed on
+/// [`queue::dispatch`](super::dispatch).
 ///
-/// Inside a database transaction, the job is held until the transaction commits, and discarded if
-/// it rolls back, so a worker never runs it against data that isn't committed. Awaiting then
-/// returns as soon as the job is held. The job is pushed at most once, even if the code that
-/// committed stops waiting, and is lost if the process exits before the push. If the push fails,
-/// the transaction returns an [`AfterCommitError`](crate::db::AfterCommitError) with the data
-/// committed.
-///
-/// See [`queue::dispatch`](super::dispatch) for when awaiting fails or panics.
+/// Inside a database transaction, Laravel holds the job until the transaction commits, and
+/// discards the job if the transaction rolls back, so a worker never runs the job against
+/// uncommitted data. Awaiting then returns as soon as the job is held. The job is pushed at most
+/// once, even if the code that committed stops waiting, and the job is lost if the process exits
+/// before the push. If the push fails, the transaction returns an
+/// [`AfterCommitError`](crate::db::AfterCommitError), and the data stays committed.
 ///
 /// ```no_run
 /// # #[derive(laravel::queue::Queueable)]
@@ -37,6 +37,7 @@ use crate::time::Moment;
 ///
 /// # async fn example() -> laravel::Result<()> {
 /// ProcessPodcast { podcast_id: 42 }.dispatch().await?;
+///
 /// ProcessPodcast { podcast_id: 42 }
 ///     .dispatch()
 ///     .on_connection("database")
@@ -79,38 +80,45 @@ impl<J: Job> PendingDispatch<J> {
         self
     }
 
-    /// Push the job to this queue rather than the one its options or connection choose.
+    /// Push the job to this queue, rather than the queue that its options or connection choose.
     pub fn on_queue(mut self, queue: impl Into<String>) -> Self {
         self.queue = Some(queue.into());
         self
     }
 
-    /// Keep the job from running for a while, as `10.minutes()`, or until a time, as a
-    /// [`Timestamp`](crate::time::Timestamp). The `sync` connection runs the job straight away
-    /// regardless, and an SQS FIFO queue refuses a delayed job.
+    /// Delay the job by a span such as `10.minutes()`, or until a
+    /// [`Timestamp`](crate::time::Timestamp).
+    ///
+    /// The `sync` connection ignores the delay and runs the job immediately. An SQS FIFO queue
+    /// refuses a delayed job.
     pub fn delay(mut self, delay: impl Into<Moment>) -> Self {
         self.delay = Some(delay.into());
         self
     }
 
-    /// Keep the job in this message group on an SQS queue. A FIFO queue runs a group's jobs one
-    /// at a time, in the order they were dispatched, and a released or retried job keeps its
-    /// place at the front of its group. A standard queue shares itself fairly between groups.
-    /// Other drivers ignore the group.
+    /// Put the job in this message group on an SQS queue.
+    ///
+    /// A FIFO queue runs a group's jobs one at a time, in the order they were dispatched, and a
+    /// released or retried job keeps its place at the front of its group. A standard queue divides
+    /// its capacity fairly between groups. Other drivers ignore the group.
     pub fn on_group(mut self, group: impl Into<String>) -> Self {
         self.group = Some(group.into());
         self
     }
 
-    /// Give the job this deduplication ID on an SQS FIFO queue, which drops any job dispatched
-    /// with the same ID in the next five minutes. Other queues ignore it.
+    /// Give the job this deduplication ID on an SQS FIFO queue.
+    ///
+    /// The FIFO queue drops any job dispatched with the same ID in the next five minutes. Other
+    /// queues ignore the ID.
     pub fn deduplication_id(mut self, id: impl Into<String>) -> Self {
         self.deduplication_id = Some(id.into());
         self
     }
 
-    /// Show the job as `name` in `queue:work` and `queue:failed`, for a framework job that
-    /// delivers something else, such as an email or a workflow's advance.
+    /// Show the job as `name` in `queue:work` and `queue:failed`.
+    ///
+    /// Framework jobs that deliver something else, such as an email or a workflow's advance, use
+    /// this name to describe what they deliver.
     #[doc(hidden)]
     pub fn display_name(mut self, name: impl Into<String>) -> Self {
         self.display_name = Some(name.into());
@@ -174,15 +182,16 @@ impl<J: Job> IntoFuture for PendingDispatch<J> {
     }
 }
 
-/// Jobs on their way to the queue together. Await it to push them, in as few round trips as the
-/// connection's driver allows.
+/// Several jobs on their way to the queue together.
 ///
-/// Awaiting returns the jobs' [`JobId`]s, in order. Each job keeps its own options and
-/// middleware, and goes to its own queue unless [`on_queue`](Self::on_queue) chooses one for all
-/// of them. Inside a database transaction, the jobs are held until the transaction commits, as a
-/// [`dispatch`](super::dispatch) is.
+/// Await the `PendingBulk` to push the jobs in as few round trips as the connection's driver
+/// allows. Awaiting returns the jobs' [`JobId`]s in order. The errors and panics of awaiting are
+/// listed on [`queue::bulk`](super::bulk).
 ///
-/// See [`queue::bulk`](super::bulk) for when awaiting fails or panics.
+/// Each job keeps its own options and middleware, and goes to its own queue unless
+/// [`on_queue`](Self::on_queue) chooses one queue for all of them. Inside a database transaction,
+/// Laravel holds the jobs until the transaction commits, as it does for a
+/// [`dispatch`](super::dispatch).
 ///
 /// ```no_run
 /// # #[derive(laravel::queue::Queueable)]
@@ -192,7 +201,10 @@ impl<J: Job> IntoFuture for PendingDispatch<J> {
 /// use laravel::queue;
 ///
 /// # async fn example(subscribers: Vec<i64>) -> laravel::Result<()> {
-/// let jobs = subscribers.into_iter().map(|subscriber_id| NotifySubscriber { subscriber_id });
+/// let jobs = subscribers
+///     .into_iter()
+///     .map(|subscriber_id| NotifySubscriber { subscriber_id });
+///
 /// queue::bulk(jobs).on_queue("notifications").await?;
 /// # Ok(()) }
 /// ```
@@ -222,7 +234,7 @@ impl PendingBulk {
         self
     }
 
-    /// Push the jobs to this queue rather than the ones their options or connection choose.
+    /// Push the jobs to this queue, rather than the queues that their options or connection choose.
     pub fn on_queue(mut self, queue: impl Into<String>) -> Self {
         self.queue = Some(queue.into());
         self

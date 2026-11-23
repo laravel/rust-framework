@@ -24,39 +24,46 @@ use crate::context::{Context, Internals};
 
 /// Mark an async function as an event listener.
 ///
-/// Applications discover tagged functions in their `app` library crate automatically. Packages
-/// and custom crate names opt in with [`Dispatcher::discover`].
+/// Applications discover the tagged functions in their `app` library crate automatically. A
+/// package, or an application whose library has another name, opts in with
+/// [`Dispatcher::discover`].
 ///
-/// The first argument is an [`Event<T>`](struct@Event), followed by up to fifteen `Inject<T>`
-/// services and [`Section<T>`](struct@crate::config::Section) config sections. The function
-/// returns `()` or `laravel::Result<()>`. The attribute rejects generic, unsafe and non-async
-/// functions. `#[listener(at_dispatch)]` registers with [`Dispatcher::listen_at_dispatch`].
+/// The function's first argument is an [`Event<T>`](struct@Event). Up to fifteen `Inject<T>`
+/// services and [`Section<T>`](struct@crate::config::Section) config sections may follow it. The
+/// function returns `()` or `laravel::Result<()>`. The attribute rejects generic, unsafe, and
+/// non-async functions. `#[listener(at_dispatch)]` registers the function with
+/// [`Dispatcher::listen_at_dispatch`] instead of [`Dispatcher::listen`].
 ///
 /// ```
 /// use laravel::event::{Event, listener};
+///
 /// struct OrderPlaced;
+///
 /// #[listener]
 /// async fn send_receipt(_: Event<OrderPlaced>) {}
+///
 /// #[listener(at_dispatch)]
 /// async fn reserve_stock(_: Event<OrderPlaced>) {}
-/// laravel::Application::configure();
 /// ```
 ///
 /// `#[listener(queued)]` makes a [`QueuedListener`]. Dispatching the event pushes a [`Queued`]
-/// job holding the event, and a queue worker runs the listener. The event derives
-/// [`Queueable`](derive@crate::queue::Queueable), so the queue stores its model fields as their
-/// keys. [`Created<M>`](crate::model::Created) and [`Updated<M>`](crate::model::Updated) are
-/// queueable too. [`Deleted<M>`](crate::model::Deleted) isn't, because its row is gone. After the
-/// event, a queued listener may take `Inject<T>` services,
-/// [`Section<T>`](struct@crate::config::Section) config sections and an
-/// [`&Attempt`](crate::queue::Attempt). The attribute turns the function into a unit struct of
-/// the same name, which [`Dispatcher::listen`] also accepts. It takes these options, besides
-/// `#[job(..)]`'s `name`, `queue`, `tries`, `max_errors`, `backoff`, `timeout`, `retry_for`,
-/// `debounce_for`, `max_wait` and `delete_when_missing_models`:
+/// job that holds the event, and a queue worker runs the listener later. The event must derive
+/// [`Queueable`](derive@crate::queue::Queueable), so the queue stores the event's model fields
+/// as their keys. [`Created<M>`](crate::model::Created) and [`Updated<M>`](crate::model::Updated)
+/// are queueable too. [`Deleted<M>`](crate::model::Deleted) isn't, because its row no longer
+/// exists.
+///
+/// After the event, a queued listener may take `Inject<T>` services,
+/// [`Section<T>`](struct@crate::config::Section) config sections, and an
+/// [`&Attempt`](crate::queue::Attempt). The attribute turns the function into a unit struct with
+/// the function's name, and [`Dispatcher::listen`] also accepts that struct. A queued listener
+/// takes the `name`, `queue`, `tries`, `max_errors`, `backoff`, `timeout`, `retry_for`,
+/// `debounce_for`, `max_wait`, and `delete_when_missing_models` options of
+/// [`#[job]`](macro@crate::queue::job), and these two options of its own:
 ///
 /// | Option | Meaning |
 /// | --- | --- |
-/// | `connection = "redis"` | The connection to push to, instead of the default |
+/// | `connection = "redis"` | The connection to push the job to, instead of the default |
 /// | `delay = 10.minutes()` | How long the job waits before a worker may run it |
 ///
 /// ```no_run
@@ -64,7 +71,9 @@ use crate::context::{Context, Internals};
 /// use laravel::queue::Attempt;
 ///
 /// #[derive(laravel::event::Event, laravel::queue::Queueable)]
-/// pub struct OrderPlaced { pub order_id: i64 }
+/// pub struct OrderPlaced {
+///     pub order_id: i64,
+/// }
 ///
 /// #[listener(queued, queue = "emails", tries = 3, backoff = 1.minutes())]
 /// async fn send_receipt(event: Event<OrderPlaced>, attempt: &Attempt) -> laravel::Result<()> {
@@ -72,9 +81,10 @@ use crate::context::{Context, Internals};
 /// }
 /// ```
 ///
-/// On the impl of a struct, `#[listener(queued)]` takes an async `handle` function, and
-/// optional `failed`, `should_queue`, `middleware` and `debounce_id` functions. None of them take
-/// `self`: `handle` and `failed` take the `Event<T>` first, and the others take `&T`.
+/// You may also place `#[listener(queued)]` on a struct's `impl` block. The block defines an
+/// async `handle` function and may define optional `failed`, `should_queue`, `middleware`, and
+/// `debounce_id` functions. None of these functions take `self`. `handle` and `failed` take the
+/// `Event<T>` first, and the other functions take `&T`.
 ///
 /// ```no_run
 /// use laravel::event::{Event, listener};
@@ -117,19 +127,21 @@ pub use laravel_rust_queue_macros::listener;
 /// Give an event type `dispatch` and `dispatch_background` methods.
 ///
 /// `OrderPlaced { .. }.dispatch().await?` calls [`dispatch`], and `.dispatch_background()?`
-/// calls [`dispatch_background`]. Those functions dispatch any `Send + Sync + 'static` type, so
-/// the derive only adds the methods.
+/// calls [`dispatch_background`]. Those functions accept any `Send + Sync + 'static` type, so
+/// the derive adds only the two methods.
 ///
-/// `#[event(at_dispatch)]` runs every listener of the event when it's dispatched, inside any
-/// active database transaction, as [`Dispatcher::listen_at_dispatch`] does for one listener.
-/// Generic event types can't take it.
+/// `#[event(at_dispatch)]` runs every listener of the event as soon as the event is dispatched,
+/// inside any active database transaction. It has the same effect as registering each listener
+/// with [`Dispatcher::listen_at_dispatch`]. Generic event types can't use this option.
 ///
 /// ```no_run
 /// use laravel::event::Event;
 ///
 /// #[derive(Event)]
 /// #[event(at_dispatch)]
-/// struct OrderPlaced { id: u64 }
+/// struct OrderPlaced {
+///     id: u64,
+/// }
 ///
 /// async fn place_order() -> laravel::Result<()> {
 ///     OrderPlaced { id: 42 }.dispatch().await?;
@@ -147,13 +159,20 @@ pub use laravel_rust_queue_macros::Event;
 
 /// A read-only handle to an event shared by every listener of one dispatch.
 ///
-/// `Event<T>` dereferences to `T`. Cloning copies the handle, without cloning the event.
-/// Events need only `Send + Sync + 'static`, with no derives or framework trait.
+/// `Event<T>` dereferences to `T`. Cloning an `Event<T>` copies the handle and doesn't clone the
+/// event. An event type needs only `Send + Sync + 'static`. It doesn't need any derive or
+/// framework trait.
 ///
 /// ```
 /// use laravel::event::Event;
-/// struct OrderPlaced { id: u64 }
-/// async fn record(event: Event<OrderPlaced>) { let _id = event.id; }
+///
+/// struct OrderPlaced {
+///     id: u64,
+/// }
+///
+/// async fn send_receipt(event: Event<OrderPlaced>) {
+///     println!("Sending the receipt for order {}", event.id);
+/// }
 /// ```
 pub struct Event<T>(Arc<T>);
 
@@ -213,11 +232,11 @@ struct Registered {
     at_dispatch: bool,
 }
 
-/// The application's event listeners, registered during setup and read-only once it boots.
+/// The application's event listeners, registered during setup and read-only after boot.
 ///
-/// Providers register listeners first. The application then discovers tagged listeners in
-/// `app`, and runs its `with_events` hooks last. Registering a listener twice runs it twice. The
-/// dispatcher ignores repeated discovery of a crate.
+/// Service providers register their listeners first. The application then discovers the
+/// `#[listener]` functions in the `app` crate, and runs its `with_events` hooks last. A listener
+/// registered twice runs twice, but the dispatcher discovers each crate only once.
 #[derive(Default)]
 pub struct Dispatcher {
     listeners: HashMap<TypeId, Vec<Registered>>,
@@ -226,19 +245,23 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
-    /// Append a listener: an async function or closure whose first argument is the
-    /// [`Event<T>`](struct@Event), followed by `Inject<T>` services and `Section<T>` config
-    /// sections. It returns `()` or `laravel::Result<()>`. Returns `self` for more
-    /// registrations.
+    /// Append a listener, and return `self` for more registrations.
     ///
-    /// Inside a database transaction, dispatch holds the listener until the outermost transaction
-    /// commits, and discards it on rollback.
+    /// The listener is an async function or closure whose first argument is the
+    /// [`Event<T>`](struct@Event). `Inject<T>` services and `Section<T>` config sections may follow
+    /// the event. The listener returns `()` or `laravel::Result<()>`.
+    ///
+    /// Inside a database transaction, dispatching holds the listener until the outermost
+    /// transaction commits, and discards the listener if the transaction rolls back.
     ///
     /// ```
     /// use laravel::event::{Dispatcher, Event};
+    ///
     /// struct OrderPlaced;
-    /// async fn record(_: Event<OrderPlaced>) {}
-    /// Dispatcher::default().listen(record);
+    ///
+    /// async fn send_receipt(_: Event<OrderPlaced>) {}
+    ///
+    /// Dispatcher::default().listen(send_receipt);
     /// ```
     pub fn listen<E, Args, H>(&mut self, listener: H) -> &mut Self
     where
@@ -248,17 +271,21 @@ impl Dispatcher {
         self.register(listener, false)
     }
 
-    /// Append a listener that runs when the event is dispatched, inside any active database
-    /// transaction. Returns `self` for more registrations.
+    /// Append a listener that runs as soon as the event is dispatched, and return `self` for more
+    /// registrations.
     ///
-    /// `dispatch` runs this listener before it returns, so its writes commit or roll back with
-    /// the transaction, and its error fails the dispatch. The event's other listeners still wait
-    /// for the commit. Without a transaction, the listener runs like any other.
+    /// [`dispatch`] runs this listener before it returns, inside any active database transaction.
+    /// The listener's writes commit or roll back with the transaction, and the listener's error
+    /// fails the dispatch. The event's other listeners still wait for the commit. Outside a
+    /// transaction, this listener runs in registration order like any other listener.
     ///
     /// ```
     /// use laravel::event::{Dispatcher, Event};
+    ///
     /// struct OrderPlaced;
+    ///
     /// async fn reserve_stock(_: Event<OrderPlaced>) {}
+    ///
     /// Dispatcher::default().listen_at_dispatch(reserve_stock);
     /// ```
     pub fn listen_at_dispatch<E, Args, H>(&mut self, listener: H) -> &mut Self
@@ -299,13 +326,14 @@ impl Dispatcher {
         self
     }
 
-    /// Append the `#[listener]` functions of the crate named `crate_name`, sorted by their full
-    /// paths. Returns `self` for more registrations.
+    /// Append the `#[listener]` functions of the crate named `crate_name`, and return `self` for
+    /// more registrations.
     ///
-    /// Applications discover the `app` crate automatically, after providers register listeners
-    /// and before `with_events` hooks. To opt in from a package provider, or from an application
-    /// with another library name, pass `env!("CARGO_CRATE_NAME")`. Discovery includes only the
-    /// crate's compiled modules, and each dispatcher discovers a crate once.
+    /// The listeners are appended in order of their full paths. Applications discover the `app`
+    /// crate automatically, after providers register their listeners and before the `with_events`
+    /// hooks run. To opt in from a package's service provider, or from an application whose library
+    /// has another name, pass `env!("CARGO_CRATE_NAME")`. Discovery finds listeners only in the
+    /// crate's compiled modules, and each dispatcher discovers a crate only once.
     ///
     /// ```
     /// laravel::Application::configure().with_events(|events, _| {
@@ -366,20 +394,22 @@ impl fmt::Debug for Dispatcher {
     }
 }
 
-/// Dispatch an event: await every listener for this exact event type, in registration order.
+/// Dispatch an event and await its listeners in registration order.
 ///
-/// A [`Broadcast`](crate::broadcast::Broadcast) event is broadcast first. With no listeners,
-/// dispatch succeeds. The first error stops dispatch and returns to the caller, and dispatch
-/// doesn't undo earlier side effects. Cancellation drops the current listener future and skips
-/// the remaining listeners. Listeners run in the caller's task and context, so they resolve the
-/// same service instances as the caller.
+/// Dispatching runs every listener registered for this exact event type. When the event
+/// implements [`Broadcast`](crate::broadcast::Broadcast), it's broadcast first. An event with no
+/// listeners dispatches successfully. The first error stops the dispatch and returns to the
+/// caller, and earlier listeners' side effects stay in place. Cancelling the returned future
+/// drops the current listener's future and skips the remaining listeners. Listeners run in the
+/// caller's task and context, so they resolve the same service instances as the caller.
 ///
-/// Inside a database transaction, dispatch runs the listeners registered with
+/// Inside a database transaction, dispatching runs only the listeners registered with
 /// [`Dispatcher::listen_at_dispatch`], or every listener of an
-/// [`#[event(at_dispatch)]`](derive@Event) event, and returns. It holds the broadcast and the
-/// other listeners until the outermost transaction commits, and discards them if it rolls back.
-/// Held listeners run in the task that commits. A held listener's failure returns from the
-/// transaction as [`AfterCommitError`](crate::db::AfterCommitError), with the data committed.
+/// [`#[event(at_dispatch)]`](derive@Event) event, and then returns. It holds the broadcast and
+/// the other listeners until the outermost transaction commits, and discards them if the
+/// transaction rolls back. The held listeners run in the task that commits. If a held listener
+/// fails, the transaction returns an [`AfterCommitError`](crate::db::AfterCommitError), and the
+/// data stays committed.
 ///
 /// # Errors
 ///
@@ -388,13 +418,17 @@ impl fmt::Debug for Dispatcher {
 ///
 /// # Panics
 ///
-/// Awaiting panics outside a request, command or
+/// Awaiting panics outside a request, a command, or an
 /// [`Application::scope`](crate::Application::scope).
 ///
 /// ```no_run
+/// struct OrderPlaced {
+///     id: u64,
+/// }
+///
 /// async fn place_order() -> laravel::Result<()> {
-///     struct OrderPlaced { id: u64 }
 ///     laravel::event::dispatch(OrderPlaced { id: 42 }).await?;
+///
 ///     Ok(())
 /// }
 /// ```
@@ -476,29 +510,33 @@ async fn hold(
 
 /// Dispatch an event in a background task, without waiting for its listeners.
 ///
-/// The task broadcasts a [`Broadcast`](crate::broadcast::Broadcast) event, then runs the
+/// The task broadcasts a [`Broadcast`](crate::broadcast::Broadcast) event first, then runs the
 /// listeners in order, in the caller's context and tracing span. The exception handler reports
-/// their errors and panics. The task runs in this process, with no durability and no retries.
-/// Server shutdown and the end of a console command wait for it until their deadline, then
-/// cancel it. Nested and test command invocations, and runtimes the application doesn't manage,
-/// don't wait for it.
+/// the listeners' errors and panics. The task runs in this process, so it isn't durable and
+/// isn't retried. Server shutdown and the end of a console command wait for the task until
+/// their deadline, then cancel it. Nested command invocations, test command invocations, and
+/// runtimes that the application doesn't manage don't wait for the task.
 ///
 /// Inside a database transaction, the task starts when the outermost transaction commits, and a
-/// rollback discards the event. Listeners marked `at_dispatch` wait for the commit too, because a
-/// background task can't join the transaction.
+/// rollback discards the event. Listeners marked `at_dispatch` also wait for the commit, because
+/// a background task can't join the transaction.
 ///
 /// # Errors
 ///
-/// Fails when shutdown has begun, or there's no Tokio runtime to run the task.
+/// Fails when shutdown has begun, or when there's no Tokio runtime to run the task.
 ///
 /// # Panics
 ///
-/// Panics outside a request, command or [`Application::scope`](crate::Application::scope).
+/// Panics outside a request, a command, or an [`Application::scope`](crate::Application::scope).
 ///
 /// ```no_run
+/// struct OrderPlaced {
+///     id: u64,
+/// }
+///
 /// async fn place_order() -> laravel::Result<()> {
-///     struct OrderPlaced { id: u64 }
 ///     laravel::event::dispatch_background(OrderPlaced { id: 42 })?;
+///
 ///     Ok(())
 /// }
 /// ```
@@ -542,15 +580,16 @@ fn spawn<E: Send + Sync + 'static>(
 
 /// An async function or closure that takes an [`Event<E>`](struct@Event) and injected services.
 ///
-/// The framework implements this trait for every supported signature. `Args` lets Rust infer
-/// the argument types. Applications register listeners with [`Dispatcher::listen`].
+/// Laravel implements this trait for every supported listener signature, and the `Args`
+/// parameter lets Rust infer the argument types. Applications register listeners with
+/// [`Dispatcher::listen`].
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't an event listener",
     label = "expected an async function taking `Event<T>`, `Inject<T>` services and `Section<T>` config sections",
     note = "a listener takes `Event<T>`, then up to fifteen `Inject<T>` services or `Section<T>` config sections, and returns `()` or `laravel::Result<()>`"
 )]
 pub trait Listener<E, Args>: Send + Sync + 'static {
-    /// Call the listener, resolving its service arguments in the current context.
+    /// Call the listener after resolving its service arguments in the current context.
     ///
     /// # Errors
     ///

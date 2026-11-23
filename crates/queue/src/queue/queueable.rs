@@ -1,4 +1,4 @@
-//! Storing jobs, queued listeners' events and callbacks in a payload, with their models as keys.
+//! Storing jobs, queued listeners' events, and callbacks in a payload, with their models as keys.
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -13,13 +13,13 @@ pub use serde_json::{Map, Value};
 
 use crate::Result;
 
-/// A [job](super::Job), [queued listener](crate::event::QueuedListener)'s event or
+/// A [job](super::Job), a [queued listener](crate::event::QueuedListener)'s event, or a
 /// [callback](super::Callback) that the queue can store until a worker runs it.
 ///
-/// Derive it with [`#[derive(Queueable)]`](derive@Queueable). The queue stores a field whose type
-/// is a model, an `Option` of one or a `Vec` of them as the models' keys. The worker reads the
-/// rows again before the job runs. The queue stores every other field as JSON, so the field's type
-/// must be `Serialize` and `Deserialize`.
+/// Derive this trait with [`#[derive(Queueable)]`](derive@Queueable). When a field's type is a
+/// model, an `Option` of a model, or a `Vec` of models, the queue stores the models' keys, and the
+/// worker reads the rows again before the job runs. The queue stores every other field as JSON,
+/// so the field's type must implement `Serialize` and `Deserialize`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be stored on the queue",
     label = "expected a type that derives `laravel::queue::Queueable`",
@@ -50,6 +50,7 @@ pub type Collect<T> = fn(Value, &mut ModelRows) -> Result<Pending<T>>;
 /// A derived `__assemble`: decode the fields, and take each model from `rows`.
 ///
 /// # Errors
+///
 /// Fails when a field doesn't decode.
 #[doc(hidden)]
 pub fn __assemble<T>(stored: Value, collect: Collect<T>, rows: &ModelRows) -> Result<T> {
@@ -60,6 +61,7 @@ pub fn __assemble<T>(stored: Value, collect: Collect<T>, rows: &ModelRows) -> Re
 /// assemble the value.
 ///
 /// # Errors
+///
 /// Fails when a field doesn't decode, with [`MissingModels`] when a row is gone, or when a query
 /// fails.
 #[doc(hidden)]
@@ -101,7 +103,8 @@ macro_rules! __serde_queueable {
 #[doc(hidden)]
 pub use crate::__serde_queueable as serde_queueable;
 
-/// Implement [`Queueable`], so the queue can store the struct with its model fields as keys.
+/// Implement [`Queueable`] so that the queue can store the struct, with its model fields stored
+/// as keys.
 ///
 /// ```no_run
 /// # use laravel::model::{model, update};
@@ -124,19 +127,20 @@ pub use crate::__serde_queueable as serde_queueable;
 /// }
 /// ```
 ///
-/// The queue stores a model field as the model's key, an `Option` of one as the key or `null`, and
-/// a `Vec` of them as an array of keys. It stores the job above as `{"user": 42, "note": "Hi"}`.
-/// It stores every other field as JSON through the field's `Serialize` and `Deserialize` impls,
-/// including a model nested inside another field's type.
+/// The queue stores a model field as the model's key, an `Option` of a model as the key or
+/// `null`, and a `Vec` of models as an array of keys. For example, it stores the job above as
+/// `{"user": 42, "note": "Hi"}`. The queue stores every other field as JSON through the field's
+/// `Serialize` and `Deserialize` implementations, including a model nested inside another field's
+/// type.
 ///
-/// Before the job runs, the worker reads the rows from the database's writer, in one query per
-/// model type and without relationships. A `Vec` field leaves out the models whose rows are gone
-/// and keeps the rest in their stored order. When the row of a model or `Option` field is gone,
-/// the job fails for good with a [`MissingModels`] error. `delete_when_missing_models` deletes the
-/// job instead.
+/// Before the job runs, the worker reads the rows from the database's writer connection, with one
+/// query per model type and without relationships. A `Vec` field leaves out the models whose rows
+/// are gone and keeps the rest in their stored order. When the row of a model field or an
+/// `Option` field is gone, the job fails for good with a [`MissingModels`] error. With the
+/// `delete_when_missing_models` option, the worker deletes the job instead.
 ///
-/// A field may take these `#[serde(..)]` attributes, with Serde's meaning, so that jobs already on
-/// the queue still run after you change the field:
+/// A field may take the following `#[serde(..)]` attributes, which have Serde's meaning. They
+/// let jobs that are already on the queue still run after you change the field:
 ///
 /// | Attribute | Meaning |
 /// | --- | --- |
@@ -145,7 +149,7 @@ pub use crate::__serde_queueable as serde_queueable;
 /// | `rename = "name"` | Store and read the field under `name` |
 /// | `alias = "name"` | Also read the field from `name`. May repeat |
 ///
-/// Any other `#[serde(..)]` attribute is a compile error, on a field or on the struct:
+/// Any other `#[serde(..)]` attribute, on a field or on the struct, is a compile error:
 ///
 /// ```compile_fail
 /// #[derive(laravel::queue::Queueable)]
@@ -155,7 +159,8 @@ pub use crate::__serde_queueable as serde_queueable;
 /// }
 /// ```
 ///
-/// A model has no default, so a bare model field can't take `default`:
+/// A model has no default value, so a model field that isn't an `Option` or a `Vec` can't take
+/// `default`:
 ///
 /// ```compile_fail
 /// # use laravel::model::model;
@@ -175,10 +180,11 @@ pub use crate::__serde_queueable as serde_queueable;
 /// ```
 pub use laravel_rust_queue_macros::Queueable;
 
-/// A queued job, listener or callback can't run, because the rows of some of its models are gone.
+/// The error for a queued job, listener, or callback that can't run because the rows of some of
+/// its models are gone.
 ///
-/// The job fails for good without a retry, unless `delete_when_missing_models` deletes it.
-/// Its `failed` hook doesn't run.
+/// The job fails for good without a retry, unless the `delete_when_missing_models` option deletes
+/// it instead. The job's `failed` hook doesn't run.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub struct MissingModels {
     model: &'static str,
@@ -232,6 +238,7 @@ impl Fields {
     /// The fields of a struct stored as a JSON object.
     ///
     /// # Errors
+    ///
     /// Fails when `stored` isn't an object.
     pub fn object(stored: Value) -> Result<Self> {
         match stored {
@@ -243,6 +250,7 @@ impl Fields {
     /// The fields of a tuple struct stored as a JSON array of `len` elements, by position.
     ///
     /// # Errors
+    ///
     /// Fails when `stored` isn't an array of that length.
     pub fn array(stored: Value, len: usize) -> Result<Self> {
         match stored {
@@ -346,10 +354,12 @@ impl<T> Pending<T> {
 #[doc(hidden)]
 pub trait ModelField<T> {
     /// # Errors
+    ///
     /// Fails when a key can't be encoded.
     fn store(&self, value: &T, name: &str, rows: &mut ModelRows) -> Result<Value>;
 
     /// # Errors
+    ///
     /// Fails when the stored keys can't be decoded.
     fn collect(&self, stored: Option<Value>, name: &str, rows: &mut ModelRows) -> Result<Pending<T>>;
 
@@ -363,10 +373,12 @@ pub trait ModelField<T> {
 #[doc(hidden)]
 pub trait SerdeField<T> {
     /// # Errors
+    ///
     /// Fails when the value can't be encoded.
     fn store(&self, value: &T, name: &str, rows: &mut ModelRows) -> Result<Value>;
 
     /// # Errors
+    ///
     /// Fails when the stored value can't be decoded.
     fn collect(&self, stored: Option<Value>, name: &str, rows: &mut ModelRows) -> Result<Pending<T>>;
 
@@ -469,6 +481,7 @@ impl ModelRows {
     /// Read the rows of every model the fields asked for, from the writer.
     ///
     /// # Errors
+    ///
     /// Fails with [`MissingModels`] when the row of a model or `Option` field is gone, naming the
     /// first model type with missing rows in field order, or when a query fails. A row only `Vec`
     /// fields wanted may be gone.

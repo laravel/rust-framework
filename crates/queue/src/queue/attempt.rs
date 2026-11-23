@@ -9,10 +9,10 @@ use super::chain::{IntoJobs, Link};
 use super::payload::{Payload, Place};
 use crate::Error;
 
-/// One run of a job: which job, where it came from, and how many times it has run.
+/// One run of a job, with the job's ID, where the job came from, and how many times it has run.
 ///
-/// A job's `handle` may take `&Attempt` to ask the queue to release it for later, delete it, or
-/// fail it without retrying. Each request takes effect once `handle` returns, and a later
+/// A job's `handle` may take `&Attempt` to ask the queue to release the job for later, delete
+/// it, or fail it without retrying. Each request takes effect once `handle` returns, and a later
 /// request replaces an earlier one:
 ///
 /// ```no_run
@@ -87,7 +87,7 @@ impl Attempt {
         self.id
     }
 
-    /// The job's name, as `#[job]` registered it.
+    /// The job's name, as `#[job]` registered the job.
     #[must_use]
     pub const fn name(&self) -> &'static str {
         self.name
@@ -105,7 +105,7 @@ impl Attempt {
         &self.queue
     }
 
-    /// Which run this is, starting at 1.
+    /// The number of this run, starting at 1.
     #[must_use]
     pub const fn number(&self) -> u32 {
         self.number
@@ -115,8 +115,10 @@ impl Attempt {
         self.debounce_id.as_deref()
     }
 
-    /// Put the job back on its queue, to run again after `delay`. The next run is another attempt,
-    /// so it counts toward the job's tries. The `sync` connection doesn't run jobs again.
+    /// Put the job back on its queue to run again after `delay`.
+    ///
+    /// The next run is another attempt, so it counts toward the job's tries. The `sync` connection
+    /// doesn't run released jobs again.
     pub fn release(&self, delay: impl Into<ZonedDateTimeArithmetic>) {
         self.request(Requested::Release(crate::clock::exact_duration(delay)));
     }
@@ -126,23 +128,26 @@ impl Attempt {
         self.request(Requested::Delete);
     }
 
-    /// Fail the job for good, without retrying it: its `failed` hook runs with `error`.
+    /// Fail the job for good without retrying it, and run its `failed` hook with `error`.
     pub fn fail(&self, error: impl Into<Error>) {
         self.request(Requested::Fail(error.into()));
     }
 
-    /// Fail the job for good when its work failed and the job already dealt with that, as a
-    /// workflow advance records its run's failure: the worker shows the failure and deletes the
-    /// job, without retrying it, keeping it as a failed job, running its `failed` hook, or
-    /// reporting the error again. The job's chain ends, and its batch counts it as failed.
+    /// Fail the job for good after the job has already handled its own failure.
+    ///
+    /// For example, a workflow advance that has already recorded its run's failure calls this
+    /// method. The worker shows the failure and deletes the job. It doesn't retry the job, store it
+    /// with the failed jobs, run its `failed` hook, or report the error again. The job's chain ends,
+    /// and its batch counts the job as failed.
     #[doc(hidden)]
     pub fn fail_settled(&self, error: Error) {
         self.request(Requested::Settle(error));
     }
 
-    /// Run `jobs` next, in order, before the rest of the chain: a job, a tuple of jobs, or an
-    /// iterable of jobs of one type. A job that isn't in a chain starts one. The jobs join the
-    /// chain only if this attempt succeeds or deletes the job.
+    /// Run `jobs` next, in order, before the rest of the chain.
+    ///
+    /// `jobs` is a job, a tuple of jobs, or an iterable of jobs of one type. A job that isn't in a
+    /// chain starts one. The jobs join the chain only if this attempt succeeds or deletes the job.
     ///
     /// If a job can't be encoded, this calls [`fail`](Self::fail) with the encoding error.
     pub fn prepend_to_chain<Kind>(&self, jobs: impl IntoJobs<Kind>) {
@@ -154,9 +159,10 @@ impl Attempt {
         }
     }
 
-    /// Run `jobs` at the end of the chain, in order, after every job already in it: a job, a tuple
-    /// of jobs, or an iterable of jobs of one type. A job that isn't in a chain starts one.
-    /// The jobs join the chain only if this attempt succeeds or deletes the job.
+    /// Run `jobs` in order at the end of the chain, after every job already in the chain.
+    ///
+    /// `jobs` is a job, a tuple of jobs, or an iterable of jobs of one type. A job that isn't in a
+    /// chain starts one. The jobs join the chain only if this attempt succeeds or deletes the job.
     ///
     /// If a job can't be encoded, this calls [`fail`](Self::fail) with the encoding error.
     pub fn append_to_chain<Kind>(&self, jobs: impl IntoJobs<Kind>) {
@@ -166,15 +172,18 @@ impl Attempt {
         }
     }
 
-    /// The ID of the batch the job belongs to.
+    /// The ID of the batch the job belongs to, or `None` when the job isn't in a batch.
     #[must_use]
     pub const fn batch_id(&self) -> Option<BatchId> {
         self.batch
     }
 
-    /// Add `jobs` to the job's batch: a job or chain, a tuple of jobs and chains, or an iterable
-    /// of them. They join the batch, and are dispatched where its jobs go, only if this
-    /// attempt succeeds or deletes the job. The batch doesn't finish before they've run.
+    /// Add `jobs` to this job's batch.
+    ///
+    /// `jobs` is a job or chain, a tuple of jobs and chains, or an iterable of jobs or chains. The
+    /// new jobs join the batch only if this attempt succeeds or deletes the job, and they're
+    /// dispatched to the same place as the batch's other jobs. The batch doesn't finish until the
+    /// new jobs have run.
     ///
     /// If the job isn't one of a batch's jobs, or a job can't be encoded, this calls
     /// [`fail`](Self::fail) with the error.
@@ -193,9 +202,10 @@ impl Attempt {
         }
     }
 
-    /// Cancel the job's batch once this attempt ends, however it ends. The batch's jobs that
-    /// haven't run yet are skipped, and its `then` callbacks never run. A job that isn't one of a
-    /// batch's jobs ignores this.
+    /// Cancel this job's batch once this attempt ends, however the attempt ends.
+    ///
+    /// The batch skips its jobs that haven't run yet, and its `then` callbacks never run. When the
+    /// job isn't in a batch, this method does nothing.
     pub fn cancel_batch(&self) {
         self.effects().batch.cancel = true;
     }

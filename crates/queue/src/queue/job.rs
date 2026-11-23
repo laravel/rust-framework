@@ -16,48 +16,53 @@ use crate::{Error, Result};
 
 /// A [`Queueable`] struct with a handler, which the queue keeps and runs later.
 ///
-/// Implement it with [`#[job]`](macro@super::job) on the struct's `impl`, which names the job,
-/// reads its options and resolves the handler's services. The struct's fields are the job's data,
-/// which the queue stores until the job runs.
+/// Implement this trait with [`#[job]`](macro@super::job) on the struct's `impl` block. The
+/// attribute names the job, reads its options, and resolves the handler's services. The struct's
+/// fields are the job's data, which the queue stores until the job runs.
 pub trait Job: Queueable {
-    /// The name the queue stores the job under and finds it by. It defaults to the type's path,
-    /// so moving or renaming the type orphans jobs already queued, unless `#[job(name = "..")]`
-    /// keeps it. Names must be unique: an application with two jobs of the same name, including
-    /// jobs from packages, doesn't start.
+    /// The name that the queue stores the job under and finds it by.
+    ///
+    /// The name defaults to the type's path, so moving or renaming the type leaves jobs that are
+    /// already queued without a handler. Set `#[job(name = "..")]` to keep the name stable. Names
+    /// must be unique, and an application with two jobs of the same name, including jobs from
+    /// packages, doesn't start.
     const NAME: &'static str;
 
-    /// The job's queue, retries and timeout. Defaults to [`JobOptions::new`].
+    /// The job's queue, retries, and timeout. Defaults to [`JobOptions::new`].
     #[must_use]
     fn options() -> JobOptions {
         JobOptions::new()
     }
 
-    /// The middleware each attempt runs `handle` inside, the first outermost. The worker calls
-    /// it before each attempt, so the middleware can depend on the job's data. Defaults to
-    /// none.
+    /// The middleware that wraps `handle` on each attempt, with the first middleware outermost.
+    ///
+    /// The worker calls this method before each attempt, so the middleware can depend on the job's
+    /// data. Defaults to no middleware.
     #[must_use]
     fn middleware(&self) -> MiddlewareGroup {
         MiddlewareGroup::new()
     }
 
-    /// What tells this job's debounced dispatches apart: of the dispatches with the same ID, only
-    /// the latest runs. Used only when the job sets `debounce_for`. Defaults to an empty ID, so
-    /// every dispatch of the job shares one.
+    /// The ID that tells this job's debounced dispatches apart.
+    ///
+    /// Of the dispatches with the same ID, only the latest runs. The queue uses the ID only when
+    /// the job sets `debounce_for`. Defaults to an empty ID, so every dispatch of the job shares
+    /// one ID.
     ///
     /// The queue records each ID's latest dispatch in the default cache store. Dispatching fails
-    /// when the cache can't be written, and a job runs when the worker can't read it, so a job
-    /// may run more often than it should but is never lost. Before each run, including retries
-    /// and runs after a release, and before its middleware, the queue removes a job that a later
-    /// dispatch replaced, with the outcome [`JobOutcome::Debounced`](super::events::JobOutcome).
-    /// A replaced job's chain doesn't run.
+    /// when the cache can't be written, and the job runs when the worker can't read the cache. A
+    /// job may therefore run more often than it should, but it's never lost. Before each run,
+    /// including retries and runs after a release, and before the job's middleware, the queue
+    /// removes a job that a later dispatch replaced, with the outcome
+    /// [`JobOutcome::Debounced`](super::events::JobOutcome). A replaced job's chain doesn't run.
     ///
-    /// A dispatch's own `delay` replaces `debounce_for`. A dispatch in a transaction replaces
-    /// earlier ones when the transaction commits. When the connection refuses a dispatch, every
-    /// earlier waiting dispatch runs. A dispatch made `max_wait` after a wait started runs, and
-    /// the next starts a new wait, as does a job that starts its `handle`. A debounced job later
-    /// in a chain claims its ID when the job before it finishes. `queue:retry` doesn't make a job
-    /// the latest dispatch. The `sync` connection, `dispatch_sync` and test attempts don't
-    /// debounce.
+    /// A dispatch's own `delay` replaces `debounce_for`. A dispatch inside a transaction replaces
+    /// earlier dispatches when the transaction commits. When the connection refuses a dispatch,
+    /// every earlier waiting dispatch runs. A dispatch made `max_wait` after a wait started runs,
+    /// and the next dispatch starts a new wait. A job that starts its `handle` also ends the wait. A
+    /// debounced job later in a chain claims its ID when the job before it finishes. `queue:retry`
+    /// doesn't make a job the latest dispatch. The `sync` connection, `dispatch_sync`, and test
+    /// attempts don't debounce.
     #[must_use]
     fn debounce_id(&self) -> String {
         String::new()
@@ -65,72 +70,79 @@ pub trait Job: Queueable {
 
     /// Run the job.
     ///
-    /// An error fails the attempt: the worker retries the job after its backoff, or fails it for
+    /// An error fails the attempt. The worker retries the job after its backoff, or fails it for
     /// good once it has no tries left. A [`TooManyAttempts`](crate::rate_limit::TooManyAttempts)
-    /// error releases the job until the limit allows it instead, or fails it for good when that's
-    /// after its `retry_for`.
+    /// error instead releases the job until the rate limit allows it, or fails the job for good when
+    /// that time falls after its `retry_for`.
     fn handle(self, attempt: &Attempt) -> impl Future<Output = Result<()>> + Send;
 
-    /// Clean up once the job has failed for good. It receives a copy restored from the payload,
-    /// with its models read again, so changes `handle` made to its own copy are gone. A job that
-    /// the worker can't restore fails without it, and the worker reports an error from it.
+    /// Clean up after the job has failed for good.
+    ///
+    /// This method receives a copy of the job restored from its payload, with its models read
+    /// again, so changes that `handle` made to its own copy are gone. A job that the worker can't
+    /// restore fails without calling this method. The worker reports any error this method returns.
     fn failed(self, error: &Error, attempt: &Attempt) -> impl Future<Output = Result<()>> + Send {
         let _ = (error, attempt);
         async { Ok(()) }
     }
 }
 
-/// A job's queue, retries and timeout, from [`#[job(..)]`](macro@super::job)'s options.
+/// A job's queue, retries, and timeout, from the options of [`#[job(..)]`](macro@super::job).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct JobOptions {
-    /// The queue the job joins unless its dispatch names another.
+    /// The queue the job joins when its dispatch doesn't name another.
     pub queue: Option<&'static str>,
-    /// How many times the job may run, releases included, or `None` for the worker's default.
-    /// Ignored when `retry_for` is set.
+    /// How many times the job may run, counting releases, or `None` for the worker's default.
+    /// The worker ignores this limit when `retry_for` is set.
     pub tries: Option<u32>,
     /// How many of the job's runs may fail before it fails for good, or `None` for no limit
-    /// besides `tries`. A run that stops its worker counts. The worker counts errors in the
-    /// default cache store for a day, and when it can't reach the cache, doesn't count the error.
+    /// other than `tries`.
+    ///
+    /// A run that stops its worker counts as a failed run. The worker counts errors in the default
+    /// cache store for a day. When the worker can't reach the cache, it doesn't count the error.
     pub max_errors: Option<u32>,
-    /// How long to wait before each retry, in order: the last repeats once the list runs out.
+    /// How long to wait before each retry, in order. The last delay repeats once the list runs out.
     pub backoff: Vec<ExactDuration>,
     /// How long one attempt may run, or `None` for the worker's default.
     pub timeout: Option<ExactDuration>,
-    /// How long after dispatch the job may keep being retried, or `None` for no limit.
+    /// How long after dispatch the job may still be retried, or `None` for no limit.
     pub retry_for: Option<ExactDuration>,
-    /// How long each dispatch waits before it may run, of which only the latest with the same
-    /// [debounce ID](Job::debounce_id) runs. `None` doesn't debounce the job.
+    /// How long each dispatch waits before it may run, or `None` to not debounce the job.
+    ///
+    /// Of the waiting dispatches with the same [debounce ID](Job::debounce_id), only the latest
+    /// runs.
     pub debounce_for: Option<ExactDuration>,
     /// How long the first of a debounced job's waiting dispatches may wait before a dispatch runs
-    /// without waiting, or `None` for no limit. Ignored without `debounce_for`.
+    /// without waiting, or `None` for no limit. The queue ignores this limit without
+    /// `debounce_for`.
     pub max_wait: Option<ExactDuration>,
     /// Whether to delete the job, rather than fail it, when the row of one of its models is gone.
     pub delete_when_missing_models: bool,
 }
 
 impl JobOptions {
-    /// No options: the worker's defaults apply.
+    /// Create options with nothing set, so the worker's defaults apply.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Join this queue unless the dispatch names another.
+    /// Join this queue when the dispatch doesn't name another.
     #[must_use]
     pub const fn queue(mut self, queue: &'static str) -> Self {
         self.queue = Some(queue);
         self
     }
 
-    /// Run at most this many times, releases included; at least one.
+    /// Run the job at most this many times, counting releases. The value must be at least one.
     #[must_use]
     pub fn tries(mut self, tries: u32) -> Self {
         self.tries = Some(tries.max(1));
         self
     }
 
-    /// Fail for good once this many runs have failed; at least one.
+    /// Fail the job for good once this many runs have failed. The value must be at least one.
     #[must_use]
     pub fn max_errors(mut self, errors: u32) -> Self {
         self.max_errors = Some(errors.max(1));
@@ -147,36 +159,37 @@ impl JobOptions {
         self
     }
 
-    /// Let one attempt run at most this long.
+    /// Stop an attempt that runs longer than this.
     #[must_use]
     pub fn timeout(mut self, timeout: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.timeout = Some(crate::clock::exact_duration(timeout).into());
         self
     }
 
-    /// Keep retrying for at most this long after dispatch, however many runs that takes.
+    /// Keep retrying the job for at most this long after dispatch, however many runs that takes.
     #[must_use]
     pub fn retry_for(mut self, lifetime: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.retry_for = Some(crate::clock::exact_duration(lifetime).into());
         self
     }
 
-    /// Hold each dispatch this long, and run only the latest with the same debounce ID.
+    /// Hold each dispatch this long, and run only the latest dispatch with the same debounce ID.
     #[must_use]
     pub fn debounce_for(mut self, delay: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.debounce_for = Some(crate::clock::exact_duration(delay).into());
         self
     }
 
-    /// Run a dispatch without waiting once the first waiting dispatch has waited this long.
+    /// Run a dispatch immediately once the first waiting dispatch has waited this long.
     #[must_use]
     pub fn max_wait(mut self, wait: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.max_wait = Some(crate::clock::exact_duration(wait).into());
         self
     }
 
-    /// Delete the job, rather than fail it, when the row of one of its models is gone. The jobs
-    /// after it in a chain don't run, and a batch counts them as skipped.
+    /// Delete the job, rather than fail it, when the row of one of its models is gone.
+    ///
+    /// The jobs after this job in a chain don't run, and a batch counts them as skipped.
     #[must_use]
     pub const fn delete_when_missing_models(mut self) -> Self {
         self.delete_when_missing_models = true;
@@ -184,7 +197,7 @@ impl JobOptions {
     }
 }
 
-/// A dispatched job's unique ID: a time-ordered UUID.
+/// A dispatched job's unique ID, which is a time-ordered UUID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct JobId(uuid::Uuid);
@@ -213,7 +226,7 @@ impl FromStr for JobId {
     }
 }
 
-/// Text that isn't a [`JobId`] or [`BatchId`](super::BatchId), because it isn't a UUID.
+/// The error from parsing text that isn't a UUID as a [`JobId`] or [`BatchId`](super::BatchId).
 ///
 /// ```
 /// use laravel::queue::{BatchId, JobId, ParseIdError};
@@ -230,9 +243,9 @@ pub struct ParseIdError(
     pub uuid::Error,
 );
 
-/// A job ran longer than its `timeout`, and was stopped.
+/// The error for a job that ran longer than its `timeout` and was stopped.
 ///
-/// The attempt counts as a failure, so the job is retried while it has tries left.
+/// The attempt counts as a failure, so the worker retries the job while it has tries left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub struct JobTimedOut {
     after: Duration,
@@ -256,15 +269,16 @@ impl fmt::Display for JobTimedOut {
     }
 }
 
-/// The return types a job's `handle` and `failed` and a callback's methods support: `()` and
-/// `laravel::Result<()>`.
+/// A return type that a job's `handle` and `failed` methods and a callback's methods support.
+///
+/// The supported types are `()` and `laravel::Result<()>`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't a job or callback method's return type",
     label = "return `()` or `laravel::Result<()>`",
     note = "`?` converts other errors into a `laravel::Error`, and the method ends with `Ok(())`"
 )]
 pub trait JobResult: sealed::Result {
-    /// Normalize the method's result.
+    /// Convert the method's return value into a `Result`.
     #[doc(hidden)]
     fn into_result(self) -> Result<()>;
 }

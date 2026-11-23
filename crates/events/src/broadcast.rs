@@ -28,18 +28,21 @@ pub use fake::Fakes;
 pub use fake::{BroadcastFake, Broadcasted, fake};
 #[doc(inline)]
 pub use laravel_http::broadcast::*;
-/// Dispatch a broadcast event with options, such as leaving out the browser that sent the request.
+/// Dispatch a broadcast event with options, such as leaving out the browser that sent the
+/// request.
 ///
-/// Await the returned [`PendingBroadcast`] to dispatch the event as
-/// [`event::dispatch`](crate::event::dispatch) does, listeners included. Dropping it dispatches
-/// nothing.
+/// Await the returned [`PendingBroadcast`] to dispatch the event the way
+/// [`event::dispatch`](crate::event::dispatch) does, including its listeners. Dropping the
+/// `PendingBroadcast` without awaiting it dispatches nothing.
 ///
 /// ```no_run
 /// use laravel::{broadcast, event::Event};
 ///
 /// #[derive(Event)]
 /// #[event(broadcast(private = "orders.{order_id}"))]
-/// struct OrderShipped { pub order_id: u64 }
+/// struct OrderShipped {
+///     pub order_id: u64,
+/// }
 ///
 /// # async fn example() -> laravel::Result<()> {
 /// broadcast::event(OrderShipped { order_id: 42 }).to_others().await?;
@@ -48,7 +51,7 @@ pub use laravel_http::broadcast::*;
 ///
 /// # Panics
 ///
-/// Awaiting it panics outside an application context.
+/// Awaiting the returned `PendingBroadcast` panics outside an application context.
 #[track_caller]
 pub fn event<E: Broadcast>(event: E) -> PendingBroadcast<E> {
     PendingBroadcast {
@@ -59,10 +62,10 @@ pub fn event<E: Broadcast>(event: E) -> PendingBroadcast<E> {
     }
 }
 
-/// A broadcast event's dispatch, which [`event`] returns. Set its options, then await it.
+/// A broadcast event's pending dispatch, which [`event`] returns.
 ///
-/// Awaiting it fails when a socket to leave out is malformed, and otherwise as the event's
-/// dispatch does.
+/// Set its options, then await it to dispatch the event. Awaiting fails when a socket ID to
+/// leave out is malformed, and otherwise fails in the same cases as the event's dispatch.
 #[must_use = "a broadcast event is dispatched only when awaited"]
 pub struct PendingBroadcast<E> {
     event: E,
@@ -82,37 +85,47 @@ impl<E> fmt::Debug for PendingBroadcast<E> {
 }
 
 impl<E: Broadcast> PendingBroadcast<E> {
-    /// Leave out the browser tab that sent the current request, named by its `X-Socket-ID`
-    /// header. The user's other tabs still receive the broadcast. Without the header, nobody is
-    /// left out. A malformed header fails the dispatch with a `400`.
+    /// Leave out the browser tab that sent the current request.
+    ///
+    /// The request's `X-Socket-ID` header names the tab. The user's other tabs still receive the
+    /// broadcast. When the request has no such header, no socket is left out. A malformed header
+    /// fails the dispatch with a `400` response.
     pub fn to_others(mut self) -> Self {
         self.exclude = Exclude::Others;
         self
     }
 
-    /// Leave out one socket, such as `123.456`, which works outside a request too. An ID without
-    /// the form `digits.digits` fails the dispatch.
+    /// Leave out one socket by its ID, such as `123.456`.
+    ///
+    /// Unlike [`to_others`](Self::to_others), this method also works outside a request. An ID that
+    /// doesn't have the form `digits.digits` fails the dispatch.
     pub fn except_socket(mut self, socket: impl Into<String>) -> Self {
         self.exclude = Exclude::Socket(socket.into());
         self
     }
 
-    /// Publish through this broadcast connection instead of the default. To choose the queue
-    /// connection, use [`on_connection`](Self::on_connection).
+    /// Publish through this broadcast connection instead of the default one.
+    ///
+    /// To choose the queue connection for the delivery job, use
+    /// [`on_connection`](Self::on_connection).
     pub fn via(mut self, connection: impl Into<String>) -> Self {
         self.options.connection = Some(connection.into());
         self
     }
 
-    /// Queue the delivery job on this queue connection. Defaults to
-    /// `config.broadcasting.queue_connection`, or else the default queue connection.
+    /// Push the delivery job to this queue connection.
+    ///
+    /// Defaults to `config.broadcasting.queue_connection`, or to the default queue connection when
+    /// that isn't set.
     pub fn on_connection(mut self, connection: impl Into<String>) -> Self {
         self.options.placement.connection = Some(connection.into());
         self
     }
 
-    /// Queue the delivery job on this queue. Defaults to `config.broadcasting.queue`, or else the
-    /// connection's default queue.
+    /// Push the delivery job to this queue.
+    ///
+    /// Defaults to `config.broadcasting.queue`, or to the connection's default queue when that
+    /// isn't set.
     pub fn on_queue(mut self, queue: impl Into<String>) -> Self {
         self.options.placement.queue = Some(queue.into());
         self

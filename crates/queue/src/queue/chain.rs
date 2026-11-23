@@ -19,8 +19,10 @@ use crate::context::{Context, Internals, Values};
 use crate::time::Moment;
 use crate::{Error, Result};
 
-/// A job encoded for its payload: its ID, name and data. The ID is chosen when the job is
-/// encoded, so a job waiting in a chain or a batch is known by it before it's dispatched.
+/// A job encoded for its payload, with its ID, name, and data.
+///
+/// The ID is chosen when the job is encoded, so a job that waits in a chain or a batch already
+/// has its ID before it's dispatched.
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EncodedJob {
@@ -58,8 +60,10 @@ impl EncodedJob {
     }
 }
 
-/// A step waiting in a chain for its turn: a job, or a batch whose jobs all run before the chain
-/// goes on.
+/// A step that waits in a chain for its turn.
+///
+/// A step is either a job or a batch. The chain continues after a batch once all of the batch's
+/// jobs have run.
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -81,13 +85,13 @@ impl Link {
     }
 }
 
-/// One or more jobs to add to a chain, in order: a job, a tuple of jobs of any types, an iterable
-/// of jobs of one type, or a batch. Iterables are consumed and encoded immediately.
+/// One or more jobs to add to a chain, in order.
 ///
-/// [`queue::chain`](super::chain), [`PendingChain::then`],
-/// [`Attempt::prepend_to_chain`](super::Attempt::prepend_to_chain) and
-/// [`Attempt::append_to_chain`](super::Attempt::append_to_chain) take it.
-/// Generic helpers forward the inferred `Kind` with a bound such as `impl IntoJobs<Kind>`.
+/// The jobs are a job, a tuple of jobs of any types, an iterable of jobs of one type, or a
+/// batch. An iterable is consumed and encoded immediately. [`queue::chain`](super::chain),
+/// [`PendingChain::then`], [`Attempt::prepend_to_chain`](super::Attempt::prepend_to_chain), and
+/// [`Attempt::append_to_chain`](super::Attempt::append_to_chain) all accept this trait. A
+/// generic helper forwards the inferred `Kind` with a bound such as `impl IntoJobs<Kind>`.
 ///
 /// ```no_run
 /// # #[derive(laravel::queue::Queueable)] pub struct ShipOrder { pub id: i64 }
@@ -162,8 +166,10 @@ pub(super) mod sealed {
     pub trait Sealed<Kind = ()> {}
 }
 
-/// The rest of a job's chain, kept in its payload: the jobs still to run, the connection and
-/// queue they go to, and the callbacks to call if one of them fails for good.
+/// The rest of a job's chain, kept in the job's payload.
+///
+/// The chain holds the jobs still to run, the connection and queue they go to, and the
+/// callbacks to call if one of the jobs fails for good.
 #[doc(hidden)]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Chain {
@@ -287,16 +293,16 @@ pub enum ChainDispatched {
     Batch(BatchId),
 }
 
-/// A chain of jobs on its way to the queue. Await it to dispatch its first step.
+/// A chain of jobs on its way to the queue.
 ///
-/// Awaiting returns a [`ChainDispatched`] for the first step. See [`queue::chain`](super::chain)
-/// for when it fails or panics.
+/// Await the chain to dispatch its first step. Awaiting returns a [`ChainDispatched`] for that
+/// step. The errors and panics of awaiting are listed on [`queue::chain`](super::chain).
 ///
 /// The queue dispatches each job once the job before it succeeds or deletes itself. A job that
 /// releases itself runs again before the chain continues. A job that fails for good stops the
-/// chain, and its worker calls the chain's [`catch`](Self::catch) callbacks with the error.
-/// Inside a database transaction, the chain waits for the transaction to commit, as a
-/// [`dispatch`](super::dispatch) does.
+/// chain, and the worker that ran the job calls the chain's [`catch`](Self::catch) callbacks
+/// with the error. Inside a database transaction, the chain waits for the transaction to commit,
+/// as a [`dispatch`](super::dispatch) does.
 ///
 /// ```no_run
 /// # #[derive(laravel::queue::Queueable)] pub struct ProcessPodcast { pub podcast_id: i64 }
@@ -310,7 +316,10 @@ pub enum ChainDispatched {
 /// use laravel::queue;
 ///
 /// # async fn example(podcast_id: i64) -> laravel::Result<()> {
-/// queue::chain((ProcessPodcast { podcast_id }, OptimizePodcast { podcast_id }))
+/// queue::chain((
+///     ProcessPodcast { podcast_id },
+///     OptimizePodcast { podcast_id },
+/// ))
 ///     .then(ReleasePodcast { podcast_id })
 ///     .on_queue("podcasts")
 ///     .catch(PodcastFailed { podcast_id })
@@ -337,8 +346,9 @@ impl PendingChain {
         chain.then(jobs)
     }
 
-    /// Run `jobs`, in order, once the steps before them have succeeded: a job, a tuple of jobs,
-    /// an iterable of jobs of one type, or a batch.
+    /// Run `jobs` in order once the steps before them have succeeded.
+    ///
+    /// `jobs` is a job, a tuple of jobs, an iterable of jobs of one type, or a batch.
     pub fn then<Kind>(mut self, jobs: impl IntoJobs<Kind>) -> Self {
         self.chain = self.chain.and_then(|mut chain| {
             chain.jobs.extend(jobs.into_links()?);
@@ -355,7 +365,7 @@ impl PendingChain {
         self
     }
 
-    /// Push every job in the chain to this queue, rather than the one each job's options or
+    /// Push every job in the chain to this queue, rather than the queue that each job's options or
     /// connection choose.
     pub fn on_queue(mut self, queue: impl Into<String>) -> Self {
         if let Ok(chain) = &mut self.chain {
@@ -364,18 +374,20 @@ impl PendingChain {
         self
     }
 
-    /// Keep the chain's first job from running for a while, as `10.minutes()`, or until a time.
-    /// The jobs after it run as soon as the job before them finishes.
+    /// Delay the chain's first job by a span such as `10.minutes()`, or until a point in time.
     ///
-    /// Awaiting fails when the chain starts with a batch, and a batch fails when one of its jobs
-    /// is a chain with a delay.
+    /// The later jobs run as soon as the job before them finishes. Awaiting a delayed chain fails
+    /// when the chain starts with a batch, and awaiting a batch fails when one of its jobs is a
+    /// delayed chain.
     pub fn delay(mut self, delay: impl Into<Moment>) -> Self {
         self.delay = Some(delay.into());
         self
     }
 
-    /// Call `callback`'s `catch` with the error if a job in the chain fails for good, after which
-    /// the chain stops. The worker that ran the job calls it. Further calls add more callbacks.
+    /// Call `callback`'s `catch` method with the error if a job in the chain fails for good.
+    ///
+    /// The chain stops after the failure, and the worker that ran the failed job calls the
+    /// callback. Each call adds another callback.
     pub fn catch(mut self, callback: impl ChainCatch) -> Self {
         self.chain = self.chain.and_then(|mut chain| {
             chain.catch.push(EncodedCallback::new(callback)?);

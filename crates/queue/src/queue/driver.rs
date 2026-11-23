@@ -19,10 +19,10 @@ pub const HEARTBEAT: Duration = Duration::from_secs(15);
 /// available to other workers once its reservation lapses.
 pub const LEASE: Duration = Duration::from_secs(60);
 
-/// A queue backend: it stores a connection's jobs and hands each one to a worker.
+/// A queue backend, which stores a connection's jobs and hands each one to a worker.
 ///
-/// The framework has `database`, `redis`, `sqs` and `cloud` drivers. A package adds another by
-/// implementing this trait and [`ReservedJob`], and registering a named factory with
+/// Laravel includes the `database`, `redis`, `sqs`, and `cloud` drivers. A package adds another
+/// driver by implementing this trait and [`ReservedJob`], then registering a named factory with
 /// [`Drivers::extend`]:
 ///
 /// ```
@@ -74,11 +74,11 @@ pub const LEASE: Duration = Duration::from_secs(60);
 /// }
 /// ```
 ///
-/// A driver stores payloads as they are, and hands each one to one worker at a time. The worker
-/// decides what happens to a job, and asks the reserved job to carry it out. A reservation lasts
-/// [`LEASE`], and the worker [renews](ReservedJob::renew) it every [`HEARTBEAT`] while the job
-/// runs. A reservation that lapses makes the job available again, and the next reservation
-/// is another attempt.
+/// A driver stores payloads unchanged, and hands each payload to one worker at a time. The
+/// worker decides what happens to a job, and asks the reserved job to carry out that decision. A
+/// reservation lasts [`LEASE`], and the worker [renews](ReservedJob::renew) it every
+/// [`HEARTBEAT`] while the job runs. When a reservation lapses, the job becomes available again,
+/// and the next reservation counts as another attempt.
 pub trait Driver: Send + Sync + 'static {
     /// A job this driver reserved for a worker.
     type Job: ReservedJob;
@@ -90,20 +90,20 @@ pub trait Driver: Send + Sync + 'static {
     /// Fails when the job can't be stored.
     fn push(&self, queue: &str, payload: String, delay: Duration) -> impl Future<Output = Result<()>> + Send;
 
-    /// Reserve the next available job for [`LEASE`], from the first of `queues`, in order, that
-    /// has one. Returns `None` when none of them has a job.
+    /// Reserve the next available job for [`LEASE`], from the first of `queues` that has one.
     ///
-    /// It may wait for a job to arrive, as a long poll does. When the worker is told to stop, it
-    /// drops a pending `reserve`, so a job reserved at that moment is never run, and becomes
-    /// available again once its reservation lapses, as a stopped worker's job does.
+    /// Returns `None` when none of the queues has a job. This method may wait for a job to arrive,
+    /// as a long poll does. When the worker is told to stop, it drops a pending `reserve`. A job
+    /// reserved at that moment never runs, and becomes available again once its reservation lapses,
+    /// as a stopped worker's job does.
     ///
     /// # Errors
     ///
     /// Fails when the queues can't be read.
     fn reserve(&self, queues: &[String]) -> impl Future<Output = Result<Option<Self::Job>>> + Send;
 
-    /// Delete every job on `queue`, and return how many there were, as nearly as the backend
-    /// knows.
+    /// Delete every job on `queue`, and return the number of jobs deleted, as closely as the backend
+    /// can count them.
     ///
     /// # Errors
     ///
@@ -112,9 +112,9 @@ pub trait Driver: Send + Sync + 'static {
 
     /// Add several jobs to `queue`, available now, in as few round trips as the backend allows.
     ///
-    /// By default, each payload is [pushed](Self::push) in turn. A driver whose backend stores
-    /// many jobs at once overrides it. The jobs are stored in order, and storing stops at the
-    /// first job that fails, so the jobs after it aren't stored.
+    /// By default, this method [pushes](Self::push) each payload in turn. A driver whose backend
+    /// can store many jobs at once overrides this method. The jobs are stored in order, and storing
+    /// stops at the first job that fails, so the jobs after it aren't stored.
     ///
     /// # Errors
     ///
@@ -131,7 +131,7 @@ pub trait Driver: Send + Sync + 'static {
 
     /// Count the jobs on `queue` by state, or return `None` when the backend can't count them.
     ///
-    /// By default, it returns `None`.
+    /// By default, this method returns `None`.
     ///
     /// # Errors
     ///
@@ -145,7 +145,8 @@ pub trait Driver: Send + Sync + 'static {
 /// How many jobs a queue holds in each state, as
 /// [`QueueManager::sizes`](super::QueueManager::sizes) reports them.
 ///
-/// A driver builds it from its defaults, so fields added later don't break it:
+/// A driver builds `QueueSizes` from its defaults, so that fields added later don't break the
+/// driver:
 ///
 /// ```
 /// use laravel::queue::QueueSizes;
@@ -160,20 +161,20 @@ pub trait Driver: Send + Sync + 'static {
 /// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct QueueSizes {
-    /// Jobs a worker can take now, including jobs whose reservation lapsed.
+    /// The jobs a worker can take now, including jobs whose reservation lapsed.
     pub pending: u64,
-    /// Jobs waiting out a delay, from their dispatch or a release.
+    /// The jobs waiting out a delay from their dispatch or a release.
     pub delayed: u64,
-    /// Jobs a worker has reserved and is running.
+    /// The jobs a worker has reserved and is running.
     pub reserved: u64,
-    /// When the next pending job was dispatched, if the backend knows.
+    /// When the next pending job was dispatched, or `None` if the backend doesn't know.
     pub oldest_pending: Option<Timestamp>,
     /// Whether the backend only estimates the counts, as SQS does.
     pub approximate: bool,
 }
 
 impl QueueSizes {
-    /// Every job on the queue: pending, delayed and reserved.
+    /// The number of jobs on the queue, counting pending, delayed, and reserved jobs.
     #[must_use]
     pub const fn total(&self) -> u64 {
         self.pending.saturating_add(self.delayed).saturating_add(self.reserved)
@@ -182,18 +183,20 @@ impl QueueSizes {
 
 /// One reservation of a job, which a worker runs and then settles.
 ///
-/// When the reservation lapsed and another worker took the job, `renew`, `delete` and `release`
-/// return [`Reservation::Lost`], and `fail` returns [`Failed::Lost`]. The worker then leaves the
-/// job alone.
+/// When the reservation has lapsed and another worker has taken the job, `renew`, `delete`, and
+/// `release` return [`Reservation::Lost`], and `fail` returns [`Failed::Lost`]. The worker then
+/// leaves the job alone.
 pub trait ReservedJob: Send + Sync + 'static {
     /// The queue the job was reserved from.
     fn queue(&self) -> &str;
 
-    /// The payload, as it was pushed.
+    /// The payload, unchanged from when it was pushed.
     fn payload(&self) -> &str;
 
-    /// How many times the job has been reserved, this time included, so it's the run's number,
-    /// starting at 1. Releases, retries and reservations that lapsed all count.
+    /// How many times the job has been reserved, including this time.
+    ///
+    /// The count is the run's number, starting at 1. Releases, retries, and reservations that lapsed
+    /// all count.
     fn attempts(&self) -> u32;
 
     /// Extend the reservation to [`LEASE`] from now, and return whether the job is still this
@@ -211,8 +214,10 @@ pub trait ReservedJob: Send + Sync + 'static {
     /// Fails when the backend can't be reached.
     fn delete(&self) -> impl Future<Output = Result<Reservation>> + Send;
 
-    /// Put the job back on its queue, available after `delay`, as the same job with its attempts,
-    /// and return whether it was still this worker's.
+    /// Put the job back on its queue to become available after `delay`, and return whether it was
+    /// still this worker's.
+    ///
+    /// The released job keeps its identity and its count of attempts.
     ///
     /// # Errors
     ///
@@ -221,9 +226,9 @@ pub trait ReservedJob: Send + Sync + 'static {
 
     /// Remove a job that failed for good with `error`, and return what became of it.
     ///
-    /// By default, the job is [deleted](Self::delete), and the worker keeps it with the
-    /// application's failed jobs. A driver whose backend keeps failed jobs itself, such as
-    /// Laravel Cloud's, records the failure there and returns [`Failed::Kept`].
+    /// By default, this method [deletes](Self::delete) the job, and the worker stores it with the
+    /// application's failed jobs. A driver whose backend keeps failed jobs itself, such as the Laravel
+    /// Cloud driver, records the failure there and returns [`Failed::Kept`].
     ///
     /// # Errors
     ///
@@ -239,7 +244,7 @@ pub trait ReservedJob: Send + Sync + 'static {
     }
 }
 
-/// Whether a job was still a worker's when the worker renewed, deleted or released it, as
+/// Whether a job was still a worker's when the worker renewed, deleted, or released it, as
 /// [`ReservedJob`] reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reservation {
@@ -260,7 +265,7 @@ impl Reservation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Failed {
-    /// The job was removed, and the worker keeps it with the application's failed jobs.
+    /// The job was removed, and the worker stores it with the application's failed jobs.
     Removed,
     /// The job was removed, and the driver kept the failure itself.
     Kept,
@@ -354,10 +359,10 @@ impl std::fmt::Debug for Factories {
 
 /// Queue driver factories, configured before the application boots.
 ///
-/// A connection configured with [`ConnectionConfig::custom`] names its driver, and the driver's
-/// factory creates the connection's driver when a job is first pushed to it or a worker first
-/// works it. Later registrations replace earlier ones, including the built-in `database`,
-/// `redis`, `sqs` and `cloud` drivers.
+/// A connection configured with [`ConnectionConfig::custom`] names its driver. The driver's
+/// factory creates the connection's driver the first time a job is pushed to the connection or a
+/// worker starts working it. A later registration replaces an earlier one with the same name,
+/// including the built-in `database`, `redis`, `sqs`, and `cloud` drivers.
 ///
 /// ```
 /// use laravel::Application;
@@ -386,7 +391,9 @@ impl std::fmt::Debug for Factories {
 ///         config.queue.add_connection("beanstalkd", ConnectionConfig::custom("beanstalkd"));
 ///     })
 ///     .with_services(|app| {
-///         app.queue().extend("beanstalkd", |_app, _definition| BeanstalkdDriver::connect("127.0.0.1:11300"));
+///         app.queue().extend("beanstalkd", |_app, _definition| {
+///             BeanstalkdDriver::connect("127.0.0.1:11300")
+///         });
 ///     });
 /// ```
 ///
@@ -408,13 +415,14 @@ impl fmt::Debug for Drivers {
 }
 
 impl Drivers {
-    /// Register a driver factory under a case-insensitive name, replacing any factory already
-    /// registered under it. Returns `self` for more registrations.
+    /// Register a driver factory under a case-insensitive name, and return `self` for more
+    /// registrations.
     ///
-    /// The factory receives the container, with final configuration and asynchronous service
-    /// resolution, and the definition of the connection it creates a driver for. It runs
-    /// in a context of its own, as a service's factory does. If it fails or panics, the push or
-    /// worker that needed the connection fails, and the next one calls the factory again.
+    /// The factory replaces any factory already registered under the name. It receives the
+    /// container, with the final configuration and asynchronous service resolution, and the
+    /// definition of the connection it creates a driver for. The factory runs in its own context, as
+    /// a service's factory does. If the factory fails or panics, the push or worker that needed the
+    /// connection fails, and the next push or worker calls the factory again.
     pub fn extend<D, F, Fut>(&mut self, name: &str, factory: F) -> &mut Self
     where
         D: Driver,
@@ -449,7 +457,7 @@ impl Drivers {
     }
 }
 
-/// The connection a driver's factory creates a driver for: its name and configuration.
+/// The name and configuration of the connection that a driver's factory creates a driver for.
 #[derive(Debug, Clone)]
 pub struct ConnectionDefinition {
     name: String,
@@ -470,19 +478,20 @@ impl ConnectionDefinition {
         &self.name
     }
 
-    /// The connection's configuration, such as a built-in driver's settings when its factory was
-    /// replaced.
+    /// The connection's configuration, such as a built-in driver's settings when an application
+    /// replaced that driver's factory.
     #[must_use]
     pub const fn config(&self) -> &ConnectionConfig {
         &self.config
     }
 
-    /// The connection's own settings, given with [`CustomConnection::settings`], as the driver's
-    /// own type.
+    /// The connection's own settings, as the driver's own type.
+    ///
+    /// The settings are the value given with [`CustomConnection::settings`].
     ///
     /// # Errors
     ///
-    /// Fails when the connection wasn't given settings, or the settings are of another type.
+    /// Fails when the connection has no settings, or when the settings are of another type.
     pub fn settings<T: 'static>(&self) -> Result<&T> {
         let settings = match &self.config {
             ConnectionConfig::Custom(CustomConnection { settings, .. }) => settings.as_ref(),

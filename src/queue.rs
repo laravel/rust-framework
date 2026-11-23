@@ -2,11 +2,12 @@
 //!
 //! Some work, such as transcoding an uploaded podcast or sending a thousand emails, takes too long
 //! to do while a request waits. This module lets you push that work to a queue and run it in a
-//! worker process. The [queues guide](https://github.com/laravel/rust-framework/blob/1.x/docs/queues.md)
-//! walks through it.
+//! worker process. To learn more, check out the
+//! [queues guide](https://github.com/laravel/rust-framework/blob/1.x/docs/queues.md).
 //!
-//! A job is a [`Queueable`](derive@Queueable) struct with [`#[job]`](macro@job) on its `impl`.
-//! Dispatching it pushes it to a connection, which keeps it until a worker runs it:
+//! A job is a [`Queueable`](derive@Queueable) struct with [`#[job]`](macro@job) on its `impl`
+//! block. Dispatching the job pushes it to a connection, and the connection keeps the job until a
+//! worker runs it:
 //!
 //! ```no_run
 //! use laravel::container::Inject;
@@ -19,7 +20,12 @@
 //!     pub podcast_id: i64,
 //! }
 //!
-//! #[job(queue = "podcasts", tries = 3, backoff = [10.seconds(), 1.minutes()], timeout = 2.minutes())]
+//! #[job(
+//!     queue = "podcasts",
+//!     tries = 3,
+//!     backoff = [10.seconds(), 1.minutes()],
+//!     timeout = 2.minutes(),
+//! )]
 //! impl ProcessPodcast {
 //!     async fn handle(self, audio: Inject<AudioProcessor>) -> laravel::Result<()> {
 //!         audio.process(self.podcast_id).await
@@ -31,49 +37,56 @@
 //! # Ok(()) }
 //! ```
 //!
-//! The connections are named in `config.queue`, each using the `database`, `redis`, `sqs`,
-//! `cloud`, `sync` or `discard` driver, or a driver an application or package registered with
-//! [`Drivers::extend`]. A connection's driver is created when a job is first pushed to it, or a
-//! worker first works it.
+//! `config.queue` names the application's connections. Each connection uses the `database`,
+//! `redis`, `sqs`, `cloud`, `sync`, or `discard` driver, or a driver that an application or
+//! package registered with [`Drivers::extend`]. Laravel creates a connection's driver the first
+//! time a job is pushed to the connection or a worker starts working it.
 //!
 //! # Running jobs
 //!
 //! Each job runs in a fresh application context that starts with the dispatching context's
-//! values. Values a job adds carry on to its error reports, its `failed` hook, the worker's
-//! [events] about it, the callbacks it causes, and the next job in its chain. Its log lines carry
-//! a `job` span with its ID, name, connection, queue and attempt number.
+//! values. Values that the job adds to its context carry on to its error reports, its `failed`
+//! hook, the worker's [events] about the job, the callbacks the job triggers, and the next job in
+//! its chain. The job's log lines carry a `job` span with its ID, name, connection, queue, and
+//! attempt number.
 //!
-//! Before each run, the worker fails a job for good, without running it, when its `retry_for`
-//! has passed, or when it has no `retry_for` and has already run `tries` times. A run that fails
-//! fails the job for good when the job called [`Attempt::fail`] or can't be decoded, when the run
-//! was its last, or when it used up the job's `max_errors`. Otherwise the worker retries the job
-//! after the backoff for that run's number. A release uses up a run too, so a retry after a
-//! release waits as if the release had failed. A job that fails for good is removed from its
-//! queue and kept with the failed jobs, then its `failed` hook runs, [`events::JobFailed`] is
-//! dispatched, and its error is reported. A job that can't be decoded doesn't run its `failed`
-//! hook or dispatch events.
+//! Before each run, the worker checks whether the job may still run. If the job's `retry_for` has
+//! passed, or the job has no `retry_for` and has already run `tries` times, the worker fails the
+//! job for good without running it.
 //!
-//! `queue:retry` pushes a failed job back with its ID, all its tries, and a fresh `retry_for`.
-//! When it succeeds, its chain continues, and a batch stops counting it as failed. A retried job
-//! on an SQS FIFO queue gets a new deduplication ID.
+//! When a run fails, the worker fails the job for good if the job called [`Attempt::fail`], the
+//! job can't be decoded, the run was the job's last, or the run used up the job's `max_errors`.
+//! Otherwise, the worker retries the job after the backoff for that run's number. A release also
+//! uses up a run, so a retry after a release waits as long as it would after a failed run.
+//!
+//! When a job fails for good, the worker removes it from its queue and stores it with the failed
+//! jobs. Then the job's `failed` hook runs, the worker dispatches [`events::JobFailed`], and the
+//! worker reports the job's error. A job that can't be decoded doesn't run its `failed` hook or
+//! dispatch events.
+//!
+//! `queue:retry` pushes a failed job back onto its queue with the same ID, all of its tries, and
+//! a fresh `retry_for`. When the retried job succeeds, its chain continues, and its batch stops
+//! counting it as failed. A retried job on an SQS FIFO queue gets a new deduplication ID.
 //!
 //! # Workers
 //!
-//! `queue:work` fails for the `sync` and `discard` connections. When its backend is unavailable,
-//! a worker reports the error and tries again, doubling its wait up to a minute, or with
-//! `--stop-when-empty`, exits with status 1. A worker that's killed leaves its jobs reserved until
-//! their reservations lapse, about a minute later, and the interrupted run counts as an attempt
-//! and as an error toward `max_errors`.
+//! `queue:work` fails for the `sync` and `discard` connections. When a connection's backend is
+//! unavailable, the worker reports the error and tries again, doubling its wait each time up to a
+//! minute. A worker started with `--stop-when-empty` exits with status 1 instead.
+//!
+//! When a worker is killed, its jobs stay reserved until their reservations lapse, about a minute
+//! later. The interrupted run counts as an attempt and as an error toward `max_errors`.
 //!
 //! `queue:restart` and `queue:pause` reach workers through the default cache store. With the
-//! `memory` store, `queue:restart` warns that other processes won't see it, and with the
-//! `discard` store, it fails. An idle worker sees a restart after its current sleep or long
-//! poll, and a worker that started after the restart ignores it. While a worker can't read the
-//! cache, it logs a warning, keeps working, and uses the pauses it last read.
+//! `memory` store, `queue:restart` warns that other processes won't see the restart. With the
+//! `discard` store, `queue:restart` fails. An idle worker sees a restart after its current sleep
+//! or long poll, and a worker that started after the restart ignores it. While a worker can't
+//! read the cache, it logs a warning, keeps working, and uses the pauses it last read.
 //!
-//! `queue:pause --all` is separate from pauses of single queues: `queue:continue --all` doesn't
-//! resume a queue paused by name, and `queue:continue emails` doesn't resume `emails` while every
-//! queue is paused. A `--stop-when-empty` worker whose queues are all paused stops.
+//! `queue:pause --all` is separate from pauses of single queues. `queue:continue --all` doesn't
+//! resume a queue that was paused by name, and `queue:continue emails` doesn't resume `emails`
+//! while every queue is paused. A worker started with `--stop-when-empty` stops when all of its
+//! queues are paused.
 
 pub(crate) use laravel_queue::queue::*;
 #[doc(hidden)]
