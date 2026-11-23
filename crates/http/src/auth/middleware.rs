@@ -14,7 +14,7 @@ use crate::routing::url::route_to;
 ///
 /// It sends a guest to the handler marked [`#[laravel::auth::page(login)]`](macro@super::page). For a `GET`
 /// request, the session remembers the page for [`Redirect::intended`]. A request that expects
-/// JSON, or an application without a login page, gets a `401` instead.
+/// JSON, or any request in an application without a login page, gets a `401` instead.
 ///
 /// ```no_run
 /// # use laravel::routing::Router;
@@ -76,8 +76,8 @@ pub(crate) fn redirect_guest(
 }
 
 /// Remembers a `GET` request's page for [`Redirect::intended`]. A route without a session, such as
-/// one outside the `web` group that a [`RequestGuard`] protects, still redirects, to the default
-/// page after the login.
+/// a route outside the `web` group that a [`RequestGuard`] protects, still redirects the guest,
+/// but the guest lands on the default page after logging in.
 fn remember_intended(request: &Request) {
     if *request.method() == Method::GET
         && let Ok(session) = request.session()
@@ -88,9 +88,10 @@ fn remember_intended(request: &Request) {
 
 impl Authenticate {
     /// Lets through only requests that a [`RequestGuard`] authenticates, such as by an API key.
-    /// Others get what [`Authenticate`] gives a guest. The middleware resolves the guard from the
-    /// container, so register it as a service, such as by deriving `Service`. On these routes,
-    /// [`Auth`](super::Auth) returns the user the guard found.
+    /// Other requests get the response that [`Authenticate`] gives a guest. The middleware
+    /// resolves the guard from the container, so register the guard as a service, such as with
+    /// `#[singleton]`. On these routes, [`Auth`](super::Auth) returns the user that the guard
+    /// found.
     ///
     /// ```no_run
     /// # use laravel::auth::{Authenticatable, RequestGuard};
@@ -149,9 +150,9 @@ impl<G: RequestGuard> Middleware for AuthenticateVia<G> {
     }
 }
 
-/// Middleware that sends users the session guard logged in to the handler marked
-/// [`#[laravel::auth::page(home)]`](macro@super::page), or else to `/`. Use it for pages only guests need,
-/// such as the login page.
+/// Middleware that redirects users whom the session guard logged in to the handler marked
+/// [`#[laravel::auth::page(home)]`](macro@super::page), or to `/` when no handler has that mark.
+/// Use it on pages that only guests need, such as the login page.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RedirectIfAuthenticated;
 
@@ -177,8 +178,9 @@ impl Middleware for RedirectIfAuthenticated {
 ///
 /// It sends a user who hasn't verified their email to the handler marked
 /// [`#[laravel::auth::page(verification_notice)]`](macro@super::page). For a `GET` request, the session
-/// remembers the page for [`Redirect::intended`]. A request that expects JSON, or an application
-/// without a notice page, gets a `403` instead. A guest gets what [`Authenticate`] gives them.
+/// remembers the page for [`Redirect::intended`]. A request that expects JSON, or any request in
+/// an application without a notice page, gets a `403` instead. A guest gets the response that
+/// [`Authenticate`] gives one.
 ///
 /// ```no_run
 /// # use laravel::routing::Router;

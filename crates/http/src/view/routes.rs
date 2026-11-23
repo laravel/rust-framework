@@ -3,7 +3,7 @@ use http::Method;
 use crate::routing::{Route, Router, Target};
 
 impl Router {
-    /// Render a [view](super::view()) for `GET` and `HEAD` requests, for a page that needs no
+    /// Renders a [view](super::view()) for `GET` and `HEAD` requests, for a page that needs no
     /// handler of its own. The view receives only the data shared with every view.
     ///
     /// ```
@@ -14,7 +14,8 @@ impl Router {
     /// }
     /// ```
     ///
-    /// Like a redirect route, it has no handler, so [`url::route`](crate::url::route) can't link to it.
+    /// Like a redirect route, the route has no handler, so [`url::route`](crate::url::route)
+    /// can't link to it.
     #[track_caller]
     pub fn view(&mut self, uri: &str, name: &str) -> &mut Route {
         let view = super::view(name, ());

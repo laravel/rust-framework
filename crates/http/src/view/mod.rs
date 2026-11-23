@@ -42,8 +42,8 @@ use crate::session::Session;
 /// A view to render with some data, returned from a handler or rendered with
 /// [`View::render`].
 ///
-/// The data is anything `Serialize` that serializes to a map, such as a struct, or the data
-/// [`data!`] builds. Use `()` for none:
+/// The data is any `Serialize` value that serializes to a map, such as a struct or the data that
+/// [`data!`] builds. Pass `()` for no data:
 ///
 /// ```no_run
 /// use laravel::view::{View, view};
@@ -60,7 +60,8 @@ use crate::session::Session;
 /// refer to each other the same way, as in `{% extends "layouts.app" %}`. A package's views are
 /// named with their namespace, as in `billing::invoice`.
 ///
-/// The view isn't looked up until it renders, so a missing view fails then, not here.
+/// The view isn't looked up until it renders, so a missing view fails at render time, not when
+/// `view` is called.
 #[track_caller]
 pub fn view(name: impl Into<String>, data: impl IntoViewData) -> View {
     View {
@@ -88,10 +89,10 @@ pub fn exists(name: &str) -> bool {
         .is_ok()
 }
 
-/// A view to render with some data, made by [`view`]. It renders when it's sent as a response,
-/// or when you call [`render`](View::render).
+/// A view to render with some data, created by [`view`]. It renders when it is sent as a
+/// response or when you call [`render`](View::render).
 ///
-/// As a response, it's `200 OK` with `text/html`. When it fails to render, the response is the
+/// As a response, it is `200 OK` with `text/html`. When it fails to render, the response is the
 /// error page instead.
 #[must_use = "a view does nothing unless it's returned or rendered"]
 #[derive(Debug, Clone)]
@@ -107,7 +108,7 @@ pub struct View {
 impl View {
     crate::http::response_headers::header_methods!(headers);
 
-    /// Give the view markup to display without escaping, such as HTML rendered from trusted
+    /// Gives the view markup to display without escaping, such as HTML rendered from trusted
     /// Markdown. The markup replaces any data with the same name.
     ///
     /// ```no_run
@@ -126,7 +127,7 @@ impl View {
         self
     }
 
-    /// Render only the `{% block %}` named `block`, rather than the whole page, such as to
+    /// Renders only the `{% block %}` named `block`, rather than the whole page, such as to
     /// replace part of a page from a JavaScript request.
     ///
     /// ```no_run
@@ -143,7 +144,7 @@ impl View {
         self
     }
 
-    /// Render only one block when a condition holds:
+    /// Renders only one block when `condition` is true, as in
     /// `view(..).fragment_if(partial, "results")`.
     pub fn fragment_if(self, condition: bool, block: impl Into<String>) -> Self {
         if condition { self.fragment(block) } else { self }
@@ -161,7 +162,7 @@ impl View {
         &self.data
     }
 
-    /// Render the view to HTML, with the shared data and the session's form errors.
+    /// Renders the view to HTML, with the shared data and the session's form errors.
     ///
     /// # Errors
     ///
@@ -183,7 +184,8 @@ impl View {
             .map_err(|error| error.at(self.location))
     }
 
-    /// Render the view for an email, without the current request's shared data, session and form errors.
+    /// Renders the view for an email, without the current request's shared data, session, and
+    /// form errors.
     #[track_caller]
     #[doc(hidden)]
     pub fn render_for_mail(&self, format: Format) -> Result<Html> {
@@ -231,8 +233,8 @@ impl View {
     }
 }
 
-/// The data shared with the request's views, with the form errors the session flashed unless a view
-/// was given its own.
+/// The data shared with the request's views. It includes the form errors that the session
+/// flashed, unless the view was given errors of its own.
 fn request_data<'a>(shared: &'a ViewData, session: Option<&Session>) -> Result<Cow<'a, Map<String, Value>>> {
     let mut request = Cow::Borrowed(shared.values()?);
 
@@ -251,9 +253,9 @@ fn request_data<'a>(shared: &'a ViewData, session: Option<&Session>) -> Result<C
     Ok(request)
 }
 
-/// Renders the view, or the error that kept the view from rendering. The
-/// view's name and data stay on the response for tests'
-/// [`assert_view_is`](crate::testing::TestResponse::assert_view_is).
+/// Renders the view, or the error that kept the view from rendering. The view's name and data
+/// stay on the response for [`assert_view_is`](crate::testing::TestResponse::assert_view_is) in
+/// tests.
 impl IntoResponse for View {
     fn into_response(self) -> Response {
         let mut response = match self.render() {
@@ -276,8 +278,8 @@ pub struct RenderedView {
     pub fragment: Option<String>,
 }
 
-/// A view's data: a map of names to values, each serialized to JSON as it's added.
-/// Rendering the view reports any value that couldn't be serialized.
+/// A view's data: a map of names to values, each serialized to JSON when it is added. Rendering
+/// the view reports any value that couldn't be serialized.
 ///
 /// Build it with [`data!`], or from any `Serialize` value that serializes to a map, such as a
 /// struct.
@@ -288,13 +290,13 @@ pub struct ViewData {
 }
 
 impl ViewData {
-    /// Empty data.
+    /// Creates empty view data.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Add a value under a name, replacing any value with the name.
+    /// Adds a value under a name, replacing any value with the same name.
     pub fn insert(&mut self, name: impl Into<String>, value: impl Serialize) {
         self.insert_serialized(name.into(), serde_json::to_value(value));
     }
@@ -311,7 +313,7 @@ impl ViewData {
         }
     }
 
-    /// The value under `name`, serialized, or `None` when there's none or it failed to
+    /// The serialized value under `name`, or `None` when there's no value or the value failed to
     /// serialize.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Value> {
@@ -323,7 +325,7 @@ impl ViewData {
         self.values.iter().map(|(name, value)| (name.as_str(), value))
     }
 
-    /// Whether there's no data.
+    /// Whether the data is empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
@@ -336,8 +338,8 @@ impl ViewData {
     }
 }
 
-/// Data nests, as in `data! { orders => [data! { total => 5 }] }`. A
-/// value that couldn't be serialized fails the serialization.
+/// View data can nest, as in `data! { orders => [data! { total => 5 }] }`. A value that couldn't
+/// be serialized fails the serialization.
 impl Serialize for ViewData {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
         self.error.as_ref().map_or_else(
@@ -352,7 +354,7 @@ impl Serialize for ViewData {
 /// Every `Serialize` type implements it. A value that doesn't serialize to a map, such as a
 /// number, fails when the view renders.
 pub trait IntoViewData {
-    /// Convert into view data.
+    /// Converts the value into view data.
     fn into_view_data(self) -> ViewData;
 }
 
@@ -381,7 +383,7 @@ impl<T: Serialize> IntoViewData for T {
     }
 }
 
-/// Build a view's [`ViewData`] from the variables it names, from `name => value` pairs, or from
+/// Builds a view's [`ViewData`] from the variables it names, from `name => value` pairs, or from
 /// `"name" => value` pairs for names that aren't identifiers.
 ///
 /// ```
@@ -434,11 +436,11 @@ pub mod __private {
     }
 }
 
-/// Share a value with every view rendered for the current request, such as the signed-in user
+/// Shares a value with every view rendered for the current request, such as the signed-in user
 /// from a middleware. A view's own data takes precedence when names match.
 ///
 /// To share a value with every view of every request, use [`ViewConfig::share`]. Rendering a
-/// view reports a value that can't be serialized.
+/// view reports any shared value that can't be serialized.
 ///
 /// # Panics
 ///
@@ -468,11 +470,11 @@ fn shared(context: &Context) -> Arc<ViewData> {
     )
 }
 
-/// The `<script>` and `<link>` tags for Vite entry points, such as
+/// Returns the `<script>` and `<link>` tags for Vite entry points, such as
 /// `vite(["resources/js/app.ts"])`. In templates, the helper is `vite(..)`.
 ///
-/// The tags load from the dev server while `npm run dev` runs it, and otherwise from the
-/// manifest that `npm run build` writes.
+/// The tags load assets from the dev server while `npm run dev` is running, and otherwise from
+/// the manifest that `npm run build` writes.
 ///
 /// While the dev server runs in debug mode, the page also reloads once the application restarts
 /// with new code. Before reloading, it dispatches a cancelable `laravel:restarted` event on the
@@ -498,8 +500,9 @@ where
     Html::raw(tags)
 }
 
-/// React Fast Refresh's preamble, which a React app needs before its asset tags while Vite's
-/// dev server runs. It's empty otherwise. In templates, the helper is `vite_react_refresh()`.
+/// Returns React Fast Refresh's preamble, which a React app needs before its asset tags while
+/// Vite's dev server runs. Otherwise, it returns empty markup. In templates, the helper is
+/// `vite_react_refresh()`.
 ///
 /// # Panics
 ///
@@ -510,8 +513,9 @@ pub fn vite_react_refresh() -> Html {
     Html::raw(assets(context.config()).react_refresh())
 }
 
-/// A value as a JavaScript expression that's safe in a `<script>` and in any attribute, quoted
-/// either way, such as Alpine's `x-data`. In templates, the `js` filter does the same.
+/// Converts a value into a JavaScript expression that is safe in a `<script>` and in any
+/// attribute with either quote style, such as Alpine's `x-data`. In templates, the `js` filter
+/// does the same.
 ///
 /// ```
 /// # fn main() -> laravel::Result<()> {
@@ -555,7 +559,7 @@ pub(crate) fn assets(config: &Config) -> ::vite::Vite {
     ::vite::Vite::with_public_dir(config.app.public_path("")).watch(config.app.debug)
 }
 
-/// A view is rendered as its event is sent.
+/// Converts a view into event data, which renders the view when the event is sent.
 impl From<View> for crate::http::sse::EventData {
     fn from(view: View) -> Self {
         Self::rendered(view)

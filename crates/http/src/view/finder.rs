@@ -8,14 +8,14 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use crate::embed::{Embedded, EmbeddedInternals as _};
 
-/// Finds view files by name, for engines that resolve the templates a template refers to, from
-/// [`Template::finder`](super::Template::finder).
+/// Finds view files by name, for engines that resolve the templates a template refers to. Get
+/// one from [`Template::finder`](super::Template::finder).
 ///
-/// Names use dots for directories, and leave out the extension: `users.index` is
+/// Names use dots for directories and leave out the extension. `users.index` is
 /// `resources/views/users/index.html`, or the file with another registered extension, tried in
-/// order. A name may also be a path with its extension, such as `users/index.html`. Views of a
-/// namespace, such as a package's, are named like `billing::invoice`. An application overrides
-/// them with its own files in `resources/views/vendor/billing`.
+/// order. A name may also be a path with its extension, such as `users/index.html`. Views in a
+/// namespace, such as a package's views, have names like `billing::invoice`. An application
+/// overrides them with its own files in `resources/views/vendor/billing`.
 pub struct ViewFinder {
     directory: PathBuf,
     namespaces: BTreeMap<String, ViewSource>,
@@ -24,8 +24,8 @@ pub struct ViewFinder {
     found: Option<RwLock<HashMap<String, Arc<ViewFile>>>>,
 }
 
-/// Where a namespace's views are: a directory, or files embedded in the binary with
-/// [`embed!`](crate::embed!), as a package's are.
+/// Where a namespace's views live: a directory, or files embedded in the binary with
+/// [`embed!`](crate::embed!), as a package's views are.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum ViewSource {
@@ -63,20 +63,20 @@ impl From<String> for ViewSource {
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ViewFile {
-    /// The file, or where it was embedded from, for messages.
+    /// The file, or the path it was embedded from, for messages.
     pub path: PathBuf,
-    /// Its extension, without the dot.
+    /// The file's extension, without the dot.
     pub extension: String,
     embedded: Option<&'static [u8]>,
 }
 
 impl ViewFile {
-    /// The file's contents, from the binary when it's embedded, and otherwise read from its
-    /// path.
+    /// Reads the file's contents, from the binary when the file is embedded, and otherwise from
+    /// its path.
     ///
     /// # Errors
     ///
-    /// Fails when the file can't be read, or isn't UTF-8.
+    /// Fails when the file can't be read or isn't UTF-8.
     pub fn contents(&self) -> io::Result<Cow<'static, str>> {
         self.embedded.map_or_else(
             || std::fs::read_to_string(&self.path).map(Cow::Owned),
@@ -122,7 +122,7 @@ pub enum ViewError {
         /// The files the finder looked for.
         tried: Vec<PathBuf>,
     },
-    /// The name is empty, has an empty part, as in `users..index`, or could reach outside its
+    /// The name is empty, has an empty part such as in `users..index`, or could reach outside its
     /// views directory.
     #[error("`{name}` isn't a view name: names are like `users.index`")]
     InvalidName {
@@ -134,7 +134,7 @@ pub enum ViewError {
     UnknownNamespace {
         /// The view's name.
         name: String,
-        /// Its namespace.
+        /// The view's namespace.
         namespace: String,
     },
     /// No engine is registered, so no view can be rendered.
@@ -173,12 +173,12 @@ impl ViewFinder {
         }
     }
 
-    /// Find a view's file, with any registered extension. Outside debug mode, the finder looks
-    /// each name up once and then returns the same file.
+    /// Finds a view's file, with any registered extension. Outside debug mode, the finder looks
+    /// up each name once and then returns the same file.
     ///
     /// # Errors
     ///
-    /// Fails when the name isn't valid, its namespace isn't registered, or no file has it.
+    /// Fails when the name isn't valid, its namespace isn't registered, or no file matches it.
     pub fn find(&self, name: &str) -> Result<Arc<ViewFile>, ViewError> {
         if let Some(found) = self.cached(name) {
             return Ok(found);
@@ -196,12 +196,12 @@ impl ViewFinder {
         Ok(found)
     }
 
-    /// Find a view's file with one of the given extensions. An engine uses this to find the
-    /// templates a template refers to, which must have the engine's own extensions.
+    /// Finds a view's file with one of the given extensions. An engine uses `find_with` to find
+    /// the templates that a template refers to, which must have the engine's own extensions.
     ///
     /// # Errors
     ///
-    /// Fails when the name isn't valid, its namespace isn't registered, or no file has it.
+    /// Fails when the name isn't valid, its namespace isn't registered, or no file matches it.
     pub fn find_with(&self, name: &str, extensions: &[&str]) -> Result<ViewFile, ViewError> {
         self.search(name, extensions)
     }

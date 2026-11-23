@@ -1,4 +1,4 @@
-//! Writing a resolved head as HTML, and filtering the head elements SSR rendered.
+//! Writes a resolved head as HTML, and filters the head elements that SSR rendered.
 
 use std::collections::HashSet;
 
@@ -177,8 +177,9 @@ fn attribute(out: &mut String, name: &str, value: &str) {
     out.push('"');
 }
 
-/// JSON with `<`, `>` and `&` as Unicode escapes, so a string such as `</script>` can't end the
-/// element. Those characters only appear inside JSON strings, where the escapes mean the same.
+/// Writes JSON with `<`, `>`, and `&` as Unicode escapes, so that a string such as `</script>`
+/// can't end the element. These characters appear only inside JSON strings, where the escapes
+/// have the same meaning.
 fn escape_script(json: &str, out: &mut String) {
     for character in json.chars() {
         match character {
@@ -223,9 +224,10 @@ impl Document {
     }
 }
 
-/// The SSR head elements that keyed tags don't own: those without a `data-inertia` key among the
-/// tags', and no `<title>` at all when the tags have one. Keys are compared instead of markup,
-/// because the client's `title` callback rewrites the SSR title's text.
+/// The SSR head elements that the keyed tags don't cover. An element is kept when its
+/// `data-inertia` key isn't among the tags' keys, and SSR's `<title>` is dropped when the tags
+/// have one. The comparison uses keys instead of markup, because the client's `title` callback
+/// rewrites the text of the SSR title.
 #[cfg_attr(
     not(any(test, feature = "inertia")),
     expect(dead_code, reason = "only Inertia filters SSR elements")
@@ -258,8 +260,8 @@ fn is_title_element(element: &str) -> bool {
         && (element[6] == b'>' || element[6].is_ascii_whitespace())
 }
 
-/// Write a resolved head's tags: the title, then each element in family order, keeping insertion
-/// order within a family. Invalid schemas render nothing and come back as problems.
+/// Renders a resolved head's tags: the title, then each element in family order, keeping
+/// insertion order within a family. Invalid schemas render nothing and are returned as problems.
 pub(crate) fn render(resolved: &Resolved, urls: &Urls<'_>) -> (Document, Vec<SchemaProblem>) {
     let mut tags = Vec::new();
     if !resolved.title.is_empty() {

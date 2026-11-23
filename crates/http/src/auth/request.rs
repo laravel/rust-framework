@@ -3,9 +3,9 @@ use crate::error::Result;
 use crate::http::Request;
 
 impl Request {
-    /// The logged-in user, or `None` for a guest. It's the user that [`Auth`](crate::auth::Auth)
-    /// returns, loaded once per request, so it's the same whether you ask here, through `Auth`,
-    /// or through [`Authenticated`](crate::auth::Authenticated):
+    /// The logged-in user, or `None` for a guest. This is the user that [`Auth`](crate::auth::Auth)
+    /// returns. The request loads the user once, so you get the same user here, through `Auth`,
+    /// and through [`Authenticated`](crate::auth::Authenticated):
     ///
     /// ```no_run
     /// # use laravel::auth::Authenticatable;
@@ -28,8 +28,8 @@ impl Request {
         Auth::<U>::of(self.parts()).await?.user().await
     }
 
-    /// Whether a user is logged in: one that a [request guard](crate::auth::RequestGuard)
-    /// authenticated, or else the session guard's. Unlike [`user`](Self::user), it doesn't need the
+    /// Whether a user is logged in, either through a [request guard](crate::auth::RequestGuard)
+    /// or through the session guard. Unlike [`user`](Self::user), `authenticated` doesn't need the
     /// user's type.
     ///
     /// ```no_run
@@ -47,9 +47,9 @@ impl Request {
         Ok(super::request_user_id(self).await?.is_some())
     }
 
-    /// Whether the policy method allows the request's user the action, as
-    /// [`Authorizable::can`](crate::auth::Authorizable::can) does. A guest is denied unless the
-    /// method takes an `Option<&User>`.
+    /// Whether the policy method allows the request's user to perform the action, checked the way
+    /// [`Authorizable::can`](crate::auth::Authorizable::can) checks it. A guest is denied unless
+    /// the method takes an `Option<&User>`.
     ///
     /// ```no_run
     /// # use laravel::auth::{Authorizable, policy};
@@ -64,7 +64,7 @@ impl Request {
     ///
     /// # Errors
     ///
-    /// Fails as [`user`](Self::user) does, or when the method fails.
+    /// Fails when [`user`](Self::user) fails or the policy method fails.
     pub async fn can<U: Authenticatable, Args: Send, M>(
         &self,
         ability: impl Ability<U, Args, M>,
@@ -73,13 +73,14 @@ impl Request {
         Auth::<U>::of(self.parts()).await?.can(ability, args).await
     }
 
-    /// `Ok` when the policy method allows the request's user the action, or else the HTTP error
-    /// for the denial, as [`Authorizable::authorize`](crate::auth::Authorizable::authorize) does.
-    /// A guest gets a `403` unless the method takes an `Option<&User>`.
+    /// Returns `Ok` when the policy method allows the request's user to perform the action, as
+    /// [`Authorizable::authorize`](crate::auth::Authorizable::authorize) does. A guest gets a
+    /// `403` unless the method takes an `Option<&User>`.
     ///
     /// # Errors
     ///
-    /// The denial's HTTP error, or the error of [`user`](Self::user) or the method.
+    /// Returns the denial's HTTP error when the policy denies the action. Also fails when
+    /// [`user`](Self::user) fails or the policy method fails.
     pub async fn authorize<U: Authenticatable, Args: Send, M>(
         &self,
         ability: impl Ability<U, Args, M>,

@@ -2,10 +2,10 @@ use super::Disk;
 use crate::Result;
 use std::ops::Deref;
 
-/// A fake disk for tests, which [`storage::fake`](super::fake) returns. It's a [`Disk`] in a
+/// A fake disk for tests, which [`storage::fake`](super::fake) returns. It is a [`Disk`] in a
 /// temporary directory, with assertions about its files.
 ///
-/// Every clone, and every handle the application resolves, keeps the directory alive.
+/// Every clone, and every handle that the application resolves, keeps the directory alive.
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
@@ -27,11 +27,11 @@ impl Deref for FakeDisk {
 }
 
 impl FakeDisk {
-    /// Assert that a file exists.
+    /// Asserts that a file exists.
     ///
     /// # Panics
     ///
-    /// Panics if the file is absent or the existence check fails.
+    /// Panics when the file is absent or the existence check fails.
     pub async fn assert_exists(&self, path: &str) {
         assert!(
             self.exists(path)
@@ -40,11 +40,11 @@ impl FakeDisk {
             "expected storage file `{path}` to exist"
         );
     }
-    /// Assert that a file is missing.
+    /// Asserts that a file is missing.
     ///
     /// # Panics
     ///
-    /// Panics if the file exists or the existence check fails.
+    /// Panics when the file exists or the existence check fails.
     pub async fn assert_missing(&self, path: &str) {
         assert!(
             self.missing(path)
@@ -53,11 +53,11 @@ impl FakeDisk {
             "expected storage file `{path}` to be missing"
         );
     }
-    /// Assert that a file's contents are exactly `expected`. Reads up to 8 MiB.
+    /// Asserts that a file's contents are exactly `expected`. Reads up to 8 MiB.
     ///
     /// # Panics
     ///
-    /// Panics on a read failure or differing contents.
+    /// Panics when the file can't be read or its contents differ.
     pub async fn assert_contents(&self, path: &str, expected: impl AsRef<[u8]>) {
         assert_eq!(
             self.get(path)
@@ -70,8 +70,8 @@ impl FakeDisk {
     }
 }
 
-/// Replace a disk with a [`FakeDisk`] for this application. Call it before the application
-/// resolves any disk. See [`StorageManager::fake`](super::StorageManager::fake).
+/// Replaces a disk with a [`FakeDisk`] for this application. Call it before the application
+/// resolves any disk. [`StorageManager::fake`](super::StorageManager::fake) describes the fake.
 ///
 /// # Errors
 ///

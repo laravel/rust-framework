@@ -31,10 +31,10 @@ pub fn stream(context: &Context) -> Response {
         .into_response()
 }
 
-/// The page's side, sent with Vite's tags while Vite's dev server runs. When
-/// the stream answers with another process's ID, the script dispatches a cancelable
-/// `laravel:restarted` event on the document, then reloads the page unless a
-/// listener prevented it.
+/// The script for the page's side of reloading, sent with Vite's tags while Vite's dev server
+/// runs. When the stream answers with another process's ID, the script dispatches a cancelable
+/// `laravel:restarted` event on the document, then reloads the page unless a listener prevented
+/// it.
 pub(super) fn script() -> String {
     format!(
         r#"<script type="module">

@@ -31,7 +31,7 @@ impl Default for HeadConfig {
 }
 
 impl HeadConfig {
-    /// Merge into the defaults, the lowest layer, under every route and page.
+    /// Merges `head` into the defaults, the lowest layer, which applies to every route and page.
     ///
     /// The defaults' title renders as written. A title from any other layer renders through the
     /// [title template](Head::title_template). The defaults' Open Graph images, videos, and audio
@@ -41,14 +41,15 @@ impl HeadConfig {
         self
     }
 
-    /// Merge into the metadata of every error page. It wins over route and page metadata.
+    /// Merges `head` into the metadata of every error page. Error metadata takes precedence over
+    /// route and page metadata.
     pub fn errors(&mut self, head: Head) -> &mut Self {
         self.errors = std::mem::take(&mut self.errors).overlay(head);
         self
     }
 
-    /// Merge into the metadata of one error status, as a number or a [`StatusCode`]. It wins over
-    /// [`errors`](Self::errors).
+    /// Merges `head` into the metadata of one error status, given as a number or a
+    /// [`StatusCode`]. This metadata takes precedence over [`errors`](Self::errors).
     ///
     /// # Panics
     ///
@@ -61,11 +62,12 @@ impl HeadConfig {
         self
     }
 
-    /// Name the Inertia prop that carries the head, `head` by default. Pass the same name to the
-    /// client's `serverHead` option: `head.inertia_prop("_head")` with `serverHead: '_head'`.
+    /// Sets the name of the Inertia prop that carries the head. The default is `head`. Pass the
+    /// same name to the client's `serverHead` option, such as `head.inertia_prop("_head")` with
+    /// `serverHead: '_head'`.
     ///
-    /// A page or shared prop with this name fails the request with a `500`, since the client adds
-    /// the prop's strings to the document head as HTML.
+    /// A page or shared prop with this name fails the request with a `500`, because the client
+    /// adds the prop's strings to the document head as HTML.
     pub fn inertia_prop(&mut self, name: impl Into<String>) -> &mut Self {
         self.inertia_prop = name.into();
         self
@@ -76,8 +78,8 @@ impl HeadConfig {
         &self.inertia_prop
     }
 
-    /// An error page's layer: the status reason as the title, then every error's metadata, then
-    /// the status's own.
+    /// An error page's layer. It starts with the status reason as the title, then merges the
+    /// metadata for every error, then the metadata for this status.
     pub(crate) fn error_layer(&self, status: StatusCode) -> Head {
         let layer = Head::new()
             .title(crate::error::reason(status))

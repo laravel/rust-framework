@@ -9,10 +9,11 @@ use crate::http::IntoStatusCode;
 /// The message of a denial that doesn't give one, with a `403`.
 const UNAUTHORIZED: &str = "This action is unauthorized.";
 
-/// A policy's decision, with the response a denial gets.
+/// A policy's decision, including the response that a denial produces.
 ///
-/// Return it from a [policy](super::policy) method to tell the user why you denied them, or to
-/// hide a record with a `404`. A method that only allows or denies can return `bool` instead.
+/// Return `Access` from a [policy](super::policy) method to tell the user why the action was
+/// denied, or to hide a record behind a `404`. A method that only allows or denies can return
+/// `bool` instead.
 ///
 /// ```
 /// use laravel::auth::Access;
@@ -33,22 +34,22 @@ pub struct Access(Option<Denial>);
 enum Denial {
     /// A `403` with this message.
     Forbidden(Cow<'static, str>),
-    /// This status, with its own message.
+    /// This status, with the status's own message.
     Status(StatusCode),
 }
 
 impl Access {
-    /// Allow the action.
+    /// Allows the action.
     pub fn allow() -> Self {
         Self(None)
     }
 
-    /// Deny the action with a `403` and this message.
+    /// Denies the action with a `403` and this message.
     pub fn deny(message: impl Into<String>) -> Self {
         Self(Some(Denial::Forbidden(Cow::Owned(message.into()))))
     }
 
-    /// Deny the action with this status, such as `401`, and the status's own message.
+    /// Denies the action with this status, such as `401`, and the status's own message.
     ///
     /// # Panics
     ///
@@ -57,7 +58,7 @@ impl Access {
         Self(Some(Denial::Status(status.into_status_code())))
     }
 
-    /// Deny the action with a `404`, as if the record didn't exist.
+    /// Denies the action with a `404`, as if the record didn't exist.
     pub fn deny_as_not_found() -> Self {
         Self::deny_with_status(StatusCode::NOT_FOUND)
     }
@@ -67,12 +68,12 @@ impl Access {
         self.0.is_none()
     }
 
-    /// Returns `Ok` when the action is allowed, or else the error that renders the denial: a `403`
-    /// with "This action is unauthorized." unless the denial gives another status or message.
+    /// Returns `Ok` when the action is allowed.
     ///
     /// # Errors
     ///
-    /// The denial's HTTP error, when the action is denied.
+    /// Returns the error that renders the denial when the action is denied. The error is a `403`
+    /// with "This action is unauthorized." unless the denial gives another status or message.
     #[track_caller]
     pub fn authorize(self) -> Result<()> {
         match self.0 {
@@ -96,11 +97,11 @@ impl From<bool> for Access {
 /// What a [policy](super::policy) method returns: `bool`, [`Access`], or a `laravel::Result` of
 /// either.
 pub trait Decision: Send {
-    /// The decision as an [`Access`].
+    /// Converts the decision into an [`Access`].
     ///
     /// # Errors
     ///
-    /// The method's error, when it couldn't decide.
+    /// Returns the policy method's error when the method failed to decide.
     fn into_access(self) -> Result<Access>;
 
     /// The decision that a policy's `before` made, in the method's return type.
@@ -139,22 +140,23 @@ impl<T: Decision> Decision for Result<T> {
 }
 
 /// A policy method that [`can`](Authorizable::can) and [`authorize`](Authorizable::authorize)
-/// check for a `U`, given the method's other arguments as `Args`.
+/// check for a `U`, with the method's other arguments as `Args`.
 ///
-/// Laravel implements it for every method whose first parameter is `&U` or `Option<&U>`,
-/// followed by up to three more, that returns a [`Decision`] or a `Send` future of one. `Args` is
-/// `()` for no more arguments, the argument for one, and a tuple for two or three. `M` tells the
-/// implementations apart, so you never name it.
+/// Laravel implements `Ability` for every function whose first parameter is `&U` or
+/// `Option<&U>`, that takes up to three more parameters, and that returns a [`Decision`] or a
+/// `Send` future of one. `Args` is `()` when there are no more parameters, the argument itself
+/// when there is one, and a tuple when there are two or three. `M` only tells the implementations
+/// apart, so you never name it.
 ///
-/// A method that takes `&U` denies a guest without running. One that takes `Option<&U>` runs for
-/// guests too, with `None`.
+/// A method that takes `&U` denies a guest without running. A method that takes `Option<&U>` also
+/// runs for guests, with `None`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't a policy method that checks a `{U}` with the arguments `{Args}`",
     note = "a policy method takes `&{U}` or `Option<&{U}>`, then its other arguments, and returns `bool`, `Access`, or a `laravel::Result` of either; an async method's future must be `Send`",
     note = "pass a method's other arguments as `()` for none, the argument for one, and a tuple for more"
 )]
 pub trait Ability<U, Args, M>: Copy + Send + Sync {
-    /// Run the method for this user, or `None` for a guest.
+    /// Runs the method for this user, or for a guest when `user` is `None`.
     fn check(self, user: Option<&U>, args: Args) -> impl Future<Output = Result<Access>> + Send;
 }
 
@@ -173,8 +175,8 @@ macro_rules! abilities {
         #[derive(Debug)]
         pub enum $guest_async {}
 
-        /// Names an async method's future for each user lifetime, so it can be required to be
-        /// `Send`.
+        /// Names an async method's future for each user lifetime, so that the bound can require
+        /// the future to be `Send`.
         #[doc(hidden)]
         pub trait $future<'u, U: 'u, $($arg),*>: Fn(&'u U, $($arg),*) -> Self::Fut {
             type Fut: Future<Output = Self::Out> + Send;
@@ -270,8 +272,8 @@ abilities!(Sync3, Async3, GuestSync3, GuestAsync3, Future3, GuestFuture3, (A a, 
 
 /// A type whose abilities [policies](super::policy) check, such as your user type.
 ///
-/// Every [`Authenticatable`](super::Authenticatable) type implements it. Another type, such as a
-/// team, implements it with an empty `impl`:
+/// Every [`Authenticatable`](super::Authenticatable) type implements `Authorizable`. Another
+/// type, such as a team, implements it with an empty `impl`:
 ///
 /// ```
 /// use laravel::auth::Authorizable;
@@ -283,7 +285,7 @@ abilities!(Sync3, Async3, GuestSync3, GuestAsync3, Future3, GuestFuture3, (A a, 
 /// impl Authorizable for Team {}
 /// ```
 ///
-/// Pass `can` and `authorize` a policy method, then the method's other arguments:
+/// Pass `can` and `authorize` a policy method, followed by the method's other arguments:
 ///
 /// ```
 /// # use laravel::auth::{Authorizable, policy};
@@ -309,8 +311,8 @@ pub trait Authorizable: Sized + Sync {
     ///
     /// # Errors
     ///
-    /// Fails when the method fails, such as when a lookup inside it fails. A denial is
-    /// `Ok(false)`.
+    /// Fails when the policy method fails, such as when a lookup inside it fails. A denial
+    /// returns `Ok(false)`, not an error.
     fn can<Args: Send, M>(
         &self,
         ability: impl Ability<Self, Args, M>,
@@ -319,13 +321,13 @@ pub trait Authorizable: Sized + Sync {
         async move { Ok(ability.check(Some(self), args).await?.allowed()) }
     }
 
-    /// `Ok` when the policy method allows the action, or else the HTTP error for the denial.
+    /// Returns `Ok` when the policy method allows the action.
     ///
     /// # Errors
     ///
-    /// A `403` with "This action is unauthorized." when the method denies the action, unless it
-    /// returns an [`Access`] with another status or message. Fails with the method's error when
-    /// the method fails.
+    /// Returns a `403` with "This action is unauthorized." when the method denies the action,
+    /// unless the method returns an [`Access`] with another status or message. Fails with the
+    /// method's error when the method fails.
     fn authorize<Args: Send, M>(
         &self,
         ability: impl Ability<Self, Args, M>,

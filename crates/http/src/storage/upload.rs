@@ -1,4 +1,4 @@
-//! Copying an uploaded file to a disk.
+//! Copies an uploaded file to a disk.
 
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;

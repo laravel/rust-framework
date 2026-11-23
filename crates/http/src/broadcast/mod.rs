@@ -12,12 +12,12 @@ pub use channels::{ChannelHandler, Channels, Member};
 #[doc(hidden)]
 pub use serde_json as __serde_json;
 
-/// How `#[event(broadcast(..))]` fills a channel placeholder: a model by its route key, so a
-/// channel callback binds it back, and any other field by its `Display`. Chosen by autoref
-/// specialization.
+/// How `#[event(broadcast(..))]` fills a channel placeholder. A model fills it with its route key,
+/// so that a channel handler can bind the model again, and any other field fills it with its
+/// `Display` output. Autoref specialization picks between the two.
 ///
-/// An `Option` has no `Display`, so it can't fill a placeholder, rather than filling it with an
-/// empty segment:
+/// An `Option` has no `Display`, so an `Option` field can't fill a placeholder. This keeps a
+/// `None` from producing an empty segment:
 ///
 /// ```compile_fail
 /// use laravel::event::Event;
@@ -89,29 +89,33 @@ impl ChannelKind {
 }
 
 impl Channel {
-    /// A channel anyone may subscribe to.
+    /// Creates a channel that anyone may subscribe to.
     ///
     /// # Errors
     ///
-    /// Fails for an empty name, an invalid character, or a wire name longer than 200 bytes.
+    /// Fails for an empty name, a name with an invalid character, or a name longer than 200
+    /// bytes.
     pub fn public(name: impl Into<String>) -> Result<Self> {
         Self::new(ChannelKind::Public, name.into())
     }
 
-    /// A channel whose subscriptions require authorization.
+    /// Creates a private channel, whose subscriptions require authorization.
     ///
     /// # Errors
     ///
-    /// Fails for an empty name, an invalid character, or a wire name longer than 200 bytes.
+    /// Fails for an empty name, a name with an invalid character, or a name longer than 200 bytes
+    /// once its `private-` prefix is added.
     pub fn private(name: impl Into<String>) -> Result<Self> {
         Self::new(ChannelKind::Private, name.into())
     }
 
-    /// A channel that shares member information with authorized subscribers.
+    /// Creates a presence channel, whose subscriptions require authorization and whose
+    /// subscribers see each other's member information.
     ///
     /// # Errors
     ///
-    /// Fails for an empty name, an invalid character, or a wire name longer than 200 bytes.
+    /// Fails for an empty name, a name with an invalid character, or a name longer than 200 bytes
+    /// once its `presence-` prefix is added.
     pub fn presence(name: impl Into<String>) -> Result<Self> {
         Self::new(ChannelKind::Presence, name.into())
     }
@@ -199,13 +203,13 @@ pub trait Broadcast: __Event {
         self.__payload()
     }
 
-    /// New values for [live](crate::inertia::on) Inertia props, by prop name, as a JSON
-    /// object. Pages write them without reloading the props. Defaults to none.
+    /// New values for [live](crate::inertia::on) Inertia props, as a JSON object keyed by prop
+    /// name. Pages apply the values without reloading the props. By default, the event carries no
+    /// prop values.
     ///
-    /// The values must be ready to serialize, not lazy or deferred props. The client reads a
-    /// dotted key, such as `order.status`, as a nested prop. Props that don't listen for the
-    /// event ignore its values, and a listening prop that the event carries no value for
-    /// reloads as usual.
+    /// The values must be plain serializable data, not lazy or deferred props. The client reads a
+    /// dotted key, such as `order.status`, as a nested prop. Props that don't listen for the event
+    /// ignore its values, and a listening prop that has no value in the event reloads as usual.
     ///
     /// Every subscriber receives these values, so return only what each of them may see.
     ///
@@ -227,7 +231,7 @@ pub trait Broadcast: __Event {
 
 pub trait __Event: Send + Sync + 'static {
     const __NAME: &'static str;
-    /// Serialize the event's broadcast payload.
+    /// Serializes the event's broadcast payload.
     ///
     /// # Errors
     ///
@@ -235,7 +239,7 @@ pub trait __Event: Send + Sync + 'static {
     fn __payload(&self) -> Result<Value>;
 }
 
-/// Validate a broadcast socket ID from the `X-Socket-ID` header.
+/// Validates a broadcast socket ID from the `X-Socket-ID` header.
 ///
 /// # Errors
 ///

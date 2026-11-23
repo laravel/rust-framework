@@ -14,7 +14,7 @@ use crate::config::broadcasting::ConnectionConfig;
 use crate::http::Request;
 use crate::routing::CurrentRoute;
 
-/// Who a presence channel's subscriber is: an ID and information that the channel's other
+/// A presence channel subscriber's identity: an ID, plus information that the channel's other
 /// subscribers see. A [`Channels::presence`] handler returns it.
 #[derive(Clone, Debug)]
 pub struct Member {
@@ -23,8 +23,8 @@ pub struct Member {
 }
 
 impl Member {
-    /// Creates a member with `id` and `info`. Take both from the authenticated user, never from
-    /// the request's input.
+    /// Creates a member with `id` and `info`. Take both values from the authenticated user, never
+    /// from the request's input.
     ///
     /// ```
     /// # fn example() -> laravel::Result<()> {
@@ -77,21 +77,23 @@ struct Route {
 /// The handlers that decide who may subscribe to private and presence channels.
 ///
 /// Register them with [`Routing::channels`](crate::routing::Routing::channels), which adds
-/// `POST /broadcasting/auth` to the `web` group, with sessions and CSRF protection. Your handlers
-/// authenticate the user and decide. For another path, other middleware, or another broadcast
-/// connection, route a `Channels` as an ordinary `POST` handler instead.
+/// `POST /broadcasting/auth` to the `web` group, where sessions and CSRF protection apply. Your
+/// handlers check the user and decide whether they may subscribe. To use another path, other
+/// middleware, or another broadcast connection, route a `Channels` as an ordinary `POST` handler
+/// instead.
 ///
-/// Patterns leave out the `private-` or `presence-` prefix. Matching is case-sensitive and covers
-/// the whole name. A `{parameter}` matches one nonempty dot-separated segment, and `Params` reads
-/// the channel's captures, not the endpoint's. A handler that takes a model binds it by the
-/// capture named after it, as a route handler does. Unregistered, unsupported, and encrypted
-/// channels are denied with a `403`, and so are channels whose model has no row or whose capture
-/// doesn't parse.
+/// Patterns leave out the `private-` or `presence-` prefix. A pattern must match the whole channel
+/// name, and matching is case-sensitive. A `{parameter}` matches one nonempty segment between
+/// dots, and `Params` reads the channel name's captures, not the endpoint's. A handler that takes
+/// a model binds it by the capture named after the model, as a route handler does. The endpoint
+/// denies unregistered, unsupported, and encrypted channels with a `403`. It also denies channels
+/// whose model has no row or whose capture doesn't parse.
 ///
-/// The endpoint accepts `socket_id` and `channel_name` as form fields or JSON, and returns a
-/// `400` for a malformed channel name or socket ID before any handler runs. The server builds and
-/// signs each response, with `Cache-Control: no-store, private`, so submitted member data can't
-/// change it. Authorization requests keep the session's flash data for the next page.
+/// The endpoint accepts `socket_id` and `channel_name` as form fields or JSON. It returns a `400`
+/// for a malformed channel name or socket ID before any handler runs. The server builds and signs
+/// each response and sends it with `Cache-Control: no-store, private`, so member data that the
+/// client submits can't change the response. Authorization requests keep the session's flash
+/// data for the next page.
 ///
 /// ```
 /// use laravel::{broadcast::Channels, routing::Params};
@@ -119,12 +121,12 @@ impl fmt::Debug for Channels {
 }
 
 impl Channels {
-    /// Authorize subscriptions to private channels that match `pattern`, such as
+    /// Authorizes subscriptions to private channels that match `pattern`, such as
     /// `orders.{order}`. The handler returns `bool` or `laravel::Result<bool>`, and `true` allows
     /// the subscription.
     ///
-    /// Handlers take the extractors route handlers take, such as `Params`, `Inject`, config
-    /// sections, and `Request`. An extractor that reads the body must come last. The first
+    /// Handlers take the same extractors that route handlers take, such as `Params`, `Inject`,
+    /// config sections, and `Request`. An extractor that reads the body must come last. The first
     /// pattern that matches decides, so a denial doesn't fall through to a later pattern.
     ///
     /// # Panics
@@ -152,10 +154,10 @@ impl Channels {
         )
     }
 
-    /// Authorize subscriptions to presence channels that match `pattern`. The handler returns
-    /// `Option<Member>` or `laravel::Result<Option<Member>>`: the [`Member`] that joins, or `None`
-    /// to deny. Reverb tracks who is subscribed. Handlers take the same extractors as
-    /// [`private`](Self::private) handlers.
+    /// Authorizes subscriptions to presence channels that match `pattern`. The handler returns
+    /// `Option<Member>` or `laravel::Result<Option<Member>>`. Return the [`Member`] that joins, or
+    /// `None` to deny the subscription. Reverb tracks who is subscribed. Handlers take the same
+    /// extractors as [`private`](Self::private) handlers.
     ///
     /// # Panics
     ///
@@ -182,7 +184,7 @@ impl Channels {
         )
     }
 
-    /// Sign subscription grants with this broadcast connection's credentials, instead of the
+    /// Signs subscription grants with this broadcast connection's credentials instead of the
     /// default connection's. The client can't choose the connection.
     pub fn via(&mut self, connection: impl Into<String>) -> &mut Self {
         self.connection = Some(connection.into());
@@ -375,8 +377,9 @@ where
     }
 }
 
-/// An extractor's rejection, where a channel name whose model is missing or whose parameter
-/// doesn't parse denies the subscription instead of being a 404.
+/// Turns an extractor's `404` rejection into a `403`, so that a channel name whose model is
+/// missing, or whose parameter doesn't parse, denies the subscription. Other rejections pass
+/// through unchanged.
 fn rejected(rejection: impl IntoResponse) -> Response {
     let response = rejection.into_response();
     if response.status() == http::StatusCode::NOT_FOUND {
@@ -446,11 +449,11 @@ channel_handler!(A1:a1, A2:a2, A3:a3, A4:a4, A5:a5, A6:a6, A7:a7, A8:a8, A9:a9, 
 channel_handler!(A1:a1, A2:a2, A3:a3, A4:a4, A5:a5, A6:a6, A7:a7, A8:a8, A9:a9, A10:a10, A11:a11, A12:a12, A13:a13, A14:a14, A15:a15, ; A16:a16);
 
 impl crate::routing::Routing {
-    /// Register broadcast channel authorization at `POST /broadcasting/auth`, in the `web` group.
+    /// Registers broadcast channel authorization at `POST /broadcasting/auth`, in the `web` group.
     ///
-    /// Each channel's handler decides who may join it. The endpoint denies a channel that no
-    /// handler's pattern matches with a `403`. For a custom path, middleware, or connection, register
-    /// [`Channels`] as an ordinary `POST` handler instead.
+    /// Each channel's handler decides who may join the channel. The endpoint denies a channel that
+    /// no handler's pattern matches with a `403`. To use a custom path, middleware, or connection,
+    /// register [`Channels`] as an ordinary `POST` handler instead.
     pub fn channels(&mut self, register: impl FnOnce(&mut Channels) + 'static) -> &mut Self {
         self.web(move |routes| {
             let mut channels = Channels::default();

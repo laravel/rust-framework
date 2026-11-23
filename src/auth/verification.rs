@@ -18,10 +18,11 @@ use crate::view::{data, view};
 /// How long a verification link works.
 const LIFETIME: Duration = Duration::from_secs(60 * 60);
 
-/// A verification link that was sent to another user, or to an address the logged-in user no
-/// longer has. [`EmailVerification::verify`] fails with it, with a `403`.
+/// The error for a verification link that was sent to another user, or to an address the
+/// logged-in user no longer has. [`EmailVerification::verify`] fails with this error and a `403`.
 ///
-/// Render it to offer a new link, as for an [`InvalidSignature`](crate::url::InvalidSignature):
+/// You may render it to offer a new link, as you would for an
+/// [`InvalidSignature`](crate::url::InvalidSignature):
 ///
 /// ```no_run
 /// use laravel::auth::InvalidVerificationLink;
@@ -36,11 +37,11 @@ const LIFETIME: Duration = Duration::from_secs(60 * 60);
 #[error("This verification link is invalid.")]
 pub struct InvalidVerificationLink;
 
-/// Email verification for users of type `U`: sending verification links, and verifying emails
-/// with them.
+/// Email verification for users of type `U`. It sends verification links and verifies email
+/// addresses with them.
 ///
-/// Take it as a handler argument, on routes in the `web` group, where the session guard logs in
-/// users of type `U`:
+/// Take `EmailVerification` as a handler argument on routes in the `web` group, where the session
+/// guard logs in users of type `U`:
 ///
 /// ```no_run
 /// # mod app {
@@ -76,9 +77,9 @@ pub struct InvalidVerificationLink;
 /// }
 /// ```
 ///
-/// A link is a temporary signed URL that works for 60 minutes, and only while the user has the
-/// email address it was sent to. Links need no storage, so sending a new one leaves earlier ones
-/// working.
+/// A link is a temporary signed URL that works for 60 minutes, and only while the user still has
+/// the email address it was sent to. Links aren't stored, so sending a new link doesn't invalidate
+/// earlier ones.
 pub struct EmailVerification<U: MustVerifyEmail> {
     auth: Auth<U>,
     provider: Arc<dyn Provider<U>>,
@@ -111,14 +112,14 @@ impl<U: MustVerifyEmail, S: Send + Sync> FromRequestParts<S> for EmailVerificati
 
 impl<U: MustVerifyEmail> EmailVerification<U> {
     /// Emails the user a link that verifies their email address. Does nothing for a user who has
-    /// already verified it.
+    /// already verified their address.
     ///
-    /// It queues a [`VerificationEmail`] with the user's [`url`](Self::url) to `mail::to(&user)`,
-    /// so `&U` must convert into an [`Address`].
+    /// `send_link` queues a [`VerificationEmail`] with the user's [`url`](Self::url) to
+    /// `mail::to(&user)`, so `&U` must convert into an [`Address`].
     ///
     /// # Errors
     ///
-    /// Fails as [`url`](Self::url) does, or when the email can't be rendered or queued.
+    /// Fails when [`url`](Self::url) fails, or when the email can't be rendered or queued.
     pub async fn send_link(&self, user: &U) -> Result<()>
     where
         for<'a> &'a U: Into<Address>,
@@ -130,15 +131,16 @@ impl<U: MustVerifyEmail> EmailVerification<U> {
         mail::to(user).queue(VerificationEmail { url: self.url(user)? }).await
     }
 
-    /// Returns the link that verifies the user's email address, for an email of your own. It opens the
-    /// handler marked [`#[laravel::auth::page(verify_email)]`](macro@super::page), with the user's ID and a
-    /// hash of their email address as the route's `{id}` and `{hash}` parameters, and works for 60
-    /// minutes.
+    /// Returns the link that verifies the user's email address, for an email of your own. The
+    /// link opens the handler marked
+    /// [`#[laravel::auth::page(verify_email)]`](macro@super::page) and works for 60 minutes. It
+    /// fills the route's `{id}` and `{hash}` parameters with the user's ID and a hash of their
+    /// email address.
     ///
     /// # Errors
     ///
-    /// Fails when no handler is marked `#[laravel::auth::page(verify_email)]`, when there's no `APP_KEY` to
-    /// sign the link with, or when the user's ID can't be serialized.
+    /// Fails when no handler is marked `#[laravel::auth::page(verify_email)]`, when there's no
+    /// `APP_KEY` to sign the link with, or when the user's ID can't be serialized.
     pub fn url(&self, user: &U) -> Result<String> {
         let page = self.pages.verify_email.ok_or_else(|| {
             crate::error::fail(
@@ -157,21 +159,21 @@ impl<U: MustVerifyEmail> EmailVerification<U> {
         )
     }
 
-    /// Verify the logged-in user's email address with the link the request opened, and return the
-    /// user. A user who already verified their email gets the same result, so opening a link
-    /// twice works.
+    /// Verifies the logged-in user's email address with the link that the request opened, and
+    /// returns the user. A user who already verified their email gets the same result, so opening
+    /// a link twice works.
     ///
-    /// It checks that the link is signed and hasn't expired, and that it was sent to the logged-in
-    /// user at their current address. Then it stores the verification with the provider's
-    /// [`mark_email_as_verified`](super::UserProvider::mark_email_as_verified).
+    /// `verify` checks that the link is signed and hasn't expired, and that it was sent to the
+    /// logged-in user at their current address. It then records the verification with the
+    /// provider's [`mark_email_as_verified`](super::UserProvider::mark_email_as_verified).
     ///
     /// # Errors
     ///
-    /// A guest gets what [`Authenticate`](super::Authenticate) gives them, so they come back to the
-    /// link once they log in. A link that was changed, never signed, or has expired fails with a
-    /// `403` [`InvalidSignature`](crate::url::InvalidSignature). A link for another user, or for
-    /// an address the user no longer has, fails with a `403` [`InvalidVerificationLink`]. Fails
-    /// when the provider fails.
+    /// A guest gets the response that [`Authenticate`](super::Authenticate) gives one, so the
+    /// guest returns to the link after logging in. A link that was changed, never signed, or has
+    /// expired fails with a `403` [`InvalidSignature`](crate::url::InvalidSignature). A link for
+    /// another user, or for an address the user no longer has, fails with a `403`
+    /// [`InvalidVerificationLink`]. Also fails when the provider fails.
     pub async fn verify(&self) -> Result<U> {
         let Some(user) = self.auth.user().await? else {
             return Err(super::unauthenticated());
@@ -202,7 +204,7 @@ impl<U: MustVerifyEmail> EmailVerification<U> {
 }
 
 /// The email that [`EmailVerification::send_link`] queues. It shows a button that opens `url`,
-/// and how long the link works.
+/// and says how long the link works.
 ///
 /// Its view is `laravel::auth.verify-email`. To change it, copy the framework's
 /// `resources/views/auth/verify-email.html` to
@@ -223,8 +225,8 @@ impl Mailable for VerificationEmail {
     }
 }
 
-/// The `{hash}` in a verification link: the SHA-1 of the email address, in hex, as Laravel Classic
-/// makes it. The link's signature makes it unforgeable, so it only ties the link to the address.
+/// The `{hash}` in a verification link: the SHA-1 of the email address, in hex. The link's
+/// signature already prevents forgery, so the hash only ties the link to the address.
 fn hash(email: &str) -> String {
     hex::encode(Sha1::digest(email.as_bytes()))
 }

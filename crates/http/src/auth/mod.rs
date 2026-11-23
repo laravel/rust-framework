@@ -139,13 +139,20 @@ pub use laravel_rust_http_macros::policy;
 /// }
 /// ```
 ///
-/// The attribute doesn't change the function, so route it as usual. Laravel finds marked
-/// handlers in the application's `app` library crate. [`AuthConfig::discover`] adds other crates.
-/// The application fails to start when two handlers are marked as the same page. It refuses to
-/// serve requests, including test requests, when no route uses a marked handler, when a page's
-/// route lacks a parameter its links fill, when a verification page is marked but the session
-/// guard's user type doesn't derive [`MustVerifyEmail`](trait@MustVerifyEmail), or when the type
-/// derives it without a `verify_email` page. Console commands still run.
+/// The attribute doesn't change the function, so route the handler as usual. Laravel finds
+/// marked handlers in the application's `app` library crate, and [`AuthConfig::discover`] adds
+/// other crates.
+///
+/// The application fails to start when two handlers are marked as the same page. It also refuses
+/// to serve requests, including test requests, in these cases:
+///
+/// - No route uses a marked handler.
+/// - A page's route lacks a parameter that its links fill.
+/// - A verification page is marked, but the session guard's user type doesn't derive
+///   [`MustVerifyEmail`](trait@MustVerifyEmail).
+/// - The user type derives `MustVerifyEmail`, but no handler is marked as the `verify_email` page.
+///
+/// Console commands still run in these cases.
 pub use laravel_rust_http_macros::auth_page as page;
 
 /// The session key of the page a guest tried to visit before logging in.
@@ -259,8 +266,8 @@ pub trait Authenticatable: Clone + Send + Sync + 'static {
     /// The ID that [`UserProvider::find`] finds the user by.
     fn auth_id(&self) -> Self::Id;
 
-    /// The user's password hash. `None` for a user without a password, such as one who signs in
-    /// through another service, who can't log in with a password.
+    /// The user's password hash, or `None` for a user without a password. A user without a
+    /// password, such as one who signs in through another service, can't log in with a password.
     ///
     /// The session and the remember cookie keep a fingerprint of the hash. When the hash changes,
     /// every session and remember cookie made before the change stops working.
@@ -330,11 +337,11 @@ pub trait UserProvider: Send + Sync + 'static {
     /// The users this provider finds.
     type User: Authenticatable;
 
-    /// The user with this ID, which the session or a remember cookie holds. It runs on every
-    /// request that asks for the user.
+    /// Finds the user with this ID, which the session or a remember cookie holds. The guard calls
+    /// `find` on every request that asks for the user.
     ///
-    /// Add the conditions a logged-in user must keep meeting here, such as an account that isn't
-    /// suspended. A user it doesn't find is logged out.
+    /// Add the conditions that a logged-in user must keep meeting here, such as an account that
+    /// isn't suspended. When `find` returns `None`, the guard logs the user out.
     ///
     /// # Errors
     ///
@@ -343,34 +350,35 @@ pub trait UserProvider: Send + Sync + 'static {
     fn find(&self, id: &<Self::User as Authenticatable>::Id)
     -> impl Future<Output = Result<Option<Self::User>>> + Send;
 
-    /// The user who logs in as `login`, such as by their email address.
+    /// Finds the user who logs in as `login`, such as by their email address.
     ///
-    /// Add the conditions a user must meet to log in here, such as the current tenant, so a user
-    /// who doesn't meet them isn't found. This doesn't log out users who are already logged in. For
-    /// a condition that should, such as a suspended account, add it to [`find`](Self::find) too.
+    /// Add the conditions that a user must meet to log in here, such as belonging to the current
+    /// tenant, so that a user who doesn't meet them isn't found. These conditions don't log out
+    /// users who are already logged in. To log out users who stop meeting a condition, such as
+    /// users whose account is suspended, add the condition to [`find`](Self::find) too.
     ///
     /// # Errors
     ///
     /// Fails when the user can't be looked up. A missing user is `Ok(None)`.
     fn find_for_login(&self, login: &str) -> impl Future<Output = Result<Option<Self::User>>> + Send;
 
-    /// Store the user's new password hash.
+    /// Stores the user's new password hash.
     ///
     /// # Errors
     ///
     /// Fails when the hash can't be stored.
     fn update_password(&self, user: &Self::User, password: &PasswordHash) -> impl Future<Output = Result<()>> + Send;
 
-    /// Store the user's new remember token.
+    /// Stores the user's new remember token.
     ///
     /// # Errors
     ///
     /// Fails when the token can't be stored.
     fn update_remember_token(&self, user: &Self::User, token: &str) -> impl Future<Output = Result<()>> + Send;
 
-    /// Store that the user has verified their email address, for a user type that derives
-    /// [`MustVerifyEmail`](trait@MustVerifyEmail), such as by setting `email_verified_at` to now.
-    /// [`EmailVerification::verify`] calls it.
+    /// Records that the user has verified their email address, such as by setting
+    /// `email_verified_at` to the current time. [`EmailVerification::verify`] calls it for a user
+    /// type that derives [`MustVerifyEmail`](trait@MustVerifyEmail).
     ///
     /// ```no_run
     /// # #[cfg(feature = "database")] mod example {
@@ -405,8 +413,8 @@ pub trait UserProvider: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Fails when the change can't be stored. Unless you implement it, it fails with a server
-    /// error that names the provider and says to.
+    /// Fails when the change can't be stored. The default implementation always fails with a
+    /// server error that names the provider and tells you to implement this method.
     fn mark_email_as_verified(&self, user: &Self::User) -> impl Future<Output = Result<()>> + Send {
         let _ = user;
         std::future::ready(Err(crate::error::fail(format!(
@@ -506,9 +514,9 @@ pub struct AuthConfig {
 pub(crate) type ResolveProvider<U> = fn(Services) -> BoxFuture<'static, Result<Arc<dyn Provider<U>>>>;
 
 impl AuthConfig {
-    /// Log users in with the session, and remember them with a cookie, for the users a provider
-    /// finds. When the user type derives [`MustVerifyEmail`](trait@MustVerifyEmail), the guard
-    /// verifies their emails too.
+    /// Registers the session guard for the users that provider `P` finds. The guard logs users in
+    /// with the session and can remember them with a cookie. When the user type derives
+    /// [`MustVerifyEmail`](trait@MustVerifyEmail), the guard also verifies their email addresses.
     ///
     /// # Panics
     ///
@@ -531,9 +539,9 @@ impl AuthConfig {
         self
     }
 
-    /// Add the handlers that [`#[laravel::auth::page(..)]`](macro@page) marks in another crate,
-    /// such as a package. Laravel adds the application's `app` crate itself. Adding a crate
-    /// again does nothing.
+    /// Adds the handlers that [`#[laravel::auth::page(..)]`](macro@page) marks in another crate,
+    /// such as a package. Laravel adds the application's `app` crate itself, and adding the same
+    /// crate twice has no effect.
     ///
     /// ```no_run
     /// laravel::Application::configure().with_auth(|auth, _| {
@@ -552,8 +560,8 @@ impl AuthConfig {
         self.marks.mark(kind, HandlerId::of(handler), location);
     }
 
-    /// The registry and the problems with the verification pages, or the pages marked more than
-    /// once.
+    /// Builds the registry, along with any problems with the verification pages. Fails with the
+    /// conflicts when two handlers are marked as the same page.
     #[doc(hidden)]
     pub fn finish(self) -> std::result::Result<(Registry, Vec<String>), Vec<String>> {
         if !self.marks.conflicts.is_empty() {
@@ -604,7 +612,7 @@ impl Registry {
         (guard as Arc<dyn Any + Send + Sync>).downcast().ok()
     }
 
-    /// Look up the session guard definition for user type `U`.
+    /// Looks up the session guard's definition for user type `U`.
     ///
     /// # Errors
     ///
@@ -701,9 +709,9 @@ pub(crate) trait ErasedGuard: Any + Send + Sync {
 }
 
 /// The ID of the request's user, as JSON, and the column that holds it, for code that doesn't know
-/// the user type, such as the `unique` validation rule. The user is the one a request guard
-/// authenticated, or else the session guard's. A request guard's user of the session guard's type
-/// has its ID in the same column, and other users' are in `id`.
+/// the user type, such as the `unique` validation rule. The user is the one that a request guard
+/// authenticated, or else the session guard's user. When a request guard's user has the session
+/// guard's user type, its ID is in that type's ID column. Other users' IDs are in `id`.
 ///
 /// # Errors
 ///
@@ -731,8 +739,9 @@ pub(crate) async fn request_user_id(request: &Request) -> Result<Option<String>>
     crate::http::identity::user_key(request).await
 }
 
-/// `Ok(true)` when the request has a logged-in user, for `#[validate(authenticated)]`. A guest
-/// gets what [`Authenticate`] gives one: a redirect to the login page, or a `401`.
+/// Returns `Ok(true)` when the request has a logged-in user, for `#[validate(authenticated)]`. A
+/// guest gets the error that [`Authenticate`] gives one, which renders as a redirect to the login
+/// page or a `401`.
 #[doc(hidden)]
 pub async fn __authenticated(request: &Request) -> Result<bool> {
     match request_user_id(request).await? {
@@ -893,7 +902,7 @@ pub mod __private {
     pub trait EmailVerifiedField {
         fn verified(&self) -> bool;
 
-        /// Record that the user verified their email now.
+        /// Records that the user verified their email now.
         fn verify(&mut self);
     }
 

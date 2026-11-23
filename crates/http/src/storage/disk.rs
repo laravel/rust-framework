@@ -6,9 +6,11 @@ use bytes::{Bytes, BytesMut};
 use std::{fmt, pin::Pin, sync::Arc, time::SystemTime};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
-/// A stream of a file's contents, in chunks. A chunk is an error when the read fails partway.
+/// A stream of a file's contents, in chunks. When the read fails partway, the stream yields an
+/// error.
 pub type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send + 'static>>;
-/// A stream of file or directory paths, relative to the disk's root, read as the stream is polled.
+/// A stream of file or directory paths, relative to the disk's root. The disk reads the paths as
+/// the stream is polled.
 pub type EntryStream = Pin<Box<dyn Stream<Item = Result<String>> + Send + 'static>>;
 
 /// A file's size, MIME type, and modification time.
@@ -23,8 +25,8 @@ pub struct Metadata {
     pub last_modified: Option<SystemTime>,
 }
 
-/// An open file, which [`Disk::read_stream`] returns. Its metadata describes the same file the
-/// stream reads, even when another writer replaces the file meanwhile.
+/// An open file, which [`Disk::read_stream`] returns. Its metadata describes the same file that
+/// the stream reads, even when another writer replaces the file while it is being read.
 #[non_exhaustive]
 pub struct ReadFile {
     /// The file's size, MIME type, and modification time.
@@ -43,9 +45,9 @@ impl fmt::Debug for ReadFile {
 
 /// A named place to keep files: a local directory, an S3 bucket, or a read-through pair of disks.
 ///
-/// Get one with [`storage::disk`](super::disk) or [`storage::default_disk`](super::default_disk).
-/// Clones are cheap and share the disk. A clone of a [fake](super::fake) disk keeps its temporary
-/// directory alive.
+/// Get a disk with [`storage::disk`](super::disk) or
+/// [`storage::default_disk`](super::default_disk). Clones are cheap and share the same disk. A
+/// clone of a [fake](super::fake) disk keeps its temporary directory alive.
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
@@ -72,7 +74,7 @@ pub(crate) enum Backend {
     },
 }
 
-/// Where files are actually kept. Writes and promotions always land in one.
+/// A backend that holds files. Writes and promotions always go to a `Store`.
 pub(crate) enum Store {
     Local(Arc<Local>),
     #[cfg(feature = "s3")]
@@ -112,9 +114,9 @@ impl fmt::Debug for Store {
 }
 
 impl Disk {
-    /// Open a file for streaming, with no limit on its size. On a read-through disk, a file read
-    /// from the fallback is copied to the primary before this returns, as the disk's promotion
-    /// setting says.
+    /// Opens a file for streaming, with no limit on its size. On a read-through disk, a file read
+    /// from the fallback is copied to the primary before `read_stream` returns, as the disk's
+    /// promotion setting specifies.
     ///
     /// # Errors
     ///
@@ -185,7 +187,7 @@ impl Disk {
         self.write_store().write(&path, stream).await
     }
 
-    /// Write a stream to `path`, replacing any file there. A local disk replaces the file only after
+    /// Writes a stream to `path`, replacing any file there. A local disk replaces the file only after
     /// the whole stream is written. A read-through disk writes to its primary.
     ///
     /// # Errors
@@ -204,7 +206,7 @@ impl Disk {
         self.write_boxed(path, Box::pin(stream.map_err(Into::into))).await
     }
 
-    /// Write `contents` to `path`, replacing any file there.
+    /// Writes `contents` to `path`, replacing any file there.
     ///
     /// # Errors
     ///
@@ -220,7 +222,7 @@ impl Disk {
             .await
     }
 
-    /// Store an upload in `directory` under a random 40-character name, and return its path. The
+    /// Stores an upload in `directory` under a random 40-character name, and returns its path. The
     /// name ends with the [extension](crate::http::UploadedFile::extension) of the upload's
     /// content, when it has one. An empty `directory` stores the file at the disk's root.
     ///
@@ -247,7 +249,7 @@ impl Disk {
         self.put_file_as(directory, file, &name).await
     }
 
-    /// Store an upload as `directory/name`, and return its path.
+    /// Stores an upload as `directory/name`, and returns its path.
     ///
     /// # Errors
     ///
@@ -271,14 +273,14 @@ impl Disk {
         Ok(path)
     }
 
-    /// Read a file of up to 8 MiB into memory. For larger files, use
+    /// Reads a file of up to 8 MiB into memory. For larger files, use
     /// [`get_with_limit`](Self::get_with_limit) or [`read_stream`](Self::read_stream).
     ///
     /// # Errors
     ///
-    /// Fails with [`NotFound`](super::NotFound) when the file doesn't exist,
-    /// [`TooLarge`](super::TooLarge) when it's over 8 MiB, or as [`read_stream`](Self::read_stream)
-    /// does.
+    /// Fails with [`NotFound`](super::NotFound) when the file doesn't exist, with
+    /// [`TooLarge`](super::TooLarge) when it's over 8 MiB, or when
+    /// [`read_stream`](Self::read_stream) fails.
     ///
     /// # Panics
     ///
@@ -287,14 +289,14 @@ impl Disk {
         self.get_with_limit(path, 8 * 1024 * 1024).await
     }
 
-    /// Read a file of up to `limit` bytes into memory. The limit applies to the bytes read too, so
-    /// a file that grows during the read can't exceed it.
+    /// Reads a file of up to `limit` bytes into memory. The limit also applies to the bytes
+    /// actually read, so a file that grows during the read can't exceed it.
     ///
     /// # Errors
     ///
-    /// Fails with [`NotFound`](super::NotFound) when the file doesn't exist,
-    /// [`TooLarge`](super::TooLarge) when it's over `limit`, or as [`read_stream`](Self::read_stream)
-    /// does.
+    /// Fails with [`NotFound`](super::NotFound) when the file doesn't exist, with
+    /// [`TooLarge`](super::TooLarge) when it's over `limit`, or when
+    /// [`read_stream`](Self::read_stream) fails.
     ///
     /// # Panics
     ///
@@ -315,11 +317,11 @@ impl Disk {
         Ok(bytes.freeze())
     }
 
-    /// Read a JSON file of up to 8 MiB as a `T`.
+    /// Reads a JSON file of up to 8 MiB as a `T`.
     ///
     /// # Errors
     ///
-    /// Fails as [`get`](Self::get) does, or when the file isn't JSON that matches `T`.
+    /// Fails when [`get`](Self::get) fails, or when the file isn't JSON that matches `T`.
     ///
     /// # Panics
     ///
@@ -328,8 +330,9 @@ impl Disk {
         Ok(serde_json::from_slice(&self.get(path).await?)?)
     }
 
-    /// A file's size, MIME type, and modification time. A read-through disk reads them from the
-    /// primary when it has the file, and otherwise from the fallback, without copying the file.
+    /// Returns a file's size, MIME type, and modification time. A read-through disk reads them
+    /// from the primary when the primary has the file, and otherwise from the fallback, without
+    /// copying the file.
     ///
     /// # Errors
     ///
@@ -366,7 +369,7 @@ impl Disk {
     ///
     /// # Errors
     ///
-    /// Fails as [`exists`](Self::exists) does.
+    /// Fails when [`exists`](Self::exists) fails.
     ///
     /// # Panics
     ///
@@ -374,11 +377,11 @@ impl Disk {
     pub async fn missing(&self, path: &str) -> Result<bool> {
         Ok(!self.exists(path).await?)
     }
-    /// A file's size in bytes. See [`metadata`](Self::metadata).
+    /// Returns a file's size in bytes, from [`metadata`](Self::metadata).
     ///
     /// # Errors
     ///
-    /// Fails as [`metadata`](Self::metadata) does.
+    /// Fails when [`metadata`](Self::metadata) fails.
     ///
     /// # Panics
     ///
@@ -386,11 +389,12 @@ impl Disk {
     pub async fn size(&self, path: &str) -> Result<u64> {
         Ok(self.metadata(path).await?.size)
     }
-    /// A file's modification time, or `None` when the disk doesn't report it. See [`metadata`](Self::metadata).
+    /// Returns a file's modification time, or `None` when the disk doesn't report it, from
+    /// [`metadata`](Self::metadata).
     ///
     /// # Errors
     ///
-    /// Fails as [`metadata`](Self::metadata) does.
+    /// Fails when [`metadata`](Self::metadata) fails.
     ///
     /// # Panics
     ///
@@ -398,11 +402,12 @@ impl Disk {
     pub async fn last_modified(&self, path: &str) -> Result<Option<SystemTime>> {
         Ok(self.metadata(path).await?.last_modified)
     }
-    /// A file's MIME type, or `None` when the disk doesn't know it. See [`metadata`](Self::metadata).
+    /// Returns a file's MIME type, or `None` when the disk doesn't know it, from
+    /// [`metadata`](Self::metadata).
     ///
     /// # Errors
     ///
-    /// Fails as [`metadata`](Self::metadata) does.
+    /// Fails when [`metadata`](Self::metadata) fails.
     ///
     /// # Panics
     ///
@@ -411,7 +416,7 @@ impl Disk {
         Ok(self.metadata(path).await?.content_type)
     }
 
-    /// Delete a file. Deleting a missing file succeeds. A read-through disk deletes the file from
+    /// Deletes a file. Deleting a missing file succeeds. A read-through disk deletes the file from
     /// its fallback, then from its primary.
     ///
     /// # Errors
@@ -440,7 +445,7 @@ impl Disk {
         })
     }
 
-    /// Copy a file to `destination` on this disk, replacing any file there.
+    /// Copies a file to `destination` on this disk, replacing any file there.
     ///
     /// # Errors
     ///
@@ -462,13 +467,13 @@ impl Disk {
             self.copy_to_disk_as(self, path, destination).await
         }
     }
-    /// Move a file to `destination` on this disk, replacing any file there. A local disk renames
-    /// the file. Other disks copy it, then delete the original.
+    /// Moves a file to `destination` on this disk, replacing any file there. A local disk renames
+    /// the file. Other disks copy the file and then delete the original.
     ///
     /// # Errors
     ///
-    /// Fails as [`copy`](Self::copy) does, or when the original can't be deleted. A failed deletion
-    /// leaves both files.
+    /// Fails when [`copy`](Self::copy) fails, or when the original can't be deleted. A failed
+    /// deletion leaves both files in place.
     ///
     /// # Panics
     ///
@@ -496,8 +501,8 @@ impl Disk {
             self.move_to_disk_as(self, path, destination).await
         }
     }
-    /// Copy a file to the same path on another disk, such as another S3 bucket. Use
-    /// [`copy_to_disk_as`](Self::copy_to_disk_as) to store it at a different path.
+    /// Copies a file to the same path on another disk, such as another S3 bucket. Use
+    /// [`copy_to_disk_as`](Self::copy_to_disk_as) to store the file at a different path.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -510,7 +515,7 @@ impl Disk {
     ///
     /// # Errors
     ///
-    /// Fails as [`copy_to_disk_as`](Self::copy_to_disk_as) does.
+    /// Fails when [`copy_to_disk_as`](Self::copy_to_disk_as) fails.
     ///
     /// # Panics
     ///
@@ -518,8 +523,8 @@ impl Disk {
     pub async fn copy_to_disk(&self, destination: &Disk, path: &str) -> Result<()> {
         self.copy_to_disk_as(destination, path, path).await
     }
-    /// Copy a file to `destination_path` on another disk. Between S3 disks, S3 copies the object
-    /// itself when it can. Other transfers stream the bytes.
+    /// Copies a file to `destination_path` on another disk. Between S3 disks, S3 copies the object
+    /// itself when it can. Other transfers stream the bytes from one disk to the other.
     ///
     /// # Errors
     ///
@@ -533,13 +538,13 @@ impl Disk {
     pub async fn copy_to_disk_as(&self, destination: &Disk, path: &str, destination_path: &str) -> Result<()> {
         self.transfer(destination, path, destination_path, false).await
     }
-    /// Move a file to the same path on another disk, then delete the original. Use
-    /// [`move_to_disk_as`](Self::move_to_disk_as) to store it at a different path. Another process
-    /// may see the file on both disks before the original is deleted.
+    /// Moves a file to the same path on another disk, then deletes the original. Use
+    /// [`move_to_disk_as`](Self::move_to_disk_as) to store the file at a different path. Another
+    /// process may see the file on both disks before the original is deleted.
     ///
     /// # Errors
     ///
-    /// Fails as [`move_to_disk_as`](Self::move_to_disk_as) does.
+    /// Fails when [`move_to_disk_as`](Self::move_to_disk_as) fails.
     ///
     /// # Panics
     ///
@@ -547,14 +552,14 @@ impl Disk {
     pub async fn move_to_disk(&self, destination: &Disk, path: &str) -> Result<()> {
         self.move_to_disk_as(destination, path, path).await
     }
-    /// Move a file to `destination_path` on another disk, then delete the original. A move within
-    /// one local root renames the file, and between S3 disks, S3 copies the object itself when it
-    /// can. Other transfers stream the bytes. Another process may see the file on both disks before
-    /// the original is deleted.
+    /// Moves a file to `destination_path` on another disk, then deletes the original. A move
+    /// within one local root renames the file. Between S3 disks, S3 copies the object itself when
+    /// it can. Other transfers stream the bytes. Another process may see the file on both disks
+    /// before the original is deleted.
     ///
     /// # Errors
     ///
-    /// Fails as [`copy_to_disk_as`](Self::copy_to_disk_as) does, or when the original can't be
+    /// Fails when [`copy_to_disk_as`](Self::copy_to_disk_as) fails, or when the original can't be
     /// deleted.
     ///
     /// # Panics
@@ -605,23 +610,27 @@ impl Disk {
         Ok(())
     }
 
-    /// The files directly in the directory at `path`, relative to the disk's root. An empty `path` lists the root.
-    /// A read-through disk lists its primary. The stream yields an error for an invalid path.
+    /// Lists the files directly in the directory at `path`, relative to the disk's root. An empty
+    /// `path` lists the root. A read-through disk lists its primary. For an invalid path, the
+    /// stream yields an error.
     pub fn files(&self, path: &str) -> EntryStream {
         self.list(path, false, false)
     }
-    /// The files in the directory at `path` and its subdirectories, relative to the disk's root. An empty `path` lists the root.
-    /// A read-through disk lists its primary. The stream yields an error for an invalid path.
+    /// Lists the files in the directory at `path` and its subdirectories, relative to the disk's
+    /// root. An empty `path` lists the root. A read-through disk lists its primary. For an invalid
+    /// path, the stream yields an error.
     pub fn all_files(&self, path: &str) -> EntryStream {
         self.list(path, true, false)
     }
-    /// The directories directly in the directory at `path`, relative to the disk's root. An empty `path` lists the root.
-    /// A read-through disk lists its primary. The stream yields an error for an invalid path.
+    /// Lists the directories directly in the directory at `path`, relative to the disk's root. An
+    /// empty `path` lists the root. A read-through disk lists its primary. For an invalid path,
+    /// the stream yields an error.
     pub fn directories(&self, path: &str) -> EntryStream {
         self.list(path, false, true)
     }
-    /// The directories in the directory at `path` and its subdirectories, relative to the disk's root. An empty `path` lists the root.
-    /// A read-through disk lists its primary. The stream yields an error for an invalid path.
+    /// Lists the directories in the directory at `path` and its subdirectories, relative to the
+    /// disk's root. An empty `path` lists the root. A read-through disk lists its primary. For an
+    /// invalid path, the stream yields an error.
     pub fn all_directories(&self, path: &str) -> EntryStream {
         self.list(path, true, true)
     }
@@ -636,8 +645,8 @@ impl Disk {
             Store::S3(s3) => s3.clone().list(path, recursive, directories),
         }
     }
-    /// Create a directory and any missing parent directories. Succeeds without error if the
-    /// directory already exists. A read-through disk creates it on its primary. S3 has no
+    /// Creates a directory and any missing parent directories. Succeeds when the directory
+    /// already exists. A read-through disk creates the directory on its primary. S3 has no
     /// directories, only shared path prefixes, so an S3 disk writes an empty object named after
     /// the directory with a trailing `/`.
     ///
@@ -686,8 +695,8 @@ impl Disk {
         }
     }
 
-    /// Delete a directory and everything in it. A read-through disk deletes it from its fallback,
-    /// then from its primary.
+    /// Deletes a directory and everything in it. A read-through disk deletes the directory from
+    /// its fallback, then from its primary.
     ///
     /// # Errors
     ///
@@ -725,7 +734,8 @@ impl Disk {
         }
     }
 
-    /// The store holding a file now: a read-through disk's primary when it has it, else its fallback.
+    /// The store that holds a file now: a read-through disk's primary when the primary has the
+    /// file, or else its fallback.
     pub(crate) fn read_store<'a>(&'a self, path: &'a str) -> futures_util::future::BoxFuture<'a, Result<&'a Store>> {
         Box::pin(async move {
             match &*self.0 {
@@ -894,10 +904,10 @@ pub(crate) fn normalize(path: &str, allow_empty: bool) -> Result<String> {
     Ok(parts.join("/"))
 }
 
-/// What [`Disk::put`] writes: owned bytes or text, which it takes without copying, or a borrowed
-/// `&str`, `&String`, `&[u8]`, or `&Vec<u8>`, which it copies.
+/// What [`Disk::put`] writes. Owned bytes or text are taken without copying, and a borrowed
+/// `&str`, `&String`, `&[u8]`, or `&Vec<u8>` is copied.
 pub trait Contents {
-    /// The bytes to write.
+    /// Converts the contents into the bytes to write.
     fn into_bytes(self) -> Bytes;
 }
 

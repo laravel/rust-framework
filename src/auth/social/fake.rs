@@ -6,8 +6,8 @@ use super::{Email, Error, Provider, Token, User};
 use crate::context::{Context, Internals};
 use crate::testing::{FakeGuard, FakeStack};
 
-/// Skip the providers in tests: [`redirect`](super::redirect) records the provider and sends the
-/// user to `https://social.fake/{provider}/authorize`, and [`user`](super::user) returns the
+/// Replaces the providers in tests. [`redirect`](super::redirect) records the provider and sends
+/// the user to `https://social.fake/{provider}/authorize`, and [`user`](super::user) returns the
 /// user given to [`with`](SocialFake::with), without a session or credentials.
 ///
 /// ```no_run
@@ -22,8 +22,8 @@ use crate::testing::{FakeGuard, FakeStack};
 /// social.assert_redirected(Provider::GitHub);
 /// ```
 ///
-/// The fake lasts while the handle is held, and every request and scope in the application
-/// shares it. Other applications don't.
+/// The fake stays active while you hold the handle. Every request and scope in the application
+/// shares it, but other applications don't.
 ///
 /// # Panics
 ///
@@ -45,7 +45,7 @@ pub struct SocialFake {
 }
 
 impl SocialFake {
-    /// Log in as this user with the provider. The user's `provider` becomes `provider`.
+    /// Logs in as this user with the provider. The user's `provider` becomes `provider`.
     pub fn with(self, provider: Provider, user: impl Into<User>) -> Self {
         let mut user = user.into();
         user.provider = provider;
@@ -55,14 +55,14 @@ impl SocialFake {
         self
     }
 
-    /// Make [`user`](super::user) fail with [`Error::Denied`] for the provider, as when the user
+    /// Makes [`user`](super::user) fail with [`Error::Denied`] for the provider, as when the user
     /// cancels the login.
     pub fn denied(self, provider: Provider) -> Self {
         self.recording.outcomes().insert(provider, Outcome::Denied);
         self
     }
 
-    /// Assert that [`redirect`](super::redirect) sent the user to the provider.
+    /// Asserts that [`redirect`](super::redirect) sent the user to the provider.
     ///
     /// # Panics
     ///
@@ -91,16 +91,16 @@ impl fmt::Debug for SocialFake {
     }
 }
 
-/// A user for [`SocialFake::with`]: [`User::fake`] starts one.
+/// A test user for [`SocialFake::with`]. [`User::fake`] creates one.
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct FakeUser(User);
 
 impl User {
-    /// A test user with this ID, for [`SocialFake::with`]. Its access token is `fake-token`, and
-    /// it has no name or email until [`FakeUser::name`], [`FakeUser::verified_email`], or
-    /// [`FakeUser::unverified_email`] adds them. Its `raw` profile is `null` until
-    /// [`FakeUser::raw`] sets it.
+    /// Creates a test user with this ID, for [`SocialFake::with`]. Its access token is
+    /// `fake-token`. It has no name or email until [`FakeUser::name`],
+    /// [`FakeUser::verified_email`], or [`FakeUser::unverified_email`] adds them, and its `raw`
+    /// profile is `null` until [`FakeUser::raw`] sets it.
     pub fn fake(id: impl Into<String>) -> FakeUser {
         FakeUser(Self {
             provider: Provider::Google,
@@ -121,20 +121,20 @@ impl User {
 }
 
 impl FakeUser {
-    /// Give the test user a name.
+    /// Gives the test user a name.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.0.name = Some(name.into());
         self
     }
 
-    /// Give the test user the provider's raw profile, such as a Google ID token's claims, for
+    /// Gives the test user the provider's raw profile, such as a Google ID token's claims, for
     /// code that reads [`User::raw`].
     pub fn raw(mut self, raw: serde_json::Value) -> Self {
         self.0.raw = raw;
         self
     }
 
-    /// Give the test user an email address the provider verified.
+    /// Gives the test user an email address that the provider verified.
     pub fn verified_email(mut self, address: impl Into<String>) -> Self {
         self.0.email = Some(Email {
             address: address.into(),
@@ -143,7 +143,7 @@ impl FakeUser {
         self
     }
 
-    /// Give the test user an email address the provider didn't verify.
+    /// Gives the test user an email address that the provider didn't verify.
     pub fn unverified_email(mut self, address: impl Into<String>) -> Self {
         self.0.email = Some(Email {
             address: address.into(),
