@@ -116,7 +116,8 @@ impl<F: Fn(&str) -> Vec<String> + Send + Sync + 'static> Suggest for F {
 /// way as typed answers.
 ///
 /// Ctrl+C cancels the prompt. Escape hides autocomplete suggestions when they're visible, opens
-/// the preview of multiline text, or otherwise cancels the prompt. A command that returns [`PromptError::Cancelled`] exits with status `130`.
+/// the preview of multiline text, or otherwise cancels the prompt. A command that returns
+/// [`PromptError::Cancelled`] exits with status `130`.
 #[must_use = "a prompt does nothing unless awaited"]
 pub struct Prompt<'a, T> {
     console: &'a mut Console,
