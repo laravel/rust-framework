@@ -7,15 +7,17 @@ use std::time::Duration;
 use jiff::{SignedDuration, Span, ZonedDateTimeArithmetic};
 use serde::{Deserialize, Serialize};
 
-/// An exact length of time that the framework reports back, such as a queued job's delay or a
-/// process's timeout, or holds in config, such as a session's lifetime. It compares and orders
-/// with spans, such as `5.minutes()`, counting calendar units from `laravel::now()` in UTC, and
-/// with `std::time::Duration`s. It dereferences to a `Duration`, and converts from either. A
-/// negative span or `SignedDuration` converts to zero.
+/// An exact length of time, such as a queued job's delay, a process's timeout, or a session's
+/// lifetime in config.
 ///
-/// It adds and subtracts like a `Duration`, with another `ExactDuration` or a `Duration`, and
-/// panics the same way on overflow. It serializes as a `Duration` does, and displays in jiff's
-/// friendly format, such as `5m` or `1h 30m`, so you may log it with `%`.
+/// Framework APIs report lengths of time as `ExactDuration`. It compares and orders with
+/// `std::time::Duration` values and with spans such as `5.minutes()`, whose calendar units count
+/// from `laravel::now()` in UTC. It dereferences to a `Duration` and converts from a `Duration` or
+/// a span. A negative span or `SignedDuration` converts to zero.
+///
+/// It adds and subtracts another `ExactDuration` or a `Duration`, and panics on overflow as a
+/// `Duration` does. It serializes as a `Duration` does. It displays in Jiff's friendly format,
+/// such as `5m` or `1h 30m`, so you may log it with `%`.
 ///
 /// ```
 /// use std::time::Duration;
@@ -31,6 +33,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// let mut total = Duration::ZERO;
 /// total += timeout;
+///
 /// assert_eq!(timeout + Duration::from_secs(60), 6.minutes());
 /// assert_eq!([timeout, timeout].into_iter().sum::<ExactDuration>(), 10.minutes());
 ///

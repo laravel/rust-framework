@@ -1,4 +1,5 @@
-//! Registering services: the bindings that providers and the application declare, and discovery.
+//! Service registration: the bindings that providers and the application declare, and the
+//! discovery of a crate's services.
 
 use crate::schedule::ScheduleInternals as _;
 use std::collections::{HashMap, HashSet};
@@ -32,7 +33,8 @@ use crate::view::ViewConfig;
 /// [`ServiceProvider::register`](crate::foundation::ServiceProvider::register), and so does
 /// a callback given to [`with_services`](crate::foundation::ApplicationBuilder::with_services).
 /// Registering a type again replaces its earlier registration. The configuration is final by
-/// then, so you can decide which services to register, or which implementation to build:
+/// the time the registrar runs, so you can decide which services to register, or which
+/// implementation to build:
 ///
 /// ```
 /// use std::sync::Arc;
@@ -42,8 +44,8 @@ use crate::view::ViewConfig;
 /// # pub struct Orders;
 /// # impl Orders { fn new(database: Arc<Database>) -> Self { Orders } }
 /// # pub struct Telescope;
-/// pub struct DatabaseConfig { url: String }
-/// pub struct TelescopeConfig { enabled: bool }
+/// # pub struct DatabaseConfig { url: String }
+/// # pub struct TelescopeConfig { enabled: bool }
 ///
 /// fn register(app: &mut Registrar) {
 ///     if app.config().section::<TelescopeConfig>().enabled {
@@ -56,6 +58,7 @@ use crate::view::ViewConfig;
 ///
 ///     app.singleton(|app| async move {
 ///         let database = app.resolve::<Database>().await?;
+///
 ///         Ok(Orders::new(database))
 ///     });
 /// }
@@ -167,7 +170,9 @@ impl Registrar {
     ///
     /// ```
     /// use laravel::{cache::MemoryStore, container::Registrar, foundation::ServiceProvider};
+    ///
     /// struct Package;
+    ///
     /// impl ServiceProvider for Package {
     ///     fn register(&self, app: &mut Registrar) {
     ///         app.cache().extend("package", |_app, _definition| async { Ok(MemoryStore::default()) });
@@ -298,17 +303,22 @@ impl Registrar {
     /// application's command callbacks.
     ///
     /// ```
-    /// use laravel::{container::Registrar, foundation::ServiceProvider, console::clap};
+    /// use laravel::{console::clap, container::Registrar, foundation::ServiceProvider};
+    ///
     /// #[derive(clap::Parser)]
     /// #[command(name = "package:run")]
     /// struct Run;
+    ///
     /// #[laravel::console::command]
-    /// impl Run { async fn handle(self) {} }
+    /// impl Run {
+    ///     async fn handle(self) {}
+    /// }
+    ///
     /// struct Package;
+    ///
     /// impl ServiceProvider for Package {
     ///     fn register(&self, app: &mut Registrar) {
     ///         app.commands().add::<Run>();
-    ///         app.routing().web(|route| { route.get("/package", || async { "hello" }); });
     ///     }
     /// }
     /// ```
@@ -321,7 +331,9 @@ impl Registrar {
     ///
     /// ```
     /// use laravel::{container::Registrar, foundation::ServiceProvider};
+    ///
     /// struct Package;
+    ///
     /// impl ServiceProvider for Package {
     ///     fn register(&self, app: &mut Registrar) {
     ///         app.schedule().call(|| async {}).name("package:prune").daily();
@@ -338,7 +350,9 @@ impl Registrar {
     /// ```
     /// use laravel::time::ToSpan;
     /// use laravel::{container::Registrar, foundation::ServiceProvider};
+    ///
     /// struct Package;
+    ///
     /// impl ServiceProvider for Package {
     ///     fn register(&self, app: &mut Registrar) {
     ///         app.ticks().every(30.seconds(), || async {}).name("package:refresh");
@@ -349,8 +363,8 @@ impl Registrar {
         &mut self.ticks
     }
 
-    /// Returns the migrations, to register a package's migrations. They run with the application's,
-    /// in name order. Build them with [`migrations!`](crate::db::migrations!), which embeds them in
+    /// Returns the migrations, to register a package's migrations. They run with the application's
+    /// migrations, in name order. Build them with [`migrations!`](crate::db::migrations!), which embeds them in
     /// the binary:
     ///
     /// ```ignore
@@ -385,13 +399,26 @@ impl Registrar {
     /// ```
     /// use std::sync::Arc;
     /// use laravel::{Application, config::Env};
-    /// trait Greeting: Send + Sync { fn text(&self) -> &str; }
+    ///
+    /// trait Greeting: Send + Sync {
+    ///     fn text(&self) -> &str;
+    /// }
+    ///
     /// struct Hello;
-    /// impl Greeting for Hello { fn text(&self) -> &str { "Hello" } }
-    /// let app = Application::configure().replace_env(Env::default())
+    ///
+    /// impl Greeting for Hello {
+    ///     fn text(&self) -> &str {
+    ///         "Hello"
+    ///     }
+    /// }
+    ///
+    /// let app = Application::configure()
+    ///     .replace_env(Env::default())
     ///     .with_services(|app| {
     ///         app.instance_as(Arc::new(Hello) as Arc<dyn Greeting>);
-    ///     }).create();
+    ///     })
+    ///     .create();
+    ///
     /// laravel::testing::__run(async {
     ///     assert_eq!(app.resolve::<dyn Greeting>().await.text(), "Hello");
     /// });
@@ -411,14 +438,20 @@ impl Registrar {
     /// ```
     /// use std::sync::Arc;
     /// use laravel::{Application, config::Env};
+    ///
     /// struct Report;
-    /// let app = Application::configure().replace_env(Env::default())
+    ///
+    /// let app = Application::configure()
+    ///     .replace_env(Env::default())
     ///     .with_services(|services| {
     ///         services.bind(|_| async { Ok(Report) });
-    ///     }).create();
+    ///     })
+    ///     .create();
+    ///
     /// laravel::testing::__run(async {
     ///     let first: Arc<Report> = app.resolve::<Report>().await.into();
     ///     let second: Arc<Report> = app.resolve::<Report>().await.into();
+    ///
     ///     assert!(!Arc::ptr_eq(&first, &second));
     /// });
     /// ```
@@ -440,9 +473,13 @@ impl Registrar {
     /// ```
     /// use std::sync::Arc;
     /// use laravel::container::Registrar;
+    ///
     /// trait Reports: Send + Sync {}
+    ///
     /// struct Report;
+    ///
     /// impl Reports for Report {}
+    ///
     /// fn register(app: &mut Registrar) {
     ///     app.bind_as(|_| async { Ok(Arc::new(Report) as Arc<dyn Reports>) });
     /// }
@@ -459,11 +496,11 @@ impl Registrar {
     /// Registers a singleton, which an async factory builds the first time it's resolved, then
     /// shares.
     ///
-    /// The factory resolves the services it depends on from the [`Container`] it receives,
-    /// whatever order they were registered in. It runs in a context of its own, not in the
-    /// request that first resolves the service. When the factory fails, the next resolution runs
-    /// it again. A later registration of the same type, such as the application's own, replaces
-    /// a package's service.
+    /// The factory resolves the services it depends on from the [`Container`] it receives, in
+    /// whatever order they were registered. It runs in a context of its own, not in the request
+    /// that first resolves the service. If the factory fails, the next resolution runs it again. A
+    /// later registration of the same type, such as the application's own, replaces a package's
+    /// service.
     ///
     /// ```
     /// use laravel::container::Registrar;
@@ -496,25 +533,35 @@ impl Registrar {
     ///
     /// ```
     /// use std::sync::Arc;
+    /// use laravel::testing::MakesHttpRequests;
     /// use laravel::{Application, config::Env, container::Inject};
-    /// trait Greeting: Send + Sync { fn text(&self) -> &str; }
+    ///
+    /// trait Greeting: Send + Sync {
+    ///     fn text(&self) -> &str;
+    /// }
+    ///
     /// struct Hello;
-    /// impl Greeting for Hello { fn text(&self) -> &str { "Hello" } }
-    /// let app = Application::configure().replace_env(Env::default())
+    ///
+    /// impl Greeting for Hello {
+    ///     fn text(&self) -> &str {
+    ///         "Hello"
+    ///     }
+    /// }
+    ///
+    /// let app = Application::configure()
+    ///     .replace_env(Env::default())
     ///     .with_services(|app| {
     ///         app.singleton(|_| async { Ok(Hello) });
-    ///         app.singleton_as(|app| async move {
-    ///             Ok(app.resolve::<Hello>().await? as Arc<dyn Greeting>)
-    ///         });
-    ///     }).with_routing(|routing, _| {
+    ///         app.singleton_as(|app| async move { Ok(app.resolve::<Hello>().await? as Arc<dyn Greeting>) });
+    ///     })
+    ///     .with_routing(|routing, _| {
     ///         routing.routes(|route| {
-    ///             route.get("/", |greeting: Inject<dyn Greeting>| async move {
-    ///                 greeting.text().to_owned()
-    ///             });
+    ///             route.get("/", |greeting: Inject<dyn Greeting>| async move { greeting.text().to_owned() });
     ///         });
-    ///     }).create();
+    ///     })
+    ///     .create();
+    ///
     /// laravel::testing::__run(async {
-    ///     use laravel::testing::MakesHttpRequests;
     ///     app.get("/").await.assert_see("Hello");
     /// });
     /// ```
@@ -538,22 +585,26 @@ impl Registrar {
     }
 
     /// Discovers and registers a crate's [`#[singleton]`](macro@super::singleton) and
-    /// [`#[bind]`](macro@super::bind) services, its [`#[listener]`](crate::event::listener) functions, its
-    /// [command functions](macro@crate::console::command), and its
-    /// [`#[schedule::tasks]`](macro@crate::schedule::tasks) functions. It leaves out the crate's
-    /// [`#[seeder]`](macro@crate::db::seeder) functions, which only the application discovers, with
+    /// [`#[bind]`](macro@super::bind) services, [`#[listener]`](crate::event::listener) functions,
+    /// [command functions](macro@crate::console::command), and
+    /// [`#[schedule::tasks]`](macro@crate::schedule::tasks) functions.
+    ///
+    /// It leaves out the crate's [`#[seeder]`](macro@crate::db::seeder) functions. Only the
+    /// application discovers seeders, with
     /// [`with_seeders`](crate::foundation::ApplicationBuilder::with_seeders).
     ///
     /// Applications discover the `app` crate automatically. They register its services after
-    /// providers register theirs and before `with_services` callbacks, and its listeners as
-    /// [`Dispatcher::discover`] describes. To opt in, pass `env!("CARGO_CRATE_NAME")` from a
-    /// package's provider, or from an application with a custom library name. Discovering a crate
-    /// again does nothing. If two of a crate's services register under the same type, the
-    /// application doesn't start, and the startup error names both.
+    /// providers register theirs and before `with_services` callbacks, and register its listeners
+    /// as [`Dispatcher::discover`] describes. To opt in another crate, pass
+    /// `env!("CARGO_CRATE_NAME")` from a package's provider, or from an application with a custom
+    /// library name. Discovering a crate again does nothing. If two of a crate's services register
+    /// under the same type, the application doesn't start, and the startup error names both.
     ///
     /// ```
     /// use laravel::{container::Registrar, foundation::ServiceProvider};
+    ///
     /// struct BillingServiceProvider;
+    ///
     /// impl ServiceProvider for BillingServiceProvider {
     ///     fn register(&self, app: &mut Registrar) {
     ///         app.discover(env!("CARGO_CRATE_NAME"));

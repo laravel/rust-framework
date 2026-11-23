@@ -3,10 +3,10 @@ use jiff::fmt::strtime;
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp, Unit, ZonedDateTime};
 
-/// Everyday date checks, arithmetic, differences and formatting, as methods
-/// on [`ZonedDateTime`], [`Timestamp`] and [`civil::Date`](Date). Comparisons with
-/// the present use [`laravel::now()`](crate::now), so tests can move the
-/// clock.
+/// Everyday date checks, arithmetic, differences, and formatting, as methods on
+/// [`ZonedDateTime`], [`Timestamp`], and [`civil::Date`](Date).
+///
+/// Comparisons with the present use [`laravel::now()`](crate::now), so tests can move the clock.
 ///
 /// ```
 /// use laravel::time::{Dates, ToSpan};
@@ -24,9 +24,9 @@ use jiff::{Span, Timestamp, Unit, ZonedDateTime};
 /// # });
 /// ```
 ///
-/// Calendar checks, such as [`is_today`](Self::is_today), use a [`ZonedDateTime`]'s
-/// own timezone, and UTC for a [`Timestamp`]. To check a user's day, convert
-/// first: `timestamp.in_tz("America/Chicago")?.is_today()`.
+/// Calendar checks, such as [`is_today`](Self::is_today), use a [`ZonedDateTime`]'s own timezone,
+/// and UTC for a [`Timestamp`]. To check the day in a user's timezone, convert the value first, as
+/// in `timestamp.in_tz("America/Chicago")?.is_today()`.
 ///
 /// # Panics
 ///
@@ -34,58 +34,59 @@ use jiff::{Span, Timestamp, Unit, ZonedDateTime};
 /// [`is_today`](Self::is_today), and [`for_humans`](Self::for_humans), panic
 /// outside the application, as [`now`](crate::now) does.
 pub trait Dates: Sized {
-    /// Whether it's before now. A [`civil::Date`](Date) is past once its day ends.
+    /// Returns whether the value is before now. A [`civil::Date`](Date) is past once its day ends.
     #[must_use]
     fn is_past(&self) -> bool;
 
-    /// Whether it's after now. A [`civil::Date`](Date) is future until its day starts.
+    /// Returns whether the value is after now. A [`civil::Date`](Date) is in the future until its
+    /// day starts.
     #[must_use]
     fn is_future(&self) -> bool;
 
-    /// Whether it's on today's date.
+    /// Returns whether the value falls on today's date.
     #[must_use]
     fn is_today(&self) -> bool;
 
-    /// Whether it's on tomorrow's date.
+    /// Returns whether the value falls on tomorrow's date.
     #[must_use]
     fn is_tomorrow(&self) -> bool;
 
-    /// Whether it's on yesterday's date.
+    /// Returns whether the value falls on yesterday's date.
     #[must_use]
     fn is_yesterday(&self) -> bool;
 
-    /// Whether it's on a Saturday or a Sunday.
+    /// Returns whether the value falls on a Saturday or a Sunday.
     #[must_use]
     fn is_weekend(&self) -> bool;
 
-    /// Whether it's on a day from Monday to Friday.
+    /// Returns whether the value falls on a day from Monday to Friday.
     #[must_use]
     fn is_weekday(&self) -> bool {
         !self.is_weekend()
     }
 
-    /// Whether it's on the same date as another, in this one's timezone.
+    /// Returns whether the value falls on the same date as `other`, in this value's timezone.
     #[must_use]
     fn is_same_day(&self, other: &Self) -> bool;
 
-    /// Whether it's from `start` to `end`, including both.
+    /// Returns whether the value is between `start` and `end`, including both.
     #[must_use]
     fn is_between(&self, start: &Self, end: &Self) -> bool;
 
-    /// The date a span later, in any units: `plus(7.days())`,
-    /// `plus(1.month().hours(2))`. Calendar units follow the calendar, so a
-    /// month after January 31 is the end of February, and a day keeps the
-    /// time of day across a daylight saving change. A [`Timestamp`] counts
+    /// Returns the value a span later, such as `plus(7.days())` or `plus(1.month().hours(2))`.
+    ///
+    /// Calendar units follow the calendar, so a month after January 31 is the end of February, and
+    /// adding a day keeps the time of day across a daylight saving change. A [`Timestamp`] counts
     /// calendar units in UTC.
     ///
     /// # Panics
     ///
-    /// Panics when the result is outside the years -9999 to 9999. For dates
-    /// from user input, use `checked_add`, which returns an error instead.
+    /// Panics when the result is outside the years -9999 to 9999. For dates from user input, use
+    /// `checked_add`, which returns an error instead.
     #[must_use]
     fn plus(&self, span: Span) -> Self;
 
-    /// The date a span earlier, as with [`plus`](Self::plus).
+    /// Returns the value a span earlier, counting units as [`plus`](Self::plus) does.
     ///
     /// # Panics
     ///
@@ -93,43 +94,47 @@ pub trait Dates: Sized {
     #[must_use]
     fn minus(&self, span: Span) -> Self;
 
-    /// The whole days from this to another, negative when the other is
-    /// earlier. Days follow the calendar, so a 23-hour day still counts as
-    /// one.
+    /// Returns the whole days from this value to `other`, negative when `other` is earlier.
+    ///
+    /// Days follow the calendar, so a 23-hour day still counts as one.
     #[must_use]
     fn diff_in_days(&self, other: &Self) -> i64;
 
-    /// The whole hours from this to another, negative when the other is earlier.
+    /// Returns the whole hours from this value to `other`, negative when `other` is earlier.
     #[must_use]
     fn diff_in_hours(&self, other: &Self) -> i64;
 
-    /// The whole minutes from this to another, negative when the other is earlier.
+    /// Returns the whole minutes from this value to `other`, negative when `other` is earlier.
     #[must_use]
     fn diff_in_minutes(&self, other: &Self) -> i64;
 
-    /// The whole seconds from this to another, negative when the other is earlier.
+    /// Returns the whole seconds from this value to `other`, negative when `other` is earlier.
     #[must_use]
     fn diff_in_seconds(&self, other: &Self) -> i64;
 
-    /// How long ago, or until, in words, from now: "3 minutes ago",
-    /// "in 2 hours" or "just now". A [`civil::Date`](Date) says "today",
-    /// "2 days ago" or "in 1 week". The `for_humans` template filter returns the same text.
+    /// Returns how long ago the value was, or how long until it comes, in words, such as
+    /// "3 minutes ago", "in 2 hours", or "just now".
+    ///
+    /// A [`civil::Date`](Date) returns text such as "today", "2 days ago", or "in 1 week". The
+    /// `for_humans` template filter returns the same text.
     #[must_use]
     fn for_humans(&self) -> String;
 
-    /// The date in strftime's format: `format("%B %-d, %Y")` is
-    /// `October 5, 2026`. See [Jiff's directives](jiff::fmt::strtime). A
-    /// [`Timestamp`] is formatted in UTC.
+    /// Formats the value with strftime directives, so `format("%B %-d, %Y")` returns
+    /// `October 5, 2026`.
+    ///
+    /// [Jiff's documentation](jiff::fmt::strtime) lists the directives. A [`Timestamp`] formats in
+    /// UTC.
     ///
     /// # Panics
     ///
-    /// Panics when the format is invalid, or asks for something the value
-    /// doesn't have, such as a time of day from a date.
+    /// Panics when the format is invalid, or when it asks for something the value doesn't have,
+    /// such as a time of day from a date.
     #[must_use]
     fn format(&self, format: &str) -> String;
 }
 
-/// Today's date, in UTC, on the application's clock.
+/// Returns today's date in UTC, on the application's clock.
 ///
 /// ```
 /// # laravel::testing::__run(async {

@@ -361,8 +361,8 @@ pub fn enclosing(connection: u64) -> Enclosing {
 /// The error a transaction returns when it committed, but work registered with [`after_commit`]
 /// failed afterward.
 ///
-/// The data is committed, so don't run the transaction again. Its [`source`](std::error::Error::source)
-/// is the work's own error.
+/// The data is committed, so don't run the transaction again. The error's
+/// [`source`](std::error::Error::source) is the work's own error.
 ///
 /// ```no_run
 /// # fn example(error: laravel::Error) {
@@ -378,19 +378,21 @@ pub struct AfterCommitError {
     source: Box<dyn std::error::Error + Send + Sync>,
 }
 
-/// Run `callback` once the current transaction commits, or right away when no transaction is open.
+/// Runs `callback` once the current transaction commits, or right away when no transaction is open.
 ///
-/// The current transaction is the innermost one whose closure or [`scope`](super::Transaction::scope)
-/// this task is running, on any connection. Inside a savepoint, the work waits for the outermost
-/// transaction to commit. A rollback, or a failed attempt of
-/// [`transaction_with_attempts`](super::transaction_with_attempts), discards the work. Work started
-/// with `task::background` never belongs to a transaction, so it runs right away.
+/// The current transaction is the innermost one whose closure or
+/// [`scope`](super::Transaction::scope) this task is running, on any connection. Inside a
+/// savepoint, the work waits for the outermost transaction to commit. A rollback, or a failed
+/// attempt of [`transaction_with_attempts`](super::transaction_with_attempts), discards the work.
+/// Work started with `task::background` never belongs to a transaction, so it runs right away.
 ///
 /// After the commit, the work runs in a task of its own, so it finishes even if the caller stops
 /// waiting, and graceful shutdown waits for it. A transaction's work runs in the order it was
-/// registered, after the work of transactions nested in it. An error or panic stops the work still
-/// to run, and the transaction returns an [`AfterCommitError`]. The work lives in memory, so it's lost
-/// if the process exits before it runs. Dispatch a job for work that must not be lost.
+/// registered, after the work of the transactions nested in it. If one callback fails or panics,
+/// the callbacks after it don't run, and the transaction returns an [`AfterCommitError`].
+///
+/// The work lives in memory, so it's lost if the process exits before it runs. For work that must
+/// not be lost, dispatch a job instead.
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
@@ -409,8 +411,8 @@ pub struct AfterCommitError {
 ///
 /// # Errors
 ///
-/// Returns `callback`'s error when it runs right away. Returns an error when the current
-/// transaction has already rolled back.
+/// Returns `callback`'s error when the callback runs right away, and returns an error when the
+/// current transaction has already rolled back.
 pub async fn after_commit<F, Fut>(callback: F) -> Result<()>
 where
     F: FnOnce() -> Fut + Send + 'static,

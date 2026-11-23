@@ -2,10 +2,10 @@
 //!
 //! A handler that calls two services can wait for both at once, and a request that records
 //! analytics doesn't need to wait for the write. A task started with Tokio directly loses the
-//! application context, so `resolve`, `config` and `once` panic inside it. The functions here
-//! carry the context and tracing span into the task. The
+//! application context, so `resolve`, `config`, and `once` panic inside it. The functions in this
+//! module carry the context and tracing span into the task. The
 //! [concurrency guide](https://github.com/laravel/rust-framework/blob/1.x/docs/tasks.md) walks
-//! through them.
+//! through each one.
 //!
 //! Use [`join!`] or [`try_join!`] for concurrent work within the calling task, [`select!`] to wait
 //! for whichever of several operations finishes first, [`timeout`] to give an operation a time

@@ -1,14 +1,14 @@
 use http::StatusCode;
 
-/// A status code, as a number or a [`StatusCode`], so `abort(404)` and
+/// A status code given as a number or a [`StatusCode`], so `abort(404)` and
 /// `abort(StatusCode::NOT_FOUND)` both work.
 pub trait IntoStatusCode {
-    /// The status code.
+    /// Returns the status code.
     ///
     /// # Panics
     ///
-    /// Panics when a number isn't a status code from 100 to 999. Such a number
-    /// is a mistake in the code, like an unknown `StatusCode` constant.
+    /// Panics when a number isn't a status code from 100 to 999. Such a number is a mistake in
+    /// the code, like an unknown `StatusCode` constant.
     fn into_status_code(self) -> StatusCode;
 }
 

@@ -7,7 +7,7 @@ const LETTERS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const DIGITS: &str = "0123456789";
 const SYMBOLS: &str = "~!#$%^&*()-_.,<>?/\\{}[]|:;";
 
-/// A random string of letters and digits.
+/// Generates a random string of `length` letters and digits.
 ///
 /// ```
 /// let token = laravel::str::random(40);
@@ -24,7 +24,8 @@ pub fn random(length: usize) -> String {
     try_random(length).expect("the operating system couldn't provide random bytes")
 }
 
-/// A random string of letters and digits, as [`random`] returns.
+/// Generates a random string of letters and digits, as [`random`] does, and returns an error
+/// instead of panicking.
 ///
 /// # Errors
 ///
@@ -35,8 +36,9 @@ pub fn try_random(length: usize) -> Result<String, getrandom::Error> {
     (0..length).map(|_| Ok(alphabet[below(alphabet.len())?])).collect()
 }
 
-/// A random password of `length` characters, with letters, digits, and symbols,
-/// and at least one of each when `length` is 3 or more.
+/// Generates a random password of `length` characters from letters, digits, and symbols.
+///
+/// When `length` is 3 or more, the password has at least one of each.
 ///
 /// ```
 /// let password = laravel::str::password(32);
@@ -65,7 +67,7 @@ pub fn password(length: usize) -> String {
     shuffled(password).into_iter().collect()
 }
 
-/// A random version 4 UUID.
+/// Generates a random version 4 UUID.
 ///
 /// ```
 /// let id = laravel::str::uuid();
@@ -81,9 +83,11 @@ pub fn uuid() -> Uuid {
     uuid::Builder::from_random_bytes(bytes()).into_uuid()
 }
 
-/// A version 7 UUID: the system time in milliseconds, then random bits. IDs
-/// sort by the millisecond they were created in. IDs from the same millisecond
-/// sort in random order.
+/// Generates a version 7 UUID, which holds the system time in milliseconds followed by random
+/// bits.
+///
+/// IDs sort by the millisecond they were created in, and IDs from the same millisecond sort in
+/// random order.
 ///
 /// ```
 /// let first = laravel::str::uuid7();
@@ -102,9 +106,11 @@ pub fn uuid7() -> Uuid {
     uuid::Builder::from_unix_timestamp_millis(milliseconds(), &random).into_uuid()
 }
 
-/// A ULID: the system time in milliseconds, then random bits, in 26
-/// characters. IDs sort by the millisecond they were created in. IDs from the
-/// same millisecond sort in random order.
+/// Generates a ULID, a 26-character ID that holds the system time in milliseconds followed by
+/// random bits.
+///
+/// IDs sort by the millisecond they were created in, and IDs from the same millisecond sort in
+/// random order.
 ///
 /// ```
 /// let id = laravel::str::ulid();

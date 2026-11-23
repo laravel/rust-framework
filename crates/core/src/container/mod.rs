@@ -41,13 +41,15 @@ use crate::error::{Error, Result};
 /// [`Section<T>`](struct@crate::config::Section) for a config section, and a [`Container`] for
 /// services the factory decides to resolve as it runs.
 ///
-/// On a struct, the container resolves each field marked `#[inject]` the same way, and starts every
-/// other field from its type's [`Default`], which suits state the service changes as it's used.
+/// On a struct, the container resolves each field marked `#[inject]` as it resolves a function's
+/// arguments. It starts every other field from its type's [`Default`], which suits state that the
+/// service changes as it's used.
 ///
-/// Applications discover these services in their `app` library crate, and packages opt in
-/// with [`Registrar::discover`]. Discovered services register after providers' services and before the
-/// application's `with_services` callbacks, so the application can still replace them. The module
-/// that holds the service must be declared, or Rust doesn't compile it and it isn't discovered.
+/// Applications discover these services in their `app` library crate, and packages opt in with
+/// [`Registrar::discover`]. Discovered services register after providers' services and before the
+/// application's `with_services` callbacks, so the application can still replace them. Declare the
+/// module that holds the service with `mod`. Otherwise, Rust doesn't compile the module, and the
+/// application doesn't discover the service.
 ///
 /// `#[singleton(as = dyn Trait)]` also registers the service under a trait contract, as the
 /// same instance. Repeat `as = ..` for several contracts. For a service built anew on every
@@ -97,10 +99,11 @@ pub use laravel_rust_macros::singleton;
 /// Registers a transient service, built anew on every resolution: an async function as its
 /// factory, or a struct built from its fields.
 ///
-/// It takes the same functions, structs and `as = dyn Trait` contracts as
+/// It takes the same functions, structs, and `as = dyn Trait` contracts as
 /// [`#[singleton]`](singleton). Each resolution runs in the context that asks for the service, so
-/// in a request the service may read the request's [context values](crate::context). Contracts
-/// inherit the lifetime: `#[bind(as = dyn Trait)]` resolves the concrete service anew each time.
+/// in a request the service may read the request's [context values](crate::context). A contract
+/// has the same lifetime as its service, so `#[bind(as = dyn Trait)]` builds the concrete service
+/// anew on each resolution.
 ///
 /// ```
 /// use laravel::container::bind;
@@ -255,16 +258,17 @@ pub fn resolve<T: ?Sized + Send + Sync + 'static>() -> impl Future<Output = Resu
 ///
 /// async fn checkout(stripe: Inject<Stripe>) -> &'static str {
 ///     stripe.charge(2_000).await;
+///
 ///     "Paid"
 /// }
 /// ```
 ///
-/// `T` may be a trait object, such as `Inject<dyn CacheStore>`, registered
-/// with [`Registrar::instance_as`], [`Registrar::singleton_as`], or [`Registrar::bind_as`].
-/// Cloning an `Inject` shares the same service and doesn't require `T: Clone`.
+/// `T` may be a trait object, such as `Inject<dyn CacheStore>`, registered with
+/// [`Registrar::instance_as`], [`Registrar::singleton_as`], or [`Registrar::bind_as`]. Cloning an
+/// `Inject` shares the same service and doesn't require `T: Clone`.
 ///
-/// When no service is registered as `T`, or building it fails, the request fails with a server
-/// error, and the framework reports the error.
+/// If no service is registered as `T`, or building the service fails, the request fails with a
+/// server error, and the framework reports the error.
 pub struct Inject<T: ?Sized>(Arc<T>);
 
 impl<T: ?Sized> Deref for Inject<T> {

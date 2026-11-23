@@ -20,14 +20,14 @@ use crate::{Error, Result};
 pub use self::ticks::{Tick, Ticks};
 pub use tokio::{join, select, try_join};
 
-/// Runs `future` with a time limit, such as `3.seconds()`, and returns its output. `future` is
-/// anything you can `.await`, such as a request builder.
+/// Runs `future` with a time limit, such as `3.seconds()`, and returns its output.
 ///
-/// The limit starts when you call `timeout`. When the future doesn't finish in time, `timeout`
-/// drops it, which cancels the work at the `.await` it was waiting on.
+/// `future` may be anything you can `.await`, such as a request builder. The limit starts when you
+/// call `timeout`. If the future doesn't finish in time, `timeout` drops it, which cancels the work
+/// at the `.await` it was waiting on.
 ///
-/// The output is wrapped in a `Result`, so a fallible future needs two `?`. The first `?` handles
-/// the time limit, and the second handles the future's own error.
+/// `timeout` wraps the output in a `Result`, so a fallible future needs two `?`. The first `?`
+/// handles the time limit, and the second handles the future's own error.
 ///
 /// ```no_run
 /// use laravel::http::client;
@@ -53,10 +53,10 @@ pub fn timeout<F: IntoFuture>(
     async move { limited.await.map_err(|_| Error::new(504, TimedOut { limit })) }
 }
 
-/// Waits for `span`, such as `500.milliseconds()`, without blocking the thread, so other requests
-/// and tasks keep running.
+/// Waits for `span`, such as `500.milliseconds()`, without blocking the thread.
 ///
-/// The wait starts when you call `sleep`.
+/// Other requests and tasks keep running while the caller waits. The wait starts when you call
+/// `sleep`.
 ///
 /// ```no_run
 /// use laravel::task;
@@ -70,17 +70,17 @@ pub fn sleep(span: impl Into<ZonedDateTimeArithmetic>) -> impl Future<Output = (
     tokio::time::sleep(crate::clock::exact_duration(span))
 }
 
-/// An operation that didn't finish within the limit [`timeout`] gave it. Match it with
-/// `error.is::<TimedOut>()`.
+/// The error for an operation that didn't finish within the limit that [`timeout`] gave it.
 ///
-/// When a handler returns it, the response is `504 Gateway Timeout`.
+/// Match it with `error.is::<TimedOut>()`. When a handler returns this error, the response is
+/// `504 Gateway Timeout`.
 #[derive(Debug)]
 pub struct TimedOut {
     limit: Duration,
 }
 
 impl TimedOut {
-    /// The limit the operation exceeded.
+    /// Returns the limit that the operation exceeded.
     #[must_use]
     pub fn limit(&self) -> crate::time::ExactDuration {
         self.limit.into()
@@ -95,22 +95,24 @@ impl fmt::Display for TimedOut {
 
 impl std::error::Error for TimedOut {}
 
-/// Spawn an async task with the caller's context and tracing span.
+/// Spawns an async task with the caller's context and tracing span.
 ///
 /// Returns Tokio's [`JoinHandle`], which resolves to the task's output.
 ///
-/// The task shares the context, including values and `once` memos, rather than copying it.
-/// Errors and unwind panics come back through the handle, and nothing reports them. Dropping the
-/// handle detaches the task but doesn't cancel it. The server's graceful shutdown doesn't wait
-/// for the task. Use [`background`] for fire-and-forget work that shutdown waits for.
+/// The task shares the caller's context, including its values and `once` memos, rather than
+/// copying it. Errors and unwind panics come back through the handle, and nothing reports them.
+/// Dropping the handle detaches the task but doesn't cancel it. The server's graceful shutdown
+/// doesn't wait for the task, so use [`background`] for fire-and-forget work that shutdown waits
+/// for.
 ///
 /// # Panics
 ///
-/// Panics outside an application context, or without a Tokio runtime.
+/// Panics outside an application context, and without a Tokio runtime.
 ///
 /// ```no_run
 /// async fn example() -> laravel::Result<String> {
 ///     let handle = laravel::task::spawn(async { laravel::url::to("/users") });
+///
 ///     Ok(handle.await?)
 /// }
 /// ```
@@ -125,22 +127,24 @@ where
     tokio::spawn(context.scope(future).instrument(tracing::Span::current()))
 }
 
-/// Run a synchronous closure on Tokio's blocking pool, keeping context and tracing.
+/// Runs a synchronous closure on Tokio's blocking pool, with the caller's context and tracing
+/// span.
 ///
 /// Returns Tokio's [`JoinHandle`], which resolves to the closure's return value.
 ///
-/// The closure shares the caller's context. Unwind panics come back through the handle. Started
-/// blocking work can't be aborted, even if the caller times out or drops its handle. Limit how
-/// many run at once for CPU-heavy work, and use an async task for ordinary async I/O. Server
-/// shutdown doesn't wait for this work.
+/// The closure shares the caller's context, and unwind panics come back through the handle. Once
+/// the closure starts, nothing can abort it, even if the caller times out or drops the handle.
+/// For CPU-heavy work, limit how many closures run at once. For ordinary async I/O, use an async
+/// task instead. Server shutdown doesn't wait for this work.
 ///
 /// # Panics
 ///
-/// Panics outside an application context, or without a Tokio runtime.
+/// Panics outside an application context, and without a Tokio runtime.
 ///
 /// ```no_run
 /// async fn example() -> laravel::Result<String> {
 ///     let name = laravel::task::spawn_blocking(|| laravel::config().app.name.clone()).await?;
+///
 ///     Ok(name)
 /// }
 /// ```
@@ -156,21 +160,24 @@ where
     tokio::task::spawn_blocking(move || span.in_scope(|| context.sync_scope(function)))
 }
 
-/// Schedule best-effort async work, reporting errors and unwind panics.
+/// Starts best-effort async work and reports its errors and unwind panics.
 ///
-/// The work starts straight away, with the caller's shared context and tracing span. `Ok` means
-/// the work started, not that it finished. The exception handler reports its error or panic.
+/// The work starts right away and shares the caller's context and tracing span. `Ok` means that
+/// the work started, not that it finished. The exception handler reports the work's error or
+/// panic.
 ///
-/// The server waits for started work during graceful shutdown, and
+/// During graceful shutdown, the server waits for work that has started, and
 /// [`Application::run`](crate::Application::run) waits once its console command finishes. Both
-/// cancel the work at the deadline. Nested command invocations, test command invocations, and
-/// custom runtimes don't wait for it. The work isn't deferred until after the response, and it
-/// isn't durable. It has no retries and nothing runs it after the process exits. Use a
-/// [queued job](crate::queue) for work that must happen.
+/// cancel the work at the shutdown deadline. Nested command invocations, test command
+/// invocations, and custom runtimes don't wait for the work.
+///
+/// The work doesn't wait until the response is sent, and it isn't durable. Nothing retries it,
+/// and nothing runs it after the process exits. For work that must happen, dispatch a
+/// [queued job](crate::queue) instead.
 ///
 /// # Errors
 ///
-/// Fails without a Tokio runtime, or when the application has begun to shut down.
+/// Fails without a Tokio runtime, and when the application has begun to shut down.
 ///
 /// # Panics
 ///
@@ -181,8 +188,10 @@ where
 ///     laravel::task::background(async {
 ///         let url = laravel::url::to("/users");
 ///         tracing::info!(%url, "background work");
+///
 ///         Ok(())
 ///     })?;
+///
 ///     Ok(())
 /// }
 /// ```

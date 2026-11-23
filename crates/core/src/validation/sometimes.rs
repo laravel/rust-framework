@@ -4,9 +4,11 @@ use std::marker::PhantomData;
 use serde::de::{self, Deserialize, Deserializer, Visitor};
 
 /// An input field that the request may leave out, for a form or API that sends only the fields it
-/// changes. A field the request leaves out is [`Missing`](Self::Missing), and a field it sends is
+/// changes.
+///
+/// A field that the request leaves out is [`Missing`](Self::Missing), and a field that it sends is
 /// [`Present`](Self::Present). A `Sometimes<Option<T>>` field holds `Present(None)` when the request
-/// sends `null`, or an empty text input that `ConvertEmptyStringsToNull` turns into `null`.
+/// sends `null`, or sends an empty text input that `ConvertEmptyStringsToNull` turns into `null`.
 ///
 /// A [`Fill`](crate::model::Fill) struct skips a `Missing` field, so an update keeps the column's
 /// value and a create leaves the column to its database default. Validation skips every rule of a
@@ -14,8 +16,8 @@ use serde::de::{self, Deserialize, Deserializer, Visitor};
 ///
 /// [`Valid`](super::Valid), [`Json`](crate::http::Json), and
 /// [`Request::parse`](crate::http::Request::parse) decode a field the request leaves out as
-/// `Missing`. Other deserializers, such as `serde_json`, need `#[serde(default)]` on the field,
-/// which [`#[laravel::form]`](crate::form) adds.
+/// `Missing`. Other deserializers, such as `serde_json`, need `#[serde(default)]` on the field.
+/// [`#[laravel::form]`](crate::form) adds that attribute for you.
 ///
 /// ```
 /// use laravel::validation::{Sometimes, Valid, Validate};

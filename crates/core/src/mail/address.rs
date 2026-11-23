@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 /// }
 ///
 /// let user = User { email: "taylor@laravel.com".into(), name: "Taylor Otwell".into() };
+///
 /// assert_eq!(Address::from(&user).to_string(), "Taylor Otwell <taylor@laravel.com>");
 /// ```
 ///
@@ -31,7 +32,7 @@ pub struct Address {
 }
 
 impl Address {
-    /// An address without a display name.
+    /// Creates an address without a display name.
     pub fn new(email: impl Into<String>) -> Self {
         Self {
             email: email.into(),
@@ -39,20 +40,21 @@ impl Address {
         }
     }
 
-    /// Show this name alongside the address, as `Taylor Otwell <taylor@laravel.com>`.
+    /// Sets the display name shown alongside the address, as in
+    /// `Taylor Otwell <taylor@laravel.com>`.
     #[must_use]
     pub fn with_name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
-    /// The address itself, such as `taylor@laravel.com`.
+    /// Returns the email address itself, such as `taylor@laravel.com`.
     #[must_use]
     pub fn email(&self) -> &str {
         &self.email
     }
 
-    /// The display name, if the address has one.
+    /// Returns the display name, or `None` when the address has none.
     #[must_use]
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
@@ -74,8 +76,10 @@ impl Address {
     }
 }
 
-/// Formats the address as a header value: `Taylor Otwell <taylor@laravel.com>`, with the name
-/// quoted when it contains punctuation, or the bare address without a name.
+/// Formats the address as a header value, such as `Taylor Otwell <taylor@laravel.com>`.
+///
+/// The name is quoted when it contains punctuation. An address without a name formats as the bare
+/// email address.
 impl fmt::Display for Address {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Some(name) = self.name.as_deref().filter(|name| !name.is_empty()) else {
@@ -124,8 +128,10 @@ impl<E: Into<String>, N: Into<String>> From<(E, N)> for Address {
     }
 }
 
-/// One or more recipients: anything that converts into an [`Address`], an array, `Vec`, or
-/// slice of them, or an `Authenticated` user whose type converts into an address.
+/// One or more recipients of an email.
+///
+/// Recipients may be anything that converts into an [`Address`], an array, `Vec`, or slice of
+/// such values, or an `Authenticated` user whose type converts into an address.
 ///
 /// ```no_run
 /// use laravel::mail::{self, Address, Message};
@@ -143,7 +149,7 @@ impl<E: Into<String>, N: Into<String>> From<(E, N)> for Address {
 /// # Ok(()) }
 /// ```
 pub trait Recipients {
-    /// The recipients' addresses.
+    /// Returns the recipients' addresses.
     fn into_addresses(self) -> Vec<Address>;
 }
 

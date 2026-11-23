@@ -1,6 +1,6 @@
 //! Absolute URLs from paths.
 
-/// A path's absolute URL against a origin, as `laravel::url::to` makes it.
+/// Joins a path to an origin to make an absolute URL, as `laravel::url::to` does.
 pub fn join(origin: &str, path: &str) -> String {
     if is_url(path) {
         return path.to_owned();

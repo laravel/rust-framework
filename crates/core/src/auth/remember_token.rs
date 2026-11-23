@@ -1,11 +1,12 @@
 use std::fmt;
 
-/// A user's remember token, as a user's `remember_token` column holds. The session guard stores it
-/// when a user logs in with "remember me", and the remember cookie holds it.
+/// A user's remember token, such as the value of a user's `remember_token` column.
 ///
-/// Its debug output is `RememberToken([redacted])`, and it implements neither `Serialize` nor
-/// `Deserialize`, so a user struct that holds one can't put the token in a page, a JSON response,
-/// or a log line by accident. With the `database` feature, it binds and decodes as text.
+/// The session guard stores the token when a user logs in with "remember me", and the remember
+/// cookie holds it. The debug output is `RememberToken([redacted])`, and the type implements
+/// neither `Serialize` nor `Deserialize`, so a user struct that holds a token can't put it in a
+/// page, a JSON response, or a log line by accident. With the `database` feature, a
+/// `RememberToken` binds and decodes as text.
 ///
 /// ```
 /// use laravel::auth::RememberToken;
@@ -19,7 +20,7 @@ use std::fmt;
 pub struct RememberToken(#[doc(hidden)] pub String);
 
 impl RememberToken {
-    /// The token, as it's stored.
+    /// Returns the token as it's stored.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0

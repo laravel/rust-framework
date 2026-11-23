@@ -1,13 +1,13 @@
 //! Streams: values that arrive over time, such as the events of an
 //! [`EventStream`](crate::http::sse::EventStream).
 //!
-//! A [`Stream`] is the async version of an `Iterator`, so you may have to
-//! wait for each value. [`StreamExt`] gives every stream its methods, such as
-//! `map`, `filter`, `then` and `chain`. Like any trait's methods, they can be
-//! called only where `StreamExt` is imported. [`TryStreamExt`] adds methods
-//! for streams of `Result`s, such as `try_collect`. These traits come from the
-//! `futures-util` crate, re-exported so an application can stream with
-//! nothing but Laravel.
+//! A [`Stream`] is the async version of an `Iterator`, so you may have to wait for each value.
+//! [`StreamExt`] gives every stream its methods, such as `map`, `filter`, `then`, and `chain`.
+//! Like any trait's methods, you can call them only where `StreamExt` is imported.
+//! [`TryStreamExt`] adds methods for streams of `Result`s, such as `try_collect`.
+//!
+//! These traits come from the `futures-util` crate. Laravel re-exports them, so an application
+//! doesn't need to depend on that crate.
 //!
 //! ```
 //! use laravel::stream::{self, StreamExt};

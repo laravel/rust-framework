@@ -15,10 +15,10 @@ pub struct Values {
     pub(super) hidden: Map<String, Value>,
 }
 
-/// Adds a value to the current context, such as the user or tenant a request
-/// is for. Every log line written in the context from then on carries it,
-/// including the report of an error that fails the request. Adding a key
-/// again replaces its value.
+/// Adds a value to the current context, such as the user or tenant that a request is for.
+///
+/// Every log line written in the context from then on carries the value, including the report of
+/// an error that fails the request. Adding a key again replaces its value.
 ///
 /// ```no_run
 /// use laravel::http::{Middleware, Next, Request, Response};
@@ -46,8 +46,10 @@ pub fn add(key: &str, value: impl Serialize) {
     Context::expect("laravel::context::add()").add_value(key, value, false);
 }
 
-/// Adds a value to the current context that log lines don't carry, such as a
-/// token only your own code reads. Read it with [`get_hidden`].
+/// Adds a value to the current context that log lines don't carry, such as a token that only
+/// your own code reads.
+///
+/// Read the value with [`get_hidden`].
 ///
 /// If the value can't be serialized as JSON, `add_hidden` logs an error and
 /// leaves the context unchanged.
@@ -130,8 +132,8 @@ pub fn forget_hidden(key: &str) {
 /// Returns every value added to the current context with [`add`], without
 /// the hidden ones.
 ///
-/// A `tracing` layer also receives events written outside the application,
-/// such as at startup, so check for a context first:
+/// A `tracing` layer also receives events written outside the application, such as at startup,
+/// so check for a context before calling `all`:
 ///
 /// ```
 /// use laravel::context::{self, Context};
