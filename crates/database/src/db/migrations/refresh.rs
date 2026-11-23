@@ -1,10 +1,10 @@
-//! Refreshing the database for tests, with [`ApplicationBuilder::refresh_database`].
+//! Refreshes the database for tests that use [`ApplicationBuilder::refresh_database`].
 //!
-//! Each test borrows a database of its own, a slot, for as long as it runs. Slots are numbered
-//! copies of the configured database, such as `laravel_test_1`, and a file lock marks the ones in
-//! use, so tests on other threads and in other processes take other slots. Each connection runs
-//! in a transaction that begins as it connects and never commits, so the slot is unchanged when
-//! the test gives it back.
+//! Each test borrows a database of its own, called a slot, for as long as it runs. Slots are
+//! numbered copies of the configured database, such as `laravel_test_1`. A file lock marks the
+//! slots in use, so tests on other threads and in other processes take other slots. Each
+//! connection runs in a transaction that begins when it connects and never commits, so the slot is
+//! unchanged when the test gives it back.
 //!
 //! A slot holds one row: the fingerprint of the build that built it. Each `migrations!` call writes
 //! a number that's new each time its crate compiles, so any change to the application's code, a
@@ -12,8 +12,8 @@
 //! When the delete finds no row, the application has recompiled, or something committed a previous
 //! test's transaction, such as DDL on MySQL, and the test rebuilds the slot.
 //!
-//! Booting the application prepares the slot. From then on, test mode lives in the connection's
-//! pools, which [`Mode::Test`] builds. Queries and transactions don't know about it.
+//! Booting the application prepares the slot. After that, only the connection's pools, which
+//! [`Mode::Test`] builds, know that a test is running. Queries and transactions don't.
 //!
 //! [`ApplicationBuilder::refresh_database`]: crate::foundation::ApplicationBuilder::refresh_database
 

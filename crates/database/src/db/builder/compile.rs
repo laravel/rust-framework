@@ -1,5 +1,5 @@
-//! One single-pass compiler from statement trees to SQL and bindings, with each dialect
-//! difference as a `match` on the driver.
+//! A single-pass compiler that turns statement trees into SQL and bindings. Each difference
+//! between dialects is a `match` on the driver.
 
 use std::fmt::Write as _;
 
@@ -12,7 +12,8 @@ use crate::Result;
 use crate::db::identifier::push_quoted;
 use crate::db::{Driver, Value};
 
-/// SQL text and its bindings in placeholder order, from [`Builder::to_sql`](crate::db::Builder::to_sql).
+/// The SQL text of a query and its bindings in placeholder order, which
+/// [`Builder::to_sql`](crate::db::Builder::to_sql) returns.
 #[derive(Clone, Debug)]
 pub struct Sql {
     pub(crate) text: String,
@@ -153,7 +154,8 @@ impl Parameters for Vec<Value<'static>> {
     }
 }
 
-/// Text and values are written together, so placeholders and bindings can't fall out of order.
+/// The compiler writes text and values together, so placeholders and bindings can't fall out of
+/// order.
 struct Compiler<'p> {
     driver: Driver,
     sql: String,

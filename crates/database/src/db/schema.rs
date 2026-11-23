@@ -1,10 +1,11 @@
 //! Create, change, and inspect tables without writing SQL for each database.
 //!
-//! Each database spells `CREATE TABLE` and `ALTER TABLE` a little differently. This module lets a
-//! migration describe a table once, as a [`Blueprint`], and writes the DDL for the connection's
-//! database. Start from a connection or a migration's transaction with `schema()`, describe the
-//! table, and `.await` the change. The [schema guide](https://github.com/laravel/rust-framework/blob/1.x/docs/schema.md)
-//! lists the column types and modifiers.
+//! Each database writes `CREATE TABLE` and `ALTER TABLE` a little differently. With this module, a
+//! migration describes a table once, as a [`Blueprint`], and the module writes the DDL for the
+//! connection's database. Call `schema()` on a connection or on a migration's transaction,
+//! describe the table, and `.await` the change. The
+//! [schema guide](https://github.com/laravel/rust-framework/blob/1.x/docs/schema.md) lists the
+//! column types and modifiers.
 //!
 //! ```no_run
 //! use laravel::db::AnyTransaction;
@@ -45,8 +46,8 @@ pub use self::blueprint::{
 pub use self::inspect::{Column, ForeignKey, Index, Table, TypeKind, UserType, View};
 
 impl AnyConnection {
-    /// Return a [`Schema`] to create, change, and inspect this connection's tables. Each change
-    /// commits as it runs.
+    /// Return a [`Schema`] that creates, changes, and inspects this connection's tables. Each
+    /// change commits when it runs.
     ///
     /// ```no_run
     /// # async fn example(db: &laravel::db::AnyConnection) -> laravel::Result<()> {
@@ -66,8 +67,8 @@ impl AnyConnection {
 }
 
 impl AnyTransaction<'_> {
-    /// Return a [`Schema`] to create, change, and inspect tables in this transaction. On MySQL and
-    /// MariaDB, a schema change commits the transaction.
+    /// Return a [`Schema`] that creates, changes, and inspects tables in this transaction. On MySQL
+    /// and MariaDB, a schema change commits the transaction.
     ///
     /// ```no_run
     /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
@@ -83,8 +84,10 @@ impl AnyTransaction<'_> {
     }
 }
 
-/// The tables of a connection or transaction, from `schema()`. Each method consumes the schema, so
-/// call `schema()` again for the next change.
+/// Creates, changes, and inspects the tables of a connection or a transaction.
+///
+/// Get a `Schema` from `schema()` on a connection or a transaction. Each method consumes the
+/// schema, so call `schema()` again for the next change.
 pub struct Schema<'a> {
     on: On<'a>,
 }
@@ -108,9 +111,11 @@ impl<'a> Schema<'a> {
         }
     }
 
-    /// Create a table with the columns, indexes, and constraints `define` adds to its blueprint.
-    /// A name such as `"analytics.events"` creates the table in another PostgreSQL schema, or
-    /// another MySQL or MariaDB database.
+    /// Create a table with the columns, indexes, and constraints that `define` adds to its
+    /// blueprint.
+    ///
+    /// A qualified name such as `"analytics.events"` creates the table in another PostgreSQL
+    /// schema, or in another MySQL or MariaDB database.
     ///
     /// ```no_run
     /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
@@ -135,16 +140,22 @@ impl<'a> Schema<'a> {
         self.change(Operation::Create(blueprint.with_column_constraints()))
     }
 
-    /// Change a table: add, change, rename, or drop its columns, indexes, and constraints. SQLite
-    /// can't change columns, primary keys, foreign keys, or checks in place, or add columns that
-    /// need a computed value, so it rebuilds the table with its rows and indexes.
+    /// Change a table by adding, changing, renaming, or dropping its columns, indexes, and
+    /// constraints.
+    ///
+    /// SQLite can't change columns, primary keys, foreign keys, or checks in place, and can't add
+    /// a column that needs a computed value. For those changes, `alter` rebuilds the table on
+    /// SQLite, keeping its rows and indexes.
     ///
     /// A rebuild runs in one transaction. An `autoincrement` key keeps counting where it left off,
-    /// and views that select from the table keep working. Foreign key checks are off while the
-    /// table is rebuilt, so rows in other tables that reference it stay, and every reference is
-    /// checked before the commit, so a change that breaks one rolls back. SQLite can't turn the
-    /// checks off inside a transaction you opened yourself, so there, rebuilding a table that other
-    /// rows reference fails with an error that names the referencing table.
+    /// and views that select from the table keep working. Foreign key checks are off during the
+    /// rebuild, so rows in other tables that reference the table aren't deleted. Before the
+    /// transaction commits, SQLite checks every reference, and a change that breaks one rolls
+    /// back.
+    ///
+    /// SQLite can't turn foreign key checks off inside a transaction that you opened yourself. In
+    /// such a transaction, rebuilding a table that other rows reference fails with an error that
+    /// names the referencing table.
     ///
     /// ```no_run
     /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
@@ -163,7 +174,7 @@ impl<'a> Schema<'a> {
         self.change(Operation::Alter(blueprint.with_column_constraints()))
     }
 
-    /// Drop a table. Awaiting the change fails when the table doesn't exist.
+    /// Drop a table. Awaiting the change fails if the table doesn't exist.
     #[track_caller]
     pub fn drop(self, table: impl Into<String>) -> Change<'a> {
         self.change(Operation::Drop {
@@ -181,8 +192,9 @@ impl<'a> Schema<'a> {
         })
     }
 
-    /// Rename a table. Its indexes and foreign keys keep their names. On PostgreSQL, its primary
-    /// key takes the new table's name, so [`Blueprint::drop_primary`] finds it.
+    /// Rename a table. The table's indexes and foreign keys keep their names. On PostgreSQL, the
+    /// primary key is renamed after the new table name, so [`Blueprint::drop_primary`] still finds
+    /// it.
     #[track_caller]
     pub fn rename(self, from: impl Into<String>, to: impl Into<String>) -> Change<'a> {
         self.change(Operation::Rename {
@@ -191,16 +203,21 @@ impl<'a> Schema<'a> {
         })
     }
 
-    /// Run `callback` in a transaction with foreign key checks off, such as to truncate or seed
-    /// tables in any order. Queries on this connection inside the callback join the transaction.
-    /// The checks come back on when the transaction ends, even when the callback fails. SQLite also
-    /// checks every reference before the transaction commits, so the callback must leave none
-    /// broken. PostgreSQL can't turn checks off, so it defers to the commit only the foreign keys
-    /// created `deferrable`. There, `truncate` removes the referencing rows itself.
+    /// Run `callback` in a transaction with foreign key checks off, so that you may truncate or
+    /// seed tables in any order.
     ///
-    /// Inside a transaction on the connection, such as a seeder's, the callback runs in a
-    /// savepoint, and the checks are off until it ends. Then they're on again, and on PostgreSQL the
-    /// deferred references are checked.
+    /// Queries on this connection inside the callback join the transaction. The checks turn back
+    /// on when the transaction ends, even when the callback fails. SQLite also checks every
+    /// reference before the transaction commits, so the callback must not leave any reference
+    /// broken.
+    ///
+    /// PostgreSQL can't turn foreign key checks off. Instead, it defers the checks of foreign keys
+    /// created as `deferrable` until the commit. On PostgreSQL, `truncate` also removes the rows
+    /// that reference a truncated table.
+    ///
+    /// If a transaction is already open on the connection, such as a seeder's, the callback runs
+    /// in a savepoint and the checks stay off until the savepoint ends. Then the checks turn back
+    /// on, and PostgreSQL checks the deferred references.
     ///
     /// ```no_run
     /// # async fn example(db: &laravel::db::AnyConnection) -> laravel::Result<()> {
@@ -217,9 +234,11 @@ impl<'a> Schema<'a> {
     ///
     /// # Errors
     ///
-    /// Returns the callback's error, or an error when the transaction can't begin, its references
-    /// fail the check, or it can't commit. Also returns an error on a transaction's schema, where
-    /// the checks can't change. Call it on the connection's schema instead.
+    /// Returns the callback's error. Also fails when the transaction can't begin, when a reference
+    /// fails the check, or when the transaction can't commit.
+    ///
+    /// A transaction's schema can't change the checks, so calling this method on one fails. Call
+    /// it on the connection's schema instead.
     pub async fn without_foreign_key_constraints<T>(
         self,
         callback: impl AsyncFnOnce(&mut AnyTransaction<'_>) -> Result<T>,
@@ -264,8 +283,8 @@ impl<'a> Schema<'a> {
         }
     }
 
-    /// On PostgreSQL, create the pgvector extension if it doesn't exist, so tables can have
-    /// [`vector`](Blueprint::vector) columns. Other databases fail.
+    /// On PostgreSQL, create the pgvector extension if it doesn't exist, so that tables may have
+    /// [`vector`](Blueprint::vector) columns. On other databases, awaiting the change fails.
     #[track_caller]
     pub fn ensure_vector_extension(self) -> Change<'a> {
         self.change(Operation::VectorExtension)
@@ -282,9 +301,11 @@ pub(crate) enum Operation {
     VectorExtension,
 }
 
-/// A schema change from [`Schema`]. It runs when you `.await` it, and [`Self::to_sql`] shows its
-/// statements. Awaiting it fails when a modifier doesn't apply to its column's type, such as
-/// `.unsigned()` on a string, with an error that names the modifier and the column.
+/// A schema change that a [`Schema`] method returns.
+///
+/// The change runs when you `.await` it, and [`Self::to_sql`] returns its statements without
+/// running them. If a modifier doesn't apply to its column's type, such as `.unsigned()` on a
+/// string, awaiting the change fails with an error that names the modifier and the column.
 #[must_use = "a schema change runs only when you `.await` it"]
 pub struct Change<'a> {
     on: On<'a>,
@@ -303,7 +324,7 @@ impl fmt::Debug for Change<'_> {
 }
 
 impl Change<'_> {
-    /// Return the statements this change runs, in order, for review and tests.
+    /// Return the statements that this change runs, in order, for review and tests.
     ///
     /// ```
     /// # #[cfg(feature = "database-sqlite")]
@@ -311,11 +332,14 @@ impl Change<'_> {
     /// use laravel::config::database::{ConnectionConfig, Database};
     /// use laravel::db::DatabaseManager;
     ///
-    /// let db = DatabaseManager::new(&Database::default(), "/tmp").connect(ConnectionConfig::new("sqlite::memory:"))?;
+    /// let db = DatabaseManager::new(&Database::default(), "/tmp")
+    ///     .connect(ConnectionConfig::new("sqlite::memory:"))?;
+    ///
     /// let sql = db.schema().create("tags", |table| {
     ///     table.id();
     ///     table.string("name").unique();
     /// }).to_sql()?;
+    ///
     /// assert_eq!(sql, [
     ///     "create table `tags` (`id` integer primary key autoincrement not null, `name` varchar not null)",
     ///     "create unique index `tags_name_unique` on `tags` (`name`)",
@@ -329,7 +353,8 @@ impl Change<'_> {
     ///
     /// Returns an error when the change can't compile for the database, such as a vector column on
     /// SQLite. On SQLite, also returns an error when the change rebuilds the table, renames an
-    /// index, or drops a column, because those read the table's current definition when they run.
+    /// index, or drops a column, because those changes read the table's current definition when
+    /// they run.
     pub fn to_sql(&self) -> Result<Vec<String>> {
         let steps = compile::plan(self.on.driver(), &self.operation).map_err(|error| error.at(self.location))?;
         steps

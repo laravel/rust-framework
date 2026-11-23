@@ -1,4 +1,5 @@
-//! Pages that start after a cursor: the ordered values of the last row of the previous page.
+//! Pages that start after a cursor, which holds the ordered values of the last row of the previous
+//! page.
 
 use std::borrow::Cow;
 
@@ -19,15 +20,16 @@ const CURSOR: GeneralPurpose = GeneralPurpose::new(
         .with_decode_padding_mode(DecodePaddingMode::Indifferent),
 );
 
-/// A page of items that starts after the last item of the previous page, or before the first
-/// item of the next one. A query's [`cursor_paginate`](crate::db::Builder::cursor_paginate)
-/// returns one.
+/// A page of items that starts after the last item of the previous page, or before the first item
+/// of the next page. A query's [`cursor_paginate`](crate::db::Builder::cursor_paginate) returns
+/// one.
 ///
-/// A cursor is URL-safe base64 text that holds the ordered columns' values of one row. A
-/// missing cursor, or text that isn't a cursor of the query's ordering, fetches the first page.
+/// A cursor is URL-safe base64 text that holds the values of one row's ordered columns. If the
+/// request has no cursor, or its text isn't a cursor of the query's ordering, the query fetches the
+/// first page.
 ///
-/// It serializes with the items under `data`, and with `path`, `per_page`, `next_cursor`,
-/// `next_page_url`, `prev_cursor`, and `prev_page_url`.
+/// A `CursorPaginator` serializes with its items under `data`, along with `path`, `per_page`,
+/// `next_cursor`, `next_page_url`, `prev_cursor`, and `prev_page_url`.
 #[derive(Clone, Debug)]
 pub struct CursorPaginator<T> {
     items: Vec<T>,
@@ -44,17 +46,18 @@ pub struct CursorPaginator<T> {
 }
 
 impl<T> CursorPaginator<T> {
-    /// The items on this page.
+    /// Return the items on this page.
     pub fn items(&self) -> &[T] {
         &self.items
     }
 
-    /// The items on this page, by value.
+    /// Return the items on this page by value.
     pub fn into_items(self) -> Vec<T> {
         self.items
     }
 
-    /// Replace each item with what `map` returns, such as a response struct for a model.
+    /// Replace each item with the value that `map` returns for it, such as a response struct for a
+    /// model.
     pub fn map<U>(self, map: impl FnMut(T) -> U) -> CursorPaginator<U> {
         CursorPaginator {
             items: self.items.into_iter().map(map).collect(),
@@ -67,12 +70,12 @@ impl<T> CursorPaginator<T> {
         }
     }
 
-    /// The number of items a page holds.
+    /// Return the number of items that a page holds.
     pub const fn per_page(&self) -> u64 {
         self.per_page
     }
 
-    /// Whether this is the first page.
+    /// Return whether this is the first page.
     pub fn on_first_page(&self) -> bool {
         match &self.cursor {
             None => true,
@@ -80,7 +83,7 @@ impl<T> CursorPaginator<T> {
         }
     }
 
-    /// Whether a page follows this one.
+    /// Return whether another page follows this one.
     pub fn has_more_pages(&self) -> bool {
         match &self.cursor {
             None => self.has_more,
@@ -88,41 +91,41 @@ impl<T> CursorPaginator<T> {
         }
     }
 
-    /// The cursor of the previous page, or `None` on the first page.
+    /// Return the cursor of the previous page, or `None` on the first page.
     pub fn previous_cursor(&self) -> Option<String> {
         let (first, _) = self.edges.as_ref().filter(|_| !self.on_first_page())?;
         Some(first.encode())
     }
 
-    /// The cursor of the next page, or `None` on the last page.
+    /// Return the cursor of the next page, or `None` on the last page.
     pub fn next_cursor(&self) -> Option<String> {
         let (_, last) = self.edges.as_ref().filter(|_| self.has_more_pages())?;
         Some(last.encode())
     }
 
-    /// The URL of the previous page, or `None` on the first page.
+    /// Return the URL of the previous page, or `None` on the first page.
     pub fn previous_page_url(&self) -> Option<String> {
         self.previous_cursor().map(|cursor| self.urls.url(&cursor))
     }
 
-    /// The URL of the next page, or `None` on the last page.
+    /// Return the URL of the next page, or `None` on the last page.
     pub fn next_page_url(&self) -> Option<String> {
         self.next_cursor().map(|cursor| self.urls.url(&cursor))
     }
 
-    /// Keep the current request's query parameters, such as filters, in page URLs.
+    /// Keep the current request's query parameters, such as filters, in the page URLs.
     #[must_use]
     pub fn with_query_string(mut self) -> Self {
         self.urls.with_query_string();
         self
     }
 
-    /// Add query parameters to page URLs, from key-value pairs such as `[("view", "grid")]`, or
-    /// from a struct, such as the request's filters. A `None` value adds nothing.
+    /// Add query parameters to the page URLs. Pass key-value pairs, such as `[("view", "grid")]`,
+    /// or a struct, such as the request's filters. A `None` value adds no parameter.
     ///
     /// # Panics
-    /// Panics when `query` isn't pairs or a struct of single values, such as a field that holds a
-    /// struct or a list.
+    /// Panics when `query` isn't a list of pairs or a struct of single values. For example, a field
+    /// that holds a struct or a list panics.
     #[must_use]
     #[track_caller]
     pub fn appends(mut self, query: impl Serialize) -> Self {
@@ -130,7 +133,7 @@ impl<T> CursorPaginator<T> {
         self
     }
 
-    /// Build page URLs from `path` instead of the request's URL, such as `/admin/users`.
+    /// Build the page URLs from `path`, such as `/admin/users`, instead of from the request's URL.
     #[must_use]
     pub fn with_path(mut self, path: impl Into<String>) -> Self {
         self.urls.path = path.into();
@@ -333,23 +336,25 @@ where
 }
 
 impl<T> Paginate<CursorPaginator<T>> {
-    /// Fetch the page after or before `cursor`, such as one from a JSON body, instead of the
-    /// request's cursor. `None` reads the request's cursor. Text that isn't a cursor of the
-    /// query's ordering fetches the first page.
+    /// Fetch the page after or before `cursor`, such as a cursor from a JSON body, instead of the
+    /// page that the request's cursor names.
+    ///
+    /// Passing `None` reads the request's cursor. If the text isn't a cursor of the query's
+    /// ordering, the query fetches the first page.
     pub fn cursor(mut self, cursor: impl IntoCursor) -> Self {
         self.requested = cursor.into_cursor();
         self
     }
 
-    /// Read the cursor from the query parameter `name` instead of `cursor`, and put it there in
-    /// page URLs, so one page can show two paginated lists.
+    /// Read the cursor from the query parameter `name` instead of `cursor`, and write it to that
+    /// parameter in the page URLs. With different names, one page may show two paginated lists.
     pub fn cursor_name(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
         self
     }
 }
 
-/// Owned or borrowed cursor text for [`Paginate::cursor`].
+/// Owned or borrowed cursor text that [`Paginate::cursor`] accepts.
 pub trait IntoCursor {
     /// Convert the text into an owned cursor, or `None` to use the request's cursor.
     fn into_cursor(self) -> Option<String>;

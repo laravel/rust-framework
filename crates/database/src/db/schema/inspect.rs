@@ -1,4 +1,5 @@
-//! Reading what tables, views, columns, indexes, foreign keys, and types a database has.
+//! The methods that read which tables, views, columns, indexes, foreign keys, and types a database
+//! has.
 
 use std::panic::Location;
 
@@ -10,18 +11,18 @@ use crate::Result;
 use crate::db::identifier::{TableName, quote};
 use crate::db::{AnyRow, Driver};
 
-/// A table, from [`Schema::tables`].
+/// A table that [`Schema::tables`] returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Table {
     /// The table's name.
     pub name: String,
-    /// The PostgreSQL schema or the MySQL or MariaDB database the table is in. On SQLite, it's
-    /// `main`.
+    /// The PostgreSQL schema, or the MySQL or MariaDB database, that holds the table. On SQLite,
+    /// it is `main`.
     pub schema: String,
 }
 
-/// A column, from [`Schema::columns`].
+/// A column that [`Schema::columns`] returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Column {
@@ -32,7 +33,7 @@ pub struct Column {
     pub type_name: String,
     /// Whether the column allows NULL.
     pub nullable: bool,
-    /// The column's default as SQL, as the database reports it.
+    /// The column's default, as the SQL that the database reports.
     pub default: Option<String>,
     /// Whether the database generates the column's values from a sequence.
     pub auto_increment: bool,
@@ -40,15 +41,15 @@ pub struct Column {
     pub comment: Option<String>,
 }
 
-/// An index or primary key, from [`Schema::indexes`].
+/// An index or a primary key that [`Schema::indexes`] returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Index {
-    /// The index's name. A SQLite table whose key is its `integer primary key` column has a
-    /// primary key named `primary`.
+    /// The index's name. When a SQLite table's key is its `integer primary key` column, the
+    /// primary key is named `primary`.
     pub name: String,
     /// The indexed columns, in order. An index on expressions, such as a PostgreSQL full-text
-    /// index, has none.
+    /// index, has no columns here.
     pub columns: Vec<String>,
     /// Whether the index allows each value only once.
     pub unique: bool,
@@ -65,21 +66,21 @@ impl Index {
     }
 }
 
-/// A view, from [`Schema::views`].
+/// A view that [`Schema::views`] returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct View {
     /// The view's name.
     pub name: String,
-    /// The PostgreSQL schema or the MySQL or MariaDB database the view is in. On SQLite, it's
-    /// `main`.
+    /// The PostgreSQL schema, or the MySQL or MariaDB database, that holds the view. On SQLite, it
+    /// is `main`.
     pub schema: String,
-    /// The query the view runs, as the database reports it. SQLite reports the whole
+    /// The query that the view runs, as the database reports it. SQLite reports the whole
     /// `create view` statement.
     pub definition: String,
 }
 
-/// A foreign key, from [`Schema::foreign_keys`].
+/// A foreign key that [`Schema::foreign_keys`] returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ForeignKey {
@@ -87,11 +88,12 @@ pub struct ForeignKey {
     pub name: Option<String>,
     /// The columns that reference another table, in order.
     pub columns: Vec<String>,
-    /// The schema or database of the table they reference. On SQLite, it's the table's own.
+    /// The schema or database of the referenced table. On SQLite, it is the schema of the table
+    /// that has the foreign key.
     pub foreign_schema: String,
-    /// The table they reference.
+    /// The referenced table.
     pub foreign_table: String,
-    /// The columns they reference, in the same order as [`Self::columns`].
+    /// The referenced columns, in the same order as [`Self::columns`].
     pub foreign_columns: Vec<String>,
     /// What happens to a row when the row it references changes its key.
     pub on_update: ReferentialAction,
@@ -99,7 +101,7 @@ pub struct ForeignKey {
     pub on_delete: ReferentialAction,
 }
 
-/// A user-defined PostgreSQL type, from [`Schema::types`].
+/// A user-defined PostgreSQL type that [`Schema::types`] returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct UserType {
@@ -107,7 +109,7 @@ pub struct UserType {
     pub name: String,
     /// The schema the type is in.
     pub schema: String,
-    /// What kind of type it is.
+    /// The kind of type.
     pub kind: TypeKind,
 }
 
@@ -115,11 +117,11 @@ pub struct UserType {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TypeKind {
-    /// A type an extension or C code defines.
+    /// A type that an extension or C code defines.
     Base,
     /// A row type, from `create type .. as (..)`.
     Composite,
-    /// A constrained type over another, from `create domain`.
+    /// A type that adds constraints to another type, from `create domain`.
     Domain,
     /// A list of labels, from `create type .. as enum (..)`.
     Enum,
@@ -130,8 +132,8 @@ pub enum TypeKind {
 }
 
 impl<'a> Schema<'a> {
-    /// Return whether a table exists. A name such as `"analytics.events"` looks in another PostgreSQL
-    /// schema, MySQL database, or attached SQLite database.
+    /// Return whether a table exists. A qualified name such as `"analytics.events"` looks in
+    /// another PostgreSQL schema, MySQL database, or attached SQLite database.
     ///
     /// # Errors
     ///
@@ -185,8 +187,9 @@ impl<'a> Schema<'a> {
         })
     }
 
-    /// Return whether a table has an index or primary key with this name, ignoring case, or on exactly
-    /// these columns, in order.
+    /// Return whether a table has an index or a primary key that matches `index`. A name matches
+    /// while ignoring case, and a list of columns matches an index on exactly those columns, in
+    /// order.
     ///
     /// ```no_run
     /// # async fn example(db: &laravel::db::AnyConnection) -> laravel::Result<()> {
@@ -205,8 +208,9 @@ impl<'a> Schema<'a> {
         Box::pin(async move { Ok(indexes.await?.iter().any(|other| other.is(&index))) })
     }
 
-    /// Return whether a table has a unique index or primary key with this name, ignoring case, or on
-    /// exactly these columns, in order.
+    /// Return whether a table has a unique index or a primary key that matches `index`. A name
+    /// matches while ignoring case, and a list of columns matches an index on exactly those
+    /// columns, in order.
     ///
     /// # Errors
     ///
@@ -248,8 +252,8 @@ impl<'a> Schema<'a> {
         })
     }
 
-    /// Return whether a view exists, ignoring case. A name such as `"analytics.daily_signups"` looks in
-    /// another PostgreSQL schema or MySQL database.
+    /// Return whether a view exists, ignoring case. A qualified name such as
+    /// `"analytics.daily_signups"` looks in another PostgreSQL schema or MySQL database.
     ///
     /// # Errors
     ///
@@ -265,8 +269,11 @@ impl<'a> Schema<'a> {
         })
     }
 
-    /// Return the views of the PostgreSQL schemas on the search path, of the connection's MySQL or
-    /// MariaDB database, or of the SQLite `main` database, by name.
+    /// Return the views, ordered by schema and name.
+    ///
+    /// On PostgreSQL, these are the views of the schemas on the search path. On MySQL and MariaDB,
+    /// they are the views of the connection's database, and on SQLite, the views of the `main`
+    /// database.
     ///
     /// # Errors
     ///
@@ -282,14 +289,20 @@ impl<'a> Schema<'a> {
     ///
     /// ```no_run
     /// # async fn example(db: &laravel::db::AnyConnection) -> laravel::Result<()> {
-    /// let cascades = db.schema().foreign_keys("posts").await?.into_iter()
-    ///     .any(|key| key.foreign_table == "users" && key.on_delete == laravel::db::schema::ReferentialAction::Cascade);
+    /// use laravel::db::schema::ReferentialAction;
+    ///
+    /// let cascades = db
+    ///     .schema()
+    ///     .foreign_keys("posts")
+    ///     .await?
+    ///     .into_iter()
+    ///     .any(|key| key.foreign_table == "users" && key.on_delete == ReferentialAction::Cascade);
     /// # Ok(()) }
     /// ```
     ///
     /// # Errors
     ///
-    /// Returns an error when the query fails. A missing table has no foreign keys.
+    /// Returns an error when the query fails. A table that doesn't exist has no foreign keys.
     #[track_caller]
     pub fn foreign_keys(self, table: impl Into<String>) -> BoxFuture<'a, Result<Vec<ForeignKey>>> {
         let location = Location::caller();
@@ -351,12 +364,12 @@ impl<'a> Schema<'a> {
         })
     }
 
-    /// Return the user-defined types of the PostgreSQL schemas on the search path, such as enums and
-    /// domains, without the array types PostgreSQL creates for each.
+    /// Return the user-defined types of the PostgreSQL schemas on the search path, such as enums
+    /// and domains. The list leaves out the array type that PostgreSQL creates for each type.
     ///
     /// # Errors
-    /// Returns an error when the query fails, and on databases other than PostgreSQL, which have
-    /// no user-defined types.
+    /// Returns an error when the query fails. Also returns an error on databases other than
+    /// PostgreSQL, which have no user-defined types.
     #[track_caller]
     pub fn types(self) -> BoxFuture<'a, Result<Vec<UserType>>> {
         let location = Location::caller();
@@ -400,12 +413,21 @@ impl<'a> Schema<'a> {
         })
     }
 
-    /// Return the tables of the PostgreSQL schemas on the search path, of the connection's MySQL or
-    /// MariaDB database, or of the SQLite `main` database, by name.
+    /// Return the tables, ordered by schema and name.
+    ///
+    /// On PostgreSQL, these are the tables of the schemas on the search path. On MySQL and MariaDB,
+    /// they are the tables of the connection's database, and on SQLite, the tables of the `main`
+    /// database.
     ///
     /// ```no_run
     /// # async fn example(db: &laravel::db::AnyConnection) -> laravel::Result<()> {
-    /// let names: Vec<String> = db.schema().tables().await?.into_iter().map(|table| table.name).collect();
+    /// let names: Vec<String> = db
+    ///     .schema()
+    ///     .tables()
+    ///     .await?
+    ///     .into_iter()
+    ///     .map(|table| table.name)
+    ///     .collect();
     /// # Ok(()) }
     /// ```
     ///
@@ -453,14 +475,16 @@ impl<'a> Schema<'a> {
     /// ```no_run
     /// # async fn example(db: &laravel::db::AnyConnection) -> laravel::Result<()> {
     /// for column in db.schema().columns("users").await? {
-    ///     println!("{} {} {}", column.name, column.type_name, if column.nullable { "null" } else { "not null" });
+    ///     let null = if column.nullable { "null" } else { "not null" };
+    ///
+    ///     println!("{} {} {null}", column.name, column.type_name);
     /// }
     /// # Ok(()) }
     /// ```
     ///
     /// # Errors
     ///
-    /// Returns an error when the query fails. A missing table has no columns.
+    /// Returns an error when the query fails. A table that doesn't exist has no columns.
     #[track_caller]
     pub fn columns(self, table: impl Into<String>) -> BoxFuture<'a, Result<Vec<Column>>> {
         let location = Location::caller();
@@ -512,11 +536,11 @@ impl<'a> Schema<'a> {
         })
     }
 
-    /// Return a table's indexes and primary key, by name.
+    /// Return a table's indexes and primary key, ordered by name.
     ///
     /// # Errors
     ///
-    /// Returns an error when the query fails. A missing table has no indexes.
+    /// Returns an error when the query fails. A table that doesn't exist has no indexes.
     #[track_caller]
     pub fn indexes(self, table: impl Into<String>) -> BoxFuture<'a, Result<Vec<Index>>> {
         let location = Location::caller();

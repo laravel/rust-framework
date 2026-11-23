@@ -1,5 +1,5 @@
-//! A table's definition or alteration, built by the closure that [`Schema::create`] and
-//! [`Schema::alter`] pass a [`Blueprint`] to.
+//! The definition of a new table, or the changes to an existing one, which the closure that
+//! [`Schema::create`] and [`Schema::alter`] take builds on a [`Blueprint`].
 
 use crate::db::identifier::TableName;
 #[cfg(doc)]
@@ -8,7 +8,9 @@ use crate::db::{Condition, Expr, IntoExpr};
 use crate::str::Str as _;
 
 /// The columns, indexes, and constraints of a table that [`Schema::create`] creates, or the changes
-/// [`Schema::alter`] makes to one. Column methods return the new column, so modifiers chain onto it.
+/// that [`Schema::alter`] makes to a table.
+///
+/// Each column method returns the new column, so you may chain modifiers onto it.
 ///
 /// ```no_run
 /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
@@ -102,143 +104,157 @@ impl Blueprint {
         column
     }
 
-    /// An auto-incrementing `id` column that's the primary key: an unsigned big integer.
+    /// Add an auto-incrementing `id` column that is the table's primary key, as an unsigned big
+    /// integer.
     pub fn id(&mut self) -> &mut ColumnDefinition {
         self.big_increments("id")
     }
 
-    /// An auto-incrementing unsigned integer primary key.
+    /// Add an auto-incrementing unsigned integer column that is the primary key.
     pub fn increments(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.increments_column(name, IntegerSize::Integer)
     }
 
-    /// An auto-incrementing unsigned big integer primary key.
+    /// Add an auto-incrementing unsigned big integer column that is the primary key.
     pub fn big_increments(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.increments_column(name, IntegerSize::Big)
     }
 
-    /// An auto-incrementing unsigned medium integer primary key.
+    /// Add an auto-incrementing unsigned medium integer column that is the primary key.
     pub fn medium_increments(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.increments_column(name, IntegerSize::Medium)
     }
 
-    /// An auto-incrementing unsigned small integer primary key.
+    /// Add an auto-incrementing unsigned small integer column that is the primary key.
     pub fn small_increments(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.increments_column(name, IntegerSize::Small)
     }
 
-    /// An auto-incrementing unsigned tiny integer primary key.
+    /// Add an auto-incrementing unsigned tiny integer column that is the primary key.
     pub fn tiny_increments(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.increments_column(name, IntegerSize::Tiny)
     }
 
-    /// A 32-bit integer.
+    /// Add a 32-bit integer column.
     pub fn integer(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.integer_column(name, IntegerSize::Integer)
     }
 
-    /// A 64-bit integer.
+    /// Add a 64-bit integer column.
     pub fn big_integer(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.integer_column(name, IntegerSize::Big)
     }
 
-    /// A 24-bit integer on MySQL and MariaDB, and a 32-bit one elsewhere.
+    /// Add a medium integer column, which is 24 bits on MySQL and MariaDB and 32 bits on other
+    /// databases.
     pub fn medium_integer(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.integer_column(name, IntegerSize::Medium)
     }
 
-    /// A 16-bit integer.
+    /// Add a 16-bit integer column.
     pub fn small_integer(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.integer_column(name, IntegerSize::Small)
     }
 
-    /// An 8-bit integer on MySQL and MariaDB, a 16-bit one on PostgreSQL, and `integer` on SQLite.
+    /// Add a tiny integer column, which is 8 bits on MySQL and MariaDB, 16 bits on PostgreSQL, and
+    /// `integer` on SQLite.
     pub fn tiny_integer(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.integer_column(name, IntegerSize::Tiny)
     }
 
-    /// A float with 53 bits of precision, which every database stores as a double. Set 24 bits or
-    /// fewer with [`ColumnDefinition::precision`] for a single-precision float on PostgreSQL, MySQL, and
-    /// MariaDB.
+    /// Add a float column with 53 bits of precision, which every database stores as a double.
+    ///
+    /// For a single-precision float on PostgreSQL, MySQL, and MariaDB, set 24 bits or fewer with
+    /// [`ColumnDefinition::precision`].
     pub fn float(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::Float(53))
     }
 
-    /// A double-precision float.
+    /// Add a double-precision float column.
     pub fn double(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::Double)
     }
 
-    /// An exact decimal with `total` digits, `places` of them after the decimal point.
+    /// Add an exact decimal column with `total` digits, of which `places` digits come after the
+    /// decimal point.
     pub fn decimal(&mut self, name: impl Into<String>, total: u8, places: u8) -> &mut ColumnDefinition {
         self.column(name, Type::Decimal { total, places })
     }
 
-    /// A boolean. MySQL, MariaDB, and SQLite store it as `tinyint(1)`.
+    /// Add a boolean column. MySQL, MariaDB, and SQLite store it as `tinyint(1)`.
     pub fn boolean(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::Boolean)
     }
 
-    /// Fixed-length text of 255 characters. Set another length with [`ColumnDefinition::length`].
+    /// Add a fixed-length text column of 255 characters. Set another length with
+    /// [`ColumnDefinition::length`].
     pub fn char(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::Char(255))
     }
 
-    /// Text of up to 255 characters, as `varchar(255)`. Set another length with
+    /// Add a text column of up to 255 characters, as `varchar(255)`. Set another length with
     /// [`ColumnDefinition::length`].
     pub fn string(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::String(255))
     }
 
-    /// Text of up to 255 bytes on MySQL and MariaDB, and `text` elsewhere.
+    /// Add a text column that holds up to 255 bytes on MySQL and MariaDB, and that is `text` on
+    /// other databases.
     pub fn tiny_text(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::Text(TextSize::Tiny))
     }
 
-    /// Text of up to 64 KiB on MySQL and MariaDB, and unlimited text elsewhere.
+    /// Add a text column that holds up to 64 KiB on MySQL and MariaDB, and unlimited text on other
+    /// databases.
     pub fn text(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::Text(TextSize::Text))
     }
 
-    /// Text of up to 16 MiB on MySQL and MariaDB, and unlimited text elsewhere.
+    /// Add a text column that holds up to 16 MiB on MySQL and MariaDB, and unlimited text on other
+    /// databases.
     pub fn medium_text(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::Text(TextSize::Medium))
     }
 
-    /// Text of up to 4 GiB on MySQL and MariaDB, and unlimited text elsewhere.
+    /// Add a text column that holds up to 4 GiB on MySQL and MariaDB, and unlimited text on other
+    /// databases.
     pub fn long_text(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::Text(TextSize::Long))
     }
 
-    /// Text that must be one of `values`: an `enum` on MySQL and MariaDB, and a `varchar` with a
-    /// check constraint elsewhere.
+    /// Add a text column whose value must be one of `values`. It is an `enum` on MySQL and
+    /// MariaDB, and a `varchar` with a check constraint on other databases.
     pub fn enumeration(&mut self, name: impl Into<String>, values: impl IntoColumns) -> &mut ColumnDefinition {
         self.column(name, Type::Enum(values.into_columns()))
     }
 
-    /// A MySQL and MariaDB `set`, which holds any combination of `values`. Other databases fail.
+    /// Add a MySQL or MariaDB `set` column, which holds any combination of `values`. On other
+    /// databases, the change fails.
     pub fn set(&mut self, name: impl Into<String>, values: impl IntoColumns) -> &mut ColumnDefinition {
         self.column(name, Type::Set(values.into_columns()))
     }
 
-    /// A JSON document: `json` on PostgreSQL, MySQL, and MariaDB, and `text` on SQLite.
+    /// Add a JSON column, which is `json` on PostgreSQL, MySQL, and MariaDB, and `text` on SQLite.
     pub fn json(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::Json)
     }
 
-    /// A binary JSON document: `jsonb` on PostgreSQL, and the same as [`Self::json`] elsewhere.
+    /// Add a binary JSON column, which is `jsonb` on PostgreSQL and the same as [`Self::json`] on
+    /// other databases.
     pub fn jsonb(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::Jsonb)
     }
 
-    /// A calendar date.
+    /// Add a calendar date column.
     pub fn date(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::Date)
     }
 
-    /// A date and time without a time zone, to the connection's
-    /// [`time_precision`](crate::config::database::ConnectionConfig::time_precision), microseconds by
-    /// default. Set another with [`ColumnDefinition::precision`].
+    /// Add a date and time column without a time zone.
+    ///
+    /// The column keeps the connection's
+    /// [`time_precision`](crate::config::database::ConnectionConfig::time_precision), which is
+    /// microseconds by default. Set another precision with [`ColumnDefinition::precision`].
     pub fn date_time(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(
             name,
@@ -249,7 +265,8 @@ impl Blueprint {
         )
     }
 
-    /// A date and time with a time zone on PostgreSQL. Elsewhere it's [`Self::date_time`].
+    /// Add a date and time column with a time zone on PostgreSQL. On other databases, it is the
+    /// same as [`Self::date_time`].
     pub fn date_time_tz(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(
             name,
@@ -260,7 +277,7 @@ impl Blueprint {
         )
     }
 
-    /// A time of day, to the connection's time precision.
+    /// Add a time of day column, which keeps the connection's time precision.
     pub fn time(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(
             name,
@@ -271,7 +288,8 @@ impl Blueprint {
         )
     }
 
-    /// A time of day with a time zone on PostgreSQL. Elsewhere it's [`Self::time`].
+    /// Add a time of day column with a time zone on PostgreSQL. On other databases, it is the same
+    /// as [`Self::time`].
     pub fn time_tz(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(
             name,
@@ -282,8 +300,8 @@ impl Blueprint {
         )
     }
 
-    /// A timestamp, to the connection's time precision: `timestamp` on PostgreSQL, MySQL, and
-    /// MariaDB, and `datetime` on SQLite.
+    /// Add a timestamp column, which keeps the connection's time precision. It is `timestamp` on
+    /// PostgreSQL, MySQL, and MariaDB, and `datetime` on SQLite.
     pub fn timestamp(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(
             name,
@@ -294,7 +312,8 @@ impl Blueprint {
         )
     }
 
-    /// A timestamp with a time zone on PostgreSQL. Elsewhere it's [`Self::timestamp`].
+    /// Add a timestamp column with a time zone on PostgreSQL. On other databases, it is the same as
+    /// [`Self::timestamp`].
     pub fn timestamp_tz(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(
             name,
@@ -305,7 +324,8 @@ impl Blueprint {
         )
     }
 
-    /// Nullable `created_at` and `updated_at` timestamps, to the connection's time precision.
+    /// Add nullable `created_at` and `updated_at` timestamp columns, which keep the connection's
+    /// time precision.
     ///
     /// ```no_run
     /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
@@ -321,7 +341,7 @@ impl Blueprint {
         self.last_two()
     }
 
-    /// Nullable `created_at` and `updated_at` timestamps with time zones.
+    /// Add nullable `created_at` and `updated_at` timestamp columns with time zones.
     pub fn timestamps_tz(&mut self) -> Timestamps<'_> {
         self.timestamp_tz("created_at").nullable();
         self.timestamp_tz("updated_at").nullable();
@@ -335,24 +355,28 @@ impl Blueprint {
         }
     }
 
-    /// A nullable `deleted_at` timestamp, for rows that are deleted by setting it.
+    /// Add a nullable `deleted_at` timestamp column, for models that mark a row as deleted by
+    /// setting the column instead of deleting the row.
     pub fn soft_deletes(&mut self) -> &mut ColumnDefinition {
         self.timestamp("deleted_at").nullable()
     }
 
-    /// A nullable `deleted_at` timestamp with a time zone.
+    /// Add a nullable `deleted_at` timestamp column with a time zone.
     pub fn soft_deletes_tz(&mut self) -> &mut ColumnDefinition {
         self.timestamp_tz("deleted_at").nullable()
     }
 
-    /// A year: `year` on MySQL and MariaDB, and an integer elsewhere.
+    /// Add a year column, which is `year` on MySQL and MariaDB and an integer on other databases.
     pub fn year(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::Year)
     }
 
-    /// Binary data: `blob` on MySQL, MariaDB, and SQLite, and `bytea` on PostgreSQL. With
-    /// [`ColumnDefinition::length`], MySQL and MariaDB store up to that many bytes as `varbinary`,
-    /// or exactly that many as `binary` with [`ColumnDefinition::fixed`].
+    /// Add a binary data column, which is `blob` on MySQL, MariaDB, and SQLite, and `bytea` on
+    /// PostgreSQL.
+    ///
+    /// If you set a [`length`](ColumnDefinition::length), MySQL and MariaDB store up to that many
+    /// bytes as `varbinary`. Add [`fixed`](ColumnDefinition::fixed) to store exactly that many bytes
+    /// as `binary`.
     pub fn binary(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(
             name,
@@ -363,86 +387,90 @@ impl Blueprint {
         )
     }
 
-    /// A UUID: `uuid` on PostgreSQL and MariaDB, `char(36)` on MySQL, and text on SQLite.
+    /// Add a UUID column, which is `uuid` on PostgreSQL and MariaDB, `char(36)` on MySQL, and text
+    /// on SQLite.
     pub fn uuid(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::Uuid)
     }
 
-    /// A ULID, as `char(26)`, or text on SQLite.
+    /// Add a ULID column, which is `char(26)`, or text on SQLite.
     pub fn ulid(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::Ulid)
     }
 
-    /// An unsigned big integer for a key of another table. Add the constraint with
-    /// [`ColumnDefinition::constrained`] or [`ColumnDefinition::references`].
+    /// Add an unsigned big integer column that holds a key of another table. Add the foreign key
+    /// constraint with [`ColumnDefinition::constrained`] or [`ColumnDefinition::references`].
     pub fn foreign_id(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.big_integer(name).unsigned()
     }
 
-    /// A UUID column for a key of another table.
+    /// Add a UUID column that holds a key of another table.
     pub fn foreign_uuid(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.uuid(name)
     }
 
-    /// A ULID column for a key of another table.
+    /// Add a ULID column that holds a key of another table.
     pub fn foreign_ulid(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.ulid(name)
     }
 
-    /// An IPv4 or IPv6 address, as `varchar(45)` text, which [`IpAddr`](std::net::IpAddr) reads and
-    /// writes on every database.
+    /// Add a column for an IPv4 or IPv6 address, as `varchar(45)` text. An
+    /// [`IpAddr`](std::net::IpAddr) reads and writes the column on every database.
     pub fn ip_address(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::IpAddress)
     }
 
-    /// A MAC address, as `varchar(17)` text.
+    /// Add a column for a MAC address, as `varchar(17)` text.
     pub fn mac_address(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::MacAddress)
     }
 
-    /// A geometry. PostgreSQL needs the PostGIS extension.
+    /// Add a geometry column. PostgreSQL needs the PostGIS extension.
     pub fn geometry(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::Geometry)
     }
 
-    /// A point, line, or shape on the earth, in WGS 84 coordinates. PostgreSQL needs the PostGIS
-    /// extension.
+    /// Add a geography column, which holds a point, line, or shape on the earth in WGS 84
+    /// coordinates. PostgreSQL needs the PostGIS extension.
     pub fn geography(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(name, Type::Geography)
     }
 
-    /// An embedding of `dimensions` floats. It runs on PostgreSQL with the pgvector extension and
-    /// on MariaDB 11.7 or later. [`ColumnDefinition::index`] on it adds a vector index.
+    /// Add a vector column that holds an embedding of `dimensions` floats.
+    ///
+    /// Vector columns work on PostgreSQL with the pgvector extension and on MariaDB 11.7 or later.
+    /// Calling [`ColumnDefinition::index`] on the column adds a vector index.
     pub fn vector(&mut self, name: impl Into<String>, dimensions: u32) -> &mut ColumnDefinition {
         self.column(name, Type::Vector(dimensions))
     }
 
-    /// `{name}_type` and `{name}_id` columns, with an index on both, for a row of any of several tables.
+    /// Add `{name}_type` and `{name}_id` columns, and an index on both, for a reference to a row of
+    /// any of several tables.
     pub fn morphs(&mut self, name: &str) {
         self.morph_columns(name, Self::foreign_id, false);
     }
 
-    /// [`Self::morphs`] with nullable columns.
+    /// Add the same columns as [`Self::morphs`], but nullable.
     pub fn nullable_morphs(&mut self, name: &str) {
         self.morph_columns(name, Self::foreign_id, true);
     }
 
-    /// [`Self::morphs`] with a UUID key.
+    /// Add the same columns as [`Self::morphs`], with a UUID key.
     pub fn uuid_morphs(&mut self, name: &str) {
         self.morph_columns(name, Self::uuid, false);
     }
 
-    /// [`Self::uuid_morphs`] with nullable columns.
+    /// Add the same columns as [`Self::uuid_morphs`], but nullable.
     pub fn nullable_uuid_morphs(&mut self, name: &str) {
         self.morph_columns(name, Self::uuid, true);
     }
 
-    /// [`Self::morphs`] with a ULID key.
+    /// Add the same columns as [`Self::morphs`], with a ULID key.
     pub fn ulid_morphs(&mut self, name: &str) {
         self.morph_columns(name, Self::ulid, false);
     }
 
-    /// [`Self::ulid_morphs`] with nullable columns.
+    /// Add the same columns as [`Self::ulid_morphs`], but nullable.
     pub fn nullable_ulid_morphs(&mut self, name: &str) {
         self.morph_columns(name, Self::ulid, true);
     }
@@ -453,7 +481,7 @@ impl Blueprint {
         self.index([format!("{name}_type"), format!("{name}_id")]);
     }
 
-    /// A nullable `remember_token` of 100 characters, for "remember me" logins.
+    /// Add a nullable `remember_token` column of 100 characters, for "remember me" logins.
     pub fn remember_token(&mut self) -> &mut ColumnDefinition {
         self.string("remember_token").length(100).nullable()
     }
@@ -471,35 +499,37 @@ impl Blueprint {
         self.push_index(IndexKind::Primary, columns.into_columns())
     }
 
-    /// A unique index on `columns`, named `{table}_{columns}_unique` unless you name it.
+    /// Add a unique index on `columns`. Unless you name it, the index is named
+    /// `{table}_{columns}_unique`.
     pub fn unique(&mut self, columns: impl IntoColumns) -> &mut IndexDefinition {
         self.push_index(IndexKind::Unique, columns.into_columns())
     }
 
-    /// An index on `columns`, named `{table}_{columns}_index` unless you name it.
+    /// Add an index on `columns`. Unless you name it, the index is named `{table}_{columns}_index`.
     pub fn index(&mut self, columns: impl IntoColumns) -> &mut IndexDefinition {
         self.push_index(IndexKind::Index, columns.into_columns())
     }
 
-    /// A full-text index for [`db::search`](crate::db::search) on `columns`, on PostgreSQL, MySQL,
-    /// and MariaDB. PostgreSQL indexes the same expression the search compiles to.
+    /// Add a full-text index on `columns` for [`db::search`](crate::db::search), on PostgreSQL,
+    /// MySQL, and MariaDB. On PostgreSQL, the index covers the same expression that the search
+    /// compiles to.
     pub fn full_text(&mut self, columns: impl IntoColumns) -> &mut IndexDefinition {
         self.push_index(IndexKind::FullText, columns.into_columns())
     }
 
-    /// A spatial index on a geometry or geography column, except on SQLite.
+    /// Add a spatial index on a geometry or geography column. SQLite has no spatial indexes.
     pub fn spatial_index(&mut self, columns: impl IntoColumns) -> &mut IndexDefinition {
         self.push_index(IndexKind::Spatial, columns.into_columns())
     }
 
-    /// A cosine-distance index on a vector column, for [`Expr::cosine_distance`]. It runs on
-    /// PostgreSQL with pgvector, as an HNSW index, and on MariaDB 11.7 or later.
+    /// Add a cosine-distance index on a vector column, for [`Expr::cosine_distance`]. The index
+    /// works on PostgreSQL with pgvector, as an HNSW index, and on MariaDB 11.7 or later.
     pub fn vector_index(&mut self, column: impl Into<String>) -> &mut IndexDefinition {
         self.push_index(IndexKind::Vector, vec![column.into()])
     }
 
-    /// A foreign key on `columns`. Name the table and columns it references with
-    /// [`ForeignColumns::references`]. For a key column of a single column, use
+    /// Add a foreign key on `columns`. Name the table and columns it references with
+    /// [`ForeignColumns::references`]. For a foreign key on a single column, use
     /// [`ColumnDefinition::constrained`] instead.
     ///
     /// ```no_run
@@ -518,8 +548,8 @@ impl Blueprint {
         }
     }
 
-    /// A check constraint named `name`, which every row must meet. The condition is an expression,
-    /// such as `col("price").ge(0)`, and its values become SQL literals.
+    /// Add a check constraint named `name`, which every row must meet. The condition is an
+    /// expression, such as `col("price").ge(0)`, and its values become SQL literals.
     pub fn check(&mut self, name: impl Into<String>, condition: impl Into<Condition>) {
         self.commands.push(Command::Check {
             name: name.into(),
@@ -533,22 +563,22 @@ impl Blueprint {
         self.options.temporary = true;
     }
 
-    /// The MySQL and MariaDB storage engine, such as `InnoDB`.
+    /// Set the table's MySQL or MariaDB storage engine, such as `InnoDB`.
     pub fn engine(&mut self, engine: impl Into<String>) {
         self.options.engine = Some(engine.into());
     }
 
-    /// The MySQL and MariaDB default character set for the table's text columns.
+    /// Set the MySQL or MariaDB default character set for the table's text columns.
     pub fn charset(&mut self, charset: impl Into<String>) {
         self.options.charset = Some(charset.into());
     }
 
-    /// The MySQL and MariaDB default collation for the table's text columns.
+    /// Set the MySQL or MariaDB default collation for the table's text columns.
     pub fn collation(&mut self, collation: impl Into<String>) {
         self.options.collation = Some(collation.into());
     }
 
-    /// A comment on the table, on PostgreSQL, MySQL, and MariaDB.
+    /// Set a comment on the table, on PostgreSQL, MySQL, and MariaDB.
     pub fn comment(&mut self, comment: impl Into<String>) {
         self.options.comment = Some(comment.into());
     }
@@ -595,8 +625,9 @@ impl Blueprint {
         self.drop_column([format!("{name}_type"), format!("{name}_id")]);
     }
 
-    /// On MySQL and MariaDB, place the columns that `columns` adds after `column`, in the order it
-    /// adds them. A column that sets its own position keeps it.
+    /// On MySQL and MariaDB, place the columns that the `columns` closure adds after `column`, in
+    /// the order that the closure adds them. A column that sets its own position keeps that
+    /// position.
     ///
     /// ```no_run
     /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
@@ -629,39 +660,42 @@ impl Blueprint {
         self.commands.push(Command::DropIndex { kind, name });
     }
 
-    /// Drop a unique index, by its name or by its columns, which name it by convention.
+    /// Drop a unique index by its name, or by its columns, which give the index its conventional
+    /// name.
     pub fn drop_unique(&mut self, index: impl IntoIndexName) {
         self.drop_index_of(IndexKind::Unique, index);
     }
 
-    /// Drop an index, by its name, such as `"posts_slug_index"`, or by its columns, such as `["slug"]`.
+    /// Drop an index by its name, such as `"posts_slug_index"`, or by its columns, such as
+    /// `["slug"]`.
     pub fn drop_index(&mut self, index: impl IntoIndexName) {
         self.drop_index_of(IndexKind::Index, index);
     }
 
-    /// Drop a full-text index, by its name or its columns.
+    /// Drop a full-text index by its name or by its columns.
     pub fn drop_full_text(&mut self, index: impl IntoIndexName) {
         self.drop_index_of(IndexKind::FullText, index);
     }
 
-    /// Drop a spatial index, by its name or its columns.
+    /// Drop a spatial index by its name or by its columns.
     pub fn drop_spatial_index(&mut self, index: impl IntoIndexName) {
         self.drop_index_of(IndexKind::Spatial, index);
     }
 
-    /// Drop a vector index, by its name or its column.
+    /// Drop a vector index by its name or by its column.
     pub fn drop_vector_index(&mut self, index: impl IntoIndexName) {
         self.drop_index_of(IndexKind::Vector, index);
     }
 
-    /// Drop a foreign key, by its name or by its columns, which name it `{table}_{columns}_foreign`.
+    /// Drop a foreign key by its name, or by its columns, which give the foreign key the name
+    /// `{table}_{columns}_foreign`.
     pub fn drop_foreign(&mut self, index: impl IntoIndexName) {
         let name = index.into_index().name(&self.table.to_string(), "foreign");
         self.commands.push(Command::DropForeign(name));
     }
 
-    /// Drop the foreign key on `column` that [`ColumnDefinition::constrained`] adds, by its
-    /// conventional name, then drop the column.
+    /// Drop the foreign key that [`ColumnDefinition::constrained`] added on `column`, using its
+    /// conventional name, and then drop the column.
     ///
     /// ```no_run
     /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
@@ -698,14 +732,15 @@ pub(crate) fn index_name(table: &str, columns: &[String], suffix: &str) -> Strin
         .replace(['-', '.'], "_")
 }
 
-/// The `created_at` and `updated_at` columns from [`Blueprint::timestamps`].
+/// The `created_at` and `updated_at` columns that [`Blueprint::timestamps`] adds.
 #[derive(Debug)]
 pub struct Timestamps<'b> {
     columns: &'b mut [ColumnDefinition],
 }
 
 impl Timestamps<'_> {
-    /// The fractional digits of seconds both columns keep, such as 6 for microseconds.
+    /// Set the number of fractional digits of seconds that both columns keep, such as 6 for
+    /// microseconds.
     pub fn precision(&mut self, precision: u8) -> &mut Self {
         for column in &mut *self.columns {
             column.precision(precision);
@@ -714,8 +749,8 @@ impl Timestamps<'_> {
     }
 }
 
-/// One column that a blueprint adds, or changes with [`Self::change`]. Its modifiers return it, so
-/// they chain.
+/// One column that a blueprint adds, or changes with [`Self::change`]. Each modifier returns the
+/// column, so you may chain modifiers.
 #[derive(Clone, Debug)]
 pub struct ColumnDefinition {
     pub(crate) name: String,
@@ -796,9 +831,10 @@ impl ColumnDefinition {
         self
     }
 
-    /// The value the column takes when an insert doesn't set it. A value, such as `0` or `"draft"`,
-    /// becomes a literal, and an expression, such as `db::raw!("lower('ABC')")`, becomes an
-    /// expression default.
+    /// Set the value that the column takes when an insert doesn't set it.
+    ///
+    /// A plain value, such as `0` or `"draft"`, becomes a literal default. An expression, such as
+    /// `db::raw!("lower('ABC')")`, becomes an expression default.
     ///
     /// ```no_run
     /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
@@ -835,19 +871,22 @@ impl ColumnDefinition {
         self
     }
 
-    /// Compute the column from `expr` and store it, such as `col("price") * col("quantity")`.
+    /// Compute the column's value from `expr`, such as `col("price") * col("quantity")`, and store
+    /// it in each row.
     pub fn stored_as(&mut self, expr: impl IntoExpr) -> &mut Self {
         self.value = Some(ColumnValue::Stored(expr.into_expr()));
         self
     }
 
-    /// Compute the column from `expr` when it's read. PostgreSQL supports this from version 18.
+    /// Compute the column's value from `expr` each time the column is read. PostgreSQL supports
+    /// virtual columns from version 18.
     pub fn virtual_as(&mut self, expr: impl IntoExpr) -> &mut Self {
         self.value = Some(ColumnValue::Virtual(expr.into_expr()));
         self
     }
 
-    /// Make an integer column unsigned on MySQL and MariaDB. Other databases have no unsigned integers.
+    /// Make an integer column unsigned on MySQL and MariaDB. Other databases have no unsigned
+    /// integers.
     pub fn unsigned(&mut self) -> &mut Self {
         match &mut self.kind {
             Type::Integer { unsigned, .. } => *unsigned = true,
@@ -865,13 +904,13 @@ impl ColumnDefinition {
         self
     }
 
-    /// The first value of an auto-incrementing column, on PostgreSQL, MySQL, and MariaDB.
+    /// Set the first value of an auto-incrementing column, on PostgreSQL, MySQL, and MariaDB.
     pub const fn starting_value(&mut self, value: u64) -> &mut Self {
         self.starting_value = Some(value);
         self
     }
 
-    /// The length of a `string`, `char`, or `binary` column.
+    /// Set the length of a `string`, `char`, or `binary` column.
     pub fn length(&mut self, length: u32) -> &mut Self {
         match &mut self.kind {
             Type::String(current) | Type::Char(current) => *current = length,
@@ -881,8 +920,8 @@ impl ColumnDefinition {
         self
     }
 
-    /// On MySQL and MariaDB, store a binary column's whole [`length`](Self::length) in every row,
-    /// as `binary`, such as 16 bytes for a UUID.
+    /// On MySQL and MariaDB, store exactly [`length`](Self::length) bytes of a binary column in
+    /// every row, as `binary`, such as 16 bytes for a UUID.
     ///
     /// ```no_run
     /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
@@ -899,8 +938,8 @@ impl ColumnDefinition {
         self
     }
 
-    /// The fractional digits of seconds a date-time, time, or timestamp column keeps, up to 6, or the
-    /// bits of a float column's mantissa.
+    /// Set the number of fractional digits of seconds that a date and time, time, or timestamp
+    /// column keeps, up to 6. On a float column, set the number of bits of its mantissa instead.
     pub fn precision(&mut self, digits: u8) -> &mut Self {
         match &mut self.kind {
             Type::DateTime { precision, .. } | Type::Time { precision, .. } | Type::Timestamp { precision, .. } => {
@@ -912,19 +951,19 @@ impl ColumnDefinition {
         self
     }
 
-    /// A comment on the column, on PostgreSQL, MySQL, and MariaDB.
+    /// Set a comment on the column, on PostgreSQL, MySQL, and MariaDB.
     pub fn comment(&mut self, comment: impl Into<String>) -> &mut Self {
         self.comment = Some(comment.into());
         self
     }
 
-    /// The MySQL and MariaDB character set of a text column.
+    /// Set the MySQL or MariaDB character set of a text column.
     pub fn charset(&mut self, charset: impl Into<String>) -> &mut Self {
         self.charset = Some(charset.into());
         self
     }
 
-    /// The collation of a text column, such as `utf8mb4_bin` on MySQL or `C` on PostgreSQL.
+    /// Set the collation of a text column, such as `utf8mb4_bin` on MySQL or `C` on PostgreSQL.
     pub fn collation(&mut self, collation: impl Into<String>) -> &mut Self {
         self.collation = Some(collation.into());
         self
@@ -943,8 +982,10 @@ impl ColumnDefinition {
     }
 
     /// On MySQL and MariaDB, add or change the column with `algorithm=instant`, which changes only
-    /// the table's metadata, so the statement doesn't copy the table. The statement fails when the
-    /// change can't run instantly, instead of copying the table. Other databases ignore this.
+    /// the table's metadata and doesn't copy the table.
+    ///
+    /// If the change can't run instantly, the statement fails instead of copying the table. Other
+    /// databases ignore this setting.
     ///
     /// ```no_run
     /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
@@ -958,8 +999,8 @@ impl ColumnDefinition {
         self
     }
 
-    /// On MySQL and MariaDB, the lowest level of [`Lock`] the statement that adds or changes the
-    /// column may take. Other databases ignore this.
+    /// On MySQL and MariaDB, set the strongest [`Lock`] that the statement that adds or
+    /// changes the column may take. Other databases ignore this setting.
     pub const fn lock(&mut self, lock: Lock) -> &mut Self {
         self.lock = Some(lock);
         self
@@ -983,7 +1024,7 @@ impl ColumnDefinition {
         self
     }
 
-    /// Add an index on this column. On a vector column, it's a vector index.
+    /// Add an index on this column. On a vector column, the index is a vector index.
     pub fn index(&mut self) -> &mut Self {
         let kind = match self.kind {
             Type::Vector(_) => IndexKind::Vector,
@@ -1005,9 +1046,10 @@ impl ColumnDefinition {
         self
     }
 
-    /// Replace the existing column of this name with this definition, in [`Schema::alter`]. List
-    /// every modifier the column keeps, because the definition replaces the old one whole. Indexes
-    /// on the column stay.
+    /// In [`Schema::alter`], replace the existing column of this name with this definition.
+    ///
+    /// The new definition replaces the old one entirely, so list every modifier that the column
+    /// should keep. The indexes on the column stay.
     ///
     /// ```no_run
     /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
@@ -1028,15 +1070,15 @@ impl ColumnDefinition {
         self
     }
 
-    /// Reference the `id` column of the table this column's name points to: `user_id` references
-    /// `users`, and `author_id` references `authors`.
+    /// Add a foreign key that references the `id` column of the table that this column's name
+    /// points to. For example, `user_id` references `users`, and `author_id` references `authors`.
     pub fn constrained(&mut self) -> &mut ForeignKeyDefinition {
         let base = self.name.strip_suffix("_id").unwrap_or(&self.name);
         let table = base.plural();
         self.references(table)
     }
 
-    /// Reference the `id` column of `table`.
+    /// Add a foreign key that references the `id` column of `table`.
     ///
     /// ```no_run
     /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
@@ -1170,7 +1212,7 @@ impl Type {
     }
 }
 
-/// An index or a primary key from [`Blueprint`]'s index methods.
+/// An index or a primary key that one of [`Blueprint`]'s index methods adds.
 #[derive(Clone, Debug)]
 pub struct IndexDefinition {
     pub(crate) kind: IndexKind,
@@ -1219,22 +1261,24 @@ impl IndexDefinition {
         }
     }
 
-    /// Name the index, instead of `{table}_{columns}_{kind}`.
+    /// Name the index, instead of using the conventional name `{table}_{columns}_{kind}`.
     pub fn name(&mut self, name: impl Into<String>) -> &mut Self {
         self.name = Some(name.into());
         self
     }
 
-    /// The PostgreSQL text search configuration of a full-text index, `english` unless you set
-    /// one. Use the same one in [`Search::language`](crate::db::Search::language), so searches use
-    /// the index.
+    /// Set the PostgreSQL text search configuration of a full-text index. The default is `english`.
+    ///
+    /// Pass the same configuration to [`Search::language`](crate::db::Search::language) so that
+    /// searches use the index.
     pub fn language(&mut self, language: impl Into<String>) -> &mut Self {
         self.language = Some(language.into());
         self
     }
 
-    /// The index method of an [`index`](Blueprint::index), such as `gin` for a PostgreSQL `jsonb`
-    /// column or `hash` on MySQL and MariaDB. SQLite has one method and ignores this.
+    /// Set the index method of an [`index`](Blueprint::index), such as `gin` for a PostgreSQL
+    /// `jsonb` column, or `hash` on MySQL and MariaDB. SQLite has one index method and ignores
+    /// this setting.
     ///
     /// ```no_run
     /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
@@ -1248,9 +1292,12 @@ impl IndexDefinition {
         self
     }
 
-    /// On PostgreSQL, build the index `concurrently`, so writes to the table continue while it
-    /// builds. PostgreSQL can't build an index concurrently in a transaction, so run the change on a
-    /// connection, such as in a migration that takes `&AnyConnection`. Other databases ignore this.
+    /// On PostgreSQL, build the index `concurrently`, so that writes to the table continue while
+    /// the index builds.
+    ///
+    /// PostgreSQL can't build an index concurrently inside a transaction, so run the change on a
+    /// connection, such as in a migration that takes `&AnyConnection`. Other databases ignore this
+    /// setting.
     ///
     /// ```no_run
     /// # async fn example(db: &laravel::db::AnyConnection) -> laravel::Result<()> {
@@ -1264,8 +1311,8 @@ impl IndexDefinition {
         self
     }
 
-    /// On MySQL and MariaDB, the lowest level of [`Lock`] the statement that adds the index may
-    /// take. Other databases ignore this.
+    /// On MySQL and MariaDB, set the strongest [`Lock`] that the statement that adds the
+    /// index may take. Other databases ignore this setting.
     ///
     /// ```no_run
     /// # async fn example(db: &laravel::db::AnyConnection) -> laravel::Result<()> {
@@ -1282,8 +1329,8 @@ impl IndexDefinition {
     }
 }
 
-/// The columns of a foreign key from [`Blueprint::foreign`], until
-/// [`references`](Self::references) names what they reference.
+/// The columns of a foreign key that [`Blueprint::foreign`] starts. Call
+/// [`references`](Self::references) to name the table and columns they reference.
 #[derive(Debug)]
 #[must_use = "a foreign key needs `references` to name the table it references"]
 pub struct ForeignColumns<'b> {
@@ -1303,8 +1350,10 @@ impl<'b> ForeignColumns<'b> {
     }
 }
 
-/// A foreign key, named `{table}_{columns}_foreign` unless you name it. Its methods choose what
-/// happens to a row when the row it references is deleted or its key changes.
+/// A foreign key. Unless you name it, the foreign key is named `{table}_{columns}_foreign`.
+///
+/// Its methods choose what happens to a row when the row it references is deleted or when the
+/// referenced key changes.
 #[derive(Clone, Debug)]
 pub struct ForeignKeyDefinition {
     pub(crate) columns: Vec<String>,
@@ -1327,7 +1376,7 @@ pub struct DropColumns {
 
 impl DropColumns {
     /// On MySQL and MariaDB, drop the columns with `algorithm=instant`, without copying the table.
-    /// Other databases ignore this.
+    /// Other databases ignore this setting.
     ///
     /// ```no_run
     /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
@@ -1341,24 +1390,25 @@ impl DropColumns {
         self
     }
 
-    /// On MySQL and MariaDB, the lowest level of [`Lock`] the statement that drops the columns may
-    /// take. Other databases ignore this.
+    /// On MySQL and MariaDB, set the strongest [`Lock`] that the statement that drops the
+    /// columns may take. Other databases ignore this setting.
     pub const fn lock(&mut self, lock: Lock) -> &mut Self {
         self.lock = Some(lock);
         self
     }
 }
 
-/// How much of a table a MySQL or MariaDB schema change may lock while it runs. The database picks
-/// the least locking it can unless you ask for one, and fails the statement when the change needs
-/// more than you asked for.
+/// How much of a table a MySQL or MariaDB schema change may lock while it runs.
+///
+/// Unless you set a lock, the database picks the least locking it can. If the change needs a
+/// stronger lock than the one you set, the statement fails.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Lock {
-    /// Reads and writes continue: `lock=none`.
+    /// Reads and writes continue during the change, as `lock=none`.
     None,
-    /// Reads continue, and writes wait: `lock=shared`.
+    /// Reads continue and writes wait during the change, as `lock=shared`.
     Shared,
-    /// Reads and writes wait: `lock=exclusive`.
+    /// Reads and writes wait during the change, as `lock=exclusive`.
     Exclusive,
 }
 
@@ -1384,7 +1434,7 @@ pub(crate) enum Deferral {
 /// What a foreign key does to a row when the row it references is deleted or its key changes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReferentialAction {
-    /// Delete the row, or change its key to match.
+    /// Delete the row, or change its key to match the new key.
     Cascade,
     /// Refuse the change.
     Restrict,
@@ -1392,7 +1442,8 @@ pub enum ReferentialAction {
     SetNull,
     /// Set the row's key to its default.
     SetDefault,
-    /// Refuse the change when the statement ends, unless something restores the reference.
+    /// Refuse the change when the statement ends, unless the statement has restored the reference
+    /// by then.
     NoAction,
 }
 
@@ -1455,14 +1506,15 @@ impl ForeignKeyDefinition {
         self
     }
 
-    /// What happens to this row when the row it references is deleted, such as
-    /// [`ReferentialAction::SetDefault`]. The methods below name the common actions.
+    /// Set what happens to this row when the row it references is deleted, such as
+    /// [`ReferentialAction::SetDefault`]. Methods such as
+    /// [`cascade_on_delete`](Self::cascade_on_delete) set the common actions.
     pub const fn on_delete(&mut self, action: ReferentialAction) -> &mut Self {
         self.on_delete = Some(action);
         self
     }
 
-    /// What happens to this row when the key it references changes.
+    /// Set what happens to this row when the key it references changes.
     pub const fn on_update(&mut self, action: ReferentialAction) -> &mut Self {
         self.on_update = Some(action);
         self
@@ -1473,51 +1525,53 @@ impl ForeignKeyDefinition {
         self.on_delete(ReferentialAction::Cascade)
     }
 
-    /// Refuse to delete a row this row references.
+    /// Refuse to delete a row that this row references.
     pub const fn restrict_on_delete(&mut self) -> &mut Self {
         self.on_delete(ReferentialAction::Restrict)
     }
 
-    /// Set the key to NULL when the row it references is deleted.
+    /// Set this row's key to NULL when the row it references is deleted.
     pub const fn null_on_delete(&mut self) -> &mut Self {
         self.on_delete(ReferentialAction::SetNull)
     }
 
-    /// Refuse to delete a referenced row, checked at the end of the statement.
+    /// Refuse to delete a referenced row, checking the reference at the end of the statement.
     pub const fn no_action_on_delete(&mut self) -> &mut Self {
         self.on_delete(ReferentialAction::NoAction)
     }
 
-    /// Change the key when the key it references changes.
+    /// Change this row's key when the key it references changes.
     pub const fn cascade_on_update(&mut self) -> &mut Self {
         self.on_update(ReferentialAction::Cascade)
     }
 
-    /// Refuse to change a key this row references.
+    /// Refuse to change a key that this row references.
     pub const fn restrict_on_update(&mut self) -> &mut Self {
         self.on_update(ReferentialAction::Restrict)
     }
 
-    /// Set the key to NULL when the key it references changes.
+    /// Set this row's key to NULL when the key it references changes.
     pub const fn null_on_update(&mut self) -> &mut Self {
         self.on_update(ReferentialAction::SetNull)
     }
 
-    /// Refuse to change a referenced key, checked at the end of the statement.
+    /// Refuse to change a referenced key, checking the reference at the end of the statement.
     pub const fn no_action_on_update(&mut self) -> &mut Self {
         self.on_update(ReferentialAction::NoAction)
     }
 
-    /// Let a transaction defer this key's checks to its commit, as
+    /// Let a transaction defer this foreign key's checks until it commits, as
     /// [`without_foreign_key_constraints`](super::Schema::without_foreign_key_constraints) does on
-    /// PostgreSQL. PostgreSQL and SQLite support deferred checks. MySQL and MariaDB ignore this.
+    /// PostgreSQL. PostgreSQL and SQLite support deferred checks, and MySQL and MariaDB ignore this
+    /// setting.
     pub const fn deferrable(&mut self) -> &mut Self {
         self.deferral = Some(Deferral::Deferrable);
         self
     }
 
-    /// Check this key's references when the transaction commits, so a transaction can insert rows
-    /// in any order. PostgreSQL and SQLite support deferred checks. MySQL and MariaDB ignore this.
+    /// Check this foreign key's references when the transaction commits, so that a transaction may
+    /// insert rows in any order. PostgreSQL and SQLite support deferred checks, and MySQL and
+    /// MariaDB ignore this setting.
     ///
     /// ```no_run
     /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
@@ -1531,15 +1585,16 @@ impl ForeignKeyDefinition {
         self
     }
 
-    /// On MySQL and MariaDB, the lowest level of [`Lock`] the statement that adds the foreign key
-    /// may take. Other databases ignore this.
+    /// On MySQL and MariaDB, set the strongest [`Lock`] that the statement that adds the
+    /// foreign key may take. Other databases ignore this setting.
     pub const fn lock(&mut self, lock: Lock) -> &mut Self {
         self.lock = Some(lock);
         self
     }
 }
 
-/// One column name or several: a string, or an array, slice, or `Vec` of them.
+/// One column name or several column names, as a string, or as an array, slice, or `Vec` of
+/// strings.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't name columns",
     label = "expected a column name or a list of them",
@@ -1592,8 +1647,8 @@ impl<T: AsRef<str>> IntoColumns for &Vec<T> {
     }
 }
 
-/// An index to drop or find: a string is its name, and an array or `Vec` lists its columns, which
-/// name it by convention, as `{table}_{columns}_{kind}`.
+/// An index to drop or find. A string is the index's name. An array or `Vec` lists the index's
+/// columns, which give it the conventional name `{table}_{columns}_{kind}`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't name an index",
     label = "expected an index name or a list of its columns",
@@ -1604,7 +1659,7 @@ pub trait IntoIndexName {
     fn into_index(self) -> IndexRef;
 }
 
-/// An index named directly or by its columns.
+/// An index, named either directly or by its columns.
 #[doc(hidden)]
 #[derive(Debug)]
 pub enum IndexRef {

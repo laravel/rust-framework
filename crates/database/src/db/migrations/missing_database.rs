@@ -1,4 +1,5 @@
-//! Creating a missing PostgreSQL or MySQL database, for `migrate` and `migrate:fresh`.
+//! Creates a PostgreSQL or MySQL database that doesn't exist yet, for `migrate` and
+//! `migrate:fresh`.
 
 use std::path::Path;
 
@@ -7,7 +8,8 @@ use crate::db::sqlx::{self, AssertSqlSafe};
 use crate::db::{AnyConnection, Backend, DatabaseManager, Driver};
 use crate::{Error, Result};
 
-/// A connection whose PostgreSQL or MySQL database doesn't exist, and the way to create it.
+/// A PostgreSQL or MySQL database that a connection names but that doesn't exist, with what
+/// [`create`](Self::create) needs to create it.
 #[derive(Debug)]
 pub struct MissingDatabase {
     /// The database's name.

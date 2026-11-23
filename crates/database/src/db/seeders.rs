@@ -1,7 +1,8 @@
-//! Seeders: functions marked [`#[seeder]`](crate::db::seeder) that fill a database with rows.
+//! Seeders, which are functions marked [`#[seeder]`](crate::db::seeder) that fill a database with
+//! rows.
 //!
-//! A seeding run calls one seeder in a transaction on the default connection. Every seeder it calls
-//! runs at most once in the run, and a failure rolls the whole run back.
+//! A seeding run calls one seeder in a transaction on the default connection. Every seeder that it
+//! calls runs at most once in the run, and a failure rolls back the whole run.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
@@ -27,9 +28,10 @@ pub struct __Seeder {
 }
 inventory::collect!(__Seeder);
 
-/// The seeders that `db:seed` and `migrate --seed` can run by name. Applications discover the
-/// seeders in their `app` crate, and add others with
-/// [`with_seeders`](crate::foundation::ApplicationBuilder::with_seeders).
+/// The seeders that `db:seed` and `migrate --seed` can run by name.
+///
+/// An application discovers the seeders in its `app` crate. You may add seeders from other crates
+/// with [`with_seeders`](crate::foundation::ApplicationBuilder::with_seeders).
 #[derive(Debug, Default)]
 pub struct Seeders {
     seeders: BTreeMap<&'static str, &'static __Seeder>,
@@ -38,8 +40,9 @@ pub struct Seeders {
 }
 
 impl Seeders {
-    /// Add the [`#[seeder]`](macro@crate::db::seeder) functions of the crate named `crate_name`.
-    /// Discovering a crate again does nothing. Returns `self` for more crates.
+    /// Add the [`#[seeder]`](macro@crate::db::seeder) functions of the crate named `crate_name`,
+    /// and return `self` so that you may discover more crates. Discovering the same crate again
+    /// does nothing.
     ///
     /// ```
     /// laravel::Application::configure().with_seeders(|seeders, _| {
@@ -70,7 +73,10 @@ impl Seeders {
         self
     }
 
-    /// Fails when two seeders share a name, or more than one is the default.
+    /// Check the discovered seeders.
+    ///
+    /// # Errors
+    /// Fails when two seeders share a name, or when more than one seeder is the default.
     #[doc(hidden)]
     pub fn validate(&self) -> Result<(), String> {
         if let Some(conflict) = self.conflicts.first() {

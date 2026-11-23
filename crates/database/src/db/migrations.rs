@@ -1,21 +1,28 @@
 //! Migrations, which change the database schema in order and record each change in a `migrations`
 //! table.
 //!
-//! As an application grows, its tables change, and every machine that runs it needs the same
-//! changes in the same order. A migration is a Rust file with a `migrate` function, and the
-//! `migrate` command runs the ones that haven't run yet. The
+//! As an application grows, its tables change, and every machine that runs the application needs
+//! the same changes in the same order. A migration is a Rust file with a `migrate` function, and
+//! the `migrate` command runs the migrations that haven't run yet. Migrations only run forward, so
+//! to undo a change, add a new migration. The
 //! [migrations guide](https://github.com/laravel/rust-framework/blob/1.x/docs/migrations.md)
-//! covers writing and running them. Migrations only run forward, so to undo a
-//! change, add a new migration. [`migrations!`](crate::db::migrations!) compiles a directory of them
-//! into the binary:
+//! explains how to write and run them.
+//!
+//! [`migrations!`](crate::db::migrations!) compiles a directory of migrations into the binary.
+//! Each file in the directory looks like this one:
 //!
 //! ```ignore
 //! // database/migrations/2026_10_27_143000_create_posts_table.rs
 //! use laravel::db::AnyTransaction;
 //!
 //! pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
-//!     tx.query("CREATE TABLE posts (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL)").statement().await?;
-//!     Ok(())
+//!     tx.schema()
+//!         .create("posts", |table| {
+//!             table.id();
+//!             table.string("title");
+//!             table.timestamps();
+//!         })
+//!         .await
 //! }
 //! ```
 
@@ -36,16 +43,18 @@ use super::{AnyConnection, AnyTransaction};
 use crate::Result;
 use crate::error::ErrorInternals as _;
 
-/// The migrations an application runs, in name order.
+/// The migrations that an application runs, in name order.
 ///
-/// Two migrations with the same name stop the application from starting. Each `migrate` run records
-/// its migrations with one batch number, one higher than the previous run's.
+/// If two migrations have the same name, the application fails to start. Each `migrate` run
+/// records its migrations under one batch number, which is one higher than the previous run's.
 ///
-/// `migrate:fresh` drops every table and view, whatever created it, regardless of foreign keys. On
-/// PostgreSQL it drops those in every schema on the search path, and leaves sequences no table owns
-/// and types such as enums. When a PostgreSQL or MySQL database is missing, `migrate` and
-/// `migrate:fresh` offer to create it. `--force` creates it
-/// without asking, and `--no-interaction` without `--force` leaves it missing and fails.
+/// `migrate:fresh` drops every table and view, whatever created them, regardless of foreign keys.
+/// On PostgreSQL, it drops the tables and views in every schema on the search path. It leaves
+/// behind sequences that no table owns, and types such as enums.
+///
+/// If a PostgreSQL or MySQL database doesn't exist, `migrate` and `migrate:fresh` offer to create
+/// it. With `--force`, they create it without asking. With `--no-interaction` and without
+/// `--force`, they don't create the database and fail.
 ///
 /// Build a set with [`migrations!`](crate::db::migrations!), then register it with
 /// [`ApplicationBuilder::with_migrations`](crate::foundation::ApplicationBuilder::with_migrations),
@@ -62,7 +71,7 @@ pub struct Migrations {
 }
 
 impl Migrations {
-    /// Add the migrations of another set, such as a package's.
+    /// Add the migrations of another set, such as a package's migrations.
     ///
     /// ```
     /// use laravel::db::Migrations;
@@ -135,13 +144,15 @@ impl Migration {
 #[doc(hidden)]
 pub type StepFuture<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 
-/// How `migrate` runs, chosen by its parameter.
+/// How a migration's `migrate` function runs, which its parameter type decides.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub enum Step {
-    /// `&mut AnyTransaction<'_>`: in a transaction, together with the `migrations` row.
+    /// A `migrate` function that takes `&mut AnyTransaction<'_>` runs in a transaction, which
+    /// also writes the `migrations` row.
     Transaction(for<'a, 'b> fn(&'a mut AnyTransaction<'b>) -> StepFuture<'a>),
-    /// `&AnyConnection`: without a transaction. The row is written once the step succeeds.
+    /// A `migrate` function that takes `&AnyConnection` runs without a transaction. The migrator
+    /// writes the `migrations` row after the function succeeds.
     Connection(for<'a> fn(&'a AnyConnection) -> StepFuture<'a>),
 }
 
@@ -184,7 +195,7 @@ impl<'m> Migrator<'m> {
         self.connection.schema().has_table("migrations").await
     }
 
-    /// The connection's database, when it doesn't exist, as on a new machine.
+    /// Return the connection's database if it doesn't exist yet, as on a new machine.
     #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
     pub async fn missing_database(&self) -> Result<Option<MissingDatabase>> {
         let Err(error) = self.table_exists().await else {
@@ -196,8 +207,8 @@ impl<'m> Migrator<'m> {
         }
     }
 
-    /// Run the pending migrations in one batch, after the latest, calling `starting` with each
-    /// one's name before it runs. Returns how many ran.
+    /// Run the pending migrations in one new batch, and return how many migrations ran. Before
+    /// each migration runs, `migrate` calls `starting` with its name.
     pub async fn migrate(&self, mut starting: impl FnMut(&str)) -> Result<usize> {
         self.create_table().await?;
         let ran = self.ran().await?;
@@ -210,7 +221,8 @@ impl<'m> Migrator<'m> {
         Ok(pending.len())
     }
 
-    /// The recorded migrations, oldest first. Without a `migrations` table, nothing has run.
+    /// Return the recorded migrations, oldest first. If there is no `migrations` table, no
+    /// migration has run.
     pub async fn ran(&self) -> Result<Vec<Ran>> {
         if !self.table_exists().await? {
             return Ok(Vec::new());
