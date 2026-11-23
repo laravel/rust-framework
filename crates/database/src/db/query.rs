@@ -394,7 +394,7 @@ where
     }
 
     /// Run the query as a read and return every result set, such as from a stored procedure call.
-    /// Sets with no rows, including a procedure's final status, are kept.
+    /// The result includes sets with no rows, such as a procedure's final status.
     ///
     /// It doesn't count as a write for sticky reads, so call
     /// [`use_write_connection`](Self::use_write_connection) first for a procedure that writes.
@@ -412,8 +412,8 @@ where
 
     /// Run a statement on the writer, such as DDL, and return its native result.
     ///
-    /// The statement counts as a write for sticky reads as soon as it starts, so it counts even when
-    /// it changes no rows or fails.
+    /// The statement counts as a write for sticky reads as soon as it starts, even when it changes
+    /// no rows or fails.
     ///
     /// # Errors
     ///
@@ -463,8 +463,11 @@ where
     /// ```no_run
     /// # #[cfg(feature = "database-sqlite")]
     /// # async fn example(connection: laravel::db::Connection<laravel::db::sqlx::Sqlite>) -> laravel::Result<()> {
-    /// let user = connection.query("INSERT INTO users (name) VALUES (?) RETURNING id, name")
-    ///     .bind("Taylor").insert_returning().await?;
+    /// let user = connection
+    ///     .query("INSERT INTO users (name) VALUES (?) RETURNING id, name")
+    ///     .bind("Taylor")
+    ///     .insert_returning()
+    ///     .await?;
     /// # Ok(()) }
     /// ```
     ///
@@ -488,7 +491,7 @@ where
     }
 
     /// Run an update on the writer and return the first row its `RETURNING` clause returns, or
-    /// `None`. The update runs to completion, and other returned rows are discarded.
+    /// `None`. The update runs to completion, and this method discards the other returned rows.
     ///
     /// Write the `RETURNING` clause yourself. PostgreSQL and SQLite support it on updates. The
     /// update counts as a write for sticky reads only when it changes a row.
@@ -570,8 +573,11 @@ where
     /// ```no_run
     /// # #[cfg(feature = "database-sqlite")]
     /// # async fn example(connection: laravel::db::Connection<laravel::db::sqlx::Sqlite>) -> laravel::Result<()> {
-    /// let id = connection.query("INSERT INTO users (name) VALUES (?) RETURNING id")
-    ///     .bind("Taylor").insert_returning_id().await?;
+    /// let id = connection
+    ///     .query("INSERT INTO users (name) VALUES (?) RETURNING id")
+    ///     .bind("Taylor")
+    ///     .insert_returning_id()
+    ///     .await?;
     /// # Ok(()) }
     /// ```
     ///
@@ -782,10 +788,11 @@ where
     /// - PostgreSQL declares a server-side cursor and fetches 1000 rows at a time, leaving the
     ///   connection free for other queries in the transaction between batches. The cursor reads the
     ///   data as it was when the cursor opened, so it doesn't see later writes.
-    /// - MySQL, SQLite, and PostgreSQL statements that can't have a cursor, such as ones that write,
-    ///   hold the connection until the cursor finishes or is dropped. Other queries in the transaction
-    ///   fail meanwhile, including ones from an [`each`](Self::each) callback. Read the rows with
-    ///   [`select`](Self::select) first, or page by key, such as `WHERE id > ? ORDER BY id LIMIT 1000`.
+    /// - On MySQL and SQLite, and for PostgreSQL statements that can't have a cursor, such as ones
+    ///   that write, the cursor holds the connection until it finishes or drops. Other queries in the
+    ///   transaction fail meanwhile, including ones from an [`each`](Self::each) callback. Read the
+    ///   rows with [`select`](Self::select) first, or page by key, such as
+    ///   `WHERE id > ? ORDER BY id LIMIT 1000`.
     pub fn cursor(self) -> BoxStream<'c, Result<DB::Row>> {
         let context = crate::context::Context::current();
         let span = self.span();

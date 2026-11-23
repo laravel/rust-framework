@@ -269,16 +269,18 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     /// Lock the transaction's native `SQLx` connection, for features this module doesn't wrap.
     ///
     /// Queries on the native connection skip query listeners and sticky-read tracking. While the
-    /// returned guard lives, a query that joins the transaction fails instead of waiting for it, so
-    /// drop the guard first.
+    /// returned guard lives, a query that joins the transaction fails instead of waiting for the
+    /// guard, so drop the guard before running other queries in the transaction.
     ///
     /// ```no_run
     /// # #[cfg(feature = "database-sqlite")]
     /// # async fn example(connection: laravel::db::Connection<laravel::db::sqlx::Sqlite>) -> laravel::Result<()> {
     /// let mut tx = connection.begin().await?;
-    /// laravel::db::sqlx::query("INSERT INTO notes (body) VALUES ('native')")
+    ///
+    /// laravel::db::sqlx::query("INSERT INTO notes (body) VALUES ('Written natively')")
     ///     .execute(&mut *tx.native().await?)
     ///     .await?;
+    ///
     /// tx.commit().await?;
     /// # Ok(()) }
     /// ```
@@ -306,11 +308,20 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     /// # #[cfg(feature = "database-sqlite")]
     /// # async fn example(connection: laravel::db::Connection<laravel::db::sqlx::Sqlite>) -> laravel::Result<()> {
     /// let mut tx = connection.begin().await?;
+    ///
     /// tx.scope(async |tx| {
     ///     tx.query("INSERT INTO notes (body) VALUES (?)").bind("A note").insert().await?;
-    ///     laravel::db::after_commit(|| async { Ok(()) }).await?;
+    ///
+    ///     laravel::db::after_commit(|| async {
+    ///         // Notify the note's followers...
+    ///         Ok(())
+    ///     })
+    ///     .await?;
+    ///
     ///     Ok(())
-    /// }).await?;
+    /// })
+    /// .await?;
+    ///
     /// tx.commit().await?;
     /// # Ok(()) }
     /// ```
@@ -332,15 +343,22 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     /// # #[cfg(feature = "database-sqlite")]
     /// # async fn example(connection: laravel::db::Connection<laravel::db::sqlx::Sqlite>) -> laravel::Result<()> {
     /// let tx = connection.begin().await?;
-    /// tx.after_commit(|| async { Ok(()) }).await?;
+    ///
+    /// tx.after_commit(|| async {
+    ///     // Send the order confirmation email...
+    ///     Ok(())
+    /// })
+    /// .await?;
+    ///
     /// tx.commit().await?;
     /// # Ok(()) }
     /// ```
     ///
     /// # Errors
     ///
-    /// Returns an error when the transaction, or one enclosing it, has rolled back. When it has
-    /// already committed, `callback` runs right away and its error is returned.
+    /// Returns an error when the transaction, or one enclosing it, has rolled back. When the
+    /// transaction has already committed, `callback` runs right away and this method returns its
+    /// error.
     pub async fn after_commit<F, Fut>(&self, callback: F) -> Result<()>
     where
         F: FnOnce() -> Fut + Send + 'static,
@@ -431,8 +449,9 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     /// Roll back the transaction or savepoint and discard its after-commit work. Its writes still
     /// count as writes for sticky reads.
     ///
-    /// When an interrupted statement or a lost connection left the transaction unusable, this discards
-    /// the connection without sending a rollback, so the server's outcome is unconfirmed.
+    /// When an interrupted statement or a lost connection left the transaction unusable, this method
+    /// discards the connection without sending a rollback, so nothing confirms what the server did
+    /// with the transaction.
     ///
     /// # Errors
     ///

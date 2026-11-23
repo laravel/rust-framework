@@ -79,8 +79,9 @@ impl<DB: Backend> Connection<DB> {
     /// Return a handle whose queries don't join a transaction open on this connection.
     ///
     /// The queries run on another pooled connection, so they don't see the transaction's uncommitted
-    /// rows, and its rollback doesn't undo them. Use it for a write that must survive a rollback,
-    /// such as an audit entry, or one other processes must see while the transaction is open.
+    /// rows, and the transaction's rollback doesn't undo them. Use this handle for a write that must
+    /// survive a rollback, such as an audit entry, or a write that other processes must see while
+    /// the transaction is open.
     ///
     /// A query outside the transaction waits for rows the transaction has locked. On SQLite, every
     /// write waits for the transaction, because SQLite allows one writer at a time.
@@ -91,8 +92,10 @@ impl<DB: Backend> Connection<DB> {
     ///
     /// db::transaction(async |tx| {
     ///     let audit = db::default_connection()?.outside_transaction();
+    ///
     ///     audit.query("INSERT INTO audits (action) VALUES ('attempt')").insert().await?;
     ///     db::query!(tx, "UPDATE accounts SET balance = balance - 10 WHERE id = 1").update().await?;
+    ///
     ///     Ok(())
     /// })
     /// .await?;
@@ -220,6 +223,7 @@ impl<DB: Backend> Connection<DB> {
     /// The open transaction level that this handle's queries join in the current task, if any.
     ///
     /// # Errors
+    ///
     /// Fails when another task, such as the one that spawned this task, runs the transaction. A query
     /// there would take turns with the transaction's own queries and could outlive the transaction.
     pub(super) fn joined(&self, sql: Option<&str>) -> Result<Option<Joined<DB>>> {
@@ -269,10 +273,10 @@ impl<DB: Backend> Connection<DB> {
     ///
     /// Queries on this connection that don't go through the transaction join it only while this task
     /// runs its [`scope`](Transaction::scope). Inside a transaction already open on this connection,
-    /// this begins a savepoint, which commits with the outer transaction. Inside another
-    /// connection's transaction, it begins a separate transaction, whose after-commit work follows
-    /// its own commit. Dropping the returned future before it resolves discards the connection
-    /// instead of returning it to the pool.
+    /// this method begins a savepoint, which commits with the outer transaction. Inside another
+    /// connection's transaction, it begins a separate transaction, whose after-commit work runs when
+    /// that separate transaction commits. Dropping the returned future before it resolves discards
+    /// the connection instead of returning it to the pool.
     ///
     /// # Errors
     ///
@@ -308,13 +312,23 @@ impl<DB: Backend> Connection<DB> {
     /// ```no_run
     /// # #[cfg(feature = "database-sqlite")]
     /// # async fn example(connection: laravel::db::Connection<laravel::db::sqlx::Sqlite>) -> laravel::Result<()> {
-    /// connection.transaction(async |tx| {
-    ///     tx.query("UPDATE accounts SET balance = balance - ? WHERE id = ?")
-    ///         .bind(25_i64).bind(1_i64).update().await?;
-    ///     tx.query("UPDATE accounts SET balance = balance + ? WHERE id = ?")
-    ///         .bind(25_i64).bind(2_i64).update().await?;
-    ///     Ok(())
-    /// }).await?;
+    /// connection
+    ///     .transaction(async |tx| {
+    ///         tx.query("UPDATE accounts SET balance = balance - ? WHERE id = ?")
+    ///             .bind(25_i64)
+    ///             .bind(1_i64)
+    ///             .update()
+    ///             .await?;
+    ///
+    ///         tx.query("UPDATE accounts SET balance = balance + ? WHERE id = ?")
+    ///             .bind(25_i64)
+    ///             .bind(2_i64)
+    ///             .update()
+    ///             .await?;
+    ///
+    ///         Ok(())
+    ///     })
+    ///     .await?;
     /// # Ok(()) }
     /// ```
     ///
@@ -334,11 +348,13 @@ impl<DB: Backend> Connection<DB> {
     /// transaction for a deadlock, a serialization failure, or a lock it can't get.
     ///
     /// `attempts` counts the first attempt and must be at least 1. Each failed attempt rolls back and
-    /// discards its after-commit work, and the next attempt calls a fresh clone of `callback` right
-    /// away, without a delay. Inside a transaction already open on this connection, the callback runs
-    /// once in a savepoint, because a deadlock aborts the whole transaction, so only the outermost
-    /// transaction can retry. Inside another connection's transaction, retries work, because this
-    /// transaction commits on its own.
+    /// discards its after-commit work. The next attempt then calls a fresh clone of `callback` right
+    /// away, without a delay.
+    ///
+    /// A deadlock aborts the whole transaction, so only the outermost transaction can retry. Inside
+    /// a transaction already open on this connection, the callback runs once in a savepoint. Inside
+    /// another connection's transaction, retries still work, because this transaction commits on its
+    /// own.
     ///
     /// These errors retry:
     ///
@@ -352,10 +368,16 @@ impl<DB: Backend> Connection<DB> {
     /// ```no_run
     /// # #[cfg(feature = "database-sqlite")]
     /// # async fn example(connection: laravel::db::Connection<laravel::db::sqlx::Sqlite>) -> laravel::Result<()> {
-    /// connection.transaction_with_attempts(3, async |tx| {
-    ///     tx.query("UPDATE accounts SET balance = balance + 1 WHERE id = ?").bind(1_i64).update().await?;
-    ///     Ok(())
-    /// }).await?;
+    /// connection
+    ///     .transaction_with_attempts(3, async |tx| {
+    ///         tx.query("UPDATE accounts SET balance = balance + 1 WHERE id = ?")
+    ///             .bind(1_i64)
+    ///             .update()
+    ///             .await?;
+    ///
+    ///         Ok(())
+    ///     })
+    ///     .await?;
     /// # Ok(()) }
     /// ```
     ///
@@ -413,15 +435,18 @@ impl<DB: Backend> Connection<DB> {
         state.modified.store(value, Ordering::Release);
     }
 
-    /// Close the connection's reader and writer pools. Every handle opens new pools on its next query,
-    /// and connections already checked out, such as an open transaction's, may finish. Read routing
-    /// state stays as it was.
+    /// Close the connection's reader and writer pools.
+    ///
+    /// Every handle opens new pools on its next query, and connections already checked out, such as
+    /// an open transaction's, may finish. Read routing state doesn't change.
     pub fn disconnect(&self) {
         self.entry.disconnect();
     }
 
     /// Close the connection's pools and wait until their checked-out connections are returned.
-    /// Queries through every handle then fail until [`disconnect`](Self::disconnect) opens new pools.
+    ///
+    /// Afterward, queries through every handle fail until a call to [`disconnect`](Self::disconnect)
+    /// lets them open new pools.
     pub async fn close(&self) {
         self.entry.pools().close().await;
     }
@@ -429,9 +454,9 @@ impl<DB: Backend> Connection<DB> {
     /// Start a raw SQL query with the backend's own placeholders, `$1` on PostgreSQL and `?` on MySQL
     /// and SQLite. Bind a value for each with [`Query::bind`].
     ///
-    /// The method that runs the query decides whether it reads from a replica or the writer. SQL built
-    /// at run time must be wrapped in [`AssertSqlSafe`](sqlx::AssertSqlSafe), and must never include
-    /// user input. Prefer [`db::query!`](super::query!), which writes the placeholders for you.
+    /// The method that runs the query decides whether it reads from a replica or the writer. Wrap SQL
+    /// built at run time in [`AssertSqlSafe`](sqlx::AssertSqlSafe), and never build it from user
+    /// input. Prefer [`db::query!`](super::query!), which writes the placeholders for you.
     #[track_caller]
     pub fn query(&self, sql: impl sqlx::SqlSafeStr) -> Query<'static, DB> {
         Query::new(Source::Connection(self.clone()), sql)

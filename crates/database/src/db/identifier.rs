@@ -1,6 +1,7 @@
 use super::Driver;
 
-/// Quote an identifier, optionally schema-qualified, for the driver. Check it with [`is_identifier_path`] first.
+/// Quote an identifier for `driver`, including a schema-qualified one such as `analytics.events`.
+/// Check it with [`is_identifier_path`] first.
 pub fn quote(driver: Driver, identifier: &str) -> String {
     let mut quoted = String::with_capacity(identifier.len() + 2);
     for (index, part) in identifier.split('.').enumerate() {

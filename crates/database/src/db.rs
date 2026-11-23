@@ -1,4 +1,4 @@
-//! Database connections and the query builder. `laravel::db` in the `laravel-rust` package documents them.
+//! Database connections and the query builder. The `laravel-rust` package documents them as `laravel::db`.
 
 mod backend;
 mod builder;
@@ -67,8 +67,10 @@ pub use self::query::{Query, ResultSet};
 pub use self::seeders::{__Seeder, __seed, Seeders};
 pub use self::transaction::Transaction;
 pub use crate::__db_values as values;
-/// Derive [`Embed`](crate::model::Embed) for a struct whose fields are columns of a model's table, such as a `Money`
-/// stored in `amount` and `currency`, so a model field marked `#[embed]` holds it.
+/// Derive [`Embed`](crate::model::Embed) for a struct that a model stores in several columns of its table.
+///
+/// In this example, a `Money` struct is stored in the `total_amount` and `total_currency` columns,
+/// and the model field marked `#[embed]` holds it:
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
@@ -98,18 +100,23 @@ pub use crate::__db_values as values;
 /// # Ok(()) }
 /// ```
 ///
-/// The field's columns are its name, an underscore, and each of the struct's field names, such as
-/// `total_amount` and `total_currency`. `#[embed(prefix = "price")]` gives another prefix, which
-/// the underscore follows, and `#[embed(prefix = "")]` none, so the columns are `amount` and `currency`. The derive also
-/// adds a struct of typed columns, such as `MoneyColumns<M>`, which is the type of `Order::total`.
-/// Its fields are the [`model::Column`](crate::model::Column)s, and its `eq` compares every column.
+/// Each column's name is the model field's name, an underscore, and the struct field's name, such
+/// as `total_amount`. `#[embed(prefix = "price")]` uses `price` instead of the model field's name,
+/// so the columns are `price_amount` and `price_currency`. `#[embed(prefix = "")]` drops the
+/// prefix and the underscore, so the columns are `amount` and `currency`.
 ///
-/// A setter of the field, in [`create!`](crate::model::create), [`update!`](crate::model::update),
-/// and a [`Fill`](crate::model::Fill) struct, writes every column, and an update writes the
-/// columns that changed. In `create!`, a struct literal creates a related model, so put one in
-/// parentheses, as `total: (Money { .. })`. Each field of the struct is a column type that binds and
-/// decodes, such as a `String`, a number, an `Option`, or a [`Newtype`](macro@Newtype). A struct
-/// with generic parameters or no fields is a compile error.
+/// The derive also adds a struct of typed columns, such as `MoneyColumns<M>`, which is the type of
+/// `Order::total`. Its fields are [`model::Column`](crate::model::Column)s, and its `eq` method
+/// compares every column.
+///
+/// Setting the field in [`create!`](crate::model::create), [`update!`](crate::model::update), or a
+/// [`Fill`](crate::model::Fill) struct writes each of its columns. An update writes only the
+/// columns that changed. In `create!`, a struct literal creates a related model, so wrap the value
+/// in parentheses, as in `total: (Money { .. })`.
+///
+/// Each field of the struct must be a column type that binds and decodes, such as a `String`, a
+/// number, an `Option`, or a [`Newtype`](macro@Newtype). A struct with generic parameters or no
+/// fields is a compile error.
 ///
 /// `create!` checks that a `#[embed]` field has a value, as it does for a required column:
 ///
@@ -163,8 +170,8 @@ pub use laravel_rust_database_macros::Enum;
 /// [`Decode`]. Mapping ignores extra columns. A missing column, a NULL in a field that isn't an
 /// `Option`, or a value of another type returns an error.
 ///
-/// This derive maps rows for this module's queries. `SQLx`'s own `query_as` needs `SQLx`'s
-/// `FromRow` trait instead.
+/// This derive maps rows for `db::query!`, [`AnyQuery`], and the query builder. `SQLx`'s own
+/// `query_as` needs `SQLx`'s `FromRow` trait instead.
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
@@ -185,11 +192,10 @@ pub use laravel_rust_database_macros::Enum;
 /// # Ok(()) }
 /// ```
 pub use laravel_rust_database_macros::FromRow;
-/// Derive binding a serializable type as JSON, and decoding it from a JSON column when it also
-/// implements `Deserialize`.
+/// Derive binding a serializable type as JSON, and decoding it from a JSON column.
 ///
-/// A type that only implements `Serialize` still binds. With `Deserialize`, the type also works as
-/// a [`FromRow`](macro@FromRow) field and with `try_get`.
+/// A type that implements only `Serialize` binds but doesn't decode. When it also implements
+/// `Deserialize`, it works as a [`FromRow`](macro@FromRow) field and with `try_get`.
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
@@ -203,16 +209,20 @@ pub use laravel_rust_database_macros::FromRow;
 /// # Ok(()) }
 /// ```
 pub use laravel_rust_database_macros::Json;
-/// Derive binding and decoding for a struct with one field, such as `struct Email(String)`, which
-/// the database stores as the value of its field.
+/// Derive binding and decoding for a struct with one field, such as `struct Email(String)`.
 ///
-/// The field may be any type that binds and decodes, such as `String`, an integer, or a `Decimal`,
-/// so the struct reads and writes the column the field's type would. Wrap the struct in `Option`
-/// for a nullable column. A struct over a `String` also works with the `like`, `starts_with`,
-/// `ends_with`, and `contains` filters of a model's typed column. A struct that implements `Add`
-/// and `Sub` takes `+=` and `-=` in `update!`. A struct over a key type, such as `i64` or `Uuid`,
-/// that implements `Eq`, `Hash`, `Display`, and `Deserialize` is a model key, which comes from where
-/// its field's key would.
+/// The database stores the struct as the value of its field. The field may be any type that binds
+/// and decodes, such as `String`, an integer, or a `Decimal`, and the struct reads and writes the
+/// same column type that its field would. Wrap the struct in `Option` for a nullable column.
+///
+/// The derived struct works in more places, depending on its field and the traits it implements:
+///
+/// - A struct over a `String` works with the `like`, `starts_with`, `ends_with`, and `contains`
+///   filters of a model's typed column.
+/// - A struct that implements `Add` and `Sub` takes `+=` and `-=` in `update!`.
+/// - A struct over a key type, such as `i64` or `Uuid`, that implements `Eq`, `Hash`, `Display`,
+///   and `Deserialize` can be a model's key. The model gets its values as it would for a key of the
+///   field's type.
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
@@ -242,7 +252,8 @@ pub use laravel_rust_database_macros::Json;
 /// struct Money { cents: i64, currency: String }
 /// ```
 pub use laravel_rust_database_macros::Newtype;
-/// `laravel::db::migrations!`, which the `laravel-rust` package documents.
+/// Compile a directory of migrations into the binary. The `laravel-rust` package documents this
+/// macro as `laravel::db::migrations!`.
 pub use laravel_rust_database_macros::migrations;
 /// Build a raw SQL query that binds the values it captures, returning an [`AnyQuery`] or [`Query`].
 ///
@@ -271,17 +282,28 @@ pub use laravel_rust_database_macros::migrations;
 /// # #[cfg(feature = "database-sqlite")]
 /// # async fn example() -> laravel::Result<()> {
 /// use laravel::db::{self, sqlx::Sqlite};
+///
 /// let connection = db::default_connection_for::<Sqlite>()?;
 /// let email = String::from("taylor@example.com");
 /// let roles = vec!["admin", "editor"];
-/// let users = db::query!(connection,
+///
+/// let users = db::query!(
+///     connection,
 ///     "SELECT * FROM users WHERE email = {email} AND role IN ({...roles})"
-/// ).select().await?;
+/// )
+/// .select()
+/// .await?;
+///
 /// let mut transaction = connection.begin().await?;
 /// let active = true;
+///
 /// db::query!(transaction, "UPDATE users SET active = {active} WHERE email = {email}")
-///     .update().await?;
+///     .update()
+///     .await?;
+///
 /// transaction.commit().await?;
+///
+/// // The macro only borrowed `email` and `roles`, so they're still usable...
 /// println!("{email}: {} roles", roles.len());
 /// # Ok(()) }
 /// ```
@@ -289,8 +311,11 @@ pub use laravel_rust_database_macros::migrations;
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
 /// let email = "taylor@example.com";
+///
 /// let user = laravel::db::query!("SELECT id FROM users WHERE email = {email}")
-///     .select_one().await?;
+///     .select_one()
+///     .await?;
+///
 /// if let Some(user) = user {
 ///     let id: i64 = user.try_get("id")?;
 /// }
@@ -301,8 +326,11 @@ pub use laravel_rust_database_macros::migrations;
 /// # struct NewUser { name: String, email: String }
 /// # async fn bulk(users: Vec<NewUser>) -> laravel::Result<()> {
 /// use laravel::db;
+///
 /// let inserted = db::query!("INSERT INTO users (name, email) VALUES {...users(name, email)}")
-///     .insert().await?;
+///     .insert()
+///     .await?;
+///
 /// println!("{} users inserted", inserted.rows_affected());
 /// # Ok(()) }
 /// ```
@@ -318,11 +346,11 @@ pub use laravel_rust_database_macros::query;
 ///
 /// A string literal follows `db::query!`'s template rules. `{value}` binds a borrowed value,
 /// `{...values}` binds each item of a collection, and `{{` and `}}` are literal braces. The
-/// builder numbers placeholders for the connection's driver. The result is a [`Raw`], which works
-/// as a condition, a value, a selected column, an ordering, or a table.
+/// builder writes the placeholders for the connection's driver. The macro returns a [`Raw`], which
+/// you may use as a condition, a value, a selected column, an ordering, or a table.
 ///
 /// ```
-/// use laravel::db::{self, col};
+/// use laravel::db;
 ///
 /// let minimum = 100;
 /// let roles = ["admin", "editor"];
@@ -332,9 +360,9 @@ pub use laravel_rust_database_macros::query;
 ///     .filter(db::raw!("role in ({...roles})"));
 /// ```
 ///
-/// Any argument that isn't a literal must implement `sqlx::SqlSafeStr`, so SQL built at run time
-/// needs [`AssertSqlSafe`](sqlx::AssertSqlSafe). The builder copies that SQL as written, without
-/// bindings, so it can use PostgreSQL's `?` operators:
+/// An argument that isn't a string literal must implement `sqlx::SqlSafeStr`, so wrap SQL built at
+/// run time in [`AssertSqlSafe`](sqlx::AssertSqlSafe). The builder copies that SQL as written,
+/// without bindings, so it may use PostgreSQL's `?` operators:
 ///
 /// ```
 /// use laravel::db::{self, sqlx::AssertSqlSafe};
@@ -343,8 +371,8 @@ pub use laravel_rust_database_macros::query;
 /// let latest = db::raw!(AssertSqlSafe(format!("{function}(created_at)")));
 /// ```
 ///
-/// Captures must sit outside SQL quotes, and `?` placeholders and row expansions belong to
-/// `db::query!`:
+/// A capture inside SQL quotes is a compile error. So are `?` placeholders and row expansions,
+/// which only `db::query!` accepts, and a run-time `String` without `AssertSqlSafe`:
 ///
 /// ```compile_fail
 /// let name = "Taylor";
@@ -367,8 +395,8 @@ pub use laravel_rust_database_macros::raw;
 /// Mark an async function as a seeder, which fills the database with rows.
 ///
 /// A seeder takes no parameters and returns [`laravel::Result<()>`](crate::Result). Its name is the
-/// function's name. Applications discover the seeders in their `app` crate, and `db:seed` runs one
-/// by name, or the one marked `default` without a name:
+/// function's name. The application discovers the seeders in its `app` crate. `db:seed` runs one
+/// by name, or runs the one marked `default` when you don't give a name:
 ///
 /// ```no_run
 /// use laravel::db::seeder;
@@ -390,23 +418,24 @@ pub use laravel_rust_database_macros::raw;
 /// }
 /// ```
 ///
-/// `db:seed`, `migrate --seed`, and the testing helpers start a seeding run: one transaction on the
-/// default connection, which a failure rolls back. Within a run, a seeder that's called again
-/// returns `Ok(())` without running, so each seeder may call the seeders it depends on. Called
-/// outside a run, such as from a console command, a seeder runs every time.
+/// `db:seed`, `migrate --seed`, and the testing helpers start a seeding run, which is one
+/// transaction on the default connection. A failure rolls back the whole run. Within a run, a
+/// seeder that has already run returns `Ok(())` without running again, so each seeder may call the
+/// seeders it depends on. A seeder called outside a run, such as from a console command, runs
+/// every time.
 ///
-/// The options:
+/// The attribute takes these options:
 ///
 /// - `default` marks the seeder that `db:seed` and `migrate --seed` run without a name.
 /// - `without_events` runs the seeder, and every seeder it calls, inside
 ///   [`model::without_events`](crate::model::without_events).
 ///
-/// A package's seeders aren't discovered, even when its provider calls
+/// The application doesn't discover a package's seeders, even when the package's provider calls
 /// [`Registrar::discover`](crate::container::Registrar::discover). Call them from the application's
 /// seeders, or pass them to the testing helpers. To discover another crate's seeders, such as an
 /// application's with another library name, use
-/// [`with_seeders`](crate::foundation::ApplicationBuilder::with_seeders). Two discovered seeders with
-/// one name, or two defaults, stop the application from starting.
+/// [`with_seeders`](crate::foundation::ApplicationBuilder::with_seeders). The application fails to
+/// start when two discovered seeders share a name, or when two are marked `default`.
 pub use laravel_rust_database_macros::seeder;
 #[doc(hidden)]
 pub use serde::Serialize as __Serialize;
@@ -523,7 +552,11 @@ struct Registry {
 /// use laravel::db;
 ///
 /// let manager = db::manager();
-/// manager.add_connection("reporting", ConnectionConfig::new("postgres://reports@10.0.0.5/reporting"));
+///
+/// manager.add_connection(
+///     "reporting",
+///     ConnectionConfig::new("postgres://reports@10.0.0.5/reporting"),
+/// );
 ///
 /// let reporting = manager.connection("reporting")?;
 /// # Ok(()) }
@@ -538,8 +571,10 @@ pub struct DatabaseManager {
 }
 
 impl DatabaseManager {
-    /// Build a manager from the database configuration. Relative SQLite paths resolve against
-    /// `base_path`. URLs aren't parsed and no pool is created until a connection is used.
+    /// Build a manager from the database configuration.
+    ///
+    /// Relative SQLite paths resolve against `base_path`. The manager doesn't parse a connection's
+    /// URL or create its pools until the connection is first used.
     pub fn new(config: &DatabaseConfig, base_path: impl Into<PathBuf>) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -564,9 +599,9 @@ impl DatabaseManager {
     /// Register a connection under `name`, replacing any connection already registered there.
     ///
     /// Handles to a replaced connection keep its old configuration and pools, and the pools close
-    /// once no handle, query, or transaction uses them. A transaction open on the name keeps the
-    /// queries of both old and new handles. You may call this in boot hooks, in `booted`
-    /// callbacks, and during requests.
+    /// once no handle, query, or transaction uses them. Queries through both old and new handles
+    /// still join a transaction that's open on the name. You may call this method in boot hooks, in
+    /// `booted` callbacks, and during requests.
     pub fn add_connection(&self, name: impl Into<String>, config: ConnectionConfig) {
         let name = name.into();
         let mode = self.mode(&name);
@@ -703,8 +738,8 @@ impl DatabaseManager {
     /// Create a connection that isn't registered under any name. Its [`name`](AnyConnection::name)
     /// is `on-demand`.
     ///
-    /// Creating it opens nothing. Keep the handle to reuse its pools, which close when the last
-    /// handle drops.
+    /// Creating the handle doesn't open a database connection. Keep the handle to reuse its pools,
+    /// which close when the last handle drops.
     ///
     /// # Errors
     ///
@@ -720,11 +755,13 @@ impl DatabaseManager {
             .map_or(Mode::Configured, |refresh| refresh.mode(name))
     }
 
-    /// Close the connection's reader and writer pools. Existing handles open new pools on their next
-    /// query, and connections already checked out, such as an open transaction's, may finish.
+    /// Close the reader and writer pools of the connection registered under `name`.
     ///
-    /// Read routing state stays as it was, such as sticky writes and
-    /// [`use_write_connection_when_reading`](AnyConnection::use_write_connection_when_reading). An unregistered name does nothing.
+    /// Existing handles open new pools on their next query, and connections already checked out,
+    /// such as an open transaction's, may finish. Read routing state doesn't change, including
+    /// sticky writes and
+    /// [`use_write_connection_when_reading`](AnyConnection::use_write_connection_when_reading). An
+    /// unregistered name does nothing.
     pub fn disconnect(&self, name: &str) {
         if let Ok(entry) = self.entry(name) {
             entry.disconnect();
@@ -735,7 +772,7 @@ impl DatabaseManager {
     ///
     /// Existing handles and transactions keep the old pools, which close once nothing uses them.
     /// Call [`disconnect`](Self::disconnect) first to close the old pools right away. Read routing
-    /// state stays as it was. An unregistered name does nothing.
+    /// state doesn't change. An unregistered name does nothing.
     pub fn purge(&self, name: &str) {
         let mode = self.mode(name);
         let old = {
@@ -760,8 +797,8 @@ impl DatabaseManager {
         drop(old);
     }
 
-    /// Close every pool this manager opened, for good, and return a future that resolves once the
-    /// connections checked out of them are returned.
+    /// Close every pool this manager opened, permanently, and return a future that resolves once
+    /// every connection checked out of them is returned.
     ///
     /// Closing starts when you call this method, even if you drop the future. Open transactions may
     /// finish, but no handle can acquire a connection afterward. Shutdown also closes pools that
@@ -845,9 +882,12 @@ pub fn __query_default_connection() -> neutral::AnyQuery<'static> {
 /// let reporting = db::connection("reporting")?;
 /// let month = "2026-10";
 ///
-/// let totals = db::query!(reporting, "SELECT region, SUM(total) FROM sales WHERE month = {month} GROUP BY region")
-///     .select()
-///     .await?;
+/// let totals = db::query!(
+///     reporting,
+///     "SELECT region, SUM(total) FROM sales WHERE month = {month} GROUP BY region"
+/// )
+/// .select()
+/// .await?;
 /// # Ok(()) }
 /// ```
 ///
@@ -1039,9 +1079,9 @@ where
 
 /// Call `callback` after each successful query on every connection.
 ///
-/// The callback receives the query's [`QueryInfo`]. Binding values stay hidden unless the query
-/// bound them with `bind_visible`. Register listeners once, such as in a `booted` callback. Native
-/// `SQLx` queries skip listeners.
+/// The callback receives the query's [`QueryInfo`], which hides each bound value unless the query
+/// bound it with `bind_visible`. Register listeners once, such as in a `booted` callback.
+/// Listeners don't see native `SQLx` queries.
 ///
 /// ```no_run
 /// laravel::db::listen(|query| {
@@ -1057,10 +1097,11 @@ pub fn listen(callback: impl Fn(&QueryInfo) + Send + Sync + 'static) {
     manager().listen(callback);
 }
 
-/// Run `future` with `name` as its default connection, for every query inside it, including the
-/// query builder's and models'.
+/// Run `future` with `name` as its default connection.
 ///
-/// See [`DatabaseManager::using_connection`] for which tasks inherit the override.
+/// Every query inside `future` that doesn't name a connection uses `name`, including queries from
+/// the query builder and models. To learn which tasks inherit the override, see
+/// [`DatabaseManager::using_connection`].
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {

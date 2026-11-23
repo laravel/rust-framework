@@ -7,8 +7,10 @@ use crate::error::ErrorInternals as _;
 use super::{Backend, Connection, DatabaseManager, Driver, Entry};
 use crate::time::ExactDuration;
 
-/// One bound value as a query listener sees it: its Rust type, and its value only when the query
-/// bound it with `bind_visible`.
+/// A bound value as query listeners see it.
+///
+/// A listener always sees the value's Rust type. It sees the value itself only when the query bound
+/// it with `bind_visible`.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Binding {
@@ -18,8 +20,9 @@ pub struct Binding {
     pub value: Option<String>,
 }
 
-/// What a query listener receives about a query that ran. A failed query's [`QueryError`] carries
-/// it too.
+/// Details about a query that ran, which query listeners receive.
+///
+/// A failed query's [`QueryError`] holds these details too.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct QueryInfo {
@@ -31,8 +34,8 @@ pub struct QueryInfo {
     pub sql: String,
     /// The bound values, in placeholder order.
     pub bindings: Vec<Binding>,
-    /// Whether the method that ran the query reads, such as `select`. A read may still have run on
-    /// the writer, inside a transaction or after a sticky write.
+    /// Whether a read method, such as `select`, ran the query. A read may still have run on the
+    /// writer, such as inside a transaction or after a sticky write.
     pub read: bool,
     /// Whether the query joined a transaction open on its connection without going through `tx`.
     pub joined_transaction: bool,
@@ -67,16 +70,18 @@ impl QueryInfo {
     }
 }
 
-/// A failed query: the database's reason, and the query that failed. Its message leads with the
-/// reason, followed by the connection, the driver, and the SQL with its placeholders:
+/// The context of a failed query: the database's reason and the query that failed.
+///
+/// The error's message starts with the reason, followed by the connection, the driver, and the SQL
+/// with its placeholders:
 ///
 /// ```text
 /// no such table: posts (Connection: primary, Driver: SQLite, SQL: SELECT * FROM posts)
 /// ```
 ///
-/// A failed query's error is still a [`sqlx::Error`](super::sqlx::Error) for
-/// [`Error::is`](crate::Error::is), and [`Error::downcast_ref`](crate::Error::downcast_ref) finds
-/// this context:
+/// [`Error::is`](crate::Error::is) still reports a failed query's error as a
+/// [`sqlx::Error`](super::sqlx::Error). To read the failed query, call
+/// [`Error::downcast_ref`](crate::Error::downcast_ref) with `QueryError`:
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
@@ -200,8 +205,11 @@ impl DatabaseManager {
         self.diagnostics.listen(callback);
     }
 
-    /// Call `callback` before every query on every connection, before it acquires a pooled connection.
-    /// Returning an error stops the query and returns that error. Native `SQLx` queries skip it.
+    /// Call `callback` before every query on every connection runs, before the query acquires a
+    /// pooled connection.
+    ///
+    /// Returning an error stops the query, and the query returns that error. Native `SQLx` queries
+    /// don't call `callback`.
     pub fn before_executing(&self, callback: impl Fn(&QueryInfo) -> Result<()> + Send + Sync + 'static) {
         self.diagnostics.before(callback);
     }

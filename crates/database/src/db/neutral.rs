@@ -1,4 +1,5 @@
-//! Runtime driver selection over the existing managed connections.
+//! Connections, queries, rows, and transactions that choose their backend at run time from the
+//! connection's configuration.
 
 macro_rules! dispatch {
     ($receiver:expr, $kind:ident, $value:ident => $expression:expr) => {
@@ -116,8 +117,11 @@ impl Driver {
 /// # async fn example() -> laravel::Result<()> {
 /// let connection = laravel::db::default_connection()?;
 /// let email = "taylor@example.com";
+///
 /// let user = laravel::db::query!(connection, "SELECT email FROM users WHERE email = {email}")
-///     .select_one().await?;
+///     .select_one()
+///     .await?;
+///
 /// if let Some(user) = user {
 ///     let email: String = user.try_get("email")?;
 /// }
@@ -250,6 +254,7 @@ impl AnyConnection {
     /// db::connection("reporting")?
     ///     .transaction(async |tx| {
     ///         db::query!(tx, "DELETE FROM daily_totals WHERE day < '2026-01-01'").delete().await?;
+    ///
     ///         Ok(())
     ///     })
     ///     .await?;
@@ -269,8 +274,10 @@ impl AnyConnection {
     }
 
     /// Run `callback` in a transaction, and run it again from the start when the database cancels
-    /// the transaction for a deadlock or serialization failure. `attempts` counts the first attempt.
-    /// See [`Connection::transaction_with_attempts`] for the errors that retry.
+    /// the transaction for a deadlock or serialization failure.
+    ///
+    /// `attempts` counts the first attempt. To learn which errors retry, see
+    /// [`Connection::transaction_with_attempts`].
     ///
     /// # Errors
     ///

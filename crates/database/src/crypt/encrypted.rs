@@ -17,10 +17,10 @@ use crate::model::FillValue;
 /// A column that the database stores encrypted with the application's key, such as a user's token
 /// for another service.
 ///
-/// An `Encrypted<String>` stores its text, and an `Encrypted<Vec<T>>`, an `Encrypted` map, or an
-/// `Encrypted` struct that derives [`db::Json`](derive@crate::db::Json) stores its JSON, each encrypted
-/// as [`encrypt_string`](super::encrypt_string) encrypts it. Store
-/// the column as text. Wrap the field in `Option` when the column is nullable: NULL stays NULL.
+/// An `Encrypted<String>` encrypts its text. An `Encrypted<Vec<T>>`, an `Encrypted` map, or an
+/// `Encrypted` struct that derives [`db::Json`](derive@crate::db::Json) encrypts its JSON. Both
+/// produce the same format as [`encrypt_string`](super::encrypt_string). Store the column as text,
+/// and wrap the field in `Option` when the column is nullable, so NULL stays NULL.
 ///
 /// ```no_run
 /// use laravel::crypt::Encrypted;
@@ -42,26 +42,30 @@ use crate::model::FillValue;
 ///     let token: &str = token;
 ///     // Call GitHub with the token...
 /// }
+///
 /// let remaining = user.recovery_codes.len();
 /// # Ok(()) }
 /// ```
 ///
-/// Loading a model decrypts the column, trying the current key, then each key in
-/// `APP_PREVIOUS_KEYS`, so the model holds the plain value and derefs to it. A value that no key
-/// decrypts fails the query with an error that names the column. A create or an update takes the
-/// plain value and encrypts it with the current key. An update that sets the value the column
-/// already holds leaves it alone, unless a previous key encrypted it, so setting it again moves it
-/// to the current key. [`uses_previous_key`](Self::uses_previous_key) finds those values.
+/// Loading a model decrypts the column with the current key, then with each key in
+/// `APP_PREVIOUS_KEYS`, so the field holds the plain value and dereferences to it. When no key
+/// decrypts a value, the query fails with an error that names the column. A create or an update
+/// takes the plain value and encrypts it with the current key.
 ///
-/// Its debug output is `Encrypted([redacted])`, and it implements neither `Serialize` nor
-/// `Display`, so a model can't put the value in a JSON response or a log line by accident.
+/// An update that sets the value the column already holds doesn't write the column, unless a
+/// previous key encrypted it. In that case, the update encrypts the value again with the current
+/// key. [`uses_previous_key`](Self::uses_previous_key) tells you whether a value needs this.
+///
+/// The debug output of an `Encrypted` is `Encrypted([redacted])`, and it implements neither
+/// `Serialize` nor `Display`, so a model can't put the value in a JSON response or a log line by
+/// accident. `#[model]` requires `#[serde(skip)]` on the field. Two `Encrypted` values are equal
+/// when their plain values are equal.
+///
 /// Encrypting and decrypting use the application's encrypter, so loading or writing the column
-/// outside the application panics, as [`Context`] describes.
-/// `#[model]` requires `#[serde(skip)]` on the field. Two values are equal when their plain values
-/// are.
+/// outside an application context panics, as [`Context`] describes.
 ///
-/// Each encryption gives a different ciphertext, so the database can't compare an encrypted
-/// column with a value. Its typed column only checks for NULL:
+/// Each encryption produces a different ciphertext, so the database can't compare an encrypted
+/// column with a value. The field's typed column only checks for NULL:
 ///
 /// ```compile_fail
 /// # use laravel::crypt::Encrypted;
@@ -90,14 +94,15 @@ impl<T: Encryptable> Encrypted<T> {
 }
 
 impl<T> Encrypted<T> {
-    /// The plain value.
+    /// Return the plain value.
     #[must_use]
     pub fn into_inner(self) -> T {
         self.value
     }
 
-    /// Whether one of the keys in `APP_PREVIOUS_KEYS` encrypted the value, rather than the current
-    /// key. Setting the value again in an update encrypts it with the current key.
+    /// Return whether a key in `APP_PREVIOUS_KEYS` encrypted the value, instead of the current key.
+    ///
+    /// Setting the value again in an update encrypts it with the current key.
     #[must_use]
     pub const fn uses_previous_key(&self) -> bool {
         self.previous_key
@@ -126,9 +131,11 @@ impl<T: PartialEq> PartialEq for Encrypted<T> {
 
 impl<T: Eq> Eq for Encrypted<T> {}
 
-/// A plain value that an [`Encrypted`] column holds: a `String`, stored as its text, or a value
-/// stored as JSON: a `Vec`, a `HashMap` or `BTreeMap`, a `serde_json::Value`, a social login
-/// [`Token`](crate::auth::social::Token), or a type that derives [`db::Json`](derive@crate::db::Json).
+/// A plain value that an [`Encrypted`] column can hold.
+///
+/// A `String` is encrypted as its text. A `Vec`, a `HashMap` or `BTreeMap`, a `serde_json::Value`,
+/// a social login [`Token`](crate::auth::social::Token), and a type that derives
+/// [`db::Json`](derive@crate::db::Json) are encrypted as JSON.
 #[diagnostic::on_unimplemented(
     message = "an `Encrypted` column can't hold a `{Self}`",
     label = "expected `String`, a list, a map, or a `db::Json` type",
