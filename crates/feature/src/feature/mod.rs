@@ -30,8 +30,10 @@ pub use self::middleware::{__RequestScope, EnsureFeatureIsActive, ShareFeatures}
 use self::store::Store;
 pub use self::store::{Drivers, FeatureStore, StoredValues};
 
-/// Make a function a feature. The function decides the feature's first value for a scope, and
-/// becomes a unit struct of the same name that the [`feature`](self) functions take:
+/// Make a function a feature flag.
+///
+/// The function decides the feature's first value for a scope. The attribute turns it into a unit
+/// struct of the same name, which the [`feature`](self) functions take:
 ///
 /// ```no_run,standalone_crate
 /// use laravel::feature::flag;
@@ -82,31 +84,31 @@ pub use self::store::{Drivers, FeatureStore, StoredValues};
 ///
 /// The first parameter decides the feature's scope:
 ///
-/// - `&User` checks the feature for a user. A guest has it inactive, and neither the function
-///   nor its `before` hook runs for guests.
-/// - `Option<&User>` runs for guests too, with `None`. Every guest shares one value.
+/// - `&User` checks the feature for a user. The feature is inactive for guests, and neither the
+///   function nor its `before` hook runs for them.
+/// - `Option<&User>` also runs for guests, with `None`, and every guest shares one value.
 /// - Without a scope parameter, the feature has one value for the whole application.
 ///
 /// The other parameters are [`Inject<T>`](crate::container::Inject) services and
-/// [`Section<T>`](struct@crate::config::Section) config sections, in any order. They're resolved only
-/// when the function runs, so a check that finds a stored value doesn't resolve them, and a
-/// stored value doesn't change when the config does.
+/// [`Section<T>`](struct@crate::config::Section) config sections, in any order. Laravel resolves
+/// them only when the function runs. A check that finds a stored value doesn't resolve them, and a
+/// stored value doesn't change when the config changes.
 ///
-/// The function returns `bool`, or `Option<T>` for a rich value, where `None` is inactive. It may
-/// return a `laravel::Result` of either, and may be async. Rich values are stored as JSON, so
-/// `T` implements `Serialize`, `Deserialize`, and `Clone`.
+/// The function returns `bool`, or `Option<T>` for a rich value, where `None` means inactive. It
+/// may also return a `laravel::Result` of either, and it may be async. The store keeps rich values
+/// as JSON, so `T` must implement `Serialize`, `Deserialize`, and `Clone`.
 ///
-/// `name = ".."` sets the stored name, which defaults to the function's name. Keep it stable,
-/// since renaming it orphans every stored value. The application fails to boot when two features
-/// share a name.
+/// `name = ".."` sets the stored name, which defaults to the function's name. Keep the name
+/// stable, because renaming it orphans every stored value. The application fails to boot when two
+/// features share a name.
 ///
-/// `before = function` runs on every check, before the stored value is read. It takes the
-/// feature's scope parameter, or no parameters for an application-wide feature, and returns an
-/// `Option` of the feature's value. `Some` wins over the stored value without replacing it, and
-/// `None` lets the stored value decide. To follow config on every check, read it in the hook, as
-/// `maintenance_from_config` does.
+/// `before = function` names a hook that runs on every check, before Laravel reads the stored
+/// value. The hook takes the feature's scope parameter, or no parameters for an application-wide
+/// feature, and returns an `Option` of the feature's value. `Some` takes priority over the stored
+/// value without replacing it, and `None` lets the stored value decide. To follow config on every
+/// check, read the config in the hook, as `maintenance_from_config` does.
 ///
-/// A feature checks one scope type, so checking it for another doesn't compile:
+/// A feature checks one scope type, so checking it for another type doesn't compile:
 ///
 /// ```compile_fail,E0271
 /// use laravel::feature::{flag, HasFeatures, ScopeKey};
@@ -141,7 +143,7 @@ pub use self::store::{Drivers, FeatureStore, StoredValues};
 /// }
 /// ```
 ///
-/// Only the scope is borrowed. A parameter after it that isn't `Inject<T>` or `Section<T>`
+/// Only the scope is borrowed. A parameter after the scope that isn't `Inject<T>` or `Section<T>`
 /// doesn't compile:
 ///
 /// ```compile_fail,E0277
@@ -158,16 +160,18 @@ pub use self::store::{Drivers, FeatureStore, StoredValues};
 pub use laravel_rust_macros::flag;
 
 /// A feature flag, which [`#[flag]`](macro@flag) implements for the unit struct it makes from a
-/// function. Don't implement it yourself, because its hidden methods belong to the attribute.
+/// function.
+///
+/// Don't implement this trait yourself, because its hidden methods belong to the attribute.
 pub trait Feature: Copy + Send + Sync + 'static {
     /// The stored name, which is the function's name unless `#[flag(name = "..")]` sets another.
     const NAME: &'static str;
 
-    /// What the feature is checked for. It's the type the function borrows, or [`Global`] when the
+    /// The type the feature is checked for: the type the function borrows, or [`Global`] when the
     /// function takes no scope.
     type Scope: HasFeatures;
 
-    /// What the feature resolves to, which is `bool`, or `Option<T>` for a rich value.
+    /// The type the feature resolves to: `bool`, or `Option<T>` for a rich value.
     type Value: Value;
 
     /// What the function receives for a scope: `&Scope`, `Option<&Scope>`, or `()`.
@@ -188,9 +192,9 @@ pub trait Feature: Copy + Send + Sync + 'static {
 
 /// A feature's value, which is `bool`, or `Option<T>` for a rich value such as a button color.
 ///
-/// `false` and `None` are inactive, and the store keeps both as JSON `false`. `Some(value)` is
-/// stored as the value's JSON. A stored value that no longer decodes, such as an enum variant
-/// you removed, is resolved again and replaced.
+/// `false` and `None` are inactive, and the store keeps both as JSON `false`. The store keeps
+/// `Some(value)` as the value's JSON. When a stored value no longer decodes, such as an enum
+/// variant you removed, Laravel resolves the feature again and replaces the stored value.
 #[diagnostic::on_unimplemented(
     message = "a feature can't return `{Self}`",
     note = "return `bool`, `Option<T>` for a rich value, or a `laravel::Result` of either"
@@ -418,11 +422,11 @@ where
     type Scope = F::Scope;
 }
 
-/// A type that features are checked for, such as a user or a team. Check and change its features
-/// through [`features`](Self::features).
+/// A type that features are checked for, such as a user or a team.
 ///
-/// Every [`Authenticatable`] user has features, keyed by the type's name and the user's ID, as
-/// `User|42`. Implement it for other scopes:
+/// Check and change a scope's features through [`features`](Self::features). Every
+/// [`Authenticatable`] user has features, keyed by the type's name and the user's ID, as `User|42`.
+/// Implement this trait for other scopes:
 ///
 /// ```no_run
 /// use laravel::feature::{HasFeatures, ScopeKey};
@@ -438,15 +442,17 @@ where
 /// }
 /// ```
 ///
-/// [`Global`] is the scope of application-wide features. The prelude imports this trait, for
-/// `features`.
+/// [`Global`] is the scope of application-wide features. The prelude imports this trait, so
+/// `features` is available without an import.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` doesn't have features",
     note = "implement `laravel::feature::HasFeatures` for `{Self}`, with its `feature_key`"
 )]
 pub trait HasFeatures: Sized + Send + Sync + 'static {
-    /// The key the store keeps this scope's values under. Keep it stable across deploys, since
-    /// changing it orphans every stored value of the type.
+    /// The key the store keeps this scope's values under.
+    ///
+    /// Keep the key stable across deploys, because changing it orphans every stored value of the
+    /// type.
     fn feature_key(&self) -> ScopeKey;
 
     /// Check and change features for this scope.
@@ -473,7 +479,7 @@ pub trait HasFeatures: Sized + Send + Sync + 'static {
 impl<U: Authenticatable> HasFeatures for U {
     /// # Panics
     ///
-    /// Panics when the user's ID doesn't serialize to JSON.
+    /// Panics if the user's ID doesn't serialize to JSON.
     fn feature_key(&self) -> ScopeKey {
         let id = crate::auth::id_string(&self.auth_id())
             .unwrap_or_else(|error| panic!("the user's ID doesn't serialize: {error}"));
@@ -482,9 +488,11 @@ impl<U: Authenticatable> HasFeatures for U {
     }
 }
 
-/// The scope of application-wide features: the ones whose function takes no scope, such as
-/// `fn maintenance_banner() -> bool`. The free functions, such as [`active`], check them, so
-/// you name this type only to ask whether a flag is application-wide.
+/// The scope of application-wide features, whose function takes no scope.
+///
+/// For example, `fn maintenance_banner() -> bool` is an application-wide feature. The free
+/// functions, such as [`active`], check these features, so you name this type only to ask whether
+/// a flag is application-wide.
 ///
 /// ```
 /// use laravel::feature::{self, Global, flag};
@@ -534,8 +542,9 @@ impl __ApplicationWide for Global {
 pub struct ScopeKey(String);
 
 impl ScopeKey {
-    /// The key of the `kind` value with this ID. Use a short kind that stays stable, such as the
-    /// type's name, rather than a Rust path.
+    /// Create the key for the `kind` value with this ID.
+    ///
+    /// Use a short kind that stays stable, such as the type's name, rather than a Rust path.
     ///
     /// ```
     /// use laravel::feature::ScopeKey;
@@ -550,7 +559,7 @@ impl ScopeKey {
         Self("__laravel_null".to_owned())
     }
 
-    /// The key as stored.
+    /// The key as the store keeps it.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -563,7 +572,8 @@ impl fmt::Display for ScopeKey {
     }
 }
 
-/// Whether the application-wide feature is active, meaning `true`, or `Some` for a rich value.
+/// Whether the application-wide feature is active, meaning its value is `true`, or `Some` for a
+/// rich value.
 ///
 /// ```no_run,standalone_crate
 /// # use laravel::feature::{self, flag};
@@ -575,7 +585,8 @@ impl fmt::Display for ScopeKey {
 /// # Ok(()) }
 /// ```
 ///
-/// Check a feature of another scope through the scope, as `user.features().active(new_api)`:
+/// Check a feature of another scope through the scope, as in `user.features().active(new_api)`.
+/// Passing a scoped feature to this function doesn't compile:
 ///
 /// ```compile_fail,E0277
 /// # use laravel::feature::{self, flag, HasFeatures, ScopeKey};
@@ -593,11 +604,12 @@ impl fmt::Display for ScopeKey {
 ///
 /// # Errors
 ///
-/// Fails when the store or the feature's function fails, or for an [`AnyFlag`] that doesn't fit.
+/// Returns an error if the store or the feature's function fails, or if an [`AnyFlag`] doesn't
+/// fit.
 ///
 /// # Panics
 ///
-/// Panics outside the application.
+/// Panics if called outside an application context.
 pub async fn active<F>(feature: F) -> Result<bool>
 where
     F: __Global + __For<<F as __Global>::Scope>,
@@ -605,16 +617,17 @@ where
     F::Scope::SCOPE.features().active(feature).await
 }
 
-/// The application-wide feature's value, which is `bool`, or `Option<T>` for a rich value. For
-/// an [`AnyFlag`], it's the value's JSON, and `false` when inactive.
+/// The application-wide feature's value, which is `bool`, or `Option<T>` for a rich value.
+///
+/// For an [`AnyFlag`], the value is JSON, and `false` when the feature is inactive.
 ///
 /// # Errors
 ///
-/// Fails as [`active`] does.
+/// Returns the same errors as [`active`].
 ///
 /// # Panics
 ///
-/// Panics outside the application.
+/// Panics if called outside an application context.
 pub async fn value<F>(feature: F) -> Result<F::Value>
 where
     F: __Global + __For<<F as __Global>::Scope>,
@@ -626,11 +639,11 @@ where
 ///
 /// # Errors
 ///
-/// Fails when the store fails, or for an [`AnyFlag`] that doesn't fit.
+/// Returns an error if the store fails, or if an [`AnyFlag`] doesn't fit.
 ///
 /// # Panics
 ///
-/// Panics outside the application.
+/// Panics if called outside an application context.
 pub async fn activate<F>(feature: F) -> Result<()>
 where
     F: __Global + __For<<F as __Global>::Scope> + __Activate,
@@ -650,11 +663,12 @@ where
 ///
 /// # Errors
 ///
-/// Fails when the value doesn't serialize or the store fails, or for an [`AnyFlag`] that doesn't fit.
+/// Returns an error if the value doesn't serialize, if the store fails, or if an [`AnyFlag`]
+/// doesn't fit.
 ///
 /// # Panics
 ///
-/// Panics outside the application.
+/// Panics if called outside an application context.
 pub async fn activate_with<F, T>(feature: F, value: T) -> Result<()>
 where
     F: __Global + __For<<F as __Global>::Scope> + __ActivateWith<T>,
@@ -666,11 +680,11 @@ where
 ///
 /// # Errors
 ///
-/// Fails when the store fails, or for an [`AnyFlag`] that doesn't fit.
+/// Returns an error if the store fails, or if an [`AnyFlag`] doesn't fit.
 ///
 /// # Panics
 ///
-/// Panics outside the application.
+/// Panics if called outside an application context.
 pub async fn deactivate<F>(feature: F) -> Result<()>
 where
     F: __Global + __For<<F as __Global>::Scope>,
@@ -682,11 +696,11 @@ where
 ///
 /// # Errors
 ///
-/// Fails when the store fails, or for an [`AnyFlag`] that doesn't fit.
+/// Returns an error if the store fails, or if an [`AnyFlag`] doesn't fit.
 ///
 /// # Panics
 ///
-/// Panics outside the application.
+/// Panics if called outside an application context.
 pub async fn forget<F>(feature: F) -> Result<()>
 where
     F: __Global + __For<<F as __Global>::Scope>,
@@ -694,23 +708,26 @@ where
     F::Scope::SCOPE.features().forget(feature).await
 }
 
-/// The value of every application-wide feature, keyed by stored name, as JSON. Inactive values
-/// are `false`. A scope's [`Features::all`] lists that scope's features.
+/// The value of every application-wide feature as JSON, keyed by stored name.
+///
+/// Inactive values are `false`. To list a scope's features, use that scope's [`Features::all`].
 ///
 /// # Errors
 ///
-/// Fails as [`active`] does, for any of the features.
+/// Returns the same errors as [`active`], for any of the features.
 ///
 /// # Panics
 ///
-/// Panics outside the application.
+/// Panics if called outside an application context.
 pub async fn all() -> Result<serde_json::Map<String, serde_json::Value>> {
     Global.features().all().await
 }
 
-/// Features for a visitor who isn't logged in, of the scope type `S`. A feature that takes
-/// `Option<&User>` runs for guests with `None`, and every guest shares its value. A feature that
-/// takes `&User` is inactive for guests, and changing it for one fails.
+/// Features of the scope type `S` for a visitor who isn't logged in.
+///
+/// A feature that takes `Option<&User>` runs for guests with `None`, and every guest shares its
+/// value. A feature that takes `&User` is inactive for guests, and changing it for a guest returns
+/// an error.
 ///
 /// ```no_run,standalone_crate
 /// # use laravel::feature::{self, flag, HasFeatures, ScopeKey};
@@ -724,6 +741,7 @@ pub async fn all() -> Result<serde_json::Map<String, serde_json::Value>> {
 ///     Some(user) => user.features(),
 ///     None => feature::guest::<User>(),
 /// };
+///
 /// let banner = features.active(holiday_banner).await?;
 /// # Ok(()) }
 /// ```
@@ -732,9 +750,10 @@ pub fn guest<S: HasFeatures>() -> Features<'static, S> {
     Features { scope: None }
 }
 
-/// Read the feature's values for many scopes with one store query, and resolve the missing ones,
-/// so later checks for those scopes in this context don't query. Scopes this context already
-/// checked keep their values.
+/// Read the feature's values for many scopes with one store query, and resolve the missing ones.
+///
+/// Later checks for those scopes in the same context don't query the store. Scopes that this
+/// context already checked keep their values.
 ///
 /// ```no_run,standalone_crate
 /// # use laravel::feature::{self, flag, HasFeatures, ScopeKey};
@@ -755,26 +774,30 @@ pub fn guest<S: HasFeatures>() -> Features<'static, S> {
 ///
 /// # Errors
 ///
-/// Fails when the store or the feature's function fails.
+/// Returns an error if the store or the feature's function fails.
 ///
 /// # Panics
 ///
-/// Panics outside the application.
+/// Panics if called outside an application context.
 pub async fn load<'s, F: Feature>(feature: F, scopes: impl IntoIterator<Item = &'s F::Scope>) -> Result<()> {
     let _ = feature;
 
     check::load::<F>(scopes).await
 }
 
-/// Change a feature's stored values for every scope at once, as
-/// `feature::everyone().forget(new_api)`. See [`Everyone`].
+/// Change a feature's stored values for every scope at once, as in
+/// `feature::everyone().forget(new_api)`.
+///
+/// [`Everyone`] lists the changes you may make.
 pub fn everyone() -> Everyone {
     Everyone(())
 }
 
 /// Make every check of the feature return this value, for every scope, for the rest of the
-/// application's life, without reading or writing the store. Meant for tests, where each test
-/// gets an application of its own.
+/// application's life.
+///
+/// The fake doesn't read or write the store. Use it in tests, where each test gets an application
+/// of its own.
 ///
 /// ```no_run,standalone_crate
 /// # use laravel::feature::{self, flag};
@@ -786,7 +809,7 @@ pub fn everyone() -> Everyone {
 ///
 /// # Panics
 ///
-/// Panics outside the application, or when the value doesn't serialize.
+/// Panics if called outside an application context, or if the value doesn't serialize.
 #[track_caller]
 #[expect(
     clippy::needless_pass_by_value,
@@ -803,8 +826,10 @@ pub fn fake<F: Feature>(feature: F, value: F::Value) {
 }
 
 /// Make every check of the feature return what the closure returns, for the rest of the
-/// application's life, so a test gives scopes different values. The closure takes what the
-/// feature's function takes, such as `&User`, and returns the feature's value:
+/// application's life.
+///
+/// Use it when a test gives scopes different values. The closure takes what the feature's
+/// function takes, such as `&User`, and returns the feature's value:
 ///
 /// ```no_run,standalone_crate
 /// # use laravel::feature::{self, flag};
@@ -818,13 +843,13 @@ pub fn fake<F: Feature>(feature: F, value: F::Value) {
 /// # }
 /// ```
 ///
-/// The closure runs on every check, as the feature's `before` hook does, and nothing is stored.
-/// Like the function, it doesn't run for a guest when the feature takes `&User`, so the feature is
-/// inactive for guests.
+/// The closure runs on every check, as the feature's `before` hook does, and the store keeps
+/// nothing. As with the feature's function, the closure doesn't run for a guest when the feature
+/// takes `&User`, so the feature is inactive for guests.
 ///
 /// # Panics
 ///
-/// Panics outside the application.
+/// Panics if called outside an application context.
 #[track_caller]
 pub fn fake_using<F: Feature>(feature: F, using: impl for<'a> Fn(F::__Input<'a>) -> F::Value + Send + Sync + 'static) {
     let _ = feature;
@@ -835,8 +860,9 @@ pub fn fake_using<F: Feature>(feature: F, using: impl for<'a> Fn(F::__Input<'a>)
         .insert(F::NAME, check::Fake::Using(std::sync::Arc::new(using)));
 }
 
-/// Features for one scope, from [`HasFeatures::features`], or for a guest, from [`guest`]. Each
-/// method takes a feature of the scope's type, which the compiler checks, or an [`AnyFlag`],
+/// The features of one scope, from [`HasFeatures::features`], or of a guest, from [`guest`].
+///
+/// Each method takes a feature of the scope's type, which the compiler checks, or an [`AnyFlag`],
 /// whose scope type the method checks when it runs.
 #[derive(Debug, Clone, Copy)]
 pub struct Features<'a, S> {
@@ -844,29 +870,32 @@ pub struct Features<'a, S> {
 }
 
 impl<S: HasFeatures> Features<'_, S> {
-    /// Whether the feature is active for this scope, meaning `true`, or `Some` for a rich value.
+    /// Whether the feature is active for this scope, meaning its value is `true`, or `Some` for a
+    /// rich value.
     ///
     /// # Errors
     ///
-    /// Fails when the store or the feature's function fails, or for an [`AnyFlag`] that doesn't fit.
+    /// Returns an error if the store or the feature's function fails, or if an [`AnyFlag`] doesn't
+    /// fit.
     ///
     /// # Panics
     ///
-    /// Panics outside the application.
+    /// Panics if called outside an application context.
     pub async fn active<F: __For<S>>(&self, feature: F) -> Result<bool> {
         Ok(F::__is_active(&self.value(feature).await?))
     }
 
-    /// The feature's value for this scope, which is `bool`, or `Option<T>` for a rich value. For an
-    /// [`AnyFlag`], it's the value's JSON, and `false` when inactive.
+    /// The feature's value for this scope, which is `bool`, or `Option<T>` for a rich value.
+    ///
+    /// For an [`AnyFlag`], the value is JSON, and `false` when the feature is inactive.
     ///
     /// # Errors
     ///
-    /// Fails as [`active`](Self::active) does.
+    /// Returns the same errors as [`active`](Self::active).
     ///
     /// # Panics
     ///
-    /// Panics outside the application.
+    /// Panics if called outside an application context.
     pub async fn value<F: __For<S>>(&self, feature: F) -> Result<F::Value> {
         feature.__value(self.scope).await
     }
@@ -875,12 +904,12 @@ impl<S: HasFeatures> Features<'_, S> {
     ///
     /// # Errors
     ///
-    /// Fails when the store fails, or for a guest when the feature doesn't run for guests. Fails for
-    /// an [`AnyFlag`] that doesn't fit.
+    /// Returns an error if the store fails, if the scope is a guest and the feature doesn't run
+    /// for guests, or if an [`AnyFlag`] doesn't fit.
     ///
     /// # Panics
     ///
-    /// Panics outside the application.
+    /// Panics if called outside an application context.
     pub async fn activate<F: __For<S> + __Activate>(&self, feature: F) -> Result<()> {
         let value = feature.__active()?;
         feature.__write(self.scope, Some(value)).await
@@ -890,11 +919,12 @@ impl<S: HasFeatures> Features<'_, S> {
     ///
     /// # Errors
     ///
-    /// Fails as [`activate`](Self::activate) does, or when the value doesn't serialize.
+    /// Returns the same errors as [`activate`](Self::activate), or an error if the value doesn't
+    /// serialize.
     ///
     /// # Panics
     ///
-    /// Panics outside the application.
+    /// Panics if called outside an application context.
     pub async fn activate_with<F, T>(&self, feature: F, value: T) -> Result<()>
     where
         F: __For<S> + __ActivateWith<T>,
@@ -907,11 +937,11 @@ impl<S: HasFeatures> Features<'_, S> {
     ///
     /// # Errors
     ///
-    /// Fails as [`activate`](Self::activate) does.
+    /// Returns the same errors as [`activate`](Self::activate).
     ///
     /// # Panics
     ///
-    /// Panics outside the application.
+    /// Panics if called outside an application context.
     pub async fn deactivate<F: __For<S>>(&self, feature: F) -> Result<()> {
         feature.__write(self.scope, Some(F::__inactive())).await
     }
@@ -920,18 +950,20 @@ impl<S: HasFeatures> Features<'_, S> {
     ///
     /// # Errors
     ///
-    /// Fails as [`activate`](Self::activate) does.
+    /// Returns the same errors as [`activate`](Self::activate).
     ///
     /// # Panics
     ///
-    /// Panics outside the application.
+    /// Panics if called outside an application context.
     pub async fn forget<F: __For<S>>(&self, feature: F) -> Result<()> {
         feature.__write(self.scope, None).await
     }
 
-    /// The value of every feature of this scope's type, keyed by stored name, as JSON. Inactive
-    /// values are `false`. One store query reads the stored values. Share it with pages, such as
-    /// Inertia's shared props. [`ShareFeatures`] shares a user's features with templates.
+    /// The value of every feature of this scope's type as JSON, keyed by stored name.
+    ///
+    /// Inactive values are `false`, and one store query reads all the stored values. You may share
+    /// the map with pages, such as through Inertia's shared props. To share a user's features with
+    /// templates, use [`ShareFeatures`].
     ///
     /// ```no_run
     /// # #[derive(Clone, laravel::auth::Authenticatable)]
@@ -940,24 +972,27 @@ impl<S: HasFeatures> Features<'_, S> {
     ///
     /// # async fn example(user: User) -> laravel::Result<()> {
     /// let features = user.features().all().await?;
+    ///
     /// let new_api = features["new_api"] == true;
     /// # Ok(()) }
     /// ```
     ///
     /// # Errors
     ///
-    /// Fails as [`active`](Self::active) does, for any of the features.
+    /// Returns the same errors as [`active`](Self::active), for any of the features.
     ///
     /// # Panics
     ///
-    /// Panics outside the application.
+    /// Panics if called outside an application context.
     pub async fn all(&self) -> Result<serde_json::Map<String, serde_json::Value>> {
         all_for(self.scope).await
     }
 
-    /// The flag with this stored name: one the application defines, as [`find`] returns, or an
-    /// external flag that the [store](FeatureStore::defined_for) defines for this scope, such as a
-    /// feature flag service's. `None` when neither defines it.
+    /// Find the flag with this stored name.
+    ///
+    /// The flag is one the application defines, as [`find`] returns it, or an external flag that
+    /// the [store](FeatureStore::defined_for) defines for this scope, such as a feature flag
+    /// service's flag. Returns `None` if neither defines it.
     ///
     /// ```no_run
     /// # #[derive(Clone, laravel::auth::Authenticatable)]
@@ -973,11 +1008,11 @@ impl<S: HasFeatures> Features<'_, S> {
     ///
     /// # Errors
     ///
-    /// Fails when the store fails.
+    /// Returns an error if the store fails.
     ///
     /// # Panics
     ///
-    /// Panics outside the application.
+    /// Panics if called outside an application context.
     pub async fn find(&self, name: &str) -> Result<Option<AnyFlag>> {
         if let Some(flag) = find(name) {
             return Ok(Some(flag));
@@ -993,9 +1028,10 @@ impl<S: HasFeatures> Features<'_, S> {
     }
 }
 
-/// Changes to a feature's stored values for every scope, from [`everyone`]. Scopes without a
-/// stored value still resolve the feature on their next check, so change its function too when a
-/// rollout is final.
+/// Changes to a feature's stored values for every scope, from [`everyone`].
+///
+/// Scopes without a stored value still resolve the feature on their next check, so also change the
+/// feature's function when a rollout is final.
 #[derive(Debug)]
 pub struct Everyone(());
 
@@ -1004,11 +1040,11 @@ impl Everyone {
     ///
     /// # Errors
     ///
-    /// Fails when the store fails, or for an [`AnyFlag`] that doesn't fit.
+    /// Returns an error if the store fails, or if an [`AnyFlag`] doesn't fit.
     ///
     /// # Panics
     ///
-    /// Panics outside the application.
+    /// Panics if called outside an application context.
     pub async fn activate<F: __Activate>(&self, feature: F) -> Result<()> {
         let value = feature.__active()?;
         feature.__write_everyone(Some(value)).await
@@ -1018,11 +1054,12 @@ impl Everyone {
     ///
     /// # Errors
     ///
-    /// Fails when the value doesn't serialize or the store fails, or for an [`AnyFlag`] that doesn't fit.
+    /// Returns an error if the value doesn't serialize, if the store fails, or if an [`AnyFlag`]
+    /// doesn't fit.
     ///
     /// # Panics
     ///
-    /// Panics outside the application.
+    /// Panics if called outside an application context.
     pub async fn activate_with<F: __ActivateWith<T>, T>(&self, feature: F, value: T) -> Result<()> {
         let value = feature.__with(value)?;
         feature.__write_everyone(Some(value)).await
@@ -1032,11 +1069,11 @@ impl Everyone {
     ///
     /// # Errors
     ///
-    /// Fails when the store fails, or for an [`AnyFlag`] that doesn't fit.
+    /// Returns an error if the store fails, or if an [`AnyFlag`] doesn't fit.
     ///
     /// # Panics
     ///
-    /// Panics outside the application.
+    /// Panics if called outside an application context.
     pub async fn deactivate<F: __Flag>(&self, feature: F) -> Result<()> {
         feature.__write_everyone(Some(F::__inactive())).await
     }
@@ -1045,11 +1082,11 @@ impl Everyone {
     ///
     /// # Errors
     ///
-    /// Fails when the store fails, or for an [`AnyFlag`] that doesn't fit.
+    /// Returns an error if the store fails, or if an [`AnyFlag`] doesn't fit.
     ///
     /// # Panics
     ///
-    /// Panics outside the application.
+    /// Panics if called outside an application context.
     pub async fn forget<F: __Flag>(&self, feature: F) -> Result<()> {
         feature.__write_everyone(None).await
     }

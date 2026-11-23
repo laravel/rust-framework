@@ -46,8 +46,9 @@ enum Action {
 /// The tasks that service providers and the application register, in the order they register
 /// them.
 ///
-/// Each call adds a task, so you may schedule the same command twice with different options. A
-/// task runs every minute, alongside other tasks, unless you set otherwise. All times are UTC.
+/// Each call adds a new task, so you may schedule the same command twice with different options.
+/// A new task runs every minute, concurrently with other tasks, until you set its frequency or
+/// mark it [`blocking`](Task::blocking). The scheduler reads all times in UTC.
 #[derive(Default)]
 pub struct Schedule {
     pub(super) tasks: Vec<Task>,
@@ -68,9 +69,11 @@ pub struct Schedule {
 /// ```
 ///
 /// Laravel discovers these functions in the application's `app` library crate, so the
-/// application registers nothing. They run after every provider's tasks and before
-/// [`with_schedule`](crate::foundation::ApplicationBuilder::with_schedule) callbacks. Packages opt
-/// in with [`Registrar::discover`](crate::container::Registrar::discover).
+/// application doesn't register them. They run after every provider's tasks and before any
+/// [`with_schedule`](crate::foundation::ApplicationBuilder::with_schedule) callbacks. A package
+/// opts in to discovery with [`Registrar::discover`](crate::container::Registrar::discover).
+///
+/// The function must not be `async`:
 ///
 /// ```compile_fail
 /// #[laravel::schedule::tasks]
@@ -136,8 +139,8 @@ impl Schedule {
     /// Choose the cache store that holds the overlap locks of [`Task::without_overlapping`] and
     /// the claims of [`Task::on_one_runner`].
     ///
-    /// Defaults to the application's default cache store. Every server that runs the scheduler
-    /// must use the same shared store and cache prefix.
+    /// The scheduler uses the application's default cache store unless you choose another. Every
+    /// server that runs the scheduler must use the same shared store and cache prefix.
     ///
     /// ```
     /// laravel::Application::configure().with_schedule(|schedule, _| {
@@ -152,9 +155,9 @@ impl Schedule {
 
     /// Schedule an async callback.
     ///
-    /// The callback may take `Inject<T>` services and `Section<T>` config sections, and returns
-    /// `()` or `laravel::Result<()>`. It runs in the scheduler's process, so it can't write to a
-    /// task's output file.
+    /// The callback may take `Inject<T>` services and `Section<T>` config sections, and it returns
+    /// `()` or `laravel::Result<()>`. It runs in the scheduler's own process, so it can't write to
+    /// a task's output file.
     ///
     /// ```
     /// laravel::Application::configure().with_schedule(|schedule, _| {
@@ -162,8 +165,8 @@ impl Schedule {
     /// });
     /// ```
     ///
-    /// `schedule:list` shows a function by its path, and a closure by where
-    /// it's scheduled, such as `Closure at: src/console/mod.rs:12`.
+    /// `schedule:list` shows a function by its path and a closure by the place that schedules it,
+    /// such as `Closure at: src/console/mod.rs:12`.
     #[track_caller]
     pub fn call<H, Args>(&mut self, callback: H) -> &mut Task
     where
@@ -178,13 +181,15 @@ impl Schedule {
 
     /// Schedule one of the application's registered commands.
     ///
-    /// `schedule:run` runs the command in a new process of the application's binary, with
-    /// `--no-interaction`, in the base path. Tests run it in-process instead.
-    /// The command line splits into words as a POSIX shell would split them, without
-    /// environment expansion or command substitution. The first word names the command and
-    /// the rest are its arguments, ahead of any [`Task::args`]. A word that starts with `#`
-    /// starts a comment, so quote it, as in `"slack:post '#deploys'"`. The task's description
-    /// is the command line as written, without surrounding whitespace.
+    /// `schedule:run` starts a new process of the application's binary in the base path and runs
+    /// the command there with `--no-interaction`. Tests run the command in the test's own process
+    /// instead.
+    ///
+    /// Laravel splits the command line into words as a POSIX shell would, without environment
+    /// expansion or command substitution. The first word names the command, and the rest are its
+    /// arguments, which come before any [`Task::args`]. A word that starts with `#` starts a
+    /// comment, so quote it, as in `"slack:post '#deploys'"`. The task's description is the
+    /// command line as written, with surrounding whitespace trimmed.
     ///
     /// ```
     /// laravel::Application::configure().with_schedule(|schedule, _| {
@@ -192,8 +197,8 @@ impl Schedule {
     /// });
     /// ```
     ///
-    /// An empty command line, one with an unmatched quote or escape, an unregistered command, or
-    /// a `schedule:*` command stops the application from starting.
+    /// The application doesn't start if the command line is empty, has an unmatched quote or
+    /// escape, names an unregistered command, or names a `schedule:*` command.
     pub fn command(&mut self, command: impl Into<String>) -> &mut Task {
         let command = command.into().trim().to_owned();
         let words = shlex::split(&command);
@@ -213,8 +218,8 @@ impl Schedule {
 
     /// Schedule another program, run without a shell, with arguments from [`Task::args`].
     ///
-    /// It runs in the base path with empty standard input. Its output is discarded unless you
-    /// send it to a file with [`Task::send_output_to`].
+    /// The program runs in the base path with empty standard input. The scheduler discards its
+    /// output unless you send the output to a file with [`Task::send_output_to`].
     ///
     /// ```
     /// laravel::Application::configure().with_schedule(|schedule, _| {
@@ -228,8 +233,9 @@ impl Schedule {
 
     /// Schedule a command line run by the system's shell: `sh -c` on Unix, `cmd /C` on Windows.
     ///
-    /// Use it for pipes, redirects, and globs. Never interpolate untrusted input into the script.
-    /// It runs in the base path, and its output is discarded unless you send it to a file.
+    /// Use a shell command for pipes, redirects, and globs, and never interpolate untrusted input
+    /// into it. The command runs in the base path. The scheduler discards its output unless you
+    /// send the output to a file with [`Task::send_output_to`].
     ///
     /// ```
     /// laravel::Application::configure().with_schedule(|schedule, _| {
@@ -278,26 +284,27 @@ pub struct TaskInfo {
 pub struct TaskResult {
     /// The task that ran.
     pub task: TaskInfo,
-    /// The process's exit code, or `0` for a callback that succeeded. `None` for a process killed
-    /// by a signal, or a callback that failed.
+    /// The process's exit code, or `0` for a callback that succeeded.
+    ///
+    /// The code is `None` when a signal killed the process or when a callback failed.
     pub exit_code: Option<i32>,
-    /// The error from running the task or, in a finished event, from its hooks.
+    /// The error from running the task, or from its hooks in a finished event.
     ///
     /// Check what failed with [`Error::is`](crate::Error::is).
     pub error: Option<crate::Error>,
     /// How long the `before` hooks and the task took, not counting the hooks that run after.
     pub duration: ExactDuration,
-    /// The task's captured output file, when configured with [`Task::send_output_to`] or
+    /// The task's output file, if the task sets one with [`Task::send_output_to`] or
     /// [`Task::append_output_to`].
     pub output: Option<TaskOutput>,
 }
 
-/// The output file captured by a scheduled task configured with [`Task::send_output_to`] or
+/// The output file of a scheduled task that uses [`Task::send_output_to`] or
 /// [`Task::append_output_to`].
 ///
-/// Use [`text`](Self::text) or [`bytes`](Self::bytes) to read the file into memory,
-/// [`stream`](Self::stream) to stream it in chunks (such as into a storage disk's
-/// `write_stream`), or [`path`](Self::path) to pass the file path directly to an attachment.
+/// Use [`text`](Self::text) or [`bytes`](Self::bytes) to read the whole file into memory, and
+/// [`stream`](Self::stream) to read it in chunks, such as for a storage disk's `write_stream`.
+/// Use [`path`](Self::path) to pass the file's path on, such as to a mail attachment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskOutput {
     path: PathBuf,
@@ -308,7 +315,7 @@ impl TaskOutput {
         Self { path }
     }
 
-    /// The resolved path to the output file, relative to the application's base path.
+    /// The path to the output file, resolved against the application's base path.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
@@ -318,7 +325,7 @@ impl TaskOutput {
     ///
     /// # Errors
     ///
-    /// Fails when the output file can't be read.
+    /// Returns an error if the output file can't be read.
     pub async fn text(&self) -> Result<String> {
         let bytes = tokio::fs::read(&self.path).await?;
 
@@ -329,19 +336,20 @@ impl TaskOutput {
     ///
     /// # Errors
     ///
-    /// Fails when the output file can't be read.
+    /// Returns an error if the output file can't be read.
     pub async fn bytes(&self) -> Result<Vec<u8>> {
         Ok(tokio::fs::read(&self.path).await?)
     }
 
     /// Open the output file and return a stream of byte chunks.
     ///
-    /// Pass the returned stream directly to `storage::disk(..).write_stream(..)` to upload large
-    /// task output without buffering the whole file in memory.
+    /// Pass the stream to `storage::disk(..).write_stream(..)` to upload large output without
+    /// reading the whole file into memory.
     ///
     /// # Errors
     ///
-    /// Fails when the output file can't be opened.
+    /// Returns an error if the output file can't be opened. The stream yields an `io::Error` if a
+    /// read fails partway through the file.
     pub async fn stream(&self) -> Result<Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send>>> {
         let file = tokio::fs::File::open(&self.path).await?;
 
@@ -369,8 +377,8 @@ impl AsRef<Path> for TaskOutput {
 impl TaskResult {
     /// Whether the task ran without an error and exited with code `0`.
     ///
-    /// The result a hook receives describes only the task. The result in a finished event also
-    /// counts failed hooks.
+    /// In a hook, the result describes only the task. In a finished event, a hook that failed also
+    /// makes the result unsuccessful.
     #[must_use]
     pub fn succeeded(&self) -> bool {
         self.error.is_none() && self.exit_code == Some(0)

@@ -1,8 +1,8 @@
-//! Events a workflow run dispatches when it ends, next to the queue's
-//! [`JobProcessed`](crate::queue::events::JobProcessed) and
-//! [`JobFailed`](crate::queue::events::JobFailed).
+//! Events that a workflow run dispatches when it ends.
 //!
-//! Listeners run in the run's context, so they see the context values it was started with:
+//! The run's jobs also dispatch the queue's [`JobProcessed`](crate::queue::events::JobProcessed)
+//! and [`JobFailed`](crate::queue::events::JobFailed) events. Listeners run in the run's context,
+//! so they see the context values the run started with:
 //!
 //! ```
 //! use laravel::Application;
@@ -29,7 +29,8 @@ pub struct RunCompleted {
 }
 
 /// Dispatched when [`workflow::cancel`](super::cancel) or `workflow:cancel` cancels a run.
-/// Listeners run in the context of the code that cancelled it.
+///
+/// Listeners run in the context of the code that cancelled the run.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct RunCancelled {
@@ -37,13 +38,14 @@ pub struct RunCancelled {
     pub run_id: RunId,
     /// The workflow's registered name.
     pub workflow: String,
-    /// Why it was cancelled, from [`PendingCancel::reason`](super::PendingCancel::reason) or
-    /// `workflow:cancel --reason`.
+    /// Why the run was cancelled, set with [`PendingCancel::reason`](super::PendingCancel::reason)
+    /// or `workflow:cancel --reason`.
     pub reason: Option<String>,
 }
 
-/// Dispatched when a run fails for good, after the workflow's `failed` hook. The failure is
-/// also reported to the exception handler, as a failed job's is.
+/// Dispatched when a run fails for good, after the workflow's `failed` hook runs.
+///
+/// Laravel also reports the failure to the exception handler, as it does for a failed job.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct RunFailed {
@@ -51,6 +53,6 @@ pub struct RunFailed {
     pub run_id: RunId,
     /// The workflow's registered name.
     pub workflow: String,
-    /// The error it failed with, such as a [`StepFailed`](super::StepFailed).
+    /// The error the run failed with, such as a [`StepFailed`](super::StepFailed).
     pub error: crate::Error,
 }

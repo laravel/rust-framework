@@ -4,15 +4,20 @@ use std::marker::PhantomData;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// A token that names the type of the values it takes, so the wait and the code that resumes it
-/// can't disagree. Define it once, such as in a function next to the workflow, and use it on
-/// both sides:
+/// A token that names the type of the values it takes.
+///
+/// A typed token keeps the wait and the code that resumes it from disagreeing about the value's
+/// type. Define the token once, such as in a function next to the workflow, and use it on both
+/// sides:
 ///
 /// ```no_run
 /// use laravel::workflow::{self, Run, Token};
 ///
 /// #[derive(serde::Serialize, serde::Deserialize)]
-/// pub enum Decision { Approved, Rejected }
+/// pub enum Decision {
+///     Approved,
+///     Rejected,
+/// }
 ///
 /// pub fn decision(expense_id: i64) -> Token<Decision> {
 ///     Token::new(format!("expenses.{expense_id}.decision"))
@@ -39,16 +44,16 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// ```
 ///
 /// A string converts into a token of any type, so `run.wait_for::<Decision>("expenses.7.decision")`
-/// and `workflow::resume("expenses.7.decision", Decision::Approved)` work too, with the type
-/// checked only when the run decodes the value. A token serializes as its string, so a workflow
-/// struct or a model may hold one.
+/// and `workflow::resume("expenses.7.decision", Decision::Approved)` also work. With a string, the
+/// run checks the type only when it decodes the value. A token serializes as its string, so a
+/// workflow struct or a model may hold one.
 pub struct Token<T> {
     name: String,
     value: PhantomData<fn() -> T>,
 }
 
 impl<T> Token<T> {
-    /// A token with this name, such as `expenses.7.decision`.
+    /// Create a token with this name, such as `expenses.7.decision`.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),

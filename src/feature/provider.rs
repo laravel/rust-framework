@@ -34,7 +34,8 @@ impl ServiceProvider for FeatureServiceProvider {
 #[derive(clap::Parser)]
 #[command(name = "feature:purge")]
 struct Purge {
-    /// The stored names of the features to purge. Without any, every stored feature is purged.
+    /// The stored names of the features to purge. Without names, the command purges every stored
+    /// feature.
     #[arg(value_name = "FEATURES")]
     features: Vec<String>,
     /// Keep this feature. Repeat it to keep several.

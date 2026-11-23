@@ -5,13 +5,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::queue::ParseIdError;
 
-/// A workflow run's unique ID: a time-ordered UUID, which [`start`](super::Workflow::start)
-/// returns.
+/// A workflow run's unique ID, which [`start`](super::Workflow::start) returns.
+///
+/// The ID is a time-ordered UUID.
 ///
 /// ```
 /// use laravel::workflow::RunId;
 ///
 /// let id: RunId = "0198c3a0-7d6e-7c41-9a55-2f1f6f2f7a10".parse()?;
+///
 /// assert_eq!(id.to_string(), "0198c3a0-7d6e-7c41-9a55-2f1f6f2f7a10");
 /// # Ok::<(), laravel::queue::ParseIdError>(())
 /// ```

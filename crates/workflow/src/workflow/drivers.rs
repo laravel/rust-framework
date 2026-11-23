@@ -26,8 +26,8 @@ impl std::fmt::Debug for Factories {
 /// Workflow store factories, configured before the application boots.
 ///
 /// A store configured with [`StoreConfig::custom`] names its driver, and the driver's factory
-/// creates the store when a run first needs it. Later registrations replace earlier ones,
-/// including the built-in `database` and `memory` drivers.
+/// creates the store when a run first needs it. A later registration replaces an earlier one with
+/// the same name, including the built-in `database` and `memory` drivers.
 ///
 /// ```
 /// use laravel::Application;
@@ -69,8 +69,8 @@ impl std::fmt::Debug for Factories {
 ///     });
 /// ```
 ///
-/// The factory receives the store's [`StoreDefinition`]. Give a store its own
-/// [settings](crate::config::workflow::CustomStore::settings), and read them in the factory with
+/// The factory receives the store's [`StoreDefinition`]. You may give a store its own
+/// [settings](crate::config::workflow::CustomStore::settings) and read them in the factory with
 /// [`StoreDefinition::settings`].
 #[derive(Default)]
 pub struct Drivers {
@@ -89,9 +89,10 @@ impl Drivers {
     /// Register a store factory under a case-insensitive driver name.
     ///
     /// The factory receives the container, with final configuration and asynchronous service
-    /// resolution, and the definition of the store it creates. It runs when a run first needs
-    /// the store, in a context of its own, as a service's factory does. If the factory fails or
-    /// panics, that operation fails, and the next one calls the factory again.
+    /// resolution, and the definition of the store it creates. The factory runs in its own
+    /// context when a run first needs the store, as a service's factory does. If the factory fails
+    /// or panics, the operation that needed the store fails, and the next operation calls the
+    /// factory again.
     pub fn extend<S, F, Fut>(&mut self, name: &str, factory: F) -> &mut Self
     where
         S: Store,
@@ -129,7 +130,7 @@ impl Drivers {
     }
 }
 
-/// The store a driver's factory creates: its name and configuration.
+/// The name and configuration of the store that a driver's factory creates.
 #[derive(Debug, Clone)]
 pub struct StoreDefinition {
     name: String,
@@ -150,20 +151,20 @@ impl StoreDefinition {
         &self.name
     }
 
-    /// The store's configuration, such as a built-in driver's settings when its factory was
-    /// replaced.
+    /// The store's configuration, such as a built-in driver's settings after an application
+    /// replaced that driver's factory.
     #[must_use]
     pub const fn config(&self) -> &StoreConfig {
         &self.config
     }
 
-    /// The store's own settings, given with
+    /// The store's own settings, set with
     /// [`CustomStore::settings`](crate::config::workflow::CustomStore::settings), as the driver's
     /// own type.
     ///
     /// # Errors
     ///
-    /// Fails when the store wasn't given settings, or the settings are of another type.
+    /// Returns an error if the store has no settings, or if the settings are of another type.
     pub fn settings<T: 'static>(&self) -> Result<&T> {
         let settings = match &self.config {
             StoreConfig::Custom(CustomStore { settings, .. }) => settings.as_ref(),

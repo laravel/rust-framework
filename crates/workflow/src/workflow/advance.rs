@@ -57,12 +57,13 @@ pub enum Advanced {
     Cancelled,
 }
 
-/// Advance a run once. `replacements` are step outputs, as JSON, that a test gives in place of
-/// running the steps.
+/// Advance a run once.
+///
+/// `replacements` are step outputs, as JSON, that a test gives in place of running the steps.
 ///
 /// # Errors
 ///
-/// Fails when loading, claiming, executing, or persisting the workflow run fails.
+/// Returns an error if loading, claiming, executing, or persisting the workflow run fails.
 pub async fn advance(id: RunId, replacements: HashMap<String, String>) -> Result<Advanced> {
     let context = Context::expect("a workflow advance");
     let store = Manager::of(context.services()).store()?;
@@ -358,11 +359,11 @@ pub fn now() -> Timestamp {
     Timestamp::try_from(crate::clock::system_now()).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
-/// The context values a run starts with, as its store keeps them.
+/// Encode the context values a run starts with, as its store keeps them.
 ///
 /// # Errors
 ///
-/// Fails when serializing the context values fails.
+/// Returns an error if serializing the context values fails.
 pub fn encode_context(context: &Context) -> Result<String> {
     let values = context.values();
 

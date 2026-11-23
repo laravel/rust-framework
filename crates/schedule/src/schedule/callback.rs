@@ -7,7 +7,7 @@ use crate::container::Callback;
 /// What a [`Task::when`](super::Task::when) or [`Task::skip`](super::Task::skip) predicate may
 /// return: `bool` or `laravel::Result<bool>`.
 pub trait FilterResult: sealed::Filter {
-    /// Normalize a predicate's result.
+    /// Convert the predicate's return value into a `Result<bool>`.
     #[doc(hidden)]
     fn into_result(self) -> Result<bool>;
 }
