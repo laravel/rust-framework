@@ -70,12 +70,13 @@ numbers!(Float: f32, f64);
 numbers!(Boolean: bool);
 
 impl<DB: Backend> Connection<DB> {
-    /// Write `value` as a SQL literal for this connection's dialect, for SQL that can't take a
-    /// parameter, such as a column default in DDL. Opens no connection.
+    /// Write `value` as a SQL literal in this connection's dialect, for SQL that can't take a
+    /// parameter, such as a column default in DDL.
     ///
-    /// This escapes values, not identifiers. Bind values instead wherever SQL accepts a parameter.
-    /// MySQL text becomes a UTF-8 hex literal, and PostgreSQL text an `E'...'` string, so the result
-    /// doesn't depend on the server's escaping settings.
+    /// This method escapes values, not identifiers, and it doesn't open a connection. Bind values
+    /// instead wherever SQL accepts a parameter. MySQL text becomes a UTF-8 hex literal and
+    /// PostgreSQL text becomes an `E'...'` string, so the result doesn't depend on the server's
+    /// escaping settings.
     ///
     /// # Errors
     ///

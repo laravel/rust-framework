@@ -13,14 +13,14 @@ use crate::numeric::Decimal;
 ///
 /// Every type `AnyQuery::bind` and `db::query!` accept converts into a `Value`, including references
 /// and `Option`s, with `None` as a typed NULL. Bytes bind as binary. Collections of
-/// [`JsonElement`](super::JsonElement) types, and types that derive `db::Json`, bind as JSON.
-/// Native PostgreSQL arrays aren't supported, so bind a collection as JSON or spread it into
+/// [`JsonElement`](super::JsonElement) types, and types that derive `db::Json`, bind as JSON. A
+/// `Value` can't be a native PostgreSQL array, so bind a collection as JSON or spread it into
 /// parameters with `{...values}`.
 ///
-/// Dates and times keep their instant, not the timezone they were shown in. A value stored without a
-/// timezone is a UTC time, because `SQLx` runs connections in UTC, so keep MySQL's session
+/// Dates and times keep their instant, not the timezone they were shown in. A value stored without
+/// a timezone is a UTC time, because `SQLx` runs connections in UTC, so keep MySQL's session
 /// `time_zone` at `+00:00`. PostgreSQL and MySQL keep times to the microsecond, and SQLite's text
-/// keeps nanoseconds.
+/// format keeps nanoseconds.
 ///
 /// ```
 /// use laravel::db::Value;
@@ -32,11 +32,14 @@ use crate::numeric::Decimal;
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
 /// use laravel::{db, numeric::Decimal, time::{Timestamp, civil::Date}};
+///
 /// let day: Date = "2024-02-29".parse()?;
 /// let created_at: Timestamp = "2024-02-29T15:30:00Z".parse()?;
 /// let amount: Decimal = "19.99".parse()?;
+///
 /// db::query!("INSERT INTO orders (day, created_at, amount) VALUES ({day}, {created_at}, {amount})")
-///     .insert().await?;
+///     .insert()
+///     .await?;
 /// # Ok(()) }
 /// ```
 #[derive(Clone, Debug, PartialEq)]
@@ -81,7 +84,8 @@ pub enum Value<'a> {
 
 impl Value<'_> {
     /// Bind any serializable value as JSON, such as a JSON scalar, bytes as a JSON array, or a struct
-    /// that doesn't derive `db::Json`. A serialization error is returned when the query runs.
+    /// that doesn't derive `db::Json`. If serialization fails, the query returns the error when it
+    /// runs.
     pub fn json(value: impl serde::Serialize) -> Self {
         Self::Json(Some(EncodedJson(serde_json::to_value(value).map_err(Arc::new))))
     }

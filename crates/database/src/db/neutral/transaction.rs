@@ -15,13 +15,24 @@ use super::{AnyQuery, Driver};
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
-/// let connection = laravel::db::default_connection()?;
-/// connection.transaction(async |tx| {
-///     let name = "Taylor";
-///     laravel::db::query!(tx, "INSERT INTO users (name) VALUES ({name})").insert().await?;
-///     laravel::db::after_commit(|| async { Ok(()) }).await?;
-///     Ok(())
-/// }).await?;
+/// use laravel::db;
+///
+/// let connection = db::default_connection()?;
+///
+/// connection
+///     .transaction(async |tx| {
+///         let name = "Taylor";
+///         db::query!(tx, "INSERT INTO users (name) VALUES ({name})").insert().await?;
+///
+///         db::after_commit(|| async {
+///             // Send the welcome email...
+///             Ok(())
+///         })
+///         .await?;
+///
+///         Ok(())
+///     })
+///     .await?;
 /// # Ok(()) }
 /// ```
 #[derive(Debug)]

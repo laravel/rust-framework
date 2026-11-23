@@ -20,11 +20,13 @@ use super::value::Value;
 /// A type that a driver-neutral row maps into, for `select_as`, `cursor_as`, and the query builder's
 /// `get`.
 ///
-/// Deriving this trait maps named fields by column name, and `#[db(rename = "column")]`
-/// reads a field from a column with another name. Extra columns are ignored. A missing column fails,
-/// even for an `Option` field.
-/// `#[db(json)]` deserializes a JSON column into a field implementing
-/// `serde::de::DeserializeOwned`. On an `Option<T>` field, SQL NULL and JSON null both read as `None`.
+/// Deriving this trait maps each named field from the column with the same name, and
+/// `#[db(rename = "column")]` reads a field from a column with another name. Mapping ignores extra
+/// columns. A missing column fails, even for an `Option` field.
+///
+/// `#[db(json)]` deserializes a JSON column into a field that implements
+/// `serde::de::DeserializeOwned`. On an `Option<T>` field, both SQL NULL and JSON null read as
+/// `None`.
 ///
 /// ```
 /// use laravel::db;
@@ -53,8 +55,12 @@ use super::value::Value;
 ///
 /// use laravel::db;
 ///
-/// let titles: HashMap<String, String> =
-///     db::table("roles").select(["name", "title"]).get::<(String, String)>().await?.into_iter().collect();
+/// let titles: HashMap<String, String> = db::table("roles")
+///     .select(["name", "title"])
+///     .get::<(String, String)>()
+///     .await?
+///     .into_iter()
+///     .collect();
 /// # Ok(()) }
 /// ```
 pub trait FromRow: Sized {

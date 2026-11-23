@@ -126,8 +126,10 @@ native_from!(
 );
 
 impl<'c> AnyQuery<'c> {
-    /// Bind `value` to the next placeholder. The value is encoded now, so a borrowed value stays
-    /// yours. Query listeners see its type but not its value.
+    /// Bind `value` to the next placeholder.
+    ///
+    /// This method encodes the value right away, so the query doesn't keep borrowing it. Query
+    /// listeners see the value's type but not the value itself.
     pub fn bind<'a>(self, value: impl Into<Value<'a>>) -> Self {
         let value = value.into();
         bind_query!(self, bind, value)
@@ -250,8 +252,10 @@ impl<'c> AnyQuery<'c> {
         self.select_one_as().await
     }
 
-    /// Run a statement on the writer, such as DDL, and return its result. It counts as a write for
-    /// sticky reads, even when it changes no rows. See [`Query::statement`](crate::db::Query::statement).
+    /// Run a statement on the writer, such as DDL, and return its result.
+    ///
+    /// The statement counts as a write for sticky reads, even when it changes no rows. See
+    /// [`Query::statement`](crate::db::Query::statement).
     ///
     /// # Errors
     ///
@@ -280,8 +284,10 @@ impl<'c> AnyQuery<'c> {
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
     /// let name = "Taylor";
+    ///
     /// let user = laravel::db::query!("INSERT INTO users (name) VALUES ({name}) RETURNING id, name")
-    ///     .insert_returning().await?;
+    ///     .insert_returning()
+    ///     .await?;
     /// # Ok(()) }
     /// ```
     ///
@@ -318,8 +324,10 @@ impl<'c> AnyQuery<'c> {
     /// struct User { id: i64, name: String }
     ///
     /// let name = "Taylor";
+    ///
     /// let user = db::query!("INSERT INTO users (name) VALUES ({name}) RETURNING id, name")
-    ///     .insert_returning_as::<User>().await?;
+    ///     .insert_returning_as::<User>()
+    ///     .await?;
     /// # Ok(()) }
     /// ```
     ///
@@ -343,7 +351,7 @@ impl<'c> AnyQuery<'c> {
     }
 
     /// Run an update on the writer and return the first row its `RETURNING` clause returns, or
-    /// `None`. The update runs to completion, and other returned rows are discarded.
+    /// `None`. The update runs to completion, and this method discards the other returned rows.
     ///
     /// Write the `RETURNING` clause yourself. PostgreSQL and SQLite support it on updates. The
     /// update counts as a write for sticky reads only when it changes a row.
@@ -446,8 +454,10 @@ impl<'c> AnyQuery<'c> {
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
     /// let name = "Taylor";
+    ///
     /// let id = laravel::db::query!("INSERT INTO users (name) VALUES ({name}) RETURNING id")
-    ///     .insert_returning_id().await?;
+    ///     .insert_returning_id()
+    ///     .await?;
     /// # Ok(()) }
     /// ```
     ///

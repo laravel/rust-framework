@@ -4,8 +4,8 @@
 //! database configuration defines. [`query!`] binds the Rust values it captures as query parameters,
 //! [`table`] starts a [query builder](Builder), and [`transaction`] runs writes that must succeed or
 //! fail together. Each connection opens its pool on the first query, and a connection with read
-//! replicas sends reads to them. The [database guide](https://github.com/laravel/rust-framework/blob/1.x/docs/database.md)
-//! covers configuration and the common queries.
+//! replicas sends reads to them. To learn how to configure connections and write common queries,
+//! check out the [database guide](https://github.com/laravel/rust-framework/blob/1.x/docs/database.md).
 //!
 //! ```no_run
 //! # async fn example() -> laravel::Result<()> {
@@ -23,6 +23,7 @@
 //! db::transaction(async |tx| {
 //!     db::query!(tx, "UPDATE accounts SET balance = balance - 25 WHERE id = 1").update().await?;
 //!     db::query!(tx, "UPDATE accounts SET balance = balance + 25 WHERE id = 2").update().await?;
+//!
 //!     Ok(())
 //! })
 //! .await?;
@@ -55,8 +56,7 @@ pub use laravel_database::db::{
     is_unique_violation, listen, manager, query, random, raw, schema, search, seeder, sqlx, sub, table, transaction,
     transaction_with_attempts, using_connection, vector,
 };
-/// A struct whose fields are columns of a model's table. The model layer defines it, and it's named here beside
-/// its derive.
+/// A struct whose fields are columns of a model's table, re-exported here beside its derive.
 #[doc(inline)]
 pub use laravel_database::model::Embed;
 
@@ -83,6 +83,7 @@ pub use laravel_database::model::Embed;
 ///
 /// pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
 ///     tx.query("CREATE TABLE posts (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL)").statement().await?;
+///
 ///     Ok(())
 /// }
 /// ```
