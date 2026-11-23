@@ -27,11 +27,11 @@ pub use self::fake::{NotificationFake, SentNotification, fake};
 
 /// Something the application tells a notifiable about, such as a paid invoice.
 ///
-/// `Channels` lists the channels each notifiable receives: one channel, such as [`Mail`], or a
-/// tuple, such as `(Mail, Sms)`. Each listed channel needs its own trait: [`ToMail`] for `Mail`,
-/// [`ToSms`] for `Sms`, and [`ToChannel`] for a package [`Channel`]. The notifiable needs
-/// [`ReceivesMail`], [`ReceivesSms`], or [`Receives`] too. If either is missing, the `impl`
-/// fails to compile.
+/// `Channels` lists the channels each notifiable receives. It is either one channel, such as
+/// [`Mail`], or a tuple, such as `(Mail, Sms)`. The notification implements a trait for each
+/// listed channel: [`ToMail`] for `Mail`, [`ToSms`] for `Sms`, and [`ToChannel`] for a package
+/// [`Channel`]. The notifiable implements the matching [`ReceivesMail`], [`ReceivesSms`], or
+/// [`Receives`] trait. If either implementation is missing, the `impl` fails to compile.
 ///
 /// ```
 /// use laravel::mail::{Address, Message};
@@ -56,15 +56,17 @@ pub use self::fake::{NotificationFake, SentNotification, fake};
 /// }
 /// ```
 ///
-/// The notifiable type is a parameter, so one notification can have an implementation for users
+/// The notifiable type is a parameter, so one notification may have one implementation for users
 /// and another for teams. A notification owns its data, so a [notification fake](fake()) can keep
-/// it and a test can assert on its fields.
+/// the notification and a test can assert on its fields.
 pub trait Notification<N>: Send + Sync + Sized + 'static {
     /// The channels each notifiable receives, unless [`channels`](Self::channels) picks others.
     type Channels: Channels<Self, N>;
 
-    /// Pick the channels this notifiable receives. Without this method, every notifiable
-    /// receives every channel in [`Channels`](Self::Channels).
+    /// Pick the channels this notifiable receives.
+    ///
+    /// If you don't implement this method, every notifiable receives every channel in
+    /// [`Channels`](Self::Channels).
     ///
     /// ```
     /// use laravel::mail::{Address, Message};
@@ -99,38 +101,47 @@ pub trait Notification<N>: Send + Sync + Sized + 'static {
     /// # }
     /// ```
     ///
-    /// The method runs once for each notifiable, before any message is built, in the code that
-    /// sends the notification. It can't wait or fail, so read preferences from the notifiable
-    /// or the notification, and load them before you send.
+    /// The method runs once for each notifiable, in the code that sends the notification, before
+    /// any message is built. It can't wait or fail. Read preferences from the notifiable or the
+    /// notification, and load them before you send.
     fn channels(&self, notifiable: &N, channels: &mut Selected<Self, N>) {
         let _ = notifiable;
         <Self::Channels as sealed::Channels<Self, N>>::add_all(channels);
     }
 }
 
-/// The email channel. A notification that lists it implements [`ToMail`], and its notifiables
-/// implement [`ReceivesMail`].
+/// The email channel.
+///
+/// A notification that lists this channel implements [`ToMail`], and its notifiables implement
+/// [`ReceivesMail`].
 #[derive(Debug, Clone, Copy)]
 pub struct Mail;
 
-/// The text message channel. A notification that lists it implements [`ToSms`], and its
-/// notifiables implement [`ReceivesSms`].
+/// The text message channel.
+///
+/// A notification that lists this channel implements [`ToSms`], and its notifiables implement
+/// [`ReceivesSms`].
 #[derive(Debug, Clone, Copy)]
 pub struct Sms;
 
-/// The Slack channel. A notification sends it with a `slack` method in its
-/// [`#[notification]`](macro@crate::notification) impl, which returns a
-/// [`slack::Message`](crate::slack::Message), and its notifiables implement [`ReceivesSlack`].
-/// A queued Slack message retries when Slack is rate limiting or unavailable, and fails at once
-/// when Slack refuses it for any other reason, such as `channel_not_found`.
+/// The Slack channel.
+///
+/// A notification posts to Slack with a `slack` method in its
+/// [`#[notification]`](macro@crate::notification) impl. The method returns a
+/// [`slack::Message`](crate::slack::Message), and the notifiables implement [`ReceivesSlack`].
+///
+/// A queued Slack message is retried when Slack is rate limiting or unavailable. When Slack
+/// refuses the message for any other reason, such as `channel_not_found`, the delivery fails at
+/// once.
 #[derive(Debug, Clone, Copy)]
 pub struct Slack;
 
 /// A notification's email for one notifiable.
 pub trait ToMail<N> {
-    /// The email this notifiable receives. It can be any [`Mailable`], including a derived one.
-    /// The send adds the notifiable's [mail address](ReceivesMail::mail_address) to its
-    /// recipients.
+    /// Build the email this notifiable receives.
+    ///
+    /// The email may be any [`Mailable`], including a derived one. The send adds the notifiable's
+    /// [mail address](ReceivesMail::mail_address) to the email's recipients.
     ///
     /// # Errors
     ///
@@ -141,9 +152,10 @@ pub trait ToMail<N> {
 
 /// A notification's text message for one notifiable.
 pub trait ToSms<N> {
-    /// The text message this notifiable receives, sent to its
-    /// [number](ReceivesSms::sms_number). It can be an [`sms::Message`](crate::sms::Message)
-    /// or the text as a `String` or `&str`.
+    /// Build the text message this notifiable receives.
+    ///
+    /// The message goes to the notifiable's [number](ReceivesSms::sms_number). It may be an
+    /// [`sms::Message`](crate::sms::Message), or the text as a `String` or `&str`.
     ///
     /// # Errors
     ///
@@ -172,7 +184,9 @@ pub trait ToSms<N> {
 /// }
 /// ```
 pub trait ReceivesMail {
-    /// The address that notification email goes to. `None` skips email for this notifiable.
+    /// The address that receives notification email.
+    ///
+    /// Return `None` to skip email for this notifiable.
     fn mail_address(&self) -> Option<Address>;
 }
 
@@ -193,22 +207,25 @@ pub trait ReceivesMail {
 /// }
 /// ```
 pub trait ReceivesSms {
-    /// The number that notification text messages go to. `None` skips text messages for this
-    /// notifiable.
+    /// The number that receives notification text messages.
+    ///
+    /// Return `None` to skip text messages for this notifiable.
     fn sms_number(&self) -> Option<PhoneNumber>;
 }
 
-/// A notification channel that a package adds, such as Discord. Implement it with
-/// [`#[notification::channel]`](macro@channel) on the channel's `impl`, which also registers its
-/// queued delivery job.
+/// A notification channel that a package adds, such as Discord.
 ///
-/// The channel sends a [`Message`](Self::Message) to a [`Route`](Self::Route): where one
-/// notifiable receives the channel, such as a webhook URL. Notifications build the message with
-/// [`ToChannel`], and notifiables give the route with [`Receives`].
+/// Implement it with [`#[notification::channel]`](macro@channel) on the channel's `impl`. The
+/// attribute also registers the channel's queued delivery job.
+///
+/// The channel sends a [`Message`](Self::Message) to a [`Route`](Self::Route). The route says
+/// where one notifiable receives the channel, such as a webhook URL. Notifications build the
+/// message with [`ToChannel`], and notifiables return the route from [`Receives`].
 pub trait Channel: Copy + Send + Sync + 'static {
-    /// The name the queue stores the channel's delivery jobs under, which is the name
-    /// `#[notification::channel(name = "..")]` gives or the type's path. Renaming it orphans
-    /// deliveries already queued.
+    /// The name that the queue stores the channel's delivery jobs under.
+    ///
+    /// The name comes from `#[notification::channel(name = "..")]`, or else from the type's path.
+    /// If you rename it, workers can no longer run deliveries that are already queued.
     const NAME: &'static str;
 
     /// Where one notifiable receives the channel.
@@ -221,14 +238,16 @@ pub trait Channel: Copy + Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Return the error that kept the message from being sent. A queued delivery retries it,
-    /// unless an HTTP client error carries a 4xx response other than 408, 409, or 429.
+    /// Return the error that kept the message from being sent. A queued delivery retries the
+    /// message, unless the error carries an HTTP client response with a 4xx status other than
+    /// 408, 409, or 429.
     fn send(route: Self::Route, message: Self::Message) -> impl Future<Output = Result<()>> + Send;
 
-    /// Check a message before anything is sent, such as against the provider's limits, so a
-    /// message it would refuse fails the send in the code that sends it. A
-    /// `#[notification::channel]` impl adds this with a `fn check(message: &Message)` of its
-    /// own. Without one, every message passes.
+    /// Check a message before anything is sent, such as against the provider's limits.
+    ///
+    /// A message that the provider would refuse then fails the send in the code that sends it.
+    /// A `#[notification::channel]` impl adds this check with its own
+    /// `fn check(message: &Message)`. Without that function, every message passes.
     ///
     /// # Errors
     ///
@@ -259,7 +278,10 @@ pub trait Channel: Copy + Send + Sync + 'static {
 /// }
 /// ```
 pub trait ReceivesSlack {
-    /// Where notification Slack messages go. `None` skips Slack for this notifiable.
+    /// The [`Route`](crate::slack::Route) that notification Slack messages go to, either a channel
+    /// or a webhook.
+    ///
+    /// Return `None` to skip Slack for this notifiable.
     fn slack_route(&self) -> Option<crate::slack::Route>;
 }
 
@@ -292,16 +314,21 @@ impl<N: ReceivesSlack> Receives<Slack> for N {
 /// }
 /// ```
 pub trait Receives<C: Channel> {
-    /// Where this notifiable receives the channel. `None` skips the channel for this notifiable.
+    /// Where this notifiable receives the channel.
+    ///
+    /// Return `None` to skip the channel for this notifiable.
     fn route(&self) -> Option<C::Route>;
 }
 
-/// A notification's message on a package [`Channel`], for one notifiable. In a
-/// [`#[notification]`](macro@crate::notification) impl, write it as a method marked
+/// A notification's message on a package [`Channel`] for one notifiable.
+///
+/// In a [`#[notification]`](macro@crate::notification) impl, write it as a method marked
 /// `#[via(Channel)]`.
 pub trait ToChannel<C: Channel, N> {
-    /// The message this notifiable receives, sent to its [route](Receives::route). It can be
-    /// anything that converts into the channel's [`Message`](Channel::Message).
+    /// Build the message this notifiable receives.
+    ///
+    /// The message goes to the notifiable's [route](Receives::route). It may be any value that
+    /// converts into the channel's [`Message`](Channel::Message).
     ///
     /// # Errors
     ///
@@ -310,16 +337,19 @@ pub trait ToChannel<C: Channel, N> {
     fn message(&self, notifiable: &N) -> Result<impl Into<C::Message>>;
 }
 
-/// Make a package notification [`Channel`] from the impl holding its async `send` function:
-/// `#[notification::channel]` or `#[notification::channel(name = "slack")]`.
+/// Implement a package notification [`Channel`] from the impl that holds its async `send`
+/// function.
 ///
+/// Write the attribute as `#[notification::channel]` or `#[notification::channel(name = "slack")]`.
 /// `send` takes the route and the message, and its argument types become the channel's
-/// [`Route`](Channel::Route) and [`Message`](Channel::Message). The attribute registers the
-/// channel's delivery job, which allows three attempts, ten seconds and then a minute apart.
-/// The job stores the route and the message encrypted with the application key, so both must be
-/// `Serialize` and `Deserialize`. `send` runs in the application's context, both in the code that
-/// sends the notification and on the queue worker. The application fails to boot when two
-/// channels or jobs share a name.
+/// [`Route`](Channel::Route) and [`Message`](Channel::Message).
+///
+/// The attribute registers the channel's delivery job, which makes up to three attempts. The
+/// second attempt runs ten seconds after the first, and the third runs a minute after the second.
+/// The job stores the route and the message encrypted with the application key, so both types
+/// must implement `Serialize` and `Deserialize`. `send` runs in the application's context, both
+/// in the code that sends the notification and on the queue worker. If two channels or jobs share
+/// a name, the application fails to boot.
 ///
 /// ```
 /// use laravel::http::client;
@@ -377,9 +407,12 @@ impl<C: Channel> Job for __Deliver<C> {
     }
 }
 
-/// A channel that delivers notification `T` to notifiable `N`: [`Mail`] when `T` implements
-/// [`ToMail<N>`] and `N` implements [`ReceivesMail`], [`Sms`] likewise, and a package
-/// [`Channel`] `C` when `T` implements [`ToChannel<C, N>`] and `N` implements [`Receives<C>`].
+/// A channel that delivers notification `T` to notifiable `N`.
+///
+/// [`Mail`] implements it when `T` implements [`ToMail<N>`] and `N` implements [`ReceivesMail`].
+/// [`Sms`] implements it when `T` implements [`ToSms<N>`] and `N` implements [`ReceivesSms`]. A
+/// package [`Channel`] `C` implements it when `T` implements [`ToChannel<C, N>`] and `N`
+/// implements [`Receives<C>`].
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't deliver `{T}` to `{N}`",
     note = "the notification needs a message for this channel, such as `ToMail<{N}>` or `#[via({Self})]`, and `{N}` needs somewhere to receive it, such as `ReceivesMail` or `Receives<{Self}>`"
@@ -392,13 +425,14 @@ impl<T: ToSms<N>, N: ReceivesSms> Delivers<T, N> for Sms {}
 
 impl<C: Channel, T: ToChannel<C, N>, N: Receives<C>> Delivers<T, N> for C {}
 
-/// The channels a notification lists in [`Notification::Channels`]: one channel, or a tuple of
-/// up to four.
+/// The channels that a notification lists in [`Notification::Channels`].
+///
+/// The list is either one channel or a tuple of up to four channels.
 pub trait Channels<T, N>: sealed::Channels<T, N> {}
 
 impl<T, N, C: sealed::Channels<T, N>> Channels<T, N> for C {}
 
-/// The channels one notifiable receives, which [`Notification::channels`] picks.
+/// The channels that one notifiable receives, as [`Notification::channels`] picks them.
 pub struct Selected<T, N> {
     channels: Vec<(TypeId, &'static str, sealed::Prepare<T, N>)>,
     notification: PhantomData<fn(&T, &N)>,
@@ -412,8 +446,9 @@ impl<T, N> Selected<T, N> {
         }
     }
 
-    /// Send this channel to the notifiable, as in `channels.add(Sms)`. Adding a channel twice
-    /// sends it once.
+    /// Add a channel that the notifiable receives, as in `channels.add(Sms)`.
+    ///
+    /// Adding a channel twice still sends it once.
     pub fn add<C: Delivers<T, N> + Copy>(&mut self, channel: C) -> &mut Self {
         let _ = channel;
         self.push::<C>()
@@ -435,8 +470,9 @@ impl<T, N> fmt::Debug for Selected<T, N> {
     }
 }
 
-/// A notifiable that notification `T` can reach, for [`NotificationFake::assert_sent_to`]. Every
-/// `N` for which `T` implements `Notification<N>` implements it.
+/// A notifiable that notification `T` can reach, for [`NotificationFake::assert_sent_to`].
+///
+/// Every `N` for which `T` implements `Notification<N>` implements this trait.
 pub trait NotifiedBy<T> {
     #[doc(hidden)]
     fn __routes(&self) -> Vec<sealed::Route>;
@@ -448,7 +484,9 @@ impl<T: Notification<N>, N> NotifiedBy<T> for N {
     }
 }
 
-/// One or more notifiables: a reference to one, a slice or `Vec` of them, a `Vec` of
+/// One or more notifiables.
+///
+/// This may be a reference to one notifiable, a slice or `Vec` of notifiables, a `Vec` of
 /// references, or an [`Authenticated`] user.
 ///
 /// ```no_run
@@ -507,8 +545,10 @@ impl<'a, N> Notifiables<'a, N> for &'a Authenticated<N> {
     }
 }
 
-/// Start a notification to these notifiables, then [`send`](PendingNotification::send) or
-/// [`queue`](PendingNotification::queue) it.
+/// Start a notification to these notifiables.
+///
+/// Pass the notification to [`send`](PendingNotification::send) or
+/// [`queue`](PendingNotification::queue).
 ///
 /// ```no_run
 /// use laravel::mail::{Address, Message};
@@ -533,22 +573,26 @@ pub fn to<'a, N: Sync>(notifiables: impl Notifiables<'a, N>) -> PendingNotificat
     }
 }
 
-/// A notification's notifiables, waiting for a notification to send. Start one with [`to`].
+/// The notifiables of a notification that is waiting to be sent.
+///
+/// Start one with [`to`].
 #[must_use = "a notification is sent only by `send` or `queue`"]
 pub struct PendingNotification<'a, N> {
     notifiables: Vec<&'a N>,
 }
 
 impl<'a, N: Sync> PendingNotification<'a, N> {
-    /// Send the notification now, and wait for each provider to accept each message. Await the
-    /// result.
+    /// Send the notification now and wait for each provider to accept each message.
     ///
-    /// Awaiting picks each notifiable's channels and builds every message before it sends any,
-    /// so a message that fails to build sends none. A text message to an invalid number counts as
-    /// a message that fails to build. Email goes through the default mailer, and text messages
-    /// through the default SMS sender, one after another. If a provider rejects a message, the
-    /// send stops and returns its error, and the messages before it are already sent. The send
-    /// doesn't wait for a database transaction to commit. Dropping it unawaited sends nothing.
+    /// Awaiting the returned [`PendingSend`] picks each notifiable's channels and builds every
+    /// message before it sends any. If one message fails to build, nothing is sent. A text
+    /// message to an invalid number counts as a message that fails to build.
+    ///
+    /// Email goes through the default mailer and text messages go through the default SMS
+    /// sender, one message after another. If a provider rejects a message, the send stops and
+    /// returns the provider's error, and the messages before it stay sent. The send doesn't wait
+    /// for a database transaction to commit. If you drop the `PendingSend` without awaiting it,
+    /// nothing is sent.
     ///
     /// # Errors
     ///
@@ -567,8 +611,7 @@ impl<'a, N: Sync> PendingNotification<'a, N> {
         }
     }
 
-    /// Send the notification from a queue worker, which retries each message when its provider
-    /// fails. Await the result.
+    /// Queue the notification for a worker to send, with retries when a provider fails.
     ///
     /// ```no_run
     /// use laravel::mail::{Address, Message};
@@ -593,9 +636,10 @@ impl<'a, N: Sync> PendingNotification<'a, N> {
     /// # Ok(()) }
     /// ```
     ///
-    /// Awaiting builds every message before it dispatches any, then queues one delivery job for
-    /// each notifiable and channel, as [`mail::PendingMail::queue`](crate::mail::PendingMail::queue)
-    /// and [`sms::PendingSms::queue`](crate::sms::PendingSms::queue) do. Each job waits for the
+    /// Awaiting the returned [`PendingQueue`] builds every message before it dispatches any. It
+    /// then queues one delivery job for each notifiable and channel, as
+    /// [`mail::PendingMail::queue`](crate::mail::PendingMail::queue) and
+    /// [`sms::PendingSms::queue`](crate::sms::PendingSms::queue) do. Each job waits for the
     /// current database transaction to commit.
     ///
     /// # Errors
@@ -627,8 +671,9 @@ impl<N> fmt::Debug for PendingNotification<'_, N> {
     }
 }
 
-/// A notification on its way to its providers, sent when awaited. See
-/// [`PendingNotification::send`].
+/// A notification that is sent when you await it.
+///
+/// [`PendingNotification::send`] returns it and describes what awaiting it does.
 #[must_use = "a notification is sent only when awaited"]
 pub struct PendingSend<'a, N, T> {
     notifiables: Vec<&'a N>,
@@ -667,8 +712,10 @@ impl<N, T> fmt::Debug for PendingSend<'_, N, T> {
     }
 }
 
-/// A notification on its way to the queue, dispatched when awaited. See
-/// [`PendingNotification::queue`].
+/// A notification that is queued when you await it.
+///
+/// [`PendingNotification::queue`] returns it and describes the delivery jobs. Before you await
+/// it, you may choose the queue connection, the queue, and a delay.
 #[must_use = "a notification is queued only when awaited"]
 pub struct PendingQueue<'a, N, T> {
     notifiables: Vec<&'a N>,
@@ -678,21 +725,25 @@ pub struct PendingQueue<'a, N, T> {
 }
 
 impl<N, T> PendingQueue<'_, N, T> {
-    /// Dispatch the delivery jobs to this queue connection, rather than `MAIL_QUEUE_CONNECTION`,
-    /// `SMS_QUEUE_CONNECTION`, and the default connection for Slack and package channels.
+    /// Dispatch the delivery jobs to this queue connection.
+    ///
+    /// Without this method, email uses `MAIL_QUEUE_CONNECTION`, text messages use
+    /// `SMS_QUEUE_CONNECTION`, and Slack and package channels use the default connection.
     pub fn on_connection(mut self, connection: impl Into<String>) -> Self {
         self.placement.connection = Some(connection.into());
         self
     }
 
-    /// Dispatch the delivery jobs to this queue, rather than `MAIL_QUEUE`, `SMS_QUEUE`, and the
-    /// connection's default queue for Slack and package channels.
+    /// Dispatch the delivery jobs to this queue.
+    ///
+    /// Without this method, email uses `MAIL_QUEUE`, text messages use `SMS_QUEUE`, and Slack and
+    /// package channels use the connection's default queue.
     pub fn on_queue(mut self, queue: impl Into<String>) -> Self {
         self.placement.queue = Some(queue.into());
         self
     }
 
-    /// Wait before sending, for a span such as `5.minutes()` or until a timestamp.
+    /// Delay the send by a span, such as `5.minutes()`, or until a timestamp.
     pub fn delay(mut self, delay: impl Into<Moment>) -> Self {
         self.placement.delay = Some(delay.into());
         self

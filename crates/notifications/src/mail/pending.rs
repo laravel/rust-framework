@@ -19,8 +19,11 @@ use crate::foundation::telemetry::MAIL_TARGET;
 use crate::queue::{Attempt, Job, JobOptions, Placement, delivery};
 use crate::time::Moment;
 
-/// An email's recipients and mailer, waiting for a mailable to send. Start one with
-/// [`mail::to`](super::to) or [`mail::mailer`](super::mailer).
+/// The recipients and mailer of an email that is waiting for its mailable.
+///
+/// Start one with [`mail::to`](super::to) or [`mail::mailer`](super::mailer), then pass a
+/// [`Mailable`] to [`send`](Self::send), [`queue`](Self::queue), or
+/// [`send_background`](Self::send_background).
 #[must_use = "an email is sent only by `send`, `queue`, or `send_background`"]
 pub struct PendingMail {
     mailer: Option<String>,
@@ -35,32 +38,33 @@ impl PendingMail {
         }
     }
 
-    /// Add recipients.
+    /// Add recipients to the email's `To` header.
     pub fn to(mut self, recipients: impl Recipients) -> Self {
         self.envelope.to.extend(recipients.into_addresses());
         self
     }
 
-    /// Add carbon copy recipients.
+    /// Add recipients to the email's `Cc` header.
     pub fn cc(mut self, recipients: impl Recipients) -> Self {
         self.envelope.cc.extend(recipients.into_addresses());
         self
     }
 
-    /// Add blind carbon copy recipients.
+    /// Add blind carbon copy recipients, which other recipients don't see.
     pub fn bcc(mut self, recipients: impl Recipients) -> Self {
         self.envelope.bcc.extend(recipients.into_addresses());
         self
     }
 
-    /// Send through this named mailer, rather than the default one. An undefined name fails the
-    /// send.
+    /// Send through the named mailer instead of the default mailer.
+    ///
+    /// If no mailer has this name, the send fails.
     pub fn mailer(mut self, name: impl Into<String>) -> Self {
         self.mailer = Some(name.into());
         self
     }
 
-    /// Send the mailable now, and wait for the provider to accept it. Await the result.
+    /// Send the mailable now and wait for the provider to accept it.
     ///
     /// ```no_run
     /// use laravel::mail::{self, Message};
@@ -71,9 +75,10 @@ impl PendingMail {
     /// # Ok(()) }
     /// ```
     ///
-    /// Awaiting builds and renders the mailable, then calls the transport, and returns the
-    /// provider's [`SentMessage`]. The send doesn't wait for a database transaction to commit.
-    /// Dropping it unawaited sends nothing.
+    /// Awaiting the returned [`PendingSend`] builds and renders the mailable, calls the
+    /// transport, and returns the provider's [`SentMessage`]. The send doesn't wait for a
+    /// database transaction to commit. If you drop the `PendingSend` without awaiting it, nothing
+    /// is sent.
     ///
     /// # Errors
     ///
@@ -92,8 +97,7 @@ impl PendingMail {
         }
     }
 
-    /// Send the mailable from a queue worker, which retries it when the provider fails. Await
-    /// the result.
+    /// Queue the mailable for a worker to send, with retries when the provider fails.
     ///
     /// ```no_run
     /// use laravel::mail::{self, Message};
@@ -108,11 +112,14 @@ impl PendingMail {
     /// # Ok(()) }
     /// ```
     ///
-    /// Awaiting renders the email and dispatches a delivery job holding it, encrypted with the
-    /// application key. A worker decrypts it with the current key or a previous key. Like other
-    /// jobs, the delivery job waits for the current database transaction to commit. It allows
-    /// three attempts, ten seconds and then a minute apart. When the provider rejects the email
-    /// for good, such as with a 422 response, the job fails without another attempt.
+    /// Awaiting the returned [`PendingQueue`] renders the email and dispatches a delivery job
+    /// that holds it, encrypted with the application key. A worker decrypts the email with the
+    /// current key or a previous key. Like other jobs, the delivery job waits for the current
+    /// database transaction to commit.
+    ///
+    /// The job makes up to three attempts. The second attempt runs ten seconds after the first,
+    /// and the third runs a minute after the second. When the provider rejects the email
+    /// permanently, such as with a `422` response, the job fails without another attempt.
     ///
     /// # Errors
     ///
@@ -133,7 +140,7 @@ impl PendingMail {
         }
     }
 
-    /// Send the mailable without waiting for the provider, as managed background work.
+    /// Send the mailable in the background, without waiting for the provider.
     ///
     /// ```no_run
     /// use laravel::mail::{self, Message};
@@ -143,11 +150,13 @@ impl PendingMail {
     /// # Ok(()) }
     /// ```
     ///
-    /// This builds and renders the mailable before it returns. The transport then runs in the
-    /// background with the caller's context and tracing span, and the application's exception
-    /// handler reports its errors. Inside a database transaction, sending waits for the commit,
-    /// and a rollback discards it. Shutdown waits for background sends up to its deadline. A
-    /// background send isn't retried, so use [`queue`](Self::queue) for email that must arrive.
+    /// `send_background` builds and renders the mailable before it returns. The transport then
+    /// runs in a background task that keeps the caller's context and tracing span, and the
+    /// application's exception handler reports any error from the transport.
+    ///
+    /// Inside a database transaction, the send waits for the commit, and a rollback discards it.
+    /// Shutdown waits for background sends until its deadline. A background send isn't retried,
+    /// so use [`queue`](Self::queue) for email that must arrive.
     ///
     /// # Errors
     ///
@@ -220,7 +229,9 @@ impl fmt::Debug for PendingMail {
     }
 }
 
-/// A mailable on its way to a transport, sent when awaited. See [`PendingMail::send`].
+/// A mailable that is sent when you await it.
+///
+/// [`PendingMail::send`] returns it and describes what awaiting it does.
 #[must_use = "an email is sent only when awaited"]
 pub struct PendingSend<M> {
     mail: PendingMail,
@@ -250,7 +261,10 @@ impl<M: Mailable> IntoFuture for PendingSend<M> {
     }
 }
 
-/// A mailable on its way to the queue, dispatched when awaited. See [`PendingMail::queue`].
+/// A mailable that is queued when you await it.
+///
+/// [`PendingMail::queue`] returns it and describes the delivery job. Before you await it, you may
+/// choose the queue connection, the queue, and a delay.
 #[must_use = "an email is queued only when awaited"]
 pub struct PendingQueue<M> {
     mail: PendingMail,
@@ -260,19 +274,19 @@ pub struct PendingQueue<M> {
 }
 
 impl<M> PendingQueue<M> {
-    /// Dispatch the delivery job to this queue connection, rather than `MAIL_QUEUE_CONNECTION`.
+    /// Dispatch the delivery job to this queue connection instead of `MAIL_QUEUE_CONNECTION`.
     pub fn on_connection(mut self, connection: impl Into<String>) -> Self {
         self.placement.connection = Some(connection.into());
         self
     }
 
-    /// Dispatch the delivery job to this queue, rather than `MAIL_QUEUE`.
+    /// Dispatch the delivery job to this queue instead of `MAIL_QUEUE`.
     pub fn on_queue(mut self, queue: impl Into<String>) -> Self {
         self.placement.queue = Some(queue.into());
         self
     }
 
-    /// Wait before sending, for a span such as `10.minutes()` or until a timestamp.
+    /// Delay the send by a span, such as `10.minutes()`, or until a timestamp.
     pub fn delay(mut self, delay: impl Into<Moment>) -> Self {
         self.placement.delay = Some(delay.into());
         self

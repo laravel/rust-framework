@@ -6,11 +6,13 @@ use crate::Result;
 
 /// A phone number in E.164 form, such as `+15555550123`.
 ///
-/// Creating one never fails. Sending checks the number, so a send to an invalid number fails
-/// before any sender runs. The check allows spaces, dashes, dots, and parentheses, and removes
-/// them, so `+1 (555) 555-0123` becomes `+15555550123`. A number needs its leading `+` and
-/// country code, because a national number such as `555-0123` could be in any country. After the
-/// `+` come 7 to 15 digits, and the first isn't `0`.
+/// Creating a `PhoneNumber` never fails. A send checks the number, so a send to an invalid number
+/// fails before any sender runs. The check allows spaces, dashes, dots, and parentheses and
+/// removes them, so `+1 (555) 555-0123` becomes `+15555550123`.
+///
+/// A number needs its leading `+` and country code, because a national number such as
+/// `555-0123` could belong to any country. The `+` must be followed by 7 to 15 digits, and the
+/// first digit can't be `0`.
 ///
 /// ```
 /// use laravel::sms::PhoneNumber;
@@ -21,12 +23,16 @@ use crate::Result;
 pub struct PhoneNumber(String);
 
 impl PhoneNumber {
-    /// Wrap a phone number, which a send checks.
+    /// Wrap a phone number without checking it.
+    ///
+    /// A send checks the number.
     pub fn new(number: impl Into<String>) -> Self {
         Self(number.into())
     }
 
-    /// The number as it was given, or in E.164 form on a sent [`Sms`].
+    /// The number as it was given.
+    ///
+    /// On a sent [`Sms`], the number is in E.164 form.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -96,8 +102,9 @@ impl PartialEq<&str> for PhoneNumber {
     }
 }
 
-/// A text message's body and sender, before Laravel checks it. `send` and `queue` also
-/// accept a `&str` or a `String`.
+/// The text and sender of a text message before Laravel checks it.
+///
+/// `send` and `queue` also accept a `&str` or a `String` in place of a `Message`.
 ///
 /// ```
 /// use laravel::sms::Message;
@@ -112,7 +119,9 @@ pub struct Message {
 }
 
 impl Message {
-    /// Create a message with this text. Empty text fails the send.
+    /// Create a message with this text.
+    ///
+    /// Empty text fails the send.
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -120,8 +129,10 @@ impl Message {
         }
     }
 
-    /// Send from this number, short code, or alphanumeric sender ID, in place of the sender's
-    /// `from` and `SMS_FROM`. An empty value or one with control characters fails the send.
+    /// Send from this number, short code, or alphanumeric sender ID.
+    ///
+    /// This value takes precedence over the sender's `from` setting and `SMS_FROM`. An empty value
+    /// or a value with control characters fails the send.
     pub fn from(mut self, from: impl Into<String>) -> Self {
         self.from = Some(from.into());
         self
@@ -164,7 +175,7 @@ impl From<String> for Message {
     }
 }
 
-/// A text message as a sender receives it: checked, with its recipient in E.164 form.
+/// A checked text message, as a sender receives it, with its recipient in E.164 form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sms {
     id: String,
@@ -175,14 +186,18 @@ pub struct Sms {
 
 impl Sms {
     /// The message's ID, a time-ordered UUID that stays the same across a queued message's
-    /// retries. The `telnyx` sender sends it as the request's idempotency key.
+    /// retries.
+    ///
+    /// The `telnyx` sender sends the ID as the request's idempotency key.
     #[must_use]
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// The number or sender ID the message comes from: the message's own, the sender's,
-    /// `SMS_FROM`, or `None` for a sender that picks one itself, such as a Telnyx messaging
+    /// The number or sender ID that the message comes from.
+    ///
+    /// This is the message's own `from`, or else the sender's `from` setting, or else `SMS_FROM`.
+    /// Returns `None` when the provider picks the sender itself, such as with a Telnyx messaging
     /// profile.
     #[must_use]
     pub fn from(&self) -> Option<&str> {
@@ -211,7 +226,7 @@ impl Sms {
         })
     }
 
-    /// Decrypt a message that [`encrypt`](Self::encrypt) sealed, with the current or a previous key.
+    /// Decrypt a message that [`encrypt`](Self::encrypt) sealed, using the current key or a previous key.
     #[doc(hidden)]
     pub fn decrypt(payload: &str) -> Result<Self> {
         let sealed: Sealed = crate::crypt::decrypt(payload)?;
@@ -244,8 +259,9 @@ impl SentSms {
         Self { id: Some(id.into()) }
     }
 
-    /// The provider's ID for the message, or `None` when nothing was sent, as with the `log`
-    /// sender or the fake.
+    /// The provider's ID for the message.
+    ///
+    /// Returns `None` when no provider sent the message, as with the `log` sender or the fake.
     #[must_use]
     pub fn id(&self) -> Option<&str> {
         self.id.as_deref()

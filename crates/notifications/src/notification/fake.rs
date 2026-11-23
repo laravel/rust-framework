@@ -37,11 +37,14 @@ use crate::testing::fake_stack::{FakeGuard, FakeStack};
 /// ```
 ///
 /// The fake records one [`SentNotification`] for each notifiable that receives at least one
-/// channel, with the notification and the message each channel built. The messages are rendered and checked as they
-/// are for real sends, so a template error or an invalid number fails the test. While the fake
-/// is active, notifications don't reach the mail or SMS fakes. Queued notifications are recorded
-/// when the current database transaction commits. Dropping the handle restores the enclosing
-/// fake. Every request and scope in the application shares the fake. Other applications don't.
+/// channel. Each record holds the notification and the message each channel built. Laravel renders
+/// and checks the messages as it does for real sends, so a template error or an invalid number
+/// fails the test.
+///
+/// While the fake is active, notifications don't reach the mail or SMS fakes. The fake records a
+/// queued notification when the current database transaction commits. Every request and scope in
+/// the application shares the fake, but other applications don't. Dropping the returned
+/// [`NotificationFake`] restores the fake that was active before it.
 ///
 /// # Panics
 ///
@@ -56,15 +59,17 @@ pub fn fake() -> NotificationFake {
     }
 }
 
-/// Recorded notifications, with assertions by notification type. [`fake()`] returns one.
+/// The notifications that [`fake()`] recorded, with assertions by notification type.
 #[must_use = "bind the notification fake to a name, as in `let notifications = notification::fake();`, because dropping it restores sending, and `let _ = ..` drops it straight away"]
 pub struct NotificationFake {
     recording: FakeGuard<Recording>,
 }
 
 impl NotificationFake {
-    /// The notifications of this type, one for each notifiable, in order. Sent and queued
-    /// notifications are both included. [`SentNotification::queued`] tells them apart.
+    /// The notifications of this type, one for each notifiable, in order.
+    ///
+    /// The list includes both sent and queued notifications. [`SentNotification::queued`] tells
+    /// them apart.
     pub fn sent<T: Send + Sync + 'static>(&self) -> Vec<SentNotification<T>> {
         let matching: Vec<(Arc<dyn Any + Send + Sync>, Messages)> = self
             .recording
@@ -83,17 +88,18 @@ impl NotificationFake {
             .collect()
     }
 
-    /// Assert a notification of this type was sent or queued at least once.
+    /// Assert that a notification of this type was sent or queued at least once.
     ///
     /// # Panics
     ///
-    /// Panics when none was, listing what the fake recorded.
+    /// Panics when no notification of this type was sent or queued, listing what the fake
+    /// recorded.
     #[track_caller]
     pub fn assert_sent<T: Send + Sync + 'static>(&self) -> &Self {
         self.assert_sent_where::<T>(|_| true)
     }
 
-    /// Assert a notification of this type, for one notifiable, matches the predicate.
+    /// Assert that a notification of this type, for one notifiable, matches the predicate.
     ///
     /// # Panics
     ///
@@ -112,7 +118,7 @@ impl NotificationFake {
         self
     }
 
-    /// Assert a notification of this type was sent or queued to this notifiable.
+    /// Assert that a notification of this type was sent or queued to this notifiable.
     ///
     /// ```no_run
     /// # use laravel::mail::{Address, Message};
@@ -135,20 +141,24 @@ impl NotificationFake {
     /// # Ok(()) }
     /// ```
     ///
-    /// The fake recognizes the notifiable by its address, number, and Slack and package routes for
-    /// each channel the notification lists, so two notifiables that return the same ones count as
-    /// one.
+    /// The fake recognizes the notifiable by its mail address, phone number, Slack route, and
+    /// package routes for each channel the notification lists. Two notifiables that return the
+    /// same values count as one notifiable.
     ///
     /// # Panics
     ///
-    /// Panics when none was, listing what the fake recorded.
+    /// Panics when no notification of this type reached the notifiable, listing what the fake
+    /// recorded.
     #[track_caller]
     pub fn assert_sent_to<T: Send + Sync + 'static>(&self, notifiable: &impl NotifiedBy<T>) -> &Self {
         self.assert_sent_to_where::<T>(notifiable, |_| true)
     }
 
-    /// Assert a notification of this type, sent or queued to this notifiable, matches the
-    /// predicate, as in `|sent| sent.notification().invoice_id == 42 && sent.sms().is_none()`.
+    /// Assert that a notification of this type, sent or queued to this notifiable, matches the
+    /// predicate.
+    ///
+    /// For example, the predicate may be
+    /// `|sent| sent.notification().invoice_id == 42 && sent.sms().is_none()`.
     ///
     /// # Panics
     ///
@@ -171,11 +181,12 @@ impl NotificationFake {
         self
     }
 
-    /// Assert no notification of this type was sent or queued to this notifiable.
+    /// Assert that no notification of this type was sent or queued to this notifiable.
     ///
     /// # Panics
     ///
-    /// Panics when one was, listing what the fake recorded.
+    /// Panics when a notification of this type reached the notifiable, listing what the fake
+    /// recorded.
     #[track_caller]
     pub fn assert_not_sent_to<T: Send + Sync + 'static>(&self, notifiable: &impl NotifiedBy<T>) -> &Self {
         let routes = notifiable.__routes();
@@ -188,7 +199,7 @@ impl NotificationFake {
         self
     }
 
-    /// Assert notifications of this type reached exactly this many notifiables.
+    /// Assert that notifications of this type reached exactly this many notifiables.
     ///
     /// # Panics
     ///
@@ -205,21 +216,22 @@ impl NotificationFake {
         self
     }
 
-    /// Assert no notification of this type was sent or queued.
+    /// Assert that no notification of this type was sent or queued.
     ///
     /// # Panics
     ///
-    /// Panics when one was, listing what the fake recorded.
+    /// Panics when a notification of this type was sent or queued, listing what the fake
+    /// recorded.
     #[track_caller]
     pub fn assert_not_sent<T: Send + Sync + 'static>(&self) -> &Self {
         self.assert_sent_times::<T>(0)
     }
 
-    /// Assert no notification was sent or queued.
+    /// Assert that no notification was sent or queued.
     ///
     /// # Panics
     ///
-    /// Panics when any was, listing what the fake recorded.
+    /// Panics when any notification was sent or queued, listing what the fake recorded.
     #[track_caller]
     pub fn assert_nothing_sent(&self) -> &Self {
         let recorded = self.recorded();
@@ -260,8 +272,9 @@ impl fmt::Debug for NotificationFake {
     }
 }
 
-/// A notification that [`NotificationFake`] recorded for one notifiable, with the message each
-/// channel built.
+/// A notification that [`NotificationFake`] recorded for one notifiable.
+///
+/// It holds the notification and the message that each channel built.
 #[derive(Debug)]
 pub struct SentNotification<T> {
     notification: Arc<T>,
@@ -299,15 +312,16 @@ impl<T> SentNotification<T> {
         &self.notification
     }
 
-    /// The email, when the notifiable received the mail channel.
+    /// The email, or `None` when the notifiable didn't receive the mail channel.
     #[must_use]
     pub fn mail(&self) -> Option<&Email> {
         self.messages.mail.as_ref().map(|(email, _)| email)
     }
 
-    /// The mailable that built the email, when the notifiable received the mail channel and the
-    /// notification's `mail` method returned an `M`, as in
-    /// `sent.mailable::<InvoicePaidEmail>()`.
+    /// The mailable that built the email, as in `sent.mailable::<InvoicePaidEmail>()`.
+    ///
+    /// Returns `None` when the notifiable didn't receive the mail channel, or when the
+    /// notification's `mail` method didn't return an `M`.
     #[must_use]
     pub fn mailable<M: Mailable>(&self) -> Option<&M> {
         self.messages
@@ -316,14 +330,15 @@ impl<T> SentNotification<T> {
             .and_then(|(_, mailable)| mailable.downcast_ref())
     }
 
-    /// The text message, when the notifiable received the SMS channel.
+    /// The text message, or `None` when the notifiable didn't receive the SMS channel.
     #[must_use]
     pub const fn sms(&self) -> Option<&Sms> {
         self.messages.sms.as_ref()
     }
 
-    /// The message on a package channel, when the notifiable received it, as in
-    /// `sent.message::<Slack>()`.
+    /// The message on a package channel, as in `sent.message::<Slack>()`.
+    ///
+    /// Returns `None` when the notifiable didn't receive the channel.
     #[must_use]
     pub fn message<C: Channel>(&self) -> Option<&C::Message> {
         self.messages
@@ -333,7 +348,7 @@ impl<T> SentNotification<T> {
             .and_then(|sent| sent.message.downcast_ref())
     }
 
-    /// Whether the notification was queued, rather than sent now.
+    /// Whether the notification was queued instead of sent right away.
     #[must_use]
     pub const fn queued(&self) -> bool {
         self.messages.queued
@@ -350,7 +365,6 @@ impl<T> Clone for SentNotification<T> {
 }
 
 /// The application's active notification fakes, newest last.
-/// The application's active fakes.
 #[derive(Debug, Default)]
 pub struct Fakes(FakeStack<Recording>);
 

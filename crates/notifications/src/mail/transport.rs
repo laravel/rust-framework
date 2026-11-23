@@ -10,7 +10,9 @@ use crate::Result;
 use crate::container::LazyDriver;
 use crate::foundation::telemetry::MAIL_TARGET;
 
-/// Sends rendered email through a provider: the contract behind every mailer.
+/// Sends rendered email through a provider.
+///
+/// Every mailer sends its email through a `Transport`.
 ///
 /// Laravel has Resend, SES, log, and failover transports. A package adds another by
 /// implementing this trait and registering a named factory with
@@ -30,12 +32,12 @@ use crate::foundation::telemetry::MAIL_TARGET;
 /// }
 /// ```
 ///
-/// The email arrives rendered and checked, with its storage and local attachments already read.
-/// Laravel wraps each call in a `mail.send` span, so a transport needs no tracing of its own.
-/// An error with an HTTP client response of 4xx, other than 408, 409, and 429, fails a queued
-/// email without retrying it.
+/// The email arrives rendered and checked, and Laravel has already read its storage and local
+/// attachments. Laravel wraps each call in a `mail.send` span, so a transport needs no tracing of
+/// its own. If an error carries an HTTP client response with a 4xx status other than 408, 409, or
+/// 429, a queued email fails without another attempt.
 pub trait Transport: Send + Sync + 'static {
-    /// Send the email, and report the provider's message ID if it returns one.
+    /// Send the email and report the provider's message ID, if the provider returns one.
     ///
     /// # Errors
     ///

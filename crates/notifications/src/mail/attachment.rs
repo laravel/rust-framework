@@ -12,8 +12,10 @@ use crate::{Error, Result};
 /// The most file content one email's attachments may hold together: 25 MiB.
 pub(super) const LIMIT: u64 = 25 * 1024 * 1024;
 
-/// A file attached to an email: bytes you already have, an upload, a file on a storage disk, a
-/// file that ships with the application, or a URL.
+/// A file attached to an email.
+///
+/// An attachment can come from bytes you already have, an upload, a file on a storage disk, a file
+/// that ships with the application, or a URL.
 ///
 /// ```no_run
 /// use laravel::mail::{Attachment, Message};
@@ -26,12 +28,14 @@ pub(super) const LIMIT: u64 = 25 * 1024 * 1024;
 ///     .attach(Attachment::from_url("https://cdn.example.com/brochure.pdf"));
 /// ```
 ///
-/// Bytes and uploads are read when you create the attachment. Storage files, local paths, and
-/// URLs are read when the email is sent, so a queued email carries only their location. One
-/// email's attachments may hold 25 MiB together, and a send that passes the limit fails. A queued
-/// email's job holds bytes and uploads encrypted and Base64-encoded, at about 2.4 times their size,
-/// which can pass a queue's message limit, such as SQS's 1 MiB. The queue encrypts the job, not a
-/// stored file, so a storage attachment is as private as its disk.
+/// Laravel reads bytes and uploads when you create the attachment. It reads storage files, local
+/// paths, and URLs when the email is sent, so a queued email carries only their location. All of an
+/// email's attachments together may hold 25 MiB, and a send that exceeds the limit fails.
+///
+/// A queued email's job holds bytes and uploads encrypted and Base64-encoded, at about 2.4 times
+/// their size. A large attachment can exceed a queue's message limit, such as the 1 MiB limit of
+/// SQS. The queue encrypts the job but not a stored file, so a storage attachment is only as
+/// private as its disk.
 #[derive(Clone)]
 pub struct Attachment {
     #[doc(hidden)]
@@ -105,9 +109,10 @@ impl Attachment {
         Self::new(Source::Bytes { data: contents.into() }).name(name)
     }
 
-    /// Attach a file on the default storage disk, by its path on the disk. The file is read when
-    /// the email is sent, so it must still exist then, and a queue worker must be able to reach the
-    /// disk.
+    /// Attach a file on the default storage disk, by its path on the disk.
+    ///
+    /// Laravel reads the file when the email is sent. The file must still exist then, and a queue
+    /// worker must be able to reach the disk.
     pub fn from_storage(path: impl Into<String>) -> Self {
         Self::new(Source::Storage {
             disk: None,
@@ -115,8 +120,10 @@ impl Attachment {
         })
     }
 
-    /// Attach a file on the named storage disk, by its path on the disk, as
-    /// [`from_storage`](Self::from_storage) does for the default disk.
+    /// Attach a file on the named storage disk, by its path on the disk.
+    ///
+    /// Laravel reads the file when the email is sent, as [`from_storage`](Self::from_storage) does
+    /// for the default disk.
     pub fn from_storage_disk(disk: impl Into<String>, path: impl Into<String>) -> Self {
         Self::new(Source::Storage {
             disk: Some(disk.into()),
@@ -124,23 +131,27 @@ impl Attachment {
         })
     }
 
-    /// Attach a file that ships with the application, such as `resources/terms.pdf`. A relative path
-    /// resolves against the application's base path when the email is sent, including on a queue
-    /// worker.
+    /// Attach a file that ships with the application, such as `resources/terms.pdf`.
+    ///
+    /// When the email is sent, a relative path resolves against the application's base path. This
+    /// also holds when a queue worker sends the email.
     pub fn from_path(path: impl Into<PathBuf>) -> Self {
         Self::new(Source::Path { path: path.into() })
     }
 
-    /// Attach a file that's downloaded when the email is sent: by Resend itself, or by the
-    /// transport otherwise. The URL must use HTTPS and can't include credentials, or the send
-    /// fails.
+    /// Attach a file that is downloaded from a URL when the email is sent.
+    ///
+    /// Resend downloads the file itself. Other transports download it with the HTTP client. If the
+    /// URL doesn't use HTTPS or includes credentials, the send fails.
     pub fn from_url(url: impl Into<String>) -> Self {
         Self::new(Source::Url { url: url.into() })
     }
 
-    /// Attach an uploaded file. Reads it now, since the upload's temporary file is deleted when
-    /// the request finishes. The name is the upload's client name, and the content type is the
-    /// one its bytes show, not the one the browser claimed.
+    /// Attach an uploaded file, reading it now.
+    ///
+    /// The upload's temporary file is deleted when the request finishes, so this method reads the
+    /// bytes right away. The file name is the name the client sent. The content type comes from
+    /// the file's bytes, not from the type the browser reported.
     ///
     /// ```no_run
     /// use laravel::OrAbort;
@@ -154,7 +165,7 @@ impl Attachment {
     ///
     /// # Errors
     ///
-    /// Fails when the upload is larger than 25 MiB, or can't be read.
+    /// Fails when the upload is larger than 25 MiB or can't be read.
     pub async fn from_upload(file: &UploadedFile) -> Result<Self> {
         if file.size() > LIMIT {
             return Err(too_large(file.client_name()));
@@ -181,14 +192,18 @@ impl Attachment {
         }
     }
 
-    /// The file name the recipient sees. Defaults to the last segment of the attachment's path or URL.
+    /// Set the file name the recipient sees.
+    ///
+    /// The default is the last segment of the attachment's path or URL.
     #[must_use]
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
-    /// The content type, such as `application/pdf`. Defaults to a guess from the file name.
+    /// Set the content type, such as `application/pdf`.
+    ///
+    /// By default, Laravel guesses the content type from the file name.
     #[must_use]
     pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
         self.content_type = Some(content_type.into());
@@ -200,8 +215,10 @@ impl Attachment {
         self
     }
 
-    /// The file name the recipient sees: the one you gave, or the last segment of the path or URL,
-    /// or `attachment` when that's empty.
+    /// The file name the recipient sees.
+    ///
+    /// Returns the name you set, or else the last segment of the path or URL. If that segment is
+    /// empty, the name is `attachment`.
     #[must_use]
     pub fn file_name(&self) -> &str {
         if let Some(name) = &self.name {
@@ -220,8 +237,10 @@ impl Attachment {
         }
     }
 
-    /// The content type: the one you gave, or a guess from the file name, or
-    /// `application/octet-stream` when the name doesn't suggest one.
+    /// The attachment's content type.
+    ///
+    /// Returns the type you set, or else a guess from the file name. If the name doesn't suggest a
+    /// type, the content type is `application/octet-stream`.
     #[must_use]
     pub fn mime_type(&self) -> &str {
         self.content_type.as_deref().unwrap_or_else(|| {
@@ -231,8 +250,9 @@ impl Attachment {
         })
     }
 
-    /// The content ID an inline image is shown by, as `<img src="cid:logo">`, or `None` for an
-    /// ordinary attachment.
+    /// The content ID that HTML uses to show an inline image, as in `<img src="cid:logo">`.
+    ///
+    /// Returns `None` for an ordinary attachment.
     #[must_use]
     pub fn content_id(&self) -> Option<&str> {
         self.content_id.as_deref()
@@ -248,8 +268,10 @@ impl Attachment {
         }
     }
 
-    /// The attachment's contents. Downloads a URL attachment with the HTTP client. Attachments of
-    /// an email that a transport receives are already read, except URLs.
+    /// Read the attachment's contents.
+    ///
+    /// A URL attachment is downloaded with the HTTP client. When a transport receives an email,
+    /// Laravel has already read every attachment except URL attachments.
     ///
     /// The 25 MiB limit applies to this attachment alone. A transport that downloads several URL
     /// attachments counts them against the email's total with [`Email::to_mime`](super::Email::to_mime).

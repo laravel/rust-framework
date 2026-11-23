@@ -10,8 +10,9 @@ use crate::{Error, Result};
 
 pub(super) static CLIENT: LazyLock<Client> = LazyLock::new(Client::for_provider);
 
-/// Where a notifiable receives Slack messages: a channel that a bot token posts to, or an
-/// incoming webhook.
+/// Where a notifiable receives Slack messages.
+///
+/// A route is either a channel that a bot token posts to or an incoming webhook.
 ///
 /// ```
 /// use laravel::slack::Route;
@@ -22,8 +23,8 @@ pub(super) static CLIENT: LazyLock<Client> = LazyLock::new(Client::for_provider)
 /// let parsed: Route = "https://hooks.slack.com/services/T0/B0/XXXX".into();
 /// ```
 ///
-/// A string converts into a webhook when it starts with `https://`, and into a channel
-/// otherwise. Debug output never includes the token or the webhook's URL.
+/// A string that starts with `https://` converts into a webhook, and any other string converts
+/// into a channel. Debug output never includes the token or the webhook's URL.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Route(Destination);
 
@@ -35,9 +36,11 @@ enum Destination {
 }
 
 impl Route {
-    /// Post to this channel with `chat.postMessage`: a channel ID, as in `C0123ABCDEF`, a user
-    /// ID for a direct message from the app, or a name, as in `#ops`. Slack recommends IDs,
-    /// which survive renames.
+    /// Post to this channel with `chat.postMessage`.
+    ///
+    /// The channel may be a channel ID, as in `C0123ABCDEF`, a user ID for a direct message from
+    /// the app, or a name, as in `#ops`. Slack recommends IDs, because an ID still works after the
+    /// channel is renamed.
     pub fn channel(channel: impl Into<String>) -> Self {
         Self(Destination::Channel {
             channel: channel.into(),
@@ -45,14 +48,17 @@ impl Route {
         })
     }
 
-    /// Post to this incoming webhook URL, which posts to the channel chosen when the webhook
-    /// was made.
+    /// Post to this incoming webhook URL.
+    ///
+    /// The webhook posts to the channel that was chosen when the webhook was created.
     pub fn webhook(url: impl Into<String>) -> Self {
         Self(Destination::Webhook { url: url.into() })
     }
 
-    /// Post with this bot token, such as the token of a workspace that installed your app,
-    /// rather than `SLACK_BOT_TOKEN`. A webhook needs no token, so this leaves it as it is.
+    /// Post with this bot token instead of `SLACK_BOT_TOKEN`, such as the token of a workspace
+    /// that installed your app.
+    ///
+    /// A webhook needs no token, so this method leaves a webhook route unchanged.
     #[must_use]
     pub fn token(self, token: impl Into<String>) -> Self {
         match self.0 {

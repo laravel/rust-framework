@@ -40,7 +40,7 @@ pub(crate) use self::fake::Built;
 pub use self::pending::{PendingMail, PendingQueue, PendingSend};
 pub(crate) use self::pending::{Rendered, queue_placement};
 pub use self::transport::Transport;
-/// Implement [`Mailable`] for a struct whose fields are its view's data.
+/// Derive [`Mailable`] for a struct whose fields are its view's data.
 ///
 /// ```no_run
 /// use laravel::mail::{self, Attachment, Mailable};
@@ -83,16 +83,19 @@ pub use self::transport::Transport;
 /// | `#[mail(to)]`, `cc`, `bcc`, `reply_to` | Recipients, such as a `User` with `From<&User> for Address` | Yes |
 /// | `#[mail(attach)]` | An [`Attachment`] | No |
 ///
-/// A send adds the recipients it names, as in `mail::to(&user)`, to the recipients from the fields.
-/// Compute values such as URLs in a constructor, which runs in the sender's context as `build`
-/// does. For tags, headers, or other message fields, implement [`Mailable`] yourself.
+/// When a send names recipients, as `mail::to(&user)` does, the email goes to them and to the
+/// recipients from the fields. Compute values such as URLs in a constructor. The constructor runs
+/// in the sender's context, as `build` does. To set tags, headers, or other message fields,
+/// implement [`Mailable`] yourself.
 pub use laravel_rust_queue_macros::Mailable;
 
 use self::transport::{ErasedTransport, FailoverTransport, LazyTransport, LogTransport, Mailer};
 
-/// Start an email to these recipients. Add more with `cc` and `bcc`, then
-/// [`send`](PendingMail::send), [`queue`](PendingMail::queue), or
-/// [`send_background`](PendingMail::send_background) a [`Mailable`].
+/// Start an email to these recipients.
+///
+/// You may add more recipients with [`cc`](PendingMail::cc) and [`bcc`](PendingMail::bcc). Then
+/// pass a [`Mailable`] to [`send`](PendingMail::send), [`queue`](PendingMail::queue), or
+/// [`send_background`](PendingMail::send_background).
 ///
 /// ```no_run
 /// use laravel::mail::{self, Message};
@@ -108,8 +111,9 @@ pub fn to(recipients: impl Recipients) -> PendingMail {
     PendingMail::new().to(recipients)
 }
 
-/// Start an email that a named mailer sends, rather than the default mailer. An undefined name
-/// fails the send.
+/// Start an email that the named mailer sends instead of the default mailer.
+///
+/// If no mailer has this name, the send fails.
 ///
 /// ```no_run
 /// use laravel::mail::{self, Message};
@@ -122,24 +126,31 @@ pub fn mailer(name: impl Into<String>) -> PendingMail {
     PendingMail::new().mailer(name)
 }
 
-/// Send a mailable that sets its own recipients, now. See [`PendingMail::send`].
+/// Send a mailable that sets its own recipients now, and wait for the provider.
+///
+/// Awaiting it works as [`PendingMail::send`] does.
 #[track_caller]
 pub fn send<M: Mailable>(mailable: M) -> PendingSend<M> {
     PendingMail::new().send(mailable)
 }
 
-/// Send a mailable that sets its own recipients, from a queue worker. See [`PendingMail::queue`].
+/// Queue a mailable that sets its own recipients for a worker to send.
+///
+/// Awaiting it works as [`PendingMail::queue`] does.
 #[track_caller]
 pub fn queue<M: Mailable>(mailable: M) -> PendingQueue<M> {
     PendingMail::new().queue(mailable)
 }
 
-/// Send a mailable that sets its own recipients, without waiting for the provider.
-/// See [`PendingMail::send_background`].
+/// Send a mailable that sets its own recipients in the background, without waiting for the
+/// provider.
+///
+/// The send works as [`PendingMail::send_background`] does.
 ///
 /// # Errors
 ///
-/// Fails as [`PendingMail::send_background`] does.
+/// Fails for the same reasons as [`PendingMail::send_background`], such as a mailable that can't
+/// render or an email with no recipients.
 ///
 /// # Panics
 ///
@@ -165,7 +176,7 @@ pub fn send_background<M: Mailable>(mailable: M) -> Result<()> {
 /// # Errors
 ///
 /// Fails when the mailable can't be built, a view can't render, or a field is invalid. An email
-/// without recipients renders.
+/// without recipients still renders.
 ///
 /// # Panics
 ///
@@ -210,8 +221,9 @@ fn check_token(value: &str, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// The application's mailers, by name, built at startup. A custom driver's factory runs on its
-/// mailer's first send.
+/// The application's mailers by name, built at startup.
+///
+/// A custom driver's factory runs on the first send through its mailer.
 pub struct MailManager {
     default: String,
     mailers: BTreeMap<String, Mailer>,
