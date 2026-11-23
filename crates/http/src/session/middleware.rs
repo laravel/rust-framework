@@ -181,8 +181,6 @@ impl Backend {
                     .write(&saved.id, payload, lifetime, &identity, saved.write)
                     .await?;
 
-                // The password fingerprint already logs the other sessions out, so a failure here leaves them
-                // stored but unusable...
                 if let Some(user_id) = &saved.destroy_others
                     && let Err(error) = store.destroy_others(user_id, &saved.id).await
                 {
@@ -225,7 +223,6 @@ fn ensure_cookie_is_encrypted(request: &Request, cookie: &str) -> Result<()> {
 /// Fail the request in debug mode and tests when browsers would ignore the session cookie, and report the
 /// error elsewhere, because the user's next request would silently start an empty session.
 fn ensure_browsers_keep(name: &str, value: &str, encrypter: &Encrypter, config: &Config) -> Result<()> {
-    // EncryptCookies encrypts the value on the way out, so measure the value it will send...
     let sent = cookie::Cookie::new(name, crate::cookie::encrypt_value(name, value, encrypter)?);
     let size = sent.encoded().to_string().len();
     if size <= BROWSER_COOKIE_LIMIT {

@@ -232,7 +232,6 @@ impl Services {
             return Err(missing(type_name::<T>(), scope.map(BuildScope::product)));
         };
 
-        // Work spawned by a factory keeps its context after the build finishes, and a built service can't be part of a cycle...
         if let Some(service) = slot.built() {
             return Ok(downcast(&service));
         }

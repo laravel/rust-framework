@@ -556,7 +556,6 @@ impl On<'_> {
 
     fn query(&mut self, sql: String) -> AnyQuery<'_> {
         match self {
-            // Reads see the changes this connection just made, which a lagging replica may lack...
             Self::Connection(connection) => connection.query(AssertSqlSafe(sql)).use_write_connection(),
             Self::Transaction(tx) => tx.query(sql),
         }

@@ -46,7 +46,6 @@ impl FailoverStore {
         let last = self.members.len() - 1;
 
         for (index, member) in self.members.iter().enumerate() {
-            // The last store is always tried, so an operation has an answer even during a full outage...
             if index < last && member.should_skip() {
                 continue;
             }

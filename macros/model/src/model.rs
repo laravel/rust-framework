@@ -135,7 +135,6 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     let mut columns = Vec::new();
     let mut embeds = Vec::new();
     let mut relations = Vec::new();
-    // The model's columns in field order, as each column field's or `#[embed]` field's index...
     let mut order = Vec::new();
     for field in &mut fields.named {
         check_name(field)?;
@@ -300,7 +299,6 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         });
     }
     let required = required(&columns, &embeds, &relations, key);
-    // A `creating` hook may set the columns that a create leaves out, so `create!` checks none.
     let create_required = if options.hooks {
         quote!(::core::option::Option::None)
     } else {
@@ -1491,7 +1489,6 @@ impl Embed {
                 Ok(())
             })?;
         }
-        // A prefix is joined to each column name with an underscore, unless it's empty...
         let prefix = match prefix {
             Some(prefix) if prefix.value().is_empty() => prefix,
             Some(prefix) => LitStr::new(&format!("{}_", prefix.value()), prefix.span()),

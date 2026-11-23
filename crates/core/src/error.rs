@@ -425,7 +425,6 @@ impl fmt::Display for Error {
         for context in self.0.context.iter().rev() {
             write!(f, "{context}: ")?;
         }
-        // A failed query's message leads with the database's reason, which its causes only repeat...
         if f.alternate() && !self.0.states_its_causes {
             return f.write_str(&join_causes(self.0.inner.chain()));
         }

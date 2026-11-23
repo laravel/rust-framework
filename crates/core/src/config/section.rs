@@ -275,7 +275,6 @@ mod tests {
 
     #[test]
     fn every_framework_section_can_be_replaced() {
-        // Destructuring without `..` fails to compile when `Config` gains a section, so add it to `builtin!` too...
         let Config {
             app,
             broadcasting,

@@ -113,7 +113,6 @@ impl Builder {
     /// doesn't map into `T`.
     #[track_caller]
     pub fn find<T: FromRow + Send + 'static>(&self, id: impl IntoExpr) -> BoxFuture<'static, Result<Option<T>>> {
-        // A filter applies to a union's first query only...
         let query = if self.select.unions.is_empty() {
             let mut query = self.limited(1);
             query.filter.push(col("id").eq(id));
@@ -209,7 +208,6 @@ impl Builder {
                     .collect()
             });
         }
-        // A union's other queries keep their own columns, so it can't replace them...
         let query = if self.select.unions.is_empty() {
             let mut query = self.select.clone();
             query.columns = vec![column];
@@ -477,7 +475,6 @@ impl Builder {
         query.order_by = vec![column.clone().order(direction)];
         let mut remaining = query.limit;
         let mut offset = query.offset.take();
-        // The key comes back under its column's name, without a table...
         let key = match &column.0 {
             ExprKind::Column(column) => column.named().map(str::to_owned),
             _ => None,
@@ -504,7 +501,6 @@ impl Builder {
                 }
                 let mut page = query.clone();
                 page.limit = Some(page_size);
-                // The query's offset skips rows before the first page only...
                 page.offset = offset.take();
                 if let Some(after) = after {
                     page.filter.push(match direction {
@@ -993,7 +989,6 @@ impl<M> Builder<M> {
             || query.limit.is_some()
             || query.offset.is_some();
         if derived {
-            // The derived table's columns have no table, so `scores.points` is `points` there...
             match &mut expr.0 {
                 ExprKind::Column(column) => column.qualifiers.clear(),
                 ExprKind::Json(path) => path.column.qualifiers.clear(),
@@ -1003,7 +998,6 @@ impl<M> Builder<M> {
         let selection = Expr(ExprKind::Aggregate(aggregate, Box::new(expr))).alias("aggregate");
         if derived {
             let mut inner = query.clone();
-            // A model query returns its table's columns, so distinct rows are distinct models...
             if query.distinct
                 && let Some(table) = self.model_table
             {

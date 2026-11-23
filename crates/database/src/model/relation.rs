@@ -2076,8 +2076,6 @@ where
         location: &'static Location<'static>,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            // The nested relations load into the related models that were already loaded too, so
-            // they load after this relation, into every related model.
             let nested = std::mem::take(&mut query.eager);
             let mut missing = self.lacking(parents, |field| field.loaded_mut().is_some());
             self.load_into(&mut missing, query, location).await?;
@@ -2185,8 +2183,6 @@ pub(super) fn correlated<N>(query: Builder<N>, through: Expr, parent_table: &str
 /// Returns the rows of `query` whose `through` column holds `parent_column`, a column of the
 /// outer query's `parent_table`, as a subquery.
 fn correlate<N>(mut query: Builder<N>, mut through: Expr, parent_table: &str, parent_column: Expr) -> Builder<N> {
-    // A self-relation's subquery reads the outer query's table, so it names it differently, and
-    // the outer table's columns stay correlated.
     let parent = TableName::parse(parent_table);
     if matches!(&query.select.from.0, SourceKind::Table { name, alias: None } if *name == parent) {
         let alias = reserved_alias();

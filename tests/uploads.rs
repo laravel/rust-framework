@@ -523,7 +523,6 @@ async fn fake_images_are_pngs_of_the_size_asked_for() {
         .attach("avatar", Attachment::fake_image("wide.png", 300, 1))
         .await;
     response.assert_ok();
-    // A row of 300 pixels in an uncompressed PNG makes the file larger than 300 bytes...
     response.assert_json_path_where("length", |length: usize| length > 300);
 }
 

@@ -33,7 +33,6 @@ struct Address {
     country: String,
 }
 
-// Without `#[serde(default)]`, so the framework's decoder tells a missing field from an empty one...
 #[derive(Deserialize, Validate)]
 #[validate(anyone)]
 struct Rename {

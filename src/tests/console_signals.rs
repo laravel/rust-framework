@@ -74,7 +74,6 @@ fn app() -> Application {
         .create()
 }
 
-// Real signals are confined to child processes, never the test runner...
 #[test]
 fn os_signal_child() {
     let Ok(case) = std::env::var("OMEGA_SIGNAL_CHILD") else {

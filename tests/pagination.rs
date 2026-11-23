@@ -281,7 +281,6 @@ async fn a_page_past_the_last_page_is_empty() {
     assert_eq!((page["from"].clone(), page["to"].clone()), (Value::Null, Value::Null));
     assert_eq!(page["prev_page_url"], "http://localhost/books?page=8");
 
-    // Pages stop at `u32::MAX`, so a page past it is an empty page too...
     for path in [
         "/books?page=4000000000000000000",
         "/books/simple?page=4000000000000000000",
@@ -296,7 +295,6 @@ async fn the_largest_page_size_puts_every_row_on_the_first_page() {
     let app = app();
     seed(&app).await;
 
-    // Limits and offsets past the largest a database takes, an `i64`, aren't query errors...
     for path in ["/books/every", "/books/every/simple"] {
         let first = app.get(path).await.assert_ok().json();
         assert_eq!(first["data"].as_array().map(Vec::len), Some(7), "{path}");
@@ -614,8 +612,6 @@ async fn cursor_contract(app: Application) -> laravel::Result<()> {
         assert_eq!(titles_of(&rest, article_title), ["D", "E"]);
         assert_eq!(rest.items()[1].author.name, "Ursula");
 
-        // A model query ordered by a joined table's column selects it under an alias for the
-        // cursor, so it can't replace a model column of the same name.
         let by_author = || {
             Article::query()
                 .join("authors", col("authors.id").eq(col("articles.author_id")))
@@ -638,7 +634,6 @@ async fn cursor_contract(app: Application) -> laravel::Result<()> {
             .await?;
         assert_eq!(next.items().iter().map(|row| row.doubled).collect::<Vec<_>>(), [6, 4]);
 
-        // A grouped query compares in `HAVING`, where an aggregate can appear...
         db::table("articles")
             .insert(values! { author_id: 2, title: "F", published_at: "2026-01-05T09:00:00Z".parse::<Timestamp>().unwrap() })
             .await?;
@@ -656,7 +651,6 @@ async fn cursor_contract(app: Application) -> laravel::Result<()> {
         assert_eq!((next.items()[0].author_id, next.items()[0].articles), (2, 1));
         assert_eq!(next.next_cursor(), None);
 
-        // A distinct model query counts distinct models, not distinct joined rows...
         db::table("authors").insert(values! { name: "Octavia" }).await?;
         let authors = Author::query()
             .join("articles", col("articles.author_id").eq(col("authors.id")))
@@ -759,7 +753,6 @@ async fn a_cursor_page_reads_its_cursor_from_the_request_and_ignores_rows_added_
     )));
     assert!(second["prev_page_url"].as_str().unwrap().contains("tag=rust&cursor="));
 
-    // A cursor without every ordered column, or with a NULL in one, can't place a row...
     for cursor in [
         "",
         "nonsense",
@@ -876,7 +869,6 @@ async fn a_model_cursor_ordered_by_an_option_column_fails_before_any_query() {
     connection.max_connections = 1;
     let app = cursor_app(connection);
 
-    // The `notes` table doesn't exist, so a query would fail with another error...
     let error = app
         .scope(async || {
             Note::query()

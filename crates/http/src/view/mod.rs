@@ -178,7 +178,6 @@ impl View {
         let session = Session::of(&context);
         let shared = shared(&context);
 
-        // Point every failure at the `view()` call that made the view, not at the framework...
         request_data(&shared, session.as_ref())
             .and_then(|request| self.render_with(&context, Format::Html, &request, session.as_ref()))
             .map_err(|error| error.at(self.location))

@@ -910,7 +910,6 @@ async fn passwords_fill_optional_password_columns_with_their_hash() -> laravel::
         let stored = Member::find_or_fail(member.id).await?.password.unwrap();
         assert!(laravel::hash::check("new-secret", &stored).await);
 
-        // A form's `Password`, owned or borrowed...
         let form = ChangePassword {
             password: Password::from("plain-from-form"),
         };
@@ -931,7 +930,6 @@ async fn passwords_fill_optional_password_columns_with_their_hash() -> laravel::
         let stored = Member::find_or_fail(member.id).await?.password.unwrap();
         assert!(laravel::hash::check("plain-filled-form", &stored).await);
 
-        // ...and for a password column that isn't optional.
         let form = SignUp {
             name: "Taylor".into(),
             email: "taylor@laravel.com".into(),
@@ -1060,7 +1058,6 @@ async fn zoned_times_and_optional_references_fill_their_columns() -> laravel::Re
         update!(device { verified_at: &zoned }).await?;
         assert_eq!(Device::find_or_fail(device.id).await?.verified_at, Some(later));
 
-        // A literal `None` still clears a column that takes more than one kind of `Option`...
         update!(device {
             verified_at: None,
             token: None
@@ -2791,7 +2788,6 @@ async fn encrypted_columns_move_to_the_current_key_when_set_again() -> laravel::
         assert_eq!(&*vault.token, "ghp_old");
         assert_eq!(**vault.codes.as_ref().unwrap(), vec!["7f3a".to_string()]);
 
-        // Setting the value again encrypts it with the current key...
         let (token, codes) = ((*vault.token).clone(), vault.codes.clone().map(Encrypted::into_inner));
         update!(vault { token, codes }).await?;
         let stored = db::table("vaults").value::<String>("token").await?.unwrap();
@@ -2800,7 +2796,6 @@ async fn encrypted_columns_move_to_the_current_key_when_set_again() -> laravel::
         assert_eq!(current.decrypt_string(&codes)?, r#"["7f3a"]"#);
         assert!(!Vault::find_or_fail(vault.id).await?.token.uses_previous_key());
 
-        // ...and once it uses the current key, setting the same value writes nothing.
         let (_, unchanged) = statements(async || {
             update!(vault {
                 token: "ghp_old",

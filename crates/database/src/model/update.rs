@@ -477,7 +477,6 @@ pub async fn save<M: Model>(
         .filter(|stamp| !changes.changed_by(model, stamp.name))
     {
         Some(stamp) => {
-            // The model holds the time the database stores, so it equals its fresh copy...
             let precision = query.on.connection()?.configuration().time_precision;
             let now = crate::db::truncate_timestamp(crate::now().timestamp(), precision);
             (stamp.set)(model, now);

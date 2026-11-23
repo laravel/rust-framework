@@ -116,7 +116,6 @@ pub async fn refresh(manager: &DatabaseManager, migrations: &Migrations, seed: O
         return Ok(());
     }
 
-    // Rebuild outside the test's transaction, once the claim's has rolled back.
     let unpinned = Mode::Test {
         database: Some(Arc::clone(&slot.source)),
         pinned: false,
@@ -338,7 +337,6 @@ impl Database {
             Some(seed) => format!("{unit}{seed}_"),
             None => unit.to_owned(),
         };
-        // A file name has no such limit.
         let name: Option<usize> = match self {
             #[cfg(feature = "database-postgres")]
             Self::Postgres(_, name) => Some(name.len()),
@@ -355,7 +353,6 @@ impl Database {
         if prefix.len() <= room {
             return prefix;
         }
-        // Keep what fits of the seeder's name for people looking for its copies, then a hash.
         let hash = format!("{:016x}_", fnv1a(prefix.bytes()));
         let mut kept = room.saturating_sub(hash.len());
         while !prefix.is_char_boundary(kept) {

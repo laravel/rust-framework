@@ -236,7 +236,6 @@ pub(crate) fn expand(args: Args, mut function: ItemFn) -> syn::Result<TokenStrea
         (args.before.is_none() || matches!(scope, ScopeParam::None)).then(|| quote!(let _ = __laravel_scope;));
 
     let (visibility, documentation) = syntax::take_visibility_and_docs(&mut function);
-    // Injected parameters arrive by value, whether or not the function consumes them...
     function
         .attrs
         .push(syn::parse_quote!(#[allow(clippy::needless_pass_by_value)]));

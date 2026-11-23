@@ -174,6 +174,5 @@ fn xsrf_token(request: &Request) -> Result<Option<String>> {
         return Ok(None);
     };
 
-    // Validate the encrypted cookie's name prefix so only the XSRF-TOKEN cookie's value is accepted...
     Ok(decrypt_value(XSRF_COOKIE, encrypted, request.encrypter()?))
 }

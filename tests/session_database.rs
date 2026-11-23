@@ -324,7 +324,6 @@ async fn session_contract(app: &Application) -> laravel::Result<()> {
         .await
         .assert_json(json!({ "id": id, "name": "Abigail" }));
 
-    // The cookie expires with the session, so send it by hand to check that the table expires the session too...
     let cookie = &app.config().session.cookie;
     let stale = second.cookie(cookie).expect("a session cookie");
     app.travel(Duration::from_secs(120 * 60 + 1));
@@ -486,7 +485,6 @@ async fn postgres_keeps_sessions_in_the_table() -> laravel::Result<()> {
     let app = application(ConnectionConfig::new(url), NEVER).await?;
     session_contract(&app).await?;
 
-    // A guest's user_id is a literal NULL, so it fits a UUID column too...
     sessions(&app)
         .await?
         .query(db::sqlx::AssertSqlSafe(format!(

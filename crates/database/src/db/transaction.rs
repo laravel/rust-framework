@@ -192,11 +192,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         };
         let frame = Frame::new(connection.entry.id, Box::new(handle), parent.as_ref());
 
-        erased(async {
-            // Locking the outer level fails while another branch of a `join!` holds a savepoint open.
-            outer.lock().await?.lifecycle(Lifecycle::Begin).await
-        })
-        .await?;
+        erased(async { outer.lock().await?.lifecycle(Lifecycle::Begin).await }).await?;
         if let Some(parent) = parent {
             parent.nest(Arc::clone(&frame));
         }
@@ -478,7 +474,6 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
             if !locked.state().is_usable() {
                 return Ok(());
             }
-            // Rolling back past an open savepoint would leave that savepoint's owner with a dead level...
             if let Err(error) = locked.ensure_innermost() {
                 locked.physical.state = State::Uncertain(Uncertainty::Abandoned);
                 return Err(error);
@@ -712,7 +707,6 @@ impl<DB: Backend> Pinned<DB> {
 
         loop {
             self.shared.ensure_free()?;
-            // Keep our place in the statement queue, but stop waiting if a cursor or native guard takes it...
             tokio::select! {
                 biased;
                 _ = held.changed() => {}
@@ -829,7 +823,6 @@ impl<DB: Backend> Locked<DB> {
 
     /// Begin, commit or roll back the innermost level.
     async fn lifecycle(&mut self, command: Lifecycle) -> Result<()> {
-        // An interrupted command leaves the whole physical transaction's state uncertain...
         self.physical.state = State::Uncertain(Uncertainty::Lifecycle);
         let connection: &mut DB::Connection = &mut self.physical.connection;
         let result = match command {
@@ -838,8 +831,6 @@ impl<DB: Backend> Locked<DB> {
             Lifecycle::Rollback => DB::TransactionManager::rollback(connection).await,
         }
         .map_err(Error::from);
-        // A database that rejects a begin or commit still has the transaction open, so it can roll back.
-        // A failed rollback leaves nothing to fall back on...
         let answered = match &result {
             Ok(()) => true,
             Err(error) => command != Lifecycle::Rollback && rejected_by_database(error),
@@ -852,8 +843,6 @@ impl<DB: Backend> Locked<DB> {
                 Lifecycle::Begin => self.physical.depth += 1,
                 Lifecycle::Commit | Lifecycle::Rollback => self.physical.depth -= 1,
             }
-            // The server confirmed the transaction ended, so the next query can reuse the connection
-            // as it is. A rollback that a dropped transaction only queued never reaches here.
             if self.physical.depth == 0 {
                 self.physical.connection.mark_clean();
             }
@@ -898,7 +887,6 @@ pub(super) struct Joined<DB: Backend> {
 
 impl<DB: Backend> Joined<DB> {
     pub(super) fn from_frame(frame: Arc<Frame>) -> Option<Self> {
-        // A definition replaced with another backend's can't join the transaction it had open...
         let handle = frame.handle::<Handle<DB>>()?;
         let pinned = Pinned {
             shared: handle.shared.upgrade()?,
@@ -925,7 +913,6 @@ impl<DB: Backend> Drop for Level<DB> {
         self.frame.abort();
         let shared = &self.pinned.shared;
         let Ok(mut physical) = shared.physical.try_lock() else {
-            // A statement or cursor still has the connection, so this level can't roll back...
             shared.abandoned.store(true, Ordering::Release);
             return;
         };
@@ -970,7 +957,6 @@ impl<DB: Backend> DerefMut for Physical<DB> {
 impl<DB: Backend> Drop for Physical<DB> {
     fn drop(&mut self) {
         if !self.state.is_usable() || self.abandoned.load(Ordering::Acquire) {
-            // Uncertain server state cannot be repaired with the driver's current transaction depth...
             self.connection.close_on_drop();
         }
     }

@@ -215,7 +215,6 @@ impl fmt::Display for ResumeUrl {
         let separator = if self.path.contains('?') { '&' } else { '?' };
         let path = format!("{}{separator}{query}", self.path);
 
-        // The constructors checked that the application has a key to sign with...
         f.write_str(&signed::sign_path(&self.config.app, &self.origin, &path).map_err(|_| fmt::Error)?)
     }
 }
@@ -271,7 +270,6 @@ impl<S: Send + Sync, T: DeserializeOwned + Send> FromRequest<S> for Resume<T> {
             .validate_signature(&[])
             .map_err(|invalid| Error::new(StatusCode::FORBIDDEN, invalid))?;
 
-        // The signature covers the query as it arrived, so read it raw, before input middleware...
         let query: Vec<(String, String)> =
             serde_urlencoded::from_str(request.uri().query().unwrap_or_default()).unwrap_or_default();
         let param = |name: &str| {

@@ -479,7 +479,6 @@ async fn database_rules_look_up_submitted_values_as_the_fields_type() -> laravel
 #[ignore = "requires OMEGA_TEST_POSTGRES_URL pointing to a disposable database"]
 async fn database_rules_bind_form_text_as_the_fields_type_on_postgres() -> laravel::Result<()> {
     let url = std::env::var("OMEGA_TEST_POSTGRES_URL").expect("OMEGA_TEST_POSTGRES_URL");
-    // A schema of its own, because other tests on the database make `users` and `teams` tables too...
     let app = application(ConnectionConfig::new(url).initialize("SET search_path TO omega_validation"));
     app.scope(async || {
         db::query!("CREATE SCHEMA IF NOT EXISTS omega_validation")

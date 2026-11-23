@@ -485,7 +485,6 @@ mod tests {
         let (allowed, stored, wait) = burst(rate, stored, SECOND);
         assert_eq!((allowed, wait), (1, SECOND));
 
-        // A quiet minute fills the bucket again...
         assert_eq!(rate.quota(stored, 62 * SECOND).remaining, 60);
     }
 

@@ -373,7 +373,6 @@ async fn https_requests_use_the_installed_crypto_provider() {
     let (url, _) = server().await;
     let app = application();
     app.scope(async || {
-        // The server speaks plain HTTP, so the TLS handshake fails instead of the transport panicking...
         let error = client::get(url.replace("http://", "https://")).await.unwrap_err();
         assert!(matches!(error, Error::Connection(_)), "{error:?}");
     })

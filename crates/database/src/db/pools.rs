@@ -27,7 +27,6 @@ impl<DB: Backend> ManagedPools for Vec<Host<DB>> {
     fn retire(&self) {
         for Host { pool, parking } in self {
             let closing = pool.is_closed();
-            // Initiate closure even if there is no runtime available to await the drain...
             drop(pool.close());
             if let Some(parking) = parking {
                 parking.close();
@@ -202,7 +201,6 @@ impl<DB: Backend> Drop for Lease<DB> {
         let Some(connection) = self.connection.take() else {
             return;
         };
-        // Park before the permit drops, so the query that gets the permit finds the connection.
         if let Some((parking, _permit)) = self.parking.take()
             && self.clean
             && self.leased_at.elapsed() < LEASE_MAX
@@ -437,7 +435,6 @@ impl Group {
             }
         }
 
-        // A pool with no connection timed out connecting, not waiting for a connection in use.
         let held = pools.iter().any(|host| host.pool.size() > 0);
         let context =
             if matches!(self.mode, Mode::Test { .. }) && held && matches!(last_error, sqlx::Error::PoolTimedOut) {
@@ -483,7 +480,6 @@ fn lease<DB: Backend>(
             .map_err(|_| sqlx::Error::PoolClosed)?;
         let (connection, leased_at) = match parking.take() {
             Some(parked) => (parked.connection, parked.leased_at),
-            // `SQLx`'s own acquire timeout stays as a backstop.
             None => (
                 tokio::time::timeout_at(deadline, pool.acquire())
                     .await
@@ -502,7 +498,6 @@ fn lease<DB: Backend>(
 
 fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mode) -> Result<Vec<Host<DB>>> {
     let config = &entry.config;
-    // A test's own database replaces the connection's, on its own host.
     let (endpoint, source) = match (mode.database(), endpoint.and_then(|endpoint| endpoint.url.as_ref())) {
         (Some(database), _) => (None, Cow::Borrowed(database)),
         (None, Some(url)) => (endpoint, Cow::Owned(Source::Url(url.clone()))),

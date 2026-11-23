@@ -326,7 +326,6 @@ fn framework_only_members(directory: &Path) -> Vec<String> {
         let source = std::fs::read_to_string(&path).expect("a source file");
         let lines: Vec<&str> = source.lines().collect();
         for (index, line) in lines.iter().enumerate() {
-            // A member is indented. An item of the crate isn't, and the facade decides who sees it.
             if line.trim() != "#[doc(hidden)]" || !line.starts_with(' ') {
                 continue;
             }

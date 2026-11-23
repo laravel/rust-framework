@@ -301,7 +301,6 @@ where
         let cursor = requested.as_deref().and_then(Cursor::decode);
         Box::pin(async move {
             let orders = query::orders(&query).map_err(|message| crate::error::fail(message).at(location))?;
-            // A cursor from another ordering can't place a row, so it reads as the first page...
             let cursor = cursor.filter(|cursor| orders.iter().all(|order| cursor.value(&order.key).is_some()));
             let requested = requested.filter(|_| cursor.is_some());
             let backwards = cursor.as_ref().is_some_and(|cursor| !cursor.points_to_next);

@@ -295,7 +295,6 @@ impl DatabaseAssertion {
     }
 
     async fn rows(&self, connection: &AnyConnection, columns: &Map<String, Value>) -> Vec<Row> {
-        // The builder can't cast a column to text, so this select stays SQL...
         let driver = connection.driver();
         let text = match driver {
             Driver::MySql | Driver::MariaDb => "CHAR",

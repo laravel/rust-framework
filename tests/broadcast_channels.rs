@@ -599,15 +599,11 @@ mod models {
                 .assert_exact_json(json!({"auth": signature("key", "secret", &format!("3.97:{channel}"))}));
         }
         for channel in [
-            // The callback refuses...
             "private-teams.closed",
             "private-teams.laravel.orders.44",
-            // No team has the slug, or no order has the key...
             "private-teams.7",
             "private-teams.laravel.orders.99",
-            // The key doesn't parse...
             "private-teams.laravel.orders.forty-two",
-            // The order belongs to another team...
             "private-teams.laravel.orders.43",
         ] {
             app.post("/broadcasting/auth")

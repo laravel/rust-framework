@@ -275,7 +275,6 @@ impl SignalScope {
                     tokio::task::yield_now().await;
                     continue;
                 }
-                // Scripted signals arrive in order, so the trapped one would wait forever...
                 if let Some(trapped) = later.iter().find(|later| self.traps(**later)) {
                     return io::Error::other(format!(
                         "the command doesn't trap the scripted signal {signal:?}, which is sent before {trapped:?}"

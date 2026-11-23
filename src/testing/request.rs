@@ -640,7 +640,6 @@ impl TestRequest {
             .await
             .unwrap_or_else(|never| match never {});
         let (parts, body) = response.into_parts();
-        // Snapshot the session before the body streams, so it's the session as it was saved...
         let session = parts.extensions.get::<Session>().map(Session::all);
         let (body, failed_body) = read_body(body).await;
 
@@ -657,7 +656,6 @@ impl TestRequest {
                 .expect("the kernel records each test request's root"),
             path,
             handled: parts.extensions.get::<Handled>().cloned(),
-            // Read reports after reading the body because streaming may report errors...
             reports: std::mem::take(&mut *reports.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)),
             view: parts.extensions.get::<RenderedView>().cloned(),
             session,

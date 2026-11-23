@@ -155,7 +155,6 @@ impl<M: Model> CreateBuilder<M> {
                 self.values.push(foreign, key, true);
             }
         }
-        // A later value for the column replaces this parent, so hold it only when the row has its key...
         self.holds.push(Box::new(move |model| match lock(&held).take() {
             Some(parent) if foreign.get(model).key() == Some(owner.get(&parent)) => {
                 field(model).fill(vec![(parent, ())], relation)
@@ -188,7 +187,6 @@ impl<M: Model> CreateBuilder<M> {
                 self.values.push(K::ID, key, true);
             }
         }
-        // A later value for a column replaces this model, so hold it only when the row refers to it.
         self.holds.push(Box::new(move |model| match lock(&held).take() {
             Some(value)
                 if K::TYPE.get(model).key() == Some(&Morph::morph(&value))
@@ -231,8 +229,6 @@ impl<M: Model> CreateBuilder<M> {
         let collected = self.collected(relation);
         let inverse = relation.__relation().inverse();
         self.after(move |parent| {
-            // Each child holds its parent, without the parent's own relations, which hold the
-            // child, before the child's callbacks run...
             let parent_model = inverse.map(|_| parent.__without_relations());
             let children: Vec<CreateBuilder<N>> = children
                 .into_iter()
@@ -451,8 +447,6 @@ async fn draft<M: Model>(
     location: &'static Location<'static>,
 ) -> Result<Draft<M>> {
     let creates = creates.columns(location)?;
-    // The relation's values replace these, so they don't resolve, such as a parent that a
-    // factory would create...
     values.forget(&|column| creates.has(column));
     let mut draft = Draft::default();
     draft.merge(attributes);
@@ -983,7 +977,6 @@ pub const fn __require_columns(written: &str, model: &str, required: Option<&[(&
                 };
                 length = write(&mut message, length, separator);
             }
-            // The fields after the column's own are the relations that set it...
             let mut relation = 1;
             while relation < fields.len() {
                 length = write(&mut message, length, if relation == 1 { "`" } else { " or `" });

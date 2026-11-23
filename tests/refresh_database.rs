@@ -83,7 +83,6 @@ fn tests_that_run_one_after_another_reuse_one_migrated_database() -> laravel::Re
         })?;
     }
 
-    // This crate's tests compile with `cfg(test)`, so they get the copies for unit tests.
     assert_eq!(files(&root), ["database_unit_1.sqlite"]);
     Ok(())
 }
@@ -98,7 +97,6 @@ fn tests_that_run_at_the_same_time_get_databases_of_their_own() -> laravel::Resu
         let second = application(&url, users());
         let insert = "INSERT INTO users (email) VALUES ('taylor@laravel.com')";
 
-        // The first test's transaction holds its database's write lock until the test ends...
         database(&first).await?.query(insert).insert().await?;
         tokio::time::timeout(Duration::from_secs(1), database(&second).await?.query(insert).insert())
             .await
@@ -310,7 +308,6 @@ fn postgres_creates_a_database_for_each_concurrent_test_and_survives_failed_quer
         }
 
         database(&first).await?.query(insert).insert().await?;
-        // In a shared database, the second insert would wait for the first test's transaction.
         tokio::time::timeout(Duration::from_secs(1), database(&second).await?.query(insert).insert())
             .await
             .expect("the second test shouldn't wait for the first")?;
@@ -352,8 +349,6 @@ fn postgres_cache_and_its_locks_work_inside_an_application_transaction() -> lara
                         .insert()
                         .await?;
                     laravel::cache::put("greeting", "Hello", Duration::from_secs(60)).await?;
-                    // Locks run outside the application's transaction, as they do outside tests, so
-                    // they need a connection the transaction isn't holding.
                     let lock = laravel::cache::lock("reports", Duration::from_secs(60))?;
                     let acquired = tokio::time::timeout(Duration::from_secs(2), lock.acquire())
                         .await

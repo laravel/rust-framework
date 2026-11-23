@@ -177,7 +177,6 @@ async fn a_started_run_advances_on_the_queue_and_keeps_its_context() {
     );
     assert_eq!(info.workflow(), "users.onboard");
 
-    // The sync connection can't delay the wake-up, so `workflow:recover` sends it...
     app.command("workflow:recover")
         .await
         .assert_successful()
@@ -233,7 +232,6 @@ async fn a_resume_before_the_wait_is_kept_for_the_run() {
         .unwrap();
     assert_eq!(resumed, workflow::Resumed::Kept);
 
-    // A daily prune keeps the value for the run that will wait for it...
     app.travel(25.hours());
     app.command("workflow:prune").await.assert_successful();
 
@@ -250,7 +248,6 @@ async fn recover_wakes_a_resumed_run_whose_wake_up_was_lost() {
     app.travel(3.days());
     run.advance().await;
 
-    // A faked queue drops the wake-up, as a cleared queue or a crash would...
     app.scope(async || {
         let _queue = laravel::queue::fake();
         workflow::resume("users.13.subscribed", Subscribed { plan: "pro".into() }).await
@@ -454,7 +451,6 @@ async fn a_wait_without_a_token_gets_the_same_generated_token_on_every_advance()
     run.advance().await;
     run.assert_waiting_for(&token).assert_step_tries("email the manager", 1);
 
-    // The URL the first advance emailed reaches the wait a later advance makes...
     let emailed = records(&app).await.remove(0);
     app.get(path(&emailed)).await.assert_status(202);
     assert_eq!(output(&app, run.id()).await, Some("approved".into()));
@@ -522,7 +518,6 @@ async fn an_inbox_reads_every_value_in_the_order_it_arrived() {
     let app = app();
     let token = "expenses.7.votes";
 
-    // A vote sent before the run reaches its inbox is read first...
     let early = app
         .scope(async || workflow::resume(token, vote(1)).await)
         .await
@@ -535,7 +530,6 @@ async fn an_inbox_reads_every_value_in_the_order_it_arrived() {
         .await;
     run.assert_waiting_for(token);
 
-    // The emailed link sends approver 1 again, which the loop counts once...
     let emailed = records(&app).await.remove(0);
     app.get(path(&emailed)).await.assert_status(202);
     run.advance().await.assert_waiting_for(token);
@@ -1295,7 +1289,6 @@ mod database {
             .assert_error_output_contains("the step `book hotel` failed: no rooms");
         assert!(!worked.error_output().contains("laravel.workflow.advance.v1"));
 
-        // The run's failure belongs to the workflow, so the queue neither retries nor keeps it...
         app.command("queue:failed")
             .await
             .assert_error_output_contains("No failed jobs found.");
@@ -1311,7 +1304,6 @@ mod database {
     }
 
     async fn the_database_store_keeps_runs(app: Application) {
-        // The headline flow, through every store operation...
         let run = app.workflow(Onboard { user_id: 1 }).await;
         run.assert_sleeping();
         app.travel(3.days());
@@ -1321,7 +1313,6 @@ mod database {
             .await;
         run.assert_completed_with("pro");
 
-        // A resume that arrives first is kept, and a rolled-back one is never made...
         let early = app.workflow(Onboard { user_id: 2 }).await;
         app.scope(async || {
             let rolled_back: laravel::Result<()> = db::transaction(async |_| {
@@ -1360,7 +1351,6 @@ mod database {
             .unwrap();
         assert_eq!(listed.steps().len(), 6);
 
-        // An inbox reads each vote by its number...
         let votes = app
             .workflow(CollectVotes {
                 token: Some("expenses.1.votes".into()),
@@ -1379,7 +1369,6 @@ mod database {
         }
         votes.assert_completed_with("approved");
 
-        // A unique key holds while its run is unfinished, attributes filter, and a cancel keeps its reason...
         let workflow::Started::New(first) = start_charge(&app, 1).await else {
             panic!("the first start saves a run");
         };
@@ -1397,7 +1386,6 @@ mod database {
         assert_eq!(cancelled.error(), Some("refunded"));
         assert!(matches!(start_charge(&app, 1).await, workflow::Started::New(id) if id != first));
 
-        // A purged run loses its data...
         let id = app
             .scope(async || ReadBankDetails.start().purge_when_finished().await)
             .await

@@ -345,8 +345,6 @@ pub fn enclosing(connection: u64) -> Enclosing {
                 Enclosing::OtherTask
             };
         }
-        // A savepoint's parent is the level it nests in. An enclosing transaction on another connection is...
-        // entered at its innermost open savepoint, where this task's queries on that connection run...
         let outer = match &frame.parent {
             Some(parent) => parent.upgrade(),
             None => frame.enclosing.as_ref().and_then(Weak::upgrade).map(Frame::innermost),

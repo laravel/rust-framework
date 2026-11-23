@@ -30,7 +30,6 @@ pub struct Post {
     pub published_at: Option<Timestamp>,
     #[belongs_to]
     pub user: BelongsTo<User>,
-    // The full path names `User` too, as an app may, so the model's relations to it must compile...
     #[belongs_to]
     pub editor: BelongsTo<Option<crate::model_factories::User>>,
     #[has_many]
@@ -318,8 +317,6 @@ async fn has_creates_children_that_the_new_models_hold() -> laravel::Result<()> 
             );
             assert_eq!(count("posts").await?, 6);
             assert_eq!(count("comments").await?, 12);
-            // Two users, plus one author for each comment from the comment factory's definition. The
-            // posts' and comments' own parents give way to the relations' keys...
             assert_eq!(count("users").await?, 2 + 12);
 
             Ok(())
@@ -662,7 +659,6 @@ async fn has_one_creates_one_model_that_holds_its_parent() -> laravel::Result<()
             assert_eq!((post.user_id, post.user.id), (user.id, user.id));
             assert_eq!(count("posts").await?, 1);
 
-            // `User` has many posts too, so only the runtime check catches `count` here...
             let counted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 User::factory().has(User::first_post, Post::factory().count(2))
             }));
@@ -710,7 +706,6 @@ async fn load_missing_keeps_the_relations_a_factory_wrote() -> laravel::Result<(
             let titles: Vec<&str> = users[1].posts.iter().map(|post| post.title.as_str()).collect();
             assert_eq!(titles, ["Theirs"]);
 
-            // Each post holds the user the factory gave it, so a rename in the table doesn't reach it...
             db::table("users")
                 .filter(db::col("id").eq(users[0].id))
                 .update(db::values! { name: "Renamed" })

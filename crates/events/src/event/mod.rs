@@ -466,7 +466,6 @@ fn dispatch_with<E: Send + Sync + 'static>(
     )
 }
 
-// Resolves on first poll so `event::dispatch(...)` created outside a scope works when awaited in one...
 async fn dispatch_erased(
     kind: Kind,
     event: Payload,
@@ -491,7 +490,6 @@ async fn hold(
     event: Payload,
     options: crate::broadcast::Options,
 ) -> Result<()> {
-    // A fake records the event at the commit, so a rolled-back event isn't recorded...
     if dispatcher.fakes.records(kind.id) {
         return crate::db::after_commit(move || async move { dispatcher.run(kind, event, options).await }).await;
     }

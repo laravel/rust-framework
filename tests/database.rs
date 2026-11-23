@@ -1836,7 +1836,6 @@ async fn default_connection_queries_return_their_errors_where_they_run() {
 
     let (one, missing) = app
         .scope(async || {
-            // A spawned task that returns nothing, as a background job often is...
             let (sender, receiver) = tokio::sync::oneshot::channel();
             laravel::task::spawn(async move {
                 let one = db::query!("SELECT 1").scalar::<i64>().await;
@@ -1887,7 +1886,6 @@ async fn after_commit_work_finishes_when_the_caller_stops_waiting_after_the_comm
             .await
         });
 
-        // The client disconnects while the first callback runs, which drops the handler's future...
         tokio::select! {
             result = transaction => panic!("the transaction finished before the callback was released: {result:?}"),
             () = started.notified() => {}

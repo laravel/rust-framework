@@ -134,7 +134,6 @@ async fn services_rules_and_awaited_listeners_join_the_requests_transaction() ->
         .assert_ok()
         .assert_json(json!({ "teams": 2, "audits": 2 }));
 
-    // The unique rule sees the row this transaction inserted, so the request fails and rolls back...
     app.scope(async || db::query!("DELETE FROM teams").delete().await)
         .await?;
     app.scope(async || db::query!("DELETE FROM team_audits").delete().await)
@@ -219,7 +218,6 @@ async fn queued_queries_fail_when_a_cursor_takes_the_connection() -> laravel::Re
             ).scalar::<i64>());
             assert!(futures_util::poll!(statement.as_mut()).is_pending());
 
-            // Queue the cursor and another query behind the running statement, in that order...
             let mut cursor = db::query!("SELECT 1 UNION ALL SELECT 2").cursor();
             let mut first = Box::pin(cursor.try_next());
             assert!(futures_util::poll!(first.as_mut()).is_pending());
@@ -413,8 +411,6 @@ async fn work_beside_a_nested_transactions_closure_fails_instead_of_rolling_back
         })
         .await?;
 
-        // Both writes would have run inside the other branch's savepoint and rolled back with it,
-        // while reporting success...
         for result in results {
             let error = result.expect_err("a write beside a nested transaction's closure fails");
             assert!(error.to_string().contains("join!"), "{error}");
@@ -448,7 +444,6 @@ async fn a_canceled_query_discards_the_transaction_it_joined() -> laravel::Resul
                 .await
                 .expect_err("the insert outlasts the timeout");
 
-            // The insert may or may not have run, so the transaction must not carry on as if it hadn't...
             let error = count("sources").await.expect_err("the transaction is unusable");
             assert!(error.to_string().contains("was canceled"), "{error}");
             assert!(
@@ -637,8 +632,6 @@ async fn after_commit_work_runs_exactly_when_a_canceled_transaction_committed() 
 
     app.scope(async || {
         create_tables().await?;
-        // Stop waiting for the transaction after a growing number of polls, so some stops land in
-        // its commit...
         for id in 0..300_i64 {
             let ran = Arc::clone(&ran);
             let transaction = std::pin::pin!(db::transaction(async move |_| {
@@ -650,7 +643,6 @@ async fn after_commit_work_runs_exactly_when_a_canceled_transaction_committed() 
                 .await
             }));
             let mut transaction = transaction;
-            // The last transaction runs to the end, so one commits however slowly the database answers...
             let polls = if id == 299 { i64::MAX } else { id };
             for _ in 0..polls {
                 if futures_util::poll!(transaction.as_mut()).is_ready() {
@@ -709,7 +701,6 @@ async fn a_lock_waits_for_the_commit_its_dropped_callback_began() -> laravel::Re
                 .await
             })
         });
-        // The caller stops waiting, such as when a client disconnects, while the commit's work runs...
         tokio::time::timeout(Duration::from_millis(50), pay)
             .await
             .expect_err("the caller stops waiting before the commit's work finishes");
@@ -827,7 +818,6 @@ async fn postgres_cursor_cases() -> laravel::Result<()> {
         1,
         "opening a cursor closes the ones dropped before it"
     );
-    // A cursor opened in a nested transaction ends with it, and says so...
     let mut opened = None;
     let rolled_back: laravel::Result<()> = db::transaction(async |_| {
         let mut cursor = db::query!("SELECT id FROM copies ORDER BY id").cursor();

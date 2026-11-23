@@ -132,8 +132,6 @@ impl<D: Clone + Send + 'static, T: Clone + Send + Sync + 'static> LazyDriver<D, 
             return Ok(driver);
         }
 
-        // Only a caller that is itself building a service can be part of a cycle...
-        // The build runs on the driver's own container, so a caller outside any context needn't wait for it...
         let work = format!("the {}", self.what);
         let _waiting = match Context::current() {
             Some(context) => wait_for_work(&context, &work)?,

@@ -289,7 +289,6 @@ impl Store for DatabaseStore {
                         created = true;
                         break;
                     }
-                    // The run holding the key may finish before it's read, so try again then...
                     let holder: Option<String> = self
                         .runs()?
                         .filter(col("unique_key").eq(unique.as_str()))

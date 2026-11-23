@@ -87,8 +87,6 @@ impl Prepared {
         let wait = asked.map_or(backoff, |asked| asked.max(backoff));
         let fits = match deadline {
             Some(deadline) => Instant::now().checked_add(wait).is_some_and(|resume| resume < deadline),
-            // A server mustn't hold the request longer than a response may take, or, without a
-            // timeout, longer than the backoff would...
             None => asked.is_none_or(|asked| asked <= backoff || (!self.timeout.is_zero() && asked <= self.timeout)),
         };
 
@@ -156,7 +154,6 @@ impl Prepared {
             .headers(self.head.headers.clone());
         let builder = self.body.apply(&self.head, builder).await?;
 
-        // A stream's body is handed over unread, and its timeout limits each wait for more...
         within(limit, url, async {
             let response = builder.send().await?;
             let (status, headers, url) = (response.status(), response.headers().clone(), response.url().clone());
@@ -190,7 +187,6 @@ async fn diagnostic(mut response: StreamedResponse) -> StreamedResponse {
         }
         Body::Network(mut network, idle) => {
             let mut body = BytesMut::new();
-            // A diagnostic body mustn't hide a known status, or grow without a bound...
             let _ = within(idle, &response.url, async {
                 while body.len() < ERROR_BODY_LIMIT {
                     let Some(chunk) = network.chunk().await? else {

@@ -108,7 +108,6 @@ impl Entry {
                 input.call(syn::Ident::parse_any)?;
                 input.parse::<Token![=]>()?;
                 let rule: Expr = input.parse()?;
-                // A literal is never a custom rule, so `length = 40` meant a built-in rule.
                 if matches!(rule, Expr::Lit(_)) {
                     return Err(unknown_rule(&ident));
                 }
@@ -208,7 +207,6 @@ fn unknown_rule_name(expression: &Expr) -> Option<&syn::Ident> {
 /// The error for a rule name that's neither a built-in rule nor a field setting.
 fn unknown_rule(ident: &syn::Ident) -> syn::Error {
     let name = ident.to_string();
-    // A two-letter name, such as `in`, is one edit from unrelated rules, such as `ip`...
     let candidates = BUILTINS.iter().map(|rule| rule.name).chain(FIELD_SETTINGS);
     let help = match (
         rule_alternative(&name),

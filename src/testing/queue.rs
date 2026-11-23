@@ -475,7 +475,6 @@ impl<C: Callback> TestCallback<C> {
                     (total, pending, failed),
                     now,
                     batch.cancelled.then_some(now),
-                    // Failed jobs stay pending, so a batch is finished once only they are...
                     (pending == failed).then_some(now),
                 );
                 let point = match &method {

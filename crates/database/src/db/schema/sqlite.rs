@@ -396,7 +396,6 @@ impl<'s> Definition<'s> {
     /// The `create table` statement for `table` with the blueprint's changes.
     fn rebuilt(&self, rebuild: &Rebuild, table: &str) -> Result<String> {
         let mut columns: Vec<String> = self.columns.iter().map(|column| (*column).to_owned()).collect();
-        // A changed column keeps its key, as on the other databases, unless the blueprint drops it.
         let mut inline_primary_dropped = false;
         let mut kept_primary = None;
         for (name, definition) in &rebuild.changed {

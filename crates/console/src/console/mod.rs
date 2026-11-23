@@ -407,7 +407,6 @@ impl Commands {
             .map(|command| command.get_name().len())
             .max()
             .unwrap_or(0)
-            // Line descriptions up with the global options above, whose widest is `-n, --no-interaction`...
             .max("-n, --no-interaction".len());
         let heading = clap::builder::styling::Style::new().bold();
         let literal = Tone::Accent.clap(Colors::stdout());

@@ -32,7 +32,6 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         let ident = field.ident.as_ref().expect("named fields have names");
         let Column { name: column, json } = Column::of(&field)?;
         let ty = &field.ty;
-        // An `Option` field reads SQL NULL and JSON null alike as `None`...
         let (decoded, unwrap) = match (json, option_inner(ty)) {
             (false, _) => (quote!(#ty), quote!()),
             (true, Some(inner)) => (

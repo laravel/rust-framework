@@ -59,8 +59,6 @@ impl Receives<Webhook> for User {
     }
 }
 
-// A channel as a package would write it: posts the message's JSON to the notifiable's URL. It
-// shares the built-in mail channel's name, so notifications that pick both must still send both...
 #[derive(Clone, Copy)]
 struct Webhook;
 
@@ -84,7 +82,6 @@ impl Webhook {
     }
 }
 
-// Sends the webhook to everyone who has one, and email only to admins, which is decided at runtime...
 struct ServerDown {
     host: &'static str,
 }
@@ -111,7 +108,6 @@ impl ServerDown {
     }
 }
 
-// Implements the traits by hand, which `#[via]` generates...
 struct Pinged;
 
 impl Notification<User> for Pinged {
@@ -158,7 +154,6 @@ impl InvoicePaid {
     }
 }
 
-// Lists both channels without overriding `channels`, so every user gets both...
 struct Deployed;
 
 impl Notification<User> for Deployed {
@@ -177,7 +172,6 @@ impl ToSms<User> for Deployed {
     }
 }
 
-// Renders a view that does not exist for the named user, so only that user's email fails...
 struct BrokenFor(&'static str);
 
 impl Notification<User> for BrokenFor {

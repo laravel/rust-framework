@@ -73,7 +73,6 @@ pub async fn advance(id: RunId, replacements: HashMap<String, String>) -> Result
         Claim::Ended => return Ok(Advanced::Ended),
     };
 
-    // Every advance runs with the context values the run was started with...
     let advancing = context.fresh();
     let (logged, hidden) = decode_context(&record.context);
     advancing.restore_values(logged, hidden);
@@ -144,7 +143,6 @@ async fn advance_claimed(
     }
     match (ending, driven) {
         (Some(Ending::Store(error)), _) => {
-            // Give up the lease, so the queue's retry of this advance can take the run...
             let _ = store.release(id, Outcome::Waiting { wake_at: Some(now) }, now).await;
 
             Err(error)
@@ -169,7 +167,6 @@ async fn advance_claimed(
             if !store.release(id, Outcome::Waiting { wake_at }, now).await? {
                 return Ok(Advanced::Cancelled);
             }
-            // A wake-up is already queued when an earlier advance suspended until the same time...
             let queued = record.wake_at == wake_at && record.wake_at.is_some_and(|previous| previous > now);
 
             Ok(Advanced::Waiting {
@@ -296,7 +293,6 @@ fn drive<'a>(run: &'a Run, mut handle: BoxFuture<'static, Result<String>>) -> im
             if state.is_busy() {
                 return Poll::Pending;
             }
-            // A future that woke itself while it was polled, such as a yield, is polled again...
             if flag.woken.load(Ordering::Acquire) {
                 continue;
             }
@@ -395,7 +391,6 @@ impl Job for Advance {
     const NAME: &'static str = "laravel.workflow.advance.v1";
 
     fn options() -> JobOptions {
-        // A step may run as long as its own timeout allows, and the lease keeps other advances out...
         JobOptions::new()
             .tries(10)
             .timeout(Duration::from_secs(60 * 60))
@@ -420,7 +415,6 @@ impl Job for Advance {
 
                 schedule(self.run_id, &run.workflow, &run.connection, &run.queue, at).await
             }
-            // The run reported its failure, and `workflow:retry` retries it, so the queue mustn't...
             Advanced::Failed(error) => {
                 attempt.fail_settled(error);
                 Ok(())

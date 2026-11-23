@@ -71,7 +71,6 @@ pub async fn contract(store: &dyn ErasedStore) {
         "an entry replaces its namesake"
     );
 
-    // A resume before the wait is kept; a wait before the resume is given the value...
     assert!(store.resume("early", "1".into()).await.unwrap().is_empty());
     assert_eq!(store.wait(id, "early", 1).await.unwrap().as_deref(), Some("1"));
     assert_eq!(store.wait(id, "late", 1).await.unwrap(), None);
@@ -83,7 +82,6 @@ pub async fn contract(store: &dyn ErasedStore) {
     assert_eq!(store.resume("late", "2".into()).await.unwrap(), [id]);
     assert_eq!(store.wait(id, "late", 1).await.unwrap().as_deref(), Some("2"));
 
-    // An inbox reads on by number, and a value that arrives while the run doesn't wait is kept...
     assert!(store.resume("late", "3".into()).await.unwrap().is_empty());
     assert_eq!(store.wait(id, "late", 2).await.unwrap().as_deref(), Some("3"));
     assert_eq!(store.wait(id, "late", 3).await.unwrap(), None);
@@ -107,7 +105,6 @@ pub async fn contract(store: &dyn ErasedStore) {
     let overdue: Vec<RunId> = store.overdue(now).await.unwrap().iter().map(|run| run.id).collect();
     assert_eq!(overdue, [id], "a value the run waits for and hasn't read is due");
 
-    // Reading the value ends the wait, so the run is no longer due...
     assert!(matches!(
         store.claim(id, Duration::ZERO).await.unwrap(),
         Claim::Claimed(..)
@@ -177,7 +174,6 @@ pub async fn contract(store: &dyn ErasedStore) {
         "a cancelled run's values are gone, and prune keeps the others until asked"
     );
 
-    // An unfinished run holds its unique key, and a finished one gives it up...
     let (first, second, third) = (RunId::generate(), RunId::generate(), RunId::generate());
     let unique = |id| NewRun {
         unique: Some("orders.42".into()),
@@ -189,7 +185,6 @@ pub async fn contract(store: &dyn ErasedStore) {
     assert!(store.cancel(first, None, now).await.unwrap());
     assert_eq!(store.create(unique(third)).await.unwrap(), None);
 
-    // A purged run loses its data when it finishes, and can't be retried...
     let purged = RunId::generate();
     let run = NewRun {
         purge: true,

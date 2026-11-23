@@ -154,7 +154,6 @@ pub(super) async fn send(
         if manager.fakes.record(&payload, &connection, &queue, delay) {
             return Ok(());
         }
-        // The sync connection runs every dispatch, so a concurrent dispatch mustn't replace this one...
         if manager.runs_inline(&connection)? {
             payload.debounce_id = None;
         }

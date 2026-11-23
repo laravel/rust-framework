@@ -227,8 +227,6 @@ impl MiddlewareGroup {
         mut route: MethodRouter,
         boundary: &dyn Fn(MethodRouter) -> MethodRouter,
     ) -> MethodRouter {
-        // Layers wrap what came before, so the first middleware goes on last...
-        // Each middleware's error is rendered with the request as that middleware received it...
         for entry in self.entries.iter().rev() {
             route = boundary((entry.route)(route));
         }
@@ -248,7 +246,6 @@ impl MiddlewareGroup {
             router = (entry.router)(router);
         }
 
-        // Publish the limits before any of the group's middleware can read the body, wherever it is...
         let limits = self.limits();
         if limits.is_empty() {
             return router;

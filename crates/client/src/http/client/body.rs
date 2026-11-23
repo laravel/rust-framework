@@ -85,7 +85,6 @@ impl Outgoing {
                 part
             })
             .collect();
-        // The multipart content type carries its boundary, so it's set as the body is built...
         headers.remove(header::CONTENT_TYPE);
 
         Ok(Self::Multipart { fields, parts })

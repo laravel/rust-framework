@@ -71,8 +71,6 @@ impl<T> Sometimes<Option<T>> {
     }
 }
 
-// A newtype struct, so the framework's decoder can offer a left-out field, which decodes as `Missing`...
-// Other deserializers visit the value, which decodes as `Present`...
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Sometimes<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct SometimesVisitor<T>(PhantomData<T>);

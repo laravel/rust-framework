@@ -52,7 +52,6 @@ pub(crate) fn expand(function: ItemFn) -> syn::Result<TokenStream> {
     let call = if bindings.is_empty() {
         quote_spanned!(span=> ::laravel::once(async || #output #body).await)
     } else {
-        // A key is reported at its argument's type, and resolves where the parameter it names does...
         let keys = bindings.iter().zip(&types).map(|(binding, ty)| {
             let mut key = binding.clone();
             key.set_span(ty.span().resolved_at(binding.span()));

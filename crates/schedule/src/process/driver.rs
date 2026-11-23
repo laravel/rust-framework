@@ -49,7 +49,6 @@ pub(super) async fn drive(
     let stdin = child.0.stdin.take();
     let write_input = async move {
         if let (Some(mut stdin), Some(input)) = (stdin, input) {
-            // A process may exit without reading all its input, which isn't an error...
             let _ = stdin.write_all(&input).await;
         }
     };
@@ -90,7 +89,6 @@ pub(super) async fn drive(
             }
         }
     }
-    // The process has been reaped, so later signals fail rather than go nowhere...
     drop(controls);
 
     let drained = Instant::now() + DRAIN;
@@ -173,7 +171,6 @@ impl ProcessGroup {
     fn kill(&mut self) {
         #[cfg(unix)]
         self.signal(libc::SIGKILL);
-        // Killing fails only when the process has already exited, which is fine...
         let _ = self.0.start_kill();
     }
 

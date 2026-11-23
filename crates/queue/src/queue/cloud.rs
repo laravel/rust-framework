@@ -121,7 +121,6 @@ impl CloudDriver {
                     }));
                 }
                 Opened::Early { envelope, wait } => {
-                    // A spawned hop finishes when the worker stops, so it can't send a copy and keep the message...
                     let (sqs, agent) = (Arc::clone(sqs), Arc::clone(agent));
                     crate::task::spawn(async move {
                         sqs.send(&message.url, envelope, wait, None).await?;

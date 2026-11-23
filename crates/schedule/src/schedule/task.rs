@@ -493,7 +493,6 @@ impl Task {
     pub(super) async fn runner_should_run(&self, minute: Timestamp, store: Option<&str>) -> Result<bool> {
         let key = format!("{}:{}", self.mutex_name(), minute.as_second().div_euclid(60));
 
-        // Keep the claim after completion so late invocations cannot win the same minute...
         cache_store(store)?
             .lock(&key, Duration::from_secs(3_600))
             .acquire()

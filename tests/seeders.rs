@@ -311,7 +311,6 @@ fn seed_once_seeds_each_test_database_once_and_tests_roll_back_only_their_own_ro
     })?;
 
     assert_eq!(BASE_RUNS.load(Ordering::SeqCst), 1);
-    // This crate's tests compile with `cfg(test)`, as an application's unit tests do.
     assert_eq!(
         sqlite_files(&root),
         ["database_unit_1.sqlite", "database_unit_base_1.sqlite"]

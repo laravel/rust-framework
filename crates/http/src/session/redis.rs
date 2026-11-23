@@ -58,7 +58,6 @@ impl SessionStore for RedisStore {
         write: Write,
     ) -> Result<()> {
         let mut options = SetOptions::default().with_expiration(SetExpiry::PX(milliseconds(lifetime)));
-        // Only rewrite a session that's still stored, so a request in flight during a logout can't store it again...
         if write == Write::Existing {
             options = options.conditional_set(ExistenceCheck::XX);
         }

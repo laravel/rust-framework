@@ -259,7 +259,6 @@ impl<U: Authenticatable> Passwords<U> {
         };
         let hash = hash::make(password).await?;
 
-        // Of the requests that checked the token, only the one that deletes it goes on...
         if !self.cache.forget(&self.key(&user)?).await? {
             return Err(invalid());
         }

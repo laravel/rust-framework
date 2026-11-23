@@ -509,7 +509,6 @@ fn shadowed_by_health_check(table: &RouteTable, health: &str) -> Vec<String> {
 
 fn partition(files: RouteFiles, middleware: &MiddlewareConfig) -> (RouteTable, IndexMap<Option<String>, DomainRoutes>) {
     let mut table = RouteTable::default();
-    // Requests that match no domain go to the host without one, so it always exists...
     let mut domains: IndexMap<Option<String>, DomainRoutes> = IndexMap::from([(None, DomainRoutes::default())]);
 
     for (order, route) in files.routes.into_iter().enumerate() {
@@ -521,7 +520,6 @@ fn partition(files: RouteFiles, middleware: &MiddlewareConfig) -> (RouteTable, I
             .push((order, route));
     }
 
-    // A later fallback for the same prefix, such as the application's after a package's, replaces it...
     let mut fallbacks = IndexMap::new();
     for route in files.fallbacks {
         fallbacks.insert((route.domain.clone(), route.uri.clone()), route);
@@ -763,7 +761,6 @@ async fn with_current_route(
     span.record("http.route", route.uri.as_str());
     #[cfg(feature = "opentelemetry")]
     crate::foundation::telemetry::rename(&span, format!("{} {}", parts.method, route.uri));
-    // Before the route's middleware run, so pages and errors they render see the route's metadata...
     if let (Some(head), Some(context)) = (&route.head, Context::current()) {
         crate::head::change(&context, |request| request.route = Some(Arc::clone(head)));
     }

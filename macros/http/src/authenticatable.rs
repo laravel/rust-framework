@@ -143,7 +143,6 @@ pub(crate) fn expand(user: DeriveInput) -> syn::Result<TokenStream> {
     let id = fields.require(Role::Id)?;
     let password = fields.require(Role::Password)?;
     let remember_token = fields.require(Role::RememberToken)?;
-    // Only a marked field is the username, so a `username` handle beside `email` doesn't replace it...
     let username = fields
         .marked(Role::Username)
         .or_else(|| fields.find(Role::Email))

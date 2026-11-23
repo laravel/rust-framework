@@ -278,8 +278,6 @@ impl Lock {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T>>,
     {
-        // A commit the callback began can outlive it, so a release after the caller stops waiting
-        // waits for that commit...
         #[cfg(feature = "database")]
         let (commits, callback) = crate::db::callbacks::Commits::track(async move { callback().await });
         #[cfg(not(feature = "database"))]
@@ -357,7 +355,6 @@ impl Drop for ReleaseOnDrop<'_> {
         }
         let lock = self.lock.clone();
 
-        // The future was dropped mid-callback, so release in the background, under its context...
         #[cfg(feature = "database")]
         let commits = Arc::clone(&self.commits);
         self.context.clone().sync_scope(|| {

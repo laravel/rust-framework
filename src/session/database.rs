@@ -57,7 +57,6 @@ impl DatabaseStore {
 
 impl SessionStore for DatabaseStore {
     async fn read(&self, id: &str, lifetime: Duration) -> Result<Option<String>> {
-        // A replica may not have the previous request's write yet...
         self.sessions()?
             .select(["payload"])
             .filter(col("id").eq(id) & col("last_activity").ge(idle_since(lifetime)))
@@ -87,7 +86,6 @@ impl SessionStore for DatabaseStore {
             last_activity: now(),
         };
 
-        // Only update a session that was read, so a request in flight during a logout can't store it again...
         match write {
             Write::Existing => sessions.filter(col("id").eq(id)).update(row).await?,
             Write::New => {

@@ -115,7 +115,6 @@ pub(crate) fn expand_update(input: TokenStream) -> syn::Result<TokenStream> {
     let Target::Expr(model) = &literal.target else {
         unreachable!("`update!` parses its target as an expression")
     };
-    // The values are read before `update` borrows the model mutably, so they can read the model...
     let mut values = Vec::new();
     let mut calls = Vec::new();
     if let Some(Rest::Fill(rest)) = &literal.rest {

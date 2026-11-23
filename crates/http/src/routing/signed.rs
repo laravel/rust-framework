@@ -197,7 +197,6 @@ pub fn verify(
         return Err(InvalidSignature::Incorrect);
     }
 
-    // Only trust the expiry after verifying its signature...
     match expires.first().map(|expires| expires.parse::<u64>()) {
         None => Ok(()),
         Some(Ok(expires)) if unix_seconds(now) <= expires => Ok(()),

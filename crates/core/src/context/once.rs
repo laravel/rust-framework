@@ -165,7 +165,6 @@ async fn settled(context: &Context, memo: MemoKey, lookup: Lookup) -> Value {
     };
 
     let computed = computation.clone().await;
-    // Remember the value, or forget a computation that panicked so the next call computes it again...
     context
         .memos()
         .settle(memo, &computation, computed.as_ref().ok().cloned());

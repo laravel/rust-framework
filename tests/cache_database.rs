@@ -97,7 +97,6 @@ async fn store(app: &Application, name: &str) -> laravel::Result<Repository> {
 }
 
 async fn store_contract(app: &Application) -> laravel::Result<()> {
-    // Rows expire on whole seconds, so start on one to keep each lifetime exact...
     app.travel_to("2026-10-12T12:00:00Z".parse::<laravel::time::Timestamp>()?);
     let cache = store(app, "database").await?;
     let reports = store(app, "reports").await?;
@@ -364,7 +363,6 @@ async fn concurrency_contract(app: &Application) -> laravel::Result<()> {
     }
     assert_eq!(acquired, 1);
 
-    // Concurrent attempts swap the same bucket, and exactly the limit succeed...
     let limit = laravel::rate_limit::Limit::per_minute(3);
     let tasks =
         (0..10).map(|_| laravel::task::spawn(async move { laravel::rate_limit::attempt("imports", limit).await }));

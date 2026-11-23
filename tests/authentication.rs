@@ -553,7 +553,6 @@ async fn responses_assert_who_the_session_logged_in() {
     });
 
     app.get("/login").await.assert_guest();
-    // Acting as a user doesn't log them in to the session...
     app.get("/billing").acting_as(&taylor).await.assert_ok().assert_guest();
 
     assert!(
@@ -733,7 +732,6 @@ async fn remember_cookies_log_users_in_until_they_log_out() {
     let remembered = app.get("/dashboard").cookie("remember_web", &remember).await;
     remembered.assert_ok().assert_see("Hello, taylor@example.com");
 
-    // The session alone keeps the user logged in, so a malformed remember cookie is ignored...
     app.get("/dashboard")
         .with_cookies_from(&remembered)
         .cookie("remember_web", "{}")
@@ -1030,7 +1028,6 @@ async fn failed_logins_take_as_long_whether_or_not_the_account_exists(#[case] st
         started.elapsed()
     };
 
-    // The fastest of several runs, so other tests' load doesn't decide the comparison...
     let (mut missing, mut existing) = (Duration::MAX, Duration::MAX);
     for _ in 0..3 {
         missing = missing.min(fail("nobody@example.com").await);
@@ -1520,7 +1517,6 @@ fn derived_users_read_the_fields_marked_with_auth() {
         hash: PasswordHash,
         #[auth(remember_token)]
         token: RememberToken,
-        // Unmarked fields with the conventional names don't count once another field is marked...
         id: u64,
         password: Option<PasswordHash>,
     }

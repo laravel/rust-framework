@@ -389,7 +389,6 @@ async fn today_rules_compare_with_todays_date_in_utc() {
         json!({ "day": ["The day field must be a date before or equal to today."] })
     );
 
-    // A timestamp compares by its date in UTC, so 00:10 in Paris is still the 19th...
     assert_eq!(
         check(Rule::after_today(), "2026-11-20T00:10:00+01:00").await,
         json!({ "day": ["The day field must be a date after today."] })

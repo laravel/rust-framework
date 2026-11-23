@@ -662,7 +662,6 @@ async fn of_many_picks_one_row_per_parent(app: Application) -> laravel::Result<(
         assert_eq!(latest, [Some("c"), Some("f"), Some("e"), None]);
         let first: Vec<Option<&str>> = environments.iter().map(|it| commit(&it.first_deployment)).collect();
         assert_eq!(first, [Some("a"), Some("b"), Some("d"), None]);
-        // Deployment `b` has no size, and `d` and `e` tie, so the larger key wins.
         let largest: Vec<Option<&str>> = environments.iter().map(|it| commit(&it.largest_deployment)).collect();
         assert_eq!(largest, [Some("c"), Some("f"), Some("e"), None]);
 

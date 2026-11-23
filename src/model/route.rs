@@ -131,8 +131,6 @@ fn scope(child: TypeId, param: &__Parameter, parent: &__Parameter) -> Result<Opt
             .find(|scope| scope.side == side && scope.field == field)
             .copied()
     };
-    // A filtered relationship next to an unfiltered one, such as `Team::admins` next to
-    // `Team::members`, holds some of its rows, so the unfiltered one owns the child.
     let only = |side: __Side| {
         let sides: Vec<&__RouteScope> = between.iter().filter(|scope| scope.side == side).copied().collect();
         let unfiltered: Vec<&__RouteScope> = sides.iter().filter(|scope| !scope.filtered).copied().collect();
@@ -202,7 +200,6 @@ where
         let key = owner.get(&parent).clone();
         let foreign = col(format!("{}.{}", C::META.table, foreign));
         let mut query = __query::<C>().filter(foreign.eq(key.clone()));
-        // With a `filter`, the relation holds the parent only when the parent meets it...
         if relation.condition().is_some() {
             query = query.filter(relation.exists(__query::<P>().filter(owner.expr().eq(key))));
         }

@@ -40,7 +40,6 @@ impl MissingDatabase {
             return Ok(None);
         }
 
-        // The writer's URL, or a test's own database, replaces the source. The writer's hosts stay.
         let source = connection.writer_source();
         let mut server = connection.configuration().clone();
         if let Some(write) = server.write.as_mut() {

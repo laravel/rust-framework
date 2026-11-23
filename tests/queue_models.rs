@@ -641,7 +641,6 @@ async fn jobs_queued_before_a_field_was_added_or_renamed_still_run() {
         [json!({ "recipient": 1, "followers": [2], "times": 5, "msg": "Ship it" })]
     );
 
-    // The job as it was stored before `recipient` was renamed and `followers` and `times` added...
     app.scope(async || {
         let connection = db::default_connection()?;
         let payload: String = connection

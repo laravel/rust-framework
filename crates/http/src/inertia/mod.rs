@@ -417,7 +417,6 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
             bind(&context, None);
         }
 
-        // Inertia's root view can't return an error, so defer failures to the normal exception boundary...
         if let Some(error) = failure.lock().unwrap_or_else(PoisonError::into_inner).take() {
             return Err(error);
         }
@@ -455,7 +454,6 @@ fn share_head(inertia: &Inertia, context: &Context, rescue: bool) {
             guard_head_prop(&name, "page", page.keys())?;
         }
 
-        // Look the context up when the prop resolves, since a captured one would keep the request alive...
         let prop = try_lazy(|| async {
             Context::current().map_or_else(|| Ok(Vec::new()), |context| crate::head::keyed(&context))
         });
@@ -490,13 +488,11 @@ async fn render_prop_failure<M: Middleware>(
     };
     let request = Request::from_http(http::Request::from_parts(Parts::clone(parts), Body::empty()));
 
-    // The failed render used up the shared props, so share them again for the error page...
     if middleware.error_page().is_some()
         && let Some(inertia) = parts.extensions.get::<Inertia>()
     {
         match middleware.share(&request).await {
             Ok(shared) => {
-                // A shared prop that failed once can fail again, and the error page must still render...
                 for (key, prop) in shared {
                     inertia.share(key, prop.rescue());
                 }
@@ -626,7 +622,6 @@ impl fmt::Debug for RootPage<'_> {
 
 fn error_pages(inertia: Inertia, component: String) -> ErrorPages {
     ErrorPages(Arc::new(move |status, message| {
-        // One nested prop, so shared props such as a flashed `status` or `message` keep their values here...
         let props = props! { exception => serde_json::json!({ "status": status.as_u16(), "message": message }) };
 
         (status, inertia.render(component.as_str(), props)).into_response()
@@ -675,7 +670,6 @@ impl ::inertia::Session for crate::session::Session {
             return stored;
         }
 
-        // Validation flashes its error bags under `errors`, so merge them into Inertia's, by form...
         type Bags = indexmap::IndexMap<String, ValidationErrors>;
         let Some(flashed) = Self::pull::<Bags>(self, "errors") else {
             return stored;

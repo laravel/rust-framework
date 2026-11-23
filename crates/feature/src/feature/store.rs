@@ -459,7 +459,6 @@ impl FeatureStore for DatabaseStore {
     }
 
     async fn add(&self, feature: &str, scope: &ScopeKey, value: &str) -> Result<Option<String>> {
-        // The row that won can be deleted before it's read, so try the insert again, a few times...
         for _ in 0..3 {
             let now = crate::now().timestamp();
             let row = values! { name: feature, scope: scope.as_str(), value: value, created_at: now, updated_at: now };

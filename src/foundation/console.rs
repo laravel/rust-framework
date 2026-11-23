@@ -56,7 +56,6 @@ impl Application {
             return ExitCode::FAILURE;
         }
 
-        // Export `.env` for external libraries before the runtime and logging threads can read it...
         // SAFETY: the check above returned inside a runtime; the runtime and logging threads start later...
         unsafe { dotenv::export(&self.dotenv) };
 
@@ -82,7 +81,6 @@ impl Application {
         let mut console = Console::terminal();
         let code = runtime.block_on(self.run_and_finish(program, arguments, &mut console, shutdown_signal()));
 
-        // Blocking work can't be cancelled, so stop waiting for it once its deadline has passed...
         runtime.shutdown_timeout(CLOSING);
 
         ExitCode::from(code)
@@ -238,7 +236,6 @@ impl Application {
             result = async {
                 let result = server.as_mut().await;
                 if result.is_err() { self.shared.shutdown.cut_off(); }
-                // Background work and ticks in progress may buffer what the shutdown ticks flush...
                 self.shared.shutdown.background_finished().await;
                 ticks.finish(&self.shared).await;
                 close_database(&self.shared).await;
@@ -247,7 +244,6 @@ impl Application {
             () = deadline => {
                 console.warn(format!("Stopped with work still in progress after {grace}."));
 
-                // Connections outlive the server future, so cut off requests before allowing connections to close...
                 self.shared.shutdown.cut_off();
                 let database = close_database(&self.shared);
                 let _ = tokio::time::timeout(CLOSING, async {
@@ -299,7 +295,6 @@ async fn finish(shared: &App, interrupted: impl Future<Output = ()>) {
         }
     };
 
-    // Cut-off work ends at its next poll, so let it release connections before the pools close...
     if !finished {
         shared.shutdown.cut_off();
         deadline = tokio::time::Instant::now() + CLOSING;

@@ -190,9 +190,6 @@ impl<M: Model> Factory<M> {
         let scope = Scope::current();
         match scope.pick::<M>() {
             Some(model) => Parent::Model(model),
-            // The factory builds its create once the row needs the parent, so a later value for
-            // the column leaves it unbuilt, and a model that the create recycles after its
-            // overrides replaces it...
             None => Parent::Later(Box::pin(async move {
                 match scope.pick::<M>() {
                     Some(model) => Ok(model),

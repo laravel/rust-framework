@@ -350,7 +350,6 @@ impl Sqs {
                     }));
                 }
                 Opened::Early { envelope, wait } => {
-                    // A spawned hop finishes when the worker stops, so it can't send a copy and keep the message...
                     let (sqs, url) = (Arc::clone(self), url.clone());
                     crate::task::spawn(async move {
                         sqs.send(&url, envelope, wait, None).await?;
@@ -579,7 +578,6 @@ pub(crate) fn is_fifo(url: &str) -> bool {
 /// How long to hide a released message, in whole seconds: its delay, up to the end of the 12
 /// hours SQS lets a message stay hidden after it was received, `held` ago.
 pub(crate) fn released_for(delay: Duration, held: Duration) -> i32 {
-    // A second more than `held` covers the time the receipt took to reach the worker...
     let left = (MAX_VISIBILITY - seconds(held) - 1).max(0);
     let seconds = seconds(delay);
     if seconds > left {

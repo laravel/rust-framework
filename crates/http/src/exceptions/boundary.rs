@@ -101,7 +101,6 @@ where
             };
 
             let request = Request::from_http(axum::extract::Request::from_parts(snapshot.clone(), Body::empty()));
-            // Renderers and responders are application code, and nothing outside this boundary catches their panics...
             let mut rendered = std::panic::catch_unwind(AssertUnwindSafe(|| handler.respond(error, &request)))
                 .unwrap_or_else(|panic| handler.render_panic(panic::into_error(&*panic), &request));
             keep_headers(response.headers(), rendered.headers_mut());

@@ -944,7 +944,6 @@ impl<K: MorphField> Loader<K::Parent> for MorphEager<K> {
                 .collect();
             self.load_into(&mut missing, location).await?;
 
-            // The variants' relations load into the models that were already loaded too.
             for (model, query) in &self.variants {
                 let variant = Self::variant_of(*model);
                 let related: Vec<&mut K::Enum> = models

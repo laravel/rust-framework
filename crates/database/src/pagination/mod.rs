@@ -707,7 +707,6 @@ where
     pending("page", move |urls, requested| {
         let pages = Pages::new(urls, requested.as_deref(), per_page);
         Box::pin(async move {
-            // The page sets its own limit and offset, so the count leaves the query's out...
             let mut counted = query.clone();
             counted.select.limit = None;
             counted.select.offset = None;

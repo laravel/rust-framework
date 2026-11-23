@@ -703,7 +703,6 @@ where
         drop(session);
 
         let result = match result {
-            // Fresh connections let the next query reach the new primary after a failover, even without a replay...
             Err(error) if pooled.is_some() && super::is_lost_connection(&error) => {
                 let connection = pooled.expect("only pooled queries enter this branch");
                 connection.disconnect();
@@ -850,8 +849,6 @@ where
                 }
             };
 
-            // Other queries in the transaction fail while this cursor holds its connection, instead of
-            // waiting for it forever, such as from an `each` callback.
             let _hold = match &session {
                 Session::Transaction(locked) => Some(locked.pinned().hold(Holder::Cursor)),
                 Session::Pooled(_) => None,

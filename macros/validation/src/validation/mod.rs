@@ -36,8 +36,6 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             "`Validate` requires a struct with named fields",
         ));
     };
-    // Every input field's Rust name, input name, and type, so rules may name other fields by Rust
-    // name and reach into nested structs...
     let mut paths = Vec::new();
     for field in &fields.named {
         let names_field = names(&field.attrs)?;
@@ -143,13 +141,11 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
         let nullable_items = item
             .is_some_and(|(nullable_item, _)| nullable_item)
             .then(|| quote!(.nullable_items(#field_name)));
-        // A list of passwords needs item rules, which mark its items as passwords for old input...
         let children = match parsed.children {
             None if item.is_some_and(|(_, item)| is_named(item, "Password")) => Some(Children::Values(Vec::new())),
             children => children,
         };
         declarations.push(match (children, item) {
-            // Without `nested` or `each`, the field's type supplies its rules when it implements `Validate`.
             (None, item) => {
                 detects_children = true;
                 let children = quote!(::laravel::validation::__private::Children);
@@ -181,7 +177,6 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             (Some(Children::Each | Children::Values(_)), None) => unreachable!("`each` parses only on a list"),
         });
     }
-    // A current password field is often only validated, so validating it counts as reading it.
     let reads = (!validated_only.is_empty())
         .then(|| quote!(let _ = |__laravel_input: &Self| { #(let _ = &__laravel_input.#validated_only;)* };));
     let detection = detects_children.then(|| {

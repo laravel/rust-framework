@@ -464,7 +464,6 @@ async fn go_on(id: BatchId, continuation: Continuation, cancelled: bool, context
     let members: Vec<_> = chain.member_ids().collect();
     let catch = chain.catch.clone();
     if let Err(error) = chain.dispatch_next(context, context.values(), member_of).await {
-        // The batch has finished, so no retry can dispatch the rest: the chain fails here...
         for callback in &catch {
             callback.call(Point::Catch(None, &error), context).await;
         }

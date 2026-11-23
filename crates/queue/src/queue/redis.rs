@@ -261,7 +261,6 @@ impl Driver for RedisDriver {
             return Ok(None);
         };
 
-        // Reserving takes a token for the job it takes, so the wait's token goes back...
         let () = crate::redis::client::cmd("RPUSH")
             .arg(notify)
             .arg(1)

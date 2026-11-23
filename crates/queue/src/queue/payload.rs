@@ -306,7 +306,6 @@ impl Payload {
 
         self.in_context_with(values, async {
             let attempt = Attempt::new(self, registered.name(), place);
-            // A job that couldn't be restored to run has already reported why...
             let failed = match panic::catch(registered.failed(self.data.clone(), error, &attempt)).await {
                 Ok(failed) => panic::catch(failed).await,
                 Err(_) if is_unrestorable(error) => Ok(()),

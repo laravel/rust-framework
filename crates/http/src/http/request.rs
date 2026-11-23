@@ -289,7 +289,6 @@ impl Request {
         let limit = self.max_body().unwrap_or(usize::MAX);
 
         if let Some(loaded) = &self.loaded {
-            // Global middleware may have read the body under a larger limit than the route's...
             if loaded.length() > limit {
                 return Err(limits::too_large(self.body_kind(), limit));
             }

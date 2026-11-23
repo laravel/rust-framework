@@ -251,7 +251,6 @@ impl SessionStore for FileStore {
     ) -> Result<()> {
         static WRITES: AtomicU64 = AtomicU64::new(0);
 
-        // Only rewrite a session that's still stored, so a request in flight during a logout can't store it again...
         let path = self.directory.join(id);
         if write == Write::Existing && !tokio::fs::try_exists(&path).await? {
             return Ok(());

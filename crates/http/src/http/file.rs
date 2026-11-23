@@ -226,7 +226,6 @@ impl Drop for DeleteAfterSend {
             }
         };
 
-        // Avoid blocking a Tokio worker thread if the response body is dropped early.
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn_blocking(delete);

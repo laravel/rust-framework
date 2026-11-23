@@ -221,7 +221,6 @@ impl Run<'_> {
                 batch,
                 context,
             }) => {
-                // The job stays queued until its batch and chain have it, so neither is lost...
                 let outcome = match self.payload.finish(&outcome, chain, batch, context.as_ref()).await {
                     Ok(()) => outcome,
                     Err(error) if matches!(outcome, Outcome::Failed { .. }) => {

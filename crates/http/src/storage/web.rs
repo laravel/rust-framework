@@ -76,7 +76,6 @@ impl FileResponse {
             Backend::Store(store) => (store.read_range(&self.path, range).await, true),
             Backend::ReadThrough { .. } => (self.disk.read_stream(&self.path).await, false),
         };
-        // A file response names what the client asked for, so a missing file is the client's 404...
         let file = file.map_err(|error| {
             if error.is::<super::NotFound>() {
                 crate::abort(404)
@@ -372,7 +371,6 @@ async fn serve_file(request: axum::extract::Request, disk: &str, public: bool, t
         }
         let context = Context::expect("storage serving");
         let mut app = context.config().app.clone();
-        // Storage capabilities never permit ignored query parameters to weaken the signed operation...
         app.signed_url_ignore.clear();
         signed::verify(
             &app,
@@ -390,7 +388,6 @@ async fn serve_file(request: axum::extract::Request, disk: &str, public: bool, t
     let key = normalize(&key, false).map_err(|_| crate::abort(404))?;
     let disk = super::disk(disk)?;
     if upload {
-        // The body streams to disk, so it is held to the upload limit whatever its content type...
         let limit = crate::http::middleware::limits::max_upload(request.extensions());
         let body = match limit {
             Some(limit) => Body::new(http_body_util::Limited::new(request.into_body(), limit)),

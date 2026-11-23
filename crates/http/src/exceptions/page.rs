@@ -125,11 +125,9 @@ fn request_context(request: &Request) -> String {
 /// The first frame of the backtrace in the application's own code, with the file's source.
 fn application_frame(error: &Error, base_path: &Path) -> Option<(PathBuf, u32, String)> {
     let base = base_path.canonicalize().ok()?;
-    // The framework's own crates are in `src` and `crates` when it's a path dependency inside the application...
     let framework: Vec<PathBuf> = ["src", "crates"]
         .iter()
         .filter_map(|directory| {
-            // This crate is `crates/http` of the framework's repository.
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../..")
                 .join(directory)

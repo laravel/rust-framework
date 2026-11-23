@@ -370,7 +370,6 @@ fn format(output: &mut Output<'_>, state: &State<'_, '_>, value: &Value) -> Resu
         return Ok(());
     }
     if let Some(attributes) = value.downcast_object_ref::<attributes::TemplateAttributes>() {
-        // Attribute values already carry their individual escaping policies...
         return Ok(output.write_str(&attributes.markup())?);
     }
     if value.kind() == ValueKind::Bool {

@@ -313,7 +313,6 @@ impl Unique<'_> {
     /// Panics when 1,000 draws in a row repeat strings it already returned, such as after it
     /// returned most of the 62 strings of length 1.
     pub fn alphanumeric(&mut self, length: usize) -> String {
-        // A number would change the length, so draw again instead...
         for _ in 0..ALPHANUMERIC_DRAWS {
             let text = self.0.alphanumeric(length);
             if self.0.unique.claim("alphanumeric", &text) {

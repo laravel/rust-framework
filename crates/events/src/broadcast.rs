@@ -388,7 +388,6 @@ fn deliver(
         let Some((queue_connection, queue)) = queue else {
             return publish(connection, &message).await;
         };
-        // An anonymous broadcast has no event type, so its job shows the broadcast's name...
         let display_name = event.map_or_else(|| message.name.clone(), |(_, event_name)| event_name.to_owned());
         let job = Delivery {
             connection: name,

@@ -205,7 +205,6 @@ impl Ddl {
                     Driver::Sqlite => {}
                 }
             }
-            // A changed column's definition replaces the old one whole, including its comment.
             if self.driver == Driver::Postgres && (column.comment.is_some() || column.change) {
                 let comment = match &column.comment {
                     Some(comment) => self.text(comment)?,
@@ -357,7 +356,6 @@ impl Ddl {
                 Command::Check { name, condition } => rebuild.constraints.push(self.check(name, condition)?),
                 Command::DropPrimary => rebuild.drop_primary = true,
                 Command::DropForeign(name) | Command::DropCheck(name) => rebuild.dropped.push(name.clone()),
-                // The primary key and foreign keys are collected above...
                 command if rebuilds(command) => {}
                 command => in_place.push(command),
             }
@@ -407,11 +405,9 @@ impl Ddl {
                             column.name
                         )));
                     }
-                    // An auto-incrementing column's default draws from its sequence.
                     None if is_auto_increment(column) => {}
                     None => clauses.push(format!("alter column {name} drop default")),
                 }
-                // The check constraint that holds an enumeration's values is named after its column.
                 if let Type::Enum(values) = &column.kind {
                     let check = self.quote(&format!("{}_{}_check", blueprint.table.name, column.name));
                     clauses.push(format!("drop constraint if exists {check}"));
@@ -682,7 +678,6 @@ impl Ddl {
                 if column.invisible {
                     sql.push_str(" invisible");
                 }
-                // A changed column keeps the table's primary key, so naming it again would define two.
                 if auto_increment {
                     sql.push_str(if column.change {
                         " auto_increment"

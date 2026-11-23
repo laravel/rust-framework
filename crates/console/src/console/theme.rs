@@ -417,7 +417,6 @@ impl cliclack::Theme for ConsoleTheme {
         let indent = if grouped { "  " } else { "" };
         let hanging = if marker.is_empty() { "" } else { "  " };
         let message = message.replace('\n', &format!("\n{indent}{hanging}"));
-        // Until its group ends, a finished child is redrawn with this line as its indicatif template...
         let message = match state {
             ThemeState::Active => template_literal(&message),
             _ => message,

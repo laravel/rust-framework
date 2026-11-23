@@ -56,7 +56,6 @@ pub(crate) fn expand(mut implementation: ItemImpl) -> syn::Result<TokenStream> {
         }
     }
 
-    // Mail and SMS come first, then package channels in the order they're written...
     messages.sort_by_key(|(message, _)| match message {
         Message::Mail => 0,
         Message::Sms => 1,

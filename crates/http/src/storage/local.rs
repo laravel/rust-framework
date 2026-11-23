@@ -169,11 +169,9 @@ impl Local {
             .await??;
         }
 
-        // Once started, commit may outlive its caller, so it owns both the file and its cleanup guard...
         #[cfg(unix)]
         let public = self.public;
         crate::task::spawn_blocking(move || -> Result<()> {
-            // Staging stays owner-only until complete, then public files become readable by web servers...
             #[cfg(unix)]
             if public {
                 use std::os::unix::fs::PermissionsExt;
@@ -374,7 +372,6 @@ impl Drop for Temporary {
         let path = self.path.clone();
         let file = self.file.take();
         let lifetime = self.lifetime.take();
-        // An abandoned blocking result can be dropped after its task's context scope has exited...
         self.context.clone().sync_scope(|| {
             crate::task::spawn_blocking(move || {
                 drop(file);

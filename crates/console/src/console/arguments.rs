@@ -259,7 +259,6 @@ fn parser_message(error: &clap::Error) -> Option<String> {
         Some(Value::String(value)) => Some(value.as_str()),
         _ => None,
     };
-    // Name arguments without their value placeholder: `--queue`, not `--queue <QUEUE>`...
     let argument = |kind| string(kind).map(placeholderless);
     let number = |kind| match error.get(kind) {
         Some(Value::Number(value)) => Some(value),

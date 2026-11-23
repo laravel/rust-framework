@@ -895,7 +895,6 @@ async fn execution_contract(db: AnyConnection) -> laravel::Result<()> {
         ),
     }
 
-    // Child rows can come before their parents, and the checks are back on afterwards.
     if driver != Driver::Postgres {
         db.schema()
             .without_foreign_key_constraints(async |_| {
@@ -1096,7 +1095,6 @@ async fn execution_contract(db: AnyConnection) -> laravel::Result<()> {
         );
     }
 
-    // Adding an enumeration value and widening an auto-incrementing key are common changes.
     db.schema().drop_if_exists("sb_tickets").await?;
     db.schema()
         .create("sb_tickets", |table| {

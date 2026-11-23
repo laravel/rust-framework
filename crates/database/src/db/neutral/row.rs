@@ -208,7 +208,6 @@ impl AnyRow {
             ),
         };
 
-        // Reject SQL NULL before native decoders can substitute an empty value...
         let result = if !T::NULLABLE && dispatch!(self, AnyRow, row => row.try_get_raw(index)?.is_null()) {
             Err(sqlx::error::UnexpectedNullError.into())
         } else {

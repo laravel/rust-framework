@@ -242,13 +242,11 @@ async fn requests_over_the_limit_are_rejected_until_attempts_become_available() 
         .assert_header("x-ratelimit-limit", "3")
         .assert_header("x-ratelimit-remaining", "0")
         .assert_error::<TooManyAttempts>();
-    // Three a minute gives one attempt back every 20 seconds...
     let wait = retry_after(&rejected);
     assert_eq!(wait, 20);
     rejected.assert_header("x-ratelimit-reset", "1793188820");
     assert_eq!(handled(&app).await, 3, "the rejected request didn't reach the handler");
 
-    // Rejected requests don't count, so retrying doesn't make the wait longer...
     app.travel((wait - 1).seconds());
     app.get("/three").await.assert_status(429);
     app.travel(1.second());
@@ -268,7 +266,6 @@ async fn attempts_become_available_one_at_a_time_rather_than_all_at_once() {
     }
     app.get("/ten").await.assert_status(429);
 
-    // Two windows later, every attempt is available again; in between, they come back gradually...
     let mut allowed = 0;
     for _ in 0..120 {
         app.travel(1.second());
@@ -442,7 +439,6 @@ async fn a_middleware_function_chooses_the_limit_for_each_request() {
         .assert_status(429);
     app.get("/teams").header("x-team", "blue").await.assert_ok();
 
-    // A separate bucket with the same `by` key gets its own counter.
     app.get("/team-exports")
         .header("x-team", "red")
         .with_ip([10, 0, 0, 1])

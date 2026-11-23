@@ -1102,7 +1102,6 @@ mod sqlite {
         let worker = serve(&app, "--sleep=1");
         let signals = async {
             app.command("queue:pause default").await.assert_successful();
-            // Wait for any reservation that began before the pause...
             tokio::time::sleep(Duration::from_millis(200)).await;
             dispatch(&app, Note("while paused".into())).await;
             tokio::time::sleep(Duration::from_millis(1500)).await;

@@ -470,7 +470,6 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
             Slot::Value(Value::Object(map)) | Slot::Object(map)
                 if map.keys().all(|key| key.parse::<usize>().is_ok()) =>
             {
-                // Form fields may number entries in any order, so a list follows their indices...
                 let mut items: Vec<_> = map.iter().collect();
                 items.sort_by_key(|(key, _)| key.parse::<usize>().unwrap_or(usize::MAX));
                 let items = items.into_iter().map(|(key, item)| (key.clone(), item));
@@ -737,7 +736,6 @@ impl<'a> de::MapAccess<'a> for Fields<'_, 'a, '_> {
         let (key, slot) = self.value.take().expect("a key before its value");
         let child = self.parent.child(key, slot);
 
-        // Serde reported this field missing on an earlier reading, and a left-out `Sometimes` field is `Missing`...
         if matches!(self.source, Source::Map(map, _) if !map.contains_key(key)) && is_sometimes::<V::Value>() {
             return seed.deserialize(LeftOut).map_err(|failure| failure.at(&child.path));
         }

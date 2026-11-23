@@ -461,7 +461,6 @@ fn on_server(connection: &'static str, url: &str) -> Application {
             ("DB_CONNECTION", connection),
             ("DATABASE_URL", url),
         ]))
-        // One physical connection, so a session setting left behind by a command is visible.
         .with_config(move |config, _| {
             if let Some(connection) = config.database.connections.get_mut(connection) {
                 connection.max_connections = 1;

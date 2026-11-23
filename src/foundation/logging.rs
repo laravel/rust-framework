@@ -126,7 +126,6 @@ pub struct LogGuard {
     writers: Vec<WorkerGuard>,
 }
 
-// Export spans before the writers flush, so their lines include any export failure...
 #[cfg(feature = "opentelemetry")]
 impl Drop for LogGuard {
     fn drop(&mut self) {
@@ -206,7 +205,6 @@ impl Application {
 
         tracing::subscriber::set_global_default(tracing_subscriber::registry().with(layers))
             .map_err(|_| LoggingError::AlreadyInstalled)?;
-        // An application that installed its own `log` logger keeps receiving `log` records there...
         if log::set_logger(&LogBridge).is_ok() {
             log::set_max_level(LevelFilter::current().as_log());
         }
@@ -261,7 +259,6 @@ impl log::Log for LogBridge {
 
     fn log(&self, record: &log::Record<'_>) {
         if self.enabled(record.metadata()) {
-            // Always `Ok`: it dispatches rather than writes...
             let _ = tracing_log::format_trace(record);
         }
     }
@@ -277,7 +274,6 @@ fn use_ansi(is_terminal: bool) -> bool {
 }
 
 fn channel_layer(channel: &LogChannel, config: &Logging, writer: NonBlocking, ansi: bool, local: bool) -> BoxedLayer {
-    // Retain the request, command and task spans at every channel level so warning-only channels keep their fields...
     let filter = channel
         .level
         .as_ref()
@@ -296,7 +292,6 @@ fn channel_layer(channel: &LogChannel, config: &Logging, writer: NonBlocking, an
     match channel.format.unwrap_or(config.format) {
         LogFormat::Text => {
             let layer = layer.with_ansi(ansi).event_format(WithContext {
-                // Set ANSI on the format too because WithContext may write through a non-terminal buffer...
                 format: tracing_subscriber::fmt::format().with_ansi(ansi),
                 json: false,
                 ansi,

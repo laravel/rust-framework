@@ -236,7 +236,6 @@ impl ConsoleInternals for Console {
         for column in table.column_iter_mut() {
             column.set_padding((0, 2));
         }
-        // The first column identifies each row, so narrow terminals wrap the others instead...
         if let Some(column) = table.column_mut(0) {
             column.set_constraint(comfy_table::ColumnConstraint::ContentWidth);
         }

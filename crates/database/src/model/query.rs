@@ -75,8 +75,6 @@ pub fn __is<M: Model>(model: &M, other: &M) -> bool {
     let same_connection = match (connection(model), connection(other)) {
         (Some(name), Some(other)) => name == other,
         (None, None) => true,
-        // A model that a cache or a request deserialized doesn't know its connection, so its writes
-        // go to the default one...
         (Some(name), None) | (None, Some(name)) => name == crate::db::manager().default_connection_name(),
     };
     same_connection && M::META.key.get(model) == M::META.key.get(other)
@@ -475,8 +473,6 @@ impl<M: Model> Builder<M> {
     /// its loaders match by.
     pub(super) fn model_rows(&self) -> Builder {
         let mut query = self.retyped::<()>();
-        // Qualified, because a joined table's columns would replace the model's columns of the same
-        // names, such as `id`. Columns from `add_select` follow the model's.
         query
             .select
             .columns
