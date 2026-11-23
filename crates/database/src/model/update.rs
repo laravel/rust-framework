@@ -1,5 +1,7 @@
-//! Updating models: the builders that `#[model]` wraps, for one model and for the rows a query
-//! matches, and the write of a model's changed columns.
+//! Updating models.
+//!
+//! This module holds the builders that `#[model]` wraps, one for a single model and one for the
+//! rows a query matches. It also writes a model's changed columns.
 
 use std::ops::{Add, Sub};
 use std::panic::Location;
@@ -14,8 +16,9 @@ use crate::Result;
 use crate::db::{Builder, Condition, Expr, IntoExpr, Value, Values, col};
 use futures_util::future::BoxFuture;
 
-/// What the setters of `#[model]`'s update builders write into: an update of one model, or a mass
-/// update of the rows a query matches.
+/// The builder that the setters of `#[model]`'s update builders write into.
+///
+/// The builder is either an update of one model or a mass update of the rows a query matches.
 #[doc(hidden)]
 pub trait Updates<M: Model>: Sized {
     #[must_use]
@@ -32,28 +35,31 @@ pub trait Updates<M: Model>: Sized {
         T: Sub<Output = T> + IntoExpr + Clone + Send + Sync + 'static;
 }
 
-/// The changes to make to a model, and how to write them. `#[model]` wraps it in the model's
-/// update builder, such as `PostUpdate`, which adds a setter per column.
+/// The changes to make to a model, and how to write them.
+///
+/// `#[model]` wraps this builder in the model's update builder, such as `PostUpdate`, which adds
+/// a setter for each column.
 #[doc(hidden)]
 #[must_use = "an update does nothing until it's awaited"]
 pub struct UpdateBuilder<'a, M: Model> {
     model: &'a mut M,
     values: Assignments<M>,
-    /// The columns to add to or subtract from in the database, after the values are set.
+    /// The columns that the database adds to or subtracts from after the update sets the values.
     arithmetic: Vec<(&'static str, ApplyArithmetic<M>)>,
-    /// The `#[belongs_to]` relations to hold the models that the update refers to.
+    /// The `#[belongs_to]` relations that receive the parent models the update refers to.
     parents: Vec<SetParent<M>>,
     quietly: bool,
     location: &'static Location<'static>,
 }
 
-/// Apply an addition or a subtraction to the model's field and to the column's expression so far.
+/// Applies an addition or a subtraction to the model's field and to the column's expression so
+/// far.
 type ApplyArithmetic<M> = Box<dyn FnOnce(&mut M, Expr) -> Arithmetic + Send>;
 
 type SetParent<M> = Box<dyn FnOnce(&mut M) -> Result<()> + Send>;
 
-/// A column that an update adds to or subtracts from in the database, with the value it gave the
-/// model's field.
+/// A column that an update adds to or subtracts from in the database, with the value that the
+/// update gave the model's field.
 #[derive(Debug)]
 pub struct Arithmetic {
     column: &'static str,
@@ -78,20 +84,22 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
         }
     }
 
-    /// Set `column` to `value`: one column, or each column of a
+    /// Sets `column` to `value`. The column is either one column or each column of a
     /// [`db::Embed`](crate::db::Embed) field.
     pub fn set<C: ColumnsOf<M>, V: FillValue<C::Value>>(mut self, column: C, value: V) -> Self {
         self.values.__set(column, value);
         self
     }
 
-    /// Set the values of `input`. Pass `&input` to keep `input`, which clones the filled fields.
+    /// Sets the values of `input`.
+    ///
+    /// Pass `&input` to keep using `input` afterward. The builder then clones the filled fields.
     pub fn fill(mut self, input: impl Fill<M>) -> Self {
         input.__fill(&mut self.values);
         self
     }
 
-    /// Set `foreign`, the column of a `#[belongs_to]` relation, to the key of `parent`, and put
+    /// Sets `foreign`, the column of a `#[belongs_to]` relation, to the key of `parent`, and puts
     /// `parent` into the relation's `field`.
     pub fn belongs_to<N, K, F, S>(
         mut self,
@@ -113,8 +121,8 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
         self.set(foreign, F::__from_key(owner.get(parent).clone()))
     }
 
-    /// Set the type and key columns of the `#[morph_to]` relation `K` to `value`'s, and put
-    /// `value` into the relation's field.
+    /// Sets the type and key columns of the `#[morph_to]` relation `K` to those of `value`, and
+    /// puts `value` into the relation's field.
     pub fn morph_to<K: MorphField<Parent = M>>(mut self, value: impl IntoMorph<K::Enum>) -> Self {
         let value = value.__morph();
         let (morph, key) = super::morph::columns::<K>(&value);
@@ -124,7 +132,8 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
         self.set(K::TYPE, morph).set(K::ID, key)
     }
 
-    /// Add `amount` to `column`, as `column = column + amount` in the database, and to the model.
+    /// Adds `amount` to `column`, both in the database as `column = column + amount` and on the
+    /// model.
     pub fn increment<T>(self, column: Column<M, T>, amount: T) -> Self
     where
         T: Add<Output = T> + IntoExpr + Clone + Send + Sync + 'static,
@@ -137,8 +146,8 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
         )
     }
 
-    /// Subtract `amount` from `column`, as `column = column - amount` in the database, and from
-    /// the model.
+    /// Subtracts `amount` from `column`, both in the database as `column = column - amount` and
+    /// on the model.
     pub fn decrement<T>(self, column: Column<M, T>, amount: T) -> Self
     where
         T: Sub<Output = T> + IntoExpr + Clone + Send + Sync + 'static,
@@ -180,8 +189,8 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
         self
     }
 
-    /// Update without dispatching `Updated`, as [`without_events`](super::without_events) does.
-    /// The `updating` hook still runs.
+    /// Runs the update without dispatching `Updated`, like
+    /// [`without_events`](super::without_events). The `updating` hook still runs.
     pub fn quietly(mut self) -> Self {
         self.quietly = true;
         self
@@ -266,19 +275,20 @@ impl<M: Model> std::fmt::Debug for UpdateBuilder<'_, M> {
 }
 
 /// The columns to set on every row that a model query matches, without loading the rows.
-/// `#[model]` wraps it in the model's mass update builder, such as `PostMassUpdate`, which adds a
-/// setter per column.
+///
+/// `#[model]` wraps this builder in the model's mass update builder, such as `PostMassUpdate`,
+/// which adds a setter for each column.
 #[doc(hidden)]
 #[must_use = "an update does nothing until it's awaited"]
 pub struct MassUpdateBuilder<M: Model> {
     query: Builder<M>,
     values: Assignments<M>,
-    /// The columns to add to or subtract from in the database after the values are set, as a
-    /// model's update does, with how and by how much.
+    /// The columns that the database adds to or subtracts from after the update sets the values,
+    /// with the operator and the amount for each.
     arithmetic: Vec<(&'static str, Operator, Expr)>,
 }
 
-/// Adds or subtracts an amount from a column's expression.
+/// Adds an amount to a column's expression or subtracts it.
 type Operator = fn(Expr, Expr) -> Expr;
 
 impl<M: Model> MassUpdateBuilder<M> {
@@ -290,20 +300,22 @@ impl<M: Model> MassUpdateBuilder<M> {
         }
     }
 
-    /// Set `column` to `value`: one column, or each column of a
+    /// Sets `column` to `value`. The column is either one column or each column of a
     /// [`db::Embed`](crate::db::Embed) field.
     pub fn set<C: ColumnsOf<M>, V: FillValue<C::Value>>(mut self, column: C, value: V) -> Self {
         self.values.__set(column, value);
         self
     }
 
-    /// Set the values of `input`. Pass `&input` to keep `input`, which clones the filled fields.
+    /// Sets the values of `input`.
+    ///
+    /// Pass `&input` to keep using `input` afterward. The builder then clones the filled fields.
     pub fn fill(mut self, input: impl Fill<M>) -> Self {
         input.__fill(&mut self.values);
         self
     }
 
-    /// Set `foreign`, the column of a `#[belongs_to]` relation, to the key of `parent`.
+    /// Sets `foreign`, the column of a `#[belongs_to]` relation, to the key of `parent`.
     pub fn belongs_to<N, K, F, S>(
         self,
         foreign: Column<M, F>,
@@ -321,22 +333,22 @@ impl<M: Model> MassUpdateBuilder<M> {
         self.set(foreign, F::__from_key(owner.get(parent).clone()))
     }
 
-    /// Set the type and key columns of the `#[morph_to]` relation `K` to `value`'s.
+    /// Sets the type and key columns of the `#[morph_to]` relation `K` to those of `value`.
     pub fn morph_to<K: MorphField<Parent = M>>(self, value: impl IntoMorph<K::Enum>) -> Self {
         let (morph, key) = super::morph::columns::<K>(&value.__morph());
         self.set(K::TYPE, morph).set(K::ID, key)
     }
 
-    /// Add `amount` to `column`, as `column = column + amount` in the database, or to the value
-    /// that a setter sets.
+    /// Adds `amount` to `column` in the database as `column = column + amount`. When a setter
+    /// also sets the column, it adds `amount` to that value instead.
     pub fn increment<T: Add<Output = T> + IntoExpr>(mut self, column: Column<M, T>, amount: T) -> Self {
         self.arithmetic
             .push((column.name(), |value, amount| value + amount, amount.into_expr()));
         self
     }
 
-    /// Subtract `amount` from `column`, as `column = column - amount` in the database, or from
-    /// the value that a setter sets.
+    /// Subtracts `amount` from `column` in the database as `column = column - amount`. When a
+    /// setter also sets the column, it subtracts `amount` from that value instead.
     pub fn decrement<T: Sub<Output = T> + IntoExpr>(mut self, column: Column<M, T>, amount: T) -> Self {
         self.arithmetic
             .push((column.name(), |value, amount| value - amount, amount.into_expr()));
@@ -405,12 +417,17 @@ impl<M: Model> std::fmt::Debug for MassUpdateBuilder<M> {
     }
 }
 
-/// `query`, or, when it joins other tables, filters with a subquery, orders, or limits, the query
-/// of the rows whose keys it selects. An update changes one table's filtered rows, so a join, such
-/// as to the join table of a `#[belongs_to_many]` relation's query, an ordering, a limit, and an
-/// offset move into the subquery. The subquery reads the keys through a derived table, since MySQL
-/// can't update a table that a subquery reads directly, as a self-relation's `has` does, and
-/// rejects a `LIMIT` directly inside `IN`.
+/// Returns a query that an update or a delete can run against one table.
+///
+/// A plain `query` comes back unchanged. When it joins other tables, filters with a subquery,
+/// orders, or limits, the result instead matches the rows whose keys `query` selects. An update
+/// changes the filtered rows of one table, so a join, such as to the join table of a
+/// `#[belongs_to_many]` relation's query, an ordering, a limit, and an offset move into the
+/// subquery.
+///
+/// The subquery reads the keys through a derived table. MySQL can't update a table that a
+/// subquery reads directly, as a self-relation's `has` does, and it rejects a `LIMIT` directly
+/// inside `IN`.
 fn single_table<M: Model>(query: Builder<M>) -> Builder<M> {
     let select = &query.select;
     let filters_its_table = select.joins.is_empty()
@@ -428,13 +445,15 @@ fn single_table<M: Model>(query: Builder<M>) -> Builder<M> {
     query.reading(M::META.table).filter(col(key).is_in(keys))
 }
 
-/// Write the columns whose values differ from `before`, after the `updating` hook, with
-/// `updated_at` unless the update or the hook set it, and dispatch `Updated`. A column of
-/// `arithmetic` is written as its expression instead, unless the hook changed the column's value.
+/// Writes the model's columns whose values differ from `before`, then dispatches `Updated`.
+///
+/// The `updating` hook runs first. The write also sets `updated_at`, unless the update or the
+/// hook already set it. A column in `arithmetic` is written as its expression, such as
+/// `votes = votes + 1`, unless the hook changed the column's value.
 ///
 /// # Errors
 ///
-/// Fails when the `updating` hook, the `UPDATE` query, or the `updated` hook fails.
+/// Returns an error when the `updating` hook, the `UPDATE` query, or the `updated` hook fails.
 pub async fn save<M: Model>(
     model: &mut M,
     key: M::Key,
@@ -488,7 +507,7 @@ pub async fn save<M: Model>(
     .await
 }
 
-/// Update `model`'s row with `values`, as a query's `update_values` does.
+/// Updates `model`'s row with `values`, like a query's `update_values`.
 #[doc(hidden)]
 #[track_caller]
 pub fn __update_values<M: Model>(model: &M, values: Values) -> impl Future<Output = Result<u64>> + use<M> {
@@ -500,35 +519,46 @@ pub fn __update_values<M: Model>(model: &M, values: Values) -> impl Future<Outpu
 
 /// Methods that update every row a model query matches.
 impl<M: Model> Builder<M> {
-    /// Start an update of every row that the query matches, without loading the rows. Set the
-    /// columns with the model's setters, then await it for the number of rows it changed. It also
-    /// sets `updated_at`, unless a setter does, and it runs no hooks and dispatches no events.
-    /// [`update!`](super::update) builds one from a struct literal.
+    /// Starts an update of every row that the query matches, without loading the rows.
+    ///
+    /// Set the columns with the model's setters, then await the update to get the number of rows
+    /// it changed. The update also sets `updated_at`, unless a setter does. It runs no hooks and
+    /// dispatches no events. [`update!`](super::update) builds the same update from a struct
+    /// literal.
     ///
     /// ```no_run
     /// # use laravel::model::model;
     /// # #[model] pub struct Post { pub id: i64, pub featured: bool, pub votes: i64 }
     /// # async fn example() -> laravel::Result<()> {
-    /// let featured: u64 = Post::query().filter(Post::votes.gt(100)).update().featured(true).await?;
+    /// let featured: u64 = Post::query()
+    ///     .filter(Post::votes.gt(100))
+    ///     .update()
+    ///     .featured(true)
+    ///     .await?;
     /// # Ok(()) }
     /// ```
     ///
-    /// A query that joins other tables, such as a `#[belongs_to_many]` relation's query, or that
-    /// orders, limits, or offsets, updates the rows whose keys it selects.
+    /// When the query joins other tables, such as a `#[belongs_to_many]` relation's query, or
+    /// orders, limits, or offsets, the update changes the rows whose keys the query selects.
     ///
     /// # Errors
-    /// Fails when the query has a `having` or a union, or on query errors. A setter's value fails as it does in a model's update, such as a password that
+    ///
+    /// Returns an error when the query has a `having` or a union, or when the query fails. A
+    /// setter's value fails the same way it does in a model's update, such as a password that
     /// can't be hashed.
     #[track_caller]
     pub fn update(&self) -> M::MassUpdate {
         MassUpdateBuilder::new(self.clone().called_at(self.call_site())).into()
     }
 
-    /// Update every row that the query matches with `values`, whose columns and values aren't
-    /// checked at compile time, and return how many rows changed. It's for writes that the model's
-    /// setters can't express, such as one key of a JSON column or a value that SQL computes. It
-    /// sets `updated_at` unless `values` does, runs no hooks, dispatches no events, and treats
-    /// joins and subqueries as [`update`](Self::update) does. Empty `values` run no query.
+    /// Updates every row that the query matches with `values`, and returns the number of rows it
+    /// changed.
+    ///
+    /// The compiler doesn't check the columns and values in `values`. Use this method for writes
+    /// that the model's setters can't express, such as one key of a JSON column or a value that
+    /// SQL computes. It sets `updated_at` unless `values` does. It runs no hooks and dispatches no
+    /// events, and it handles joins and subqueries like [`update`](Self::update). Empty `values`
+    /// run no query.
     ///
     /// ```no_run
     /// # use laravel::model::model;
@@ -545,7 +575,9 @@ impl<M: Model> Builder<M> {
     /// ```
     ///
     /// # Errors
-    /// Fails like [`update`](Self::update), and when the database rejects a column or a value.
+    ///
+    /// Returns the same errors as [`update`](Self::update), and an error when the database
+    /// rejects a column or a value.
     #[track_caller]
     pub fn update_values(&self, values: Values) -> impl Future<Output = Result<u64>> + use<M> {
         let query = single_table(self.clone().called_at(self.call_site()));
@@ -557,11 +589,13 @@ impl<M: Model> Builder<M> {
         }
     }
 
-    /// Delete every row that the query matches, without loading the rows, and return how many were
-    /// deleted. It runs no hooks and dispatches no events. A query that joins other tables, filters
-    /// with a subquery, orders, limits, or offsets, such as a `#[belongs_to_many]` relation's query
-    /// or `Post::query().oldest(Post::created_at).limit(1000)`, deletes the rows whose keys it
-    /// selects, as [`update`](Self::update) does.
+    /// Deletes every row that the query matches, without loading the rows, and returns the number
+    /// of deleted rows.
+    ///
+    /// The delete runs no hooks and dispatches no events. When the query joins other tables,
+    /// filters with a subquery, orders, limits, or offsets, it deletes the rows whose keys the
+    /// query selects, like [`update`](Self::update). Examples include a `#[belongs_to_many]`
+    /// relation's query and `Post::query().oldest(Post::created_at).limit(1000)`.
     ///
     /// ```no_run
     /// # use laravel::model::{HasMany, model};
@@ -573,17 +607,19 @@ impl<M: Model> Builder<M> {
     /// ```
     ///
     /// # Errors
-    /// Fails when the query has a `having` or a union, or on query errors.
+    ///
+    /// Returns an error when the query has a `having` or a union, or when the query fails.
     #[track_caller]
     pub fn delete(&self) -> impl Future<Output = Result<u64>> + use<M> {
         single_table(self.clone().called_at(self.call_site())).delete_rows()
     }
 
-    /// Start an update that adds `amount` to `column` of every row the query matches, as
+    /// Starts an update that adds `amount` to `column` in every row the query matches, as
     /// `column = column + amount`.
     ///
     /// # Errors
-    /// Fails like [`update`](Self::update).
+    ///
+    /// Returns the same errors as [`update`](Self::update).
     #[track_caller]
     pub fn increment<T: Add<Output = T> + IntoExpr>(&self, column: Column<M, T>, amount: T) -> M::MassUpdate {
         MassUpdateBuilder::new(self.clone().called_at(self.call_site()))
@@ -591,11 +627,12 @@ impl<M: Model> Builder<M> {
             .into()
     }
 
-    /// Start an update that subtracts `amount` from `column` of every row the query matches, as
+    /// Starts an update that subtracts `amount` from `column` in every row the query matches, as
     /// `column = column - amount`.
     ///
     /// # Errors
-    /// Fails like [`update`](Self::update).
+    ///
+    /// Returns the same errors as [`update`](Self::update).
     #[track_caller]
     pub fn decrement<T: Sub<Output = T> + IntoExpr>(&self, column: Column<M, T>, amount: T) -> M::MassUpdate {
         MassUpdateBuilder::new(self.clone().called_at(self.call_site()))

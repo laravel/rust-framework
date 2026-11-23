@@ -1,4 +1,4 @@
-//! What runs around a model's writes: hooks and events.
+//! The hooks and events that run around a model's writes.
 
 use std::fmt;
 
@@ -9,8 +9,8 @@ use futures_util::future::BoxFuture;
 
 /// Code that runs before a model's writes.
 ///
-/// Every method has a default that does nothing. `#[model]` implements the defaults unless the
-/// model is declared `#[model(hooks)]`, which says that you implement `Hooks` yourself:
+/// Every method has a default that does nothing. `#[model]` implements the trait with those
+/// defaults, unless you declare the model with `#[model(hooks)]` and implement `Hooks` yourself:
 ///
 /// ```no_run
 /// use laravel::model::{Changes, Draft, Hooks, model};
@@ -29,6 +29,7 @@ use futures_util::future::BoxFuture;
 ///         if let Some(slug) = post.get(Post::title).map(|title| title.slug()) {
 ///             post.set(Post::slug, slug);
 ///         }
+///
 ///         Ok(())
 ///     }
 ///
@@ -36,6 +37,7 @@ use futures_util::future::BoxFuture;
 ///         if changes.has(Post::title) {
 ///             self.slug = self.title.slug();
 ///         }
+///
 ///         Ok(())
 ///     }
 ///
@@ -46,32 +48,37 @@ use futures_util::future::BoxFuture;
 /// ```
 ///
 /// An `Err` from `creating`, `updating`, or `deleting` stops the write, and the caller gets the
-/// error. Hooks run for one model's writes: creates, updates, `delete`, and `destroy`. Query writes
-/// such as `User::query().filter(..).delete()`, `insert`, and `upsert` run no hooks.
+/// error. Hooks run for writes of one model: creates, updates, `delete`, and `destroy`. Writes
+/// through a query, such as `User::query().filter(..).delete()`, `insert`, and `upsert`, run no
+/// hooks.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is declared `#[model(hooks)]` but doesn't implement `Hooks`",
     label = "expected `impl Hooks for {Self}`",
     note = "implement `laravel::model::Hooks` for `{Self}`, or remove `hooks` from `#[model(..)]`"
 )]
 pub trait Hooks: Sized + Send + Sync + 'static {
-    /// Runs before a create inserts a row, with the columns about to be inserted. Change them
-    /// with [`Draft::set`].
+    /// Runs before a create inserts a row, with the columns the create is about to insert.
+    ///
+    /// Change the columns with [`Draft::set`].
     ///
     /// The draft leaves out the timestamps, and the key when the database assigns it or
     /// [`ModelKey`](super::ModelKey) generates it.
     ///
     /// # Errors
-    /// An error stops the insert, and the caller gets it.
+    ///
+    /// An error stops the insert, and the create returns it.
     fn creating(_draft: &mut Draft<Self>) -> impl Future<Output = Result<()>> + Send {
         async { Ok(()) }
     }
 
-    /// Runs before an update writes, with the model as changed and the columns that changed.
-    /// Changes the hook makes to `self` are written too. When the hook undoes every change,
-    /// nothing is written.
+    /// Runs before an update writes, with the changed model and the columns that changed.
+    ///
+    /// The update also writes the changes that the hook makes to `self`. When the hook undoes
+    /// every change, the update writes nothing.
     ///
     /// # Errors
-    /// An error stops the write, and the caller gets it. The model keeps its changes.
+    ///
+    /// An error stops the write, and the update returns it. The model keeps its changes.
     fn updating(&mut self, _changes: &Changes<Self>) -> impl Future<Output = Result<()>> + Send {
         async { Ok(()) }
     }
@@ -79,6 +86,7 @@ pub trait Hooks: Sized + Send + Sync + 'static {
     /// Runs before `delete` or `destroy` deletes the model's row.
     ///
     /// # Errors
+    ///
     /// An error stops the delete, and `delete` or `destroy` returns it. `destroy` keeps the rows
     /// it deleted before the error.
     fn deleting(&self) -> impl Future<Output = Result<()>> + Send {
@@ -86,23 +94,26 @@ pub trait Hooks: Sized + Send + Sync + 'static {
     }
 }
 
-/// The columns that a create is about to insert into a row of a model `M`, which
+/// The columns that a create is about to insert into a row of model `M`, which
 /// [`Hooks::creating`] reads and changes.
 ///
-/// It holds the columns that the create's setters and `fill` set, and the foreign key when the
-/// model is created through a relation, such as `user.posts().create()`.
+/// The draft holds the columns that the create's setters and `fill` set. When the create goes
+/// through a relation, such as `user.posts().create()`, it also holds the foreign key.
 pub struct Draft<M>(Entries<M>);
 
 impl<M> Draft<M> {
-    /// The value the insert gives `column`, or `None` when it doesn't insert the column. A value
-    /// from a find-or-create's condition counts when a typed column compared it, as in
-    /// `User::email.eq(email)`, and not when `col(..)` or `db::raw!` did.
+    /// Returns the value the insert gives `column`, or `None` when the insert doesn't set the
+    /// column.
+    ///
+    /// The draft includes a value from a find-or-create's condition when a typed column compared
+    /// it, as in `User::email.eq(email)`. It doesn't include values that `col(..)` or `db::raw!`
+    /// compared.
     #[must_use]
     pub fn get<T: 'static>(&self, column: Column<M, T>) -> Option<&T> {
         self.0.value(column.name())
     }
 
-    /// Insert `value` into `column`, replacing a value the draft already has.
+    /// Inserts `value` into `column`, replacing any value the draft already has for the column.
     pub fn set<T>(&mut self, column: Column<M, T>, value: T)
     where
         T: IntoExpr + Clone + Send + Sync + 'static,
@@ -114,7 +125,7 @@ impl<M> Draft<M> {
         self.0.values()
     }
 
-    /// Set each column of `entries`, replacing a column the draft already has.
+    /// Sets each column of `entries`, replacing any value the draft already has for the column.
     pub(crate) fn merge(&mut self, entries: Entries<M>) {
         self.0.extend(entries);
     }
@@ -132,7 +143,7 @@ impl<M> fmt::Debug for Draft<M> {
     }
 }
 
-/// The columns that an update of a model `M` changes, with the model before and after.
+/// The columns that an update of model `M` changes, with the model before and after the update.
 ///
 /// ```no_run
 /// # use laravel::model::model;
@@ -144,22 +155,23 @@ impl<M> fmt::Debug for Draft<M> {
 /// async fn reverify(event: Event<Updated<User>>) -> laravel::Result<()> {
 ///     if event.changes.has(User::email) {
 ///         let previous: &str = event.changes.old(User::email);
-///         // ...
+///         // Send a verification email to the new address...
 ///     }
+///
 ///     Ok(())
 /// }
 /// ```
 ///
-/// In a queued listener, `Changes` holds only the names of the changed columns. `has`, `columns`
-/// and `is_empty` work there, and the methods that read a value panic.
+/// In a queued listener, `Changes` holds only the names of the changed columns. The `has`,
+/// `columns`, and `is_empty` methods work there, but the methods that read a value panic.
 #[derive(Clone)]
 pub struct Changes<M>(Recorded<M>);
 
 #[derive(Clone)]
 enum Recorded<M> {
-    /// An update in this process, with the model before and after it.
+    /// An update in this process, with the model before and after the update.
     Values { before: M, after: M, changes: Vec<Change> },
-    /// A queued `Updated` event's changes, which the queue stored as column names.
+    /// The changes of a queued `Updated` event, which the queue stored as column names.
     Columns(Vec<&'static str>),
 }
 
@@ -175,7 +187,7 @@ pub struct Change {
 }
 
 impl<M: Model> Changes<M> {
-    /// The columns whose values in `after` differ from `before`.
+    /// Returns the changes from `before` to `after`, which are the columns whose values differ.
     #[doc(hidden)]
     pub fn between(before: M, after: M) -> Self {
         let changes = M::META
@@ -194,13 +206,13 @@ impl<M: Model> Changes<M> {
         Self(Recorded::Values { before, after, changes })
     }
 
-    /// The changed columns a queued `Updated` event stored.
+    /// Returns the changes from the column names that a queued `Updated` event stored.
     #[doc(hidden)]
     pub const fn columns_only(columns: Vec<&'static str>) -> Self {
         Self(Recorded::Columns(columns))
     }
 
-    /// The changes from the same model before to `after`.
+    /// Returns the changes from the same `before` model to a new `after` model.
     pub(crate) fn to(self, after: M) -> Self {
         let Recorded::Values { before, .. } = self.0 else {
             names_only()
@@ -208,12 +220,12 @@ impl<M: Model> Changes<M> {
         Self::between(before, after)
     }
 
-    /// Whether every column of `model` has its value from before.
+    /// Returns whether every column of `model` has its value from before the update.
     pub(crate) fn undone_by(&self, model: &M) -> bool {
         M::META.columns.iter().all(|field| !self.differs(field, model))
     }
 
-    /// Whether `model`'s value of `column` differs from its value before.
+    /// Returns whether `model`'s value of `column` differs from its value before the update.
     pub(crate) fn changed_by(&self, model: &M, column: &str) -> bool {
         M::META
             .columns
@@ -228,13 +240,13 @@ impl<M: Model> Changes<M> {
 }
 
 impl<M> Changes<M> {
-    /// Whether `column` changed.
+    /// Returns whether `column` changed.
     #[must_use]
     pub fn has<T>(&self, column: Column<M, T>) -> bool {
         self.columns().any(|name| name == column.name())
     }
 
-    /// The names of the changed columns, in field order.
+    /// Returns the names of the changed columns, in field order.
     pub fn columns(&self) -> impl Iterator<Item = &'static str> + '_ {
         let (changes, columns): (&[Change], &[&'static str]) = match &self.0 {
             Recorded::Values { changes, .. } => (changes, &[]),
@@ -247,22 +259,24 @@ impl<M> Changes<M> {
             .chain(columns.iter().copied())
     }
 
-    /// The value `column` had before the update.
+    /// Returns the value `column` had before the update.
     ///
     /// # Panics
     ///
-    /// Panics in a queued listener, whose `Updated` holds only the names of the changed columns.
+    /// Panics in a queued listener, because its `Updated` event holds only the names of the
+    /// changed columns.
     #[must_use]
     #[track_caller]
     pub fn old<T>(&self, column: Column<M, T>) -> &T {
         column.get(self.before())
     }
 
-    /// The value `column` has after the update.
+    /// Returns the value `column` has after the update.
     ///
     /// # Panics
     ///
-    /// Panics in a queued listener, whose `Updated` holds only the names of the changed columns.
+    /// Panics in a queued listener, because its `Updated` event holds only the names of the
+    /// changed columns.
     #[must_use]
     #[track_caller]
     #[expect(
@@ -276,18 +290,19 @@ impl<M> Changes<M> {
         }
     }
 
-    /// Whether no column changed.
+    /// Returns whether no column changed.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.columns().next().is_none()
     }
 
-    /// The changed columns with their values, in field order, such as to record them in an audit
-    /// log.
+    /// Returns the changed columns with their values, in field order, such as to record them in
+    /// an audit log.
     ///
     /// # Panics
     ///
-    /// Panics in a queued listener, whose `Updated` holds only the names of the changed columns.
+    /// Panics in a queued listener, because its `Updated` event holds only the names of the
+    /// changed columns.
     #[track_caller]
     pub fn iter(&self) -> std::slice::Iter<'_, Change> {
         match &self.0 {
@@ -350,6 +365,9 @@ impl<M> fmt::Debug for Changes<M> {
 /// #[listener]
 /// async fn send_welcome(event: Event<Created<User>>) -> laravel::Result<()> {
 ///     let address = &event.model.email;
+///
+///     // Send the welcome email...
+///
 ///     Ok(())
 /// }
 /// ```
@@ -359,17 +377,16 @@ pub struct Created<M> {
     pub model: M,
 }
 
-/// The event that an update dispatches after writing changes. An update that changes nothing
-/// dispatches none.
+/// The event that an update dispatches after writing changes.
 ///
-/// In a queued listener, `model` is the row as the worker reads it, and `changes` holds only the
-/// names of the changed columns.
+/// An update that changes nothing doesn't dispatch the event. In a queued listener, `model` is the
+/// row as the worker reads it, and `changes` holds only the names of the changed columns.
 #[derive(Clone, Debug)]
 pub struct Updated<M> {
     /// The model with its changes.
     pub model: M,
-    /// The columns whose values changed, including `updated_at` when the update moved it. A queued
-    /// listener gets only their names.
+    /// The columns whose values changed, including `updated_at` when the update set it. A queued
+    /// listener gets only the columns' names.
     pub changes: Changes<M>,
 }
 
@@ -384,7 +401,8 @@ tokio::task_local! {
     static MUTED: ();
 }
 
-/// Run `future` without dispatching model events, such as to seed rows without sending email.
+/// Runs `future` without dispatching model events, such as to seed rows without sending email.
+///
 /// Hooks still run.
 ///
 /// ```no_run
@@ -402,12 +420,12 @@ tokio::task_local! {
 /// # Ok(()) }
 /// ```
 ///
-/// Work that `future` spawns with `tokio::spawn` dispatches events as usual.
+/// Work that `future` spawns with `tokio::spawn` still dispatches events.
 pub fn without_events<F: Future>(future: F) -> impl Future<Output = F::Output> {
     MUTED.scope((), future)
 }
 
-/// Dispatch a model event, unless `without_events` muted model events.
+/// Dispatches a model event, unless the caller is inside `without_events`.
 pub(super) fn fire<E: Send + Sync + 'static>(event: E) -> BoxFuture<'static, Result<()>> {
     let dispatch = crate::event::dispatch(event);
 

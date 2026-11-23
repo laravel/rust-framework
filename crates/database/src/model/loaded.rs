@@ -1,5 +1,7 @@
-//! Relation fields: the related models that a query loaded into a model, and what it computed
-//! from them, such as their count.
+//! Relation fields, which hold the related models that a query loaded into a model.
+//!
+//! A relation field also holds the values that a query computed from the related rows, such as
+//! their count.
 
 use std::any::type_name;
 use std::borrow::Cow;
@@ -15,25 +17,28 @@ use super::join_row::JoinItem;
 use super::{Column, Model};
 use crate::Result;
 
-/// Where eager loading puts what it found: one of the relation field types.
+/// A relation field type, which eager loading fills with the related models it found.
 #[doc(hidden)]
 pub trait Slot<N>: Send + Sync + 'static {
-    /// Whether the field holds one model, as `BelongsTo` and `HasOne` do, rather than a list.
+    /// Whether the field holds one model, as `BelongsTo` and `HasOne` do, rather than a list of
+    /// models.
     const HOLDS_ONE: bool = false;
 
     /// The join row that the field holds with each related model, or `()`.
     type Join: JoinItem<N>;
 
-    /// Hold `related`, the related models of one parent with their join rows, in the query's order.
+    /// Fills the field with `related`, the related models of one parent with their join rows, in
+    /// the query's order.
     ///
     /// # Errors
-    /// Fails when a relation that always has a row found none.
+    ///
+    /// Returns an error when a relation that must have a row found none.
     fn fill(&mut self, related: Vec<(N, Self::Join)>, relation: &'static str) -> Result<()>;
 
-    /// The related models the field holds, or `None` when the relation isn't loaded.
+    /// Returns the related models the field holds, or `None` when the relation isn't loaded.
     fn loaded_mut(&mut self) -> Option<Vec<&mut N>>;
 
-    /// What queries computed from the related rows.
+    /// Returns the values that queries computed from the related rows.
     fn aggregates(&self) -> &Aggregates;
 
     fn aggregates_mut(&mut self) -> &mut Aggregates;
@@ -48,15 +53,15 @@ pub(super) fn not_loaded(relation: &str, field: &str) -> ! {
     panic!("{relation} isn't loaded; add `.with({relation})` to the query")
 }
 
-/// What `with_count`, `with_exists`, `with_sum`, `with_max`, `with_min`, and `with_avg` computed
-/// from one parent's related rows, without loading them.
+/// The values that `with_count`, `with_exists`, `with_sum`, `with_max`, `with_min`, and
+/// `with_avg` computed from one parent's related rows, without loading them.
 #[doc(hidden)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Aggregates {
     pub(super) count: Option<u64>,
     pub(super) exists: Option<bool>,
-    /// Each function's value over a column of the related rows, by the column's name, as JSON so
-    /// that it serializes, deserializes, and compares without its type.
+    /// Each function's value over a column of the related rows, keyed by the column's name. The
+    /// values are stored as JSON so they serialize, deserialize, and compare without their types.
     values: Vec<(Function, String, serde_json::Value)>,
 }
 
@@ -89,7 +94,7 @@ impl Aggregates {
         }
     }
 
-    /// The count, for a field that holds `loaded` related models when it's loaded.
+    /// Returns the count, for a field that holds `loaded` related models when it's loaded.
     #[track_caller]
     fn count(&self, loaded: Option<usize>, relation: &str, field: &str) -> u64 {
         match (self.count, loaded) {
@@ -102,8 +107,8 @@ impl Aggregates {
         }
     }
 
-    /// Whether a related row exists, for a field that holds `loaded` related models when it's
-    /// loaded.
+    /// Returns whether a related row exists, for a field that holds `loaded` related models when
+    /// it's loaded.
     #[track_caller]
     fn exists(&self, loaded: Option<usize>, relation: &str, field: &str) -> bool {
         match (self.exists, self.count, loaded) {
@@ -117,7 +122,7 @@ impl Aggregates {
         }
     }
 
-    /// The value of `function` over `column`, as `V`.
+    /// Returns the value of `function` over `column`, as `V`.
     #[track_caller]
     fn read<C, T, V: DeserializeOwned>(
         &self,
@@ -148,8 +153,8 @@ impl Aggregates {
     }
 }
 
-/// A serde `rename_all` rule, as it renames a snake_case field, which a relation field's keys
-/// follow.
+/// A serde `rename_all` rule, applied to snake_case field names. A relation field's keys follow
+/// the rule.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub enum SerdeRename {
@@ -162,7 +167,7 @@ pub enum SerdeRename {
 }
 
 impl SerdeRename {
-    /// `key`, a snake_case name, renamed by the rule.
+    /// Renames `key`, a snake_case name, with the rule.
     fn apply(self, key: &str) -> Cow<'_, str> {
         match self {
             Self::None => Cow::Borrowed(key),
@@ -187,7 +192,7 @@ impl SerdeRename {
         }
     }
 
-    /// The snake_case name that the rule renamed into `renamed`.
+    /// Returns the snake_case name that the rule renamed into `renamed`.
     fn revert(self, renamed: &str) -> String {
         match self {
             Self::None => renamed.to_owned(),
@@ -211,8 +216,10 @@ impl SerdeRename {
     }
 }
 
-/// The keys of a relation field's entries in its model's map: the field's name, such as `posts`,
-/// renamed with the model's `rename_all` rule.
+/// The keys of a relation field's entries in its model's map.
+///
+/// Each key starts with the field's name, such as `posts`, renamed with the model's `rename_all`
+/// rule.
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct RelationKeys {
@@ -221,7 +228,7 @@ pub struct RelationKeys {
 }
 
 impl RelationKeys {
-    /// The key of the field's name followed by `suffix`, such as `posts_count`.
+    /// Returns the key made of the field's name followed by `suffix`, such as `posts_count`.
     fn key(&self, suffix: &str) -> Cow<'static, str> {
         if suffix.is_empty() {
             return match self.rename.apply(self.field) {
@@ -233,9 +240,11 @@ impl RelationKeys {
     }
 }
 
-/// Write a relation field into its model's map: the loaded value under the field's name, such as
-/// `posts`, and what queries computed from the related rows under `posts_count`, `posts_exists`,
-/// and keys such as `posts_sum_votes`, leaving out what the field doesn't hold.
+/// Writes a relation field into its model's map.
+///
+/// The loaded value goes under the field's name, such as `posts`. The values that queries
+/// computed from the related rows go under `posts_count`, `posts_exists`, and keys such as
+/// `posts_sum_votes`. The map leaves out any value that the field doesn't hold.
 pub(super) fn serialize_entries<S: Serializer, V: Serialize + ?Sized>(
     serializer: S,
     keys: &RelationKeys,
@@ -258,7 +267,7 @@ pub(super) fn serialize_entries<S: Serializer, V: Serialize + ?Sized>(
     map.end()
 }
 
-/// Read the entries that [`serialize_entries`] writes from a model's map.
+/// Reads the entries that [`serialize_entries`] writes from a model's map.
 pub(super) fn deserialize_entries<'de, D: Deserializer<'de>, V: Deserialize<'de>>(
     deserializer: D,
     keys: &'static RelationKeys,
@@ -312,14 +321,18 @@ pub(super) fn deserialize_entries<'de, D: Deserializer<'de>, V: Deserialize<'de>
     })
 }
 
-/// The methods that read what `with_exists`, `with_sum`, `with_max`, `with_min`, and `with_avg`
-/// computed, for a field type whose loaded related models number `$loaded`.
+/// Defines the methods that read the values that `with_exists`, `with_sum`, `with_max`,
+/// `with_min`, and `with_avg` computed, for a field type whose loaded related models number
+/// `$loaded`.
 macro_rules! aggregate_readers {
     ($model:ty, $loaded:expr) => {
-        /// Whether a related row exists, from `with_exists`, or else from `with_count`, or else
-        /// from the loaded models.
+        /// Returns whether a related row exists.
+        ///
+        /// The method reads the value from `with_exists`, then from `with_count`, and then from
+        /// the loaded models, using the first one available.
         ///
         /// # Panics
+        ///
         /// Panics when the relation is neither loaded nor checked by `with_exists` or `with_count`.
         #[track_caller]
         pub fn exists(&self) -> bool {
@@ -328,10 +341,11 @@ macro_rules! aggregate_readers {
                 .exists(loaded(self), self.relation, type_name::<Self>())
         }
 
-        /// The sum of `column` over the related rows, from `with_sum`. It's 0 when no related
-        /// row has a value.
+        /// Returns the sum of `column` over the related rows, from `with_sum`. The sum is 0 when
+        /// no related row has a value.
         ///
         /// # Panics
+        ///
         /// Panics when the query didn't sum the column.
         #[track_caller]
         pub fn sum<C, V: Numeric>(&self, column: Column<C, V>) -> V::Sum
@@ -343,11 +357,12 @@ macro_rules! aggregate_readers {
                 .read(Function::Sum, column, self.relation, type_name::<Self>())
         }
 
-        /// The largest value of `column` among the related rows, from `with_max`, or `None` when
-        /// no related row has a value.
+        /// Returns the largest value of `column` among the related rows, from `with_max`, or
+        /// `None` when no related row has a value.
         ///
         /// # Panics
-        /// Panics when the query didn't pick it.
+        ///
+        /// Panics when the query didn't call `with_max` for the column.
         #[track_caller]
         pub fn max<C, V: Ordered>(&self, column: Column<C, V>) -> Option<V::Value>
         where
@@ -358,11 +373,12 @@ macro_rules! aggregate_readers {
                 .read(Function::Max, column, self.relation, type_name::<Self>())
         }
 
-        /// The smallest value of `column` among the related rows, from `with_min`, or `None` when
-        /// no related row has a value.
+        /// Returns the smallest value of `column` among the related rows, from `with_min`, or
+        /// `None` when no related row has a value.
         ///
         /// # Panics
-        /// Panics when the query didn't pick it.
+        ///
+        /// Panics when the query didn't call `with_min` for the column.
         #[track_caller]
         pub fn min<C, V: Ordered>(&self, column: Column<C, V>) -> Option<V::Value>
         where
@@ -373,10 +389,11 @@ macro_rules! aggregate_readers {
                 .read(Function::Min, column, self.relation, type_name::<Self>())
         }
 
-        /// The average of `column` over the related rows, from `with_avg`, as a float, or `None`
-        /// when no related row has a value.
+        /// Returns the average of `column` over the related rows, from `with_avg`, as a float, or
+        /// `None` when no related row has a value.
         ///
         /// # Panics
+        ///
         /// Panics when the query didn't average the column.
         #[track_caller]
         pub fn avg<C, V: Numeric>(&self, column: Column<C, V>) -> Option<f64>
@@ -407,21 +424,22 @@ macro_rules! single {
                 Self { value: None, aggregates: Aggregates::NONE, relation }
             }
 
-            /// The number of related rows that `with_count` counted: 0 or 1.
+            /// Returns the number of related rows that `with_count` counted, which is 0 or 1.
             ///
             /// # Panics
+            ///
             /// Panics when the query didn't count the relation.
             #[track_caller]
             pub fn count(&self) -> u64 {
                 self.aggregates.count(None, self.relation, type_name::<Self>())
             }
 
-            /// The loaded value, or `None` when the relation isn't loaded.
+            /// Returns the loaded value, or `None` when the relation isn't loaded.
             pub fn try_loaded(&self) -> Option<&T> {
                 self.value.as_deref()
             }
 
-            /// Whether the relation is loaded.
+            /// Returns whether the relation is loaded.
             pub const fn is_loaded(&self) -> bool {
                 self.value.is_some()
             }
@@ -463,6 +481,7 @@ macro_rules! single {
         /// Reads the loaded value.
         ///
         /// # Panics
+        ///
         /// Panics when the relation isn't loaded, with a message that names the `with` call that
         /// loads it.
         impl<T> Deref for $name<T> {
@@ -477,10 +496,11 @@ macro_rules! single {
             }
         }
 
-        /// Changes the loaded value, such as loading its own relations.
+        /// Gives mutable access to the loaded value, such as to load its own relations.
         ///
         /// # Panics
-        /// Panics when the relation isn't loaded, as reading it does.
+        ///
+        /// Panics when the relation isn't loaded, the same way reading the relation does.
         impl<T> DerefMut for $name<T> {
             #[track_caller]
             fn deref_mut(&mut self) -> &mut T {
@@ -596,20 +616,21 @@ macro_rules! list {
                 Self { models: None, aggregates: Aggregates::NONE, relation }
             }
 
-            /// The loaded models, or `None` when the relation isn't loaded.
+            /// Returns the loaded models, or `None` when the relation isn't loaded.
             pub fn try_loaded(&self) -> Option<&[list!(@item T $($join)?)]> {
                 self.models.as_deref()
             }
 
-            /// Whether the relation is loaded.
+            /// Returns whether the relation is loaded.
             pub const fn is_loaded(&self) -> bool {
                 self.models.is_some()
             }
 
-            /// The number of related rows that `with_count` counted, or else the number of
-            /// loaded models.
+            /// Returns the number of related rows that `with_count` counted, or the number of
+            /// loaded models when the query didn't count them.
             ///
             /// # Panics
+            ///
             /// Panics when the relation is neither counted nor loaded.
             #[track_caller]
             pub fn count(&self) -> u64 {
@@ -647,6 +668,7 @@ macro_rules! list {
         /// Reads the loaded models.
         ///
         /// # Panics
+        ///
         /// Panics when the relation isn't loaded, with a message that names the `with` call that
         /// loads it.
         impl<T $(, $join: JoinItem<T>)?> Deref for $name<T $(, $join)?> {
@@ -661,10 +683,12 @@ macro_rules! list {
             }
         }
 
-        /// Changes the loaded models, such as counting or loading their own relations.
+        /// Gives mutable access to the loaded models, such as to count or load their own
+        /// relations.
         ///
         /// # Panics
-        /// Panics when the relation isn't loaded, as reading it does.
+        ///
+        /// Panics when the relation isn't loaded, the same way reading the relation does.
         impl<T $(, $join: JoinItem<T>)?> DerefMut for $name<T $(, $join)?> {
             #[track_caller]
             fn deref_mut(&mut self) -> &mut Self::Target {
@@ -749,14 +773,15 @@ macro_rules! list {
 }
 
 single! {
-    /// A model this model refers to with a foreign key, such as a post's author. Declare it with
-    /// `#[belongs_to]`.
+    /// A model that this model refers to with a foreign key, such as a post's author.
     ///
-    /// It holds the related model once `with` or `load` loads it, and derefs to it. Dereferencing
-    /// it before then panics, and [`try_loaded`](Self::try_loaded) returns `None` instead.
+    /// Declare it with `#[belongs_to]`. The field holds the related model once `with` or `load`
+    /// loads it, and derefs to it. Dereferencing the field before then panics, while
+    /// [`try_loaded`](Self::try_loaded) returns `None`.
+    ///
     /// `BelongsTo<User>` needs a foreign key that isn't an `Option`, and loading it fails when no
-    /// user has the key. `BelongsTo<Option<User>>` derefs to `Option<User>`, for a foreign key
-    /// that is an `Option`.
+    /// user has the key. For a foreign key that is an `Option`, use `BelongsTo<Option<User>>`,
+    /// which derefs to `Option<User>`.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -779,7 +804,12 @@ single! {
     ///     pub editor: BelongsTo<Option<User>>,
     /// }
     ///
-    /// let post = Post::query().with(Post::user).with(Post::editor).find_or_fail(1).await?;
+    /// let post = Post::query()
+    ///     .with(Post::user)
+    ///     .with(Post::editor)
+    ///     .find_or_fail(1)
+    ///     .await?;
+    ///
     /// let author: &str = &post.user.name;
     /// let editor: Option<&str> = post.editor.as_ref().map(|editor| editor.name.as_str());
     /// # Ok(()) }
@@ -788,37 +818,39 @@ single! {
 }
 
 single! {
-    /// A model that refers to this model with a foreign key, when there is one of them, such as a
-    /// user's profile. Declare it with `#[has_one]`.
+    /// The one model that refers to this model with a foreign key, such as a user's profile.
     ///
-    /// It holds the related model once `with` or `load` loads it, and derefs to it. Dereferencing
-    /// it before then panics, and [`try_loaded`](Self::try_loaded) returns `None` instead.
+    /// Declare it with `#[has_one]`. The field holds the related model once `with` or `load`
+    /// loads it, and derefs to it. Dereferencing the field before then panics, while
+    /// [`try_loaded`](Self::try_loaded) returns `None`.
+    ///
     /// `HasOne<Profile>` fails to load when the parent has no profile. `HasOne<Option<Profile>>`
-    /// derefs to `Option<Profile>`.
+    /// derefs to `Option<Profile>` instead.
     HasOne
 }
 
 single! {
-    /// A model whose `#[morph_to]` relation refers to this model, when there is one of them, such
-    /// as a post's image. Declare it with `#[morph_one]`, naming the related model's `#[morph_to]`
-    /// relation, as in `#[morph_one(Image::imageable)]`.
+    /// The one model whose `#[morph_to]` relation refers to this model, such as a post's image.
     ///
-    /// It holds the related model once `with` or `load` loads it, and derefs to it, as
-    /// [`HasOne`] does. `MorphOne<Option<Image>>` derefs to `Option<Image>`.
+    /// Declare it with `#[morph_one]`, naming the related model's `#[morph_to]` relation, as in
+    /// `#[morph_one(Image::imageable)]`. Like [`HasOne`], the field holds the related model once
+    /// `with` or `load` loads it, and derefs to it. `MorphOne<Option<Image>>` derefs to
+    /// `Option<Image>`.
     MorphOne
 }
 
 single! {
-    /// A model that refers to this model through an intermediate model, when there is one of
-    /// them, such as a mechanic's car owner through the mechanic's car. Declare it with
-    /// `#[has_one_through]`, naming this model's relation to the intermediate model and the
-    /// intermediate model's relation to this one, as in
-    /// `#[has_one_through(Mechanic::car, Car::owner)]`.
+    /// The one model that this model reaches through an intermediate model, such as the owner of
+    /// a mechanic's car.
     ///
-    /// It holds the related model once `with` or `load` loads it, and derefs to it, as
-    /// [`HasOne`] does. `HasOneThrough<Option<Owner>>` derefs to `Option<Owner>`.
+    /// Declare it with `#[has_one_through]`, naming this model's relation to the intermediate
+    /// model and the intermediate model's relation to the related model, as in
+    /// `#[has_one_through(Mechanic::car, Car::owner)]`. Like [`HasOne`], the field holds the
+    /// related model once `with` or `load` loads it, and derefs to it.
+    /// `HasOneThrough<Option<Owner>>` derefs to `Option<Owner>`.
     ///
-    /// To pick one row of many through the intermediate model, give the attribute the option:
+    /// To pick one of many rows through the intermediate model, such as the latest deployment,
+    /// add an option such as `latest_of_many` to the attribute:
     ///
     /// ```no_run
     /// # use laravel::model::{HasMany, HasOne, HasOneThrough, model};
@@ -843,7 +875,8 @@ single! {
     /// }
     /// ```
     ///
-    /// The second relation can't pick one of many rows itself, nor be a `#[belongs_to]`:
+    /// The second relation can't pick one of many rows itself, and it can't be a
+    /// `#[belongs_to]`:
     ///
     /// ```compile_fail
     /// # use laravel::model::{HasMany, HasOne, HasOneThrough, model};
@@ -868,13 +901,14 @@ single! {
 }
 
 list! {
-    /// The models that refer to this model through an intermediate model, such as a project's
-    /// deployments through its environments. Declare it with `#[has_many_through]`, naming this
-    /// model's relation to the intermediate models and the intermediate model's relation to these,
-    /// as in `#[has_many_through(Project::environments, Environment::deployments)]`.
+    /// The models that this model reaches through intermediate models, such as a project's
+    /// deployments through its environments.
     ///
-    /// It holds the related models once `with` or `load` loads them, and derefs to a slice of
-    /// them, as [`HasMany`] does.
+    /// Declare it with `#[has_many_through]`, naming this model's relation to the intermediate
+    /// models and the intermediate model's relation to the related models, as in
+    /// `#[has_many_through(Project::environments, Environment::deployments)]`. Like [`HasMany`],
+    /// the field holds the related models once `with` or `load` loads them, and derefs to a slice
+    /// of them.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -905,13 +939,14 @@ list! {
     /// }
     ///
     /// let project = Project::query().with(Project::deployments).find_or_fail(1).await?;
+    ///
     /// for deployment in &project.deployments {
     ///     println!("{}", deployment.commit_hash);
     /// }
     /// # Ok(()) }
     /// ```
     ///
-    /// The second relation must be a relation of the first one's model:
+    /// The second relation must belong to the model that the first relation returns:
     ///
     /// ```compile_fail
     /// # use laravel::model::{HasMany, HasManyThrough, model};
@@ -928,7 +963,7 @@ list! {
     /// }
     /// ```
     ///
-    /// Nor can it be a `#[belongs_to]`, which owns no rows:
+    /// The second relation also can't be a `#[belongs_to]`, because that relation owns no rows:
     ///
     /// ```compile_fail
     /// # use laravel::model::{BelongsTo, HasMany, HasManyThrough, model};
@@ -954,13 +989,12 @@ list! {
 }
 
 list! {
-    /// The models that refer to this model with a foreign key, such as a user's posts. Declare it
-    /// with `#[has_many]`.
+    /// The models that refer to this model with a foreign key, such as a user's posts.
     ///
-    /// It holds the related models once `with` or `load` loads them, and derefs to a slice of
-    /// them. Dereferencing it before then panics, and [`try_loaded`](Self::try_loaded) returns
-    /// `None` instead. After `with_count`, [`count`](Self::count) returns their number without
-    /// loading them.
+    /// Declare it with `#[has_many]`. The field holds the related models once `with` or `load`
+    /// loads them, and derefs to a slice of them. Dereferencing the field before then panics,
+    /// while [`try_loaded`](Self::try_loaded) returns `None`. After `with_count`,
+    /// [`count`](Self::count) returns their number without loading them.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -981,9 +1015,11 @@ list! {
     /// }
     ///
     /// let user = User::query().with(User::posts).find_or_fail(1).await?;
+    ///
     /// for post in &user.posts {
     ///     println!("{}", post.title);
     /// }
+    ///
     /// let newest = user.posts.last();
     /// # Ok(()) }
     /// ```
@@ -992,11 +1028,10 @@ list! {
 
 list! {
     /// The models whose `#[morph_to]` relation refers to this model, such as a post's comments.
-    /// Declare it with `#[morph_many]`, naming the related model's `#[morph_to]` relation, as in
-    /// `#[morph_many(Comment::commentable)]`.
     ///
-    /// It holds the related models once `with` or `load` loads them, and derefs to a slice of
-    /// them, as [`HasMany`] does.
+    /// Declare it with `#[morph_many]`, naming the related model's `#[morph_to]` relation, as in
+    /// `#[morph_many(Comment::commentable)]`. Like [`HasMany`], the field holds the related models
+    /// once `with` or `load` loads them, and derefs to a slice of them.
     ///
     /// The `#[morph_to]` relation's `#[morph]` enum must list this model:
     ///
@@ -1029,32 +1064,32 @@ list! {
 
 list! {
     /// The models that this model is linked to through a join table, such as a post's tags.
-    /// Declare it with `#[belongs_to_many]`.
     ///
-    /// It holds the related models once `with` or `load` loads them, and derefs to a slice of
-    /// them. Dereferencing it before then panics, and [`try_loaded`](Self::try_loaded) returns
-    /// `None` instead. After `with_count`, [`count`](Self::count) returns their number without
-    /// loading them.
+    /// Declare it with `#[belongs_to_many]`. The field holds the related models once `with` or
+    /// `load` loads them, and derefs to a slice of them. Dereferencing the field before then
+    /// panics, while [`try_loaded`](Self::try_loaded) returns `None`. After `with_count`,
+    /// [`count`](Self::count) returns their number without loading them.
     ///
-    /// The second type parameter is a [`JoinRow`](super::JoinRow), the join table's columns to
-    /// read with each related model. `BelongsToMany<Role, Membership>` derefs to a slice of
-    /// [`Joined<Role, Membership>`](super::Joined), each of which derefs to a role and holds its
-    /// row in `join`. Without it, `BelongsToMany<Tag>` derefs to a slice of tags.
+    /// The optional second type parameter is a [`JoinRow`](super::JoinRow), which names the join
+    /// table's columns to read with each related model. `BelongsToMany<Role, Membership>` derefs
+    /// to a slice of [`Joined<Role, Membership>`](super::Joined). Each item derefs to a role and
+    /// holds its row in `join`. Without a join row, `BelongsToMany<Tag>` derefs to a slice of tags.
     ///
     /// A create that writes related models through a relation with a join row, such as
     /// `create!(User { roles: [..] })`, leaves the field unloaded, because the join rows hold
-    /// values the create didn't read. Load the relation to read them.
+    /// values that the create didn't read. Load the relation to read those values.
     BelongsToMany<J>
 }
 
 list! {
     /// The models that this model is linked to through a join table whose rows hold this model's
-    /// morph name, such as a post's tags in a `taggables` table that links tags to posts and
-    /// videos. Declare it with `#[morph_to_many]`, naming the join row's
-    /// [`MorphKey`](super::MorphKey) field, as in `#[morph_to_many(Tagging::taggable)]`.
+    /// morph name, such as a post's tags in a `taggables` table that links tags to both posts and
+    /// videos.
     ///
-    /// It holds the related models once `with` or `load` loads them, as [`BelongsToMany`] does.
-    /// `MorphToMany<Tag, Tagging>` holds each tag with its join row.
+    /// Declare it with `#[morph_to_many]`, naming the join row's [`MorphKey`](super::MorphKey)
+    /// field, as in `#[morph_to_many(Tagging::taggable)]`. Like [`BelongsToMany`], the field holds
+    /// the related models once `with` or `load` loads them. `MorphToMany<Tag, Tagging>` holds each
+    /// tag with its join row.
     ///
     /// The `MorphKey` field's `#[morph]` enum must list this model:
     ///
@@ -1084,10 +1119,11 @@ list! {
 
 list! {
     /// The models of one type that are linked to this model through a join table whose rows hold
-    /// their morph name, such as a tag's posts. Declare it with `#[morphed_by_many]`, naming the
-    /// join row's [`MorphKey`](super::MorphKey) field, as in `#[morphed_by_many(Tagging::taggable)]`,
-    /// once for each type, such as `posts` and `videos`.
+    /// their morph name, such as a tag's posts.
     ///
-    /// It holds the related models once `with` or `load` loads them, as [`BelongsToMany`] does.
+    /// Declare it with `#[morphed_by_many]`, naming the join row's [`MorphKey`](super::MorphKey)
+    /// field, as in `#[morphed_by_many(Tagging::taggable)]`. Declare one field for each type, such
+    /// as `posts` and `videos`. Like [`BelongsToMany`], the field holds the related models once
+    /// `with` or `load` loads them.
     MorphedByMany<J>
 }

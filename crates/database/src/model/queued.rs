@@ -1,6 +1,8 @@
-//! The shapes a queued job or event holds models in: one, an `Option` of one, or a `Vec` of them.
-//! The queue stores each as its keys and reads the rows again, and it sits above the models, so
-//! it reaches the three shapes through this trait.
+//! The ways a queued job or event may hold models: one model, an `Option` of one, or a `Vec` of
+//! them.
+//!
+//! The queue stores each model as its key and reads the row again when the job runs. The queue
+//! crate builds above the model crate, so it handles the three shapes through [`__Models`].
 
 use std::collections::HashMap;
 
@@ -9,35 +11,36 @@ use serde::de::DeserializeOwned;
 use super::Model;
 use crate::Result;
 
-/// A value that holds models of one type.
+/// A field of a queued job or event that holds models of one type.
 #[expect(private_bounds, reason = "sealed: only the three shapes below hold models")]
 pub trait __Models: Sized + Sealed + 'static {
-    /// The model it holds.
+    /// The type of model the field holds.
     type Model: Model;
 
-    /// Its models' keys, as the queue stores them.
+    /// The keys of the field's models, in the form the queue stores them.
     type Keys: DeserializeOwned + Send + 'static;
 
-    /// Whether restoring it fails when a row is gone. A `Vec` leaves a missing model out.
+    /// Whether restoring the field fails when a model's row no longer exists. A `Vec` leaves the
+    /// missing model out instead.
     const REQUIRED: bool;
 
-    /// Whether a payload without the field restores it, as `None`.
+    /// Whether a payload without the field restores it as `None`.
     const OPTIONAL: bool;
 
-    /// The models it holds.
+    /// Returns the models the field holds.
     fn models(&self) -> impl Iterator<Item = &Self::Model>;
 
-    /// Its stored form, from the stored form of each model's key.
+    /// Returns the field's stored form, built from the stored form of each model's key.
     ///
     /// # Errors
     ///
-    /// Fails when `key` does.
+    /// Returns the error from `key` when `key` fails for one of the models.
     fn store(&self, key: impl FnMut(&Self::Model) -> Result<serde_json::Value>) -> Result<serde_json::Value>;
 
-    /// The keys to read.
+    /// Returns the keys whose rows the queue reads to restore the field.
     fn keys(keys: &Self::Keys) -> Vec<<Self::Model as Model>::Key>;
 
-    /// The value again, from the rows read for its keys.
+    /// Rebuilds the field from its stored keys and the rows the queue found for them.
     fn restore(keys: Self::Keys, found: &HashMap<<Self::Model as Model>::Key, Self::Model>) -> Self;
 }
 

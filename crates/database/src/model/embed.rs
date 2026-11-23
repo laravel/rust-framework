@@ -1,41 +1,48 @@
-//! Model fields that hold several columns: a [`#[derive(db::Embed)]`](macro@crate::db::Embed)
-//! struct, such as a `Money` stored in `total_amount` and `total_currency`.
+//! Model fields that span several columns.
+//!
+//! A [`#[derive(db::Embed)]`](macro@crate::db::Embed) struct groups related columns into one
+//! field, such as a `Money` value stored in `total_amount` and `total_currency`.
 
 use super::lifecycle::Draft;
 use super::{Column, Field};
 use crate::Result;
 use crate::db::{AnyRow, IntoExpr, Value};
 
-/// A struct whose fields are columns of a model's table, which a model field marked `#[embed]`
-/// holds. Derive it with [`#[derive(db::Embed)]`](macro@crate::db::Embed).
+/// A struct whose fields are columns of a model's table.
+///
+/// A model field marked `#[embed]` holds the struct. Derive the trait with
+/// [`#[derive(db::Embed)]`](macro@crate::db::Embed).
 pub trait Embed: Clone + Send + Sync + Sized + 'static {
-    /// The typed columns of a model field that holds the struct, such as `Order::total`, with a
-    /// [`Column`] per field, as in `Order::total.amount`.
+    /// The typed columns of a model field that holds the struct, such as `Order::total`.
+    ///
+    /// The value has a [`Column`] for each of the struct's fields, such as `Order::total.amount`.
     type Of<M: 'static>: ColumnsOf<M, Value = Self>;
 
-    /// The struct's field names, which the columns' names end with.
+    /// The struct's field names. Each column's name ends with one of them.
     #[doc(hidden)]
     const __NAMES: &'static [&'static str];
 
-    /// Read the struct from a row, whose columns have the `names`, in field order.
+    /// Reads the struct from a row whose columns have the given `names`, in field order.
     #[doc(hidden)]
     fn __decode(row: &AnyRow, names: &'static [&'static str]) -> Result<Self>;
 }
 
-/// The columns that one setter of a create or an update writes: a [`Column`], or the typed columns
-/// of a [`Embed`] struct, which write a column per field.
+/// The columns that one setter of a create or an update writes.
+///
+/// The columns are either a single [`Column`] or the typed columns of an [`Embed`] struct, which
+/// write one column per field.
 #[doc(hidden)]
 pub trait ColumnsOf<M>: Copy + Send + Sync + 'static {
     /// The value the setter takes.
     type Value: Clone + Send + Sync + 'static;
 
-    /// The first column, which names the setter's value, so a later value replaces it.
+    /// The name of the first column. A later value for the same name replaces an earlier one.
     fn __name(&self) -> &'static str;
 
-    /// Insert `value` into the columns of `draft`.
+    /// Inserts `value` into the columns of `draft`.
     fn __put(&self, value: Self::Value, draft: &mut Draft<M>);
 
-    /// Set the model's fields to `value`.
+    /// Sets the model's fields to `value`.
     fn __apply(&self, value: Self::Value, model: &mut M);
 }
 
@@ -55,8 +62,9 @@ impl<M: 'static, T: IntoExpr + Clone + Send + Sync + 'static> ColumnsOf<M> for C
     }
 }
 
-/// Reads the field of a model `M` that holds a [`Embed`] struct. `#[model]` implements it for
-/// [`__Embedded`] with the field's position.
+/// Reads the field of a model `M` that holds an [`Embed`] struct.
+///
+/// `#[model]` implements this trait for [`__Embedded`] with the field's position.
 #[doc(hidden)]
 pub trait __Embed<M>: 'static {
     type Value;
@@ -66,13 +74,13 @@ pub trait __Embed<M>: 'static {
     fn get_mut(model: &mut M) -> &mut Self::Value;
 }
 
-/// The field at position `FIELD` of a model, which holds a [`Embed`] struct.
+/// The field at position `FIELD` of a model, which holds an [`Embed`] struct.
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct __Embedded<const FIELD: usize>;
 
-/// The columns of `parts`, the model's own columns and those of its [`Embed`] fields, as one list
-/// of `N`, for the model's `META`.
+/// Joins the model's own columns and the columns of its [`Embed`] fields into one list of `N`
+/// columns for the model's `META`.
 #[doc(hidden)]
 #[must_use]
 pub const fn __concat_fields<M, const N: usize>(parts: &[&[Field<M>]]) -> [Field<M>; N] {
@@ -114,7 +122,8 @@ fn no_value<M>(_model: &M) -> Value<'_> {
     Value::Boolean(None)
 }
 
-/// The length of the column names that `prefix` and each of `names` make, for [`__column_names!`].
+/// Returns the total length of the column names made by joining `prefix` to each of `names`, for
+/// [`__column_names!`].
 #[doc(hidden)]
 #[must_use]
 pub const fn __prefixed_len(prefix: &str, names: &[&str]) -> usize {
@@ -128,7 +137,8 @@ pub const fn __prefixed_len(prefix: &str, names: &[&str]) -> usize {
     length
 }
 
-/// The bytes of each column name that `prefix` and one of `names` make, one after another.
+/// Returns the bytes of each column name made by joining `prefix` to one of `names`, one name
+/// after another.
 #[doc(hidden)]
 #[must_use]
 pub const fn __prefixed_bytes<const LENGTH: usize>(prefix: &str, names: &[&str]) -> [u8; LENGTH] {
@@ -155,7 +165,7 @@ const fn copy<const LENGTH: usize>(bytes: &mut [u8; LENGTH], mut at: usize, from
     at
 }
 
-/// The `N` column names that [`__prefixed_bytes`] wrote into `bytes`.
+/// Returns the `N` column names that [`__prefixed_bytes`] wrote into `bytes`.
 #[doc(hidden)]
 #[must_use]
 pub const fn __prefixed_names<const N: usize>(bytes: &'static [u8], prefix: &str, names: &[&str]) -> [&'static str; N] {
@@ -175,7 +185,7 @@ pub const fn __prefixed_names<const N: usize>(bytes: &'static [u8], prefix: &str
     prefixed
 }
 
-/// The column names of a [`Embed`] struct's fields, each after `prefix`, as a
+/// Expands to the column names of an [`Embed`] struct's fields, each joined to `prefix`, as a
 /// `&'static [&'static str]`, such as `["total_amount", "total_currency"]`.
 #[doc(hidden)]
 #[macro_export]

@@ -1,5 +1,6 @@
-//! Model factories: a model's default row, with states, sequences, and related models, for tests
-//! and seeders.
+//! Model factories, which build a model's default row for tests and seeders.
+//!
+//! A factory may change its rows with states and sequences, and create related models with them.
 
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
@@ -24,28 +25,35 @@ use crate::Result;
 use crate::context::{Context, Internals};
 use crate::db::{Builder, Values};
 
-/// How to fix a factory's `insert` of rows that would create related models.
+/// The message that tells the reader how to fix a factory's `insert` of rows that would create
+/// related models.
 const PARENTS_THAT_EXIST: &str =
     "give the factory parents that exist with `for_` or `recycle`, and create children with `create`";
 use crate::hash::PasswordHash;
 
-/// What factories keep for one application: the values that `unique()` gave out, and the hashes
-/// of the passwords that definitions set.
+/// The state that factories keep for one application.
+///
+/// It holds the values that `unique()` has returned and the hashes of the passwords that
+/// definitions set.
 #[derive(Debug, Default)]
 pub struct Factories {
     pub(crate) unique: Arc<UniqueValues>,
     passwords: Mutex<HashMap<String, Arc<OnceCell<PasswordHash>>>>,
 }
 
-/// A step that a factory applies to each row's create, in the order the code added it: a state,
-/// a sequence, a parent, or children. It gets the row's position among the rows of one `create`.
+/// A step that a factory applies to each row's create, in the order the code added it.
+///
+/// A step is a state, a sequence, a parent, or children. It receives the row's position among the
+/// rows of one `create`.
 type Step<M> = Arc<dyn Fn(CreateBuilder<M>, &mut Faker, &Scope, usize) -> CreateBuilder<M> + Send + Sync>;
 
 type Callback<M> = Arc<dyn Fn(M) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 
-/// The rows of a model `M` that a factory makes, before any are created. `#[factory]` wraps it in
-/// the app's factory, such as `UserFactory`, which adds the factory's own states. See
-/// [`factory`](macro@super::factory).
+/// The rows of model `M` that a factory makes, before any of them are created.
+///
+/// `#[factory]` wraps this type in the application's factory, such as `UserFactory`, which adds
+/// the factory's own states. The [`factory`](macro@super::factory) attribute describes how to
+/// define one.
 #[must_use = "a factory does nothing until it creates its rows"]
 pub struct Factory<M: Model> {
     definition: fn(&mut Faker) -> CreateBuilder<M>,
@@ -65,23 +73,30 @@ impl<M: Model> Factory<M> {
         }
     }
 
-    /// Change each row's create, after the definition and the earlier states. The closure gets
-    /// the create builder and the [`Faker`].
+    /// Changes each row's create after the definition and the earlier states.
+    ///
+    /// The closure receives the create builder and the [`Faker`].
     pub fn state(self, state: impl Fn(M::Create, &mut Faker) -> M::Create + Send + Sync + 'static) -> Self {
         self.step(move |create, fake, _, _| state(create.into(), fake).into())
     }
 
-    /// Create `children` with each row, through `relation`: a factory, or `count` of one through a
-    /// `#[has_many]` or `#[belongs_to_many]` relation. Through a `#[belongs_to_many]` relation,
-    /// `children` may also be models that exist, and a pair of either and the values of their join
-    /// rows, such as `(&tags, db::values! { pinned: true })`. Each created child holds the new row
-    /// in its `#[belongs_to]` relation back to it, when its model declares one, before the child's
+    /// Creates `children` with each row through `relation`.
+    ///
+    /// The `children` are a factory, or `count` of a factory through a `#[has_many]` or
+    /// `#[belongs_to_many]` relation. Through a `#[belongs_to_many]` relation, `children` may also
+    /// be existing models, or a pair of either and the values of their join rows, such as
+    /// `(&tags, db::values! { pinned: true })`.
+    ///
+    /// When the child's model declares a `#[belongs_to]` relation back to the new row, each
+    /// created child holds the row in that relation before the child's
     /// [`after_creating`](Self::after_creating) callbacks run.
     ///
     /// # Panics
-    /// The compiler rejects a relation and children that don't fit, except when the model has
-    /// relations of several kinds to the same model. Then this panics when `relation` is a
-    /// `#[belongs_to]` relation, or a `#[has_one]` relation and `children` is `count` of a factory.
+    ///
+    /// The compiler usually rejects a relation and children that don't fit. When the model has
+    /// relations of several kinds to the same model, the check happens at runtime instead, and
+    /// this method panics when `relation` is a `#[belongs_to]` relation, or when it's a
+    /// `#[has_one]` relation and `children` is `count` of a factory.
     #[track_caller]
     pub fn has<R, Q, C>(self, relation: R, children: C) -> Self
     where
@@ -93,13 +108,17 @@ impl<M: Model> Factory<M> {
         self.step(move |create, _, scope, _| Q::__create(create, relation, &children, scope))
     }
 
-    /// Give each row `parent` through `relation`: a `#[belongs_to]` relation, or a `#[morph_to]`
-    /// relation and a model of any type its `#[morph]` enum lists. The parent is a model, a
-    /// reference to one, or a factory, which creates one model for every row of a `create`.
+    /// Gives each row `parent` through `relation`.
+    ///
+    /// The relation is a `#[belongs_to]` relation, or a `#[morph_to]` relation with a model of any
+    /// type that its `#[morph]` enum lists. The parent is a model, a reference to one, or a
+    /// factory, which creates one model for all the rows of a `create`.
     ///
     /// # Panics
-    /// The compiler rejects a relation that isn't `#[belongs_to]` or `#[morph_to]`, except when
-    /// the model also has a `#[belongs_to]` relation to the same model. Then this panics.
+    ///
+    /// The compiler usually rejects a relation that isn't `#[belongs_to]` or `#[morph_to]`. When
+    /// the model also has a `#[belongs_to]` relation to the same model, the check happens at
+    /// runtime instead, and this method panics.
     #[track_caller]
     pub fn for_<R, Q, P>(self, relation: R, parent: P) -> Self
     where
@@ -109,16 +128,20 @@ impl<M: Model> Factory<M> {
         Q::__for(self, relation, parent)
     }
 
-    /// Use `models` for each parent of their type that a definition or `for_` would create from a
-    /// factory, here and in the factories this one runs. A list gives each parent one of its
-    /// models, at random.
+    /// Uses `models` for each parent of their type that a definition or `for_` would otherwise
+    /// create from a factory.
+    ///
+    /// The models apply to this factory and to the factories it runs. When `models` is a list,
+    /// each parent gets one of its models at random.
     pub fn recycle<N: Model>(mut self, models: impl IntoModels<N>) -> Self {
         self.recycled = self.recycled.with(models.__models());
         self
     }
 
-    /// Run `callback` with each model the factory creates, once it holds the related models that
-    /// the factory wrote, inside the create's transaction. An error rolls back the create.
+    /// Runs `callback` with each model the factory creates.
+    ///
+    /// The callback runs inside the create's transaction, once the model holds the related models
+    /// that the factory wrote. An error from the callback rolls back the create.
     ///
     /// ```no_run
     /// # use laravel::model::{Faker, IntoCreate, create, factory, model};
@@ -144,16 +167,19 @@ impl<M: Model> Factory<M> {
         self
     }
 
-    /// `count` rows, created together.
+    /// Returns `count` rows of the factory, which are created together.
     pub fn count(self, count: usize) -> Many<M> {
         Many { factory: self, count }
     }
 
-    /// The create of one row, from the definition and the factory's states. Await it to create the
-    /// row, or call a setter first to change a column.
+    /// Returns the create of one row, built from the definition and the factory's states.
+    ///
+    /// Await it to create the row, or call a setter first to change a column.
     ///
     /// # Panics
-    /// Panics outside the application, which holds the factory's fake data.
+    ///
+    /// Panics when called outside an application, because the application holds the factory's fake
+    /// data.
     #[track_caller]
     pub fn create(self) -> M::Create {
         self.build(&Scope::default(), 0).into()
@@ -184,7 +210,7 @@ impl<M: Model> Factory<M> {
         self
     }
 
-    /// The create of the row at `index` among the rows of one create.
+    /// Returns the create of the row at `index` among the rows of one create.
     #[track_caller]
     fn build(&self, scope: &Scope, index: usize) -> CreateBuilder<M> {
         let scope = scope.recycling(&self.recycled);
@@ -231,9 +257,10 @@ impl<M: Model> IntoParent<M> for Factory<M> {
     }
 }
 
-/// `count` rows of a factory, which `count` returns. It has the factory's generic methods, and
-/// [`sequence`](Self::sequence), but not the states of the app's factory, so call those before
-/// `count`.
+/// Several rows of a factory, which [`Factory::count`] returns.
+///
+/// It has the factory's generic methods and [`sequence`](Self::sequence), but not the states of
+/// the application's factory. Call those states before `count`.
 #[must_use = "a factory does nothing until it creates its rows"]
 pub struct Many<M: Model> {
     factory: Factory<M>,
@@ -241,13 +268,15 @@ pub struct Many<M: Model> {
 }
 
 impl<M: Model> Many<M> {
-    /// Change each row's create, as [`Factory::state`] does.
+    /// Changes each row's create, like [`Factory::state`].
     pub fn state(self, state: impl Fn(M::Create, &mut Faker) -> M::Create + Send + Sync + 'static) -> Self {
         self.map(|factory| factory.state(state))
     }
 
-    /// Change each row's create by its position, counting from 0, such as to make every other user
-    /// an admin. The closure gets the create builder, the [`Faker`], and the position.
+    /// Changes each row's create by its position, counting from 0, such as to make every other
+    /// user an admin.
+    ///
+    /// The closure receives the create builder, the [`Faker`], and the position.
     pub fn sequence(
         self,
         sequence: impl Fn(M::Create, &mut Faker, usize) -> M::Create + Send + Sync + 'static,
@@ -255,10 +284,11 @@ impl<M: Model> Many<M> {
         self.map(|factory| factory.step(move |create, fake, _, index| sequence(create.into(), fake, index).into()))
     }
 
-    /// Create `children` with each row, as [`Factory::has`] does.
+    /// Creates `children` with each row, like [`Factory::has`].
     ///
     /// # Panics
-    /// Panics as [`Factory::has`] does.
+    ///
+    /// Panics in the same cases as [`Factory::has`].
     #[track_caller]
     pub fn has<R, Q, C>(self, relation: R, children: C) -> Self
     where
@@ -270,11 +300,12 @@ impl<M: Model> Many<M> {
         Self { factory, ..self }
     }
 
-    /// Give each row `parent`, as [`Factory::for_`] does. A factory creates one model, which every
+    /// Gives each row `parent`, like [`Factory::for_`]. A factory creates one model, which every
     /// row belongs to.
     ///
     /// # Panics
-    /// Panics as [`Factory::for_`] does.
+    ///
+    /// Panics in the same cases as [`Factory::for_`].
     #[track_caller]
     pub fn for_<R, Q, P>(self, relation: R, parent: P) -> Self
     where
@@ -285,12 +316,12 @@ impl<M: Model> Many<M> {
         Self { factory, ..self }
     }
 
-    /// Use `models` for the parents of their type, as [`Factory::recycle`] does.
+    /// Uses `models` for the parents of their type, like [`Factory::recycle`].
     pub fn recycle<N: Model>(self, models: impl IntoModels<N>) -> Self {
         self.map(|factory| factory.recycle(models))
     }
 
-    /// Run `callback` with each model, as [`Factory::after_creating`] does.
+    /// Runs `callback` with each model, like [`Factory::after_creating`].
     pub fn after_creating<F, Fut>(self, callback: F) -> Self
     where
         F: Fn(M) -> Fut + Send + Sync + 'static,
@@ -299,26 +330,35 @@ impl<M: Model> Many<M> {
         self.map(|factory| factory.after_creating(callback))
     }
 
-    /// The create of the rows, in one transaction. Await it to create them and get them back in order.
+    /// Returns the create of the rows, which runs in one transaction.
+    ///
+    /// Await it to create the rows and get them back in order.
     ///
     /// # Panics
-    /// Panics outside the application, which holds the factory's fake data.
+    ///
+    /// Panics when called outside an application, because the application holds the factory's fake
+    /// data.
     #[track_caller]
     pub fn create(self) -> CreateMany<M> {
         CreateMany::new(self.builds())
     }
 
-    /// Insert the rows with as few statements as the driver's limit on parameters allows, without
-    /// reading them back, and return how many were inserted. It sets timestamps and generated keys,
-    /// and runs no hooks, no events, and no [`after_creating`](Self::after_creating) callbacks, like
-    /// a model's `insert`. Give it parents that exist, with `for_` or `recycle`.
+    /// Inserts the rows without reading them back, and returns the number of inserted rows.
+    ///
+    /// The method uses as few statements as the driver's limit on parameters allows. Like a
+    /// model's `insert`, it sets timestamps and generated keys, and runs no hooks, no events, and
+    /// no [`after_creating`](Self::after_creating) callbacks. Give it existing parents with `for_`
+    /// or `recycle`.
     ///
     /// # Errors
-    /// Fails when a row would create related models, when the factory has `after_creating`
-    /// callbacks, when a row lacks a required column, or on query errors.
+    ///
+    /// Returns an error when a row would create related models, when the factory has
+    /// `after_creating` callbacks, when a row lacks a required column, or when a query fails.
     ///
     /// # Panics
-    /// Panics outside the application, which holds the factory's fake data.
+    ///
+    /// Panics when called outside an application, because the application holds the factory's fake
+    /// data.
     #[track_caller]
     pub fn insert(self) -> impl Future<Output = Result<u64>> + Send + 'static {
         let location = Location::caller();
@@ -358,7 +398,8 @@ impl<M: Model> Many<M> {
     }
 }
 
-/// The most values one insert binds. SQLite allows 32,766, and PostgreSQL and MySQL 65,535.
+/// The most values that one insert binds. SQLite allows 32,766, and PostgreSQL and MySQL allow
+/// 65,535.
 const PARAMETERS: usize = 30_000;
 
 impl<M: Model> Clone for Many<M> {
@@ -380,14 +421,15 @@ impl<M: Model> fmt::Debug for Many<M> {
     }
 }
 
-/// What one `create` of a factory shares with the factories it runs: the recycled models, and the
-/// parents that `for_` created.
+/// The state that one `create` of a factory shares with the factories it runs.
+///
+/// It holds the recycled models and the parents that `for_` created.
 #[derive(Clone, Default)]
 #[doc(hidden)]
 pub struct Scope {
     recycled: Recycled,
-    /// The models that the create's `recycle` added after its factory built it, which every
-    /// factory of the create shares.
+    /// The models that the create's `recycle` added after its factory built it. Every factory of
+    /// the create shares them.
     late: Arc<Mutex<Recycled>>,
     shared: Arc<Mutex<HashMap<u64, Box<dyn Any + Send>>>>,
 }
@@ -399,7 +441,7 @@ impl fmt::Debug for Scope {
 }
 
 impl Scope {
-    /// The scope of the factory whose definition or states are running, if any.
+    /// Returns the scope of the factory whose definition or states are running, if any.
     fn current() -> Self {
         Building::current().unwrap_or_default()
     }
@@ -412,20 +454,21 @@ impl Scope {
         }
     }
 
-    /// One of the models of type `N` that the create recycles, at random.
+    /// Returns a random one of the models of type `N` that the create recycles.
     fn pick<N: Model>(&self) -> Option<N> {
         let late = self.late.lock().unwrap_or_else(PoisonError::into_inner).clone();
         self.recycled.merge(&late).pick()
     }
 
-    /// Recycle `models` in every factory of the create, including the parents it already built.
+    /// Recycles `models` in every factory of the create, including the parents it already built.
     pub(super) fn recycle<N: Model>(&self, models: Vec<N>) {
         let mut late = self.late.lock().unwrap_or_else(PoisonError::into_inner);
         *late = late.with(models);
     }
 
-    /// The cell that holds the parent of the `for_` call `id`, for the rows of this create. It
-    /// starts with a recycled model, when the scope has one.
+    /// Returns the cell that holds the parent of the `for_` call `id` for the rows of this create.
+    ///
+    /// When the scope has a recycled model, the cell starts with it.
     fn shared<N: Model>(&self, id: u64) -> Arc<OnceCell<N>> {
         let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         let cell = shared
@@ -442,12 +485,12 @@ impl Scope {
 #[doc(hidden)]
 pub enum Shared<N: Model> {
     Model(N),
-    /// A factory, which creates one parent for the rows of each create, with that create's scope,
-    /// unless the scope recycles one.
+    /// A factory, which creates one parent for the rows of each create with that create's scope.
+    /// When the scope recycles a parent, the factory uses it instead.
     Factory(MakeFactory<N>),
 }
 
-/// The create of a factory's model, with the scope of the factory that it runs for.
+/// Creates a factory's model with the scope of the factory that it runs for.
 type MakeFactory<N> = Arc<dyn Fn(&Scope) -> BoxFuture<'static, Result<N>> + Send + Sync>;
 
 impl<N: Model> fmt::Debug for Shared<N> {
@@ -482,8 +525,10 @@ impl<N: Model> Shared<N> {
     }
 }
 
-/// A parent that [`Factory::for_`] gives every row: a model, a reference to one, or a factory,
-/// which creates one model for the rows of each `create`.
+/// A parent that [`Factory::for_`] gives every row.
+///
+/// The parent is a model, a reference to one, or a factory, which creates one model for the rows
+/// of each `create`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be the parent of every row",
     label = "expected a model, a reference to one, or a factory",
@@ -512,14 +557,14 @@ impl<N: Model> ForParent<N> for Factory<N> {
     }
 }
 
-/// A new id for one `for_` call, whose parent the rows of each `create` share.
+/// Returns a new id for one `for_` call, whose parent the rows of each `create` share.
 fn shared_id() -> u64 {
     static SHARED: AtomicU64 = AtomicU64::new(0);
     SHARED.fetch_add(1, Ordering::Relaxed)
 }
 
-/// The query of a relation that [`Factory::for_`] gives `parent` through: a `#[belongs_to]`
-/// relation's, or a `#[morph_to]` relation's.
+/// The query of a relation that [`Factory::for_`] gives `parent` through, which is a
+/// `#[belongs_to]` or `#[morph_to]` relation's query.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`for_` can't give a parent through a relation that returns `{Self}`",
@@ -565,13 +610,15 @@ impl<K: MorphField, P: ForMorph<K::Enum>> ParentQuery<K::Parent, P> for MorphQue
     }
 }
 
-/// The parent of every row that [`Factory::for_`] gives through a `#[morph_to]` relation: a
-/// model of the `#[morph]` enum `E`, a reference to one, or a factory of one.
+/// The parent of every row that [`Factory::for_`] gives through a `#[morph_to]` relation.
+///
+/// The parent is a model of the `#[morph]` enum `E`, a reference to one, or a factory for one.
 #[doc(hidden)]
 pub type MorphShared<E> = Arc<dyn Fn(&Scope, u64) -> MorphParent<E> + Send + Sync>;
 
-/// A parent that [`Factory::for_`] gives every row through a `#[morph_to]` relation: a reference
-/// to a model that the `#[morph]` enum `E` lists, or a factory of one.
+/// A parent that [`Factory::for_`] gives every row through a `#[morph_to]` relation.
+///
+/// The parent is a reference to a model that the `#[morph]` enum `E` lists, or a factory for one.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't a model that `{E}` lists",
     label = "expected a reference to a model of the `#[morph]` enum, or a factory of one",
@@ -582,7 +629,7 @@ pub trait ForMorph<E: Morph> {
     fn __for_morph(self) -> MorphShared<E>;
 }
 
-/// The `for_` parent `parent`, as one of `E`'s models.
+/// Converts the `for_` parent `parent` into one of `E`'s models.
 #[doc(hidden)]
 pub fn __for_morph<E, N>(parent: impl ForParent<N>) -> MorphShared<E>
 where
@@ -605,7 +652,7 @@ impl<E: Morph + Variant<N>, N: Model> ForMorph<E> for Factory<N> {
     }
 }
 
-/// The recycled models of each type, as an `Arc<Vec<N>>` per model type.
+/// The recycled models, stored as one `Arc<Vec<N>>` for each model type.
 #[derive(Clone, Default)]
 struct Recycled(Arc<Vec<(TypeId, Arc<dyn Any + Send + Sync>)>>);
 
@@ -625,7 +672,7 @@ impl Recycled {
         Self(Arc::new(recycled))
     }
 
-    /// One of the recycled models of type `N`, at random.
+    /// Returns a random one of the recycled models of type `N`.
     fn pick<N: Model>(&self) -> Option<N> {
         let models: Vec<&N> = self
             .0
@@ -646,7 +693,8 @@ thread_local! {
     static BUILDING: RefCell<Vec<Scope>> = const { RefCell::new(Vec::new()) };
 }
 
-/// While it lives, a factory's definition and states are running with its scope.
+/// A guard that marks a factory's definition and states as running with its scope while it
+/// lives.
 struct Building;
 
 impl Building {
@@ -666,8 +714,10 @@ impl Drop for Building {
     }
 }
 
-/// The hash of `password`. A factory's definitions and states share one hash per password in the
-/// application, so creating many users hashes their password once.
+/// Returns the hash of `password`.
+///
+/// A factory's definitions and states share one hash for each password in the application, so
+/// creating many users hashes their password only once.
 pub(super) fn hash(password: String) -> BoxFuture<'static, Result<PasswordHash>> {
     let shared = Building::current().and_then(|_| Context::current()).map(|context| {
         let mut passwords = context
@@ -685,7 +735,8 @@ pub(super) fn hash(password: String) -> BoxFuture<'static, Result<PasswordHash>>
     })
 }
 
-/// Models of `N` for [`Factory::recycle`]: a model, a reference to one, or a `Vec` or slice of them.
+/// Models of `N` for [`Factory::recycle`], which may be a model, a reference to one, or a `Vec` or
+/// slice of them.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't a model or a list of models",
     label = "expected a model, a reference to one, or a `Vec` or slice of them"
@@ -730,11 +781,11 @@ type ChildCreates<N> = Arc<dyn Fn(&Scope) -> Vec<CreateBuilder<N>> + Send + Sync
 /// The related models that [`Factory::has`] creates or attaches for each row.
 #[doc(hidden)]
 pub struct Children<N: Model> {
-    /// How many related models there are for each row.
+    /// The number of related models for each row.
     count: usize,
-    /// The creates of the related models, for one row.
+    /// The creates of the related models for one row.
     creates: Option<ChildCreates<N>>,
-    /// Models that exist, to attach.
+    /// The existing models to attach.
     existing: Arc<Vec<N>>,
     /// The values of each join row, by the related model's position.
     values: Option<Arc<dyn Fn(usize) -> Values + Send + Sync>>,
@@ -761,7 +812,7 @@ impl<N: Model> Children<N> {
         }
     }
 
-    /// These children with `values` for the join row of each, by its position.
+    /// Returns these children with `values` for the join row of each child, by its position.
     fn with_values(self, values: impl Fn(usize) -> Values + Send + Sync + 'static) -> Self {
         Self {
             values: Some(Arc::new(values)),
@@ -779,10 +830,13 @@ impl<N: Model> Children<N> {
     }
 }
 
-/// The related models that [`Factory::has`] takes through a relation of `P` whose method returns
-/// `Q`: a factory, or `count` of one through a `#[has_many]` relation. Through a
-/// `#[belongs_to_many]` relation, also models that exist, alone or in an array, `Vec`, or slice,
-/// by value or by reference, and a pair of any of these and the values of their join rows.
+/// The related models that [`Factory::has`] accepts through a relation of `P` whose method
+/// returns `Q`.
+///
+/// Every relation accepts a factory, and a `#[has_many]` relation also accepts `count` of one. A
+/// `#[belongs_to_many]` relation also accepts existing models, alone or in an array, `Vec`, or
+/// slice, by value or by reference. It also accepts a pair of any of these and the values of
+/// their join rows.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be the related models of this relation",
     label = "expected a factory of the related model, or `count` of one",
@@ -918,8 +972,9 @@ where
     }
 }
 
-/// A query that a relation of `P` returns, through which [`Factory::has`] writes related models:
-/// a model query, or a [`ManyToMany`].
+/// A query that a relation of `P` returns, through which [`Factory::has`] writes related models.
+///
+/// The query is either a model query or a [`ManyToMany`].
 pub trait ChildrenQuery<P: Model>: RelationQuery {
     #[doc(hidden)]
     fn __create<R>(
@@ -984,7 +1039,7 @@ impl<P: Model, N: Model, J: JoinItem<N>> ChildrenQuery<P> for ManyToMany<P, N, J
     }
 }
 
-/// `children` through `relation`, checked against the relation's kind.
+/// Returns `children` through `relation`, after checking them against the relation's kind.
 #[track_caller]
 fn children_of<M, R, Q, C>(relation: R, children: C) -> Children<Q::Related>
 where
@@ -1010,11 +1065,12 @@ where
 }
 
 impl<M: Model> CreateBuilder<M> {
-    /// Create `children` with the row, through `relation`, as [`Factory::has`] does for each row
+    /// Creates `children` with the row through `relation`, as [`Factory::has`] does for each row
     /// of a factory, such as after `create!(Video::factory() { title: "Intro" })`.
     ///
     /// # Panics
-    /// Panics as [`Factory::has`] does.
+    ///
+    /// Panics in the same cases as [`Factory::has`].
     #[track_caller]
     pub fn has<R, Q, C>(self, relation: R, children: C) -> Self
     where
@@ -1027,11 +1083,14 @@ impl<M: Model> CreateBuilder<M> {
         Q::__create(self, relation, &children, &scope)
     }
 
-    /// Use `models` for each parent of their type that the factories of the create would create,
-    /// as [`Factory::recycle`] does, such as after `create!(Comment::factory() { body: "Hi" })`.
+    /// Uses `models` for each parent of their type that the factories of the create would
+    /// otherwise create, like [`Factory::recycle`], such as after
+    /// `create!(Comment::factory() { body: "Hi" })`.
     ///
     /// # Panics
-    /// Panics when the create doesn't come from a factory, which is what recycles models.
+    ///
+    /// Panics when the create doesn't come from a factory, because only a factory recycles
+    /// models.
     #[track_caller]
     pub fn recycle<N: Model>(self, models: impl IntoModels<N>) -> Self {
         let Some(scope) = &self.scope else {

@@ -1,5 +1,7 @@
-//! Writing models: the values that creates and updates set, `delete`, and the functions that find
-//! or create a row.
+//! Writing models.
+//!
+//! This module holds the values that creates and updates set, `delete`, and the methods that find
+//! a row or create it.
 
 use std::borrow::{Borrow, Cow};
 use std::marker::PhantomData;
@@ -20,32 +22,38 @@ use crate::time::{Timestamp, ZonedDateTime};
 use crate::validation::Sometimes;
 use futures_util::future::BoxFuture;
 
-/// What a [`Fill`] struct fills: a model, whose creates and updates hold [`Assignments`], or a
-/// [`JoinRow`](super::JoinRow), whose writes hold [`JoinValues`](super::JoinValues).
-/// `#[model]` and `#[join_row]` implement it.
+/// A type that a [`Fill`] struct fills.
+///
+/// The type is either a model, whose creates and updates hold [`Assignments`], or a
+/// [`JoinRow`](super::JoinRow), whose writes hold [`JoinValues`](super::JoinValues). `#[model]`
+/// and `#[join_row]` implement it.
 #[doc(hidden)]
 pub trait FillTarget {
     /// The values that a fill sets.
     type Values;
 }
 
-/// Column values for a model `M` from a struct's fields, which a create or an update's `fill` sets.
+/// A struct whose fields hold column values for model `M`, which the `fill` method of a create or
+/// an update sets.
+///
 /// `M` may also be a [`JoinRow`](super::JoinRow), whose values `joined!(Membership { ..input })`
-/// fills. Derive it with [`#[derive(Fill)]`](macro@super::Fill).
+/// fills. Derive the trait with [`#[derive(Fill)]`](macro@super::Fill).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't fill a `{M}`",
     label = "expected a struct that derives `Fill`",
     note = "derive `Fill` with `#[fills({M})]`"
 )]
 pub trait Fill<M: FillTarget>: Send {
-    /// Set each field's value on its column.
+    /// Sets each field's value on its column.
     #[doc(hidden)]
     fn __fill(self, values: &mut M::Values);
 }
 
-/// Column values for a model `M` from a reference to a struct, which fills them with clones of its
-/// fields and leaves the struct usable. `#[derive(Fill)]` implements it when every filled field is
-/// `Clone`, and a reference to such a struct implements [`Fill`].
+/// A struct that fills column values for model `M` from a reference, with clones of its fields, so
+/// the struct stays usable.
+///
+/// `#[derive(Fill)]` implements this trait when every filled field is `Clone`. A reference to such
+/// a struct implements [`Fill`].
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "a reference to `{Self}` can't fill a `{M}`",
@@ -53,7 +61,7 @@ pub trait Fill<M: FillTarget>: Send {
     note = "filling from a reference clones each filled field, so each field's type must implement `Clone`"
 )]
 pub trait FillRef<M: FillTarget> {
-    /// Set a clone of each field's value on its column.
+    /// Sets a clone of each field's value on its column.
     fn __fill_ref(&self, values: &mut M::Values);
 }
 
@@ -63,31 +71,34 @@ impl<M: FillTarget, T: FillRef<M> + Sync> Fill<M> for &T {
     }
 }
 
-/// A value for a column of type `T`, which a create's setters and [`Fill`] fields take. A column
-/// takes a `T` or a reference to one, or:
+/// A value for a column of type `T`, which a create's setters and [`Fill`] fields accept.
 ///
-/// - a `&str` or a `Cow<str>` for a `String` column, and a `&[u8]` for a `Vec<u8>` column;
-/// - a `ZonedDateTime`, such as `laravel::now()`, or a `&ZonedDateTime` for a `Timestamp` column;
-/// - a `String`, `&str`, `&String`, [`Password`], or `&Password` for a [`PasswordHash`] column,
-///   which stores its hash;
-/// - a `String`, `&str`, or `&String` for a [`RememberToken`] column;
-/// - the plain value, or a reference to one, for an [`Encrypted`](crate::crypt::Encrypted) column,
-///   which stores its ciphertext, and a `&str` for an `Encrypted<String>` column.
+/// Every column accepts a `T` or a reference to one. Some column types accept other values too:
 ///
-/// An `Option<T>` column takes each of these, or an `Option` of a reference to a `T`, a `&str`, a
-/// `&[u8]`, or a `ZonedDateTime`, such as `profile.nickname.as_deref()` or `verified.then(laravel::now)`.
-/// So a bare `None` needs its type, as in `None::<Timestamp>`, except in `create!` and `update!`,
-/// which give it the column's type.
+/// - A `String` column accepts a `&str` or a `Cow<str>`, and a `Vec<u8>` column accepts a `&[u8]`.
+/// - A `Timestamp` column accepts a `ZonedDateTime`, such as `laravel::now()`, or a
+///   `&ZonedDateTime`.
+/// - A [`PasswordHash`] column accepts a `String`, `&str`, `&String`, [`Password`], or `&Password`,
+///   and stores its hash.
+/// - A [`RememberToken`] column accepts a `String`, `&str`, or `&String`.
+/// - An [`Encrypted`](crate::crypt::Encrypted) column accepts the plain value or a reference to
+///   one, and stores its ciphertext. An `Encrypted<String>` column also accepts a `&str`.
+///
+/// An `Option<T>` column accepts each of these. It also accepts an `Option` of a reference to a
+/// `T`, a `&str`, a `&[u8]`, or a `ZonedDateTime`, such as `profile.nickname.as_deref()` or
+/// `verified.then(laravel::now)`. Because of these choices, a bare `None` needs its type, as in
+/// `None::<Timestamp>`. In `create!` and `update!`, the macro gives `None` the column's type.
 #[diagnostic::on_unimplemented(
     message = "a `{Self}` can't fill a `{T}` column",
     label = "expected a value of the column's type",
     note = "a column takes its own type or a reference to it, `&str` or `Cow<str>` for `String`, `&[u8]` for `Vec<u8>`, `ZonedDateTime` or `&ZonedDateTime` for `Timestamp`, a `String` or `Password` for `PasswordHash`, a `String` for `RememberToken`, or the plain value for `Encrypted<T>`; an `Option` column also takes these, or an `Option` of a reference, `&str`, `&[u8]`, or `ZonedDateTime`"
 )]
 pub trait FillValue<T>: Send {
-    /// The column's value.
+    /// Resolves the column's value.
     ///
     /// # Errors
-    /// Fails when the value can't be prepared, such as when a password can't be hashed.
+    ///
+    /// Returns an error when the value can't be prepared, such as when hashing a password fails.
     fn fill(self) -> impl Future<Output = Result<T>> + Send + 'static;
 }
 
@@ -121,8 +132,10 @@ impl<T: Clone + Send + Sync + 'static> FillValue<Option<T>> for Option<&T> {
     }
 }
 
-/// A literal `None` in `create!` or `update!`, which clears an `Option` column. A bare `None` can't
-/// infer its type, since an `Option` column also takes an `Option` of a reference or a `&str`.
+/// A literal `None` in `create!` or `update!`, which clears an `Option` column.
+///
+/// A bare `None` can't infer its type, because an `Option` column also accepts an `Option` of a
+/// reference or a `&str`.
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct Null<T>(pub PhantomData<fn() -> T>);
@@ -133,8 +146,8 @@ impl<T: Send + 'static> FillValue<Option<T>> for Null<T> {
     }
 }
 
-/// A borrowed form, such as `&str`, fills a column of its owned type or an `Option` of it, and an
-/// `Option` of the borrowed form fills the `Option`.
+/// Lets a borrowed form, such as `&str`, fill a column of its owned type or an `Option` of that
+/// type, and lets an `Option` of the borrowed form fill the `Option` column.
 macro_rules! borrowed_values {
     ($($borrowed:ty => $owned:ty),*) => { $(
         impl FillValue<$owned> for &$borrowed {
@@ -171,8 +184,8 @@ impl FillValue<Option<String>> for Cow<'_, str> {
     }
 }
 
-/// A password, as text or a form's [`Password`], fills a [`PasswordHash`] column, or an `Option` of
-/// one, with its hash.
+/// Lets a password, as text or a form's [`Password`], fill a [`PasswordHash`] column or an
+/// `Option` of one with the password's hash.
 macro_rules! password_values {
     ($($password:ty),*) => { $(
         impl FillValue<PasswordHash> for $password {
@@ -193,7 +206,7 @@ macro_rules! password_values {
 
 password_values!(String, &str, &String, Password, &Password);
 
-/// A `String`, `&str`, or `&String` fills a [`RememberToken`] column, or an `Option` of one.
+/// Lets a `String`, `&str`, or `&String` fill a [`RememberToken`] column or an `Option` of one.
 macro_rules! token_values {
     ($($text:ty),*) => { $(
         impl FillValue<RememberToken> for $text {
@@ -242,9 +255,11 @@ impl FillValue<Option<Timestamp>> for Option<ZonedDateTime> {
     }
 }
 
-/// A value for a column of type `T`, which an update's setters take: anything [`FillValue`] takes,
-/// and, in `update!`, `+=` and `-=` on a number, or on a [`db::Newtype`](macro@crate::db::Newtype)
-/// that implements `Add` and `Sub`.
+/// A value for a column of type `T`, which an update's setters accept.
+///
+/// An update accepts every value that [`FillValue`] accepts. In `update!`, it also accepts `+=`
+/// and `-=` on a number, or on a [`db::Newtype`](macro@crate::db::Newtype) that implements `Add`
+/// and `Sub`.
 #[diagnostic::on_unimplemented(
     message = "a `{Self}` can't update a `{T}` column",
     label = "expected a value of the column's type",
@@ -266,12 +281,12 @@ impl<T, V: FillValue<T>> UpdateValue<T> for V {
     }
 }
 
-/// `+=` in `update!`: add the amount in the database.
+/// The `+=` operator in `update!`, which adds the amount to the column in the database.
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct Increment<T>(pub T);
 
-/// `-=` in `update!`: subtract the amount in the database.
+/// The `-=` operator in `update!`, which subtracts the amount from the column in the database.
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct Decrement<T>(pub T);
@@ -294,7 +309,7 @@ macro_rules! arithmetic_values {
 
 arithmetic_values!(i16, i32, i64, u16, u32, u64, f32, f64, Decimal);
 
-/// A column's value, before it resolves.
+/// A column's value before it resolves.
 struct Value<M> {
     column: &'static str,
     /// Whether resolving the value creates a row, such as a `#[belongs_to]` parent.
@@ -302,15 +317,18 @@ struct Value<M> {
     value: BoxFuture<'static, Result<Box<dyn Assign<M>>>>,
 }
 
-/// The column values that a create or an update sets, in the order the code set them. A later
-/// value for a column replaces an earlier one.
+/// The column values that a create or an update sets, in the order the code set them.
+///
+/// A later value for a column replaces an earlier one.
 #[doc(hidden)]
 pub struct Assignments<M> {
-    /// Each column's value, which resolves when the write runs. A value that a later one replaces
-    /// is dropped unresolved, so it creates no parent and hashes no password.
+    /// Each column's value, which resolves when the write runs.
+    ///
+    /// When a later value replaces an earlier one, the earlier value is dropped without resolving,
+    /// so it creates no parent and hashes no password.
     pending: Vec<Value<M>>,
-    /// The columns of the [`Sometimes`] fields that the request left out, which a create names when
-    /// it lacks a required column.
+    /// The columns of the [`Sometimes`] fields that the request left out. A create names them in
+    /// its error when it lacks a required column.
     pub(super) left_out: Vec<&'static str>,
 }
 
@@ -352,14 +370,14 @@ impl<M: 'static, C: ColumnsOf<M>> Assign<M> for Assigned<M, C> {
 }
 
 impl<M: Model> Assignments<M> {
-    /// Set `column` to `value`: one column, or each column of a [`db::Columns`](crate::db::Columns)
-    /// field.
+    /// Sets `column` to `value`, which is either one column or each column of a
+    /// [`db::Columns`](crate::db::Columns) field.
     pub fn __set<C: ColumnsOf<M>, V: FillValue<C::Value>>(&mut self, column: C, value: V) {
         self.push(column, value.fill(), false);
     }
 
-    /// Set `column` to the value of a present [`Sometimes`] field, and leave it alone when the request
-    /// left the field out.
+    /// Sets `column` to the value of a [`Sometimes`] field when the request sent the field, and
+    /// leaves the column unchanged when the request left the field out.
     pub fn __sometimes<C: ColumnsOf<M>, V: FillValue<C::Value>>(&mut self, column: C, value: Sometimes<V>) {
         match value {
             Sometimes::Missing => self.left_out.push(column.__name()),
@@ -367,8 +385,10 @@ impl<M: Model> Assignments<M> {
         }
     }
 
-    /// Set `column` to the value that `value` resolves to. `creates_row` says whether resolving it
-    /// creates a row, such as a `#[belongs_to]` parent.
+    /// Sets `column` to the value that `value` resolves to.
+    ///
+    /// The `creates_row` flag says whether resolving the value creates a row, such as a
+    /// `#[belongs_to]` parent.
     pub(super) fn push<C: ColumnsOf<M>>(
         &mut self,
         column: C,
@@ -387,20 +407,20 @@ impl<M: Model> Assignments<M> {
         });
     }
 
-    /// Drop the values of the columns that `replaced` names, unresolved.
+    /// Drops the values of the columns that `replaced` names without resolving them.
     pub(super) fn forget(&mut self, replaced: &dyn Fn(&str) -> bool) {
         self.pending.retain(|value| !replaced(value.column));
     }
 
-    /// Whether resolving a value creates a row, other than the values of the columns that
-    /// `replaced` names.
+    /// Returns whether resolving any value creates a row, ignoring the columns that `replaced`
+    /// names.
     pub(super) fn creates_rows(&self, replaced: impl Fn(&str) -> bool) -> bool {
         self.pending
             .iter()
             .any(|value| value.creates_row && !replaced(value.column))
     }
 
-    /// Resolve each value, in order.
+    /// Resolves each value in order.
     pub(super) async fn resolve(self) -> Result<Vec<Box<dyn Assign<M>>>> {
         let mut resolved = Vec::with_capacity(self.pending.len());
         for value in self.pending {
@@ -410,7 +430,7 @@ impl<M: Model> Assignments<M> {
         Ok(resolved)
     }
 
-    /// Values that `resolve` already resolved.
+    /// Wraps values that `resolve` already resolved.
     pub(super) fn resolved(values: Vec<Box<dyn Assign<M>>>) -> Self {
         Self {
             pending: values
@@ -444,10 +464,12 @@ impl<M> std::fmt::Debug for Assignments<M> {
     }
 }
 
-/// Columns of model `M`, which a model's `upsert` takes for `unique_by` and `updates`: an array
-/// of columns of one type, or a tuple of up to six columns, such as `(User::email, User::votes)`.
+/// Columns of model `M`, which a model's `upsert` accepts for `unique_by` and `updates`.
+///
+/// The columns are either an array of columns of one type, or a tuple of up to six columns, such
+/// as `(User::email, User::votes)`.
 pub trait Columns<M> {
-    /// The columns' names.
+    /// Returns the columns' names.
     fn names(self) -> Vec<&'static str>;
 }
 
@@ -486,8 +508,8 @@ pub fn __delete<M: Model>(model: M) -> impl Future<Output = Result<()>> + Send {
     }
 }
 
-/// Delete the model's row after the `deleting` hook, dispatch `Deleted`, and return how many rows
-/// were deleted.
+/// Deletes the model's row after the `deleting` hook, dispatches `Deleted`, and returns the number
+/// of deleted rows.
 async fn delete<M: Model>(model: M, location: &'static Location<'static>) -> Result<u64> {
     model.deleting().await?;
     let deleted = query_of(&model)
@@ -576,14 +598,19 @@ pub fn __update_or_create<M: Model>(condition: impl IntoCondition, values: impl 
     }))
 }
 
-/// A model's `first_or_create` or `update_or_create`. Await it for the model, or call
-/// [`found_or_created`](Self::found_or_created) to also learn whether it inserted the row.
+/// A pending `first_or_create` or `update_or_create` call on a model.
+///
+/// Await it to get the model, or call [`found_or_created`](Self::found_or_created) to also learn
+/// whether the call inserted the row.
 #[must_use = "a find-or-create does nothing until it's awaited"]
 pub struct FindOrCreate<M>(BoxFuture<'static, Result<FoundOrCreated<M>>>);
 
 impl<M> FindOrCreate<M> {
-    /// The model, as [`FoundOrCreated::Created`] when this inserted its row, or
-    /// [`FoundOrCreated::Found`] when the row existed, which `update_or_create` updated.
+    /// Returns the model with whether the call inserted its row.
+    ///
+    /// The result is [`FoundOrCreated::Created`] when the call inserted the row, or
+    /// [`FoundOrCreated::Found`] when the row already existed. `update_or_create` updates a row
+    /// that it found.
     ///
     /// ```no_run
     /// # use laravel::model::{create, model};
@@ -594,15 +621,18 @@ impl<M> FindOrCreate<M> {
     /// let user = User::update_or_create(User::github_id.eq(github_id), create!(User { name, .. }))
     ///     .found_or_created()
     ///     .await?;
+    ///
     /// if let FoundOrCreated::Created(user) = &user {
     ///     println!("Welcome, {}!", user.name);
     /// }
+    ///
     /// let user = user.into_model();
     /// # Ok(()) }
     /// ```
     ///
     /// # Errors
-    /// Fails as awaiting the find-or-create does.
+    ///
+    /// Returns the same errors as awaiting the find-or-create.
     pub fn found_or_created(self) -> BoxFuture<'static, Result<FoundOrCreated<M>>> {
         self.0
     }
@@ -623,24 +653,24 @@ impl<M> std::fmt::Debug for FindOrCreate<M> {
     }
 }
 
-/// The model of a [`FindOrCreate`], with whether its row existed or the call inserted it, as
-/// Laravel Classic's `wasRecentlyCreated` tells.
+/// The model that a [`FindOrCreate`] returns, with whether its row already existed or the call
+/// inserted it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FoundOrCreated<M> {
-    /// The row existed. `update_or_create` updated it.
+    /// The row already existed. If the call was `update_or_create`, it updated the row.
     Found(M),
     /// The call inserted the row.
     Created(M),
 }
 
 impl<M> FoundOrCreated<M> {
-    /// Whether the call inserted the row.
+    /// Returns whether the call inserted the row.
     #[must_use]
     pub const fn was_created(&self) -> bool {
         matches!(self, Self::Created(_))
     }
 
-    /// The model.
+    /// Returns a reference to the model.
     #[must_use]
     pub const fn model(&self) -> &M {
         match self {
@@ -648,7 +678,7 @@ impl<M> FoundOrCreated<M> {
         }
     }
 
-    /// The model, without whether the call inserted it.
+    /// Returns the model, discarding whether the call inserted it.
     #[must_use]
     pub fn into_model(self) -> M {
         match self {
@@ -657,8 +687,8 @@ impl<M> FoundOrCreated<M> {
     }
 }
 
-/// Insert the row of `create`. When the insert violates a unique index, return the first row that
-/// `query` finds instead, from the writer.
+/// Inserts the row of `create`. When the insert violates a unique index, it returns the first row
+/// that `query` finds on the writer connection instead.
 async fn insert_or_first<M: Model>(create: CreateBuilder<M>, query: Builder<M>) -> Result<FoundOrCreated<M>> {
     let connection = create.connection()?;
     // A failed statement aborts a PostgreSQL transaction, so inside one the insert gets a savepoint...
@@ -679,9 +709,11 @@ async fn insert_or_first<M: Model>(create: CreateBuilder<M>, query: Builder<M>) 
     }
 }
 
-/// The `column = value` pairs of the model's own columns that `condition` ANDs together at its top
-/// level, which a find-or-create's create starts from, and which a create through a relation with
-/// a `filter` sets.
+/// Returns the `column = value` pairs for the model's own columns that `condition` joins with AND
+/// at its top level.
+///
+/// A find-or-create's create starts from these values, and a create through a relation with a
+/// `filter` sets them.
 pub(super) fn attributes<M: Model>(condition: Option<&Condition>) -> Entries<M> {
     let mut attributes = Entries::default();
     for equality in condition.map(Condition::equalities).unwrap_or_default() {
@@ -736,7 +768,7 @@ fn rows_of<M: Model, V: IntoRow<M>>(
     rows.into_iter().map(|row| row.__into_row(location)).collect()
 }
 
-/// The values of `rows`, with the timestamps and generated keys, for `writer`.
+/// Returns the values of `rows` for `writer`, with their timestamps and generated keys.
 async fn values_of<M: Model>(rows: Vec<CreateBuilder<M>>, writer: &str) -> Result<Vec<Values>> {
     let mut values = Vec::with_capacity(rows.len());
     for row in rows {

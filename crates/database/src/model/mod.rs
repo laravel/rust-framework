@@ -1,4 +1,6 @@
-//! Models. `laravel::model` in the `laravel-rust` package documents them.
+//! Models, which map the rows of a table to Rust structs.
+//!
+//! The `laravel::model` module in the `laravel-rust` package documents them.
 
 mod aggregate;
 mod column;
@@ -101,102 +103,110 @@ pub use crate::__model_joined as joined;
 #[doc(hidden)]
 pub use serde as __serde;
 
-/// A struct whose values are rows of a table. [`#[model]`](model) implements it.
+/// A struct whose values are rows of a table.
+///
+/// The [`#[model]`](model) attribute implements this trait.
 pub trait Model:
     Hooks + FromRow + FillTarget<Values = Assignments<Self>> + Clone + Send + Sync + Sized + 'static
 {
-    /// The key's type.
+    /// The type of the model's key.
     type Key: ModelKey;
 
-    /// The table, key, and columns.
+    /// The model's table, key, and columns.
     const META: Meta<Self>;
 
-    /// The builder that `create` returns, with a setter per column, such as `PostCreate`.
+    /// The builder that `create` returns, such as `PostCreate`, which has a setter for each column.
     type Create: From<CreateBuilder<Self>> + Into<CreateBuilder<Self>> + IntoFuture<Output = crate::Result<Self>> + Send;
 
-    /// The builder that a model query's `update` returns, with a setter per column, such as
-    /// `PostMassUpdate`.
+    /// The builder that a model query's `update` returns, such as `PostMassUpdate`, which has a
+    /// setter for each column.
     type MassUpdate: From<MassUpdateBuilder<Self>> + IntoFuture<Output = crate::Result<u64>> + Send;
 
-    /// The relation whose method has the type `method`, as a `&'static dyn AnyRelation<Self, N>`.
+    /// Returns the relation whose method has the type `method`, as a
+    /// `&'static dyn AnyRelation<Self, N>`.
     #[doc(hidden)]
     fn __relation(_method: TypeId) -> Option<&'static dyn Any> {
         None
     }
 
-    /// The `#[belongs_to]` relation to the model whose type is `parent`, through the foreign key
+    /// Returns the `#[belongs_to]` relation to the `parent` model through the foreign key
     /// `column`, as a `&'static dyn AnyRelation<Self, P>`.
     #[doc(hidden)]
     fn __inverse(_parent: TypeId, _column: &str) -> Option<&'static dyn Any> {
         None
     }
 
-    /// The connection the model was read from.
+    /// Returns the connection the model was read from.
     #[doc(hidden)]
     fn __connection(&self) -> &__Connection;
 
-    /// The model's `without_relations`, for code that holds only `M: Model`.
+    /// Calls the model's `without_relations`, for code that only knows `M: Model`.
     #[doc(hidden)]
     #[must_use]
     fn __without_relations(&self) -> Self;
 
-    /// Set each column but the key, the timestamps, and the columns that `except` names to a clone
-    /// of the model's value, for [`Replica`].
+    /// Sets each column in `values` to a clone of the model's value for [`Replica`], except the
+    /// key, the timestamps, and the columns that `except` names.
     #[doc(hidden)]
     fn __replicate(&self, values: &mut Assignments<Self>, except: &[&str]);
 }
 
 /// What a query needs to know about a [`Model`].
 pub struct Meta<M: Model> {
-    /// The struct's name, for error messages.
+    /// The struct's name, which error messages use.
     pub name: &'static str,
-    /// The table.
+    /// The name of the model's table.
     pub table: &'static str,
-    /// The name that a polymorphic relation's type column stores for the model, such as `post`:
-    /// the struct's name in snake case, or the one that `#[model(morph = "..")]` gives.
+    /// The name that a polymorphic relation's type column stores for the model, such as `post`.
+    ///
+    /// The name defaults to the struct's name in snake case. `#[model(morph = "..")]` sets a
+    /// different one.
     pub morph: &'static str,
-    /// The connection to run on, or `None` for the default connection.
+    /// The connection the model's queries run on, or `None` for the default connection.
     pub connection: Option<&'static str>,
-    /// The key column.
+    /// The model's key column.
     pub key: Column<M, M::Key>,
     /// The column that route model binding finds the model by.
     pub route_key: &'static str,
-    /// Every column, in field order.
+    /// Every column of the model, in field order.
     pub columns: &'static [Field<M>],
     /// The column that holds when the row was created, if the model has one.
     pub created_at: Option<Stamp<M>>,
     /// The column that holds when the row last changed, if the model has one.
     pub updated_at: Option<Stamp<M>>,
-    /// Give each [`Encrypted`](crate::crypt::Encrypted) column of a model the ciphertext it had
-    /// before an update, when the update set the value it already encrypts.
+    /// Restores the previous ciphertext of each [`Encrypted`](crate::crypt::Encrypted) column
+    /// whose update set the same value it already encrypted.
     pub keep_ciphertexts: fn(&mut M, &M),
 }
 
-/// A column of a [`Meta`], with how to read its value from a model.
+/// A column of a [`Meta`], with a function that reads the column's value from a model.
 pub struct Field<M> {
     /// The column's name.
     pub name: &'static str,
     /// The name of the struct's field that holds the column.
     pub field: &'static str,
-    /// The model's value for the column.
+    /// Reads the model's value for the column.
     pub value: for<'a> fn(&'a M) -> Value<'a>,
-    /// Whether a create must give the column a value: it isn't an `Option`, a `#[default]` column,
-    /// the key, or a timestamp.
+    /// Whether a create must set the column.
+    ///
+    /// A create must set every column except `Option` columns, `#[default]` columns, the key, and
+    /// the timestamps.
     pub required: bool,
-    /// The `#[belongs_to]` relations that set the column, which a missing column's error names.
+    /// The `#[belongs_to]` relations that set the column. The error for a missing column names
+    /// them.
     pub relations: &'static [&'static str],
 }
 
-/// A timestamp column of a [`Meta`], with how to set it on a model.
+/// A timestamp column of a [`Meta`], with a function that sets the column's value on a model.
 pub struct Stamp<M> {
     /// The column's name.
     pub name: &'static str,
-    /// Set the model's field to a time.
+    /// Sets the model's field to a time.
     pub set: fn(&mut M, Timestamp),
 }
 
 impl Timestamps {
-    /// The timestamp columns of a model's table.
+    /// Returns the timestamp columns of a model's table.
     pub(crate) fn of<M: Model>() -> Self {
         Self::new(
             M::META.created_at.map(|stamp| stamp.name),
@@ -248,10 +258,12 @@ pub fn __stamp<T: From<Timestamp>>(now: Timestamp) -> T {
 
 /// A type that can be a model's key.
 ///
-/// The database assigns integer keys. A create generates a version 7 [`Uuid`](uuid::Uuid) or a
-/// [`Ulid`](ulid::Ulid) key when it doesn't set one. A create must set a `String` key. A
-/// [`db::Newtype`](macro@crate::db::Newtype) over one of these is a key that comes from the same
-/// place, when it also implements `Eq`, `Hash`, `Display`, and `Deserialize`.
+/// The database assigns integer keys. When a create doesn't set the key, it generates a version 7
+/// [`Uuid`](uuid::Uuid) or a [`Ulid`](ulid::Ulid). A create must always set a `String` key.
+///
+/// A [`db::Newtype`](macro@crate::db::Newtype) over one of these types can also be a key, and gets
+/// its value the same way as the type it wraps. The newtype must also implement `Eq`, `Hash`,
+/// `Display`, and `Deserialize`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be a model key",
     label = "expected an integer, `Uuid`, `Ulid`, or `String` key",
@@ -260,18 +272,18 @@ pub fn __stamp<T: From<Timestamp>>(now: Timestamp) -> T {
 pub trait ModelKey:
     Clone + Eq + Hash + fmt::Debug + fmt::Display + Decode + IntoExpr + Serialize + DeserializeOwned + Send + Sync + 'static
 {
-    /// Where `create` gets a new row's key, when the create doesn't set it.
+    /// Returns where `create` gets a new row's key when the create doesn't set one.
     fn source() -> KeySource<Self>;
 }
 
 /// Where `create` gets a new row's key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeySource<K> {
-    /// The database assigns it, such as an auto-incrementing integer.
+    /// The database assigns the key, such as an auto-incrementing integer.
     Database,
     /// The application generates the key, such as a new UUID.
     Generated(K),
-    /// The create must set it.
+    /// The create must set the key.
     Input,
 }
 
@@ -306,9 +318,11 @@ impl ModelKey for String {
     }
 }
 
-/// No row matched a lookup that needed one, such as `User::find_or_fail` or a query's
-/// `first_or_fail`. It responds with a 404, whose JSON message names the model, and the key when
-/// the lookup was by key. An error page says "Not Found".
+/// The error when no row matches a lookup that requires one, such as `User::find_or_fail` or a
+/// query's `first_or_fail`.
+///
+/// The error responds with a `404`. A JSON response's message names the model, and also the key
+/// when the lookup was by key. An HTML error page says "Not Found".
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, crate::exceptions::Status)]
 #[status(404)]
 pub struct ModelNotFound {

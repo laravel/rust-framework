@@ -1,5 +1,7 @@
-//! Polymorphic relations: a `#[morph_to]` field that holds one of the models a `#[morph]` enum
-//! lists, and the `#[morph_one]` and `#[morph_many]` relations back to it.
+//! Polymorphic relations.
+//!
+//! A `#[morph_to]` field holds one of the models that a `#[morph]` enum lists. The
+//! `#[morph_one]` and `#[morph_many]` relations point back to it.
 
 use std::any::{Any, TypeId, type_name};
 use std::borrow::Cow;
@@ -23,11 +25,12 @@ use super::{Column, ForeignKey, Model, ModelKey};
 use crate::Result;
 use crate::db::{AnyRow, Builder, Condition, Decode, IntoCondition, IntoExpr, Nullable, Value};
 
-/// An enum of the models that a `#[morph_to]` relation may hold, such as the posts and videos a
-/// comment belongs to. [`#[morph]`](crate::model::morph) implements it.
+/// An enum of the models that a `#[morph_to]` relation may hold, such as the posts and videos
+/// that a comment belongs to.
 ///
-/// The enum is the relation's morph map. A `MorphType` column reads only the morph names of its
-/// variants, and each variant holds a model whose key has the enum's key type.
+/// [`#[morph]`](crate::model::morph) implements this trait. The enum is the relation's morph map.
+/// A `MorphType` column only reads the morph names of the enum's variants, and each variant holds
+/// a model whose key has the enum's key type.
 pub trait Morph: Clone + fmt::Debug + Serialize + Send + Sync + Sized + 'static {
     /// The key type that every variant's model shares.
     type Key: ModelKey;
@@ -35,14 +38,14 @@ pub trait Morph: Clone + fmt::Debug + Serialize + Send + Sync + Sized + 'static 
     #[doc(hidden)]
     const __VARIANTS: &'static [&'static dyn __MorphVariant<Self>];
 
-    /// The morph name of the model this value holds, such as `post`.
+    /// Returns the morph name of the model this value holds, such as `post`.
     fn morph(&self) -> MorphType<Self>;
 
-    /// The key of the model this value holds.
+    /// Returns the key of the model this value holds.
     fn key(&self) -> &Self::Key;
 }
 
-/// Marks a `#[morph]` enum that lists the model `N`. `#[morph]` implements it.
+/// Marks a `#[morph]` enum that lists the model `N`. `#[morph]` implements this trait.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`{Self}` doesn't list `{N}`",
@@ -51,12 +54,12 @@ pub trait Morph: Clone + fmt::Debug + Serialize + Send + Sync + Sized + 'static 
 )]
 pub trait Variant<N>: From<N> {}
 
-/// The value of a polymorphic relation's type column, such as `commentable_type`: the morph name
-/// of one of the models that the `#[morph]` enum `E` lists.
+/// The value of a polymorphic relation's type column, such as `commentable_type`.
 ///
-/// A model's morph name is its struct's name in snake case, such as `blog_post` for `BlogPost`, or
-/// the one that `#[model(morph = "..")]` gives. Reading a name that no variant of `E` has fails
-/// the query, so the column never holds a model the enum doesn't list.
+/// The value is the morph name of one of the models that the `#[morph]` enum `E` lists. A model's
+/// morph name defaults to its struct's name in snake case, such as `blog_post` for `BlogPost`.
+/// `#[model(morph = "..")]` sets a different one. When a query reads a name that no variant of
+/// `E` has, the query fails, so the column never holds a model that the enum doesn't list.
 ///
 /// ```no_run
 /// # use laravel::model::{MorphTo, MorphType, model, morph};
@@ -68,6 +71,7 @@ pub trait Variant<N>: From<N> {}
 ///     .filter(Comment::commentable_type.eq(MorphType::of::<Post>()))
 ///     .get()
 ///     .await?;
+///
 /// assert!(comments.iter().all(|comment| comment.commentable_type.is::<Post>()));
 /// # Ok(()) }
 /// ```
@@ -84,7 +88,7 @@ impl<E> MorphType<E> {
         }
     }
 
-    /// The morph name of `N`.
+    /// Returns the morph type of `N`.
     #[must_use]
     pub const fn of<N: Model>() -> Self
     where
@@ -93,13 +97,13 @@ impl<E> MorphType<E> {
         Self::named(N::META.morph)
     }
 
-    /// The morph name, such as `post`.
+    /// Returns the morph name, such as `post`.
     #[must_use]
     pub const fn name(self) -> &'static str {
         self.name
     }
 
-    /// Whether this is the morph name of `N`.
+    /// Returns whether this is the morph name of `N`.
     #[must_use]
     pub fn is<N: Model>(self) -> bool
     where
@@ -110,7 +114,7 @@ impl<E> MorphType<E> {
 }
 
 impl<E: Morph> MorphType<E> {
-    /// The morph type that `name` names, if `E` lists a model with that name.
+    /// Returns the morph type for `name`, or `None` when `E` lists no model with that name.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         E::__VARIANTS
@@ -215,15 +219,16 @@ impl<E> Nullable for MorphType<E> {
     }
 }
 
-/// One `#[morph_to]` field, as the hidden marker type that `#[model]` generates for it, which
-/// carries its columns and field.
+/// One `#[morph_to]` field, as the hidden marker type that `#[model]` generates for it.
+///
+/// The marker type carries the relation's columns and field.
 #[doc(hidden)]
 pub trait MorphField: Copy + Send + Sync + 'static {
     type Parent: Model;
     type Enum: Morph;
-    /// The type column's field type: `MorphType<Enum>`, or an `Option` of it.
+    /// The type column's field type, which is `MorphType<Enum>` or an `Option` of it.
     type Type: ForeignKey<MorphType<Self::Enum>> + IntoExpr + Clone + Send + Sync + 'static;
-    /// The key column's field type: the enum's key, or an `Option` of it.
+    /// The key column's field type, which is the enum's key or an `Option` of it.
     type Id: ForeignKey<<Self::Enum as Morph>::Key> + IntoExpr + Clone + Send + Sync + 'static;
     type Slot: MorphSlot<Self::Enum>;
 
@@ -241,8 +246,8 @@ type Target<K> = (
     <<K as MorphField>::Enum as Morph>::Key,
 );
 
-/// The morph type and key of a parent's `#[morph_to]` relation, or `None` when its columns are
-/// NULL.
+/// Returns the morph type and key of a parent's `#[morph_to]` relation, or `None` when its
+/// columns are NULL.
 fn target<K: MorphField>(parent: &K::Parent) -> Option<Target<K>> {
     let morph = *K::TYPE.get(parent).key()?;
     let key = K::ID.get(parent).key()?.clone();
@@ -252,14 +257,16 @@ fn target<K: MorphField>(parent: &K::Parent) -> Option<Target<K>> {
 /// A model of one variant of a `#[morph]` enum, which loads and filters the variant's model.
 #[doc(hidden)]
 pub trait __MorphVariant<E: Morph>: Send + Sync {
-    /// The model's morph name.
+    /// Returns the model's morph name.
     fn morph_name(&self) -> &'static str;
 
-    /// The model's type.
+    /// Returns the model's type.
     fn model(&self) -> TypeId;
 
-    /// The models whose keys are `keys`, through `query`, a `RelatedQuery` of the model, as
-    /// variants of `E`, on the connection that the parents that refer to them were read from.
+    /// Loads the models whose keys are `keys` through `query`, a `RelatedQuery` of the model, and
+    /// returns them as variants of `E`.
+    ///
+    /// The query runs on the connection that the parents referring to the models were read from.
     fn load<'a>(
         &'a self,
         keys: Vec<E::Key>,
@@ -268,8 +275,8 @@ pub trait __MorphVariant<E: Morph>: Send + Sync {
         location: &'static Location<'static>,
     ) -> BoxFuture<'a, Result<Vec<E>>>;
 
-    /// Load the relations of `query` into the related models that hold this variant and don't
-    /// hold them yet.
+    /// Loads the relations of `query` into the related models that hold this variant and don't
+    /// hold those relations yet.
     fn load_missing<'a>(
         &'a self,
         related: Vec<&'a mut E>,
@@ -277,10 +284,12 @@ pub trait __MorphVariant<E: Morph>: Send + Sync {
         location: &'static Location<'static>,
     ) -> BoxFuture<'a, Result<()>>;
 
-    /// One query that loads what `earlier` and `later` load, both `RelatedQuery`s of the model.
+    /// Merges `earlier` and `later`, both `RelatedQuery`s of the model, into one query that loads
+    /// what both of them load.
     fn merge(&self, earlier: &(dyn Any + Send + Sync), later: &(dyn Any + Send + Sync)) -> Arc<dyn Any + Send + Sync>;
 
-    /// Whether a row of `parent_table` refers to a row of this model, through `id_column`.
+    /// Returns the condition that a row of `parent_table` refers to a row of this model through
+    /// `id_column`.
     fn exists(&self, parent_table: &'static str, id_column: crate::db::Expr) -> Condition;
 }
 
@@ -363,13 +372,14 @@ impl<E: Morph, N: Model<Key = E::Key>> __MorphVariant<E> for __Variant<E, N> {
     }
 }
 
-/// Whether a row's `#[morph_to]` relation `K` refers to an `N` that `query` returns.
+/// Returns the condition that a row's `#[morph_to]` relation `K` refers to an `N` that `query`
+/// returns.
 fn exists_of<K: MorphField, N: Model>(query: Builder<N>) -> Condition {
     K::TYPE.expr().eq(N::META.morph) & refers_to::<K, N>(query)
 }
 
-/// Whether a row's `#[morph_to]` relation `K` holds the key of a row that `query` returns, of
-/// whichever type.
+/// Returns the condition that a row's `#[morph_to]` relation `K` holds the key of a row that
+/// `query` returns, whatever the row's type.
 fn refers_to<K: MorphField, N: Model>(query: Builder<N>) -> Condition {
     correlated(
         query,
@@ -379,15 +389,18 @@ fn refers_to<K: MorphField, N: Model>(query: Builder<N>) -> Condition {
     )
 }
 
-/// A model that a `#[morph_to]` relation refers to, such as the post or video a comment belongs to.
-/// Declare it with `#[morph_to]`, as `MorphTo<Commentable>` with a [`#[morph]`](crate::model::morph)
-/// enum, or `MorphTo<Option<Commentable>>` when the relation's columns are nullable.
+/// A model that a `#[morph_to]` relation refers to, such as the post or video that a comment
+/// belongs to.
 ///
-/// It holds the enum once `with` or `load` loads it, and derefs to it. Dereferencing it before
-/// then panics, and [`try_loaded`](Self::try_loaded) returns `None` instead. Loading a
-/// `MorphTo<Commentable>` fails when the row it refers to is gone.
+/// Declare it with `#[morph_to]`, as `MorphTo<Commentable>` with a
+/// [`#[morph]`](crate::model::morph) enum. When the relation's columns are nullable, use
+/// `MorphTo<Option<Commentable>>`.
 ///
-/// The relation refers to one row, so `with_count` doesn't take it. Filter with `has` instead:
+/// The field holds the enum once `with` or `load` loads it, and derefs to it. Dereferencing the
+/// field before then panics, while [`try_loaded`](Self::try_loaded) returns `None`. Loading a
+/// `MorphTo<Commentable>` fails when the row it refers to no longer exists.
+///
+/// The relation refers to one row, so `with_count` doesn't accept it. Filter with `has` instead:
 ///
 /// ```compile_fail
 /// # use laravel::model::{MorphTo, MorphType, model, morph};
@@ -410,12 +423,12 @@ impl<T> MorphTo<T> {
         Self { value: None, relation }
     }
 
-    /// The loaded value, or `None` when the relation isn't loaded.
+    /// Returns the loaded value, or `None` when the relation isn't loaded.
     pub fn try_loaded(&self) -> Option<&T> {
         self.value.as_deref()
     }
 
-    /// Whether the relation is loaded.
+    /// Returns whether the relation is loaded.
     pub const fn is_loaded(&self) -> bool {
         self.value.is_some()
     }
@@ -452,6 +465,7 @@ impl<T> MorphTo<T> {
 /// Reads the loaded value.
 ///
 /// # Panics
+///
 /// Panics when the relation isn't loaded, with a message that names the `with` call that loads it.
 impl<T> Deref for MorphTo<T> {
     type Target = T;
@@ -465,10 +479,11 @@ impl<T> Deref for MorphTo<T> {
     }
 }
 
-/// Changes the loaded value, such as loading its own relations.
+/// Gives mutable access to the loaded value, such as to load its own relations.
 ///
 /// # Panics
-/// Panics when the relation isn't loaded, as reading it does.
+///
+/// Panics when the relation isn't loaded, the same way reading the relation does.
 impl<T> DerefMut for MorphTo<T> {
     #[track_caller]
     fn deref_mut(&mut self) -> &mut T {
@@ -509,17 +524,19 @@ impl<T: fmt::Debug> fmt::Debug for MorphTo<T> {
     }
 }
 
-/// Where loading a `#[morph_to]` relation puts the model it found: `MorphTo<E>` or
-/// `MorphTo<Option<E>>`.
+/// A `#[morph_to]` field type, `MorphTo<E>` or `MorphTo<Option<E>>`, which loading the relation
+/// fills with the model it found.
 #[doc(hidden)]
 pub trait MorphSlot<E>: Send + Sync + 'static {
-    /// Hold `value`, the model the relation found, or `None` when it found none.
+    /// Fills the field with `value`, the model the relation found, or `None` when it found none.
     ///
     /// # Errors
-    /// Fails when a relation that always has a row found none.
+    ///
+    /// Returns an error when a relation that must have a row found none.
     fn fill(&mut self, value: Option<E>, relation: &'static str) -> Result<()>;
 
-    /// The model the field holds, or `None` when the relation isn't loaded or holds none.
+    /// Returns the model the field holds, or `None` when the relation isn't loaded or holds no
+    /// model.
     fn loaded_mut(&mut self) -> Option<&mut E>;
 
     fn is_loaded(&self) -> bool;
@@ -561,8 +578,9 @@ impl<E: Morph> MorphSlot<E> for MorphTo<Option<E>> {
     }
 }
 
-/// What a `#[morph_to]` relation method returns, such as `comment.commentable()`: the model that
-/// the relation refers to, which [`first`](Self::first) reads.
+/// The query that a `#[morph_to]` relation method returns, such as `comment.commentable()`.
+///
+/// Call [`first`](Self::first) to read the model that the relation refers to.
 #[must_use = "a relation query does nothing until it's awaited"]
 pub struct MorphQuery<K: MorphField> {
     target: Option<Target<K>>,
@@ -578,11 +596,13 @@ impl<K: MorphField> MorphQuery<K> {
         }
     }
 
-    /// The model the relation refers to, or `None` when the row is gone or the relation's columns
-    /// are NULL.
+    /// Returns the model the relation refers to, or `None` when the row no longer exists or the
+    /// relation's columns are NULL.
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or mapping errors.
+    ///
+    /// Returns an error when the connection can't be resolved, the query fails, or a row
+    /// can't be read into the model.
     #[track_caller]
     pub fn first(self) -> impl Future<Output = Result<Option<K::Enum>>> + Send {
         let location = Location::caller();
@@ -602,7 +622,7 @@ impl<K: MorphField> MorphQuery<K> {
     }
 }
 
-/// The model of `E` that `morph` and `key` name, for a `#[morph]` enum's `find`.
+/// Finds the model of `E` that `morph` and `key` name, for a `#[morph]` enum's `find`.
 #[doc(hidden)]
 #[track_caller]
 pub fn __find<E: Morph>(morph: MorphType<E>, key: E::Key) -> impl Future<Output = Result<Option<E>>> + Send {
@@ -624,9 +644,11 @@ fn variant<E: Morph>(name: &str) -> Option<&'static dyn __MorphVariant<E>> {
         .find(|variant| variant.morph_name() == name)
 }
 
-/// What a `#[morph_to]` relation method used as a value does, such as `Comment::commentable`, in
-/// `with` and `has`, and with the methods of this trait: load it with each model's own relations,
-/// and filter by the model it refers to.
+/// The methods of a `#[morph_to]` relation method used as a value, such as
+/// `Comment::commentable`.
+///
+/// Pass the relation to `with` and `has`, or call this trait's methods to load each variant's own
+/// relations and to filter by the model the relation refers to:
 ///
 /// ```no_run
 /// # use laravel::model::{BelongsTo, MorphMany, MorphRelation, MorphTo, MorphType, model, morph};
@@ -646,14 +668,16 @@ fn variant<E: Morph>(name: &str) -> Option<&'static dyn __MorphVariant<E>> {
 /// # Ok(()) }
 /// ```
 ///
-/// `laravel::prelude` brings the trait into scope.
+/// The `laravel::prelude` module brings the trait into scope.
 pub trait MorphRelation<M: Model>: Copy + Send + Sync + 'static {
     #[doc(hidden)]
     type Field: MorphField<Parent = M>;
 
-    /// Load this relation and, into each model of the variant that holds an `N`, `relations`: one
-    /// relation of `N`, or a tuple of them, such as `Post::user` or `(Post::user, Post::tags)`.
-    /// Chain calls for other variants.
+    /// Loads this relation, and loads `relations` into each model of the variant that holds an
+    /// `N`.
+    ///
+    /// The `relations` are one relation of `N` or a tuple of them, such as `Post::user` or
+    /// `(Post::user, Post::tags)`. Chain calls to load relations for other variants.
     fn morph_with<N, R>(self, relations: R) -> MorphEager<Self::Field>
     where
         N: Model,
@@ -663,7 +687,7 @@ pub trait MorphRelation<M: Model>: Copy + Send + Sync + 'static {
         MorphEager::new().morph_with(relations)
     }
 
-    /// Load this relation with clauses for the query of the variant that holds an `N`, such as
+    /// Loads this relation with clauses for the query of the variant that holds an `N`, such as
     /// `Comment::commentable.query::<Post>(|posts| posts.with(Post::user))`.
     fn query<N>(self, clauses: impl FnOnce(Builder<N>) -> Builder<N>) -> MorphEager<Self::Field>
     where
@@ -673,9 +697,11 @@ pub trait MorphRelation<M: Model>: Copy + Send + Sync + 'static {
         MorphEager::new().query(clauses)
     }
 
-    /// This relation when it refers to an `N`, which `has`, `has_where`, `doesnt_have`, and
-    /// `doesnt_have_where` take. `doesnt_have` keeps the rows that refer to an `N` that's gone, as
-    /// `whereDoesntHaveMorph` does, not the rows that refer to another model.
+    /// Returns this relation narrowed to an `N`, which `has`, `has_where`, `doesnt_have`, and
+    /// `doesnt_have_where` accept.
+    ///
+    /// `doesnt_have` keeps the rows whose type column names `N` and whose `N` no longer exists. It
+    /// doesn't keep the rows that refer to another model.
     fn of<N>(self) -> MorphOf<Self::Field, N>
     where
         N: Model,
@@ -684,8 +710,8 @@ pub trait MorphRelation<M: Model>: Copy + Send + Sync + 'static {
         MorphOf(PhantomData)
     }
 
-    /// The condition that the relation refers to `model`: its type column holds the model's morph
-    /// name and its key column holds the model's key.
+    /// Returns the condition that the relation refers to `model`, which means its type column
+    /// holds the model's morph name and its key column holds the model's key.
     fn is<N>(self, model: &N) -> Condition
     where
         N: Model,
@@ -695,7 +721,8 @@ pub trait MorphRelation<M: Model>: Copy + Send + Sync + 'static {
         field & Self::Field::ID.expr().eq(N::META.key.get(model).clone())
     }
 
-    /// The condition that the relation refers to a row that exists, of any of the enum's models.
+    /// Returns the condition that the relation refers to an existing row of any of the enum's
+    /// models.
     fn exists(self) -> Condition {
         exists_any::<Self::Field>()
     }
@@ -720,9 +747,10 @@ fn exists_any<K: MorphField>() -> Condition {
         .unwrap_or_else(Condition::never)
 }
 
-/// A `#[morph_to]` relation when it refers to an `N`, such as `Comment::commentable.of::<Post>()`,
-/// which `has`, `has_where`, `doesnt_have`, and `doesnt_have_where` take. `doesnt_have` keeps the
-/// rows whose type column names `N` and whose `N` is gone.
+/// A `#[morph_to]` relation narrowed to an `N`, such as `Comment::commentable.of::<Post>()`.
+///
+/// `has`, `has_where`, `doesnt_have`, and `doesnt_have_where` accept it. `doesnt_have` keeps the
+/// rows whose type column names `N` and whose `N` no longer exists.
 pub struct MorphOf<K, N>(PhantomData<fn() -> (K, N)>);
 
 impl<K, N> Clone for MorphOf<K, N> {
@@ -734,13 +762,13 @@ impl<K, N> Clone for MorphOf<K, N> {
 impl<K, N> Copy for MorphOf<K, N> {}
 
 impl<K: MorphField, N: Model> MorphOf<K, N> {
-    /// The condition that the relation refers to an `N` that exists.
+    /// Returns the condition that the relation refers to an existing `N`.
     #[must_use]
     pub fn exists(self) -> Condition {
         exists_of::<K, N>(__query::<N>())
     }
 
-    /// The condition that the relation refers to an `N` that meets `condition`.
+    /// Returns the condition that the relation refers to an `N` that meets `condition`.
     #[must_use]
     pub fn exists_where(self, condition: impl IntoCondition) -> Condition {
         exists_of::<K, N>(__query::<N>().filter(condition))
@@ -759,8 +787,8 @@ where
         exists_of::<K, N>(__query::<N>().filter(condition))
     }
 
-    /// As `whereDoesntHaveMorph`, the rows that refer to an `N` that's gone or doesn't meet
-    /// `condition`, not the rows that refer to another type.
+    /// Returns the condition for rows that refer to an `N` that no longer exists or doesn't meet
+    /// `condition`. Rows that refer to another type don't match.
     fn __missing(self, condition: Option<Condition>) -> Condition {
         K::TYPE.expr().eq(N::META.morph) & !refers_to::<K, N>(__query::<N>().filter(condition))
     }
@@ -773,18 +801,20 @@ impl<K: MorphField> __RelationMethod<K::Parent> for MorphQuery<K> {
         MorphEager::<K>::new().__with(query)
     }
 
-    /// `has_where` and `doesnt_have_where` require a related model, so only `has` and
-    /// `doesnt_have` reach this, with no condition.
+    /// Returns the condition that the relation refers to an existing row. Only `has` and
+    /// `doesnt_have` call it, with no condition, because `has_where` and `doesnt_have_where`
+    /// require a related model.
     fn __exists<F: 'static>(_condition: Option<Condition>) -> Condition {
         exists_any::<K>()
     }
 }
 
 /// A `#[morph_to]` relation to load, with clauses and relations for the queries of its variants.
+///
 /// Build one with [`MorphRelation::morph_with`] or [`MorphRelation::query`].
 #[must_use = "an eager load does nothing until a query takes it"]
 pub struct MorphEager<K: MorphField> {
-    /// Each variant's `RelatedQuery`, by the variant's model.
+    /// Each variant's `RelatedQuery`, keyed by the variant's model.
     variants: Vec<(TypeId, Arc<dyn Any + Send + Sync>)>,
     field: PhantomData<fn() -> K>,
 }
@@ -797,7 +827,7 @@ impl<K: MorphField> MorphEager<K> {
         }
     }
 
-    /// Also load `relations` into each model of the variant that holds an `N`.
+    /// Also loads `relations` into each model of the variant that holds an `N`.
     #[track_caller]
     pub fn morph_with<N, R>(self, relations: R) -> Self
     where
@@ -811,7 +841,7 @@ impl<K: MorphField> MorphEager<K> {
         })
     }
 
-    /// Add clauses to the query of the variant that holds an `N`.
+    /// Adds clauses to the query of the variant that holds an `N`.
     pub fn query<N>(self, clauses: impl FnOnce(Builder<N>) -> Builder<N>) -> Self
     where
         N: Model,
@@ -828,7 +858,7 @@ impl<K: MorphField> MorphEager<K> {
         self
     }
 
-    /// Add `query`, the `RelatedQuery` of `model`, merged into an earlier query of the model.
+    /// Adds `query`, the `RelatedQuery` of `model`, merging it into an earlier query of the model.
     fn add(&mut self, model: TypeId, query: Arc<dyn Any + Send + Sync>) {
         match self.variants.iter_mut().find(|(id, _)| *id == model) {
             Some((_, earlier)) => *earlier = Self::variant_of(model).merge(&**earlier, &*query),
@@ -851,7 +881,8 @@ impl<K: MorphField> MorphEager<K> {
             .map(|(_, query)| &**query)
     }
 
-    /// Load the relation into `parents`: one query for each variant that a parent refers to.
+    /// Loads the relation into `parents`, with one query for each variant that a parent refers
+    /// to.
     async fn load_into(&self, parents: &mut [&mut K::Parent], location: &'static Location<'static>) -> Result<()> {
         let mut keys: HashMap<&'static str, Vec<<K::Enum as Morph>::Key>> = HashMap::new();
         let mut seen = HashSet::new();
@@ -944,7 +975,7 @@ impl<K: MorphField> Loader<K::Parent> for MorphEager<K> {
     }
 }
 
-/// A model that a `#[morph_to]` relation's setter takes, such as `&post` in
+/// A model that a `#[morph_to]` relation's setter accepts, such as `&post` in
 /// `create!(Comment { commentable: &post, .. })`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't a model that `{E}` lists",
@@ -962,9 +993,11 @@ impl<E: Morph + Variant<N>, N: Model> IntoMorph<E> for &N {
     }
 }
 
-/// What a `#[morph_to]` relation's setter of a create builder takes: a reference to a model the
-/// `#[morph]` enum lists, a create builder of one, which is created first, or a factory of one,
-/// as in `create!(Comment { commentable: Post::factory(), .. })`.
+/// A value that a create builder's `#[morph_to]` setter accepts.
+///
+/// The value is a reference to a model that the `#[morph]` enum lists, a create builder for one,
+/// or a factory for one, as in `create!(Comment { commentable: Post::factory(), .. })`. The create
+/// creates a parent from a builder or a factory first.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't a model that `{E}` lists",
     label = "expected a reference to a model of the `#[morph]` enum, a create builder of one, or a factory of one",
@@ -975,8 +1008,8 @@ pub trait IntoMorphParent<E: Morph>: Send {
     fn __morph_parent(self) -> MorphParent<E>;
 }
 
-/// The model of a `#[morph_to]` relation that a create sets: a model, or the future that creates
-/// one, with its morph name.
+/// The model of a `#[morph_to]` relation that a create sets, which is either a model or the future
+/// that creates one, with its morph name.
 #[doc(hidden)]
 pub enum MorphParent<E: Morph> {
     Model(E),
@@ -993,7 +1026,7 @@ impl<E: Morph> fmt::Debug for MorphParent<E> {
 }
 
 impl<E: Morph> MorphParent<E> {
-    /// The parent of a `#[belongs_to]` relation, as one of `E`'s models.
+    /// Converts the parent of a `#[belongs_to]` relation into one of `E`'s models.
     pub fn __of<N: Model>(parent: super::Parent<N>) -> Self
     where
         E: Variant<N>,
@@ -1025,9 +1058,11 @@ impl<E: Morph + Variant<N>, N: Model> IntoMorphParent<E> for super::Factory<N> {
     }
 }
 
-/// The type and key columns of a `#[morph_to]` relation of `N`, which `#[morph_one]` and
-/// `#[morph_many]` on `P` read from the relation's method, such as `Comment::commentable`, with
-/// the function that holds a `P` in the relation's field.
+/// The type and key columns of a `#[morph_to]` relation of `N`, with the function that puts a `P`
+/// into the relation's field.
+///
+/// `#[morph_one]` and `#[morph_many]` on `P` read these columns from the relation's method, such
+/// as `Comment::commentable`.
 #[doc(hidden)]
 pub struct MorphPair<N, P, E, T, F> {
     pub type_column: Column<N, T>,
@@ -1077,8 +1112,8 @@ type PairOf<N, P, R> = MorphPair<
     <FieldOf<N, R> as MorphField>::Id,
 >;
 
-/// The columns of `relation`, a `#[morph_to]` relation method of `N` whose enum lists `P`, as
-/// `#[morph_many(Comment::commentable)]` on `P` names it.
+/// Returns the columns of `relation`, a `#[morph_to]` relation method of `N` whose enum lists
+/// `P`, as `#[morph_many(Comment::commentable)]` on `P` names it.
 #[doc(hidden)]
 pub const fn __morph_pair<N, P, R>(relation: R) -> PairOf<N, P, R>
 where
@@ -1096,7 +1131,7 @@ where
     }
 }
 
-/// Hold `parent` in the `#[morph_to]` field `K` of `child`.
+/// Puts `parent` into the `#[morph_to]` field `K` of `child`.
 fn hold<K: MorphField, P>(child: &mut K::Parent, parent: P) -> Result<()>
 where
     K::Enum: Variant<P>,
@@ -1104,7 +1139,7 @@ where
     K::field(child).fill(Some(parent.into()), K::NAME)
 }
 
-/// Put the morph name of `P` into the type column of a row of `N`, as the column's type.
+/// Puts the morph name of `P` into the type column of a row of `N`, as the column's type.
 pub(super) fn fill_morph<P, N, E, T>(entries: &mut super::Entries<N>, column: &'static str)
 where
     P: Model,
@@ -1115,7 +1150,8 @@ where
     entries.put(column, T::__from_key(MorphType::<E>::named(P::META.morph)));
 }
 
-/// What a create or an update sets for a `#[morph_to]` relation: the type and key of `value`.
+/// Returns the type and key of `value`, which a create or an update sets for a `#[morph_to]`
+/// relation.
 pub(super) fn columns<K: MorphField>(value: &K::Enum) -> (K::Type, K::Id) {
     (
         K::Type::__from_key(Morph::morph(value)),
@@ -1123,16 +1159,17 @@ pub(super) fn columns<K: MorphField>(value: &K::Enum) -> (K::Type, K::Id) {
     )
 }
 
-/// The key of `model`, for a `#[morph]` enum's `key`.
+/// Returns the key of `model`, for a `#[morph]` enum's `key`.
 #[doc(hidden)]
 pub fn __key<M: Model>(model: &M) -> &M::Key {
     M::META.key.get(model)
 }
 
-/// Fail to compile when two of a `#[morph]` enum's models share a morph name, which its type column
-/// couldn't tell apart.
+/// Fails to compile when two of a `#[morph]` enum's models share a morph name, because the type
+/// column couldn't tell them apart.
 ///
 /// # Panics
+///
 /// Panics, at compile time, when two of `names` are equal.
 #[doc(hidden)]
 pub const fn __distinct_morphs(names: &[&str]) {
@@ -1211,8 +1248,10 @@ impl<N, P, E, T, F> fmt::Debug for MorphPair<N, P, E, T, F> {
 }
 
 /// The type and key of the model that a join table's row links, such as a `taggables` row's
-/// `taggable_type` and `taggable_id`. A [`#[join_row]`](crate::model::join_row) field of this type
-/// names the pair that `#[morph_to_many]` and `#[morphed_by_many]` relations read:
+/// `taggable_type` and `taggable_id`.
+///
+/// A [`#[join_row]`](crate::model::join_row) field of this type names the pair of columns that
+/// `#[morph_to_many]` and `#[morphed_by_many]` relations read:
 ///
 /// ```no_run
 /// use laravel::model::{MorphKey, MorphToMany, MorphType, MorphedByMany, join_row, model, morph};
@@ -1253,26 +1292,27 @@ impl<N, P, E, T, F> fmt::Debug for MorphPair<N, P, E, T, F> {
 /// ```
 ///
 /// The field reads the columns named after it, such as `taggable_type` and `taggable_id`. The
-/// relations write both, so `joined!` and the values builder have no setter for it.
+/// relations write both columns themselves, so `joined!` and the values builder have no setter
+/// for the field.
 pub struct MorphKey<E: Morph> {
     morph: MorphType<E>,
     key: E::Key,
 }
 
 impl<E: Morph> MorphKey<E> {
-    /// The morph name of the model the row links, such as `post`.
+    /// Returns the morph name of the model the row links, such as `post`.
     #[must_use]
     pub const fn morph(&self) -> MorphType<E> {
         self.morph
     }
 
-    /// The key of the model the row links.
+    /// Returns the key of the model the row links.
     #[must_use]
     pub const fn key(&self) -> &E::Key {
         &self.key
     }
 
-    /// Read the pair from the columns that a query selected as `type_column` and `id_column`.
+    /// Reads the pair from the columns that a query selected as `type_column` and `id_column`.
     #[doc(hidden)]
     pub fn __decode(row: &AnyRow, type_column: &str, id_column: &str) -> Result<Self> {
         Ok(Self {
@@ -1307,7 +1347,7 @@ impl<E: Morph> fmt::Debug for MorphKey<E> {
     }
 }
 
-/// The pair as `{"type": "post", "id": 1}`.
+/// The pair's serialized form, such as `{"type": "post", "id": 1}`.
 #[derive(Serialize, Deserialize)]
 #[serde(bound(
     serialize = "T: Serialize, K: Serialize",
@@ -1337,7 +1377,9 @@ impl<'de, E: Morph> Deserialize<'de> for MorphKey<E> {
 }
 
 /// One [`MorphKey`] field of a join row, as the hidden marker type that `#[join_row]` generates
-/// for it, which carries the join table and the pair's columns.
+/// for it.
+///
+/// The marker type carries the join table and the pair's columns.
 #[doc(hidden)]
 pub trait JoinMorphField: 'static {
     type Row: JoinRow;
@@ -1347,7 +1389,9 @@ pub trait JoinMorphField: 'static {
 }
 
 /// A join row's [`MorphKey`] field used as a value, such as `Tagging::taggable`, which
-/// `#[morph_to_many]` and `#[morphed_by_many]` name. `#[join_row]` adds it.
+/// `#[morph_to_many]` and `#[morphed_by_many]` name.
+///
+/// `#[join_row]` adds this value for each `MorphKey` field.
 pub struct JoinMorphColumns<K>(PhantomData<fn() -> K>);
 
 impl<K> JoinMorphColumns<K> {

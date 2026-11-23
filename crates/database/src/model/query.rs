@@ -1,4 +1,4 @@
-//! Queries that return models: the terminal methods of `Builder<M>`.
+//! Queries that return models, through the methods of `Builder<M>` that run the query.
 
 use std::borrow::Borrow;
 use std::panic::Location;
@@ -16,7 +16,7 @@ use crate::db::{Builder, ColumnName, Condition, Decode, ExprKind, IntoExpr, col}
 use crate::db::{On, Source, read};
 use crate::pagination::{CursorPaginator, Paginate, Paginator, SimplePaginator};
 
-/// A query of `M`.
+/// Returns a new query of `M` on the model's connection.
 #[doc(hidden)]
 pub fn __query<M: Model>() -> Builder<M> {
     let mut query = Builder::new(on::<M>(), Source::from(M::META.table));
@@ -25,7 +25,7 @@ pub fn __query<M: Model>() -> Builder<M> {
     query
 }
 
-/// The connection that queries of `M` run on.
+/// Returns the connection that queries of `M` run on.
 pub(crate) fn on<M: Model>() -> On {
     match M::META.connection {
         Some(name) => On::Named(name.to_owned()),
@@ -33,9 +33,11 @@ pub(crate) fn on<M: Model>() -> On {
     }
 }
 
-/// The connection a model was read from, as Laravel Classic models remember theirs, so its writes
-/// and the queries of its relations run there too. `#[model]` adds it to the struct as a hidden
-/// field. It takes no part in comparing, ordering, or hashing models.
+/// The connection a model was read from.
+///
+/// The model's writes and the queries of its relations run on the same connection. `#[model]`
+/// adds this value to the struct as a hidden field. It takes no part in comparing, ordering, or
+/// hashing models.
 #[doc(hidden)]
 #[derive(Clone, Debug, Default)]
 pub struct __Connection(Option<Arc<str>>);
@@ -46,14 +48,17 @@ impl __Connection {
         Self(Some(Arc::clone(name)))
     }
 
-    /// The name of the connection the model was read from, if it was read from a named one.
+    /// Returns the name of the connection the model was read from, or `None` when the model came
+    /// from the default connection.
     #[doc(hidden)]
     pub fn name(&self) -> Option<&str> {
         self.0.as_deref()
     }
 
-    /// `query`, of the models related to a model read from this connection, on this connection,
-    /// unless the query names its own, as a related model's `#[model(connection)]` does.
+    /// Moves `query`, a query of a related model, onto this connection.
+    ///
+    /// A query that names its own connection, as a related model's `#[model(connection)]` does,
+    /// keeps it.
     pub(crate) fn relate<N>(&self, mut query: Builder<N>) -> Builder<N> {
         if let (Some(name), On::Default) = (&self.0, &query.on) {
             query.on = On::Named(name.to_string());
@@ -62,8 +67,8 @@ impl __Connection {
     }
 }
 
-/// Whether `model` and `other` are the same row: they have the same key, and their writes go to
-/// the same connection.
+/// Returns whether `model` and `other` are the same row, which means they have the same key and
+/// their writes go to the same connection.
 #[doc(hidden)]
 pub fn __is<M: Model>(model: &M, other: &M) -> bool {
     let connection = |model: &M| model.__connection().name().or(M::META.connection).map(str::to_owned);
@@ -101,15 +106,16 @@ impl std::hash::Hash for __Connection {
     fn hash<H: std::hash::Hasher>(&self, _state: &mut H) {}
 }
 
-/// `M`'s table as a `db::table` query, on `M`'s connection and with its timestamps, for writes of
-/// rows that aren't read back as models.
+/// Returns a `db::table` query of `M`'s table, on `M`'s connection and with its timestamps, for
+/// writes of rows that aren't read back as models.
 pub(crate) fn table_of<M: Model>() -> Builder {
     let mut table = __query::<M>().retyped::<()>();
     table.timestamps = Timestamps::of::<M>();
     table
 }
 
-/// A query of `M` on the connection `model` was read from, for the model's own writes and reloads.
+/// Returns a query of `M` on the connection that `model` was read from, for the model's own writes
+/// and reloads.
 pub fn query_of<M: Model>(model: &M) -> Builder<M> {
     let mut query = __query::<M>();
     if let Some(name) = &model.__connection().0 {
@@ -118,7 +124,7 @@ pub fn query_of<M: Model>(model: &M) -> Builder<M> {
     query
 }
 
-/// `models` with the relations of `loaders` loaded.
+/// Loads the relations of `loaders` into `models`.
 async fn loaded<M>(
     loaders: Vec<Arc<dyn Loader<M>>>,
     mut models: Vec<M>,
@@ -128,9 +134,11 @@ async fn loaded<M>(
     Ok(models)
 }
 
-/// Select each column of another table that `query` orders by, such as `authors.name`, under an
-/// alias such as `authors_name`, and order by the alias, so each row holds the column for the
-/// cursor beside the model's own columns, which may share its name.
+/// Selects each column of another table that `query` orders by under an alias, and orders by the
+/// alias instead.
+///
+/// For example, `authors.name` becomes `authors_name`. Each row then holds the column for the
+/// cursor beside the model's own columns, even when one of them has the same name.
 fn select_joined_orders<M: Model>(query: &mut Builder<M>) {
     for order in &mut query.select.order_by {
         let ExprKind::Column(column) = &order.expr.0 else {
@@ -148,14 +156,14 @@ fn select_joined_orders<M: Model>(query: &mut Builder<M>) {
     }
 }
 
-/// The condition that matches the row with `key`.
+/// Returns the condition that matches the row with `key`.
 pub fn key_is<M: Model>(key: impl IntoExpr) -> Condition {
     M::META.key.expr().eq(key)
 }
 
-/// Methods that map rows into the query's model.
+/// Methods that run the query and read its rows into the query's model.
 impl<M: Model> Builder<M> {
-    /// Run the query and return every matching model.
+    /// Runs the query and returns every matching model.
     ///
     /// ```no_run
     /// # use laravel::model::model;
@@ -166,7 +174,9 @@ impl<M: Model> Builder<M> {
     /// ```
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or mapping errors.
+    ///
+    /// Returns an error when the connection can't be resolved, the query fails, or a row
+    /// can't be read into the model.
     #[track_caller]
     pub fn get(&self) -> impl Future<Output = Result<Vec<M>>> + Send + use<M> {
         let location = self.call_site();
@@ -183,9 +193,11 @@ impl<M: Model> Builder<M> {
         }
     }
 
-    /// Count the matching models, then fetch the requested page of `per_page` models, with the query's
-    /// relations loaded. The page comes from the current request's `page` query parameter, and a
-    /// page size of 0 is 1. When the page is past the last match, it runs only the count.
+    /// Counts the matching models, then fetches the requested page of `per_page` models with the
+    /// query's relations loaded.
+    ///
+    /// The page number comes from the current request's `page` query parameter. A `per_page` of 0
+    /// counts as 1. When the page is past the last match, the method only runs the count.
     ///
     /// ```no_run
     /// # use laravel::model::model;
@@ -196,29 +208,38 @@ impl<M: Model> Builder<M> {
     /// ```
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or mapping errors.
+    ///
+    /// Returns an error when the connection can't be resolved, the query fails, or a row
+    /// can't be read into the model.
     #[track_caller]
     pub fn paginate(&self, per_page: u64) -> Paginate<Paginator<M>> {
         let query = self.clone().called_at(self.call_site());
         crate::pagination::paginate(query, per_page, |page| Box::pin(page.get()))
     }
 
-    /// Fetch the requested page of `per_page` models, with the query's relations loaded, without
-    /// counting every matching model. It fetches one model more than the page holds, to learn
-    /// whether another page follows.
+    /// Fetches the requested page of `per_page` models with the query's relations loaded, without
+    /// counting every matching model.
+    ///
+    /// The method fetches one more model than the page holds, to learn whether another page
+    /// follows.
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or mapping errors.
+    ///
+    /// Returns an error when the connection can't be resolved, the query fails, or a row
+    /// can't be read into the model.
     #[track_caller]
     pub fn simple_paginate(&self, per_page: u64) -> Paginate<SimplePaginator<M>> {
         let query = self.clone().called_at(self.call_site());
         crate::pagination::simple_paginate(query, per_page, |page| Box::pin(page.get()))
     }
 
-    /// Fetch the page of `per_page` models after the current request's `cursor` query parameter,
-    /// with the query's relations loaded. A page's cursor holds the ordered columns' values of its
-    /// last model, so the next page starts after it. A query with no `order_by` is ordered by the
-    /// model's key. See [`Builder::cursor_paginate`](crate::db::Builder::cursor_paginate).
+    /// Fetches the page of `per_page` models that follows the current request's `cursor` query
+    /// parameter, with the query's relations loaded.
+    ///
+    /// A page's cursor holds the values of the ordered columns for the page's last model, so the
+    /// next page starts after that model. A query without `order_by` orders by the model's key.
+    /// [`Builder::cursor_paginate`](crate::db::Builder::cursor_paginate) describes the cursor in
+    /// more detail.
     ///
     /// ```no_run
     /// # use laravel::model::model;
@@ -234,12 +255,19 @@ impl<M: Model> Builder<M> {
     /// ```
     ///
     /// # Errors
-    /// Fails before running a query when the query has a `union`, or orders by a column of an
-    /// `Option` type, by an expression that isn't a column or a select alias, or by two columns
-    /// that a row holds under one name, such as `posts.id` and `users.id`. Fails after the query
-    /// when a row lacks an ordered column, such as a joined table's column that the query doesn't
-    /// select, or holds NULL in one. Also fails when the connection can't be resolved, or on query
-    /// or mapping errors.
+    ///
+    /// Returns an error before running any query in these cases:
+    ///
+    /// - The query has a `union`.
+    /// - The query orders by a column of an `Option` type.
+    /// - The query orders by an expression that isn't a column or a select alias.
+    /// - The query orders by two columns that a row holds under one name, such as `posts.id` and
+    ///   `users.id`.
+    ///
+    /// After the query runs, it returns an error when a row lacks an ordered column or holds NULL
+    /// in one. For example, a row lacks a joined table's column when the query doesn't select it.
+    /// It also returns an error when the connection can't be resolved, the query fails, or a row
+    /// can't be read into the model.
     #[track_caller]
     pub fn cursor_paginate(&self, per_page: u64) -> Paginate<CursorPaginator<M>> {
         let location = self.call_site();
@@ -266,10 +294,12 @@ impl<M: Model> Builder<M> {
         )
     }
 
-    /// The first matching model, or `None` when no row matches.
+    /// Returns the first matching model, or `None` when no row matches.
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or mapping errors.
+    ///
+    /// Returns an error when the connection can't be resolved, the query fails, or a row
+    /// can't be read into the model.
     #[track_caller]
     pub fn first(&self) -> impl Future<Output = Result<Option<M>>> + Send + use<M> {
         let location = self.call_site();
@@ -285,7 +315,7 @@ impl<M: Model> Builder<M> {
         }
     }
 
-    /// The first matching model.
+    /// Returns the first matching model, or an error when no row matches.
     ///
     /// ```no_run
     /// # use laravel::model::model;
@@ -296,8 +326,10 @@ impl<M: Model> Builder<M> {
     /// ```
     ///
     /// # Errors
-    /// Fails with [`ModelNotFound`], a 404, when no row matches. Also fails when the connection
-    /// can't be resolved, or on query or mapping errors.
+    ///
+    /// Returns [`ModelNotFound`], which responds with a `404`, when no row matches. It also returns
+    /// an error when the connection can't be resolved, the query fails, or a row can't be read into
+    /// the model.
     #[track_caller]
     pub fn first_or_fail(&self) -> impl Future<Output = Result<M>> + Send + use<M> {
         let location = self.call_site();
@@ -309,7 +341,7 @@ impl<M: Model> Builder<M> {
         }
     }
 
-    /// The model whose key is `key`, or `None`.
+    /// Returns the model whose key is `key`, or `None` when no row has the key.
     ///
     /// ```no_run
     /// # use laravel::model::model;
@@ -320,7 +352,9 @@ impl<M: Model> Builder<M> {
     /// ```
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or mapping errors.
+    ///
+    /// Returns an error when the connection can't be resolved, the query fails, or a row
+    /// can't be read into the model.
     #[track_caller]
     pub fn find<K: Borrow<M::Key> + IntoExpr>(
         &self,
@@ -329,11 +363,13 @@ impl<M: Model> Builder<M> {
         self.clone().filter(key_is::<M>(key)).first()
     }
 
-    /// The model whose key is `key`.
+    /// Returns the model whose key is `key`, or an error when no row has the key.
     ///
     /// # Errors
-    /// Fails with [`ModelNotFound`], a 404, when no row has the key. Also fails when the
-    /// connection can't be resolved, or on query or mapping errors.
+    ///
+    /// Returns [`ModelNotFound`], which responds with a `404`, when no row has the key. It also
+    /// returns an error when the connection can't be resolved, the query fails, or a row can't be
+    /// read into the model.
     #[track_caller]
     pub fn find_or_fail<K: Borrow<M::Key> + IntoExpr>(
         &self,
@@ -345,10 +381,12 @@ impl<M: Model> Builder<M> {
         async move { found.await?.ok_or_else(|| crate::Error::from(missing).at(location)) }
     }
 
-    /// The models whose keys are in `keys`, in the order the database returns them.
+    /// Returns the models whose keys are in `keys`, in the order the database returns them.
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or mapping errors.
+    ///
+    /// Returns an error when the connection can't be resolved, the query fails, or a row
+    /// can't be read into the model.
     #[track_caller]
     pub fn find_many<K: IntoIterator<Item: Borrow<M::Key> + IntoExpr>>(
         &self,
@@ -358,9 +396,11 @@ impl<M: Model> Builder<M> {
         self.clone().filter(M::META.key.expr().is_in(keys)).get()
     }
 
-    /// One column of every matching row, as the column's type. An `Option` column returns a `None`
-    /// for each NULL. The query of a `#[belongs_to_many]` relation's related models also plucks a
-    /// column of its [`JoinRow`](super::JoinRow), such as `Membership::expires_at`.
+    /// Returns one column of every matching row, as the column's type.
+    ///
+    /// An `Option` column returns `None` for each NULL. A query of a `#[belongs_to_many]`
+    /// relation's related models may also pluck a column of the relation's
+    /// [`JoinRow`](super::JoinRow), such as `Membership::expires_at`.
     ///
     /// ```no_run
     /// # use laravel::model::model;
@@ -371,7 +411,9 @@ impl<M: Model> Builder<M> {
     /// ```
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or decoding errors.
+    ///
+    /// Returns an error when the connection can't be resolved, the query fails, or a value can't be
+    /// decoded.
     #[track_caller]
     pub fn pluck<C: QueryTable<M>, T: Decode + Send + 'static>(
         &self,
@@ -380,9 +422,11 @@ impl<M: Model> Builder<M> {
         self.retyped::<()>().pluck(column)
     }
 
-    /// The first row's value of one column, as the column's type, or `None` when no row matches.
-    /// An `Option` column returns `Some(None)` when the value is NULL. It takes a join row's column
-    /// as [`pluck`](Self::pluck) does.
+    /// Returns the first row's value of one column, as the column's type, or `None` when no row
+    /// matches.
+    ///
+    /// An `Option` column returns `Some(None)` when the value is NULL. Like
+    /// [`pluck`](Self::pluck), it also accepts a join row's column.
     ///
     /// ```no_run
     /// # use laravel::model::model;
@@ -393,7 +437,9 @@ impl<M: Model> Builder<M> {
     /// ```
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or decoding errors.
+    ///
+    /// Returns an error when the connection can't be resolved, the query fails, or a value can't be
+    /// decoded.
     #[track_caller]
     pub fn value<C: QueryTable<M>, T: Decode + Send + 'static>(
         &self,
@@ -403,12 +449,14 @@ impl<M: Model> Builder<M> {
         Box::pin(async move { Ok(values.await?.into_iter().next()) })
     }
 
-    /// The only matching model.
+    /// Returns the only matching model, or an error when no row or several rows match.
     ///
     /// # Errors
-    /// Fails with [`RecordNotFound`](crate::db::RecordNotFound), a 404, when no row matches, and
-    /// with [`MultipleRecordsFound`](crate::db::MultipleRecordsFound), a 500, when several rows
-    /// match. Also fails when the connection can't be resolved, or on query or mapping errors.
+    ///
+    /// Returns [`RecordNotFound`](crate::db::RecordNotFound), which responds with a `404`, when no
+    /// row matches. Returns [`MultipleRecordsFound`](crate::db::MultipleRecordsFound), which
+    /// responds with a `500`, when several rows match. It also returns an error when the
+    /// connection can't be resolved, the query fails, or a row can't be read into the model.
     #[track_caller]
     pub fn sole(&self) -> impl Future<Output = Result<M>> + Send + use<M> {
         let location = self.call_site();
@@ -421,8 +469,10 @@ impl<M: Model> Builder<M> {
         }
     }
 
-    /// The query that reads the models' rows: the model's own columns unless the query selects
-    /// others, and the columns its loaders match by.
+    /// Returns the query that reads the models' rows.
+    ///
+    /// The query selects the model's own columns, unless it selects others, and the columns that
+    /// its loaders match by.
     pub(super) fn model_rows(&self) -> Builder {
         let mut query = self.retyped::<()>();
         // Qualified, because a joined table's columns would replace the model's columns of the same
@@ -434,11 +484,13 @@ impl<M: Model> Builder<M> {
         query
     }
 
-    /// Stream the matching models from one query, without loading them all.
+    /// Streams the matching models from one query, without loading them all into memory.
     ///
     /// # Errors
-    /// Fails when the query loads relations, which `cursor` can't do because it reads one row at a
-    /// time; use [`Self::lazy_by_id`] instead. Also fails as [`Builder::cursor`] does.
+    ///
+    /// Returns an error when the query loads relations, because `cursor` reads one row at a time.
+    /// Use [`Self::lazy_by_id`] to load relations instead. It also returns the same errors as
+    /// [`Builder::cursor`].
     #[track_caller]
     pub fn cursor(&self) -> BoxStream<'static, Result<M>> {
         if !self.eager.is_empty() {
@@ -449,19 +501,22 @@ impl<M: Model> Builder<M> {
         self.model_rows().cursor::<M>()
     }
 
-    /// Stream pages of `size` models, fetched with a limit and an offset. The query needs an
-    /// `order_by`, as [`Builder::chunk`] does.
+    /// Streams pages of `size` models, fetched with a limit and an offset.
+    ///
+    /// Like [`Builder::chunk`], the query needs an `order_by`.
     ///
     /// # Errors
-    /// Fails as [`Builder::chunk`] does.
+    ///
+    /// Returns the same errors as [`Builder::chunk`].
     #[track_caller]
     pub fn chunk(&self, size: u64) -> BoxStream<'static, Result<Vec<M>>> {
         self.loading(self.model_rows().chunk::<M>(size))
     }
 
-    /// Stream pages of `size` models ordered by their integer key, each page starting after the
-    /// last key of the previous page, so pages stay correct when the loop body updates or deletes
-    /// rows. This replaces the query's ordering.
+    /// Streams pages of `size` models ordered by their integer key.
+    ///
+    /// Each page starts after the last key of the previous page, so the pages stay correct when
+    /// the loop body updates or deletes rows. The method replaces the query's ordering.
     ///
     /// ```no_run
     /// # use laravel::model::model;
@@ -470,6 +525,7 @@ impl<M: Model> Builder<M> {
     /// use laravel::stream::TryStreamExt;
     ///
     /// let mut pages = User::query().filter(User::active.eq(false)).chunk_by_id(100);
+    ///
     /// while let Some(users) = pages.try_next().await? {
     ///     for user in users {
     ///         user.delete().await?;
@@ -479,32 +535,36 @@ impl<M: Model> Builder<M> {
     /// ```
     ///
     /// # Errors
-    /// Fails as [`Builder::chunk_by_id`] does, and when the key isn't an integer.
+    ///
+    /// Returns the same errors as [`Builder::chunk_by_id`], and an error when the key isn't an
+    /// integer.
     #[track_caller]
     pub fn chunk_by_id(&self, size: u64) -> BoxStream<'static, Result<Vec<M>>> {
         self.loading(self.model_rows().chunk_by_id::<M>(size, M::META.key.expr()))
     }
 
-    /// Stream pages of `size` models as [`Self::chunk_by_id`] does, from the largest key down, so
+    /// Streams pages of `size` models like [`Self::chunk_by_id`], but from the largest key down, so
     /// the newest rows come first.
     ///
     /// # Errors
-    /// Fails as [`Self::chunk_by_id`] does.
+    ///
+    /// Returns the same errors as [`Self::chunk_by_id`].
     #[track_caller]
     pub fn chunk_by_id_desc(&self, size: u64) -> BoxStream<'static, Result<Vec<M>>> {
         self.loading(self.model_rows().chunk_by_id::<M>(size, M::META.key.expr().desc()))
     }
 
-    /// Stream models one at a time, fetched in pages of `size` like [`Self::chunk_by_id`].
+    /// Streams models one at a time, fetched in pages of `size` like [`Self::chunk_by_id`].
     ///
     /// # Errors
-    /// Fails as [`Self::chunk_by_id`] does.
+    ///
+    /// Returns the same errors as [`Self::chunk_by_id`].
     #[track_caller]
     pub fn lazy_by_id(&self, size: u64) -> BoxStream<'static, Result<M>> {
         one_at_a_time(self.chunk_by_id(size))
     }
 
-    /// Stream models one at a time, from the largest key down, fetched in pages of `size` like
+    /// Streams models one at a time from the largest key down, fetched in pages of `size` like
     /// [`Self::chunk_by_id_desc`].
     ///
     /// ```no_run
@@ -514,6 +574,7 @@ impl<M: Model> Builder<M> {
     /// use laravel::stream::TryStreamExt;
     ///
     /// let mut newest_first = Post::query().lazy_by_id_desc(500);
+    ///
     /// while let Some(post) = newest_first.try_next().await? {
     ///     println!("{}", post.title);
     /// }
@@ -521,13 +582,14 @@ impl<M: Model> Builder<M> {
     /// ```
     ///
     /// # Errors
-    /// Fails as [`Self::chunk_by_id`] does.
+    ///
+    /// Returns the same errors as [`Self::chunk_by_id`].
     #[track_caller]
     pub fn lazy_by_id_desc(&self, size: u64) -> BoxStream<'static, Result<M>> {
         one_at_a_time(self.chunk_by_id_desc(size))
     }
 
-    /// `pages` with the query's relations loaded into each page.
+    /// Loads the query's relations into each page of `pages`.
     #[track_caller]
     fn loading(&self, pages: BoxStream<'static, Result<Vec<M>>>) -> BoxStream<'static, Result<Vec<M>>> {
         let loaders = self.eager.clone();
@@ -536,7 +598,7 @@ impl<M: Model> Builder<M> {
     }
 }
 
-/// The models of `pages`, one at a time.
+/// Flattens `pages` into a stream of models, one at a time.
 fn one_at_a_time<M: Send + 'static>(mut pages: BoxStream<'static, Result<Vec<M>>>) -> BoxStream<'static, Result<M>> {
     Box::pin(async_stream::try_stream! {
         while let Some(page) = pages.try_next().await? {
