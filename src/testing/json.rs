@@ -76,8 +76,8 @@ pub(super) fn difference(actual: &Value, expected: &Value, path: &str, matching:
     }
 }
 
-/// The path of the first value in `actual`, from its root, that contains `fragment` as
-/// [`Match::Contains`] matches it.
+/// Find the path, from the root of `actual`, of the first value in `actual` that contains
+/// `fragment`, as [`Match::Contains`] matches it.
 pub(super) fn find_fragment(actual: &Value, fragment: &Value, path: &str) -> Option<String> {
     if difference(actual, fragment, "", Match::Contains).is_none() {
         return Some(path.to_owned());
@@ -96,9 +96,12 @@ pub(super) fn find_fragment(actual: &Value, fragment: &Value, path: &str) -> Opt
     }
 }
 
-/// Where `actual` first lacks a key that `structure` names, or, when `exact`, has a key it
-/// doesn't name. A list names keys and objects of keys, an object names keys with the structure
-/// of their values, `null` names nothing, and the key `*` applies its structure to every item.
+/// Find the first place where `actual` lacks a key that `structure` names. When `exact` is
+/// true, also find a key in `actual` that `structure` doesn't name.
+///
+/// In `structure`, a list names keys and objects of keys, and an object names keys along with
+/// the structure of their values. `null` names nothing, and the key `*` applies its structure to
+/// every item.
 pub(super) fn structure_difference(actual: &Value, structure: &Value, path: &str, exact: bool) -> Option<String> {
     let at = |key: &dyn fmt::Display| join(path, &key.to_string());
     let subject = || {
@@ -167,7 +170,7 @@ pub(super) fn structure_difference(actual: &Value, structure: &Value, path: &str
     Some(format!("it has `{}` too", at(extra)))
 }
 
-/// A dot-notation path inside another, where the empty path is the outer path itself.
+/// Join `key` onto the dot-notation `path`, where an empty `path` is the root.
 fn join(path: &str, key: &str) -> String {
     match (path.is_empty(), key.is_empty()) {
         (true, _) => key.to_owned(),
@@ -199,7 +202,7 @@ pub(super) fn sorted(value: &Value) -> Value {
     }
 }
 
-/// The value at a dot-notation path, where an empty path is the value itself.
+/// The value at a dot-notation path inside `value`, where an empty path is `value` itself.
 pub(super) fn descend<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
     if path.is_empty() {
         return Some(value);
@@ -217,13 +220,15 @@ pub(super) fn pretty(value: &impl Serialize) -> String {
 }
 
 /// JSON under test, which [`TestResponse::assert_json_matches`](super::TestResponse::assert_json_matches)
-/// passes to its closure. Each assertion panics with a descriptive message when it fails, and
-/// returns the JSON, so assertions chain.
+/// passes to its closure.
+///
+/// Each assertion returns the JSON, so assertions chain. When an assertion fails, it panics with
+/// a message that says what it expected and shows the JSON.
 ///
 /// Paths use dot notation, such as `data.0.name`, where list items are numbered from `0`. Inside
-/// a [`scope`](Self::scope), paths start at the scoped value, and the empty path `""` is the scoped
-/// value itself. Each closure must assert on every key of the object or list it scopes, or call
-/// [`etc`](Self::etc) to allow the others.
+/// a [`scope`](Self::scope), paths start at the scoped value, and the empty path `""` is the
+/// scoped value itself. Each closure must assert on every key of the object or list it scopes,
+/// or call [`etc`](Self::etc) to allow the keys it doesn't check.
 ///
 /// ```no_run
 /// # use laravel::testing::MakesHttpRequests;
@@ -242,7 +247,7 @@ pub struct AssertableJson {
     scope: Scope,
 }
 
-/// The value that a closure asserts on, and the keys of it that the closure has looked at.
+/// The value that a closure asserts on, and the keys of that value the closure has checked.
 struct Scope {
     path: String,
     interacted: RefCell<BTreeSet<String>>,
@@ -250,7 +255,8 @@ struct Scope {
 }
 
 impl AssertableJson {
-    /// Run `assertions` on a response's JSON, which must assert on every key or item at its root.
+    /// Run `assertions` on a response's JSON. The closure must assert on every key or item at the
+    /// root, or call [`etc`](Self::etc).
     #[track_caller]
     pub(super) fn assert_root(json: Value, outline: String, assertions: impl for<'a> FnOnce(&'a Self) -> &'a Self) {
         let root = Self {
@@ -264,8 +270,10 @@ impl AssertableJson {
         root.assert_interacted();
     }
 
-    /// The value at the path, or `None` when there's none. Reading a value counts as asserting on
-    /// it, for [`etc`](Self::etc).
+    /// The value at the path, or `None` when the path has no value.
+    ///
+    /// Reading a value counts as asserting on it, so the closure doesn't need
+    /// [`etc`](Self::etc) to allow that key.
     pub fn prop(&self, path: &str) -> Option<&Value> {
         if let Some(key) = path.split('.').next().filter(|key| !key.is_empty()) {
             self.scope.interacted.borrow_mut().insert(key.to_owned());
@@ -358,7 +366,7 @@ impl AssertableJson {
         self
     }
 
-    /// The keys of the list or object at the path: its indexes, or its keys.
+    /// The keys of the list or object at the path. A list's keys are its indexes.
     #[track_caller]
     fn items(&self, path: &str) -> Vec<String> {
         match self.expect_prop(path) {
@@ -387,8 +395,9 @@ impl AssertableJson {
         self
     }
 
-    /// Assert that the value at the path equals the given value. Objects match in any key order,
-    /// and lists in the same order.
+    /// Assert that the value at the path equals the given value.
+    ///
+    /// Objects match with their keys in any order. Lists must have their items in the same order.
     ///
     /// # Panics
     ///
@@ -407,9 +416,14 @@ impl AssertableJson {
         self
     }
 
-    /// Assert that the value at the path reads as a `T` that passes the check. Name the type in
-    /// the closure, as in `|age: u32| age >= 18`. To assert only the type, return `true`, as in
-    /// `|_: Option<String>| true`.
+    /// Assert that the value at the path reads as a `T` that passes the check.
+    ///
+    /// Name the type in the closure, as in `|age: u32| age >= 18`. To assert only the type,
+    /// return `true`, as in `|_: Option<String>| true`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the path has no value, the value doesn't read as a `T`, or the check fails.
     #[track_caller]
     pub fn satisfies<T: DeserializeOwned>(&self, path: &str, check: impl FnOnce(T) -> bool) -> &Self {
         let actual = self.expect_prop(path);
@@ -454,8 +468,10 @@ impl AssertableJson {
         self
     }
 
-    /// Assert on the object or list at the path, with paths that start there. The closure must
-    /// assert on every key in the scope, or call [`etc`](Self::etc) to allow the others.
+    /// Assert on the object or list at the path, in a closure whose paths start there.
+    ///
+    /// The closure must assert on every key in the scope, or call [`etc`](Self::etc) to allow
+    /// the keys it doesn't check.
     ///
     /// # Panics
     ///
@@ -466,8 +482,8 @@ impl AssertableJson {
         self
     }
 
-    /// Assert on the first item of the list or object at the path, as [`scope`](Self::scope)
-    /// does.
+    /// Assert on the first item of the list or object at the path, in a closure that works as
+    /// it does with [`scope`](Self::scope).
     ///
     /// # Panics
     ///
@@ -482,7 +498,8 @@ impl AssertableJson {
         self
     }
 
-    /// Assert on each item of the list or object at the path, as [`scope`](Self::scope) does.
+    /// Assert on each item of the list or object at the path, in a closure that works as it does
+    /// with [`scope`](Self::scope).
     ///
     /// # Panics
     ///

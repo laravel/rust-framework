@@ -21,9 +21,10 @@ use crate::http::client::Attachment;
 use crate::session::{Session, SessionSeed};
 use crate::view::RenderedView;
 
-/// Sends requests to the application in tests, without opening a socket. Each method returns a
-/// [`TestRequest`] to customize and await. The trait keeps the test client out of
-/// [`Application`]'s own API, so tests import it, usually through
+/// Sends requests to the application in tests, without opening a socket.
+///
+/// Each method returns a [`TestRequest`] to customize and await. The methods live on this trait
+/// rather than on [`Application`] itself, so tests import the trait, usually through
 /// [`testing::prelude`](super::prelude).
 ///
 /// ```no_run
@@ -34,14 +35,14 @@ use crate::view::RenderedView;
 /// # }
 /// ```
 ///
-/// A URI with a scheme, such as `https://example.com/users`, is a full URL. Anything else is a
-/// path, with or without its leading `/`, so `users` requests `/users`. A path goes to the
-/// scheme, host, and port in `APP_URL`, or to the host in a `Host` header over `APP_URL`'s
-/// scheme.
+/// A URI with a scheme, such as `https://example.com/users`, is a full URL. Any other URI is a
+/// path, with or without its leading `/`, so `users` requests `/users`. A request to a path goes
+/// to the scheme, host, and port in `APP_URL`. When the request has a `Host` header, it goes to
+/// that host instead, with `APP_URL`'s scheme.
 ///
-/// Requests come from `127.0.0.1`, and send `Sec-Fetch-Site: same-origin`, as a browser does
-/// on the application's own pages, so CSRF protection lets them through. To test the
-/// protection, send `sec-fetch-site: cross-site` with [`header`](TestRequest::header).
+/// Requests come from `127.0.0.1` and send `Sec-Fetch-Site: same-origin`, as a browser does on
+/// the application's own pages, so CSRF protection lets them through. To test the protection,
+/// send `sec-fetch-site: cross-site` with [`header`](TestRequest::header).
 ///
 /// # Panics
 ///
@@ -115,9 +116,10 @@ fn host(uri: &http::Uri, app_url: Option<&Url>) -> HeaderValue {
     HeaderValue::try_from(host).expect("a parsed host is a valid header")
 }
 
-/// A request to send to the application, from [`MakesHttpRequests`]. Its methods add headers,
-/// cookies, a body, a session, or a user. Await it to boot the application if needed, send the
-/// request, and get the [`TestResponse`].
+/// A request to send to the application, from [`MakesHttpRequests`].
+///
+/// Its methods add headers, cookies, a body, a session, or a user. Awaiting the request boots
+/// the application if needed, sends the request, and returns a [`TestResponse`].
 ///
 /// ```no_run
 /// use laravel::testing::MakesHttpRequests;
@@ -133,11 +135,14 @@ fn host(uri: &http::Uri, app_url: Option<&Url>) -> HeaderValue {
 ///
 /// # Panics
 ///
-/// Awaiting it panics when the application fails to boot, or when a problem with its
-/// `#[laravel::auth::page]` handlers stops it from serving requests. It also panics when an
-/// [attached](Self::attach) file can't be read or goes with a [`json`](Self::json) or raw
-/// [`body`](Self::body), and when [`follow_redirects`](Self::follow_redirects) follows more than
-/// ten redirects.
+/// Awaiting the request panics when the application fails to boot, or when a problem with its
+/// `#[laravel::auth::page]` handlers stops it from serving requests. It also panics in these
+/// cases:
+///
+/// - An [attached](Self::attach) file can't be read.
+/// - The request attaches a file and also has a [`json`](Self::json) or raw
+///   [`body`](Self::body).
+/// - [`follow_redirects`](Self::follow_redirects) follows more than ten redirects.
 #[derive(Debug, Clone)]
 #[must_use = "a test request does nothing unless awaited"]
 pub struct TestRequest {
@@ -179,8 +184,9 @@ impl TestRequest {
         }
     }
 
-    /// Add a header, replacing any with the same name. The value can be built in place:
-    /// `.header("x-team", format!("team-{id}"))`.
+    /// Add a header, replacing any header with the same name.
+    ///
+    /// The value may be any string type, such as `.header("x-team", format!("team-{id}"))`.
     ///
     /// # Panics
     ///
@@ -196,7 +202,7 @@ impl TestRequest {
         self
     }
 
-    /// Authenticate with a bearer token, in the `Authorization` header, as an API client does.
+    /// Authenticate with a bearer token in the `Authorization` header, as an API client does.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -213,11 +219,12 @@ impl TestRequest {
         self.header("authorization", format!("Bearer {}", token.as_ref()))
     }
 
-    /// Send a cookie as plain text. The route reads the given value whether or
-    /// not its middleware decrypts cookies, as the `web` group's
-    /// [`EncryptCookies`](crate::cookie::EncryptCookies) does. The cookie
-    /// replaces one of the same name, including one sent
-    /// [`with_cookies_from`](Self::with_cookies_from) a response.
+    /// Send a cookie with a plain-text value.
+    ///
+    /// The route reads the given value whether or not its middleware decrypts cookies, as the
+    /// `web` group's [`EncryptCookies`](crate::cookie::EncryptCookies) does. The cookie replaces
+    /// any cookie with the same name, including one from
+    /// [`with_cookies_from`](Self::with_cookies_from).
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -243,14 +250,16 @@ impl TestRequest {
         }
     }
 
-    /// Send the cookies a previous response set, as a browser would receive
-    /// them. The request doesn't send cookies the response removed, such as with
-    /// [`Response::without_cookie`](crate::http::Response::without_cookie). It
-    /// doesn't send cookies that expire on the application's clock after the
-    /// response arrives either. After
-    /// [`follow_redirects`](Self::follow_redirects), the request sends the
-    /// cookies that every response along the redirects set, and later responses
-    /// win. A [`cookie`](Self::cookie) of the same name takes precedence.
+    /// Send the cookies that a previous response set, as a browser would store them.
+    ///
+    /// The request doesn't send cookies that the response removed, such as with
+    /// [`Response::without_cookie`](crate::http::Response::without_cookie). It also doesn't send
+    /// cookies that expired on the application's clock after the response arrived.
+    ///
+    /// When the previous request used [`follow_redirects`](Self::follow_redirects), this request
+    /// sends the cookies that every response along the redirects set. When two responses set
+    /// the same cookie, the later value wins. A [`cookie`](Self::cookie) with the same name takes
+    /// precedence over both.
     pub fn with_cookies_from(mut self, response: &TestResponse) -> Self {
         for cookie in response.cookies_on_the_way() {
             let given = self
@@ -273,8 +282,9 @@ impl TestRequest {
         }
     }
 
-    /// Send a JSON body, asking for a JSON response. It sets both `content-type` and `accept` to
-    /// `application/json`.
+    /// Send a JSON body, and ask for a JSON response.
+    ///
+    /// This method sets both the `content-type` and `accept` headers to `application/json`.
     ///
     /// # Panics
     ///
@@ -291,8 +301,10 @@ impl TestRequest {
         self
     }
 
-    /// Send a form body, as `application/x-www-form-urlencoded`. With [`attach`](Self::attach),
-    /// the fields go in the multipart form instead.
+    /// Send a form body as `application/x-www-form-urlencoded`.
+    ///
+    /// When the request also [attaches](Self::attach) a file, the fields go in the multipart
+    /// form instead.
     ///
     /// # Panics
     ///
@@ -309,11 +321,11 @@ impl TestRequest {
         self
     }
 
-    /// Send a body exactly as given, such as a webhook's payload or input that
-    /// isn't valid JSON. Set its `content-type` with [`header`](Self::header).
-    /// If you call more than one of `body`, [`json`](Self::json), and
-    /// [`form`](Self::form), the last call sets the body. Files can't be
-    /// [attached](Self::attach) to a raw body.
+    /// Send a body exactly as given, such as a webhook's payload or input that isn't valid JSON.
+    ///
+    /// Set the body's `content-type` with [`header`](Self::header). If you call more than one of
+    /// `body`, [`json`](Self::json), and [`form`](Self::form), the last call sets the body. A
+    /// request with a raw body can't also [attach](Self::attach) files.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -330,9 +342,10 @@ impl TestRequest {
         self
     }
 
-    /// Start the request's session with these values, such as a user's cart. Keys may use dot
-    /// notation, and calling it again adds to the values. The route must start a session, as the
-    /// `web` group does.
+    /// Start the request's session with these values, such as a user's cart.
+    ///
+    /// Keys may use dot notation, and calling this method again adds more values. The route must
+    /// start a session, as the `web` middleware group does.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -357,9 +370,10 @@ impl TestRequest {
     }
 
     /// Send the request as a logged-in user, for the guard that authenticates the user's type.
-    /// The session isn't involved, and [`Authenticate::via`](crate::auth::Authenticate::via)
-    /// doesn't run its guard. Followed redirects act as the user too, even after a handler logs
-    /// them out.
+    ///
+    /// The user isn't stored in the session, and
+    /// [`Authenticate::via`](crate::auth::Authenticate::via) doesn't run its guard. Redirects that
+    /// the request follows are sent as the same user, even after a handler logs the user out.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -372,10 +386,12 @@ impl TestRequest {
         self
     }
 
-    /// Send the request from a page of the application, as a browser's `Referer` header says,
-    /// so [`Redirect::back`](crate::http::Redirect::back) returns there and
-    /// [`assert_redirect_back`](super::TestResponse::assert_redirect_back) can check it. A path
-    /// resolves against the request's host.
+    /// Send the request from a page of the application, in the `Referer` header as a browser
+    /// does.
+    ///
+    /// [`Redirect::back`](crate::http::Redirect::back) then returns to that page, and
+    /// [`assert_redirect_back`](super::TestResponse::assert_redirect_back) can check the
+    /// redirect. A path resolves against the request's host.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -407,9 +423,11 @@ impl TestRequest {
         self.header("referer", url)
     }
 
-    /// Send the request from an IP address other than `127.0.0.1`. Use a load
-    /// balancer's address to test [trusted proxies](crate::http::MiddlewareConfig::trust_proxies),
-    /// or a client's address to test `request.ip()`:
+    /// Send the request from an IP address other than `127.0.0.1`.
+    ///
+    /// Use a load balancer's address to test
+    /// [trusted proxies](crate::http::MiddlewareConfig::trust_proxies), or a client's address to
+    /// test `request.ip()`:
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -426,11 +444,12 @@ impl TestRequest {
         self
     }
 
-    /// Upload a file, as a form with a file input named `name` does. The
-    /// request is sent as `multipart/form-data`, along with any
-    /// [`form`](TestRequest::form) fields. It can't have a [`json`](TestRequest::json)
-    /// or raw [`body`](TestRequest::body). Unless the [`Attachment`] sets a content type, the request guesses it
-    /// from the file name, as browsers do. A relative path resolves against the
+    /// Upload a file, as a form with a file input named `name` does.
+    ///
+    /// The request sends the file as `multipart/form-data`, along with any
+    /// [`form`](TestRequest::form) fields. It can't also have a [`json`](TestRequest::json) or
+    /// raw [`body`](TestRequest::body). Unless the [`Attachment`] sets a content type, the request
+    /// guesses the type from the file name, as browsers do. A relative path resolves against the
     /// application's base path.
     ///
     /// ```no_run
@@ -455,8 +474,8 @@ impl TestRequest {
         self
     }
 
-    /// Follow the response's redirects, as a browser would, and return the
-    /// response for the page they lead to, such as after a form is saved:
+    /// Follow the response's redirects, as a browser would, and return the response for the page
+    /// they lead to, such as the page a form redirects to after it saves:
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -470,14 +489,14 @@ impl TestRequest {
     /// # }
     /// ```
     ///
-    /// The request follows each redirect with a `GET`, or with the same method
-    /// and body for a `307` or `308`. It sends the cookies the responses set, so
-    /// the session continues. The request doesn't follow a redirect to another
-    /// scheme or host, and returns the redirect response instead.
+    /// The request follows each redirect with a `GET`, or with the same method and body for a
+    /// `307` or `308`. It sends the cookies that the responses set, so the session carries over.
+    /// The request doesn't follow a redirect to another scheme or host, and returns that redirect
+    /// response instead.
     ///
     /// # Panics
     ///
-    /// Awaiting the request panics after ten redirects, which is likely a redirect loop.
+    /// Awaiting the request panics after ten redirects, which usually means a redirect loop.
     pub fn follow_redirects(mut self) -> Self {
         self.follow_redirects = true;
         self
@@ -656,8 +675,8 @@ impl TestRequest {
         }
     }
 
-    /// This request as its client sends it again after the response: with the
-    /// cookies the response set.
+    /// This request as its client would send it again after `response`, with the cookies that
+    /// `response` set.
     #[cfg(feature = "inertia")]
     pub(super) fn after(&self, response: &TestResponse) -> Self {
         let mut next = self.clone();
@@ -667,9 +686,8 @@ impl TestRequest {
         next
     }
 
-    /// The Inertia visit that reloads a page, from this request's client: a
-    /// `GET` to the page's URL with the reload's Inertia headers in place of
-    /// this request's.
+    /// The Inertia visit that reloads a page from this request's client. The visit is a `GET` to
+    /// the page's URL, with the reload's Inertia headers in place of this request's.
     #[cfg(feature = "inertia")]
     pub(super) fn reload(mut self, reload: &::inertia::testing::ReloadRequest) -> Self {
         let stale: Vec<HeaderName> = self

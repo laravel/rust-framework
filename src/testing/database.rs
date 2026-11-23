@@ -15,11 +15,11 @@ use crate::numeric::Decimal;
 
 const SHOWN_ROWS: usize = 5;
 
-/// Asserts what a test left in the database, such as the rows a request inserted. Each method
-/// returns a [`DatabaseAssertion`] to await.
+/// Asserts what a test left in the database, such as the rows a request inserted.
 ///
-/// Each assertion reads the table when it's awaited, on the writer of the default
-/// connection or of the one named with [`DatabaseAssertion::connection`]:
+/// Each method returns a [`DatabaseAssertion`] to await. The assertion reads the table when you
+/// await it, on the writer of the default connection. To read another connection, name it with
+/// [`DatabaseAssertion::connection`]:
 ///
 /// ```no_run
 /// use laravel::testing::{InteractsWithDatabase, MakesHttpRequests};
@@ -35,8 +35,9 @@ const SHOWN_ROWS: usize = 5;
 /// # }
 /// ```
 ///
-/// `assert_model_exists` and `assert_model_missing` find a model's row by its key, on the model's
-/// connection:
+/// [`assert_model_exists`](Self::assert_model_exists) and
+/// [`assert_model_missing`](Self::assert_model_missing) look up a model's row by its key, on the
+/// model's own connection:
 ///
 /// ```no_run
 /// # use laravel::model::{Faker, IntoCreate, create, factory, model};
@@ -53,21 +54,22 @@ const SHOWN_ROWS: usize = 5;
 /// # Ok(()) }
 /// ```
 ///
-/// The columns are a JSON object, or anything that serializes as one. Each value is
-/// compared with the column's value as the database writes it as text:
+/// The columns to match are a JSON object, or anything that serializes as one. The assertion
+/// compares each value with the column's value as the database writes it as text:
 ///
 /// - `null` matches SQL NULL.
-/// - A string matches exactly, so a date or timestamp is written in the database's own format.
+/// - A string matches exactly, so write a date or timestamp in the database's own format.
 /// - A number matches the same number, so `19.99` matches a decimal column's `19.990`.
-/// - A boolean matches `true`, `t`, or `1`, or `false`, `f`, or `0`.
+/// - `true` matches `true`, `t`, or `1`, and `false` matches `false`, `f`, or `0`.
 /// - An array or object matches the same JSON, in any key order and spacing.
 ///
 /// # Panics
 ///
-/// Each method panics when the table or a column isn't an identifier, or the columns aren't an object.
-/// Awaiting the assertion panics when it fails, or when the connection or table can't be read.
+/// Each method panics when the table or a column name isn't a valid identifier, or when the
+/// columns aren't an object. Awaiting the assertion panics when it fails, or when it can't read
+/// the connection or the table.
 pub trait InteractsWithDatabase {
-    /// Run a seeder in the test's transaction, so its rows roll back when the test ends:
+    /// Run a seeder in the test's transaction, so its rows roll back when the test ends.
     ///
     /// ```no_run
     /// # use laravel::testing::InteractsWithDatabase;
@@ -77,14 +79,14 @@ pub trait InteractsWithDatabase {
     /// # }
     /// ```
     ///
-    /// The seeder runs as a seeding run of its own, so each [`#[seeder]`](macro@crate::db::seeder)
-    /// it calls runs once. Those that seeded the test's database with
-    /// [`seed_once`](crate::foundation::ApplicationBuilder::seed_once), or that ran earlier in the
-    /// test, don't run again.
+    /// The call is a seeding run of its own, so each [`#[seeder]`](macro@crate::db::seeder) that
+    /// the seeder calls runs at most once. Seeders that already ran don't run again, whether they
+    /// seeded the test's database through
+    /// [`seed_once`](crate::foundation::ApplicationBuilder::seed_once) or ran earlier in the test.
     ///
     /// # Panics
     ///
-    /// Awaiting it panics when the seeder fails, or when the application doesn't
+    /// Awaiting the returned future panics when the seeder fails, or when the application doesn't
     /// [refresh the database](crate::foundation::ApplicationBuilder::refresh_database).
     #[track_caller]
     fn seed<S, F>(&self, seeder: S) -> impl Future<Output = ()> + Send + 'static
@@ -164,12 +166,14 @@ impl InteractsWithDatabase for Application {
     }
 }
 
-/// A database assertion, from [`InteractsWithDatabase`]. Await it to read the table and check it.
+/// A database assertion, from [`InteractsWithDatabase`].
+///
+/// Await the assertion to read the table and check it.
 ///
 /// # Panics
 ///
-/// Awaiting it panics when the assertion fails, showing what the table has, or when
-/// the connection or table can't be read.
+/// Awaiting the assertion panics when it fails, with a message that shows what the table has.
+/// It also panics when it can't read the connection or the table.
 #[derive(Debug)]
 #[must_use = "a database assertion does nothing unless awaited"]
 pub struct DatabaseAssertion {
@@ -367,8 +371,8 @@ fn column_values(columns: impl Serialize) -> Map<String, Value> {
     columns
 }
 
-/// The connection `model` was read from, or else the one its `#[model]` names, as the model's
-/// own writes use.
+/// The connection that `model` was read from, or else the one its `#[model]` names. The model's
+/// own writes use the same connection.
 fn connection_of<M: Model>(model: &M) -> Option<String> {
     model.__connection().name().or(M::META.connection).map(str::to_owned)
 }

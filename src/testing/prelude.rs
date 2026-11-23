@@ -1,6 +1,8 @@
-//! The [prelude](crate::prelude) plus the traits that give an [`Application`] its test methods,
-//! and `serde_json`'s [`json!`], so one import lets a test send requests, run commands and jobs,
-//! and check the database:
+//! The imports most tests need.
+//!
+//! This module re-exports the [prelude](crate::prelude), the traits that give an
+//! [`Application`] its test methods, and `serde_json`'s [`json!`] macro. With one import, a test
+//! can send requests, run commands, jobs, and workflows, and check the database:
 //!
 //! ```
 //! use laravel::testing::prelude::*;
