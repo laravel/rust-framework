@@ -7,8 +7,10 @@ use serde_json::Value as Json;
 use super::{__Activate, __ActivateWith, __Flag, __For, __Global, __Registration, HasFeatures, Input, check, erase};
 use crate::error::Result;
 
-/// A flag found by its stored name when the application runs, for admin pages and APIs that
-/// receive a name. Every method that takes a `#[flag]` takes an `AnyFlag` too:
+/// A flag found by its stored name while the application runs.
+///
+/// Use it for admin pages and APIs that receive a flag's name. Every method that takes a `#[flag]`
+/// also takes an `AnyFlag`:
 ///
 /// ```no_run
 /// # #[derive(Clone, laravel::auth::Authenticatable)]
@@ -26,18 +28,20 @@ use crate::error::Result;
 /// # Ok(()) }
 /// ```
 ///
-/// With an `AnyFlag`, `value` returns the flag's JSON, which is `false` when inactive, and
-/// `activate_with` takes JSON, which must fit the flag's value type. The checks a `#[flag]` gets
-/// when it compiles happen when the method runs, and fail it:
+/// With an `AnyFlag`, `value` returns the flag's JSON, which is `false` when the flag is inactive,
+/// and `activate_with` takes JSON that must fit the flag's value type. The compiler checks these
+/// rules for a `#[flag]`. For an `AnyFlag`, the method checks them when it runs and returns an
+/// error if one fails:
 ///
-/// - JSON that doesn't fit the value type is a `422` naming the flag, and nothing is stored.
-/// - A flag of another scope type, such as a team flag on `user.features()`, is a `500`.
-/// - `activate` on a rich flag, and `activate_with` on a `bool` flag, are a `500`.
+/// - JSON that doesn't fit the value type returns a `422` error that names the flag, and the store
+///   keeps nothing.
+/// - A flag of another scope type, such as a team flag on `user.features()`, returns a `500` error.
+/// - `activate` on a rich flag, or `activate_with` on a `bool` flag, returns a `500` error.
 ///
 /// An external flag, which a [store](super::FeatureStore::defined_for) defines and
 /// [`Features::find`](super::Features::find) returns, has no function or value type. Its value is
-/// whatever JSON the store holds, `false` when it holds none, and both `activate` and
-/// `activate_with` store one.
+/// whatever JSON the store holds, or `false` when the store holds none, and both `activate` and
+/// `activate_with` store a value for it.
 #[derive(Clone)]
 pub struct AnyFlag(Kind);
 
@@ -61,15 +65,16 @@ impl AnyFlag {
         Self(Kind::External(Arc::from(name)))
     }
 
-    /// Whether a store defines the flag, rather than a `#[flag]` in the application's code.
+    /// Whether a store defines the flag, instead of a `#[flag]` in the application's code.
     #[must_use]
     pub const fn is_external(&self) -> bool {
         matches!(self.0, Kind::External(_))
     }
 
-    /// Whether the flag has a rich value, `Option<T>`, which `activate_with` stores. A flag
-    /// that isn't rich is a `bool`, which `activate` stores. An external flag isn't rich, and
-    /// takes either.
+    /// Whether the flag has a rich value, `Option<T>`, which `activate_with` stores.
+    ///
+    /// A flag that isn't rich is a `bool`, which `activate` stores. An external flag isn't rich,
+    /// and takes either method.
     #[must_use]
     pub const fn is_rich(&self) -> bool {
         match &self.0 {
@@ -78,9 +83,10 @@ impl AnyFlag {
         }
     }
 
-    /// Whether the flag is checked for the scope type `S`, such as `User`. Application-wide flags
-    /// are for [`Global`](super::Global). An external flag is for every scope type, since its store found it for a
-    /// scope.
+    /// Whether the flag is checked for the scope type `S`, such as `User`.
+    ///
+    /// Application-wide flags are for [`Global`](super::Global). An external flag is for every
+    /// scope type, because its store found it for a scope.
     ///
     /// ```no_run
     /// # #[derive(Clone, laravel::auth::Authenticatable)]
@@ -120,7 +126,7 @@ impl fmt::Debug for AnyFlag {
     }
 }
 
-/// The flag with this stored name, or `None` when the application doesn't define one.
+/// Find the flag with this stored name, or return `None` if the application doesn't define one.
 ///
 /// ```no_run
 /// use laravel::feature;

@@ -9,17 +9,18 @@ use crate::context::{Context, Internals};
 use crate::str::Str;
 use crate::testing::fake_stack::{FakeGuard, FakeStack};
 
-/// Fake this application's processes. No process runs, and the fake records each one for assertions.
+/// Fake this application's processes, so that no process runs and the fake records each one.
 ///
-/// Every process gets an empty, successful result unless a [`with`](ProcessFake::with)
-/// pattern matches its command. Keep the returned handle alive while
-/// exercising the application. Dropping it lets processes run again, or makes
-/// an enclosing fake active again. HTTP requests, console commands and application
-/// scopes share the fake. Separate applications never share fake state.
+/// Every process gets an empty, successful result unless a [`with`](ProcessFake::with) pattern
+/// matches its command. Keep the returned handle alive while the test exercises the application.
+/// Dropping the handle lets processes run again, or makes an enclosing fake active again. HTTP
+/// requests, console commands, and application scopes in the same application share the fake, and
+/// separate applications never share fake state.
 ///
 /// # Panics
 ///
-/// Panics outside a request, a command, or [`Application::scope`](crate::Application::scope).
+/// Panics if called outside a request, a command, or
+/// [`Application::scope`](crate::Application::scope).
 ///
 /// ```
 /// use laravel::{Application, process};
@@ -27,6 +28,7 @@ use crate::testing::fake_stack::{FakeGuard, FakeStack};
 /// let app = Application::configure()
 ///     .replace_env(laravel::config::Env::default())
 ///     .create();
+///
 /// laravel::testing::__run(app.scope(async || {
 ///     let processes = process::fake().with("git *", "main\n");
 ///
@@ -45,13 +47,14 @@ pub fn fake() -> ProcessFake {
     }
 }
 
-/// A faked process's result, for [`ProcessFake::with`]. The result succeeds with no output unless you change it.
+/// Build a faked process's result for [`ProcessFake::with`].
 ///
-/// A non-zero exit code makes the run's result [failed](super::ProcessResult::failed),
-/// as a real process's would.
+/// The result succeeds with no output unless you change it. A nonzero exit code makes the run's
+/// result [failed](super::ProcessResult::failed), as it would for a real process.
 ///
 /// ```
 /// use laravel::process;
+///
 /// let failed = process::result()
 ///     .output("Importing users...\n")
 ///     .error_output("No such file\n")
@@ -61,12 +64,13 @@ pub fn result() -> FakeResult {
     FakeResult::default()
 }
 
-/// Results for successive runs of a faked command, for [`ProcessFake::with`].
+/// Build results for successive runs of a faked command, for [`ProcessFake::with`].
 ///
-/// Running the command after the last result fails.
+/// Running the command again after the last result returns an error.
 ///
 /// ```
 /// use laravel::process;
+///
 /// let results = process::sequence(["first\n", "second\n"]);
 /// ```
 pub fn sequence<I>(results: I) -> FakeSequence
@@ -79,7 +83,7 @@ where
 
 /// An active process fake, with assertions about the processes that ran.
 ///
-/// The handle is not cloneable, because its lifetime determines when the fake is active.
+/// The handle isn't `Clone`, because its lifetime decides when the fake is active.
 #[must_use = "bind the process fake to a name, as in `let processes = process::fake();`, because dropping it lets processes run, and `let _ = ..` drops it straight away"]
 pub struct ProcessFake {
     recording: FakeGuard<Recording>,
@@ -88,14 +92,14 @@ pub struct ProcessFake {
 impl ProcessFake {
     /// Fake commands matching a pattern, where `*` matches anything.
     ///
-    /// Patterns match the [command line](Invocation::command), such as
-    /// `git status` for `["git", "status"]`. The first matching pattern wins.
-    /// A fake is a string of output, a [`result`], a [`sequence`], or a closure
-    /// that receives the [`Invocation`] and returns a result.
+    /// Patterns match the [command line](Invocation::command), such as `git status` for
+    /// `["git", "status"]`, and the first matching pattern wins. A fake is a string of output, a
+    /// [`result`], a [`sequence`], or a closure that receives the [`Invocation`] and returns a
+    /// result.
     ///
     /// Faked output reaches [`on_output`](super::Process::on_output) and
-    /// [`chunks`](super::RunningProcess::chunks) one line per chunk, standard
-    /// output first, so tests see the same chunks every run.
+    /// [`chunks`](super::RunningProcess::chunks) one line per chunk, with standard output first, so
+    /// tests see the same chunks on every run.
     ///
     /// ```
     /// use laravel::process::{self, Invocation};
@@ -134,7 +138,7 @@ impl ProcessFake {
     ///
     /// # Panics
     ///
-    /// Panics when none did, listing the commands that ran.
+    /// Panics if no such process ran. The message lists the commands that did run.
     #[track_caller]
     pub fn assert_ran(&self, command: &str) -> &Self {
         let ran = self.ran();
@@ -163,7 +167,7 @@ impl ProcessFake {
     ///
     /// # Panics
     ///
-    /// Panics when none did, or if the predicate panics.
+    /// Panics if no process satisfies the predicate, or if the predicate panics.
     #[track_caller]
     pub fn assert_ran_where(&self, predicate: impl Fn(&Invocation) -> bool) -> &Self {
         let ran = self.ran();
@@ -180,7 +184,7 @@ impl ProcessFake {
     ///
     /// # Panics
     ///
-    /// Panics when the count differs.
+    /// Panics if the process ran a different number of times.
     #[track_caller]
     pub fn assert_ran_times(&self, command: &str, times: usize) -> &Self {
         let actual = self.ran().iter().filter(|process| process.command == command).count();
@@ -196,7 +200,7 @@ impl ProcessFake {
     ///
     /// # Panics
     ///
-    /// Panics when other commands ran, or when the commands ran in another order.
+    /// Panics if other commands ran, or if the commands ran in another order.
     #[track_caller]
     pub fn assert_ran_in_order<I>(&self, expected: I) -> &Self
     where
@@ -217,7 +221,7 @@ impl ProcessFake {
     ///
     /// # Panics
     ///
-    /// Panics when one did.
+    /// Panics if such a process ran.
     #[track_caller]
     pub fn assert_not_ran(&self, command: &str) -> &Self {
         self.assert_ran_times(command, 0)
@@ -227,7 +231,7 @@ impl ProcessFake {
     ///
     /// # Panics
     ///
-    /// Panics when any did, listing them.
+    /// Panics if any process ran. The message lists the commands that ran.
     #[track_caller]
     pub fn assert_nothing_ran(&self) -> &Self {
         let ran = self.ran();
@@ -249,7 +253,7 @@ impl fmt::Debug for ProcessFake {
     }
 }
 
-/// What a faked process writes, and its exit code, or how it fails.
+/// A faked process's output and exit code, or the way it fails.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FakeResult {
     pub(super) output: Vec<u8>,
@@ -265,32 +269,35 @@ enum Failure {
 }
 
 impl FakeResult {
-    /// What the process writes to standard output.
+    /// Set what the process writes to standard output.
     #[must_use]
     pub fn output(mut self, output: impl Into<Vec<u8>>) -> Self {
         self.output = output.into();
         self
     }
 
-    /// What the process writes to standard error.
+    /// Set what the process writes to standard error.
     #[must_use]
     pub fn error_output(mut self, output: impl Into<Vec<u8>>) -> Self {
         self.error_output = output.into();
         self
     }
 
-    /// The exit code. Defaults to `0`.
+    /// Set the exit code, which defaults to `0`.
     #[must_use]
     pub fn exit_code(mut self, code: i32) -> Self {
         self.exit_code = code;
         self
     }
 
-    /// Time out, like a process that ran too long. Running it fails with
-    /// [`ProcessTimedOut`](super::ProcessTimedOut), whose result holds this fake's output.
+    /// Time out, as a process that ran too long would.
+    ///
+    /// Running the process returns a [`ProcessTimedOut`](super::ProcessTimedOut) error, whose
+    /// result holds this fake's output.
     ///
     /// ```
     /// use laravel::process;
+    ///
     /// let slow = process::result().output("Importing...\n").timed_out();
     /// ```
     #[must_use]
@@ -299,12 +306,14 @@ impl FakeResult {
         self
     }
 
-    /// Fail to start, as a process whose program is missing or can't be run.
-    /// Running it fails with an [`io::Error`] of this kind, as a real process would.
+    /// Fail to start, as a process whose program is missing or can't run would.
+    ///
+    /// Running the process returns an [`io::Error`] of this kind, as it would for a real process.
     ///
     /// ```
     /// use laravel::process;
     /// use std::io;
+    ///
     /// let missing = process::result().failed_to_start(io::ErrorKind::NotFound);
     /// ```
     #[must_use]
@@ -343,8 +352,8 @@ impl From<String> for FakeResult {
 #[derive(Debug)]
 pub struct FakeSequence(Mutex<VecDeque<FakeResult>>);
 
-/// A fake for [`ProcessFake::with`]: made from a string of output, a [`result`],
-/// a [`sequence`], or a closure returning a result.
+/// A fake for [`ProcessFake::with`], made from a string of output, a [`result`], a [`sequence`],
+/// or a closure that returns a result.
 #[derive(Clone)]
 pub struct FakeHandler(Arc<Fake>);
 

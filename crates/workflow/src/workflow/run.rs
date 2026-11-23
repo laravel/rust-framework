@@ -27,15 +27,16 @@ const BACKOFF: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(60)
 /// How many times a run may read one inbox. Every read replays on every advance.
 const INBOX_READS: u32 = 1000;
 
-/// One advance of a workflow run, which `handle` receives. Every durable operation is a method
-/// on the run: [`step`](Self::step), [`sleep`](Self::sleep), [`sleep_until`](Self::sleep_until),
-/// [`wait_for`](Self::wait_for), [`wait`](Self::wait), [`inbox_for`](Self::inbox_for) and
-/// [`inbox`](Self::inbox).
+/// One advance of a workflow run, which the workflow's `handle` method receives.
 ///
-/// Each advance calls `handle` from the top. An operation the run already recorded returns its
-/// recorded result at once, and the first one that isn't recorded does its work. When the run
-/// must wait, for a sleep, a token or a step's retry, it suspends: the advance ends, and a later
-/// one continues.
+/// Every durable operation is a method on the run: [`step`](Self::step), [`sleep`](Self::sleep),
+/// [`sleep_until`](Self::sleep_until), [`wait_for`](Self::wait_for), [`wait`](Self::wait),
+/// [`inbox_for`](Self::inbox_for), and [`inbox`](Self::inbox).
+///
+/// Each advance calls `handle` from the top. An operation that the run already recorded returns
+/// its recorded result at once, and the first operation that isn't recorded does its work. When
+/// the run must wait for a sleep, a token, or a step's retry, it suspends. The current advance
+/// ends, and a later advance continues from there.
 pub struct Run {
     id: RunId,
     started_at: Timestamp,
@@ -109,19 +110,21 @@ impl Run {
         }
     }
 
-    /// The run's labels, from [`PendingStart::attribute`](super::PendingStart::attribute) and
+    /// The run's labels, set with [`PendingStart::attribute`](super::PendingStart::attribute) and
     /// [`set_attribute`](Self::set_attribute).
     #[must_use]
     pub fn attributes(&self) -> BTreeMap<String, String> {
         self.attributes.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Labels the run, such as with the phase it has reached, so `workflow:list --attribute`
-    /// finds it and `workflow:show` shows it. The last value set for a name wins.
+    /// Label the run, such as with the phase it has reached.
     ///
-    /// The run saves its attributes when the advance ends, as it suspends, completes or fails. A
-    /// replay sets each attribute again in the same order, so it ends with the same values and
-    /// writes nothing.
+    /// `workflow:list --attribute` finds runs by their labels, and `workflow:show` shows them. When
+    /// you set the same name twice, the last value wins.
+    ///
+    /// The run saves its attributes when the advance ends, whether the run suspends, completes, or
+    /// fails. A replay sets each attribute again in the same order, so it ends with the same values
+    /// and writes nothing.
     ///
     /// ```no_run
     /// # use laravel::workflow::Run;
@@ -136,28 +139,31 @@ impl Run {
             .insert(name.into(), value.into());
     }
 
-    /// The run's ID, which [`start`](super::Workflow::start) returned. It is the same in every
-    /// advance, so it makes a stable idempotency key with a step's name.
+    /// The run's ID, which [`start`](super::Workflow::start) returned.
+    ///
+    /// The ID is the same in every advance, so together with a step's name it makes a stable
+    /// idempotency key.
     #[must_use]
     pub const fn id(&self) -> RunId {
         self.id
     }
 
-    /// When the run was started. It is the same in every advance.
+    /// When the run started, which is the same in every advance.
     #[must_use]
     pub const fn started_at(&self) -> Timestamp {
         self.started_at
     }
 
-    /// A step: work that runs once, whose result the run records under `name`.
+    /// Run `work` once and record its result under `name`.
     ///
     /// The work is any future that returns a `laravel::Result<T>`, where `T` serializes, such as
-    /// an async method call or an async block. Pass it without `.await`: the run awaits it only
-    /// when the journal has no result for the step, and otherwise returns the recorded result.
+    /// an async method call or an async block. Pass the future without `.await`. The run awaits it
+    /// only when the journal has no result for the step, and otherwise returns the recorded result.
     ///
-    /// A step that fails runs again, up to three tries, with a backoff of 10 seconds and then a
-    /// minute, or at the time it gives with [`retry_after`]. A step that returns [`fatal`] or is
-    /// out of tries fails with a [`StepFailed`]. A step that panics counts as a failed try.
+    /// A step that fails runs again, for up to three tries. It waits 10 seconds before the second
+    /// try and a minute before the third, unless the error sets another time with [`retry_after`].
+    /// A step that returns [`fatal`] or runs out of tries fails with a [`StepFailed`] error. A
+    /// panic in the step counts as a failed try.
     ///
     /// ```no_run
     /// # use laravel::workflow::Run;
@@ -184,10 +190,11 @@ impl Run {
         }
     }
 
-    /// Suspends the run for `span`, such as `3.days()`. No worker holds the run while it sleeps.
+    /// Suspend the run for `span`, such as `3.days()`.
     ///
-    /// Sleeps are numbered in the order the run reaches them. A sleep that overlaps another
-    /// operation, as inside `task::try_join!`, needs a name: `run.sleep(1.hours()).named("cooling off")`.
+    /// No worker holds the run while it sleeps. The run numbers its sleeps in the order it reaches
+    /// them. A sleep that overlaps another operation, such as inside `task::try_join!`, needs a
+    /// name, as in `run.sleep(1.hours()).named("cooling off")`.
     pub fn sleep(&self, span: impl Into<ZonedDateTimeArithmetic>) -> Sleep<'_> {
         Sleep {
             run: self,
@@ -196,7 +203,8 @@ impl Run {
         }
     }
 
-    /// Suspends the run until a time, as a [`Timestamp`] or a [`ZonedDateTime`](crate::time::ZonedDateTime).
+    /// Suspend the run until `time`, which is a [`Timestamp`] or a
+    /// [`ZonedDateTime`](crate::time::ZonedDateTime).
     pub fn sleep_until(&self, time: impl Into<Timestamp>) -> Sleep<'_> {
         Sleep {
             run: self,
@@ -205,12 +213,13 @@ impl Run {
         }
     }
 
-    /// Suspends the run until [`workflow::resume`](super::resume) gives `token` a value, and
-    /// returns the value. A token identifies the wait, so a run waits for each token once.
+    /// Suspend the run until [`workflow::resume`](super::resume) gives `token` a value, then
+    /// return the value.
     ///
-    /// The token is a string, or a [`Token<T>`](super::Token) that names the value's type for
-    /// the code that resumes it. [`Wait::timeout`] stops waiting after a while and returns `None`
-    /// then.
+    /// The token identifies the wait, so a run waits for each token once. The token is a string,
+    /// or a [`Token<T>`](super::Token) that names the value's type for the code that resumes it.
+    /// To stop waiting after a while, add [`Wait::timeout`], which returns `None` when the time
+    /// passes.
     pub fn wait_for<T>(&self, token: impl Into<Token<T>>) -> Wait<'_, T> {
         let token = token.into();
 
@@ -224,8 +233,10 @@ impl Run {
         }
     }
 
-    /// A wait for a token the run makes, so a [resume URL](Wait::resume_url) needs no token of
-    /// your own. Build the URL from the wait, send it in a step, then await the wait:
+    /// Wait for a token that the run generates, so a [resume URL](Wait::resume_url) needs no token
+    /// of your own.
+    ///
+    /// Build the URL from the wait, send it in a step, and then await the wait:
     ///
     /// ```no_run
     /// # use laravel::workflow::Run;
@@ -244,19 +255,22 @@ impl Run {
     /// # Ok(()) }
     /// ```
     ///
-    /// The token is the run's ID and a number, such as `0193b1a2-….1`, so every advance makes the
-    /// same one. Waits and [inboxes](Self::inbox) without a token are numbered together in the
-    /// order the run makes them, so adding one before another changes the other's token, and a URL
-    /// a run in flight already sent stops reaching it. Use [`wait_for`](Self::wait_for) with a
-    /// token of your own when that matters. Making a wait while another operation is running, as
-    /// inside `task::try_join!`, fails the run, since the order could change on a replay.
+    /// The token is the run's ID and a number, such as `0193b1a2-….1`, so every advance generates
+    /// the same token. The run numbers waits and [inboxes](Self::inbox) without a token together,
+    /// in the order it makes them. If you add a new wait before an existing one, the existing wait's
+    /// token changes, and a URL that a run in progress already sent no longer reaches it. When that
+    /// matters, use [`wait_for`](Self::wait_for) with a token of your own. Making a wait while
+    /// another operation is running, such as inside `task::try_join!`, fails the run, because the
+    /// order could change on a replay.
     pub fn wait<T>(&self) -> Wait<'_, T> {
         self.wait_for(self.generate_token("a wait", "wait_for"))
     }
 
-    /// An inbox for `token`: a wait that takes many values. Each [`next`](Inbox::next) suspends
-    /// the run until a value arrives, and returns the values in the order they arrived, so a run
-    /// can loop over approvals, replies or webhook deliveries:
+    /// Open an inbox for `token`, which is a wait that takes many values.
+    ///
+    /// Each call to [`next`](Inbox::next) suspends the run until a value arrives, and the inbox
+    /// returns the values in the order they arrived. A run can loop over approvals, replies, or
+    /// webhook deliveries this way:
     ///
     /// ```no_run
     /// # use std::collections::HashSet;
@@ -272,7 +286,9 @@ impl Run {
     ///     if !vote.approve {
     ///         return Ok(false);
     ///     }
+    ///
     ///     approvers.insert(vote.approver_id);
+    ///
     ///     if approvers.len() == 2 {
     ///         return Ok(true);
     ///     }
@@ -282,9 +298,9 @@ impl Run {
     /// # }
     /// ```
     ///
-    /// [`workflow::resume`](super::resume) adds a value to the token's inbox. The inbox sees the
-    /// values that arrived before the run reached it, and every run that reads a token reads all
-    /// of its values. A run reads one inbox at most 1,000 times.
+    /// [`workflow::resume`](super::resume) adds a value to the token's inbox. The inbox also
+    /// returns values that arrived before the run reached it, and every run that reads a token
+    /// reads all of the token's values. A run may read one inbox at most 1,000 times.
     pub fn inbox_for<T>(&self, token: impl Into<Token<T>>) -> Inbox<'_, T> {
         Inbox {
             run: self,
@@ -295,7 +311,9 @@ impl Run {
         }
     }
 
-    /// An inbox for a token the run makes, as [`wait`](Self::wait) makes one for a single value.
+    /// Open an inbox for a token that the run generates, as [`wait`](Self::wait) does for a single
+    /// value.
+    ///
     /// Build the inbox's [resume URLs](Inbox::resume_url) before its first read, and send them in
     /// a step.
     pub fn inbox<T>(&self) -> Inbox<'_, T> {
@@ -482,8 +500,9 @@ fn entry(kind: Kind, name: &str, status: EntryStatus, started_at: Timestamp) -> 
     }
 }
 
-/// A step's work, its name and its options, from [`Run::step`]. Await it to run the work, or to
-/// return what the run recorded for it.
+/// A step's work, name, and options, built by [`Run::step`].
+///
+/// Await the step to run the work, or to return the result that the run recorded for it.
 #[must_use = "a step does nothing unless awaited"]
 pub struct Step<'r, W> {
     run: &'r Run,
@@ -504,20 +523,21 @@ impl<W> fmt::Debug for Step<'_, W> {
 }
 
 impl<W> Step<'_, W> {
-    /// Run at most this many times; at least one. Defaults to three.
+    /// Set how many times the step may run, which is at least one and defaults to three.
     pub fn tries(mut self, tries: u32) -> Self {
         self.tries = tries.max(1);
         self
     }
 
-    /// Wait this long before each retry, in order: the last repeats once the list runs out.
-    /// Defaults to 10 seconds, then a minute.
+    /// Set how long to wait before each retry, in order.
+    ///
+    /// The last delay repeats once the list runs out. The default is 10 seconds, then a minute.
     pub fn backoff(mut self, delays: impl IntoIterator<Item = impl Into<ZonedDateTimeArithmetic>>) -> Self {
         self.backoff = delays.into_iter().map(crate::clock::exact_duration).collect();
         self
     }
 
-    /// Let one try run at most this long. A try that runs longer fails.
+    /// Set how long one try may run. A try that runs longer fails.
     pub fn timeout(mut self, timeout: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.timeout = Some(crate::clock::exact_duration(timeout));
         self
@@ -682,7 +702,7 @@ tokio::task_local! {
     static CURRENT_STEP: CurrentStep;
 }
 
-/// The step whose work is running, from [`current_step`].
+/// The step whose work is running, as [`current_step`] returns it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CurrentStep {
     key: String,
@@ -691,9 +711,10 @@ pub struct CurrentStep {
 }
 
 impl CurrentStep {
-    /// A key that is the same on every try of the step, and differs between steps and runs: the
-    /// run's ID and the step's name, as in `0193b1a2-…:charge card`. Pass it as an API's
-    /// idempotency key, so a try that runs again after a crash doesn't repeat the call.
+    /// A key that is the same on every try of the step and differs between steps and runs.
+    ///
+    /// The key is the run's ID and the step's name, as in `0193b1a2-…:charge card`. Pass it as an
+    /// API's idempotency key, so a try that runs again after a crash doesn't repeat the call.
     #[must_use]
     pub fn key(&self) -> &str {
         &self.key
@@ -705,15 +726,17 @@ impl CurrentStep {
         &self.name
     }
 
-    /// Which try this is, counting from 1.
+    /// The number of this try, counting from 1.
     #[must_use]
     pub const fn attempt(&self) -> u32 {
         self.attempt
     }
 }
 
-/// The step whose work is running, with a stable [`key`](CurrentStep::key) for an API's
-/// idempotency key, and the try's [`attempt`](CurrentStep::attempt) number.
+/// Return the step whose work is running.
+///
+/// The step has a stable [`key`](CurrentStep::key) to use as an API's idempotency key, and the
+/// try's [`attempt`](CurrentStep::attempt) number.
 ///
 /// ```no_run
 /// # struct Stripe;
@@ -729,7 +752,7 @@ impl CurrentStep {
 ///
 /// # Panics
 ///
-/// Panics outside a step's work, such as in `handle` itself.
+/// Panics if called outside a step's work, such as in `handle` itself.
 #[must_use]
 #[track_caller]
 pub fn current_step() -> CurrentStep {
@@ -754,8 +777,9 @@ enum Until {
     At(Timestamp),
 }
 
-/// A sleep, from [`Run::sleep`] or [`Run::sleep_until`]. Await it to suspend the run until the
-/// time comes.
+/// A sleep, built by [`Run::sleep`] or [`Run::sleep_until`].
+///
+/// Await the sleep to suspend the run until the time comes.
 #[derive(Debug)]
 #[must_use = "a sleep does nothing unless awaited"]
 pub struct Sleep<'r> {
@@ -765,8 +789,9 @@ pub struct Sleep<'r> {
 }
 
 impl Sleep<'_> {
-    /// Name the sleep, which a sleep that overlaps another operation needs, and which
-    /// `workflow:show` lists.
+    /// Name the sleep, so `workflow:show` lists it by name.
+    ///
+    /// A sleep that overlaps another operation needs a name.
     pub fn named(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
@@ -826,8 +851,10 @@ impl<'r> IntoFuture for Sleep<'r> {
     }
 }
 
-/// A wait for a token's value, from [`Run::wait_for`], [`Run::wait`] or [`Inbox::next`]. Await
-/// it to suspend the run until [`workflow::resume`](super::resume) gives the token a value.
+/// A wait for a token's value, built by [`Run::wait_for`], [`Run::wait`], or [`Inbox::next`].
+///
+/// Await the wait to suspend the run until [`workflow::resume`](super::resume) gives the token a
+/// value.
 #[derive(Debug)]
 #[must_use = "a wait does nothing unless awaited"]
 pub struct Wait<'r, T> {
@@ -842,17 +869,18 @@ pub struct Wait<'r, T> {
 }
 
 impl<'r, T> Wait<'r, T> {
-    /// The token the wait is for, which [`workflow::resume`](super::resume) resumes with a `T`.
+    /// The token that the wait is for, which [`workflow::resume`](super::resume) resumes with a
+    /// `T`.
     #[must_use]
     pub const fn token(&self) -> &Token<T> {
         &self.token
     }
 
-    /// A [resume URL](super::resume_url) that resumes this wait with `value`.
+    /// Build a [resume URL](super::resume_url) that resumes this wait with `value`.
     ///
     /// # Errors
     ///
-    /// Fails like [`workflow::resume_url`](super::resume_url).
+    /// Returns the same errors as [`workflow::resume_url`](super::resume_url).
     #[track_caller]
     pub fn resume_url(&self, value: impl Into<T>) -> Result<super::ResumeUrl>
     where
@@ -861,18 +889,21 @@ impl<'r, T> Wait<'r, T> {
         super::resume_url(&self.token, value.into())
     }
 
-    /// A [webhook URL](super::webhook_url) that resumes this wait with a request's JSON body.
+    /// Build a [webhook URL](super::webhook_url) that resumes this wait with a request's JSON
+    /// body.
     ///
     /// # Errors
     ///
-    /// Fails like [`workflow::webhook_url`](super::webhook_url).
+    /// Returns the same errors as [`workflow::webhook_url`](super::webhook_url).
     #[track_caller]
     pub fn webhook_url(&self) -> Result<super::ResumeUrl> {
         super::webhook_url(&self.token)
     }
 
-    /// Stop waiting after `span`, such as `11.days()`. The wait then returns `Some(value)` when a
-    /// resume comes first, and `None` when the time passes first.
+    /// Stop waiting after `span`, such as `11.days()`.
+    ///
+    /// The wait returns `Some(value)` if a resume comes first, and `None` if the time passes
+    /// first.
     pub fn timeout(self, span: impl Into<ZonedDateTimeArithmetic>) -> TimedWait<'r, T> {
         TimedWait {
             wait: self,
@@ -895,8 +926,10 @@ impl<'r, T: DeserializeOwned + Send + 'r> IntoFuture for Wait<'r, T> {
     }
 }
 
-/// A wait that stops after a while, from [`Wait::timeout`]. Await it for `Some(value)`, or `None`
-/// when the time passes first.
+/// A wait with a timeout, built by [`Wait::timeout`].
+///
+/// Awaiting it returns `Some(value)` if a resume comes first, or `None` if the time passes
+/// first.
 #[derive(Debug)]
 #[must_use = "a wait does nothing unless awaited"]
 pub struct TimedWait<'r, T> {
@@ -974,8 +1007,9 @@ async fn wait<T>(wait: &Wait<'_, T>, timeout: Option<Duration>) -> Result<Option
     Ok(value)
 }
 
-/// A token that takes many values, from [`Run::inbox_for`] or [`Run::inbox`]. Read its values
-/// in the order they arrived with [`next`](Self::next).
+/// A token that takes many values, built by [`Run::inbox_for`] or [`Run::inbox`].
+///
+/// Read the values in the order they arrived with [`next`](Self::next).
 #[derive(Debug)]
 pub struct Inbox<'r, T> {
     run: &'r Run,
@@ -994,11 +1028,11 @@ impl<'r, T> Inbox<'r, T> {
         &self.token
     }
 
-    /// A [resume URL](super::resume_url) that adds `value` to the inbox on each request.
+    /// Build a [resume URL](super::resume_url) that adds `value` to the inbox on each request.
     ///
     /// # Errors
     ///
-    /// Fails like [`workflow::resume_url`](super::resume_url).
+    /// Returns the same errors as [`workflow::resume_url`](super::resume_url).
     #[track_caller]
     pub fn resume_url(&self, value: impl Into<T>) -> Result<super::ResumeUrl>
     where
@@ -1007,22 +1041,23 @@ impl<'r, T> Inbox<'r, T> {
         super::resume_url(&self.token, value.into())
     }
 
-    /// A [webhook URL](super::webhook_url) that adds each request's JSON body to the inbox.
+    /// Build a [webhook URL](super::webhook_url) that adds each request's JSON body to the inbox.
     ///
     /// # Errors
     ///
-    /// Fails like [`workflow::webhook_url`](super::webhook_url).
+    /// Returns the same errors as [`workflow::webhook_url`](super::webhook_url).
     #[track_caller]
     pub fn webhook_url(&self) -> Result<super::ResumeUrl> {
         super::webhook_url(&self.token)
     }
 
-    /// A wait for the inbox's next value. Await it for the value, or add
-    /// [`timeout`](Wait::timeout) for `None` when no value arrives in time. A value that arrives
-    /// after a read timed out goes to the next read.
+    /// Wait for the inbox's next value.
     ///
-    /// Each read is recorded as the token and the read's number, as in `expenses.7.votes #2`.
-    /// Reading an inbox more than 1,000 times fails the run: hand a long conversation to a new
+    /// Await the wait for the value, or add [`timeout`](Wait::timeout) to get `None` when no value
+    /// arrives in time. A value that arrives after a read timed out goes to the next read.
+    ///
+    /// The run records each read as the token and the read's number, as in `expenses.7.votes #2`.
+    /// Reading an inbox more than 1,000 times fails the run, so hand a long conversation to a new
     /// run instead.
     #[expect(
         clippy::should_implement_trait,
@@ -1075,7 +1110,9 @@ fn decode_value<T: DeserializeOwned>(run: &Run, token: &str, value: &str) -> Res
     })
 }
 
-/// Fails a step for good, without another try, such as for a card the bank declined.
+/// Mark a step's error as final, so the step fails without another try.
+///
+/// Use it for errors that a retry can't fix, such as a card the bank declined.
 ///
 /// ```no_run
 /// # #[derive(Debug, thiserror::Error)] #[error("the card was declined")] struct Declined;
@@ -1098,9 +1135,11 @@ pub fn fatal(error: impl Into<Error>) -> Error {
 #[error("{0}")]
 struct Fatal(String);
 
-/// Tries a step again at a time it chooses, in place of its backoff, such as when an API's
-/// rate limit says when to come back. `when` is a span from now, such as `30.seconds()`, or a
-/// [`Timestamp`]. The try still counts against the step's [`tries`](Step::tries).
+/// Mark a step's error with the time to try the step again, in place of its backoff.
+///
+/// Use it when an API's rate limit says when to come back. `when` is a span from now, such as
+/// `30.seconds()`, or a [`Timestamp`]. The failed try still counts against the step's
+/// [`tries`](Step::tries).
 ///
 /// ```no_run
 /// # #[derive(Debug, thiserror::Error)] #[error("rate limited")] struct RateLimited { retry_after: u32 }
@@ -1137,10 +1176,10 @@ struct RetryAfter {
     message: String,
 }
 
-/// A step failed for good: it was out of tries, or it returned [`fatal`].
+/// The error when a step fails for good, because it ran out of tries or returned [`fatal`].
 ///
-/// `run.step(..).await` returns it as the error on the advance where the step fails and on every
-/// advance after, so a branch on it goes the same way in each replay.
+/// `run.step(..).await` returns this error on the advance where the step fails and on every later
+/// advance, so code that branches on it takes the same branch in each replay.
 ///
 /// ```no_run
 /// # use laravel::workflow::{Run, StepFailed};
@@ -1174,7 +1213,7 @@ impl StepFailed {
         &self.step
     }
 
-    /// The error of the step's last try.
+    /// The error message from the step's last try.
     #[must_use]
     pub fn error(&self) -> &str {
         &self.error

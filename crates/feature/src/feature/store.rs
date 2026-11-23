@@ -1,5 +1,4 @@
-//! Where feature values are kept. Values cross this boundary as JSON text, keyed by feature name
-//! and scope.
+//! The stores that keep feature values, as JSON text keyed by feature name and scope.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -19,10 +18,10 @@ use crate::error::Result;
 /// Stored values, by feature name and scope.
 pub type StoredValues = HashMap<(String, ScopeKey), String>;
 
-/// Where feature values are kept, for a store driver registered through [`Drivers`].
+/// A store that keeps feature values, for a driver registered through [`Drivers`].
 ///
 /// Each value is a feature's JSON, as text, for one scope. The built-in `memory` and `database`
-/// stores implement this trait too.
+/// stores also implement this trait.
 ///
 /// ```
 /// use std::sync::Mutex;
@@ -36,6 +35,7 @@ pub type StoredValues = HashMap<(String, ScopeKey), String>;
 ///     async fn get_many(&self, features: &[&str], scopes: &[ScopeKey]) -> laravel::Result<StoredValues> {
 ///         let rows = self.0.lock().unwrap();
 ///         let mut found = StoredValues::new();
+///
 ///         for feature in features {
 ///             for scope in scopes {
 ///                 let key = ((*feature).to_owned(), scope.clone());
@@ -44,16 +44,20 @@ pub type StoredValues = HashMap<(String, ScopeKey), String>;
 ///                 }
 ///             }
 ///         }
+///
 ///         Ok(found)
 ///     }
 ///
 ///     async fn add(&self, feature: &str, scope: &ScopeKey, value: &str) -> laravel::Result<Option<String>> {
 ///         let mut rows = self.0.lock().unwrap();
 ///         let key = (feature.to_owned(), scope.clone());
+///
 ///         if let Some(earlier) = rows.get(&key) {
 ///             return Ok(Some(earlier.clone()));
 ///         }
+///
 ///         rows.insert(key, value.to_owned());
+///
 ///         Ok(None)
 ///     }
 ///
@@ -68,6 +72,7 @@ pub type StoredValues = HashMap<(String, ScopeKey), String>;
 ///                 value.clone_into(stored);
 ///             }
 ///         }
+///
 ///         Ok(())
 ///     }
 ///
@@ -87,71 +92,76 @@ pub type StoredValues = HashMap<(String, ScopeKey), String>;
 /// }
 /// ```
 pub trait FeatureStore: Send + Sync + 'static {
-    /// The stored values of these features for these scopes, in one read. Leave out the pairs
-    /// without a value. A single check reads one feature for one scope. [`Features::all`] and
-    /// [`ShareFeatures`] read every feature of a scope type, and [`load`](super::load) reads one
-    /// feature for many scopes, so a request makes one read rather than one for each pair.
+    /// Return the stored values of these features for these scopes, in one read.
+    ///
+    /// Leave out the pairs without a value. A single check reads one feature for one scope.
+    /// [`Features::all`] and [`ShareFeatures`] read every feature of a scope type, and
+    /// [`load`](super::load) reads one feature for many scopes, so a request makes one read
+    /// instead of one for each pair.
     ///
     /// [`Features::all`]: super::Features::all
     /// [`ShareFeatures`]: super::ShareFeatures
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be read. A missing value isn't an error.
+    /// Returns an error if the store can't be read. A missing value isn't an error.
     fn get_many(&self, features: &[&str], scopes: &[ScopeKey]) -> impl Future<Output = Result<StoredValues>> + Send;
 
-    /// Store the value unless the scope has one, atomically, and return the value it had, or
-    /// `None` when this value was stored. When two requests check a feature for the same scope
-    /// for the first time at once, both call `add`, and both use the value that the first one
-    /// stored. Insert and read in one operation, such as an insert that ignores conflicts on a
-    /// unique key, so a value stored between the two isn't lost.
+    /// Store the value atomically unless the scope already has one.
+    ///
+    /// Return the value the scope had, or `None` if the store kept this value. When two requests
+    /// check a feature for the same scope for the first time at once, both call `add`, and both
+    /// use the value that the first one stored. Insert and read in one operation, such as an
+    /// insert that ignores conflicts on a unique key, so a value stored between the two steps
+    /// isn't lost.
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be written.
+    /// Returns an error if the store can't be written.
     fn add(&self, feature: &str, scope: &ScopeKey, value: &str) -> impl Future<Output = Result<Option<String>>> + Send;
 
     /// Store the value, replacing any value the scope had.
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be written.
+    /// Returns an error if the store can't be written.
     fn set(&self, feature: &str, scope: &ScopeKey, value: &str) -> impl Future<Output = Result<()>> + Send;
 
     /// Replace the value of every scope that has one. Leave scopes without a value as they are.
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be written.
+    /// Returns an error if the store can't be written.
     fn update_all(&self, feature: &str, value: &str) -> impl Future<Output = Result<()>> + Send;
 
     /// Delete the scope's value, if it has one.
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be written.
+    /// Returns an error if the store can't be written.
     fn forget(&self, feature: &str, scope: &ScopeKey) -> impl Future<Output = Result<()>> + Send;
 
     /// Delete every value of these features, for every scope. `features` is never empty.
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be written.
+    /// Returns an error if the store can't be written.
     fn purge(&self, features: &[&str]) -> impl Future<Output = Result<()>> + Send;
 
-    /// The names of the features with a stored value, in any order. Names may repeat.
+    /// Return the names of the features with a stored value, in any order. Names may repeat.
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be read.
+    /// Returns an error if the store can't be read.
     fn stored_names(&self) -> impl Future<Output = Result<Vec<String>>> + Send;
 
-    /// The names of flags this store defines for the scope that the application's code doesn't,
-    /// such as the flags of a feature flag service. [`Features::find`] finds them, and
-    /// [`Features::all`] and [`ShareFeatures`] list them. Their values come from
-    /// [`get_many`](Self::get_many), and a missing value is inactive: the application never
-    /// decides one, so [`add`](Self::add) isn't called for them. By default the store defines
-    /// none.
+    /// Return the names of flags that this store defines for the scope and the application's code
+    /// doesn't, such as the flags of a feature flag service.
+    ///
+    /// [`Features::find`] finds these flags, and [`Features::all`] and [`ShareFeatures`] list them.
+    /// Their values come from [`get_many`](Self::get_many), and a missing value is inactive.
+    /// Because the application never decides their values, Laravel never calls
+    /// [`add`](Self::add) for them. By default, a store defines no external flags.
     ///
     /// [`Features::find`]: super::Features::find
     /// [`Features::all`]: super::Features::all
@@ -159,7 +169,7 @@ pub trait FeatureStore: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Fails when the store can't be read.
+    /// Returns an error if the store can't be read.
     fn defined_for(&self, scope: &ScopeKey) -> impl Future<Output = Result<Vec<String>>> + Send {
         let _ = scope;
 
@@ -241,10 +251,12 @@ impl Deref for Store {
 
 type Factory = Arc<dyn Fn(Container) -> BoxFuture<'static, Result<Store>> + Send + Sync>;
 
-/// The registry of feature store drivers, from [`Registrar::features`](crate::container::Registrar::features).
-/// `FEATURE_STORE` selects one by name, and only the selected driver's factory runs, when the
-/// application boots. A registration replaces an earlier one of the same
-/// name, including the built-in `memory` and `database` stores.
+/// The registry of feature store drivers, from
+/// [`Registrar::features`](crate::container::Registrar::features).
+///
+/// `FEATURE_STORE` selects a driver by name, and only the selected driver's factory runs, when the
+/// application boots. A registration replaces an earlier one with the same name, including the
+/// built-in `memory` and `database` stores.
 ///
 /// ```
 /// use laravel::Application;
@@ -277,9 +289,11 @@ impl fmt::Debug for Drivers {
 }
 
 impl Drivers {
-    /// Register a store factory under a case-insensitive driver name. The factory receives the
-    /// container, with the final config and asynchronous service resolution. It runs once, when
-    /// the application boots, and a failure stops the application from booting.
+    /// Register a store factory under a case-insensitive driver name.
+    ///
+    /// The factory receives the container, with the final config and asynchronous service
+    /// resolution. It runs once, when the application boots, and if it fails, the application
+    /// doesn't boot.
     pub fn extend<S, F, Fut>(&mut self, name: &str, factory: F) -> &mut Self
     where
         S: FeatureStore,

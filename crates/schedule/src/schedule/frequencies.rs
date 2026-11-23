@@ -12,8 +12,9 @@ const DAY_OF_WEEK: usize = 4;
 impl Task {
     /// Replace the task's schedule with a five-field cron expression, evaluated in UTC.
     ///
-    /// Seconds and years aren't accepted. When both the day-of-month and day-of-week fields are
-    /// restricted, a day that matches either field runs the task.
+    /// The expression has no seconds or years field. When both the day-of-month and day-of-week
+    /// fields are restricted, a day that matches either field runs the task.
+    ///
     /// Fields support lists, ranges, steps, month and weekday names, and the `L`, `W`, and `#`
     /// calendar expressions, but not aliases such as `@daily`.
     ///
@@ -197,17 +198,17 @@ impl Task {
         self.field(MINUTE, "0").field(HOUR, "*/6")
     }
 
-    /// Run daily at midnight.
+    /// Run every day at midnight UTC.
     pub fn daily(&mut self) -> &mut Self {
         self.daily_at("00:00")
     }
 
-    /// Run daily at a UTC `HH:MM` time.
+    /// Run every day at a UTC `HH:MM` time.
     pub fn daily_at(&mut self, time: impl AsRef<str>) -> &mut Self {
         self.at(time)
     }
 
-    /// Run at a UTC `HH:MM` time, keeping the day and month fields.
+    /// Run at a UTC `HH:MM` time, keeping the expression's day and month fields.
     ///
     /// An invalid time stops the application from starting.
     pub fn at(&mut self, time: impl AsRef<str>) -> &mut Self {
@@ -273,7 +274,9 @@ impl Task {
         self.field(DAY_OF_MONTH, day.to_string()).at(time)
     }
 
-    /// Run at midnight on the given days of each month, from 1 to 31. Chain [`at`](Self::at) for another time.
+    /// Run at midnight on the given days of each month, from 1 to 31.
+    ///
+    /// Chain [`at`](Self::at) to run at another time.
     ///
     /// ```
     /// laravel::Application::configure().with_schedule(|schedule, _| {
@@ -294,12 +297,12 @@ impl Task {
         self.field(DAY_OF_MONTH, "L").at(time)
     }
 
-    /// Run on the first day of January, April, July and October, at midnight.
+    /// Run on the first day of January, April, July, and October, at midnight.
     pub fn quarterly(&mut self) -> &mut Self {
         self.quarterly_on(1, "00:00")
     }
 
-    /// Run on a day of January, April, July and October, at a UTC `HH:MM` time.
+    /// Run on a day of January, April, July, and October, at a UTC `HH:MM` time.
     pub fn quarterly_on(&mut self, day: u8, time: impl AsRef<str>) -> &mut Self {
         self.monthly_on(day, time).field(MONTH, "1,4,7,10")
     }

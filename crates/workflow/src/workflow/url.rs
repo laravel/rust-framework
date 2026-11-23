@@ -23,16 +23,21 @@ const PATH: &str = "/_workflow/resume";
 const TOKEN: &str = "workflow_token";
 const VALUE: &str = "workflow_value";
 
-/// A signed URL that resumes the runs waiting for `token` with `value` when anyone requests it
-/// with `GET` or `POST`, as [`resume`](super::resume) does. Put it in an email, such as an
-/// "Approve" link for a manager.
+/// Build a signed URL that resumes the runs waiting for `token` with `value`.
+///
+/// When anyone requests the URL with `GET` or `POST`, Laravel resumes the runs as
+/// [`resume`](super::resume) does. Put the URL in an email, such as an "Approve" link for a
+/// manager.
 ///
 /// ```no_run
 /// use laravel::time::ToSpan;
 /// use laravel::workflow;
 ///
 /// #[derive(serde::Serialize, serde::Deserialize)]
-/// enum Decision { Approved, Rejected }
+/// enum Decision {
+///     Approved,
+///     Rejected,
+/// }
 ///
 /// # fn example(token: &str) -> laravel::Result<()> {
 /// let approve = workflow::resume_url(token, Decision::Approved)?.expires(3.days());
@@ -40,18 +45,18 @@ const VALUE: &str = "workflow_value";
 /// # Ok(()) }
 /// ```
 ///
-/// The URL is signed with the application's key, so a caller can't change its token or value.
-/// Building it reads nothing and records nothing, so a run that builds it again on a replay
-/// changes nothing. Laravel's resume route answers `202 Accepted`. To answer with a page or any
-/// other response, send the URL to one of your routes with [`respond`](ResumeUrl::respond).
+/// Laravel signs the URL with the application's key, so a caller can't change its token or value.
+/// Building the URL reads nothing and records nothing, so a run that builds it again on a replay
+/// changes nothing. Laravel's resume route responds with `202 Accepted`. To respond with a page or
+/// another response, send the URL to one of your routes with [`respond`](ResumeUrl::respond).
 ///
 /// # Errors
 ///
-/// Fails when the value doesn't serialize, or there's no `APP_KEY` to sign with.
+/// Returns an error if the value doesn't serialize, or if there's no `APP_KEY` to sign with.
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics if called outside an application context.
 #[track_caller]
 pub fn resume_url<T: Serialize>(token: impl Into<Token<T>>, value: T) -> Result<ResumeUrl> {
     let url = ResumeUrl::new(
@@ -64,9 +69,11 @@ pub fn resume_url<T: Serialize>(token: impl Into<Token<T>>, value: T) -> Result<
     Ok(url)
 }
 
-/// A signed URL that resumes the runs waiting for `token` with the JSON body of a request to it,
-/// for a service that calls back when it finishes, such as a payment provider. A request without a
-/// body resumes them with `null`, and one whose body isn't JSON gets a `400`.
+/// Build a signed URL that resumes the runs waiting for `token` with a request's JSON body.
+///
+/// Use it for a service that calls back when it finishes, such as a payment provider. A request
+/// without a body resumes the runs with `null`, and a request whose body isn't JSON gets a `400`
+/// response.
 ///
 /// ```no_run
 /// use laravel::workflow;
@@ -77,17 +84,17 @@ pub fn resume_url<T: Serialize>(token: impl Into<Token<T>>, value: T) -> Result<
 /// ```
 ///
 /// The run decodes the body as the type its [`wait_for`](super::Run::wait_for) names, and a body
-/// that doesn't decode fails the run. Anyone with the URL can send any body, so wait for a type
-/// that accepts what the service sends, such as `serde_json::Value`, or
+/// that doesn't decode fails the run. Anyone with the URL can send any body. Either wait for a
+/// type that accepts what the service sends, such as `serde_json::Value`, or use
 /// [`respond`](ResumeUrl::respond) with a handler whose [`Resume<T>`] rejects other bodies.
 ///
 /// # Errors
 ///
-/// Fails when there's no `APP_KEY` to sign with.
+/// Returns an error if there's no `APP_KEY` to sign with.
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics if called outside an application context.
 #[track_caller]
 pub fn webhook_url(token: impl Into<String>) -> Result<ResumeUrl> {
     let url = ResumeUrl::new(&Context::expect("laravel::workflow::webhook_url()"), token.into(), None);
@@ -96,8 +103,9 @@ pub fn webhook_url(token: impl Into<String>) -> Result<ResumeUrl> {
     Ok(url)
 }
 
-/// A signed URL that resumes a wait, from [`resume_url`] or [`webhook_url`]. It displays and
-/// serializes as the URL.
+/// A signed URL that resumes a wait, built by [`resume_url`] or [`webhook_url`].
+///
+/// A `ResumeUrl` displays and serializes as the URL string.
 #[derive(Clone)]
 #[must_use]
 pub struct ResumeUrl {
@@ -121,18 +129,21 @@ impl ResumeUrl {
         }
     }
 
-    /// Stop the URL working at `expiration`: a span from now, such as `3.days()`, or the
-    /// [`Moment`] it expires at.
+    /// Make the URL stop working at `expiration`.
+    ///
+    /// `expiration` is a span from now, such as `3.days()`, or the [`Moment`] the URL expires at.
     pub fn expires(mut self, expiration: impl Into<Moment>) -> Self {
         let time = expiration.into().time();
         self.expires = Some(time.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs()));
         self
     }
 
-    /// Send the URL to the route a handler handles, with parameters as
-    /// [`url::route`](crate::url::route) takes them, so the handler's response answers the
-    /// request. The handler takes a [`Resume<T>`] as its last argument, which resumes the run
-    /// before the handler runs and gives it the value:
+    /// Point the URL at the route that `handler` handles, so the handler's response answers the
+    /// request.
+    ///
+    /// `parameters` are the route's parameters, in the form [`url::route`](crate::url::route) takes
+    /// them. The handler takes a [`Resume<T>`] as its last argument, which resumes the run before
+    /// the handler runs and gives the handler the value:
     ///
     /// ```no_run
     /// use laravel::workflow::{self, Resume, Resumed};
@@ -150,8 +161,8 @@ impl ResumeUrl {
     /// # Ok(()) }
     /// ```
     ///
-    /// The route's middleware run before the run resumes, so `Authenticate` on the route means
-    /// only a signed-in user resumes it. A handler without a `Resume<T>` doesn't compile:
+    /// The route's middleware run before the run resumes, so with `Authenticate` on the route,
+    /// only a signed-in user can resume the run. A handler without a `Resume<T>` doesn't compile:
     ///
     /// ```compile_fail
     /// # fn example() -> laravel::Result<()> {
@@ -162,11 +173,12 @@ impl ResumeUrl {
     ///
     /// # Errors
     ///
-    /// Fails like [`url::route`](crate::url::route), such as when the handler handles no route.
+    /// Returns the same errors as [`url::route`](crate::url::route), such as when the handler
+    /// handles no route.
     ///
     /// # Panics
     ///
-    /// Panics outside an application context.
+    /// Panics if called outside an application context.
     #[track_caller]
     pub fn respond<H, T>(mut self, handler: H, parameters: impl RouteParams) -> Result<Self>
     where
@@ -225,18 +237,21 @@ impl Serialize for ResumeUrl {
     }
 }
 
-/// The last argument of a handler that a [`ResumeUrl`] responds with. Extracting it checks the
-/// URL's signature, resumes the runs waiting for its token, and gives the handler the value.
+/// The last argument of a handler that a [`ResumeUrl`] responds with.
 ///
-/// It fails with a `403` when the signature is wrong or has expired, and with a `405` for a
-/// `HEAD` request, so a link checker resumes nothing. A [webhook URL](webhook_url)'s body that
-/// isn't JSON, or doesn't decode as `T`, fails with a `400` and resumes nothing.
+/// Extracting a `Resume<T>` checks the URL's signature, resumes the runs waiting for its token,
+/// and gives the handler the value. Extraction fails with a `403` when the signature is wrong or
+/// has expired, and with a `405` for a `HEAD` request, so a link checker resumes nothing. When the
+/// body sent to a [webhook URL](webhook_url) isn't JSON or doesn't decode as `T`, extraction fails
+/// with a `400` and resumes nothing.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Resume<T> {
-    /// The value the runs were resumed with.
+    /// The value that resumed the runs.
     pub value: T,
-    /// Whether a waiting run took the value. A link clicked again is [`Resumed::Kept`].
+    /// Whether a waiting run took the value.
+    ///
+    /// When someone clicks a link a second time, the outcome is [`Resumed::Kept`].
     pub outcome: Resumed,
 }
 

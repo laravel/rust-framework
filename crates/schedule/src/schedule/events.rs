@@ -3,9 +3,9 @@
 //! Listen for them to report a failed task or record how long tasks take.
 //!
 //! A failed task dispatches [`ScheduledTaskFinished`] and then [`ScheduledTaskFailed`]. A failed
-//! constraint or election dispatches only `ScheduledTaskFailed`. A task that its environment or
-//! calendar excludes dispatches nothing. A listener's error makes `schedule:run` fail, but doesn't
-//! stop any task.
+//! constraint or a failed [`on_one_runner`](super::Task::on_one_runner) claim dispatches only
+//! `ScheduledTaskFailed`. A task that its environments or its schedule exclude dispatches nothing.
+//! An error from a listener makes `schedule:run` fail, but it doesn't stop any task.
 //!
 //! ```
 //! use laravel::Application;
@@ -14,14 +14,16 @@
 //!
 //! Application::configure().with_events(|events, _| {
 //!     events.listen(|event: Event<ScheduledTaskFailed>| async move {
-//!         tracing::error!(task = %event.result.task.name, error = ?event.result.error, "Scheduled task failed");
+//!         let result = &event.result;
+//!
+//!         tracing::error!(task = %result.task.name, error = ?result.error, "Scheduled task failed");
 //!     });
 //! });
 //! ```
 
 use super::{TaskInfo, TaskResult};
 
-/// Dispatched just before a task's `before` callbacks and the task run.
+/// Dispatched before a task's `before` callbacks and the task itself run.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ScheduledTaskStarting {

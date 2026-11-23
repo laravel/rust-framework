@@ -14,9 +14,11 @@ use crate::routing::Handler;
 use axum::routing::{MethodFilter, MethodRouter};
 use tower::ServiceExt;
 
-/// Route middleware that responds `400 Bad Request` unless the feature is active. In debug mode,
-/// a JSON response names the feature. A user's feature is checked for the request's user, and is
-/// inactive for guests unless it takes `Option<&User>`. Stack it to require several features:
+/// Route middleware that responds with `400 Bad Request` unless the feature is active.
+///
+/// In debug mode, a JSON response names the feature. The middleware checks a user's feature for
+/// the request's user, and the feature is inactive for guests unless it takes `Option<&User>`.
+/// Add the middleware more than once to require several features:
 ///
 /// ```no_run,standalone_crate
 /// # use laravel::routing::Router;
@@ -30,8 +32,8 @@ use tower::ServiceExt;
 /// }
 /// ```
 ///
-/// It can't find another scope, such as a team, in the request. For one, write a middleware that
-/// finds the scope and calls `scope.features().active(..)`:
+/// The middleware can't find another scope, such as a team, in the request. For a feature of
+/// another scope, write a middleware that finds the scope and calls `scope.features().active(..)`:
 ///
 /// ```compile_fail,E0277
 /// # use laravel::feature::{flag, EnsureFeatureIsActive, HasFeatures, ScopeKey};
@@ -58,7 +60,7 @@ where
     F: Feature,
     F::Scope: __RequestScope,
 {
-    /// Require the feature.
+    /// Create the middleware for this feature.
     #[must_use]
     pub fn new(feature: F) -> Self {
         Self {
@@ -67,8 +69,10 @@ where
         }
     }
 
-    /// Respond with this handler instead of `400` when the feature is inactive. It's a handler
-    /// like a route's, so it can take `Request`, `Inject<T>` services, and other extractors:
+    /// Respond with this handler instead of a `400` when the feature is inactive.
+    ///
+    /// The handler works like a route's handler, so it may take `Request`, `Inject<T>` services,
+    /// and other extractors:
     ///
     /// ```no_run,standalone_crate
     /// # use laravel::routing::Router;
@@ -136,7 +140,9 @@ where
 }
 
 /// Middleware that shares the request's user's features with templates, for the `feature(name)`
-/// template function. Add it to the `web` group:
+/// template function.
+///
+/// Add the middleware to the `web` group:
 ///
 /// ```no_run
 /// # #[derive(Clone, laravel::auth::Authenticatable)]
@@ -157,19 +163,22 @@ where
 /// {% if feature("purchase-button") == "tart-orange" %} ... {% endif %}
 /// ```
 ///
-/// On every request, it loads every feature whose scope is `U`, for the user or as a guest, and
-/// every application-wide feature, with one store query, whether or not the view checks them.
-/// Later checks in the request, such as [`Features::all`] in an Inertia `share`, reuse those
-/// values.
+/// On every request, the middleware loads every feature whose scope is `U`, for the user or as a
+/// guest, and every application-wide feature, with one store query, whether or not the view
+/// checks them. Later checks in the request, such as [`Features::all`] in an Inertia `share`,
+/// reuse those values.
 ///
-/// `feature(name)` returns the value as [`Features::all`] lists it: `false` when inactive, or
-/// the JSON of a rich value. These fail the render: a name the application doesn't define, with
-/// a suggestion when it differs from a defined name only by `-` or `_`, a feature of another
-/// scope type, and any `feature(..)` call in a request this middleware didn't run for.
+/// `feature(name)` returns the value as [`Features::all`] lists it: `false` when the feature is
+/// inactive, or the JSON of a rich value. The render fails in these cases:
+///
+/// - The application doesn't define the name. The error suggests a defined name that differs only
+///   by `-` or `_`.
+/// - The feature has another scope type.
+/// - A template calls `feature(..)` in a request that this middleware didn't run for.
 pub struct ShareFeatures<U>(PhantomData<fn() -> U>);
 
 impl<U: Authenticatable> ShareFeatures<U> {
-    /// Share the features of `U` users.
+    /// Create the middleware, which shares the features of `U` users.
     #[must_use]
     pub fn new() -> Self {
         Self(PhantomData)

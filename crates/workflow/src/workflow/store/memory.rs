@@ -56,7 +56,7 @@ impl State {
         });
     }
 
-    /// Give up the run's unique key, and its data and tokens as it finished requires.
+    /// Give up the run's unique key, and forget its data and tokens as the way it finished requires.
     fn finish(&mut self, id: RunId) {
         let Some(kept) = self.runs.get_mut(&id) else {
             return;

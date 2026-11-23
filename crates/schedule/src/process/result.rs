@@ -38,17 +38,19 @@ impl ProcessResult {
         self.exit_code == Some(0)
     }
 
-    /// Whether the process exited with a non-zero code, or was killed.
+    /// Whether the process exited with a nonzero code or was killed.
     pub fn failed(&self) -> bool {
         !self.successful()
     }
 
-    /// The exit code, or `None` when the process was killed by a signal or timed out.
+    /// The exit code, or `None` if a signal killed the process or the process timed out.
     pub fn exit_code(&self) -> Option<i32> {
         self.exit_code
     }
 
-    /// Standard output, with invalid UTF-8 replaced. Empty for a [quiet](super::Process::quietly) process.
+    /// Standard output as text, with invalid UTF-8 replaced.
+    ///
+    /// The text is empty for a [quiet](super::Process::quietly) process.
     pub fn output(&self) -> Cow<'_, str> {
         String::from_utf8_lossy(&self.output)
     }
@@ -58,7 +60,9 @@ impl ProcessResult {
         &self.output
     }
 
-    /// Standard error, with invalid UTF-8 replaced. Empty for a [quiet](super::Process::quietly) process.
+    /// Standard error as text, with invalid UTF-8 replaced.
+    ///
+    /// The text is empty for a [quiet](super::Process::quietly) process.
     pub fn error_output(&self) -> Cow<'_, str> {
         String::from_utf8_lossy(&self.error_output)
     }
@@ -68,17 +72,17 @@ impl ProcessResult {
         &self.error_output
     }
 
-    /// Whether standard output contains the text.
+    /// Whether standard output contains `text`.
     pub fn see_in_output(&self, text: &str) -> bool {
         self.output().contains(text)
     }
 
-    /// Whether standard error contains the text.
+    /// Whether standard error contains `text`.
     pub fn see_in_error_output(&self, text: &str) -> bool {
         self.error_output().contains(text)
     }
 
-    /// The result if the process succeeded, or a [`ProcessFailed`] error.
+    /// Return the result if the process succeeded, or a [`ProcessFailed`] error if it didn't.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -89,7 +93,7 @@ impl ProcessResult {
     ///
     /// # Errors
     ///
-    /// Fails when the process exited with a non-zero code or was killed.
+    /// Returns [`ProcessFailed`] if the process exited with a nonzero code or was killed.
     #[doc(alias = "throw")]
     pub fn ensure_successful(self) -> Result<Self, ProcessFailed> {
         if self.successful() {
@@ -100,10 +104,10 @@ impl ProcessResult {
     }
 }
 
-/// The error from [`ProcessResult::ensure_successful`] when a process exited with a non-zero
-/// code or was killed by a signal.
+/// The error from [`ProcessResult::ensure_successful`] when a process exited with a nonzero code
+/// or was killed by a signal.
 ///
-/// Its message names the command and the exit code or signal, followed by the last 2,000 bytes
+/// The error's message names the command and the exit code or signal, followed by the last 2,000 bytes
 /// of standard output and of standard error.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProcessFailed {
@@ -144,13 +148,13 @@ impl fmt::Debug for ProcessFailed {
 
 impl StdError for ProcessFailed {}
 
-/// The error when a process ran past its [timeout](super::Process::timeout) or
-/// [idle timeout](super::Process::idle_timeout) and was killed.
+/// The error when Laravel kills a process that ran past its [timeout](super::Process::timeout) or
+/// [idle timeout](super::Process::idle_timeout).
 ///
 /// [`Process::run`](super::Process::run) and [`RunningProcess::wait`](super::RunningProcess::wait)
-/// return it inside a [`laravel::Error`](crate::Error), so read it with
-/// [`downcast_ref`](crate::Error::downcast_ref). Its message names the command and the limit,
-/// followed by the end of the output, as [`ProcessFailed`]'s does.
+/// return this error inside a [`laravel::Error`](crate::Error), so read it with
+/// [`downcast_ref`](crate::Error::downcast_ref). The error's message names the command and the
+/// limit, followed by the end of the output, in the same format as [`ProcessFailed`].
 ///
 /// ```no_run
 /// use laravel::process::{Process, ProcessTimedOut};
@@ -173,7 +177,9 @@ pub struct ProcessTimedOut {
 }
 
 impl ProcessTimedOut {
-    /// The output the process wrote before it was killed. Its exit code is `None`.
+    /// The result of the process, with the output it wrote before Laravel killed it.
+    ///
+    /// The result's exit code is `None`.
     pub fn result(&self) -> &ProcessResult {
         &self.result
     }

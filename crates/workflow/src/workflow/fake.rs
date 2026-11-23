@@ -26,14 +26,14 @@ use crate::testing::fake_stack::{FakeGuard, FakeStack};
 /// # Ok(()) }
 /// ```
 ///
-/// A recorded run isn't saved, and `start` returns an ID no store knows. The fake decodes each
-/// run from its input, with its models as they were when it started. Dropping the handle restores
-/// the enclosing fake. Every request and scope in the application shares the fake. Other
-/// applications don't.
+/// The fake doesn't save a recorded run, and `start` returns an ID that no store knows. The fake
+/// decodes each run from its input, with its models as they were when the run started. Dropping
+/// the handle restores the enclosing fake. Every request and scope in the application shares the
+/// fake, but other applications don't.
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics if called outside an application context.
 #[track_caller]
 pub fn fake() -> WorkflowFake {
     let context = Context::expect("laravel::workflow::fake()");
@@ -44,7 +44,7 @@ pub fn fake() -> WorkflowFake {
     }
 }
 
-/// Recorded starts, with assertions. [`fake()`] returns one.
+/// The starts that a workflow fake recorded, with assertions. [`fake()`] returns it.
 #[must_use = "bind the workflow fake to a name, as in `let workflows = workflow::fake();`, because dropping it restores starting runs, and `let _ = ..` drops it straight away"]
 pub struct WorkflowFake {
     recording: FakeGuard<Recording>,
@@ -61,7 +61,7 @@ impl WorkflowFake {
     ///
     /// # Panics
     ///
-    /// Panics when a run's input doesn't decode as `W`.
+    /// Panics if a run's input doesn't decode as `W`.
     pub fn started<W: Workflow>(&self) -> Vec<W> {
         self.recording
             .starts()
@@ -78,11 +78,11 @@ impl WorkflowFake {
             .collect()
     }
 
-    /// Assert a run of `W` started.
+    /// Assert that a run of `W` started.
     ///
     /// # Panics
     ///
-    /// Panics when none did, listing what the fake recorded.
+    /// Panics if no run of `W` started. The message lists what the fake recorded.
     #[track_caller]
     pub fn assert_started<W: Workflow>(&self) -> &Self {
         assert!(
@@ -94,11 +94,11 @@ impl WorkflowFake {
         self
     }
 
-    /// Assert exactly this many runs of `W` started.
+    /// Assert that exactly this many runs of `W` started.
     ///
     /// # Panics
     ///
-    /// Panics when the count differs, listing what the fake recorded.
+    /// Panics if a different number started. The message lists what the fake recorded.
     #[track_caller]
     pub fn assert_started_times<W: Workflow>(&self, expected: usize) -> &Self {
         assert_eq!(
@@ -111,11 +111,11 @@ impl WorkflowFake {
         self
     }
 
-    /// Assert a run of `W` started whose input matches the predicate.
+    /// Assert that a run of `W` started whose input matches the predicate.
     ///
     /// # Panics
     ///
-    /// Panics when no run matches, listing what the fake recorded.
+    /// Panics if no run matches. The message lists what the fake recorded.
     #[track_caller]
     pub fn assert_started_where<W: Workflow>(&self, predicate: impl Fn(&W) -> bool) -> &Self {
         assert!(
@@ -127,11 +127,11 @@ impl WorkflowFake {
         self
     }
 
-    /// Assert no run started.
+    /// Assert that no run started.
     ///
     /// # Panics
     ///
-    /// Panics when one did, listing what the fake recorded.
+    /// Panics if a run started. The message lists what the fake recorded.
     #[track_caller]
     pub fn assert_nothing_started(&self) -> &Self {
         let names = self.names();

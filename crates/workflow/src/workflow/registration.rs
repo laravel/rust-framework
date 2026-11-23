@@ -11,47 +11,56 @@ use super::{PendingStart, Run};
 use crate::queue::Queueable;
 use crate::{Error, Result};
 
-/// A [`Queueable`] struct with a `handle` that takes a [`&Run`](Run): a durable workflow.
+/// A durable workflow: a [`Queueable`] struct with a `handle` method that takes a [`&Run`](Run).
 ///
-/// Implement it with [`#[workflow]`](macro@super::workflow) on the struct's `impl`, which names the
-/// workflow, resolves the handler's services and registers it. The struct's fields are the run's
-/// input, which the store keeps from the start of the run until it ends.
+/// Implement it with [`#[workflow]`](macro@super::workflow) on the struct's `impl` block. The
+/// attribute names the workflow, resolves the handler's services, and registers the workflow. The
+/// struct's fields are the run's input, which the store keeps from the start of the run until it
+/// ends.
 pub trait Workflow: Queueable {
-    /// The name runs are stored under and found by. It defaults to the type's path, so moving or
-    /// renaming the type orphans runs in flight, unless `#[workflow(name = "..")]` keeps it.
-    /// Names must be unique: an application with two workflows of the same name doesn't start.
+    /// The name that the store saves and finds runs under.
+    ///
+    /// The name defaults to the type's path, so moving or renaming the type orphans runs in
+    /// progress unless `#[workflow(name = "..")]` keeps the old name. Names must be unique, and an
+    /// application with two workflows of the same name doesn't start.
     const NAME: &'static str;
 
     /// What `handle` returns, which the store keeps as the run's output.
     type Output: Serialize + DeserializeOwned + Send + 'static;
 
-    /// The queue the run's jobs join unless its start names another. Defaults to the connection's.
+    /// The queue for the run's jobs, unless the start names another queue.
+    ///
+    /// Returns `None` by default, which uses the connection's default queue.
     #[must_use]
     fn queue() -> Option<&'static str> {
         None
     }
 
-    /// Run the workflow from the top. Each advance of the run calls it again, and the run returns
-    /// what it recorded for the steps it already passed.
+    /// Run the workflow from the top.
+    ///
+    /// Each advance of the run calls `handle` again, and the run returns the recorded results of
+    /// the steps it already passed.
     fn handle(self, run: &Run) -> impl Future<Output = Result<Self::Output>> + Send;
 
-    /// Clean up once the run has failed for good. It receives a copy restored from the run's
-    /// input.
+    /// Clean up after the run has failed for good.
+    ///
+    /// `self` is a copy of the workflow restored from the run's input.
     fn failed(self, error: &Error) -> impl Future<Output = Result<()>> + Send {
         let _ = error;
         async { Ok(()) }
     }
 
-    /// Start a run of this workflow. Await the returned start to save the run and queue its first
-    /// advance.
+    /// Start a run of this workflow.
+    ///
+    /// Await the returned [`PendingStart`] to save the run and queue its first advance.
     #[track_caller]
     fn start(self) -> PendingStart<Self> {
         PendingStart::new(self)
     }
 }
 
-/// The return types a workflow's `handle` supports: `()` and `laravel::Result<T>`, where `T`
-/// serializes.
+/// A return type that a workflow's `handle` method supports: `()` or `laravel::Result<T>`, where
+/// `T` serializes.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't a workflow's return type",
@@ -62,7 +71,7 @@ pub trait __WorkflowResult {
     /// The run's output.
     type Output: Serialize + DeserializeOwned + Send + 'static;
 
-    /// Normalize the method's result.
+    /// Convert the method's return value into a `Result` of the run's output.
     fn into_result(self) -> Result<Self::Output>;
 }
 

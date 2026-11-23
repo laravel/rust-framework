@@ -7,8 +7,9 @@ use serde::de::DeserializeOwned;
 use super::store::{Entry, EntryStatus, Kind, RunRecord};
 use super::{RunId, Status};
 
-/// A run as [`workflow::find`](super::find) reads it: its status, its steps, and its output or
-/// error. It serializes, so a route may return it for a progress page.
+/// A run's status, steps, and output or error, as [`workflow::find`](super::find) reads them.
+///
+/// `RunInfo` serializes, so a route may return it for a progress page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RunInfo {
     id: RunId,
@@ -60,17 +61,17 @@ impl RunInfo {
         self.status
     }
 
-    /// The run's steps, sleeps and waits, in the order it first reached them.
+    /// The run's steps, sleeps, and waits, in the order the run first reached them.
     #[must_use]
     pub fn steps(&self) -> &[StepInfo] {
         &self.steps
     }
 
-    /// What the workflow returned, once the run has completed, or `None` before.
+    /// What the workflow returned, or `None` if the run hasn't completed.
     ///
     /// # Errors
     ///
-    /// Fails when the output doesn't decode as `T`.
+    /// Returns an error if the output doesn't decode as `T`.
     pub fn output<T: DeserializeOwned>(&self) -> crate::Result<Option<T>> {
         self.output
             .as_deref()
@@ -79,40 +80,41 @@ impl RunInfo {
             .map_err(Into::into)
     }
 
-    /// The error the run failed with, or the reason it was cancelled with.
+    /// The error the run failed with, or the reason it was cancelled.
     #[must_use]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
-    /// The run's labels, from its start and [`Run::set_attribute`](super::Run::set_attribute).
+    /// The run's labels, set when it started and with [`Run::set_attribute`](super::Run::set_attribute).
     #[must_use]
     pub const fn attributes(&self) -> &BTreeMap<String, String> {
         &self.attributes
     }
 
-    /// Whether the run's data was deleted when it finished, because it was started with
-    /// [`purge_when_finished`](super::PendingStart::purge_when_finished). Its output, error and
-    /// steps' outputs and errors are then gone.
+    /// Whether the store deleted the run's data when the run finished.
+    ///
+    /// A run started with [`purge_when_finished`](super::PendingStart::purge_when_finished) loses
+    /// its output, its error, and its steps' outputs and errors when it finishes.
     #[must_use]
     pub const fn purged(&self) -> bool {
         self.purged
     }
 
-    /// When the run next has something to do, or `None` when it has ended or only a resume moves
-    /// it on.
+    /// When the run next has something to do, or `None` if it has ended or is waiting only for a
+    /// resume.
     #[must_use]
     pub const fn wake_at(&self) -> Option<Timestamp> {
         self.wake_at
     }
 
-    /// When the run was started.
+    /// When the run started.
     #[must_use]
     pub const fn created_at(&self) -> Timestamp {
         self.created_at
     }
 
-    /// When the run completed, failed or was cancelled.
+    /// When the run completed, failed, or was cancelled, or `None` if it hasn't ended.
     #[must_use]
     pub const fn finished_at(&self) -> Option<Timestamp> {
         self.finished_at
@@ -142,7 +144,7 @@ fn as_json<S: serde::Serializer>(output: &Option<String>, serializer: S) -> Resu
     value.serialize(serializer)
 }
 
-/// One step, sleep or wait of a [`RunInfo`].
+/// One step, sleep, or wait of a [`RunInfo`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StepInfo {
     kind: Kind,
@@ -173,7 +175,7 @@ impl StepInfo {
         }
     }
 
-    /// Whether it is a step, a sleep or a wait.
+    /// Whether the entry is a step, a sleep, or a wait.
     #[must_use]
     pub const fn kind(&self) -> Kind {
         self.kind
@@ -185,7 +187,7 @@ impl StepInfo {
         &self.name
     }
 
-    /// How far it has come.
+    /// How far the entry has come.
     #[must_use]
     pub const fn status(&self) -> EntryStatus {
         self.status
@@ -197,31 +199,31 @@ impl StepInfo {
         self.tries
     }
 
-    /// The error of the step's last failed try.
+    /// The error from the step's last failed try, if any.
     #[must_use]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
-    /// When the sleep ends, the wait times out, or the step is tried again.
+    /// When the sleep ends, the wait times out, or the step is tried again, if any of those is due.
     #[must_use]
     pub const fn wake_at(&self) -> Option<Timestamp> {
         self.wake_at
     }
 
-    /// When the run first reached it.
+    /// When the run first reached the entry.
     #[must_use]
     pub const fn started_at(&self) -> Timestamp {
         self.started_at
     }
 
-    /// When it completed or failed.
+    /// When the entry completed or failed, or `None` if it hasn't finished.
     #[must_use]
     pub const fn finished_at(&self) -> Option<Timestamp> {
         self.finished_at
     }
 
-    /// Whether it is a wait that timed out before a resume gave it a value.
+    /// Whether the entry is a wait that timed out before a resume gave it a value.
     #[must_use]
     pub const fn timed_out(&self) -> bool {
         self.timed_out

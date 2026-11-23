@@ -14,13 +14,13 @@ use crate::queue::__queueable::ModelRows;
 use crate::queue::{QueueManager, QueueManagerInternals as _};
 use crate::time::Moment;
 
-/// A run on its way to its store. Await it to save the run and queue its first advance, after
-/// choosing where its jobs go.
+/// A run that hasn't been saved yet, built by [`Workflow::start`](super::Workflow::start).
 ///
-/// Awaiting returns the run's [`RunId`], or a [`Started`] after [`unique`](Self::unique). The run
-/// keeps its connection and queue for its whole life. Inside a database transaction, the run is
-/// saved and queued when the transaction commits, and not at all if it rolls back, as a
-/// [dispatch](crate::queue::PendingDispatch) is.
+/// Choose where the run's jobs go, then await the start to save the run and queue its first
+/// advance. Awaiting returns the run's [`RunId`], or a [`Started`] after [`unique`](Self::unique).
+/// The run keeps its connection and queue for its whole life. Inside a database transaction, the
+/// start saves and queues the run when the transaction commits, and does nothing if the
+/// transaction rolls back, as a [dispatch](crate::queue::PendingDispatch) does.
 ///
 /// ```no_run
 /// # #[derive(laravel::queue::Queueable)]
@@ -57,12 +57,13 @@ pub struct PendingStart<W, S = RunId> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Started {
-    /// The start saved a new run, and queued its first advance.
+    /// The start saved a new run and queued its first advance.
     New(RunId),
-    /// An unfinished run already held the key, so the start saved nothing. This is that run.
+    /// An unfinished run already held the key, so the start saved nothing. The ID is the
+    /// existing run's.
     Existing(RunId),
-    /// The start waits for the current database transaction to commit. Its run starts then,
-    /// unless an unfinished run holds the key by then.
+    /// The start waits for the current database transaction to commit. The run starts then,
+    /// unless an unfinished run holds the key by that time.
     Pending(RunId),
 }
 
@@ -93,9 +94,11 @@ impl<W: Workflow> PendingStart<W> {
         }
     }
 
-    /// Start the run only when no unfinished run holds `key`, such as `orders.42`, so a request
-    /// sent twice starts one run. A run holds its key until it completes, fails or is cancelled.
-    /// Awaiting returns a [`Started`], which tells a new run from the one that holds the key:
+    /// Start the run only if no unfinished run holds `key`, such as `orders.42`.
+    ///
+    /// This way, a request sent twice starts one run. A run holds its key until it completes,
+    /// fails, or is cancelled. Awaiting returns a [`Started`], which tells a new run apart from the
+    /// run that already holds the key:
     ///
     /// ```no_run
     /// # #[derive(laravel::queue::Queueable)]
@@ -131,13 +134,13 @@ impl<W: Workflow> PendingStart<W> {
 }
 
 impl<W: Workflow, S> PendingStart<W, S> {
-    /// Send the run's jobs to this connection rather than the default one.
+    /// Send the run's jobs to this queue connection instead of the default connection.
     pub fn on_connection(mut self, connection: impl Into<String>) -> Self {
         self.connection = Some(connection.into());
         self
     }
 
-    /// Send the run's jobs to this queue rather than the one the workflow or connection chooses.
+    /// Send the run's jobs to this queue instead of the queue the workflow or connection chooses.
     pub fn on_queue(mut self, queue: impl Into<String>) -> Self {
         self.queue = Some(queue.into());
         self
@@ -150,17 +153,20 @@ impl<W: Workflow, S> PendingStart<W, S> {
         self
     }
 
-    /// Label the run, such as with its tenant, so `workflow:list --attribute tenant=acme` finds
-    /// it. The workflow may change its labels with [`Run::set_attribute`](super::Run::set_attribute).
+    /// Label the run, such as with its tenant, so `workflow:list --attribute tenant=acme` finds it.
+    ///
+    /// The workflow may change its labels with [`Run::set_attribute`](super::Run::set_attribute).
     pub fn attribute(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.attributes.insert(name.into(), value.into());
         self
     }
 
-    /// Delete the run's data when it completes, fails or is cancelled: its input, output and
-    /// error, and its steps' outputs and errors. The run keeps its ID, status, attributes and
-    /// steps' names and times, so `workflow:list` still shows it, and a failed run can't be
-    /// retried. Use it for a run that handles data you mustn't keep, such as bank details.
+    /// Delete the run's data when it completes, fails, or is cancelled.
+    ///
+    /// The store deletes the run's input, output, and error, and its steps' outputs and errors.
+    /// The run keeps its ID, status, attributes, and its steps' names and times, so
+    /// `workflow:list` still shows it, but a failed run can't be retried. Use it for a run that
+    /// handles data you must not keep, such as bank details.
     pub fn purge_when_finished(mut self) -> Self {
         self.purge = true;
         self

@@ -58,23 +58,26 @@ pub use self::url::TakesResume;
 pub use self::url::routes;
 pub use self::url::{Resume, ResumeUrl, resume_url, webhook_url};
 
-/// Make a [`Queueable`](crate::queue::Queueable) struct a durable workflow, from the `impl`
-/// holding its async `handle` method.
+/// Make a [`Queueable`](crate::queue::Queueable) struct a durable workflow.
 ///
-/// `handle` consumes `self`, takes a [`&Run`](Run), and may take
+/// Place the attribute on the `impl` block that holds the struct's async `handle` method. `handle`
+/// consumes `self` and takes a [`&Run`](Run). It may also take
 /// [`Inject<T>`](crate::container::Inject) services and
 /// [`Section<T>`](struct@crate::config::Section) config sections, in any order. It returns
-/// `laravel::Result<T>`, where `T` is `()` or any type that serializes, and `T` is the run's
-/// output. An optional async `failed` method runs once when the run fails for good, with the
-/// error as an `&laravel::Error` argument and the same kinds of services as `handle`.
+/// `laravel::Result<T>`, where `T` is `()` or any type that serializes, and `T` becomes the run's
+/// output.
 ///
-/// The attribute adds a `start` method, implements [`Workflow`], and registers the workflow, so a
-/// worker can find it by name. Its options are optional:
+/// The `impl` block may also hold an async `failed` method, which runs once when the run fails for
+/// good. It takes the error as an `&laravel::Error` argument, and the same kinds of services and
+/// config sections as `handle`.
+///
+/// The attribute adds a `start` method, implements [`Workflow`], and registers the workflow so a
+/// worker can find it by name. Both of its options are optional:
 ///
 /// | Option | Meaning |
 /// | --- | --- |
-/// | `name = "users.onboard"` | The name runs are stored under. Defaults to the type's path |
-/// | `queue = "workflows"` | The queue the run's jobs join unless its start names another |
+/// | `name = "users.onboard"` | The name the store saves runs under. Defaults to the type's path. |
+/// | `queue = "workflows"` | The queue for the run's jobs, unless the start names another queue. |
 ///
 /// ```no_run
 /// use laravel::container::Inject;
@@ -100,9 +103,12 @@ pub use self::url::{Resume, ResumeUrl, resume_url, webhook_url};
 /// }
 /// ```
 ///
+/// `handle` must take a `&Run`:
+///
 /// ```compile_fail
 /// #[derive(laravel::queue::Queueable)]
 /// struct NoRun;
+///
 /// #[laravel::workflow::workflow]
 /// impl NoRun { async fn handle(self, id: i64) -> laravel::Result<()> { Ok(()) } }
 /// ```
@@ -113,23 +119,24 @@ pub use laravel_rust_queue_macros::workflow;
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Status {
-    /// Started, and waiting for its first advance.
+    /// The run has started and is waiting for its first advance.
     Pending,
-    /// A worker is advancing it.
+    /// A worker is advancing the run.
     Running,
-    /// Sleeping, waiting for a token, or waiting to try a step again.
+    /// The run is sleeping, waiting for a token, or waiting to try a step again.
     Waiting,
-    /// The workflow returned.
+    /// The workflow's `handle` method returned successfully.
     Completed,
-    /// The workflow returned an error, or broke a rule the runtime checks.
+    /// The workflow returned an error or broke a rule that the runtime checks.
     Failed,
-    /// [`cancel`] stopped it.
+    /// [`cancel`] stopped the run.
     Cancelled,
 }
 
 impl Status {
-    /// The status's name, as a store may save it: `pending`, `running`, `waiting`, `completed`,
-    /// `failed` or `cancelled`.
+    /// The status's name, as a store may save it.
+    ///
+    /// The names are `pending`, `running`, `waiting`, `completed`, `failed`, and `cancelled`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -142,7 +149,8 @@ impl Status {
         }
     }
 
-    /// The status with this name, as [`as_str`](Self::as_str) returns it.
+    /// Parse a status from the name that [`as_str`](Self::as_str) returns, or return `None` for an
+    /// unknown name.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
@@ -156,7 +164,7 @@ impl Status {
         }
     }
 
-    /// Whether the run has completed, failed or been cancelled, so nothing advances it again.
+    /// Whether the run has completed, failed, or been cancelled, so nothing advances it again.
     #[must_use]
     pub const fn has_ended(self) -> bool {
         matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
@@ -169,28 +177,33 @@ impl fmt::Display for Status {
     }
 }
 
-/// Gives `value` to the runs that wait for `token`, with [`Run::wait_for`] or an
-/// [`Inbox`](Run::inbox_for), and returns whether one took it. The token is a string, or a
-/// [`Token<T>`] whose `T` the value must be.
+/// Give `value` to the runs that wait for `token`, and report whether a run took it.
+///
+/// Runs wait for a token with [`Run::wait_for`] or an [`Inbox`](Run::inbox_for). The token is a
+/// string, or a [`Token<T>`] whose `T` must be the value's type.
 ///
 /// The store adds the value to the token's list. When no run waits for the token yet, the value
-/// stays there for the runs that do, so a webhook that arrives before its run reaches the wait
-/// isn't lost, and the resume returns [`Resumed::Kept`]. A wait takes the token's first value,
-/// and an inbox reads them all in order. A run that has already taken its value, ended, or been
-/// cancelled doesn't wait any more, so a resume for it is kept too, until the run is pruned or
-/// `workflow:prune --resumes` deletes it.
+/// stays in the list for the runs that wait later, and `resume` returns [`Resumed::Kept`]. This
+/// way, a webhook that arrives before its run reaches the wait isn't lost. A wait takes the
+/// token's first value, and an inbox reads all of the values in order. A run that has already
+/// taken its value, ended, or been cancelled no longer waits, so the store also keeps a resume
+/// for that run until the run is pruned or `workflow:prune --resumes` deletes the resume.
 ///
-/// Inside a database transaction, the resume happens when the transaction commits, and not at
-/// all if it rolls back.
+/// Inside a database transaction, the resume happens when the transaction commits. If the
+/// transaction rolls back, the resume doesn't happen.
 ///
 /// ```no_run
 /// use laravel::workflow;
 ///
 /// #[derive(serde::Serialize, serde::Deserialize)]
-/// struct Subscribed { plan: String }
+/// struct Subscribed {
+///     plan: String,
+/// }
 ///
 /// # async fn example(user_id: i64) -> laravel::Result<()> {
-/// let resumed = workflow::resume(format!("users.{user_id}.subscribed"), Subscribed { plan: "pro".into() }).await?;
+/// let token = format!("users.{user_id}.subscribed");
+/// let resumed = workflow::resume(token, Subscribed { plan: "pro".into() }).await?;
+///
 /// if resumed == workflow::Resumed::Kept {
 ///     tracing::info!("no run is waiting yet");
 /// }
@@ -199,11 +212,11 @@ impl fmt::Display for Status {
 ///
 /// # Errors
 ///
-/// Fails when the value doesn't serialize, or the store or the queue fails.
+/// Returns an error if the value doesn't serialize, or if the store or the queue fails.
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics if called outside an application context.
 #[track_caller]
 pub fn resume<T: Serialize>(
     token: impl Into<Token<T>>,
@@ -246,16 +259,18 @@ pub fn resume<T: Serialize>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Resumed {
-    /// A run waiting for the token took the value, and its next advance is queued.
+    /// A run waiting for the token took the value, and the run's next advance is queued.
     Delivered,
-    /// No run waits for the token, so the store keeps the value for the first run that does.
+    /// No run waits for the token, so the store keeps the value for the first run that waits.
     Kept,
     /// The resume waits for the current database transaction to commit.
     Pending,
 }
 
-/// Reads a run by its ID, with its steps, or `None` when no run has the ID. The result
-/// serializes, so a route may return it for a progress page.
+/// Find a run and its steps by the run's ID.
+///
+/// Returns `None` if no run has the ID. [`RunInfo`] serializes, so a route may return it for a
+/// progress page.
 ///
 /// ```no_run
 /// use laravel::prelude::*;
@@ -270,11 +285,11 @@ pub enum Resumed {
 ///
 /// # Errors
 ///
-/// Fails when the store fails.
+/// Returns an error if the store fails.
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics if called outside an application context.
 #[track_caller]
 pub fn find(id: RunId) -> impl std::future::Future<Output = Result<Option<RunInfo>>> + Send + 'static {
     let context = Context::expect("laravel::workflow::find()");
@@ -290,9 +305,11 @@ pub fn find(id: RunId) -> impl std::future::Future<Output = Result<Option<RunInf
     }
 }
 
-/// Reads the runs waiting for a value of `token` now, with a wait or an inbox, oldest first. A
-/// route may check them before it resumes the token, such as that the signed-in user may decide
-/// the expense the run is for. A run that hasn't reached its wait yet isn't among them.
+/// List the runs that are waiting for a value of `token` now, oldest first.
+///
+/// The list includes runs that wait with [`Run::wait_for`] or an [`Inbox`](Run::inbox_for), but
+/// not runs that haven't reached their wait yet. A route may check these runs before it resumes
+/// the token, such as to confirm that the signed-in user may decide on the expense a run is for.
 ///
 /// ```no_run
 /// use laravel::prelude::*;
@@ -308,11 +325,11 @@ pub fn find(id: RunId) -> impl std::future::Future<Output = Result<Option<RunInf
 ///
 /// # Errors
 ///
-/// Fails when the store fails.
+/// Returns an error if the store fails.
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics if called outside an application context.
 #[track_caller]
 pub fn waiting_for(token: impl AsRef<str>) -> impl std::future::Future<Output = Result<Vec<RunInfo>>> + Send + 'static {
     let context = Context::expect("laravel::workflow::waiting_for()");
@@ -331,11 +348,11 @@ pub fn waiting_for(token: impl AsRef<str>) -> impl std::future::Future<Output = 
     }
 }
 
-/// Cancels a run, so nothing advances it again, and dispatches
-/// [`RunCancelled`](events::RunCancelled). A step that's running finishes, and nothing starts
-/// after it. Awaiting returns `false` when the run has already completed, failed or been
-/// cancelled, or doesn't exist. Give the cancel a [`reason`](PendingCancel::reason) to show in
-/// `workflow:show` and on the event:
+/// Cancel a run, so nothing advances it again, and dispatch [`RunCancelled`](events::RunCancelled).
+///
+/// A step that's already running finishes, but nothing starts after it. Awaiting the cancel returns
+/// `false` if the run doesn't exist or has already completed, failed, or been cancelled. You may
+/// give the cancel a [`reason`](PendingCancel::reason), which `workflow:show` and the event show:
 ///
 /// ```no_run
 /// # async fn example(run_id: laravel::workflow::RunId) -> laravel::Result<()> {
@@ -345,7 +362,7 @@ pub fn waiting_for(token: impl AsRef<str>) -> impl std::future::Future<Output = 
 ///
 /// # Panics
 ///
-/// Panics outside an application context.
+/// Panics if called outside an application context.
 #[track_caller]
 pub fn cancel(id: RunId) -> PendingCancel {
     PendingCancel {
@@ -355,11 +372,11 @@ pub fn cancel(id: RunId) -> PendingCancel {
     }
 }
 
-/// A cancel from [`cancel`]. Await it to cancel the run.
+/// A cancel that [`cancel`] builds. Await it to cancel the run.
 ///
 /// # Errors
 ///
-/// Awaiting fails when the store fails.
+/// Awaiting the cancel returns an error if the store fails.
 #[derive(Debug)]
 #[must_use = "a run is cancelled only when its cancel is awaited"]
 pub struct PendingCancel {
@@ -369,7 +386,7 @@ pub struct PendingCancel {
 }
 
 impl PendingCancel {
-    /// Why the run is cancelled. [`RunInfo::error`] and `workflow:show` show it.
+    /// Set why the run is cancelled, which [`RunInfo::error`] and `workflow:show` show.
     pub fn reason(mut self, reason: impl Into<String>) -> Self {
         self.reason = Some(reason.into());
         self
@@ -385,8 +402,8 @@ impl std::future::IntoFuture for PendingCancel {
     }
 }
 
-/// The application's workflow store: the default store of `config.workflow`, created when a run
-/// first needs it.
+/// The application's workflow store manager, which creates the default store of
+/// `config.workflow` when a run first needs it.
 pub struct Manager {
     name: String,
     config: StoreConfig,
@@ -426,11 +443,11 @@ impl Manager {
             .expect("the application registers its workflow manager as an instance")
     }
 
-    /// The default store. The first call creates it, and later calls share it.
+    /// The default store, which the first call creates and later calls share.
     ///
     /// # Errors
     ///
-    /// Fails when building the store's driver fails.
+    /// Returns an error if building the store's driver fails.
     pub fn store(&self) -> Result<Arc<dyn ErasedStore>> {
         if let Some(store) = &*self.store.lock().unwrap_or_else(PoisonError::into_inner) {
             return Ok(Arc::clone(store));
