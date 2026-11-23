@@ -1,4 +1,4 @@
-//! `laravel::redis`, which the `laravel-rust` package documents.
+//! The implementation of `laravel::redis`. The `laravel-rust` package documents this module.
 
 mod commands;
 mod connection;
@@ -21,10 +21,10 @@ pub use self::connection::Connection;
 pub use self::message::Message;
 pub use self::pending::{PendingCommand, PendingScript};
 pub use self::subscription::Subscription;
-/// The `redis` crate, re-exported so applications use the framework's version of its pipelines, scripts, values
+/// The `redis` crate, re-exported so applications use the framework's version of its pipelines, scripts, values,
 /// and errors.
 pub use ::redis as client;
-/// Typed methods for Redis commands, such as `get`, `set_ex`, `incr` and `hgetall`, on any [`Connection`].
+/// Typed methods for Redis commands, such as `get`, `set_ex`, `incr`, and `hgetall`, on any [`Connection`].
 ///
 /// Each method returns a fixed type. For example, `get` returns `Option<String>`. For other return types, such as
 /// bytes, use [`client::AsyncCommands`].
@@ -59,7 +59,7 @@ impl RedisManager {
     ///
     /// # Errors
     ///
-    /// Fails when the default connection isn't defined, or its configuration is invalid.
+    /// Fails when the default connection isn't defined, or when its configuration is invalid.
     pub fn default_connection(&self) -> Result<Connection> {
         self.connection(&self.default)
     }
@@ -68,8 +68,8 @@ impl RedisManager {
     ///
     /// # Errors
     ///
-    /// Fails when the name isn't defined, or its configuration is invalid, such as a URL that doesn't parse or a
-    /// cluster with a database other than 0.
+    /// Fails when the name isn't defined, or when its configuration is invalid, such as a URL that doesn't parse or
+    /// a cluster with a database other than 0.
     pub fn connection(&self, name: &str) -> Result<Connection> {
         let mut registry = self.lock();
         if let Some(connection) = registry.connections.get(name) {
@@ -86,14 +86,17 @@ impl RedisManager {
         Ok(connection)
     }
 
-    /// Add or replace a connection for future lookups. Handles to a replaced connection keep working, and the
-    /// replaced connection closes once they're dropped.
+    /// Add a connection, or replace the connection that has the same name, for future lookups. Handles to a
+    /// replaced connection keep working, and the replaced connection closes once they're all dropped.
     ///
     /// ```no_run
     /// # async fn example() {
     /// use laravel::config::redis::ConnectionConfig;
     ///
-    /// laravel::redis::manager().add_connection("reports", ConnectionConfig::new("redis://reports.internal:6379"));
+    /// laravel::redis::manager().add_connection(
+    ///     "reports",
+    ///     ConnectionConfig::new("redis://reports.internal:6379"),
+    /// );
     /// # }
     /// ```
     pub fn add_connection(&self, name: impl Into<String>, config: ConnectionConfig) {
@@ -108,7 +111,7 @@ impl RedisManager {
     }
 
     /// Unregister a connection, so later lookups of `name` fail. Existing handles keep working, and the
-    /// connection closes once they're dropped. Unknown names are ignored.
+    /// connection closes once they're all dropped. An unknown name does nothing.
     pub fn remove_connection(&self, name: &str) {
         let old = {
             let mut registry = self.lock();
@@ -118,8 +121,8 @@ impl RedisManager {
         drop(old);
     }
 
-    /// Give future lookups of a connection a fresh connection. Existing handles keep working, and the old
-    /// connection closes once they're dropped. Unknown names are ignored.
+    /// Replace a connection with a fresh one for future lookups. Existing handles keep working, and the old
+    /// connection closes once they're all dropped. An unknown name does nothing.
     pub fn purge(&self, name: &str) {
         let old = self.lock().connections.remove(name);
         drop(old);
@@ -155,7 +158,7 @@ pub fn manager() -> Inject<RedisManager> {
 ///
 /// # Errors
 ///
-/// Fails when the default connection isn't defined, or its configuration is invalid.
+/// Fails when the default connection isn't defined, or when its configuration is invalid.
 ///
 /// # Panics
 ///
@@ -169,7 +172,7 @@ pub fn default_connection() -> Result<Connection> {
 ///
 /// # Errors
 ///
-/// Fails when the name isn't defined, or its configuration is invalid.
+/// Fails when the name isn't defined, or when its configuration is invalid.
 ///
 /// # Panics
 ///

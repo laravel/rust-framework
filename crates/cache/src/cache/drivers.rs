@@ -27,7 +27,7 @@ impl std::fmt::Debug for Factories {
 ///
 /// A store configured with [`StoreConfig::custom`] names its driver, and the driver's factory
 /// creates the store when it's first used. Later registrations replace earlier ones, including
-/// the built-in `memory`, `database`, `redis`, `discard` and `failover` drivers.
+/// the built-in `memory`, `database`, `redis`, `discard`, and `failover` drivers.
 ///
 /// ```
 /// use laravel::Application;
@@ -40,7 +40,9 @@ impl std::fmt::Debug for Factories {
 ///     })
 ///     .with_services(|app| {
 ///         app.singleton(|_| async { Ok(MemoryStore::default()) });
-///         app.cache().extend("shared", |app, _definition| async move { app.resolve::<MemoryStore>().await });
+///         app.cache().extend("shared", |app, _definition| async move {
+///             app.resolve::<MemoryStore>().await
+///         });
 ///     });
 /// ```
 ///
@@ -64,13 +66,16 @@ impl fmt::Debug for Drivers {
 impl Drivers {
     /// Register a store factory under a case-insensitive driver name.
     ///
-    /// The factory receives the container, with final configuration and asynchronous
-    /// service resolution, and the definition of the store it creates. The factory runs on the
-    /// store's first cache operation, in a context of its own, as a service's factory does. If the
-    /// factory fails or panics, that operation fails, and the next operation calls the factory again.
+    /// The factory receives the container, which has the final configuration and resolves
+    /// services asynchronously. It also receives the definition of the store it creates. The
+    /// factory runs on the store's first cache operation, in a context of its own, as a service's
+    /// factory does. If the factory fails or panics, that operation fails, and the next operation
+    /// calls the factory again.
+    ///
     /// A factory that resolves a service whose own factory uses the store fails with a "depends on
     /// itself" error. The application's `with_services` callbacks run after every provider's
-    /// `register`, so their registrations replace the providers'.
+    /// `register`, so a driver that a callback registers replaces a provider's driver of the same
+    /// name.
     pub fn extend<S, F, Fut>(&mut self, name: &str, factory: F) -> &mut Self
     where
         S: Store,
@@ -141,7 +146,7 @@ fn check_failovers(stores: &BTreeMap<String, StoreConfig>) -> Result<()> {
     stores.keys().try_for_each(|name| visit(name, stores, &mut Vec::new()))
 }
 
-/// The store a driver's factory creates: its name and configuration.
+/// The name and configuration of the store that a driver's factory creates.
 #[derive(Debug, Clone)]
 pub struct StoreDefinition {
     name: String,
@@ -174,7 +179,7 @@ impl StoreDefinition {
     ///
     /// # Errors
     ///
-    /// Fails when the store wasn't given settings, or the settings are of another type.
+    /// Fails when the store wasn't given settings, or when the settings have another type.
     pub fn settings<T: 'static>(&self) -> Result<&T> {
         let settings = match &self.config {
             StoreConfig::Custom(CustomStore { settings, .. }) => settings.as_ref(),

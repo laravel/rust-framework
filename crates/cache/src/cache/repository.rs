@@ -17,7 +17,8 @@ use crate::foundation::telemetry::duration_ms;
 
 const TARGET: &str = crate::foundation::telemetry::CACHE_TARGET;
 
-/// One named cache store, with typed values. [`laravel::cache::store`](super::store) returns it.
+/// A named cache store that reads and writes typed values. [`laravel::cache::store`](super::store)
+/// returns one.
 ///
 /// The repository encodes values as JSON, so it can cache anything Serde can serialize. Reading
 /// a value back as another type is an error rather than a miss, except in [`remember`](Self::remember)
@@ -77,14 +78,14 @@ impl Repository {
         &self.name
     }
 
-    /// This store, remembering the values it reads for the rest of the current request,
-    /// command or [scope](crate::Application::scope), so reading a key again doesn't go back to
-    /// the store. It remembers misses too.
+    /// This store with a memo, which remembers the values it reads for the rest of the current
+    /// request, command, or [scope](crate::Application::scope). Reading a key again uses the
+    /// remembered value instead of the store. The memo remembers misses too.
     ///
     /// Writing a key through any repository for the store forgets the value remembered for that
     /// key, and flushing forgets every value. The repository doesn't log a read of a remembered
-    /// value as a cache hit or miss again. A value that another process writes shows up in the
-    /// next request's memo. Work spawned with [`laravel::task`](crate::task) shares its caller's
+    /// value as a cache hit or miss again. When another process writes a value, the next request's
+    /// memo reads it. Work spawned with [`laravel::task`](crate::task) shares its caller's
     /// memo.
     ///
     /// ```no_run
@@ -93,7 +94,7 @@ impl Repository {
     /// let cache = laravel::cache::memo()?;
     ///
     /// let settings: Option<Settings> = cache.get("settings").await?; // Reads the store...
-    /// let settings: Option<Settings> = cache.get("settings").await?; // Doesn't...
+    /// let settings: Option<Settings> = cache.get("settings").await?; // Uses the remembered value...
     /// # Ok(()) }
     /// ```
     #[must_use]
@@ -165,7 +166,7 @@ impl Repository {
             .collect()
     }
 
-    /// The value of a key, removing it from the cache.
+    /// Remove a key and return the value it had.
     ///
     /// # Errors
     ///
@@ -194,7 +195,7 @@ impl Repository {
     ///
     /// # Errors
     ///
-    /// Fails when the value can't be serialized, or the store can't be written.
+    /// Fails when the value can't be serialized, or when the store can't be written.
     ///
     /// # Panics
     ///
@@ -234,7 +235,7 @@ impl Repository {
     ///
     /// # Errors
     ///
-    /// Fails when a value can't be serialized, or the store can't be written.
+    /// Fails when a value can't be serialized, or when the store can't be written.
     ///
     /// # Panics
     ///
@@ -287,7 +288,7 @@ impl Repository {
     ///
     /// # Errors
     ///
-    /// Fails when the value can't be serialized, or the store can't be written.
+    /// Fails when the value can't be serialized, or when the store can't be written.
     ///
     /// # Panics
     ///
@@ -350,10 +351,12 @@ impl Repository {
         value
     }
 
-    /// Add `by` to an integer value atomically, keeping its expiry, or [add](Self::add) the key
-    /// with `by` as its value for `ttl` when it's missing or expired. Returns the result. The
-    /// lifetime applies only when the key is added. To refresh an existing key, use [`touch`](Self::touch).
-    /// A negative `by` counts down. With a zero lifetime, only an existing value changes.
+    /// Add `by` to an integer value atomically, keeping its expiry, and return the result.
+    ///
+    /// When the key is missing or expired, `increment_or_add` [adds](Self::add) it with `by` as its
+    /// value for `ttl` instead. The lifetime applies only when the key is added, so to refresh an
+    /// existing key, use [`touch`](Self::touch). A negative `by` counts down. With a zero lifetime,
+    /// only an existing value changes.
     ///
     /// ```no_run
     /// use laravel::time::ToSpan;
@@ -489,7 +492,7 @@ impl Repository {
         touched
     }
 
-    /// The cached value of a key, or the callback's value, which is stored for `ttl`.
+    /// The cached value of a key, or else the callback's value, which `remember` stores for `ttl`.
     ///
     /// Concurrent misses each run the callback. When the work must happen once, use
     /// [`add`](Self::add) as a claim. When the callback fails, `remember` returns its error and
@@ -541,12 +544,12 @@ impl Repository {
 
     /// The cached value of a key, served while it's stale and refreshed in the background.
     ///
-    /// For `fresh` after the callback computes the value, `flexible` returns it as is. After that,
-    /// until `stale` has passed, `flexible` returns the stale value at once. Meanwhile, a
-    /// [background task](crate::task::background) runs the callback and stores the new value.
-    /// The task holds a [lock](Self::lock), so only one process refreshes the value. After
-    /// `stale`, the value has expired, and the callback runs before `flexible` returns, as in
-    /// [`remember`](Self::remember).
+    /// For `fresh` after the callback computes a value, `flexible` returns the cached value. After
+    /// that, until `stale` has passed since the value was computed, `flexible` still returns the
+    /// stale value at once, while a [background task](crate::task::background) runs the callback
+    /// and stores the new value. The task holds a [lock](Self::lock), so only one process refreshes
+    /// the value. Once `stale` has passed, the value has expired, and the callback runs before
+    /// `flexible` returns, as in [`remember`](Self::remember).
     ///
     /// ```no_run
     /// # #[derive(serde::Serialize, serde::Deserialize)] struct Stats;
@@ -561,7 +564,8 @@ impl Repository {
     /// ```
     ///
     /// The callback may run after the request has finished, so it must own what it uses. Clone
-    /// or move values into it. `flexible` reports background failures rather than returning them.
+    /// or move values into it. When the background task fails, `flexible` reports the error
+    /// instead of returning it.
     /// A cached value that can't be read as a `T` counts as expired, as in `remember`.
     ///
     /// # Errors
@@ -608,8 +612,8 @@ impl Repository {
     }
 
     /// Remove expired values and locks from the store now. The database store also prunes in
-    /// the background, at most once per its `prune_every` interval. The memory store sweeps
-    /// itself as it writes values.
+    /// the background, at most once per its `prune_every` interval. The memory store removes
+    /// expired values as it writes new ones.
     ///
     /// # Errors
     ///
@@ -618,7 +622,7 @@ impl Repository {
         self.store.prune().await
     }
 
-    /// Remove every value in the store. The prefix doesn't limit what `flush` removes. Flushing a
+    /// Remove every value in the store, including values stored under other prefixes. Flushing a
     /// database store empties its table.
     ///
     /// # Errors
@@ -644,7 +648,7 @@ impl Repository {
         Ok(())
     }
 
-    /// A lock in this store, held for `ttl` once it's taken. Getting it does no I/O.
+    /// A lock in this store, held for `ttl` once it's taken. Creating the lock does no I/O.
     ///
     /// ```no_run
     /// use laravel::time::ToSpan;
@@ -653,7 +657,8 @@ impl Repository {
     /// let lock = laravel::cache::store("database")?.lock("reports", 10.seconds());
     ///
     /// if lock.acquire().await? {
-    ///     // ...
+    ///     // Generate the reports...
+    ///
     ///     lock.release().await?;
     /// }
     /// # Ok(()) }
@@ -663,9 +668,9 @@ impl Repository {
         Lock::new(Arc::clone(&self.store), name, self.key(name), exact_duration(ttl), None)
     }
 
-    /// A lock held by `owner`, the token from another lock's [`owner`](Lock::owner). Use it to
-    /// release or check the lock in another task or process. Refresh it with
-    /// [`refresh_for`](Lock::refresh_for).
+    /// A lock that `owner` holds, where `owner` is the token from another lock's
+    /// [`owner`](Lock::owner). Use it to release or check the lock in another task or process,
+    /// and refresh it with [`refresh_for`](Lock::refresh_for).
     ///
     /// ```no_run
     /// # async fn example(owner: String) -> laravel::Result<()> {

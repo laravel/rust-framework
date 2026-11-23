@@ -10,8 +10,8 @@ use crate::error::Result;
 /// Each application has its own memory store, so tests never see each other's values, and other
 /// processes never see this one's. Clones share the values. The store removes an expired value
 /// when it reads it, and removes every expired value after a batch of writes, so memory doesn't
-/// grow with keys that are never read again. Locks are kept apart from values, so flushing the
-/// store leaves the locks alone.
+/// grow with keys that are never read again. The store keeps locks apart from values, so
+/// flushing the store leaves the locks alone.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryStore {
     entries: Arc<Mutex<Entries>>,

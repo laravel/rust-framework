@@ -1,4 +1,4 @@
-//! `laravel::rate_limit`, which the `laravel-rust` package documents.
+//! The implementation of `laravel::rate_limit`. The `laravel-rust` package documents this module.
 
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -286,7 +286,8 @@ impl Bucket {
     ///
     /// # Errors
     ///
-    /// Fails when the default cache store is unavailable or contended beyond the retry limit.
+    /// Fails when the default cache store is unavailable, or when other attempts keep changing the
+    /// bucket after 100 tries.
     pub async fn attempt(self) -> Result<Result<(Quota, Self), TooManyAttempts>> {
         Ok(self.take(Take::IfAllowed).await?.map(|quota| (quota, self)))
     }
@@ -334,7 +335,8 @@ impl Bucket {
     ///
     /// # Errors
     ///
-    /// Fails when the default cache store is unavailable or contended beyond the retry limit.
+    /// Fails when the default cache store is unavailable, or when other attempts keep changing the
+    /// bucket after 100 tries.
     pub async fn give_back(&self) -> Result<()> {
         let cache = cache::manager().default_store()?;
 

@@ -21,16 +21,18 @@ use crate::config::redis::{ConnectionConfig, Source};
 
 /// A named Redis connection: one server, or a cluster.
 ///
-/// Clones share one multiplexed connection, which opens on the first command. A connection is lost when its socket
-/// closes, when a command gets no response in time, or when the server answers `READONLY`, as a primary does after a
-/// failover demotes it. The next command opens a new connection. A command that the demoted primary refused never
-/// ran, so it runs once more on the new connection instead of failing. After a closed socket, the command may have
-/// run, so only reads, such as `GET` and `HGETALL`, run again. Writes fail. Pipelines and transactions never run
-/// again. The new connection looks the host up again and selects the same database. When Redis is unreachable,
-/// opening it tries three more times, waiting up to a second between attempts, before the command fails.
+/// Clones share one multiplexed connection, which opens on the first command.
+///
+/// A connection is lost when its socket closes, when a command gets no response in time, or when the server answers
+/// `READONLY`, as a primary does after a failover demotes it. The next command then opens a new connection, which
+/// looks the host up again and selects the same database. A command that the demoted primary refused never ran, so
+/// it runs once more on the new connection instead of failing. After a closed socket, the command may have run, so
+/// only reads, such as `GET` and `HGETALL`, run again, and writes fail. Pipelines and transactions never run again.
+/// When Redis is unreachable, opening the connection tries three more times, waiting up to a second between
+/// attempts, before the command fails.
 ///
 /// Every command of the [`client`](crate::redis::client) crate runs on a connection: the typed
-/// [`Commands`](crate::redis::Commands), [pipelines](crate::redis::client::Pipeline) and
+/// [`Commands`](crate::redis::Commands), [pipelines](crate::redis::client::Pipeline), and
 /// [scripts](crate::redis::client::Script). [`command`](Self::command) runs any other command, and
 /// [`eval`](Self::eval) runs a Lua script.
 ///
@@ -85,9 +87,9 @@ impl Connection {
 
     /// Run commands in one transaction, with `MULTI` and `EXEC`, and return their results.
     ///
-    /// No other client's command runs between them. They run once Redis receives the whole transaction, so one
-    /// command can't use another's result. Use a [script](Self::eval) for that. Commands marked
-    /// `ignore` leave their results out.
+    /// No other client's command runs between them. Redis runs them only once it receives the whole transaction, so
+    /// one command can't use another's result. When it needs to, use a [script](Self::eval) instead. A command marked
+    /// with `ignore` leaves its result out of the returned value.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -113,7 +115,7 @@ impl Connection {
     }
 
     /// Send commands in one round trip, and return their results. Redis runs them in order, but may run other
-    /// clients' commands between them. Commands marked `ignore` leave their results out.
+    /// clients' commands between them. A command marked with `ignore` leaves its result out of the returned value.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -185,8 +187,8 @@ impl Connection {
 
     /// Publish a message on a channel, and return how many subscribers received it.
     ///
-    /// Strings, numbers, booleans and fieldless enum variants are sent as they are. Structs, maps and
-    /// collections are sent as JSON, which [`Message::json`](crate::redis::Message::json) reads.
+    /// `publish` sends strings, numbers, booleans, and fieldless enum variants as they are. It sends structs, maps,
+    /// and collections as JSON, which [`Message::json`](crate::redis::Message::json) reads.
     ///
     /// ```no_run
     /// # #[derive(serde::Serialize)] struct OrderShipped { id: u64 }
@@ -214,8 +216,8 @@ impl Connection {
     /// Open a dedicated connection for commands that would hold up the shared connection, such as `BLPOP`,
     /// or that keep state on it, such as `WATCH`.
     ///
-    /// The dedicated connection selects the same database, has no response timeout, and closes once dropped.
-    /// It doesn't reconnect, so a `WATCH` can't be lost without an error.
+    /// The dedicated connection selects the same database, has no response timeout, and closes when it's dropped.
+    /// It doesn't reconnect, so a lost connection fails the next command instead of silently dropping a `WATCH`.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -265,8 +267,9 @@ impl Connection {
         self.listen(Topics::Channels(channels.to_redis_args())).await
     }
 
-    /// Subscribe to the channels that match patterns, such as `users.*`, as [`subscribe`](Self::subscribe) does.
-    /// Each message's [`pattern`](crate::redis::Message::pattern) is the pattern it matched.
+    /// Subscribe to every channel that matches one of the patterns, such as `users.*`, as
+    /// [`subscribe`](Self::subscribe) does. Each message's [`pattern`](crate::redis::Message::pattern) is the
+    /// pattern it matched.
     ///
     /// # Errors
     ///
