@@ -2,8 +2,8 @@ use super::Field;
 use super::messages::Message;
 use crate::http::UploadedFile;
 
-/// The `image` rule's formats, by their content, as in Laravel Classic. SVG isn't one, since it can
-/// carry scripts.
+/// The formats that the `image` rule accepts, detected by content. SVG isn't one, because an SVG
+/// file can carry scripts.
 const IMAGES: [&str; 5] = ["jpg", "png", "gif", "bmp", "webp"];
 
 pub(super) fn file(field: &Field<'_>) -> crate::Result<Option<Message>> {
@@ -16,8 +16,8 @@ pub(super) fn image(field: &Field<'_>) -> crate::Result<Option<Message>> {
     })
 }
 
-/// Whether the file's content is one of `types`, each an extension such as `pdf`, a MIME type
-/// such as `application/pdf`, or a family such as `video/*`.
+/// Checks that the file's content is one of `types`. Each type is an extension such as `pdf`, a
+/// MIME type such as `application/pdf`, or a family of MIME types such as `video/*`.
 pub(super) fn mimes(field: &Field<'_>, types: &[String]) -> crate::Result<Option<Message>> {
     let failure = Message::rule("mimes").with("values", types.join(", "));
     every(field, "mimes", failure, |file| {
@@ -60,8 +60,8 @@ pub(super) fn max_kilobytes(field: &Field<'_>, max: usize) -> crate::Result<Opti
     every(field, "max_kilobytes", failure, |file| file.size() <= kilobytes(max))
 }
 
-/// Whether the field has a file and every file under its name passes, which covers each file of a
-/// list such as `photos[]`.
+/// Whether the field has a file and every file under its name passes. For a list such as
+/// `photos[]`, each file must pass.
 fn every(
     field: &Field<'_>,
     rule: &str,

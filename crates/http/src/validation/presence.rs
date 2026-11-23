@@ -3,7 +3,7 @@ use serde_json::Value;
 use super::messages::{Message, display_value};
 use super::{Field, blank};
 
-/// What a request submitted under a name. An uploaded file counts as a value, as in Laravel Classic.
+/// What a request submitted under a name. An uploaded file counts as a value.
 #[derive(Clone, Copy)]
 pub(super) enum Submitted<'a> {
     Absent,

@@ -98,7 +98,8 @@ fn is_list(value: Option<&Value>) -> bool {
     }
 }
 
-/// The number of items in the field's list, or of its uploaded files, as for `photos[]`.
+/// The number of items in the field's list, or the number of files uploaded under its name, such
+/// as `photos[]`.
 fn item_count(field: &Field<'_>) -> Option<usize> {
     match field.value {
         Some(Value::Array(items)) => Some(items.len()),

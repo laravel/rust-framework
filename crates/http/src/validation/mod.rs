@@ -40,8 +40,8 @@ mod text;
 pub mod typed;
 pub use messages::Message;
 use messages::Presentation;
-/// The [regex](https://docs.rs/regex) crate behind [`Rule::regex`], for compiling a pattern
-/// yourself to pass to `Rule::from`, and naming its errors.
+/// The [regex](https://docs.rs/regex) crate that [`Rule::regex`] uses. Use it to compile a pattern
+/// yourself and pass it to `Rule::from`, or to name the error type that `Rule::regex` returns.
 pub use regex;
 #[doc(hidden)]
 pub use rules::DatabaseRule;
@@ -124,17 +124,17 @@ pub mod __private {
 
 /// The rules an input type declares, which run on the submitted values before decoding.
 ///
-/// Derive it, or implement it by hand for rules or field paths the derive can't express. Rules see
-/// the submitted values, not serde defaults. To validate a request with the type, also implement
-/// [`ValidatesRequest`].
+/// Derive this trait, or implement it by hand for rules or field paths that the derive can't
+/// express. Rules see the submitted values, not serde defaults. To validate a request with the
+/// type, also implement [`ValidatesRequest`].
 #[diagnostic::on_unimplemented(
     message = "`{Self}` doesn't declare validation rules",
     label = "`{Self}` doesn't implement `Validate`",
     note = "derive it with `#[derive(Deserialize, Validate)]`; scalar fields and lists use rules such as `#[validate(required)]` or `#[validate(each(required))]` instead of a bare `#[validate]`"
 )]
 pub trait Validate {
-    /// Returns the input's rules, in declaration order. A parent type applies them to nested and list
-    /// fields of this type.
+    /// Returns the input's rules, in declaration order. A parent type applies these rules to its
+    /// nested fields and list fields of this type.
     fn declared_rules() -> Rules;
 
     /// Returns the name of the form the input's errors belong to: `default`, unless the derive names
@@ -144,12 +144,14 @@ pub trait Validate {
         "default"
     }
 
-    /// Returns whether a request leaves out each top-level field that fails its rules or doesn't
-    /// decode, instead of failing. `false` unless the derive says
-    /// `#[validate(lenient)]`, which requires every field to be an `Option` or a [`Sometimes`], or to
-    /// have `#[serde(default)]`. A field that's left out decodes as `None`, `Missing`, or its default.
-    /// Rules that read another field, such as `required_without`, see the value the request sent,
-    /// even when that field is left out. Authorization still runs and fails as usual.
+    /// Returns whether validation leaves out each top-level field that fails its rules or doesn't
+    /// decode, instead of failing the request.
+    ///
+    /// The default is `false`. `#[validate(lenient)]` on the derived type returns `true`, and
+    /// requires every field to be an `Option` or a [`Sometimes`], or to have `#[serde(default)]`.
+    /// A field that's left out decodes as `None`, `Missing`, or its default. Rules that read
+    /// another field, such as `required_without`, see the value the request sent, even when that
+    /// field is left out. Authorization still runs and fails as usual.
     #[must_use]
     fn lenient() -> bool {
         false
@@ -185,14 +187,19 @@ impl<T: Validate> Validate for Box<T> {
 
 /// An input type that a request may submit: who may submit it, and the rules to validate it with.
 ///
-/// [`Valid`], [`ValidRequest`], [`Request::validate`], and [`Request::validate_with`] require it.
-/// For an input that anyone may submit, `#[validate(anyone)]` on the derived type implements it.
-/// `#[validate(authenticated)]` lets any logged-in user submit it, and gives a guest what
-/// [`Authenticate`](crate::auth::Authenticate) gives one: a redirect to the login page, or a `401`.
-/// `#[validate(authorize(PostPolicy::update, route("post")))]` implements it with a
-/// [policy](crate::auth::policy) method, given the records that route parameters name.
-/// [`authorize`](Self::authorize) runs first, and `false` rejects the request with a `403`.
-/// [`rules`](Self::rules) receives the declared rules and returns the rules to validate with.
+/// [`Valid`], [`ValidRequest`], [`Request::validate`], and [`Request::validate_with`] require this
+/// trait. The derive implements it from one of these attributes on the type:
+///
+/// - `#[validate(anyone)]` lets any request submit the input.
+/// - `#[validate(authenticated)]` lets any logged-in user submit the input. A guest gets the same
+///   response that [`Authenticate`](crate::auth::Authenticate) gives: a redirect to the login page,
+///   or a `401`.
+/// - `#[validate(authorize(PostPolicy::update, route("post")))]` calls a
+///   [policy](crate::auth::policy) method with the records that the route parameters name.
+///
+/// [`authorize`](Self::authorize) runs first, and when it returns `false`, the request fails with a
+/// `403`. Then [`rules`](Self::rules) receives the declared rules and returns the rules to validate
+/// with.
 ///
 /// ```no_run
 /// use laravel::http::Request;
@@ -217,7 +224,8 @@ impl<T: Validate> Validate for Box<T> {
 /// }
 /// ```
 ///
-/// A handler can't validate a type without it, so no type skips `authorize` by accident:
+/// A handler can't validate a type that doesn't implement this trait, so no input type skips
+/// `authorize` by accident:
 ///
 /// ```compile_fail
 /// use laravel::validation::{Valid, Validate};
@@ -238,19 +246,19 @@ impl<T: Validate> Validate for Box<T> {
     note = "implement `ValidatesRequest` for `{Self}` with `async fn authorize(request: &Request) -> laravel::Result<bool>`, or add `#[validate(authorize(PostPolicy::update))]` to check a policy, or `#[validate(authenticated)]` to let any logged-in user submit it, or `#[validate(anyone)]` to let anyone submit it"
 )]
 pub trait ValidatesRequest: Validate {
-    /// Returns whether the request may submit this input. Runs before validation.
+    /// Returns whether the request may submit this input. It runs before validation.
     ///
     /// # Errors
     ///
-    /// Fails when the check can't run, such as when the user can't be loaded.
+    /// Returns an error when the check can't run, such as when the user can't be loaded.
     fn authorize(request: &Request) -> impl Future<Output = crate::Result<bool>> + Send;
 
-    /// Returns the rules to validate the request with, given the declared rules. The default returns
-    /// them unchanged.
+    /// Returns the rules to validate the request with, given the declared rules. The default
+    /// implementation returns the declared rules unchanged.
     ///
     /// # Errors
     ///
-    /// Fails when the rules can't be built, such as when a lookup fails.
+    /// Returns an error when the rules can't be built, such as when a database lookup fails.
     fn rules(request: &Request, rules: Rules) -> impl Future<Output = crate::Result<Rules>> + Send {
         let _ = request;
         async { Ok(rules) }
@@ -259,13 +267,13 @@ pub trait ValidatesRequest: Validate {
 
 /// A submitted field passed to a validation rule.
 ///
-/// List entries use their submitted keys, such as `users.2.name`. `input` holds the whole input, so
-/// a rule can compare the field with other fields.
+/// A field inside a list uses its submitted keys in its path, such as `users.2.name`. `input` holds
+/// the whole input, so a rule can compare the field with other fields.
 #[derive(Debug, Clone, Copy)]
 pub struct Field<'a> {
-    /// The submitted field's dotted path.
+    /// The field's dotted path, such as `address.city`.
     pub name: &'a str,
-    /// The original value, or `None` for an absent field.
+    /// The submitted value, or `None` when the input doesn't have the field.
     pub value: Option<&'a Value>,
     /// The complete input, including fields outside the current list entry.
     pub input: &'a Map<String, Value>,
@@ -280,9 +288,9 @@ pub struct Field<'a> {
 }
 
 impl<'a> Field<'a> {
-    /// Returns the field's label, or its path in words when it has none: `lastName` and `last_name`
-    /// are both `last name`. Paths with a list index keep their spelling, such as
-    /// `members.0.firstName`.
+    /// Returns the field's label. A field without a label returns its path in words, so
+    /// `lastName` and `last_name` both return `last name`. A path with a list index keeps its
+    /// spelling, such as `members.0.firstName`.
     #[must_use]
     pub fn label(&self) -> String {
         self.presentation
@@ -291,9 +299,9 @@ impl<'a> Field<'a> {
             .unwrap_or_else(|| messages::display_name(self.name))
     }
 
-    /// Returns another field's label, resolving `name` relative to the object that declares this
-    /// rule. Declared serde aliases share the field's label. A field without a label shows its full
-    /// path in words, as [`label`](Self::label) does.
+    /// Returns another field's label. `name` resolves relative to the object that declares this
+    /// rule, and a serde alias returns the label of the field it belongs to. Like
+    /// [`label`](Self::label), a field without a label returns its full path in words.
     pub fn other_label(&self, name: &str) -> String {
         self.rules
             .label_for(name)
@@ -302,13 +310,15 @@ impl<'a> Field<'a> {
 
     /// Returns an error that rejects this field with a message template.
     ///
-    /// The template fills in `:attribute`, `:index`, and `:position`. Pass a [`Message`] for other
-    /// placeholders. Unknown placeholders stay as written. A named custom rule uses the field's
-    /// message override for it when one is set.
+    /// The message fills in `:attribute`, `:index`, and `:position`. To fill in other
+    /// placeholders, pass a [`Message`]. Unknown placeholders stay as written. When the field sets
+    /// a message override for a named custom rule, the override replaces this template.
     ///
     /// ```
     /// use laravel::validation::{Field, RuleError, ValidationRule};
+    ///
     /// struct Slug;
+    ///
     /// impl ValidationRule for Slug {
     ///     async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
     ///         Err(field.reject("The :attribute field must be a slug."))
@@ -338,8 +348,8 @@ impl<'a> Field<'a> {
     /// Returns another field's submitted value, or `None` when it's missing.
     ///
     /// `name` resolves relative to the object that declares this rule, so inside a list entry it
-    /// stays within that entry. Dots reach nested fields. A declared field also resolves its serde
-    /// aliases, and the primary name wins.
+    /// stays within that entry. Use dots to reach nested fields. A declared field also looks up
+    /// its serde aliases, and the value under the primary name takes precedence.
     pub fn get(&self, name: &str) -> Option<&'a Value> {
         if let Some(definition) = self.rules.0.get(name) {
             return definition.names(name).find_map(|name| self.lookup(name));
@@ -379,7 +389,7 @@ impl<'a> Field<'a> {
 
 /// A custom validation rule, written by an application or package.
 ///
-/// A rule skips missing values and blank strings, and skips null on nullable fields, unless it's
+/// A rule doesn't run on missing values, blank strings, or null on a nullable field, unless it's
 /// [`implicit`](Self::implicit). An implicit rule runs on those values too, but it doesn't make
 /// the field required or stop the field's later rules.
 ///
@@ -391,6 +401,7 @@ impl<'a> Field<'a> {
 /// use laravel::validation::{Field, RuleError, ValidationRule};
 ///
 /// struct Slug;
+///
 /// impl ValidationRule for Slug {
 ///     async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
 ///         match field.value.and_then(|value| value.as_str()) {
@@ -417,12 +428,12 @@ pub trait ValidationRule: Send + Sync {
     /// # Errors
     ///
     /// Return [`Field::reject`] to reject the field with a message template, or
-    /// [`RuleError::invalid`] for literal text. Any other error, propagated with `?`, aborts
-    /// validation and reaches the exception handler.
+    /// [`RuleError::invalid`] to reject it with literal text. Any other error, propagated with `?`,
+    /// stops validation and reaches the exception handler.
     fn validate(&self, field: &Field<'_>) -> impl Future<Output = Result<(), RuleError>> + Send;
 
     /// Returns whether the rule also runs on missing values, blank strings, and null on nullable
-    /// fields. Defaults to `false`.
+    /// fields. The default implementation returns `false`.
     fn implicit(&self) -> bool {
         false
     }
@@ -475,7 +486,7 @@ impl Definition {
     }
 }
 
-/// Rules by input field, using dotted paths for nested fields and array items.
+/// A set of rules keyed by input field, with dotted paths for nested fields and list items.
 ///
 /// ```
 /// # async fn example() -> laravel::Result<()> {
@@ -484,6 +495,7 @@ impl Definition {
 ///
 /// let rules = Rules::new().field("name", [Rule::required(), Rule::string(), Rule::max_length(100)]);
 /// let input = serde_json::from_value(json!({ "name": "Taylor" }))?;
+///
 /// assert!(rules.validate(&input).await.is_ok());
 /// # Ok(())
 /// # }
@@ -491,10 +503,11 @@ impl Definition {
 #[derive(Debug, Default)]
 pub struct Rules(IndexMap<String, Definition>);
 
-/// Rules for one field, as [`Rules::field`] and [`Rules::each_value`] take them: an array, `Vec`, or
-/// iterator of rules, or a tuple that mixes [`Rule`]s with rule objects such as `Unique` and `Exists`.
+/// The rules for one field, in a form that [`Rules::field`] and [`Rules::each_value`] accept.
 ///
-/// `M` tells the two forms apart. Rust infers it, so you never name it.
+/// Pass an array, `Vec`, or iterator of [`Rule`]s, or a tuple that mixes `Rule`s with rule objects
+/// such as `Unique` and `Exists`. The `M` parameter tells the two forms apart. Rust infers it, so
+/// you never name it.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't a list of validation rules",
     label = "expected an array, `Vec`, or tuple of rules",
@@ -549,8 +562,8 @@ impl Rules {
         Self::default()
     }
 
-    /// Append rules for a field, preserving their order. Pass an array or `Vec` of [`Rule`]s, or a
-    /// tuple to mix them with rule objects such as `Unique`, as in
+    /// Adds rules for a field, after any rules the field already has. Pass an array or `Vec` of
+    /// [`Rule`]s, or a tuple to mix them with rule objects such as `Unique`, as in
     /// `(Rule::required(), Rule::unique_in::<String>("users", "email"))`.
     #[must_use]
     pub fn field<M>(mut self, name: impl Into<String>, rules: impl IntoRules<M>) -> Self {
@@ -558,20 +571,25 @@ impl Rules {
         self
     }
 
-    /// Sets the field's label, which messages show for `:attribute`. Errors stay keyed by the
+    /// Sets the field's label, which messages show for `:attribute`. The errors stay keyed by the
     /// field's path.
     ///
     /// ```
     /// # async fn example() -> laravel::Result<()> {
     /// use laravel::validation::{Rule, Rules, ValidationError};
     /// use serde_json::json;
-    /// let rules = Rules::new().field("email", [Rule::required()])
+    ///
+    /// let rules = Rules::new()
+    ///     .field("email", [Rule::required()])
     ///     .label("email", "email address")
     ///     .message("email", "required", "Please enter your :attribute.");
+    ///
     /// let input = serde_json::from_value(json!({}))?;
+    ///
     /// let Err(ValidationError::Invalid(errors)) = rules.validate(&input).await else {
     ///     unreachable!();
     /// };
+    ///
     /// assert_eq!(errors.errors()["email"], ["Please enter your email address."]);
     /// # Ok(())
     /// # }
@@ -583,8 +601,8 @@ impl Rules {
     }
 
     /// Overrides the message of a built-in rule, a decoding error, or a named custom rule for one
-    /// field. `rule` is the rule's name, such as `required` or `max_length`. Placeholders include
-    /// `:attribute`, `:min`, `:max`, `:other`, and `:values`.
+    /// field. `rule` is the rule's name, such as `required` or `max_length`. The available
+    /// placeholders include `:attribute`, `:min`, `:max`, `:other`, and `:values`.
     #[must_use]
     pub fn message(mut self, name: impl Into<String>, rule: impl Into<String>, message: impl Into<String>) -> Self {
         self.0
@@ -596,7 +614,7 @@ impl Rules {
         self
     }
 
-    /// Sets the label that messages show for each entry of a list field, separate from the list's
+    /// Sets the label that messages show for each entry of a list field. The list itself keeps its
     /// own [`label`](Self::label).
     #[must_use]
     pub fn item_label(mut self, name: impl Into<String>, label: impl Into<String>) -> Self {
@@ -604,20 +622,26 @@ impl Rules {
         self
     }
 
-    /// Override a built-in or named custom rule's message for each list entry. `:index` is zero based,
-    /// and `:position` is one based. Both use the first numeric segment of the input path.
+    /// Overrides the message of a built-in rule or a named custom rule for each entry of a list
+    /// field. `:index` is the entry's zero-based index, and `:position` is its one-based position.
+    /// Both come from the first numeric segment of the input path.
     ///
     /// ```
     /// # async fn example() -> laravel::Result<()> {
     /// use laravel::validation::{Rule, Rules, ValidationError};
     /// use serde_json::json;
-    /// let rules = Rules::new().each_value("tags", [Rule::required()])
+    ///
+    /// let rules = Rules::new()
+    ///     .each_value("tags", [Rule::required()])
     ///     .item_label("tags", "tag")
     ///     .item_message("tags", "required", "Tag #:position cannot be blank.");
-    /// let input = serde_json::from_value(json!({"tags": [""]}))?;
+    ///
+    /// let input = serde_json::from_value(json!({ "tags": [""] }))?;
+    ///
     /// let Err(ValidationError::Invalid(errors)) = rules.validate(&input).await else {
     ///     unreachable!();
     /// };
+    ///
     /// assert_eq!(errors.errors()["tags.0"], ["Tag #1 cannot be blank."]);
     /// # Ok(())
     /// # }
@@ -638,45 +662,55 @@ impl Rules {
         self
     }
 
-    /// Allow null for a field, skipping its non-implicit rules for null input.
+    /// Allows null for a field. When the field is null, its non-implicit rules don't run.
     #[must_use]
     pub fn nullable(mut self, name: impl Into<String>) -> Self {
         self.0.entry(name.into()).or_default().nullable = true;
         self
     }
 
-    /// Check a field only when the input has it, skipping every rule of a missing field, including
-    /// `required`. The derive calls it for a [`Sometimes`] field.
+    /// Checks a field only when the input has it. When the field is missing, none of its rules run,
+    /// including `required`. The derive calls this for a [`Sometimes`] field.
     #[must_use]
     pub fn sometimes(mut self, name: impl Into<String>) -> Self {
         self.0.entry(name.into()).or_default().sometimes = true;
         self
     }
 
-    /// Accept another input name, as with serde's `alias`. The primary name wins.
+    /// Accepts another input name for a field, like serde's `alias`. When the input has both
+    /// names, the primary name's value is used.
     #[must_use]
     pub fn alias(mut self, name: impl Into<String>, alias: impl Into<String>) -> Self {
         self.0.entry(name.into()).or_default().aliases.push(alias.into());
         self
     }
 
-    /// Validate a submitted object with its type's rules, building them lazily.
-    /// Replaces the field's [`each`](Self::each) or [`each_value`](Self::each_value) rules.
+    /// Validates a submitted object with the rules of its type, `T`. The rules are built when
+    /// validation first needs them. This replaces the field's [`each`](Self::each) or
+    /// [`each_value`](Self::each_value) rules.
     ///
-    /// Decoding or a parent `required` rule handles a missing object.
-    /// Nullable objects skip their children when null.
+    /// The nested rules don't check whether the object is present. Decoding or a `required` rule
+    /// on the field reports a missing object. When a nullable object is null, its fields' rules
+    /// don't run.
     ///
     /// ```
     /// # async fn example() -> laravel::Result<()> {
     /// use laravel::validation::{Rules, Validate, ValidationError};
     /// use serde_json::json;
+    ///
     /// #[derive(Validate)]
-    /// struct Address { #[validate(required)] city: String }
+    /// struct Address {
+    ///     #[validate(required)]
+    ///     city: String,
+    /// }
+    ///
     /// let rules = Rules::new().nested::<Address>("address");
-    /// let input = serde_json::from_value(json!({"address": {}}))?;
+    /// let input = serde_json::from_value(json!({ "address": {} }))?;
+    ///
     /// let Err(ValidationError::Invalid(errors)) = rules.validate(&input).await else {
     ///     unreachable!();
     /// };
+    ///
     /// assert!(errors.errors().contains_key("address.city"));
     /// # Ok(())
     /// # }
@@ -687,26 +721,31 @@ impl Rules {
         self
     }
 
-    /// Validate every object in a list with the item type's rules.
-    /// Replaces the field's [`nested`](Self::nested) or [`each_value`](Self::each_value) rules.
+    /// Validates every object in a list with the rules of the item type, `T`. This replaces the
+    /// field's [`nested`](Self::nested) or [`each_value`](Self::each_value) rules.
     ///
-    /// The item rules are built lazily, so input types can be recursive.
+    /// The item rules are built when validation first needs them, so an input type may contain a
+    /// list of itself.
     ///
     /// ```
     /// # async fn example() -> laravel::Result<()> {
     /// use laravel::validation::{Rules, Validate, ValidationError};
     /// use serde_json::json;
+    ///
     /// #[derive(Validate)]
-    /// struct Item {
-    ///     #[validate(required, max_length = 2)]
-    ///     name: String,
+    /// struct LineItem {
+    ///     #[validate(required, max_length = 20)]
+    ///     sku: String,
     /// }
-    /// let rules = Rules::new().each::<Item>("items");
-    /// let input = serde_json::from_value(json!({"items": [{"name": "long"}]}))?;
+    ///
+    /// let rules = Rules::new().each::<LineItem>("items");
+    /// let input = serde_json::from_value(json!({ "items": [{ "sku": "" }] }))?;
+    ///
     /// let Err(ValidationError::Invalid(errors)) = rules.validate(&input).await else {
     ///     unreachable!();
     /// };
-    /// assert!(errors.errors().contains_key("items.0.name"));
+    ///
+    /// assert!(errors.errors().contains_key("items.0.sku"));
     /// # Ok(())
     /// # }
     /// ```
@@ -716,18 +755,21 @@ impl Rules {
         self
     }
 
-    /// Apply rules to every value in a list, in declaration order.
-    /// Replaces the field's [`nested`](Self::nested) or [`each`](Self::each) rules.
+    /// Applies rules to every value in a list, in declaration order. This replaces the field's
+    /// [`nested`](Self::nested) or [`each`](Self::each) rules.
     ///
     /// ```
     /// # async fn example() -> laravel::Result<()> {
     /// use laravel::validation::{Rule, Rules, ValidationError};
     /// use serde_json::json;
+    ///
     /// let rules = Rules::new().each_value("tags", [Rule::required(), Rule::string(), Rule::max_length(20)]);
-    /// let input = serde_json::from_value(json!({"tags": ["rust", ""]}))?;
+    /// let input = serde_json::from_value(json!({ "tags": ["rust", ""] }))?;
+    ///
     /// let Err(ValidationError::Invalid(errors)) = rules.validate(&input).await else {
     ///     unreachable!();
     /// };
+    ///
     /// assert!(errors.errors().contains_key("tags.1"));
     /// # Ok(())
     /// # }
@@ -739,7 +781,8 @@ impl Rules {
         self
     }
 
-    /// Allow null list entries, skipping their non-implicit rules.
+    /// Allows null entries in a list field. For a null entry, the entry's non-implicit rules don't
+    /// run.
     #[must_use]
     pub fn nullable_items(mut self, name: impl Into<String>) -> Self {
         self.0.entry(name.into()).or_default().nullable_items = true;
@@ -748,22 +791,22 @@ impl Rules {
 
     /// Validates input without a request, collecting the errors of every field and list entry.
     ///
-    /// Missing fields and blank strings skip non-implicit rules.
-    /// Present null values require `nullable` to skip them.
-    /// A failing built-in required rule stops the remaining validation of that field.
-    /// [`Rule::bail`] stops on any rule failure for that field, including children.
+    /// Non-implicit rules don't run on missing fields or blank strings. They run on a submitted
+    /// null unless the field is [`nullable`](Self::nullable). When a built-in presence rule such as
+    /// `required` fails, the field's remaining rules don't run. With [`Rule::bail`], any failed
+    /// rule stops the field's remaining rules, including the rules of its children.
     ///
     /// # Errors
     ///
-    /// Returns [`ValidationError::Invalid`] for failed fields, and
-    /// [`ValidationError::Failed`] when a custom rule's check fails, which aborts
-    /// validation, or when a field has list entry settings, such as
-    /// [`item_label`](Self::item_label) or [`nullable_items`](Self::nullable_items),
-    /// without [`each`](Self::each) or [`each_value`](Self::each_value).
+    /// Returns [`ValidationError::Invalid`] when fields fail. Returns [`ValidationError::Failed`]
+    /// when a custom rule's check can't run, which stops validation. It also returns `Failed` when
+    /// a field has list entry settings, such as [`item_label`](Self::item_label) or
+    /// [`nullable_items`](Self::nullable_items), without [`each`](Self::each) or
+    /// [`each_value`](Self::each_value).
     ///
-    /// Without a request, the errors don't carry old input for a form redirect, as
-    /// [`Request::validate`]'s do, and rules that read the request, such as `current_password`, fail
-    /// with a `500` [`ValidationError::Failed`].
+    /// Without a request, the errors don't carry old input for a form redirect, as the errors from
+    /// [`Request::validate`] do. Rules that read the request, such as `current_password`, return a
+    /// [`ValidationError::Failed`] with a `500`.
     pub async fn validate(&self, input: &Map<String, Value>) -> Result<(), ValidationError> {
         self.validate_input(input, None)
             .await
@@ -1178,10 +1221,10 @@ fn blank(value: &str) -> bool {
 
 /// Request input decoded and validated before the handler runs.
 ///
-/// Take this as the handler's last argument because it reads the body.
-/// Invalid JSON or API input returns `422`. Browser forms redirect back with
-/// errors and old input. For custom form rendering, call [`Request::validate`]
-/// explicitly and catch its errors to return your form fragment with `422`.
+/// Take `Valid<T>` as the handler's last argument, because it reads the request body. When the
+/// input is invalid, a JSON or API request gets a `422` response, and a browser form gets a
+/// redirect back with the errors and old input. To render the form yourself instead, call
+/// [`Request::validate`] and match its error.
 #[derive(Debug)]
 pub struct Valid<T: ValidatesRequest>(pub T);
 
@@ -1200,9 +1243,10 @@ where
 
 /// Validated input together with the request it came from.
 ///
-/// Like [`Valid<T>`], it validates `T` before the handler runs, and it reads the body, so take it as
-/// the handler's last argument. It derefs to `T`, and [`request`](Self::request) returns the request,
-/// for handlers that need both, such as one that reads the client's IP address.
+/// Like [`Valid<T>`], `ValidRequest<T>` validates `T` before the handler runs and reads the request
+/// body, so take it as the handler's last argument. It dereferences to `T`, and
+/// [`request`](Self::request) returns the request. Use it in a handler that needs both, such as one
+/// that also reads the client's IP address.
 ///
 /// ```no_run
 /// use laravel::validation::{ValidRequest, Validate};
@@ -1225,12 +1269,12 @@ pub struct ValidRequest<T: ValidatesRequest> {
 }
 
 impl<T: ValidatesRequest> ValidRequest<T> {
-    /// The request the input came from.
+    /// Returns the request the input came from.
     pub const fn request(&self) -> &Request {
         &self.request
     }
 
-    /// The validated input and the request, by value.
+    /// Returns the validated input and the request, by value.
     pub fn into_parts(self) -> (T, Request) {
         (self.input, self.request)
     }

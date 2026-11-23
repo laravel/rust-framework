@@ -9,12 +9,12 @@ use crate::http::Redirect;
 use crate::view::View;
 
 impl Redirect {
-    /// Flash validation messages for the next page, which views and Inertia pages read as
-    /// `errors`. Requires a session, as [`with`](Self::with) does.
+    /// Flashes validation messages to the session for the next page, where views and Inertia pages
+    /// read them as `errors`. Like [`with`](Self::with), it requires a session.
     ///
-    /// The messages are kept by their [form](InvalidInput::for_form). Errors for
-    /// different forms are flashed together, and errors for the same form replace
-    /// the ones before them.
+    /// The messages are stored under the name of their [form](InvalidInput::for_form). Calling
+    /// this for two different forms flashes both sets of errors. Calling it again for the same form
+    /// replaces that form's earlier errors.
     pub fn with_errors(mut self, errors: impl Borrow<InvalidInput>) -> Self {
         let errors = errors.borrow();
         let messages = serde_json::json!(errors.errors());
@@ -28,13 +28,12 @@ impl Redirect {
 }
 
 impl View {
-    /// Give the view a form's field messages as `errors`, in place of the ones the session
-    /// flashed. Every view has an `errors` map, empty unless there are messages, so templates
-    /// can always check a field's messages.
+    /// Gives the view a form's field messages as `errors`, in place of the messages the session
+    /// flashed. Every view has an `errors` map, which is empty when there are no messages, so a
+    /// template can always look up a field's messages.
     ///
-    /// Messages for a named [form](crate::validation::InvalidInput::for_form) go in
-    /// `form_errors` instead, under the form's name, which templates read with
-    /// `error("email", form="login")`.
+    /// Messages for a named [form](crate::validation::InvalidInput::for_form) go in `form_errors`
+    /// instead, under the form's name. Templates read them with `error("email", form="login")`.
     ///
     /// ```no_run
     /// # use laravel::http::StatusCode;

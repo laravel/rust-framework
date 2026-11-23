@@ -8,13 +8,15 @@ use serde_json::Value;
 use super::Field;
 use super::messages::{Message, display_value};
 
-/// A numeric validation bound or divisor, constructed from Rust integer or float values.
+/// A bound or divisor for the numeric rules, converted from a Rust integer or float.
 ///
-/// Integer precision is preserved. Floating-point bounds use their decimal
-/// display representation. Nonfinite bounds fail validation without panicking.
+/// An integer keeps its full precision, even `u64::MAX`. A float compares by the decimal text that
+/// its `Display` implementation writes, so `0.1` is exactly one tenth. A rule with a NaN or
+/// infinite bound fails validation instead of panicking.
 ///
 /// ```
 /// use laravel::validation::{Number, Rule, Rules};
+///
 /// let limit: Number = u64::MAX.into();
 /// let rules = Rules::new().field("count", [Rule::max_value(limit)]);
 /// ```

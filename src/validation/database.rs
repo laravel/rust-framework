@@ -13,8 +13,9 @@ use crate::http::Request;
 use crate::model::Model;
 use crate::routing::RouteModel;
 
-/// A [`Rule::unique`](super::Rule::unique) or [`Rule::unique_in`](super::Rule::unique_in) rule, with the row it
-/// skips and the rows it filters to. It converts into a [`Rule`](super::Rule).
+/// The builder that [`Rule::unique`](DatabaseRules::unique) and
+/// [`Rule::unique_in`](DatabaseRules::unique_in) return. Use it to choose a row to skip and to
+/// filter the rows the rule checks. It converts into a [`Rule`](super::Rule).
 ///
 /// ```
 /// use laravel::db::col;
@@ -22,7 +23,9 @@ use crate::routing::RouteModel;
 ///
 /// let rules = Rules::new().field(
 ///     "email",
-///     [Rule::unique_in::<String>("users", "email").ignore_user().filter(col("deleted_at").is_null())],
+///     [Rule::unique_in::<String>("users", "email")
+///         .ignore_user()
+///         .filter(col("deleted_at").is_null())],
 /// );
 /// ```
 #[derive(Clone, Debug)]
@@ -33,14 +36,18 @@ pub struct Unique {
     ignore_column: Option<String>,
 }
 
-/// A [`Rule::exists`](super::Rule::exists) or [`Rule::exists_in`](super::Rule::exists_in) rule, with the rows it
-/// filters to. It converts into a [`Rule`](super::Rule).
+/// The builder that [`Rule::exists`](DatabaseRules::exists) and
+/// [`Rule::exists_in`](DatabaseRules::exists_in) return. Use it to filter the rows the rule
+/// accepts. It converts into a [`Rule`](super::Rule).
 ///
 /// ```
 /// use laravel::db::col;
 /// use laravel::validation::{DatabaseRules, Rule, Rules};
 ///
-/// let rules = Rules::new().field("category_id", [Rule::exists_in::<i64>("categories", "id").filter(col("active"))]);
+/// let rules = Rules::new().field(
+///     "category_id",
+///     [Rule::exists_in::<i64>("categories", "id").filter(col("active"))],
+/// );
 /// ```
 #[derive(Clone, Debug)]
 pub struct Exists(Lookup);
@@ -121,7 +128,7 @@ impl Unique {
         }
     }
 
-    /// Skip the row with this ID, such as the team a handler is updating. A null ID, such as
+    /// Skips the row with this ID, such as the team a handler is updating. A null ID, such as
     /// `None::<i64>`, skips no row.
     ///
     /// ```
@@ -136,20 +143,22 @@ impl Unique {
         self
     }
 
-    /// Skip the logged-in user's row, so a user can keep their own email address. Guests skip no row.
+    /// Skips the logged-in user's row, so a user can keep their own email address. For a guest,
+    /// the rule skips no row.
     ///
-    /// The rule finds the row by the user model's key column when the session guard finds users
-    /// with [`model::Users`](crate::model::Users), and by `id` otherwise.
+    /// When the session guard finds users with [`model::Users`](crate::model::Users), the rule
+    /// finds the row by the user model's key column. Otherwise, it finds the row by `id`.
     #[must_use]
     pub fn ignore_user(mut self) -> Self {
         self.ignore = Some(Ignore::User);
         self
     }
 
-    /// Skip the row of the `P` that this route parameter names, such as `team` in
-    /// `/teams/{team}`, by `P`'s key column. The rule finds
-    /// the model as route model binding does, once per request, so it works when the route names
-    /// the model by another column, such as a slug.
+    /// Skips the row of the `P` that this route parameter names, such as `team` in
+    /// `/teams/{team}`, by `P`'s key column.
+    ///
+    /// The rule finds the model the same way route model binding does, once per request. So it
+    /// works when the route finds the model by another column, such as a slug.
     ///
     /// ```no_run
     /// # use laravel::model::model;
@@ -176,7 +185,7 @@ impl Unique {
         self.ignore_route::<P>(parameter)
     }
 
-    /// Find the skipped row by this column, such as `uuid` or `slug`, instead of `id` or the user
+    /// Finds the skipped row by this column, such as `uuid` or `slug`, instead of `id` or the user
     /// model's key column. The rule compares the column with the ID as given.
     #[must_use]
     pub fn ignore_column(mut self, column: impl Into<String>) -> Self {
@@ -184,9 +193,9 @@ impl Unique {
         self
     }
 
-    /// Check only the rows that meet `condition`, such as the rows of one team. Each call adds a
-    /// condition that must also hold, as [`Builder::filter`](crate::db::Builder::filter) does. A
-    /// `None` condition adds nothing.
+    /// Checks only the rows that meet `condition`, such as the rows of one team. Like
+    /// [`Builder::filter`](crate::db::Builder::filter), each call adds a condition that must also
+    /// hold. A `None` condition adds nothing.
     ///
     /// ```
     /// use laravel::db::col;
@@ -247,9 +256,9 @@ impl Exists {
         Self(Lookup::new::<T>(table, column, connection))
     }
 
-    /// Accept only the rows that meet `condition`, such as categories that aren't archived. Each
-    /// call adds a condition that must also hold, as [`Builder::filter`](crate::db::Builder::filter)
-    /// does. A `None` condition adds nothing.
+    /// Accepts only the rows that meet `condition`, such as categories that aren't archived. Like
+    /// [`Builder::filter`](crate::db::Builder::filter), each call adds a condition that must also
+    /// hold. A `None` condition adds nothing.
     ///
     /// ```
     /// use laravel::db::col;
@@ -409,7 +418,7 @@ fn id_text(id: &Value) -> crate::Result<String> {
 /// The rules that query the database: [`Rule::unique`](DatabaseRules::unique) and
 /// [`Rule::exists`](DatabaseRules::exists) for a model's column, and
 /// [`Rule::unique_in`](DatabaseRules::unique_in) and [`Rule::exists_in`](DatabaseRules::exists_in)
-/// for a table without a model. The prelude imports it.
+/// for a table without a model. The prelude imports this trait.
 ///
 /// ```
 /// use laravel::validation::{DatabaseRules, Rule};
@@ -417,23 +426,24 @@ fn id_text(id: &Value) -> crate::Result<String> {
 /// let rule = Rule::unique_in::<String>("users", "email");
 /// ```
 pub trait DatabaseRules {
-    /// Require a value that no row of the model's table has in `column`, such as an email address
+    /// Requires a value that no row of the model's table has in `column`, such as an email address
     /// that no other user has. The rule queries the model's connection.
     ///
-    /// The rule decodes the submitted value as the column's type and binds it, so form text like
+    /// The rule decodes the submitted value as the column's type and binds it, so form text such as
     /// `"42"` matches an integer column. In a derive attribute, the rule decodes the value as the
     /// field's type instead, and a field whose type doesn't compare with the column's type doesn't
-    /// compile. If the value doesn't decode, the rule passes, and the field reports its type error. A value the database can't store, such as
-    /// a `u64` above `i64::MAX` on PostgreSQL, matches no row, so `unique` passes and `exists` fails
-    /// without a query. Text comparisons follow the column's collation.
+    /// compile. If the value doesn't decode, the rule passes, and the field reports its type error.
+    /// A value the database can't store, such as a `u64` above `i64::MAX` on PostgreSQL, matches no
+    /// row, so `unique` passes and `exists` fails without a query. Text comparisons follow the
+    /// column's collation.
     ///
     /// In a derive attribute, `unique(User::email, ignore = user)` calls
     /// [`ignore_user`](Unique::ignore_user), and `unique(Team::name, ignore = route("team"))`
     /// calls [`ignore_route`](Unique::ignore_route) for the column's model. `ignore = user("uuid")`
     /// also calls [`ignore_column`](Unique::ignore_column).
     ///
-    /// The constructor returns the [`Unique`](Unique) builder, so you can choose a row to
-    /// skip and filter the rows it checks. To list it with other rules, pass the rules as a tuple.
+    /// The constructor returns the [`Unique`] builder, which can skip a row and filter the rows
+    /// the rule checks. To list the rule with other rules, pass the rules as a tuple.
     ///
     /// ```no_run
     /// # use laravel::model::model;
@@ -451,12 +461,12 @@ pub trait DatabaseRules {
         M: Model,
         C: DeserializeOwned + Into<db::Value<'static>>;
 
-    /// Require a value that a row of the model's table has in `column`, such as the ID of a
+    /// Requires a value that some row of the model's table has in `column`, such as the ID of a
     /// category that exists. The rule queries the model's connection and decodes the value as the
     /// column's type, as for [`Rule::unique`](DatabaseRules::unique).
     ///
-    /// The constructor returns the [`Exists`](Exists) builder, so you can filter the rows it
-    /// accepts. To list it with other rules, pass the rules as a tuple.
+    /// The constructor returns the [`Exists`] builder, which can filter the rows the rule accepts.
+    /// To list the rule with other rules, pass the rules as a tuple.
     ///
     /// ```no_run
     /// # use laravel::model::model;
@@ -466,7 +476,7 @@ pub trait DatabaseRules {
     /// let rules = Rules::new().field("category_id", (Rule::required(), Rule::exists(Category::id)));
     /// ```
     ///
-    /// In a derive attribute, a field of another type than the column doesn't compile:
+    /// In a derive attribute, a field whose type differs from the column's type doesn't compile:
     ///
     /// ```compile_fail
     /// # use laravel::model::model;
@@ -483,10 +493,13 @@ pub trait DatabaseRules {
         M: Model,
         C: DeserializeOwned + Into<db::Value<'static>>;
 
-    /// [`Rule::unique`](DatabaseRules::unique) for a table without a model. Either name may include a schema, as in
-    /// `"app.users"`. The rule queries the default connection. `T` is the field's Rust type, which the
-    /// rule decodes the submitted value as. It isn't checked against the column's type. A table or
-    /// column name that isn't a plain identifier fails validation with a `500`.
+    /// Requires a value that no row of a table has in a column, like
+    /// [`Rule::unique`](DatabaseRules::unique), for a table without a model.
+    ///
+    /// Either name may include a schema, as in `"app.users"`. The rule queries the default
+    /// connection. `T` is the field's Rust type, and the rule decodes the submitted value as `T`.
+    /// Nothing checks `T` against the column's type. A table or column name that isn't a plain
+    /// identifier fails validation with a `500`.
     ///
     /// In a derive attribute without a column, as in `unique("posts")`, the column is the field's
     /// Rust name. A serde rename changes only the input name. With a table name, `ignore` names the
@@ -495,15 +508,22 @@ pub trait DatabaseRules {
     /// ```
     /// use laravel::validation::{DatabaseRules, Rule, Rules};
     ///
-    /// let rules = Rules::new().field("email", [Rule::unique_in::<String>("users", "email").ignore_user()]);
+    /// let rules = Rules::new().field(
+    ///     "email",
+    ///     [Rule::unique_in::<String>("users", "email").ignore_user()],
+    /// );
     /// ```
     #[track_caller]
     fn unique_in<T>(table: impl Into<String>, column: impl Into<String>) -> Unique
     where
         T: DeserializeOwned + Into<db::Value<'static>>;
 
-    /// [`Rule::exists`](DatabaseRules::exists) for a table without a model. Either name may include a schema, as in
-    /// `"app.categories"`. The rule queries the default connection, as for [`Rule::unique_in`](DatabaseRules::unique_in).
+    /// Requires a value that some row of a table has in a column, like
+    /// [`Rule::exists`](DatabaseRules::exists), for a table without a model.
+    ///
+    /// Either name may include a schema, as in `"app.categories"`. As for
+    /// [`Rule::unique_in`](DatabaseRules::unique_in), the rule queries the default connection and
+    /// decodes the submitted value as `T`.
     ///
     /// ```
     /// use laravel::validation::{DatabaseRules, Rule, Rules};

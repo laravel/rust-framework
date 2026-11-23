@@ -11,11 +11,13 @@ pub(super) struct Presentation {
 
 /// A validation message template and its placeholder replacements.
 ///
-/// Pass a message to [`super::Field::reject`] to fill in field labels and apply
-/// a named rule's message override. Replacement values are never interpolated again.
+/// Pass a message to [`Field::reject`](super::Field::reject), which fills in the field's label and
+/// applies a named rule's message override. A replacement value is inserted as written, so
+/// placeholders inside it stay as they are.
 ///
 /// ```
 /// use laravel::validation::Message;
+///
 /// let message = Message::new("The :attribute must contain :prefix.")
 ///     .with("prefix", "+44");
 /// ```
@@ -36,7 +38,7 @@ enum Template {
 }
 
 impl Message {
-    /// Set the default message template.
+    /// Creates a message from a template, such as `"The :attribute must be a slug."`.
     pub fn new(template: impl Into<String>) -> Self {
         Self::from_template(Template::Text(template.into()))
     }
@@ -62,10 +64,11 @@ impl Message {
         self
     }
 
-    /// Supply a placeholder without its leading colon. The first value wins for repeated names.
+    /// Adds a value for a placeholder. Name the placeholder without its leading colon, such as
+    /// `prefix` for `:prefix`. When the same name is added twice, the first value is used.
     ///
-    /// Field placeholders `attribute`, `Attribute`, `ATTRIBUTE`, `index`, and `position`
-    /// are reserved and cannot be overridden.
+    /// The field placeholders `attribute`, `Attribute`, `ATTRIBUTE`, `index`, and `position` are
+    /// reserved, and values added for them are ignored.
     #[must_use]
     pub fn with(mut self, name: &'static str, value: impl Into<String>) -> Self {
         self.replacements.push((name, value.into()));
@@ -147,8 +150,8 @@ pub(super) fn display_value(value: &Value) -> String {
     }
 }
 
-/// A float as Laravel Classic writes it as text: fourteen significant digits, in scientific
-/// notation outside `1e-4..1e14`.
+/// A float written as text with fourteen significant digits, in scientific notation outside
+/// `1e-4..1e14`.
 pub(super) fn float_text(value: f64) -> String {
     if !value.is_finite() {
         return if value.is_sign_negative() { "-INF" } else { "INF" }.to_owned();

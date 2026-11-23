@@ -1,11 +1,13 @@
 //! Validation for the input that requests submit.
 //!
-//! Every form and API endpoint receives input you can't trust. This module lets you describe that
-//! input as a struct with rules on its fields, derive [`Validate`] for it, and take [`Valid<T>`] in a
-//! handler, which runs the handler only when the input passes. Failed input gets a `422` for JSON
-//! requests and a redirect back with errors and old input for browser forms. [`Rule`] lists the
-//! built-in rules, [`ValidationRule`] lets you write your own, and [`Rules`] builds rules at runtime.
-//! The [validation guide](https://github.com/laravel/rust-framework/blob/1.x/docs/validation.md)
+//! Describe a request's input as a struct with rules on its fields, derive [`Validate`] for it,
+//! and take [`Valid<T>`] in a handler. The handler runs only when the input passes. When it
+//! fails, a JSON request gets a `422` response, and a browser form gets a redirect back with the
+//! errors and old input.
+//!
+//! [`Rule`] lists the built-in rules, [`ValidationRule`] lets you write your own, and [`Rules`]
+//! builds rules at runtime. The
+//! [validation guide](https://github.com/laravel/rust-framework/blob/1.x/docs/validation.md)
 //! walks through each step.
 //!
 //! ```no_run
@@ -34,42 +36,50 @@
 //! # Input
 //!
 //! [`Valid`] reads the query string and the request body, after input middleware such as
-//! `TrimStrings` and `ConvertEmptyStringsToNull` have run. Rules inspect the submitted values before
+//! `TrimStrings` and `ConvertEmptyStringsToNull` have run. Rules check the submitted values before
 //! serde defaults fill in missing fields, so `accepted` on a `#[serde(default)]` checkbox fails when
-//! the box is unchecked. Decoding errors and rule errors are reported together, so a bad type in one
-//! field doesn't hide a rule error in another. Validation stops once 1,000 fields have failed, so the
-//! errors for a huge list of bad items name only the first items.
+//! the box is unchecked. The errors list decoding errors and rule errors together, so a bad type in
+//! one field doesn't hide a rule error in another. Validation stops once 1,000 fields have failed,
+//! so the errors for a very long list of bad items name only the first items.
 //!
 //! The derive supports named structs and serde's `rename`, `rename_all`, `alias`, `default`, and
-//! `skip`. It recognizes `String`, `Option`, `Vec`, [`Sometimes`], and [`Password`](crate::hash::Password)
-//! fields by their written type, so type aliases, `flatten`, and `deserialize_with` need a manual
-//! [`Validate`] implementation. Field names can't contain dots, which mean nesting in rule paths. Serde's
-//! `untagged` and `flatten` buffering may convert numbers through floating point before a
-//! [`Decimal`](crate::numeric::Decimal) field sees them, so send quoted decimal strings on those paths.
+//! `skip` attributes. It recognizes `String`, `Option`, `Vec`, [`Sometimes`], and
+//! [`Password`](crate::hash::Password) fields by the type name written in the struct. A field that
+//! uses a type alias, `flatten`, or `deserialize_with` needs a manual [`Validate`] implementation.
+//! Field names can't contain dots, because a dot means nesting in a rule path.
+//!
+//! Serde buffers the input for `untagged` enums and `flatten` fields, and the buffering may convert
+//! numbers through floating point before a [`Decimal`](crate::numeric::Decimal) field sees them.
+//! Send decimals on those paths as quoted strings.
 //!
 //! # Field references
 //!
-//! Rules that name another field, such as `required_if`, `gte`, and `after`, resolve it relative to
-//! the object that declares the rule, so in a list of objects they stay within the same entry.
-//! Dotted names reach into children, and wildcards don't expand. In `#[validate(...)]`, name fields
-//! by their Rust names: the derive resolves each name to the field's input name, after serde renames,
-//! and a name that isn't a field of the struct doesn't compile. [`Rules`] built by hand name fields
-//! by their input names. `required_if` does
-//! nothing when the referenced field is missing, while other value conditions treat a missing
-//! reference as null. Numeric and date comparisons fail when the reference is missing, null, or
-//! malformed.
+//! Rules that name another field, such as `required_if`, `gte`, and `after`, resolve the name
+//! relative to the object that declares the rule. In a list of objects, the name stays within the
+//! same entry. A dotted name reaches into a child object, and a wildcard doesn't expand.
+//!
+//! In `#[validate(..)]`, name fields by their Rust names. The derive resolves each name to the
+//! field's input name, after serde renames, and a name that isn't a field of the struct doesn't
+//! compile. [`Rules`] that you build by hand name fields by their input names.
+//!
+//! `required_if` does nothing when the other field is missing. The other value conditions treat a
+//! missing field as null. Numeric and date comparisons fail when the other field is missing, null,
+//! or malformed.
 //!
 //! # Old input
 //!
-//! When a failed validation or [`invalid!`] redirects back, old input leaves out the top-level
-//! `password`, `password_confirmation`, and `current_password` fields, uploaded files, and every
-//! `Password` field of the validated type at any depth, together with its `_confirmation` field.
-//! [`Redirect::with_input`](crate::http::Redirect::with_input) doesn't know the validated type, so it
-//! leaves out only the named fields.
+//! When a failed validation or [`invalid!`] redirects back, the old input leaves out these values:
+//!
+//! - The top-level `password`, `password_confirmation`, and `current_password` fields.
+//! - Uploaded files.
+//! - Every `Password` field of the validated type, at any depth, and its `_confirmation` field.
+//!
+//! [`Redirect::with_input`](crate::http::Redirect::with_input) doesn't know the validated type, so
+//! it leaves out only the three top-level fields.
 //!
 //! # Rules that read the request
 //!
-//! These rules read the request:
+//! These rules read the request, such as its route parameters, its logged-in user, or its files:
 //!
 //! - `unique` with `ignore = user` or `ignore = route::<Team>("team")`.
 //! - `unique` and `exists` with a `filter` that reads `route::<Project>("project")`.
@@ -77,8 +87,8 @@
 //! - The file rules.
 //!
 //! [`Rules::validate`] has no request, so these rules fail there with a `500`. `ignore = user` and
-//! `current_password` read the session guard's user, so on a route with neither a session nor a
-//! request guard they fail with a `500` that names the fix.
+//! `current_password` read the session guard's user. On a route that has neither a session nor a
+//! request guard, they fail with a `500` whose message names the fix.
 
 #[cfg(feature = "database")]
 mod database;
@@ -95,14 +105,17 @@ pub use laravel_http::validation::{
 
 /// Derives [`Validate`] from `#[validate(..)]` attributes on a named struct's fields.
 ///
-/// `String` fields accept only strings, and `Option` fields accept null. The derive reads serde's
-/// field names and aliases, and a field attribute may name a custom rule expression. A field whose
-/// type implements `Validate`, or a `Vec` of one, also applies that type's rules.
-/// `#[laravel::form]` derives this together with `Deserialize`.
+/// A `String` field accepts only strings, and an `Option` field accepts null. The derive reads
+/// serde's field names and aliases, and a field attribute may name a custom rule expression. A
+/// field whose type implements `Validate`, or a `Vec` of that type, also applies that type's
+/// rules. `#[laravel::form]` derives `Validate` together with `Deserialize`.
 ///
-/// On the struct, `#[validate(anyone)]`, `#[validate(authenticated)]`, and
-/// `#[validate(authorize(..))]` implement [`ValidatesRequest`], `form = "login"` sets
-/// [`Validate::form`], and `lenient` sets [`Validate::lenient`].
+/// These attributes go on the struct itself:
+///
+/// - `#[validate(anyone)]`, `#[validate(authenticated)]`, and `#[validate(authorize(..))]`
+///   implement [`ValidatesRequest`].
+/// - `#[validate(form = "login")]` sets [`Validate::form`].
+/// - `#[validate(lenient)]` sets [`Validate::lenient`].
 ///
 /// ```
 /// use laravel::validation::Validate;
@@ -121,21 +134,28 @@ pub use laravel_http::validation::{
 /// }
 /// ```
 ///
-/// `messages(..)` may also override the errors that come from decoding a field's
-/// type: `integer`, `numeric`, `boolean`, `string`, `character`, and `array` for the
-/// matching types, `between` for integer bounds, `finite` when a number overflows
-/// `f32`, `max_bytes` for a `Password` over 72 bytes, `required` for a missing
-/// non-optional field, `selected` for an unknown enum choice, `prohibited` for an
-/// unknown field that serde rejects, and `invalid` for other decoding failures.
-/// Rule errors take precedence over decoding errors for the same field.
+/// `messages(..)` may also override the errors that come from decoding a field's type:
 ///
-/// `messages(invalid = ..)` also words every check the field's type implies, unless the field
-/// overrides that check's own message: the type errors above other than `required`, `prohibited`,
-/// and `max_bytes`, and the format rules the derive infers from types such as `Uuid`, `IpAddr`,
-/// `Date`, and `Timestamp`. A rule the field declares, such as `uuid = 7`, keeps its own message.
+/// - `integer`, `numeric`, `boolean`, `string`, `character`, and `array`, for a value of the wrong
+///   type.
+/// - `between`, for an integer outside its type's bounds.
+/// - `finite`, for a number that overflows `f32`.
+/// - `max_bytes`, for a `Password` over 72 bytes.
+/// - `required`, for a missing field that isn't optional.
+/// - `selected`, for an unknown enum choice.
+/// - `prohibited`, for an unknown field that serde rejects.
+/// - `invalid`, for any other decoding failure.
 ///
-/// A bare `#[validate]` requires the field's type to implement `Validate`,
-/// such as a generic type parameter's:
+/// When a field has both a rule error and a decoding error, the rule error is reported.
+///
+/// `messages(invalid = ..)` also sets the message of every check that the field's type implies,
+/// unless the field overrides that check's own message. Those checks are the type errors above,
+/// except `required`, `prohibited`, and `max_bytes`, and the format rules that the derive infers
+/// from types such as `Uuid`, `IpAddr`, `Date`, and `Timestamp`. A rule that the field declares,
+/// such as `uuid = 7`, keeps its own message.
+///
+/// A bare `#[validate]` requires the field's type to implement `Validate`, such as a field whose
+/// type is a generic type parameter:
 ///
 /// ```compile_fail
 /// #[derive(laravel::validation::Validate)]
