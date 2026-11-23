@@ -1,25 +1,25 @@
 //! Reporting and rendering errors.
 //!
-//! When a handler returns an error, the exception handler logs it if it's a failure and renders
-//! it as a response: JSON for requests that expect JSON, and an error page otherwise. Configure
-//! it with [`Exceptions`], and give your own error types a status with the [`Status`] derive.
-//! See [Error handling](https://github.com/laravel/rust-framework/blob/1.x/docs/errors.md).
+//! When a handler returns an error, the exception handler logs the error if it's a failure and
+//! renders it as a response. Requests that expect JSON get a JSON response, and other requests
+//! get an error page. Configure the handler with [`Exceptions`], and give your own error types a
+//! status with the [`Status`] derive. To learn more, check out the
+//! [error handling guide](https://github.com/laravel/rust-framework/blob/1.x/docs/errors.md).
 //!
 //! # Rendering
 //!
 //! The exception handler renders an error where it happens, with the request as the
-//! route's handler received it, so a renderer can use what middleware set up,
+//! route's handler received it, so a renderer can read what middleware set up,
 //! such as the session. The response then passes back out through the route's
 //! middleware. Headers returned alongside an error, such as
 //! `([(header::RETRY_AFTER, "60")], abort(429))`, stay on the response.
 //!
-//! Responses follow Laravel Classic. A JSON client error's message is the
-//! message of the error that set its status: the `abort` message, or the
-//! message of the error whose type has the status.
-//! [Context](crate::Error::context) is left out. Outside debug mode, a
-//! failure's message is "Server Error", unless `abort_with` raised it. An
-//! error page shows the status's reason, such as "Not Found", and a `403`
-//! shows its message.
+//! A JSON client error's message comes from the error that set its status. That
+//! is the `abort` message, or the message of the error whose type has the status.
+//! The response leaves out [context](crate::Error::context). Outside debug mode,
+//! a failure's message is "Server Error", unless `abort_with` raised it. An
+//! error page shows the status's reason, such as "Not Found", and a `403` page
+//! also shows the error's message.
 //!
 //! An error view for the status, such as `errors/404`, takes precedence over
 //! one for its class, such as `errors/4xx`. When no view matches, or the view
@@ -34,10 +34,10 @@
 //! code and the `vendor` and `target` directories, and shows a failed
 //! template's source.
 //!
-//! Some errors point to the code that caused them: a missing view to its
-//! `view(..)` or `route.view(..)` call, an unregistered service to the route
-//! registration for an `Inject<T>` argument or to the `resolve::<T>()` call,
-//! and an undefined database connection to the connection lookup. The stack
+//! Some errors point to the code that caused them. A missing view points to its
+//! `view(..)` or `route.view(..)` call. An unregistered service points to the
+//! route registration for an `Inject<T>` argument, or to the `resolve::<T>()`
+//! call. An undefined database connection points to the connection lookup. The stack
 //! trace is the current thread's, so an error in a spawned task can't point
 //! back to the code that spawned it, and a release build without debug
 //! symbols may have no frames to show. Without a frame of the application's
@@ -46,13 +46,13 @@
 //!
 //! # Panicking handlers
 //!
-//! A handler's panic renders as a `500`, as a returned failure does, and is
-//! reported with the file and line where it happened. A panic in an error
-//! renderer or error page is reported too, and answered with a built-in
-//! `500`: JSON with the panic message in debug mode, whatever the request
-//! accepts, and a plain "Server Error" otherwise. A panic while a streamed
-//! response body is sent comes after the status, so the exception handler
-//! reports it and ends the response abruptly instead.
+//! A panic in a handler renders as a `500`, the same as a returned failure, and
+//! the exception handler reports it with the file and line where it happened.
+//! The handler also reports a panic in an error renderer or error page, and
+//! answers it with a built-in `500`. In debug mode, that response is JSON with
+//! the panic message, whatever the request accepts. Otherwise, it's a plain
+//! "Server Error". A panic while a streamed response body is sent comes after
+//! the status, so the exception handler reports it and ends the response early.
 
 #[doc(hidden)]
 pub use laravel_http::exceptions::__Status;

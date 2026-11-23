@@ -95,7 +95,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
 
         impl<M> #columns<M> {
-            /// The condition that each column equals the field of `value`.
+            /// Build the condition that each column equals the matching field of `value`.
             #vis fn eq(self, value: &#name) -> ::laravel::db::Condition
             where
                 M: 'static,

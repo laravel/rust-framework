@@ -1,5 +1,6 @@
-//! Laravel for Rust's procedural macros for queries, migrations, and seeders. Use them through the `laravel` crate,
-//! which re-exports and documents them:
+//! Laravel for Rust's procedural macros for queries, migrations, and seeders.
+//!
+//! Use these macros through the `laravel` crate, which re-exports and documents them:
 //!
 //! - `laravel::db::{query!, raw!, migrations!, seeder, FromRow, Json, Enum, Newtype, Embed}`
 

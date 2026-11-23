@@ -1,5 +1,6 @@
-//! Laravel for Rust's procedural macros for the container, configuration, the console, and tests. Use them through
-//! the `laravel` crate, which re-exports and documents them:
+//! Laravel for Rust's procedural macros for the container, configuration, the console, and tests.
+//!
+//! Use these macros through the `laravel` crate, which re-exports and documents them:
 //!
 //! - `laravel::embed!`, `#[laravel::once]` and `#[laravel::test]`
 //! - `laravel::config::Section` and `#[laravel::config::section]`

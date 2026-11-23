@@ -214,15 +214,18 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
         }
 
         impl #ty {
-            /// Dispatch this job to its queue: await the returned dispatch to push it.
-            /// See [`laravel::queue::dispatch`](::laravel::queue::dispatch).
+            /// Dispatch this job to its queue.
+            ///
+            /// Await the returned dispatch to push the job. To learn more, see
+            /// [`laravel::queue::dispatch`](::laravel::queue::dispatch).
             #[track_caller]
             pub fn dispatch(self) -> ::laravel::queue::PendingDispatch<Self> {
                 ::laravel::queue::dispatch(self)
             }
 
-            /// Run this job straight away in this process, returning its error.
-            /// See [`laravel::queue::dispatch_sync`](::laravel::queue::dispatch_sync).
+            /// Run this job right away in this process and return its error, if any.
+            ///
+            /// To learn more, see [`laravel::queue::dispatch_sync`](::laravel::queue::dispatch_sync).
             #[track_caller]
             pub fn dispatch_sync(self) -> impl ::std::future::Future<Output = ::laravel::Result<()>> + ::std::marker::Send {
                 ::laravel::queue::dispatch_sync(self)

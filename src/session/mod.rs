@@ -1,12 +1,13 @@
 //! HTTP is stateless, so a session is how your application remembers a user from one request
 //! to the next, such as who is signed in or which message to show after a redirect.
 //!
-//! This module provides the request's [`Session`], its flash data, CSRF helpers, and the
-//! [`SessionStore`] trait for drivers of your own. See the
+//! A request's [`Session`] holds its data and flash data. [`csrf_token`] and [`csrf_field`] put the
+//! session's CSRF token in forms, and the [`SessionStore`] trait adds drivers of your own. To
+//! learn more, check out the
 //! [session guide](https://github.com/laravel/rust-framework/blob/1.x/docs/session.md).
 //!
-//! The `web` middleware group starts a session for every request with [`StartSession`]. Take
-//! it as a handler argument:
+//! The `web` middleware group starts a session for every request with [`StartSession`]. To use
+//! the session, take a [`Session`] as a handler argument:
 //!
 //! ```no_run
 //! use laravel::http::Redirect;
@@ -20,9 +21,9 @@
 //! }
 //! ```
 //!
-//! The configured [driver](crate::config::session::Driver) keeps the data in
-//! the encrypted session cookie itself, in files, in a database table, in
-//! Redis, in memory, or in a store that an application or package registers.
+//! The configured [driver](crate::config::session::Driver) decides where the data lives. It may
+//! be the encrypted session cookie itself, files, a database table, Redis, memory, or a store
+//! that an application or package registers.
 //!
 //! Each request reads the session when it starts, and [`StartSession`] saves
 //! the whole session when the request finishes. When two requests for the

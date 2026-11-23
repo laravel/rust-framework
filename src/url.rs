@@ -1,5 +1,8 @@
-//! URLs to routes identified by their handlers, to paths, and to package assets.
-//! Signed URLs protect their parameters from tampering.
+//! Generate URLs to routes, to paths, and to package assets.
+//!
+//! [`route`] finds a route by its handler and fills in its parameters. [`to`] builds a URL to a
+//! path, and [`vendor_asset`] builds one to a file a package published. A signed URL carries a
+//! signature, so the application can tell whether someone changed its parameters.
 //!
 //! ```no_run
 //! # async fn show() {}
@@ -16,7 +19,8 @@
 //! # }
 //! ```
 //!
-//! See [URL generation](https://github.com/laravel/rust-framework/blob/1.x/docs/urls.md).
+//! To learn more, check out the
+//! [URL generation guide](https://github.com/laravel/rust-framework/blob/1.x/docs/urls.md).
 
 #[doc(inline)]
 pub use laravel_http::url::{

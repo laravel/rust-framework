@@ -45,8 +45,9 @@ pub(crate) fn expand(model: Path, item: ItemStruct) -> syn::Result<TokenStream> 
         }
 
         impl #ident {
-            /// Change each row's create, after the definition and the earlier states. The closure
-            /// gets the create builder and the `Faker`.
+            /// Change how each row is created, after the definition and the earlier states.
+            ///
+            /// The closure receives the create builder and the `Faker`.
             #vis fn state(
                 self,
                 state: impl ::core::ops::Fn(#create, &mut #laravel::Faker) -> #create
@@ -57,10 +58,10 @@ pub(crate) fn expand(model: Path, item: ItemStruct) -> syn::Result<TokenStream> 
                 Self(self.0.state(state))
             }
 
-            /// Create `children` with each row, through `relation`.
+            /// Create `children` along with each row, through `relation`.
             ///
             /// # Panics
-            /// Panics as `Factory::has` does.
+            /// Panics in the same cases as `Factory::has`.
             #[track_caller]
             #vis fn has<R, Q, C>(self, relation: R, children: C) -> Self
             where
@@ -71,10 +72,12 @@ pub(crate) fn expand(model: Path, item: ItemStruct) -> syn::Result<TokenStream> 
                 Self(self.0.has(relation, children))
             }
 
-            /// Give each row `parent` through `relation`, a `#[belongs_to]` or `#[morph_to]` relation.
+            /// Give each row `parent` through `relation`.
+            ///
+            /// `relation` is a `#[belongs_to]` or `#[morph_to]` relation.
             ///
             /// # Panics
-            /// Panics as `Factory::for_` does.
+            /// Panics in the same cases as `Factory::for_`.
             #[track_caller]
             #vis fn for_<R, Q, P>(self, relation: R, parent: P) -> Self
             where
@@ -84,7 +87,7 @@ pub(crate) fn expand(model: Path, item: ItemStruct) -> syn::Result<TokenStream> 
                 Self(self.0.for_(relation, parent))
             }
 
-            /// Use `models` for each parent of their type that the factory would create.
+            /// Reuse `models` instead of creating a new parent of their type for each row.
             #vis fn recycle<N: #laravel::Model>(self, models: impl #laravel::IntoModels<N>) -> Self {
                 Self(self.0.recycle(models))
             }
@@ -98,12 +101,14 @@ pub(crate) fn expand(model: Path, item: ItemStruct) -> syn::Result<TokenStream> 
                 Self(self.0.after_creating(callback))
             }
 
-            /// `count` rows, created together.
+            /// Create `count` rows together.
             #vis fn count(self, count: usize) -> #laravel::Many<#model> {
                 self.0.count(count)
             }
 
-            /// The create of one row. Await it to create the row, or call a setter first.
+            /// Start creating one row.
+            ///
+            /// Await the returned builder to create the row, or call a setter on it first.
             #[track_caller]
             #vis fn create(self) -> #create {
                 self.0.create()

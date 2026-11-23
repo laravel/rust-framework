@@ -557,13 +557,13 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 ::laravel::model::__query()
             }
 
-            /// Every row of the table.
+            /// Load every row of the table.
             #[track_caller]
             #vis fn all() -> #future<Output = #result<::std::vec::Vec<Self>>> + #send {
                 Self::query().get()
             }
 
-            /// The row whose key is `key`, or `None`.
+            /// Find the row whose key is `key`, or return `None` when there's no such row.
             #[track_caller]
             #vis fn find(
                 key: impl ::core::borrow::Borrow<#key_ty> + ::laravel::db::IntoExpr,
@@ -571,7 +571,9 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 Self::query().find(key)
             }
 
-            /// The row whose key is `key`, or a `ModelNotFound` error, a 404.
+            /// Find the row whose key is `key`, or fail with a `ModelNotFound` error.
+            ///
+            /// A `ModelNotFound` error renders as a `404` response.
             #[track_caller]
             #vis fn find_or_fail(
                 key: impl ::core::borrow::Borrow<#key_ty> + ::laravel::db::IntoExpr,
@@ -579,7 +581,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 Self::query().find_or_fail(key)
             }
 
-            /// The rows whose keys are in `keys`.
+            /// Find the rows whose keys are in `keys`.
             #[track_caller]
             #vis fn find_many(
                 keys: impl ::core::iter::IntoIterator<Item: ::core::borrow::Borrow<#key_ty> + ::laravel::db::IntoExpr>,
@@ -587,7 +589,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 Self::query().find_many(keys)
             }
 
-            /// The first row that meets `condition`, or `None`.
+            /// Find the first row that meets `condition`, or return `None` when no row does.
             #[track_caller]
             #vis fn first_where(
                 condition: impl ::laravel::db::IntoCondition,
@@ -595,7 +597,9 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 Self::query().filter(condition).first()
             }
 
-            /// Start a create of a row. Set its columns, then await it to insert the row and
+            /// Start creating a row.
+            ///
+            /// Set the row's columns on the returned builder, then await the builder to insert the row and
             /// return the model as the database stored it.
             #[track_caller]
             #vis fn create() -> #create_builder {
@@ -607,8 +611,10 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 #row(create.0)
             }
 
-            /// Find the models whose keys are in `keys`, then delete each one as `delete` does, with
-            /// its `deleting` hook and `Deleted` event. Returns how many rows were deleted.
+            /// Find the models whose keys are in `keys`, then delete each one as `delete` does.
+            ///
+            /// Each deletion runs the model's `deleting` hook and dispatches its `Deleted` event. Returns
+            /// how many rows were deleted.
             #[track_caller]
             #vis fn destroy(
                 keys: impl ::core::iter::IntoIterator<Item: ::core::borrow::Borrow<#key_ty> + ::laravel::db::IntoExpr>,
@@ -616,13 +622,16 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 ::laravel::model::__destroy::<Self>(keys)
             }
 
-            /// The first row that meets `condition`, or a new row when none does. The new row takes
-            /// the `column = value` comparisons that `condition` joins with `&`, and `values`
-            /// replaces them. `eq(None)` and `is_null()` give the column NULL. When the insert
-            /// violates a unique index, because another request inserted the row after the lookup,
-            /// it returns that row. Without a unique index, both requests insert a row. Inside a
-            /// transaction, the insert runs in a savepoint, so the violation doesn't end the
-            /// transaction. `found_or_created()` tells whether it inserted the row.
+            /// Find the first row that meets `condition`, or create a new row when no row does.
+            ///
+            /// The new row takes its columns from the `column = value` comparisons that `condition` joins
+            /// with `&`, and `values` replaces those columns. `eq(None)` and `is_null()` give the column
+            /// NULL.
+            ///
+            /// If another request inserts the row after the lookup, the insert violates a unique index, and
+            /// this method returns the other request's row. Without a unique index, both requests insert a
+            /// row. Inside a transaction, the insert runs in a savepoint, so the violation doesn't end the
+            /// transaction. `found_or_created()` reports whether this call inserted the row.
             #[track_caller]
             #vis fn first_or_create(
                 condition: impl ::laravel::db::IntoCondition,
@@ -631,12 +640,14 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 ::laravel::model::__first_or_create(condition, values)
             }
 
-            /// The first row that meets `condition`, updated with the columns of `values`, or a new
-            /// row when none does. The new row takes the `column = value` comparisons that
-            /// `condition` joins with `&`, and `values` replaces them. When the insert violates a
-            /// unique index, it updates the first row that meets `condition` instead, unless the
-            /// create also creates related models, when it returns the database error.
-            /// `found_or_created()` tells whether it inserted the row.
+            /// Update the first row that meets `condition` with the columns of `values`, or create a new
+            /// row when no row does.
+            ///
+            /// The new row takes its columns from the `column = value` comparisons that `condition` joins
+            /// with `&`, and `values` replaces those columns. If the insert violates a unique index, this
+            /// method updates the first row that meets `condition` instead. When the create also creates
+            /// related models, it returns the database error rather than update the row.
+            /// `found_or_created()` reports whether this call inserted the row.
             #[track_caller]
             #vis fn update_or_create(
                 condition: impl ::laravel::db::IntoCondition,
@@ -645,9 +656,10 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 ::laravel::model::__update_or_create(condition, values)
             }
 
-            /// Insert `rows` in one statement, each a `row!` or a `Fill` struct, with both
-            /// timestamps, and return how many were inserted. It runs no hooks, dispatches no
-            /// events, and doesn't read the rows back. Inserting no rows runs no query.
+            /// Insert `rows` in one statement and return how many rows were inserted.
+            ///
+            /// Each row is a `row!` or a `Fill` struct, and gets both timestamps. The insert runs no hooks,
+            /// dispatches no events, and doesn't read the rows back. Inserting no rows runs no query.
             #[track_caller]
             #vis fn insert<V: ::laravel::model::IntoRow<Self>>(
                 rows: impl ::core::iter::IntoIterator<Item = V>,
@@ -655,9 +667,11 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 ::laravel::model::__insert(rows)
             }
 
-            /// Insert `rows` in one statement, as `insert` does, and update the `updates` columns
-            /// and `updated_at` of the rows that conflict on the `unique_by` columns instead.
-            /// Returns the number of affected rows, and MySQL counts an updated row twice.
+            /// Insert `rows` in one statement, as `insert` does, and update the rows that conflict on the
+            /// `unique_by` columns instead.
+            ///
+            /// A conflicting row gets the `updates` columns and a new `updated_at`. Returns the number of
+            /// affected rows. MySQL counts an updated row twice.
             #[track_caller]
             #vis fn upsert<V: ::laravel::model::IntoRow<Self>>(
                 rows: impl ::core::iter::IntoIterator<Item = V>,
@@ -667,16 +681,17 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 ::laravel::model::__upsert(rows, unique_by, updates)
             }
 
-            /// Start an update of the model. Set its columns, then await it to write the columns
-            /// that changed. When the write fails, the model keeps the changes, and `refresh`
-            /// reloads its row.
+            /// Start updating the model.
+            ///
+            /// Set the columns on the returned builder, then await the builder to write the columns that
+            /// changed. If the write fails, the model keeps the changes, and `refresh` reloads its row.
             #[track_caller]
             #vis fn update(&mut self) -> #update_builder<'_> {
                 #update_builder(::laravel::model::UpdateBuilder::new(self))
             }
 
-            /// Start an update that adds `amount` to `column`, as `column = column + amount` in the
-            /// database, and in this model.
+            /// Start an update that adds `amount` to `column`, as `column = column + amount`, in both the
+            /// database and this model.
             #[track_caller]
             #vis fn increment<T>(&mut self, column: ::laravel::model::Column<Self, T>, amount: T) -> #update_builder<'_>
             where
@@ -686,8 +701,8 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 self.update().increment(column, amount)
             }
 
-            /// Start an update that subtracts `amount` from `column`, as `column = column - amount`
-            /// in the database, and in this model.
+            /// Start an update that subtracts `amount` from `column`, as `column = column - amount`, in
+            /// both the database and this model.
             #[track_caller]
             #vis fn decrement<T>(&mut self, column: ::laravel::model::Column<Self, T>, amount: T) -> #update_builder<'_>
             where
@@ -709,14 +724,15 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 ::laravel::model::without_events(::laravel::model::__delete(self))
             }
 
-            /// The model's row as the database has it now, or `None` when it's gone.
+            /// Load the model's row as the database has it now, or return `None` when the row is gone.
             #[track_caller]
             #vis fn fresh(&self) -> #future<Output = #result<::core::option::Option<Self>>> + #send + use<> {
                 ::laravel::model::__fresh(self)
             }
 
-            /// Reload the model from its row, and reload the relations that were loaded, or fail
-            /// with `ModelNotFound` when the row is gone and leave the model as it was.
+            /// Reload the model and its loaded relations from the database.
+            ///
+            /// If the row is gone, this fails with `ModelNotFound` and leaves the model as it was.
             #[track_caller]
             #vis fn refresh(&mut self) -> #future<Output = #result<()>> + #send + '_ {
                 let __laravel_fresh = ::laravel::model::__refresh(self);
@@ -733,8 +749,10 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 }
             }
 
-            /// Update the model's row with `values`, as a query's `update_values` does, then
-            /// reload the model as `refresh` does. It runs no hooks and dispatches no events.
+            /// Update the model's row with `values`, as a query's `update_values` does, then reload the
+            /// model as `refresh` does.
+            ///
+            /// The update runs no hooks and dispatches no events.
             #[track_caller]
             #vis fn update_values(
                 &mut self,
@@ -748,21 +766,22 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 }
             }
 
-            /// Whether `other` is the same row: it has the same key, and was read from the same
-            /// connection. A model that a cache or a request deserialized is on the default
-            /// connection. `PartialEq`, when the model derives it, compares every column instead.
+            /// Whether `other` is the same row, with the same key and read from the same connection.
+            ///
+            /// A model that a cache or a request deserialized counts as read from the default connection.
+            /// `PartialEq`, when the model derives it, compares every column instead.
             #[must_use]
             #vis fn is(&self, other: &Self) -> bool {
                 ::laravel::model::__is(self, other)
             }
 
-            /// Whether `other` is another row, as `!self.is(other)`.
+            /// Whether `other` is a different row, the same as `!self.is(other)`.
             #[must_use]
             #vis fn is_not(&self, other: &Self) -> bool {
                 !::laravel::model::__is(self, other)
             }
 
-            /// A copy of the model with its columns, and no relationships loaded or counted.
+            /// Copy the model's columns, without any loaded or counted relationships.
             #[must_use]
             #vis fn without_relations(&self) -> Self {
                 Self {
@@ -772,13 +791,14 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 }
             }
 
-            /// The model's columns for a new row, without its key and timestamps, as in
-            /// `create!(Post { title: "Copy", ..post.replicate() })`.
+            /// The model's columns for a new row, without its key and timestamps.
+            ///
+            /// Use it to copy a row, as in `create!(Post { title: "Copy", ..post.replicate() })`.
             #vis fn replicate(&self) -> ::laravel::model::Replica<'_, Self> {
                 ::laravel::model::Replica::__new(self)
             }
 
-            /// Load `relations` into this model: one relation, or a tuple of them.
+            /// Load `relations` into this model. Pass one relation or a tuple of relations.
             #[track_caller]
             #vis fn load(
                 &mut self,
@@ -830,7 +850,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 ::laravel::model::ModelList::load_sum(::core::slice::from_mut(self), relation, column)
             }
 
-            /// Pick the largest value of `column` among this model's related rows, as `with_max` does.
+            /// Find the largest value of `column` among this model's related rows, as `with_max` does.
             #[track_caller]
             #vis fn load_max<__LaravelRelation, __LaravelTable, __LaravelValue>(
                 &mut self,
@@ -845,7 +865,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 ::laravel::model::ModelList::load_max(::core::slice::from_mut(self), relation, column)
             }
 
-            /// Pick the smallest value of `column` among this model's related rows, as `with_min` does.
+            /// Find the smallest value of `column` among this model's related rows, as `with_min` does.
             #[track_caller]
             #vis fn load_min<__LaravelRelation, __LaravelTable, __LaravelValue>(
                 &mut self,
@@ -1076,10 +1096,10 @@ fn builders(
                 Self(self.0.quietly())
             }
 
-            /// Create `children` with the row, through `relation`, as a factory's `has` does.
+            /// Create `children` along with the row, through `relation`, as a factory's `has` does.
             ///
             /// # Panics
-            /// Panics as `Factory::has` does.
+            /// Panics in the same cases as `Factory::has`.
             #[track_caller]
             #vis fn has<R, Q, C>(self, relation: R, children: C) -> Self
             where
@@ -1090,8 +1110,8 @@ fn builders(
                 Self(self.0.has(relation, children))
             }
 
-            /// Use `models` for each parent of their type that the create's factories would
-            /// create, as a factory's `recycle` does.
+            /// Reuse `models` instead of letting the create's factories make a new parent of their type,
+            /// as a factory's `recycle` does.
             ///
             /// # Panics
             /// Panics when the create doesn't come from a factory.

@@ -16,7 +16,7 @@
 //! from its module, such as `laravel::foundation::ServiceProvider`, so the module's
 //! name appears at the top of the file.
 //!
-//! It leaves out [`Result`](crate::Result) and [`Error`](crate::Error),
+//! The prelude leaves out [`Result`](crate::Result) and [`Error`](crate::Error),
 //! which would shadow the standard library's. Write them as `laravel::Result`
 //! and `laravel::Error`.
 //!

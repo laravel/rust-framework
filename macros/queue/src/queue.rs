@@ -1,6 +1,6 @@
-//! What the methods generated for jobs, queued listeners, callbacks, job middleware and Slack
-//! actions share: the
-//! arguments the queue passes in, and the services and config sections it resolves.
+//! The parts that the methods generated for jobs, queued listeners, callbacks, job middleware,
+//! and Slack actions share: the arguments the queue passes in, and the services and config
+//! sections the queue resolves.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};

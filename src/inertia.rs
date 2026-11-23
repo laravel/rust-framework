@@ -1,9 +1,9 @@
 //! [Inertia](https://inertiajs.com) lets you build a single-page app with React, Vue, or Svelte
 //! while your Rust handlers keep the routing, controllers, and data.
 //!
-//! This module provides the [`Middleware`] trait for sharing props and configuring pages,
-//! [`render`], [`flash`], and [`location`] for handlers, prop helpers such as [`lazy`] and
-//! [`defer`], and live props with [`on`]. See the
+//! The [`Middleware`] trait shares props with every page and configures pages. Handlers call
+//! [`render`], [`flash`], and [`location`], and build props with helpers such as [`lazy`] and
+//! [`defer`]. [`on`] makes a prop live. To learn more, check out the
 //! [Inertia guide](https://github.com/laravel/rust-framework/blob/1.x/docs/inertia.md).
 //!
 //! Add a `HandleInertiaRequests` middleware to the `web` group:
@@ -37,13 +37,13 @@
 //! }
 //! ```
 //!
-//! [`flash`] and [`location`] work the same way. For everything else, take the request's
-//! [`Inertia`] as a handler argument.
+//! [`flash`] and [`location`] are also functions that handlers call directly. For anything else,
+//! take the request's [`Inertia`] as a handler argument.
 //!
-//! By default, first visits render the [view](mod@crate::view) `app`, at
+//! By default, a first visit renders the [view](mod@crate::view) `app`, at
 //! `resources/views/app.html`, as the root view. Assets come from Vite, and the asset version is
-//! a hash of Vite's build manifest. Pages are server-side rendered when
-//! [`config::inertia::Inertia::ssr`](crate::config::inertia::Inertia::ssr) is on, as with
+//! a hash of Vite's build manifest. Laravel renders pages on the server when
+//! [`config::inertia::Inertia::ssr`](crate::config::inertia::Inertia::ssr) is on, such as with
 //! `INERTIA_SSR=true`.
 
 #[doc(inline)]

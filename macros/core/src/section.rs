@@ -40,14 +40,14 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
 
         impl #name {
-            /// Reads the section from the environment, over its defaults.
+            /// Read the section from the environment, starting from its defaults.
             ///
             /// | Field | Variable | Default |
             /// | --- | --- | --- |
             #(#[doc = #table])*
             ///
-            /// `from_env` records invalid and missing required values in `env`, and they stop the
-            /// application from starting.
+            /// `from_env` records invalid values and missing required values in `env`. Those problems
+            /// stop the application from starting.
             pub fn from_env(env: &::laravel::config::Env) -> Self {
                 let __laravel_default = <Self as ::std::default::Default>::default();
 

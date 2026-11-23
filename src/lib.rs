@@ -36,8 +36,9 @@
 //! }
 //! ```
 //!
-//! [`Application`] is where an application starts, and the [`prelude`] imports the types and
-//! traits most handlers use. The [documentation](https://github.com/laravel/rust-framework/blob/1.x/docs/installation.md)
+//! An application starts with [`Application`], and the [`prelude`] imports the types and
+//! traits most handlers use. The
+//! [documentation](https://github.com/laravel/rust-framework/blob/1.x/docs/installation.md)
 //! has a guide for each feature.
 //!
 //! Laravel is built on [Axum](https://docs.rs/axum). Handlers are Axum handlers, and any
@@ -142,19 +143,20 @@ pub use laravel_core::{
 pub use laravel_database::{__column_names, __db_values, __model_joined};
 #[doc(hidden)]
 pub use laravel_http::{__invalid, __view_data};
-/// Embed a directory's files in the binary, relative to the crate's
-/// `Cargo.toml`, as an [`Embedded`](embed::Embedded): `laravel::embed!("resources/views")`.
+/// Embed a directory's files in the binary as an [`Embedded`](embed::Embedded).
+///
+/// The path is relative to the crate's `Cargo.toml`, as in `laravel::embed!("resources/views")`.
 pub use laravel_rust_macros::embed;
 
 /// Run a synchronous or asynchronous unit test, or an application test.
 ///
-/// Tests with no arguments run without an application. An `Application`
-/// argument creates a fresh application, boots it and scopes the test's helpers.
-/// The default factory is `app::testing::create`. Override it with
-/// `#[laravel::test(app = path::to::factory)]`.
+/// A test with no arguments runs without an application. A test that takes an
+/// `Application` argument gets a new application, booted, and its helpers run in
+/// that application's scope. The application comes from `app::testing::create`
+/// by default. To use another factory, write `#[laravel::test(app = path::to::factory)]`.
 ///
-/// Async tests use a current-thread Tokio runtime. Return values and attributes
-/// such as `#[should_panic]` and `#[ignore]` work as in ordinary Rust tests.
+/// Async tests run on a current-thread Tokio runtime. Return values and attributes
+/// such as `#[should_panic]` and `#[ignore]` work as they do in ordinary Rust tests.
 ///
 /// ```
 /// #[laravel::test]
@@ -190,11 +192,13 @@ pub use laravel_rust_macros::embed;
 /// ```
 pub use laravel_rust_macros::test;
 
-/// Declare a struct that a request fills: it derives `Deserialize` and
-/// [`Validate`](crate::validation::Validate), and with `fills = Model`, [`Fill`](crate::model::Fill)
-/// with `#[fills(Model)]`. Each [`Sometimes`](crate::validation::Sometimes) field gets
-/// `#[serde(default)]`, so deserializers outside the framework, such as `serde_json`, also decode a
-/// missing field as `Missing`. The struct's other attributes stay as written.
+/// Declare a struct that a request fills.
+///
+/// The struct derives `Deserialize` and [`Validate`](crate::validation::Validate). With
+/// `fills = Model`, it also derives [`Fill`](crate::model::Fill) with `#[fills(Model)]`. Each
+/// [`Sometimes`](crate::validation::Sometimes) field gets `#[serde(default)]`, so deserializers
+/// outside the framework, such as `serde_json`, also decode a missing field as `Missing`. The
+/// struct's other attributes stay as written.
 ///
 /// ```
 /// use laravel::validation::{Sometimes, Valid};
@@ -218,22 +222,23 @@ pub use laravel_rust_macros::test;
 /// ```
 pub use laravel_rust_http_macros::form;
 
-/// Make a notification from the impl holding its `mail` and `sms` methods. Importing
-/// `laravel::notification` brings in both this attribute and the module. See
-/// [`notification`](mod@notification).
+/// Make a notification from the `impl` block that holds its `mail` and `sms` methods.
+///
+/// Importing `laravel::notification` brings in both this attribute and the module. The
+/// [`notification`](mod@notification) module documents the methods a notification may define.
 pub use laravel_rust_queue_macros::notification;
 
 pub use crate::foundation::Application;
 pub use crate::view::view;
 /// Remember an async function's result for the rest of the [context](crate::context::Context),
-/// keyed by its arguments. A request is one context, and so are a command and each
-/// [`Application::scope`](crate::Application::scope).
+/// keyed by its arguments.
 ///
-/// The attribute applies [`once`](fn@crate::once) to a whole function, keyed by its arguments as
-/// [`once_for`] is. Later calls with equal
-/// arguments get a clone of the first call's result, and calls running at the same time share
-/// one computation, even when one of them stops waiting. A result that's an error is remembered
-/// too.
+/// A request is one context, and so are a command and each
+/// [`Application::scope`](crate::Application::scope). The attribute applies
+/// [`once`](fn@crate::once) to the whole function and keys it by its arguments, as
+/// [`once_for`] does. Later calls with equal arguments get a clone of the first call's result.
+/// Calls that run at the same time share one computation, even when one of them stops waiting.
+/// An error result is remembered too.
 ///
 /// ```no_run
 /// # #[derive(Clone)] pub struct Team;

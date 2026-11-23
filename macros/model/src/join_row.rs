@@ -238,7 +238,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         impl #values {
             #(#setters)*
 
-            /// Set the columns that a fill struct fills, as `..input` does in `joined!`.
+            /// Set the columns that a fill struct fills, the same as `..input` in `joined!`.
             #vis fn fill(mut self, input: impl #laravel::Fill<#name>) -> Self {
                 #laravel::Fill::__fill(input, &mut self.0);
                 self

@@ -1,11 +1,12 @@
 //! The framework's own middleware, for the checks most applications need on every request.
 //!
-//! The defaults that [`MiddlewareConfig`](super::MiddlewareConfig) installs live here, such as
-//! [`TrustHosts`], [`TrimStrings`], and [`PreventRequestForgery`], along with middleware you
-//! attach yourself: [`Throttle`], [`ValidateSignature`], [`CacheHeaders`], and the limits
-//! [`LimitBody`], [`LimitUploads`], and [`Timeout`]. The [`Middleware`](super::Middleware) trait
-//! and [`#[middleware]`](macro@super::middleware) attribute for writing your own are in
-//! [`laravel::http`](super). See the
+//! This module holds the defaults that [`MiddlewareConfig`](super::MiddlewareConfig) installs,
+//! such as [`TrustHosts`], [`TrimStrings`], and [`PreventRequestForgery`]. It also holds
+//! middleware you attach yourself, such as [`Throttle`], [`ValidateSignature`], and
+//! [`CacheHeaders`], and the limits [`LimitBody`], [`LimitUploads`], and [`Timeout`]. To write
+//! your own middleware, use the [`Middleware`](super::Middleware) trait or the
+//! [`#[middleware]`](macro@super::middleware) attribute in [`laravel::http`](super). To learn more,
+//! check out the
 //! [middleware guide](https://github.com/laravel/rust-framework/blob/1.x/docs/middleware.md).
 
 pub(crate) use laravel_http::http::middleware::TrustProxies;
