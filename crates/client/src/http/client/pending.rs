@@ -23,17 +23,18 @@ use super::template;
 use super::{Attachment, Client, Error, InvalidRequest, Response, StreamedResponse};
 use crate::clock::exact_duration;
 
-/// An outgoing request, as it's configured. Await it, or call [`send`](Self::send), to send it.
+/// An outgoing request that is still being configured.
 ///
-/// Options may come in any order. A pending request without a URL is a template: clone it
-/// with a verb, such as [`get`](Self::get), to start each request from the same options.
+/// Await the request, or call [`send`](Self::send), to send it. You may set its options in any
+/// order. A pending request without a URL is a template: call a verb on it, such as
+/// [`get`](Self::get), to start each request from the same options.
 ///
-/// Invalid options, such as a header name with a space, don't panic. Sending the request
-/// returns [`Error::Invalid`].
+/// Invalid options, such as a header name with a space, don't panic. Instead, sending the
+/// request returns [`Error::Invalid`].
 ///
-/// The request's debug output leaves out what may hold secrets: its `Authorization`,
-/// `Proxy-Authorization` and `Cookie` headers, the credentials and query string of its URLs,
-/// and the values of its query and URL parameters.
+/// The request's `Debug` output leaves out values that may hold secrets. It omits the
+/// `Authorization`, `Proxy-Authorization`, and `Cookie` headers, the credentials and query
+/// strings of its URLs, and the values of its query and URL parameters.
 #[derive(Clone)]
 #[must_use = "a pending request does nothing unless it's awaited"]
 pub struct PendingRequest {
@@ -83,17 +84,20 @@ impl PendingRequest {
         &self.method
     }
 
-    /// The resolved URL, with its base URL, placeholders and query parameters applied.
+    /// The resolved URL, with the base URL, placeholders, and query parameters applied.
     ///
     /// # Errors
     ///
-    /// Fails when no URL was given, it isn't an absolute `http` or `https` URL, or its parameters
-    /// can't be expanded.
+    /// Fails when the request has no URL, when the URL isn't an absolute `http` or `https` URL,
+    /// or when its placeholders can't be filled.
     ///
     /// ```
     /// use laravel::http::client;
     ///
-    /// let request = client::base_url("https://example.com/v1").get("/users").query([("page", 2)]);
+    /// let request = client::base_url("https://example.com/v1")
+    ///     .get("/users")
+    ///     .query([("page", 2)]);
+    ///
     /// assert_eq!(request.url()?.as_str(), "https://example.com/v1/users?page=2");
     /// # Ok::<(), laravel::http::client::Error>(())
     /// ```
@@ -138,20 +142,24 @@ impl PendingRequest {
         Ok(url)
     }
 
-    /// A configured header's value, if it's text. Client defaults and generated body headers
-    /// are applied when sending, so they aren't included here.
+    /// A configured header's value, if the header is set and its value is text.
+    ///
+    /// The client's default headers and the headers that the body generates are added when the
+    /// request is sent, so this method doesn't see them.
     pub fn header_value(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|value| value.to_str().ok())
     }
 
-    /// The configured headers, before client defaults and generated body headers are applied.
+    /// The configured headers, without the client's default headers or the headers that the body
+    /// generates.
     pub fn header_map(&self) -> &HeaderMap {
         &self.headers
     }
 
-    /// The buffered body, for inspecting or signing JSON, raw bytes or URL-encoded forms.
-    /// Returns empty bytes when no body was given, and `None` for file or multipart bodies,
-    /// which are streamed rather than buffered.
+    /// The buffered body, for inspecting or signing a JSON, raw, or URL-encoded form body.
+    ///
+    /// Returns empty bytes when the request has no body. Returns `None` for a file or multipart
+    /// body, because those are streamed when the request is sent rather than buffered.
     ///
     /// ```
     /// use laravel::http::{Method, client};
@@ -159,6 +167,7 @@ impl PendingRequest {
     /// let request = client::post("https://example.com/users")
     ///     .header("x-version", "v2")
     ///     .form([("name", "Taylor Otwell")]);
+    ///
     /// assert_eq!(request.method(), Method::POST);
     /// assert_eq!(request.header_value("x-version"), Some("v2"));
     /// assert_eq!(request.header_map()["x-version"], "v2");
@@ -177,40 +186,40 @@ impl PendingRequest {
         }
     }
 
-    /// A `GET` request to `url`, with these options.
+    /// Start a `GET` request to `url` with this request's options.
     pub fn get(&self, url: impl Into<String>) -> Self {
         self.request(Method::GET, url)
     }
 
-    /// A `HEAD` request to `url`, with these options.
+    /// Start a `HEAD` request to `url` with this request's options.
     pub fn head(&self, url: impl Into<String>) -> Self {
         self.request(Method::HEAD, url)
     }
 
-    /// A `POST` request to `url`, with these options.
+    /// Start a `POST` request to `url` with this request's options.
     pub fn post(&self, url: impl Into<String>) -> Self {
         self.request(Method::POST, url)
     }
 
-    /// A `PUT` request to `url`, with these options.
+    /// Start a `PUT` request to `url` with this request's options.
     pub fn put(&self, url: impl Into<String>) -> Self {
         self.request(Method::PUT, url)
     }
 
-    /// A `PATCH` request to `url`, with these options.
+    /// Start a `PATCH` request to `url` with this request's options.
     pub fn patch(&self, url: impl Into<String>) -> Self {
         self.request(Method::PATCH, url)
     }
 
-    /// A `DELETE` request to `url`, with these options.
+    /// Start a `DELETE` request to `url` with this request's options.
     pub fn delete(&self, url: impl Into<String>) -> Self {
         self.request(Method::DELETE, url)
     }
 
-    /// A request with any method to `url`, with these options.
+    /// Start a request with any method to `url` with this request's options.
     ///
-    /// A URL starting with `http://` or `https://` is used as it is. Any other URL is relative
-    /// to the [base URL](Self::base_url).
+    /// The request uses a URL that starts with `http://` or `https://` as it is. Any other URL is
+    /// relative to the [base URL](Self::base_url).
     pub fn request(&self, method: Method, url: impl Into<String>) -> Self {
         Self {
             method,
@@ -219,8 +228,10 @@ impl PendingRequest {
         }
     }
 
-    /// Resolve relative URLs against this one: with `https://api.example.com/v1`, `/users`
-    /// requests `https://api.example.com/v1/users`.
+    /// Resolve relative URLs against `url`.
+    ///
+    /// For example, with a base URL of `https://api.example.com/v1`, a request to `/users` goes to
+    /// `https://api.example.com/v1/users`.
     pub fn base_url(mut self, url: impl Into<String>) -> Self {
         self.base_url = Some(url.into());
         self
@@ -256,7 +267,7 @@ impl PendingRequest {
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
     /// laravel::http::client::get("https://example.com")
-    ///     .headers([("x-first", "foo"), ("x-second", "bar")])
+    ///     .headers([("x-tenant", "acme"), ("x-request-id", "4f2a9c")])
     ///     .await?;
     /// # Ok(()) }
     /// ```
@@ -270,17 +281,17 @@ impl PendingRequest {
             .fold(self, |request, (name, value)| request.header(name.as_ref(), value))
     }
 
-    /// Ask for a response of this content type, with the `Accept` header.
+    /// Ask for a response of this content type, by setting the `Accept` header.
     pub fn accept(self, content_type: impl AsRef<str>) -> Self {
         self.header(header::ACCEPT.as_str(), content_type)
     }
 
-    /// Ask for a JSON response.
+    /// Ask for a JSON response, by setting the `Accept` header to `application/json`.
     pub fn accept_json(self) -> Self {
         self.accept("application/json")
     }
 
-    /// Authenticate with a bearer token, in the `Authorization` header.
+    /// Authenticate with a bearer token, which the request sends in the `Authorization` header.
     pub fn token(self, token: impl AsRef<str>) -> Self {
         self.header(header::AUTHORIZATION.as_str(), format!("Bearer {}", token.as_ref()))
     }
@@ -293,15 +304,17 @@ impl PendingRequest {
         self.header(header::AUTHORIZATION.as_str(), format!("Basic {encoded}"))
     }
 
-    /// Send this `User-Agent`, instead of the [client's](Client::user_agent).
+    /// Send this `User-Agent` header instead of the [client's](Client::user_agent).
     pub fn user_agent(self, user_agent: impl AsRef<str>) -> Self {
         self.header(header::USER_AGENT.as_str(), user_agent)
     }
 
-    /// Add query parameters, after any already in the URL: pairs, a struct or a map, whose
-    /// values are text, numbers or booleans. `None` values are left out. Each call adds to the
-    /// parameters, so pairs of different value types can be given in separate calls. A list or
-    /// object nested inside a value fails the request with [`Error::Invalid`], which names the key.
+    /// Add query parameters after any that the URL already has.
+    ///
+    /// Pass pairs, a struct, or a map whose values are text, numbers, or booleans. The request
+    /// leaves out `None` values. Each call adds to the earlier parameters, so you may pass pairs
+    /// with different value types in separate calls. A list or an object nested inside a value
+    /// fails the request with an [`Error::Invalid`] that names the key.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -331,11 +344,13 @@ impl PendingRequest {
         self
     }
 
-    /// Fill the URL's `{name}` placeholders: pairs, a struct or a map, as for
-    /// [`query`](Self::query). Each value is encoded as one path segment, so a value such as
-    /// `../admin` can't change the path. `{+name}` inserts a value as it is, such as a whole
-    /// base URL. A placeholder without a value, or a segment value that's empty, `.` or `..`,
-    /// fails the request with [`Error::Invalid`].
+    /// Fill the URL's `{name}` placeholders from pairs, a struct, or a map, as
+    /// [`query`](Self::query) accepts.
+    ///
+    /// The request encodes each value as one path segment, so a value such as `../admin` can't
+    /// change the path. A `{+name}` placeholder inserts its value as it is, such as a whole base
+    /// URL. A placeholder without a value fails the request with [`Error::Invalid`], and so does a
+    /// segment value that's empty, `.`, or `..`.
     ///
     /// ```no_run
     /// # async fn example(owner: &str, repo: &str) -> laravel::Result<()> {
@@ -354,8 +369,9 @@ impl PendingRequest {
         self
     }
 
-    /// Send a JSON body, with a `Content-Type` of `application/json`. A value that can't be
-    /// serialized fails the request with [`Error::Invalid`].
+    /// Send a JSON body, with a `Content-Type` of `application/json`.
+    ///
+    /// A value that can't be serialized as JSON fails the request with [`Error::Invalid`].
     pub fn json(mut self, body: impl Serialize) -> Self {
         match serde_json::to_vec(&body) {
             Ok(json) => self.body(json, "application/json"),
@@ -366,9 +382,10 @@ impl PendingRequest {
         }
     }
 
-    /// Send a form body, `application/x-www-form-urlencoded`: pairs, a struct or a map, as
-    /// for [`query`](Self::query). With [attachments](Self::attach), the fields are sent in a
-    /// multipart form alongside the files.
+    /// Send a form body, with a `Content-Type` of `application/x-www-form-urlencoded`.
+    ///
+    /// Pass pairs, a struct, or a map, as [`query`](Self::query) accepts. When the request has
+    /// [attachments](Self::attach), it sends the fields in a multipart form alongside the files.
     pub fn form(mut self, body: impl Serialize) -> Self {
         match text_pairs(body) {
             Ok(fields) => self.payload = Payload::Form(fields),
@@ -391,8 +408,10 @@ impl PendingRequest {
         self.header(header::CONTENT_TYPE.as_str(), content_type)
     }
 
-    /// Send a file's contents as the raw body, streamed from disk as the request is sent rather
-    /// than read into memory first. A relative path resolves against the application's base path.
+    /// Send a file's contents as the raw body.
+    ///
+    /// The request streams the file from disk as it's sent, rather than reading it into memory
+    /// first. A relative path resolves against the application's base path.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -406,10 +425,12 @@ impl PendingRequest {
         self.header(header::CONTENT_TYPE.as_str(), content_type)
     }
 
-    /// Attach a file under a form field, sending the request as a multipart form with any
-    /// [`form`](Self::form) fields alongside. The file is an [`Attachment`], or a file the
-    /// application received. To attach several files, call this method once for each, and use
-    /// the same name to send several files under it.
+    /// Attach a file under a form field, and send the request as a multipart form.
+    ///
+    /// The request sends any [`form`](Self::form) fields alongside the files. Pass an
+    /// [`Attachment`], or a file that the application received. To attach several files, call
+    /// this method once for each file. You may use the same field name more than once to send
+    /// several files under it.
     ///
     /// ```no_run
     /// use laravel::http::client::{self, Attachment};
@@ -430,9 +451,10 @@ impl PendingRequest {
         self
     }
 
-    /// Wait this long for the whole response, including its body, instead of the
-    /// [client's](Client::timeout) default of 30 seconds, such as `3.seconds()`. Zero means no
-    /// limit.
+    /// Wait this long for the whole response, including its body, such as `3.seconds()`.
+    ///
+    /// This timeout replaces the [client's](Client::timeout), which is 30 seconds by default. Zero
+    /// means no limit.
     ///
     /// ```no_run
     /// use laravel::time::ToSpan;
@@ -447,9 +469,11 @@ impl PendingRequest {
     }
 
     /// Wait at most this long for the request and all its [retries](Self::retry), including the
-    /// waits between them, such as `5.seconds()`. Each attempt waits for the shorter of its
-    /// [`timeout`](Self::timeout) and the time left, and the request stops retrying when the next
-    /// wait wouldn't end in time. Zero, the default, means no limit.
+    /// waits between them, such as `5.seconds()`.
+    ///
+    /// Each attempt waits for the shorter of its [`timeout`](Self::timeout) and the time left. The
+    /// request stops retrying when the next wait wouldn't end in time. Zero, the default, means
+    /// no limit.
     ///
     /// ```no_run
     /// use laravel::http::client::{self, Backoff};
@@ -468,18 +492,23 @@ impl PendingRequest {
         self
     }
 
-    /// Configure a transport only for this request, after the selected client's transport
-    /// configuration. This method doesn't change the client or rebuild the request's options.
-    /// Retries reuse the same transport. Separate requests build separate transports.
-    /// Fully faked requests don't build one.
+    /// Configure a transport for this request only.
+    ///
+    /// The callback runs after the client's own
+    /// [`configure_transport`](Client::configure_transport) callbacks, and it doesn't change the
+    /// client or the request's other options. Retries reuse the same transport, but each separate
+    /// request builds its own. A request that a fake answers on every attempt doesn't build a
+    /// transport.
     ///
     /// ```no_run
     /// use laravel::http::client;
     ///
     /// # async fn example() -> laravel::Result<()> {
+    /// use client::reqwest::redirect::Policy;
+    ///
     /// let response = client::get("https://example.com")
     ///     .token("secret")
-    ///     .configure_transport(|transport| transport.redirect(client::reqwest::redirect::Policy::none()))
+    ///     .configure_transport(|transport| transport.redirect(Policy::none()))
     ///     .await?;
     /// # Ok(()) }
     /// ```
@@ -491,20 +520,20 @@ impl PendingRequest {
         self
     }
 
-    /// Make up to `times` attempts, waiting between them, while the request fails to connect
-    /// or responds with a status outside `2xx`.
+    /// Make up to `times` attempts, waiting `backoff` between them, while the request fails to
+    /// connect or gets a status outside `2xx`.
     ///
     /// When every attempt fails, sending returns the last attempt's [`Error`], as though the
-    /// request was set to [`ensure_successful`](Self::ensure_successful). Zero attempts make one
-    /// attempt. An invalid request, or a stray request that a fake
-    /// [prevents](super::HttpFake::prevent_stray_requests), is never retried.
+    /// request called [`ensure_successful`](Self::ensure_successful). A `times` of zero makes one
+    /// attempt. The request never retries when it's invalid, or when a fake
+    /// [prevents stray requests](super::HttpFake::prevent_stray_requests) and no pattern matches.
     ///
-    /// A `429` or `503` response's `Retry-After` header, in seconds or as an HTTP date, sets the
-    /// shortest wait before the next attempt. When the header asks for longer than the request's
-    /// [`timeout`](Self::timeout), or for longer than the backoff when there's no timeout, sending
-    /// returns that response's error without waiting. With a
+    /// A `429` or `503` response may send a `Retry-After` header, in seconds or as an HTTP date.
+    /// The header sets the shortest wait before the next attempt. If the header asks for longer
+    /// than the request's [`timeout`](Self::timeout), or for longer than the backoff when the
+    /// request has no timeout, sending returns that response's error without waiting. With a
     /// [`total_timeout`](Self::total_timeout), the request instead stops retrying when the next
-    /// wait wouldn't end before it.
+    /// wait wouldn't end before the total timeout.
     ///
     /// ```no_run
     /// use laravel::http::client::{self, Backoff};
@@ -525,8 +554,9 @@ impl PendingRequest {
         self.ensure_successful()
     }
 
-    /// Retry only when this returns `true`, given the failed attempt's error and its number,
-    /// starting at 1.
+    /// Retry only when the callback returns `true`.
+    ///
+    /// The callback receives the failed attempt's error and the attempt's number, starting at 1.
     ///
     /// ```no_run
     /// use laravel::http::client::{self, Error};
@@ -544,14 +574,16 @@ impl PendingRequest {
         self
     }
 
-    /// Return [`Error::Status`] for a response outside `2xx`, rather than the response.
+    /// Return an [`Error::Status`] for a response outside `2xx`, rather than the response.
     pub fn ensure_successful(mut self) -> Self {
         self.ensure_successful = true;
         self
     }
 
-    /// Send the request with its explicit [`Client`], or the application's client when none was
-    /// selected. Awaiting the request does the same.
+    /// Send the request and return its response.
+    ///
+    /// The request uses the [`Client`] that started it, or the application's client when a module
+    /// helper started it. Awaiting the request does the same.
     ///
     /// # Errors
     ///
@@ -561,8 +593,8 @@ impl PendingRequest {
     ///
     /// # Panics
     ///
-    /// Panics outside the application, or when no explicit client was selected and the
-    /// application's [`Client`] isn't registered as an instance.
+    /// Panics outside an application context. Also panics when a module helper started the
+    /// request and the application's [`Client`] isn't registered as an instance.
     #[track_caller]
     pub fn send(self) -> impl Future<Output = Result<Response, Error>> + Send + 'static {
         let caller = Location::caller();
@@ -570,24 +602,27 @@ impl PendingRequest {
         async move { open(self, caller, false).await?.into_response().await }
     }
 
-    /// Send the request, and return its response once it begins, to read its body as it
-    /// arrives. Use it for large downloads, and for APIs that answer bit by bit, such as
-    /// server-sent events. See [`StreamedResponse`].
+    /// Send the request, and return a [`StreamedResponse`] as soon as the response begins, so you
+    /// can read its body as it arrives.
     ///
-    /// Retries, [`ensure_successful`](Self::ensure_successful) and fakes work as for
-    /// [`send`](Self::send). Without status enforcement, every status leaves its body unread.
-    /// For status errors, up to 8 KiB of the body is read for diagnostics. If that read fails
-    /// or times out, the error keeps the status, headers and body read so far.
+    /// Use this method for large downloads, and for APIs that send their answer in parts, such as
+    /// server-sent events. Retries, [`ensure_successful`](Self::ensure_successful), and fakes
+    /// work as they do for [`send`](Self::send). When the request doesn't enforce a successful
+    /// status, the body stays unread for every status.
+    ///
+    /// For a status error, the request reads up to 8 KiB of the body to explain the failure. If
+    /// that read fails or times out, the error keeps the status, the headers, and the part of
+    /// the body read so far.
     ///
     /// # Errors
     ///
-    /// Fails as [`send`](Self::send) does, before handing the body to the caller. Status errors
-    /// may include a diagnostic prefix rather than the whole body.
+    /// Fails as [`send`](Self::send) does, before the body reaches the caller. A status error may
+    /// hold only the start of the body rather than the whole body.
     ///
     /// # Panics
     ///
-    /// Panics outside the application, or when no explicit client was selected and the
-    /// application's [`Client`] isn't registered as an instance.
+    /// Panics outside an application context. Also panics when a module helper started the
+    /// request and the application's [`Client`] isn't registered as an instance.
     #[track_caller]
     pub fn stream(self) -> impl Future<Output = Result<StreamedResponse, Error>> + Send + 'static {
         open(self, Location::caller(), true)

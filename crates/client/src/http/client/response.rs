@@ -21,6 +21,7 @@ use super::error::{DecodeError, redact, summarize};
 /// if response.status() == 404 {
 ///     return Ok(());
 /// }
+///
 /// let user: User = response.ensure_successful()?.json()?;
 /// # Ok(()) }
 /// ```
@@ -42,7 +43,7 @@ impl Response {
         }
     }
 
-    /// The response's status. It compares with numbers: `response.status() == 404`.
+    /// The response's status, which compares with numbers, as in `response.status() == 404`.
     pub fn status(&self) -> StatusCode {
         self.status
     }
@@ -52,7 +53,9 @@ impl Response {
         self.status.is_success()
     }
 
-    /// Whether the status is `3xx`. The client follows up to 10 redirects, so this is rare.
+    /// Whether the status is `3xx`.
+    ///
+    /// The client follows up to 10 redirects, so a response rarely has a `3xx` status.
     pub fn redirect(&self) -> bool {
         self.status.is_redirection()
     }
@@ -72,12 +75,12 @@ impl Response {
         self.status.is_server_error()
     }
 
-    /// A header's value, if it was sent and is text.
+    /// A header's value, if the response has the header and its value is text.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|value| value.to_str().ok())
     }
 
-    /// Every header.
+    /// Every header of the response.
     pub fn headers(&self) -> &HeaderMap {
         &self.headers
     }
@@ -97,14 +100,15 @@ impl Response {
         String::from_utf8_lossy(&self.body)
     }
 
-    /// The body decoded as JSON, whatever the status. Call
-    /// [`ensure_successful`](Self::ensure_successful) first to treat an error response as an
-    /// error.
+    /// The body decoded as JSON, whatever the status.
+    ///
+    /// To treat an error response as an error, call
+    /// [`ensure_successful`](Self::ensure_successful) first.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Decode`] when the body isn't JSON of this type, with the status and
-    /// the start of the body.
+    /// Returns an [`Error::Decode`] when the body isn't JSON of this type. The error's message
+    /// includes the status and the start of the body.
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, Error> {
         serde_json::from_slice(&self.body).map_err(|error| {
             Error::Decode(DecodeError {
@@ -117,8 +121,8 @@ impl Response {
         })
     }
 
-    /// This response when it was [successful](Self::successful), or [`Error::Status`] holding it
-    /// when its status is outside `2xx`.
+    /// Return this response when it's [successful](Self::successful), or an [`Error::Status`]
+    /// that holds it when its status is outside `2xx`.
     ///
     /// # Errors
     ///

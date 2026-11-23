@@ -3,19 +3,21 @@ use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
 
-/// A file to [attach](super::PendingRequest::attach) to a request, sent in a multipart form.
-/// The test client's [`attach`](crate::testing::TestRequest::attach) takes one too.
+/// A file to [attach](super::PendingRequest::attach) to a request, which sends it in a multipart
+/// form.
 ///
-/// Its content type is guessed from its file name unless set with
-/// [`mime`](Self::mime). A file the application received converts into one, so it
-/// can be forwarded as it is.
+/// The test client's [`attach`](crate::testing::TestRequest::attach) also takes an attachment.
+/// Unless you set the content type with [`mime`](Self::mime), the request guesses it from the
+/// file name. A file that the application received converts into an attachment, so you may
+/// forward it as it is.
 ///
 /// ```
 /// use laravel::http::client::Attachment;
 ///
 /// let report = Attachment::from_path("storage/app/reports/q3.pdf");
 /// let photo = Attachment::from_data(vec![0x89, 0x50, 0x4e, 0x47], "taylor.png");
-/// let blob = Attachment::from_data("...", "blob").mime("image/webp");
+/// let thumbnail = Attachment::from_data(vec![0x52, 0x49, 0x46, 0x46], "thumbnail")
+///     .mime("image/webp");
 /// ```
 #[derive(Clone)]
 #[must_use = "an attachment does nothing unless it's attached to a request"]
@@ -33,9 +35,11 @@ pub(super) enum Source {
 }
 
 impl Attachment {
-    /// A file on disk, streamed as the request is sent rather than read into memory first, and
-    /// read again for each retry. A relative path resolves against the application's base path.
-    /// The request sends it with the path's file name.
+    /// A file on disk.
+    ///
+    /// The request streams the file as it's sent, rather than reading it into memory first, and
+    /// reads it again for each retry. A relative path resolves against the application's base
+    /// path. The request sends the file with the path's file name.
     pub fn from_path(path: impl AsRef<Path>) -> Self {
         let path = path.as_ref();
         let file_name = path
@@ -49,7 +53,7 @@ impl Attachment {
         }
     }
 
-    /// Contents in memory, sent with this file name.
+    /// A file whose contents are in memory, sent with this file name.
     pub fn from_data(contents: impl Into<Bytes>, file_name: impl Into<String>) -> Self {
         Self {
             file_name: file_name.into(),
@@ -59,8 +63,10 @@ impl Attachment {
     }
 
     /// A file of this many kilobytes, of 1,024 bytes each, for testing an upload's size, such as
-    /// with the `max_kilobytes` rule. Its bytes are zeros, so the application detects no content
-    /// type: to test a rule that checks what a file contains, upload a real file, or a
+    /// with the `max_kilobytes` rule.
+    ///
+    /// The file's bytes are all zeros, so the application detects no content type from them. To
+    /// test a rule that checks what a file contains, upload a real file or a
     /// [`fake_image`](Self::fake_image).
     ///
     /// ```no_run
@@ -78,8 +84,10 @@ impl Attachment {
         Self::from_data(vec![0; kilobytes.saturating_mul(1024)], file_name)
     }
 
-    /// A PNG image of this many pixels wide and high, for testing image uploads, such as with
-    /// the `image` rule, or code that reads an image's dimensions.
+    /// A PNG image with this width and height in pixels.
+    ///
+    /// Use it to test image uploads, such as with the `image` rule, or code that reads an image's
+    /// dimensions.
     ///
     /// ```no_run
     /// use laravel::http::client::Attachment;
@@ -109,14 +117,16 @@ impl Attachment {
         Self::from_data(png(width, height), file_name)
     }
 
-    /// Send the file with this name instead. A name with a line break or another control
-    /// character fails the request with [`Error::Invalid`](super::Error::Invalid).
+    /// Send the file with this file name instead.
+    ///
+    /// A name with a line break or another control character fails the request with
+    /// [`Error::Invalid`](super::Error::Invalid).
     pub fn named(mut self, file_name: impl Into<String>) -> Self {
         self.file_name = file_name.into();
         self
     }
 
-    /// Send the file with this content type, rather than one guessed from its name.
+    /// Send the file with this content type, rather than a type guessed from its file name.
     pub fn mime(mut self, mime: impl Into<String>) -> Self {
         self.mime = Some(mime.into());
         self

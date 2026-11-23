@@ -4,12 +4,13 @@ use super::color::{Code, Colors, palette};
 
 /// Escape literal text for interpolation into [`Console::markup`](super::Console::markup).
 ///
-/// Escapes backslashes and opening angle brackets. It removes terminal escape sequences and
-/// control characters other than newlines and tabs, so untrusted text cannot add styling.
+/// Escapes backslashes and `<`, and removes terminal escape sequences and control characters
+/// other than newlines and tabs, so untrusted text can't add styling.
 ///
 /// ```no_run
 /// # fn example(console: &mut laravel::console::Console, name: &str) {
 /// use laravel::console::escape_markup;
+///
 /// console.markup(format!("<fg=sky-400>Hello, {}.</>", escape_markup(name)));
 /// # }
 /// ```

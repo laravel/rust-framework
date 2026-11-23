@@ -11,14 +11,16 @@ use url::Url;
 use super::error::redact;
 use super::{ConnectionError, Error, Response};
 
-/// A response whose body is read as it arrives, from
-/// [`PendingRequest::stream`](super::PendingRequest::stream). Use it for large downloads, and for
-/// APIs that answer bit by bit, such as server-sent events.
+/// A response whose body you read as it arrives, from
+/// [`PendingRequest::stream`](super::PendingRequest::stream).
 ///
-/// Its status and headers are available as soon as the response begins. Read the body once, with
-/// [`chunks`](Self::chunks), [`events`](Self::events) or [`into_response`](Self::into_response).
-/// The request's [timeout](super::PendingRequest::timeout) limits each wait for more of the
-/// body, rather than the whole body, so a long stream that keeps sending isn't cut off.
+/// Use it for large downloads, and for APIs that send their answer in parts, such as server-sent
+/// events. The status and headers are available as soon as the response begins. Read the body
+/// once, with [`chunks`](Self::chunks), [`events`](Self::events), or
+/// [`into_response`](Self::into_response).
+///
+/// The request's [timeout](super::PendingRequest::timeout) limits each wait for more of the body,
+/// rather than the whole body, so a long stream that keeps sending data isn't cut off.
 ///
 /// ```no_run
 /// use laravel::http::client;
@@ -49,7 +51,7 @@ pub(super) enum Body {
 }
 
 impl StreamedResponse {
-    /// The response's status. It compares with numbers: `response.status() == 404`.
+    /// The response's status, which compares with numbers, as in `response.status() == 404`.
     pub fn status(&self) -> StatusCode {
         self.status
     }
@@ -59,7 +61,9 @@ impl StreamedResponse {
         self.status.is_success()
     }
 
-    /// Whether the status is `3xx`. The client follows redirects, so this is rare.
+    /// Whether the status is `3xx`.
+    ///
+    /// The client follows redirects, so a response rarely has a `3xx` status.
     pub fn redirect(&self) -> bool {
         self.status.is_redirection()
     }
@@ -79,12 +83,12 @@ impl StreamedResponse {
         self.status.is_server_error()
     }
 
-    /// A header's value, if it was sent and is text.
+    /// A header's value, if the response has the header and its value is text.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|value| value.to_str().ok())
     }
 
-    /// Every header.
+    /// Every header of the response.
     pub fn headers(&self) -> &HeaderMap {
         &self.headers
     }
@@ -94,10 +98,10 @@ impl StreamedResponse {
         self.url.as_str()
     }
 
-    /// The body as chunks of bytes, as they arrive. A faked body arrives one line per chunk.
+    /// The body as a stream of byte chunks, in the order they arrive.
     ///
-    /// The stream ends with the body, or after an error, such as
-    /// [`Error::Connection`] when no more arrives in time.
+    /// A faked body arrives one line per chunk. The stream ends when the body ends, or after an
+    /// error, such as an [`Error::Connection`] when no more of the body arrives in time.
     pub fn chunks(self) -> impl Stream<Item = Result<Bytes, Error>> + Send + Unpin + 'static {
         match self.body {
             Body::Read(body) => stream::iter(lines(&body).into_iter().map(Ok)).boxed(),
@@ -112,9 +116,11 @@ impl StreamedResponse {
         }
     }
 
-    /// The body as [server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html),
-    /// as each one is complete. Comments are skipped, and so is an event the body ends before
-    /// finishing.
+    /// The body as a stream of
+    /// [server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html), each
+    /// one yielded once it's complete.
+    ///
+    /// The stream skips comments, and it skips an event that the body ends before finishing.
     ///
     /// ```no_run
     /// use laravel::http::client;
@@ -132,9 +138,11 @@ impl StreamedResponse {
     ///
     /// while let Some(event) = events.next().await {
     ///     let event = event?;
+    ///
     ///     if event.data() == "[DONE]" {
     ///         break;
     ///     }
+    ///
     ///     let delta: Value = event.json()?;
     ///     print!("{}", delta["choices"][0]["delta"]["content"].as_str().unwrap_or_default());
     /// }
@@ -157,7 +165,8 @@ impl StreamedResponse {
     ///
     /// # Errors
     ///
-    /// Fails when the body stops arriving, or no more arrives in time.
+    /// Fails when the connection breaks before the body ends, or when no more of the body arrives
+    /// in time.
     pub async fn into_response(self) -> Result<Response, Error> {
         let body = match self.body {
             Body::Read(body) => body,
@@ -237,7 +246,7 @@ fn lines(body: &Bytes) -> Vec<Bytes> {
     lines
 }
 
-/// One server-sent event: its data, and its name and ID when the server sent them.
+/// One server-sent event, with its data, and with its name and ID when the server sent them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerSentEvent {
     name: Option<String>,
@@ -251,12 +260,12 @@ impl ServerSentEvent {
         self.name.as_deref()
     }
 
-    /// The event's data, from its `data:` fields, joined by line breaks.
+    /// The event's data, from its `data:` fields, joined with line breaks.
     pub fn data(&self) -> &str {
         &self.data
     }
 
-    /// The last event ID the server sent, from an `id:` field.
+    /// The last event ID that the server sent, from an `id:` field.
     pub fn id(&self) -> Option<&str> {
         self.id.as_deref()
     }

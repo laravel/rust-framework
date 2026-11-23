@@ -1,11 +1,12 @@
 /// How much a command writes, selected by the global `-q` and `-v` flags.
 ///
-/// Levels are ordered from `Quiet` to `Debug`, and each level writes everything the levels below
-/// it write. `Quiet` writes only errors.
+/// The levels are ordered from `Quiet` to `Debug`, and each level writes everything that the
+/// levels below it write. `Quiet` writes only errors.
 ///
 /// ```no_run
 /// # fn example(console: &laravel::console::Console) {
 /// use laravel::console::Verbosity;
+///
 /// assert_eq!(console.is_verbose(), console.verbosity() >= Verbosity::Verbose);
 /// # }
 /// ```
@@ -13,14 +14,16 @@
 pub enum Verbosity {
     /// Only errors, with `-q` or `--quiet`.
     Quiet,
-    /// Ordinary output, the default.
+    /// Normal output. This is the default level.
     #[default]
     Normal,
-    /// Also [`Console::verbose`](super::Console::verbose) lines, with `-v`.
+    /// Normal output and [`Console::verbose`](super::Console::verbose) lines, with `-v`.
     Verbose,
-    /// Also [`Console::very_verbose`](super::Console::very_verbose) lines, with `-vv`.
+    /// Everything `Verbose` writes, and [`Console::very_verbose`](super::Console::very_verbose)
+    /// lines, with `-vv`.
     VeryVerbose,
-    /// Also [`Console::debug`](super::Console::debug) lines, with `-vvv` or more.
+    /// Everything `VeryVerbose` writes, and [`Console::debug`](super::Console::debug) lines, with
+    /// `-vvv` or more.
     Debug,
 }
 

@@ -1,4 +1,5 @@
-//! `laravel::http::client`, and the parts of HTTP that the core defines.
+//! The `laravel::http` module as this crate sees it: the HTTP client, and the HTTP types that the
+//! core crate defines.
 
 pub mod client;
 

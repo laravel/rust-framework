@@ -11,17 +11,23 @@ const SUMMARY_LENGTH: usize = 120;
 
 /// Why an outgoing request failed.
 ///
-/// It converts into [`laravel::Error`](crate::Error) with `?`, so a failure that reaches a
-/// handler is reported as a `500`, with the URL, without its query string.
+/// `?` converts it into [`laravel::Error`](crate::Error). A failure that reaches a handler
+/// becomes a `500` response, and Laravel reports it with the URL but without the query string.
 ///
 /// ```no_run
 /// use laravel::http::client::{self, Error};
 ///
 /// # async fn example() -> laravel::Result<()> {
 /// match client::get("https://example.com").ensure_successful().await {
-///     Ok(response) => {}
-///     Err(Error::Connection(error)) if error.is_timeout() => {}
-///     Err(Error::Status(response)) if response.status() == 404 => {}
+///     Ok(response) => {
+///         // Use the response here...
+///     }
+///     Err(Error::Connection(error)) if error.is_timeout() => {
+///         // Try again later...
+///     }
+///     Err(Error::Status(response)) if response.status() == 404 => {
+///         // Treat the record as deleted...
+///     }
 ///     Err(error) => return Err(error.into()),
 /// }
 /// # Ok(()) }
@@ -29,27 +35,28 @@ const SUMMARY_LENGTH: usize = 120;
 #[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// No response arrived: the host couldn't be found or reached, TLS failed, the request
-    /// timed out, or a fake failed the connection.
+    /// No response arrived, because the host couldn't be found or reached, TLS failed, the
+    /// request timed out, or a fake failed the connection.
     #[error(transparent)]
     Connection(ConnectionError),
-    /// The response's status was outside `2xx`, and the request was set to
+    /// The response's status was outside `2xx`, and the request called
     /// [`ensure_successful`](super::PendingRequest::ensure_successful) or
-    /// [`retry`](super::PendingRequest::retry), or [`Response::ensure_successful`] was called.
+    /// [`retry`](super::PendingRequest::retry), or the code called
+    /// [`Response::ensure_successful`].
     #[error("{}", status_message(.0))]
     Status(Box<Response>),
     /// The response's body isn't JSON of the expected type.
     #[error(transparent)]
     Decode(DecodeError),
-    /// The request couldn't be sent: its URL, a header or its body is invalid, the client's
-    /// [transport](super::Client::configure_transport) can't be built, or, while requests are
-    /// [faked](super::fake), no fake answers it.
+    /// The request couldn't be sent. Its URL, a header, or its body is invalid, the client's
+    /// [transport](super::Client::configure_transport) can't be built, or requests are
+    /// [faked](super::fake) and no fake answers this one.
     #[error(transparent)]
     Invalid(InvalidRequest),
 }
 
 impl Error {
-    /// The response that failed, for [`Error::Status`].
+    /// The response that failed, for [`Error::Status`], or `None` for the other variants.
     pub fn response(&self) -> Option<&Response> {
         match self {
             Self::Status(response) => Some(response),
@@ -62,7 +69,8 @@ impl Error {
         matches!(self, Self::Connection(error) if error.is_timeout())
     }
 
-    /// Whether the response refuses the request for good, as [`is_permanent_status`] decides.
+    /// Whether the response refuses the request for good, as [`is_permanent_status`] decides
+    /// from its status.
     #[doc(hidden)]
     pub fn is_permanent(&self) -> bool {
         self.response()
@@ -70,8 +78,10 @@ impl Error {
     }
 }
 
-/// Whether an HTTP status refuses a request for good, so sending it again can't help: a 4xx
-/// other than a timeout, a conflict, or a rate limit.
+/// Whether an HTTP status refuses a request for good, so sending the request again can't help.
+///
+/// Returns `true` for a 4xx status other than `408`, `409`, and `429`, which mean a timeout, a
+/// conflict, and a rate limit.
 pub fn is_permanent_status(status: u16) -> bool {
     (400..500).contains(&status) && !matches!(status, 408 | 409 | 429)
 }
@@ -207,8 +217,8 @@ impl InvalidRequest {
         self
     }
 
-    /// Whether no [fake](super::fake) answers the request, and stray requests are
-    /// [prevented](super::HttpFake::prevent_stray_requests).
+    /// Whether the request failed because no [fake](super::fake) answers it and the fake
+    /// [prevents stray requests](super::HttpFake::prevent_stray_requests).
     pub fn is_stray(&self) -> bool {
         self.kind == InvalidKind::Stray
     }

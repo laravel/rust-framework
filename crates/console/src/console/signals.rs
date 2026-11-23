@@ -11,10 +11,11 @@ use super::Console;
 
 /// An operating-system signal a command can trap.
 ///
-/// `Interrupt` is Ctrl+C on Unix and Windows. Other named signals are Unix-only.
+/// `Interrupt` is Ctrl+C on Unix and Windows. The other named signals exist only on Unix.
 ///
 /// ```
 /// use laravel::console::Signal;
+///
 /// let signal = Signal::Interrupt;
 /// # assert_eq!(signal, Signal::Interrupt);
 /// ```
@@ -23,10 +24,10 @@ use super::Console;
 pub enum Signal {
     /// Ctrl+C, which is `SIGINT` on Unix.
     Interrupt,
-    /// A termination request, `SIGTERM`, commonly sent by process managers.
+    /// A termination request, `SIGTERM`, which process managers send to stop a process.
     #[cfg(unix)]
     Terminate,
-    /// A terminal hangup, `SIGHUP`, also commonly used to request a reload.
+    /// A terminal hangup, `SIGHUP`, which some process managers also send to request a reload.
     #[cfg(unix)]
     Hangup,
     /// A quit request, `SIGQUIT`.
@@ -38,8 +39,8 @@ pub enum Signal {
     /// The second application-defined signal, `SIGUSR2`.
     #[cfg(unix)]
     User2,
-    /// Another Unix signal number. Unsupported or uncatchable signals fail registration.
-    /// Numbers matching a named signal are delivered as that named variant.
+    /// Another Unix signal, by number. Trapping an unsupported or uncatchable signal fails. A
+    /// number that matches a named signal arrives as that named variant.
     #[cfg(unix)]
     Unix(i32),
 }
@@ -96,10 +97,11 @@ impl Signal {
 
 /// One or more signals accepted by [`Console::trap`].
 ///
-/// Pass a signal, an array, a vector or a slice directly to `trap`.
+/// `trap` accepts a single signal, an array, a vector, or a slice, and converts it into this type.
 ///
 /// ```
 /// use laravel::console::{Signal, Signals};
+///
 /// let signals: Signals = [Signal::Interrupt].into();
 /// # let _ = signals;
 /// ```
@@ -436,17 +438,19 @@ mod unix {
 impl Console {
     /// Register a synchronous callback for one or more signals during this command.
     ///
-    /// Callbacks run on the command's task, in its application context, whenever it yields, so a
-    /// slow callback delays the command. Have it request a stop, and finish the work in the
-    /// command. Multiple traps are
-    /// additive, and each matching callback receives the signal in registration order. A trapped
-    /// signal doesn't stop the command or change its exit status, and the operating system may
-    /// coalesce repeated signals. A callback that panics fails the command like a panic in the
-    /// command itself. Registrations end when the command returns, fails, panics or is cancelled.
+    /// Callbacks run on the command's task, in its application context, whenever the command
+    /// yields, so a slow callback delays the command. Keep the callback short: have it request a
+    /// stop, and let the command finish the work.
+    ///
+    /// Each call adds to the earlier traps, and every matching callback receives the signal, in
+    /// the order the traps were registered. A trapped signal doesn't stop the command or change
+    /// its exit status, and the operating system may merge repeated signals into one. A callback
+    /// that panics fails the command, as a panic in the command itself would. The traps end when
+    /// the command returns, fails, panics, or is cancelled.
     ///
     /// A prompt still cancels on Ctrl+C when a trap handles [`Signal::Interrupt`], so register
     /// traps after your prompts. Tests deliver only the signals that
-    /// [`TestCommand::sends_signal`](crate::testing::TestCommand::sends_signal) supplies.
+    /// [`TestCommand::sends_signal`](crate::testing::TestCommand::sends_signal) sends.
     ///
     /// ```no_run
     /// use std::sync::Arc;
@@ -458,6 +462,7 @@ impl Console {
     /// async fn work(console: &mut Console) -> laravel::Result<()> {
     ///     let stopping = Arc::new(AtomicBool::new(false));
     ///     let stop = Arc::clone(&stopping);
+    ///
     ///     console.trap([Signal::Interrupt, Signal::Terminate], move |_| stop.store(true, Ordering::Relaxed))?;
     ///
     ///     while !stopping.load(Ordering::Relaxed) {
@@ -471,8 +476,8 @@ impl Console {
     ///
     /// # Errors
     ///
-    /// Fails for an empty signal selection, an unsupported or uncatchable signal, or an OS
-    /// registration failure.
+    /// Fails when no signals are given, when a signal is unsupported or can't be caught, or when
+    /// the operating system can't register the handler.
     pub fn trap(
         &self,
         signals: impl Into<Signals>,
@@ -483,21 +488,22 @@ impl Console {
 
     /// Return a future that completes on Ctrl+C or, on Unix, `SIGTERM`.
     ///
-    /// The future doesn't borrow the console, so create it before you start a spinner or progress
-    /// bar, and use it around async work after your prompts. In tests, which install no signal
-    /// handlers, it never completes. To run a callback on a signal instead, use
-    /// [`trap`](Self::trap).
+    /// The future doesn't borrow the console, so you may create it before you start a spinner or
+    /// progress bar and await it alongside async work after your prompts. Tests install no signal
+    /// handlers, so in a test the future never completes. To run a callback on a signal instead,
+    /// use [`trap`](Self::trap).
     ///
     /// ```no_run
     /// # async fn example(console: &mut laravel::console::Console) -> laravel::Result<u8> {
     /// let shutdown = console.shutdown();
-    /// let spinner = console.spinner("Working...")?;
+    /// let spinner = console.spinner("Syncing invoices...")?;
+    ///
     /// tokio::select! {
     ///     () = shutdown => {
-    ///         spinner.cancel("Cancelled.")?;
+    ///         spinner.cancel("Sync cancelled.")?;
     ///         return Ok(130);
     ///     }
-    ///     () = async { /* Work here. */ } => spinner.finish("Done.")?,
+    ///     () = async { /* Sync the invoices here... */ } => spinner.finish("Invoices synced.")?,
     /// }
     /// # Ok(0) }
     /// ```

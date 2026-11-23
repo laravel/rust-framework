@@ -44,18 +44,22 @@ pub use signals::{Signal, Signals};
 use theme::Tone;
 pub use verbosity::Verbosity;
 
-/// Argument definitions and derives, re-exported so commands need no direct clap dependency.
+/// The clap crate, re-exported so commands can define their arguments without depending on clap
+/// directly.
 pub use clap;
 
 /// Turn an async function into a command, or implement [`Command`] from a command struct's
 /// async `handle` method.
 ///
-/// On a function, the attribute takes the command's name, then any of clap's `#[command(..)]`
-/// options, such as `visible_alias = "mail"` or `hide = true`. The function's doc comment is the
-/// command's description. Its arguments are the command line, with their doc comments as help
-/// and clap's `#[arg(..)]` options. The exceptions are one `&mut Console`, one `&Application`, and
-/// any `Inject<T>` services and `Section<T>` config sections, which Laravel resolves when the
-/// command runs. Command functions in the `app` crate are [discovered](Commands::discover).
+/// On a function, the attribute takes the command's name, followed by any of clap's
+/// `#[command(..)]` options, such as `visible_alias = "mail"` or `hide = true`. The function's doc
+/// comment becomes the command's description. Its arguments become the command's arguments and
+/// options, which take their help from their doc comments and accept clap's `#[arg(..)]` options.
+///
+/// Some arguments come from Laravel instead of the command line. A command function may take one
+/// `&mut Console`, one `&Application`, and any number of `Inject<T>` services and `Section<T>`
+/// config sections, and Laravel resolves them when the command runs. [`Commands::discover`]
+/// registers the command functions in the `app` crate.
 ///
 /// ```
 /// use laravel::console::{Console, command};
@@ -84,20 +88,26 @@ pub use clap;
 ///
 /// laravel::testing::__run(async {
 ///     use laravel::testing::MakesConsoleRequests;
-///     app.command("hello Taylor --loud").await.assert_successful().assert_output_contains("HELLO, TAYLOR!");
+///
+///     app.command("hello Taylor --loud")
+///         .await
+///         .assert_successful()
+///         .assert_output_contains("HELLO, TAYLOR!");
 /// });
 /// # }
 /// ```
 ///
-/// On an impl, the struct derives `clap::Parser` and names itself with `#[command(name = ..)]`.
-/// Its `handle` method consumes `self` and takes the same dependencies in any order. Either form
-/// returns `()`, `u8`, `laravel::Result<()>` or `laravel::Result<u8>`. See the
-/// [module example](self). The attribute doesn't support generic functions, impls, or methods.
-/// Declare a command function at the top level of a module, not inside another function.
+/// On an impl, the struct derives `clap::Parser` and names the command with
+/// `#[command(name = ..)]`. Its `handle` method consumes `self` and takes the same Laravel-provided
+/// arguments in any order. The [module example](self) shows this form. Both forms return `()`,
+/// `u8`, `laravel::Result<()>`, or `laravel::Result<u8>`.
 ///
-/// `long_running` marks a command that runs until something stops it, as a server or a worker
-/// does. The command then runs without a `command` span, so no span stays open for the life of
-/// the process. On an impl, `long_running` is the only argument the attribute takes.
+/// The attribute doesn't support generic functions, impls, or methods. Declare a command function
+/// at the top level of a module, not inside another function.
+///
+/// The `long_running` option marks a command that runs until something stops it, as a server or a
+/// worker does. Laravel runs such a command without a `command` span, so no span stays open for
+/// the life of the process. On an impl, `long_running` is the only option the attribute takes.
 ///
 /// ```
 /// use laravel::console::command;
@@ -109,6 +119,9 @@ pub use clap;
 /// }
 /// # fn main() {}
 /// ```
+///
+/// A `handle` method that borrows `self`, or that takes an argument Laravel can't provide, doesn't
+/// compile:
 ///
 /// ```compile_fail
 /// use laravel::console::clap;
@@ -142,10 +155,11 @@ pub struct __Registration {
 }
 inventory::collect!(__Registration);
 
-/// A command that parses its arguments with clap, usually implemented by [`macro@command`].
+/// A command that parses its arguments with clap.
 ///
-/// Its clap definition supplies the name, description, arguments, and options. Every run boots
-/// the application and gets a fresh application context.
+/// Most commands implement this trait with [`macro@command`]. The command's clap definition
+/// supplies its name, description, arguments, and options. Each run boots the application and
+/// gets a fresh application context.
 pub trait Command: clap::Parser + Send + 'static {
     /// Whether the command runs until something stops it, as a server or a worker does.
     ///
@@ -157,16 +171,16 @@ pub trait Command: clap::Parser + Send + 'static {
     ///
     /// # Errors
     ///
-    /// An error fails the command. The console prints it to stderr, reports it through the
-    /// application's exception handler, and exits with status `1`.
+    /// An error fails the command. The console prints the error to stderr, Laravel reports it
+    /// through the application's exception handler, and the command exits with status `1`.
     fn handle(self, console: &mut Console) -> impl Future<Output = Result<u8>> + Send;
 }
 
 /// The current application's console definition, with every registered command.
 ///
-/// Returns a copy, so changing it doesn't change the registered commands. The copy includes the
-/// global options and help. During a command, its binary name is the one the command was run
-/// with. In HTTP handlers and application scopes, the binary name is `app`.
+/// Returns a copy that includes the global options and help, so changing it doesn't change the
+/// registered commands. During a command, the definition's binary name is the name the command
+/// was run with. In HTTP handlers and application scopes, the binary name is `app`.
 ///
 /// ```
 /// # let app = laravel::Application::configure().replace_env(laravel::config::Env::default()).create();
@@ -215,9 +229,9 @@ pub fn command_span(context: &Context) -> tracing::Span {
 
 /// What a command function or a command struct's `handle` method may return.
 ///
-/// `()` and `Ok(())` exit with status `0`, and a `u8` exits with that status. Only
-/// [`laravel::Result`](crate::Result) is supported, so `?` converts other errors into
-/// [`laravel::Error`](crate::Error).
+/// `()` and `Ok(())` exit with status `0`, and a `u8` exits with that status. The error type must
+/// be [`laravel::Error`](crate::Error), which `?` converts other errors into, so a command that
+/// returns another `Result` doesn't compile:
 ///
 /// ```compile_fail
 /// use laravel::console::clap;
@@ -281,8 +295,8 @@ struct Registered {
 
 /// The commands that service providers and the application register.
 ///
-/// Registration runs after configuration is final, before services boot. Registering a name
-/// again replaces the earlier command.
+/// Registration runs after the configuration is final and before services boot. Registering a
+/// command under a name that's already taken replaces the earlier command.
 #[derive(Default)]
 pub struct Commands {
     registered: IndexMap<String, Registered>,
@@ -301,11 +315,17 @@ impl Commands {
     ///
     /// ```
     /// use laravel::console::{Commands, clap};
+    ///
+    /// /// Display an inspiring quote.
     /// #[derive(clap::Parser)]
     /// #[command(name = "inspire")]
     /// struct Inspire;
+    ///
     /// #[laravel::console::command]
-    /// impl Inspire { async fn handle(self) {} }
+    /// impl Inspire {
+    ///     async fn handle(self) {}
+    /// }
+    ///
     /// let mut commands = Commands::default();
     /// commands.add::<Inspire>();
     /// ```
@@ -330,12 +350,13 @@ impl Commands {
 
     /// Register every command function that [`macro@command`] marks in a crate.
     ///
-    /// Register command structs with [`add`](Self::add). Applications discover the `app` crate
-    /// automatically, before their `with_commands` callbacks, so the callbacks can still replace
-    /// or add commands. Packages opt in with
-    /// [`Registrar::discover`](crate::container::Registrar::discover). Discovering a crate twice
-    /// does nothing. Two command functions in one crate with the same name stop the application
-    /// from starting.
+    /// Discovery finds only command functions, so register command structs with
+    /// [`add`](Self::add). Applications discover the `app` crate automatically, before their
+    /// `with_commands` callbacks run, so the callbacks can still replace or add commands. A package
+    /// discovers its own crate with [`Registrar::discover`](crate::container::Registrar::discover).
+    ///
+    /// Discovering a crate twice does nothing. If two command functions in one crate share a
+    /// name, the application fails to start.
     ///
     /// ```
     /// use laravel::console::Commands;
@@ -558,9 +579,11 @@ impl CommandsInternals for Commands {
     }
 }
 
-/// Runs a command line in the application that runs the current command, as its binary does, and
-/// returns the exit status. The scheduler runs a task's command through it, because the
-/// application sits above the console.
+/// A function that runs a command line in the current command's application, as the application's
+/// binary would, and returns the exit status.
+///
+/// The scheduler runs each task's command through it, because the crate that builds the
+/// application depends on the console, not the other way around.
 #[derive(Clone)]
 pub struct Invoke(pub Arc<InvokeFn>);
 
