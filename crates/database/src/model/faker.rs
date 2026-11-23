@@ -1,4 +1,4 @@
-//! Fake data for factories: names, email addresses, text, numbers, and times.
+//! Fake data for factories, such as names, email addresses, text, numbers, and times.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::{Bound, RangeBounds};
@@ -16,7 +16,7 @@ use crate::context::{Context, Internals};
 use crate::str::Uuid;
 use crate::time::{Timestamp, ZonedDateTimeArithmetic};
 
-/// Fake data for a factory's definition, states, and sequences. Each value is random.
+/// A generator of random fake data for a factory's definition, states, and sequences.
 ///
 /// ```no_run
 /// # use laravel::model::{Faker, IntoCreate, create, factory, model};
@@ -39,17 +39,18 @@ use crate::time::{Timestamp, ZonedDateTimeArithmetic};
 /// }
 /// ```
 ///
-/// [`unique`](Self::unique) returns values that don't repeat within the application.
+/// Call [`unique`](Self::unique) for values that don't repeat within the application.
 pub struct Faker {
     unique: Arc<UniqueValues>,
 }
 
-/// The values that `unique()` gave out in one application, by the method that made them.
+/// The values that `unique()` has returned in one application, grouped by the method that
+/// generated them.
 #[derive(Debug, Default)]
 pub(crate) struct UniqueValues(Mutex<HashMap<&'static str, HashSet<String>>>);
 
 impl UniqueValues {
-    /// Record `value` for `method`, and return whether it's new.
+    /// Records `value` for `method` and returns whether `method` hadn't returned it before.
     fn claim(&self, method: &'static str, value: &str) -> bool {
         let mut values = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let given = values.entry(method).or_default();
@@ -62,7 +63,7 @@ impl UniqueValues {
 }
 
 impl Faker {
-    /// The application's generator.
+    /// Returns the application's generator.
     #[track_caller]
     pub(crate) fn current() -> Self {
         Self {
@@ -74,55 +75,56 @@ impl Faker {
         }
     }
 
-    /// A person's full name, such as `Ayla Hirthe`.
+    /// Returns a person's full name, such as `Ayla Hirthe`.
     pub fn name(&mut self) -> String {
         Name().fake()
     }
 
-    /// A first name.
+    /// Returns a first name.
     pub fn first_name(&mut self) -> String {
         FirstName().fake()
     }
 
-    /// A last name.
+    /// Returns a last name.
     pub fn last_name(&mut self) -> String {
         LastName().fake()
     }
 
-    /// A user name, such as `ayla_hirthe`.
+    /// Returns a user name, such as `ayla_hirthe`.
     pub fn user_name(&mut self) -> String {
         Username().fake()
     }
 
-    /// An email address at `example.com`, `example.org`, or `example.net`, domains that can't
-    /// receive mail.
+    /// Returns an email address at `example.com`, `example.org`, or `example.net`. These domains
+    /// can't receive mail.
     pub fn email(&mut self) -> String {
         SafeEmail().fake()
     }
 
-    /// A lorem ipsum word.
+    /// Returns a lorem ipsum word.
     pub fn word(&mut self) -> String {
         Word().fake()
     }
 
-    /// A lorem ipsum sentence of 4 to 10 words.
+    /// Returns a lorem ipsum sentence of 4 to 10 words.
     pub fn sentence(&mut self) -> String {
         Sentence(4..11).fake()
     }
 
-    /// A lorem ipsum paragraph of 3 to 6 sentences.
+    /// Returns a lorem ipsum paragraph of 3 to 6 sentences.
     pub fn paragraph(&mut self) -> String {
         Paragraph(3..7).fake()
     }
 
-    /// `count` lorem ipsum paragraphs, separated by blank lines.
+    /// Returns `count` lorem ipsum paragraphs, separated by blank lines.
     pub fn paragraphs(&mut self, count: usize) -> String {
         (0..count).map(|_| self.paragraph()).collect::<Vec<_>>().join("\n\n")
     }
 
-    /// An integer in `range`, such as `fake.number(1..=100)`.
+    /// Returns an integer in `range`, such as `fake.number(1..=100)`.
     ///
     /// # Panics
+    ///
     /// Panics when the range is empty.
     pub fn number<T: FakeInteger>(&mut self, range: impl RangeBounds<T>) -> T {
         let (low, high) = bounds(&range);
@@ -130,24 +132,28 @@ impl Faker {
         T::from_wide(fake::rand::random_range(low..=high))
     }
 
-    /// `true` `percent`% of the time, so `fake.boolean(25)` is `true` once in four.
+    /// Returns `true` `percent`% of the time, so `fake.boolean(25)` returns `true` once in four
+    /// calls.
     pub fn boolean(&mut self, percent: u8) -> bool {
         fake::rand::random_ratio(u32::from(percent.min(100)), 100)
     }
 
-    /// One of `items`, such as `fake.pick(&["draft", "review", "live"])`.
+    /// Returns one of `items`, such as `fake.pick(&["draft", "review", "live"])`.
     ///
     /// # Panics
+    ///
     /// Panics when `items` is empty.
     pub fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         assert!(!items.is_empty(), "`pick` needs at least one item");
         &items[fake::rand::random_range(0..items.len())]
     }
 
-    /// A time within `span` before [`laravel::now()`](crate::now), such as `fake.past(30.days())`.
+    /// Returns a time within `span` before [`laravel::now()`](crate::now), such as
+    /// `fake.past(30.days())`.
     ///
     /// # Panics
-    /// Panics when the span reaches past the range of times.
+    ///
+    /// Panics when `span` reaches beyond the earliest time that a `Timestamp` can hold.
     pub fn past(&mut self, span: impl Into<ZonedDateTimeArithmetic>) -> Timestamp {
         let now = crate::now();
         let start = now
@@ -156,10 +162,12 @@ impl Faker {
         between(start.timestamp(), now.timestamp())
     }
 
-    /// A time within `span` after [`laravel::now()`](crate::now), such as `fake.future(1.week())`.
+    /// Returns a time within `span` after [`laravel::now()`](crate::now), such as
+    /// `fake.future(1.week())`.
     ///
     /// # Panics
-    /// Panics when the span reaches past the range of times.
+    ///
+    /// Panics when `span` reaches beyond the latest time that a `Timestamp` can hold.
     pub fn future(&mut self, span: impl Into<ZonedDateTimeArithmetic>) -> Timestamp {
         let now = crate::now();
         let end = now
@@ -168,17 +176,17 @@ impl Faker {
         between(now.timestamp(), end.timestamp())
     }
 
-    /// A company's name.
+    /// Returns a company's name.
     pub fn company(&mut self) -> String {
         CompanyName().fake()
     }
 
-    /// A city's name.
+    /// Returns a city's name.
     pub fn city(&mut self) -> String {
         CityName().fake()
     }
 
-    /// A street address, such as `4021 Cassin Lane`.
+    /// Returns a street address, such as `4021 Cassin Lane`.
     pub fn street_address(&mut self) -> String {
         format!(
             "{} {}",
@@ -187,31 +195,34 @@ impl Faker {
         )
     }
 
-    /// A phone number.
+    /// Returns a phone number.
     pub fn phone_number(&mut self) -> String {
         PhoneNumber().fake()
     }
 
-    /// A website's URL, such as `https://www.dolor.com`.
+    /// Returns a website's URL, such as `https://www.dolor.com`.
     pub fn url(&mut self) -> String {
         format!("https://www.{}.{}", self.word(), DomainSuffix().fake::<String>())
     }
 
-    /// A random version 4 UUID.
+    /// Returns a random version 4 UUID.
     pub fn uuid(&mut self) -> Uuid {
         crate::str::uuid()
     }
 
-    /// A random string of `length` letters and digits.
+    /// Returns a random string of `length` letters and digits.
     pub fn alphanumeric(&mut self, length: usize) -> String {
         crate::str::random(length)
     }
 
-    /// A generator whose values don't repeat within the application, for columns with a unique
-    /// index. After a few values that repeat, it adds a number, as in `ayla.hirthe.2@example.net`,
-    /// so it doesn't run out. [`Unique::number`] and [`Unique::alphanumeric`] can't add a number,
-    /// so they panic once they've given out nearly every value. It knows only the values it gave
-    /// out, not the rows in the table.
+    /// Returns a generator whose values don't repeat within the application, for columns with a
+    /// unique index.
+    ///
+    /// After several repeated draws, the generator adds a number to the value, as in
+    /// `ayla.hirthe.2@example.net`, so it never runs out. [`Unique::number`] and
+    /// [`Unique::alphanumeric`] can't add a number, so they panic once they've returned nearly
+    /// every possible value. The generator only knows the values it returned, not the rows already
+    /// in the table.
     pub fn unique(&mut self) -> Unique<'_> {
         Unique(self)
     }
@@ -223,47 +234,49 @@ impl std::fmt::Debug for Faker {
     }
 }
 
-/// A random time from `start` to `end`, in whole seconds.
+/// Returns a random time from `start` to `end`, in whole seconds.
 fn between(start: Timestamp, end: Timestamp) -> Timestamp {
     let second = fake::rand::random_range(start.as_second()..=end.as_second());
     Timestamp::from_second(second).expect("a second between two times is a time")
 }
 
-/// The values of [`Faker::unique`]: the methods of [`Faker`] whose values a unique index can
-/// hold, each returning a value that it hasn't returned before in the application.
+/// The generator that [`Faker::unique`] returns.
+///
+/// It has the methods of [`Faker`] whose values can fill a column with a unique index. Each
+/// method returns a value that it hasn't returned before in the application.
 #[derive(Debug)]
 pub struct Unique<'a>(&'a mut Faker);
 
-/// How many repeated values `unique()` draws again before it adds a number.
+/// The number of repeated values that `unique()` draws again before it adds a number.
 const DRAWS: usize = 10;
 
-/// How many repeated strings `unique().alphanumeric(..)` draws again before it gives up.
+/// The number of repeated strings that `unique().alphanumeric(..)` draws again before it panics.
 const ALPHANUMERIC_DRAWS: usize = 1_000;
 
 impl Unique<'_> {
-    /// A person's full name.
+    /// Returns a person's full name.
     pub fn name(&mut self) -> String {
         self.text("name", Faker::name, |name, number| format!("{name} {number}"))
     }
 
-    /// A first name.
+    /// Returns a first name.
     pub fn first_name(&mut self) -> String {
         self.text("first_name", Faker::first_name, |name, number| {
             format!("{name} {number}")
         })
     }
 
-    /// A last name.
+    /// Returns a last name.
     pub fn last_name(&mut self) -> String {
         self.text("last_name", Faker::last_name, |name, number| format!("{name} {number}"))
     }
 
-    /// A user name.
+    /// Returns a user name.
     pub fn user_name(&mut self) -> String {
         self.text("user_name", Faker::user_name, |name, number| format!("{name}{number}"))
     }
 
-    /// An email address at `example.com`, `example.org`, or `example.net`.
+    /// Returns an email address at `example.com`, `example.org`, or `example.net`.
     pub fn email(&mut self) -> String {
         self.text("email", Faker::email, |email, number| match email.split_once('@') {
             Some((local, domain)) => format!("{local}.{number}@{domain}"),
@@ -271,33 +284,34 @@ impl Unique<'_> {
         })
     }
 
-    /// A lorem ipsum word.
+    /// Returns a lorem ipsum word.
     pub fn word(&mut self) -> String {
         self.text("word", Faker::word, |word, number| format!("{word}{number}"))
     }
 
-    /// A company's name.
+    /// Returns a company's name.
     pub fn company(&mut self) -> String {
         self.text("company", Faker::company, |name, number| format!("{name} {number}"))
     }
 
-    /// A phone number.
+    /// Returns a phone number.
     pub fn phone_number(&mut self) -> String {
         self.text("phone_number", Faker::phone_number, |phone, number| {
             format!("{phone} x{number}")
         })
     }
 
-    /// A website's URL.
+    /// Returns a website's URL.
     pub fn url(&mut self) -> String {
         self.text("url", Faker::url, |url, number| format!("{url}/{number}"))
     }
 
-    /// A random string of `length` letters and digits.
+    /// Returns a random string of `length` letters and digits.
     ///
     /// # Panics
-    /// Panics when 1,000 draws in a row repeat strings that it gave out, such as once it gave out
-    /// most of the 62 strings of length 1.
+    ///
+    /// Panics when 1,000 draws in a row repeat strings it already returned, such as after it
+    /// returned most of the 62 strings of length 1.
     pub fn alphanumeric(&mut self, length: usize) -> String {
         // A number would change the length, so draw again instead...
         for _ in 0..ALPHANUMERIC_DRAWS {
@@ -309,10 +323,11 @@ impl Unique<'_> {
         panic!("`unique().alphanumeric({length})` gave out nearly every string of {length} characters")
     }
 
-    /// An integer in `range`.
+    /// Returns an integer in `range`.
     ///
     /// # Panics
-    /// Panics when every integer in the range has been given out.
+    ///
+    /// Panics when it has already returned every integer in the range.
     pub fn number<T: FakeInteger>(&mut self, range: impl RangeBounds<T>) -> T {
         let (low, high) = bounds(&range);
         for _ in 0..DRAWS {
@@ -327,8 +342,8 @@ impl Unique<'_> {
             .unwrap_or_else(|| panic!("`unique().number(..)` gave out every number from {low} to {high}"))
     }
 
-    /// A value of `make` that `method` hasn't given out. After [`DRAWS`] repeats, `vary` adds a
-    /// number to a value until it's new.
+    /// Returns a value from `make` that `method` hasn't returned before. After [`DRAWS`] repeats,
+    /// `vary` adds a number to a value until the value is new.
     fn text(
         &mut self,
         method: &'static str,
@@ -349,7 +364,7 @@ impl Unique<'_> {
     }
 }
 
-/// The low and high end of `range`, inclusive.
+/// Returns the low and high ends of `range`, both inclusive.
 fn bounds<T: FakeInteger>(range: &impl RangeBounds<T>) -> (i128, i128) {
     let low = match range.start_bound() {
         Bound::Included(low) => low.to_wide(),

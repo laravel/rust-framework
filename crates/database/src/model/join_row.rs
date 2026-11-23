@@ -1,5 +1,6 @@
-//! Join rows: the columns of a `#[belongs_to_many]` relation's join table, which the related models
-//! that a query loads hold beside them.
+//! Join rows, which hold the columns of a `#[belongs_to_many]` relation's join table.
+//!
+//! A query that loads the related models also loads their join rows beside them.
 
 use std::borrow::Borrow;
 use std::fmt;
@@ -23,9 +24,10 @@ use crate::time::{Timestamp, ZonedDateTime};
 use crate::validation::Sometimes;
 
 /// The columns of a join table that a `#[belongs_to_many]` relation reads with its related
-/// models, such as when a user's role expires. Mark a struct with a field per column
-/// [`#[join_row]`](crate::model::join_row), and name the struct as the relation field's second
-/// type parameter:
+/// models, such as when a user's role expires.
+///
+/// Mark a struct that has a field for each column with [`#[join_row]`](crate::model::join_row),
+/// and name the struct as the relation field's second type parameter:
 ///
 /// ```no_run
 /// use laravel::model::{BelongsToMany, join_row, model};
@@ -53,28 +55,33 @@ use crate::validation::Sometimes;
 ///
 /// # async fn example() -> laravel::Result<()> {
 /// let user = User::query().with(User::roles).find_or_fail(1).await?;
+///
 /// for role in &user.roles {
 ///     println!("{} until {:?}", role.name, role.join.expires_at);
 /// }
 /// # Ok(()) }
 /// ```
 ///
-/// The table is the struct's name in snake case, such as `role_user` for `RoleUser`, or the one
-/// that `#[join_row(table = "..")]` names. `#[column("..")]` reads a field from another column,
-/// and `#[default]` marks a column with a database default. Like `#[model]`, the attribute
-/// derives `Clone`, `Debug`, and serde's `Serialize`, and it adds a typed
-/// [`Column`](super::Column) constant per field, such as `Membership::expires_at`, which filters
-/// and orders the queries that join the table: the relation's own query, the clauses of an eager
-/// load, `has_where`, and `with_count`.
+/// The table name defaults to the struct's name in snake case, such as `role_user` for
+/// `RoleUser`. `#[join_row(table = "..")]` sets a different one. `#[column("..")]` reads a field
+/// from a column with another name, and `#[default]` marks a column that has a database default.
+///
+/// Like `#[model]`, the attribute derives `Clone`, `Debug`, and serde's `Serialize`. It also adds
+/// a typed [`Column`](super::Column) constant for each field, such as `Membership::expires_at`.
+/// These columns filter and order the queries that join the table: the relation's own query, the
+/// clauses of an eager load, `has_where`, and `with_count`.
 ///
 /// Writes take the row's values from [`joined!`](crate::model::joined), or from the builder that
-/// the attribute's `values()` starts, such as `Membership::values()`. A `created_at` or
-/// `updated_at` field gets `laravel::now()` when `attach` and `sync` insert a
-/// join row, and `updated_at` gets a new value when `update_join_row` and `sync` change one,
-/// unless the values set it. `attach` fails before the query when a join row lacks a column
-/// that isn't an `Option`, `#[default]`, a timestamp, or an `id` that the database generates.
+/// the attribute's `values()` method starts, such as `Membership::values()`. When `attach` or
+/// `sync` inserts a join row, a `created_at` or `updated_at` field gets `laravel::now()`. When
+/// `update_join_row` or `sync` changes a join row, `updated_at` gets a new value. In both cases,
+/// a value that the write sets itself takes precedence.
+///
+/// `attach` returns an error before running the query when a join row lacks a required column. A
+/// column is required unless it's an `Option`, `#[default]`, a timestamp, or an `id` that the
+/// database generates.
 pub trait JoinRow: Clone + Send + Sync + 'static {
-    /// The join table.
+    /// The name of the join table.
     const TABLE: &'static str;
 
     #[doc(hidden)]
@@ -95,21 +102,22 @@ pub trait JoinRow: Clone + Send + Sync + 'static {
 #[derive(Debug)]
 pub struct JoinColumn {
     pub name: &'static str,
-    /// The name that a query selects the column under, so it can't take a related model's column
-    /// of the same name.
+    /// The alias that a query selects the column under, so it can't clash with a related model's
+    /// column of the same name.
     pub selected: &'static str,
-    /// Whether an insert must give the column a value.
+    /// Whether an insert must set the column.
     pub required: bool,
 }
 
-/// A related model with the row of the join table that links it to its parent, as a
-/// `BelongsToMany<Role, Membership>` holds them. It derefs to the model, and `join` holds the
-/// row.
+/// A related model with the join table row that links it to its parent, as a
+/// `BelongsToMany<Role, Membership>` holds them.
 ///
-/// It serializes as the model's fields with the row under `join`. A model that the join table
-/// links to the parent twice appears twice, each time with its own row, and the relation's
-/// writes that take it, such as `detach` and `update_join_row`, change both rows, because they
-/// find rows by the model's key.
+/// The value derefs to the model, and the `join` field holds the row. It serializes as the
+/// model's fields, with the row under `join`.
+///
+/// When the join table links a model to the parent twice, the model appears twice, each time with
+/// its own row. The relation's writes that take the model, such as `detach` and
+/// `update_join_row`, change both rows, because they find rows by the model's key.
 ///
 /// ```no_run
 /// # use laravel::model::{BelongsToMany, Joined, join_row, model};
@@ -130,7 +138,7 @@ pub struct Joined<N, J> {
     /// The related model.
     #[serde(flatten)]
     pub model: N,
-    /// The join table's row.
+    /// The row of the join table.
     pub join: J,
 }
 
@@ -142,8 +150,9 @@ impl<N, J> Deref for Joined<N, J> {
     }
 }
 
-/// What a `BelongsToMany` field holds for each related model: the model alone, for `()`, or the
-/// model with its join row, for a [`JoinRow`].
+/// The item that a `BelongsToMany` field holds for each related model.
+///
+/// For `()`, the item is the model alone. For a [`JoinRow`], it's the model with its join row.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't a join row",
@@ -151,17 +160,17 @@ impl<N, J> Deref for Joined<N, J> {
     note = "mark a struct of the join table's columns `#[join_row]`, or leave out the second type parameter"
 )]
 pub trait JoinItem<N>: Clone + Send + Sync + 'static {
-    /// What the field holds for each related model.
+    /// The item the field holds for each related model.
     type Item: Send + Sync + 'static;
 
-    /// The values that the relation's writes take for a join row: [`Values`] without a join
-    /// row, or the [`JoinValues`] of the join row.
+    /// The values that the relation's writes accept for a join row. They're [`Values`] without a
+    /// join row, or the [`JoinValues`] of the join row.
     type Values: Clone + Send + Sync + 'static;
 
-    /// The columns that `values` set.
+    /// Returns the columns that `values` set.
     fn __values(values: Self::Values) -> Values;
 
-    /// Add the join row's columns to a query of the related models.
+    /// Adds the join row's columns to a query of the related models.
     fn __select(columns: &mut Vec<Selection>);
 
     fn __decode(row: &AnyRow) -> Result<Self>;
@@ -170,7 +179,8 @@ pub trait JoinItem<N>: Clone + Send + Sync + 'static {
 
     fn __model_mut(item: &mut Self::Item) -> &mut N;
 
-    /// The join row of a model that a create wrote, when it has no columns to read.
+    /// Returns the join row of a model that a create wrote, when the join row has no columns to
+    /// read.
     fn __unwritten() -> Option<Self>;
 }
 
@@ -234,8 +244,9 @@ impl<N: Send + Sync + 'static, J: JoinRow> JoinItem<N> for J {
     }
 }
 
-/// Values for the columns of a join row `J`, which [`joined!`](crate::model::joined) builds, for
-/// the writes of a relation whose join row is `J`. The writes also take the builder that
+/// Values for the columns of a join row `J`, for the writes of a relation whose join row is `J`.
+///
+/// [`joined!`](crate::model::joined) builds these values. The writes also accept the builder that
 /// `Membership::values()` returns.
 #[must_use = "join-row values do nothing until a write takes them"]
 pub struct JoinValues<J> {
@@ -260,15 +271,15 @@ impl<J> JoinValues<J> {
         }
     }
 
-    /// Set `column` to `value`, for a [`Fill`](super::Fill) struct's field.
+    /// Sets `column` to `value`, for a [`Fill`](super::Fill) struct's field.
     #[doc(hidden)]
     pub fn __set<T>(&mut self, column: Column<J, T>, value: impl IntoJoinValue<T>) {
         let values = std::mem::replace(&mut self.values, Values::new());
         self.values = values.set(column.name(), value.__value());
     }
 
-    /// Set `column` to the value of a present [`Sometimes`] field, and leave it alone when the
-    /// request left the field out.
+    /// Sets `column` to the value of a [`Sometimes`] field when the request sent the field, and
+    /// leaves the column unchanged when the request left the field out.
     #[doc(hidden)]
     pub fn __sometimes<T, V: IntoJoinValue<T>>(&mut self, column: Column<J, T>, value: Sometimes<V>) {
         if let Sometimes::Present(value) = value {
@@ -296,11 +307,13 @@ impl<J> fmt::Debug for JoinValues<J> {
     }
 }
 
-/// Build the [`JoinValues`] of a join row from `column: value` pairs, for the writes of a
-/// `#[belongs_to_many]` relation with that join row: `attach`, `sync`, `toggle`,
-/// `update_join_row`, and a factory's `has`. The compiler checks each column's name and the type
-/// of its value, and a relation takes only the values of its own join row. As in a struct
-/// literal, a variable named after its column may stand alone, as `level` does here:
+/// Builds the [`JoinValues`] of a join row from `column: value` pairs.
+///
+/// Use the values in the writes of a `#[belongs_to_many]` relation with that join row: `attach`,
+/// `sync`, `toggle`, `update_join_row`, and a factory's `has`. The compiler checks each column's
+/// name and the type of its value, and a relation only accepts the values of its own join row. As
+/// in a struct literal, a variable with the same name as its column may stand alone, as `level`
+/// does here:
 ///
 /// ```no_run
 /// # use laravel::model::{BelongsToMany, join_row, model};
@@ -311,16 +324,24 @@ impl<J> fmt::Debug for JoinValues<J> {
 /// # async fn example(user: User, role: Role, level: String) -> laravel::Result<()> {
 /// use laravel::model::joined;
 ///
-/// user.roles().attach((&role, joined!(Membership { level, expires_at: laravel::now() }))).await?;
-/// user.roles().update_join_row(&role, joined!(Membership { expires_at: None })).await?;
+/// user.roles()
+///     .attach((&role, joined!(Membership { level, expires_at: laravel::now() })))
+///     .await?;
+///
+/// user.roles()
+///     .update_join_row(&role, joined!(Membership { expires_at: None }))
+///     .await?;
 /// # Ok(()) }
 /// ```
 ///
-/// `..input` at the end fills the columns from a [`Fill`](super::Fill) struct for the join row, such
-/// as one that `#[laravel::form(fills = Membership)]` declares. A [`Sometimes`] field fills its
-/// column only when the request sent it, and the columns before `..input` replace its values. To
-/// build values in steps, `Membership::values()` returns a builder with a setter per column and a
-/// `fill`, and the writes take it as they take `joined!`:
+/// End the literal with `..input` to fill the columns from a [`Fill`](super::Fill) struct for the
+/// join row, such as one that `#[laravel::form(fills = Membership)]` declares. A [`Sometimes`]
+/// field fills its column only when the request sent it, and the columns listed before `..input`
+/// replace its values.
+///
+/// To build the values in steps, call `Membership::values()`. It returns a builder with a setter
+/// for each column and a `fill` method, and the writes accept it the same way they accept
+/// `joined!`:
 ///
 /// ```no_run
 /// # use laravel::model::{BelongsToMany, join_row, model};
@@ -340,12 +361,17 @@ impl<J> fmt::Debug for JoinValues<J> {
 /// }
 ///
 /// # let input = EditMembership { level: Sometimes::Missing, expires_at: Sometimes::Present(None) };
-/// user.roles().update_join_row(&role, joined!(Membership { ..&input })).await?;
-/// user.roles().update_join_row(&role, Membership::values().fill(input).level("owner")).await?;
+/// user.roles()
+///     .update_join_row(&role, joined!(Membership { ..&input }))
+///     .await?;
+///
+/// user.roles()
+///     .update_join_row(&role, Membership::values().fill(input).level("owner"))
+///     .await?;
 /// # Ok(()) }
 /// ```
 ///
-/// A column the join row doesn't have fails to compile:
+/// Naming a column that the join row doesn't have fails to compile:
 ///
 /// ```compile_fail
 /// # use laravel::model::{join_row, joined};
@@ -354,7 +380,7 @@ impl<J> fmt::Debug for JoinValues<J> {
 /// let values = joined!(Membership { expires_on: None });
 /// ```
 ///
-/// So does a value of another type:
+/// So does passing a value of another type:
 ///
 /// ```compile_fail
 /// # use laravel::model::{join_row, joined};
@@ -363,7 +389,7 @@ impl<J> fmt::Debug for JoinValues<J> {
 /// let values = joined!(Membership { expires_at: "tomorrow" });
 /// ```
 ///
-/// A relation with a join row doesn't take untyped values:
+/// A relation with a join row doesn't accept untyped values:
 ///
 /// ```compile_fail
 /// # use laravel::model::{BelongsToMany, join_row, model};
@@ -376,7 +402,7 @@ impl<J> fmt::Debug for JoinValues<J> {
 /// # Ok(()) }
 /// ```
 ///
-/// A relation without a join row doesn't take a join row's values:
+/// A relation without a join row doesn't accept a join row's values:
 ///
 /// ```compile_fail
 /// # use laravel::model::{BelongsToMany, join_row, joined, model};
@@ -388,7 +414,7 @@ impl<J> fmt::Debug for JoinValues<J> {
 /// # Ok(()) }
 /// ```
 ///
-/// Nor the values of another join row:
+/// A relation also doesn't accept the values of another join row:
 ///
 /// ```compile_fail
 /// # use laravel::model::{BelongsToMany, join_row, joined, model};
@@ -421,9 +447,11 @@ macro_rules! __model_joined {
     };
 }
 
-/// A value for a join row's column of type `T`, which [`joined!`](crate::model::joined) takes: a
-/// `T`, a reference to one, `&str` for `String`, `ZonedDateTime` for `Timestamp`, and for an `Option`
-/// column, any of these or `None`.
+/// A value for a join row's column of type `T`, which [`joined!`](crate::model::joined) accepts.
+///
+/// Every column accepts a `T` or a reference to one. A `String` column also accepts a `&str`, and
+/// a `Timestamp` column also accepts a `ZonedDateTime`. An `Option` column accepts any of these,
+/// or `None`.
 #[diagnostic::on_unimplemented(
     message = "a `{Self}` can't fill a `{T}` column",
     label = "expected a value of the column's type",
@@ -507,7 +535,11 @@ impl IntoJoinValue<Option<Timestamp>> for &ZonedDateTime {
 /// let roles = user
 ///     .roles()
 ///     .joined()
-///     .query(|roles| roles.filter(!Membership::expires_at.is_null()).order_by(Membership::created_at.desc()))
+///     .query(|roles| {
+///         roles
+///             .filter(!Membership::expires_at.is_null())
+///             .order_by(Membership::created_at.desc())
+///     })
 ///     .paginate(15)
 ///     .await?;
 /// # Ok(()) }
@@ -541,17 +573,19 @@ impl<N: Model, J: JoinRow> JoinedQuery<N, J> {
         }
     }
 
-    /// Add clauses to the query of the related models, such as filters, an ordering, a limit, and
-    /// relations to load into them.
+    /// Adds clauses to the query of the related models, such as filters, an ordering, a limit, and
+    /// relations to load into the models.
     pub fn query(mut self, clauses: impl FnOnce(Builder<N>) -> Builder<N>) -> Self {
         self.query = clauses(self.query);
         self
     }
 
-    /// Run the query and return every related model with its join row.
+    /// Runs the query and returns every related model with its join row.
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or mapping errors.
+    ///
+    /// Returns an error when the connection can't be resolved, the query fails, or a row
+    /// can't be read into the model.
     #[track_caller]
     pub fn get(&self) -> impl Future<Output = Result<Vec<Joined<N, J>>>> + Send + use<N, J> {
         let location = self.query.call_site();
@@ -560,10 +594,12 @@ impl<N: Model, J: JoinRow> JoinedQuery<N, J> {
         async move { loaded(loaders, rows.await?, location).await }
     }
 
-    /// The first related model with its join row, or `None`.
+    /// Returns the first related model with its join row, or `None` when the query matches none.
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or mapping errors.
+    ///
+    /// Returns an error when the connection can't be resolved, the query fails, or a row
+    /// can't be read into the model.
     #[track_caller]
     pub fn first(&self) -> impl Future<Output = Result<Option<Joined<N, J>>>> + Send + use<N, J> {
         let location = self.query.call_site();
@@ -575,11 +611,14 @@ impl<N: Model, J: JoinRow> JoinedQuery<N, J> {
         }
     }
 
-    /// The first related model with its join row.
+    /// Returns the first related model with its join row, or an error when the query matches
+    /// none.
     ///
     /// # Errors
-    /// Fails with [`ModelNotFound`], a 404, when the parent is linked to no model the query
-    /// matches. Also fails when the connection can't be resolved, or on query or mapping errors.
+    ///
+    /// Returns [`ModelNotFound`], which responds with a `404`, when the parent is linked to no
+    /// model that the query matches. It also returns an error when the connection can't be
+    /// resolved, the query fails, or a row can't be read into the model.
     #[track_caller]
     pub fn first_or_fail(&self) -> impl Future<Output = Result<Joined<N, J>>> + Send + use<N, J> {
         let location = self.query.call_site();
@@ -591,8 +630,8 @@ impl<N: Model, J: JoinRow> JoinedQuery<N, J> {
         }
     }
 
-    /// The related model whose key is `key`, with its join row, or `None` when the parent isn't
-    /// linked to it.
+    /// Returns the related model whose key is `key`, with its join row, or `None` when the parent
+    /// isn't linked to that model.
     ///
     /// ```no_run
     /// # use laravel::model::{BelongsToMany, join_row, model};
@@ -601,12 +640,19 @@ impl<N: Model, J: JoinRow> JoinedQuery<N, J> {
     /// # #[model] pub struct User { pub id: i64, #[belongs_to_many] pub roles: BelongsToMany<Role, Membership> }
     /// # #[model] pub struct Role { pub id: i64 }
     /// # async fn example(user: User, role: Role) -> laravel::Result<()> {
-    /// let expires_at = user.roles().joined().find(role.id).await?.and_then(|role| role.join.expires_at);
+    /// let expires_at = user
+    ///     .roles()
+    ///     .joined()
+    ///     .find(role.id)
+    ///     .await?
+    ///     .and_then(|role| role.join.expires_at);
     /// # Ok(()) }
     /// ```
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or mapping errors.
+    ///
+    /// Returns an error when the connection can't be resolved, the query fails, or a row
+    /// can't be read into the model.
     #[track_caller]
     pub fn find<K: Borrow<N::Key> + IntoExpr>(
         &self,
@@ -615,11 +661,14 @@ impl<N: Model, J: JoinRow> JoinedQuery<N, J> {
         Self::new(self.query.clone().filter(key_is::<N>(key))).first()
     }
 
-    /// The related model whose key is `key`, with its join row.
+    /// Returns the related model whose key is `key`, with its join row, or an error when the
+    /// parent isn't linked to that model.
     ///
     /// # Errors
-    /// Fails with [`ModelNotFound`], a 404, when the parent isn't linked to the model. Also fails
-    /// when the connection can't be resolved, or on query or mapping errors.
+    ///
+    /// Returns [`ModelNotFound`], which responds with a `404`, when the parent isn't linked to the
+    /// model. It also returns an error when the connection can't be resolved, the query fails, or
+    /// a row can't be read into the model.
     #[track_caller]
     pub fn find_or_fail<K: Borrow<N::Key> + IntoExpr>(
         &self,
@@ -631,32 +680,38 @@ impl<N: Model, J: JoinRow> JoinedQuery<N, J> {
         async move { found.await?.ok_or_else(|| crate::Error::from(missing).at(location)) }
     }
 
-    /// Count the related models, then fetch the requested page of `per_page` of them with their
-    /// join rows, as [`Builder::paginate`] does.
+    /// Counts the related models, then fetches the requested page of `per_page` of them with
+    /// their join rows, like [`Builder::paginate`].
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or mapping errors.
+    ///
+    /// Returns an error when the connection can't be resolved, the query fails, or a row
+    /// can't be read into the model.
     #[track_caller]
     pub fn paginate(&self, per_page: u64) -> Paginate<Paginator<Joined<N, J>>> {
         let query = self.query.clone().called_at(self.query.call_site());
         crate::pagination::paginate(query, per_page, |page| Box::pin(Self::new(page).get()))
     }
 
-    /// Fetch the requested page of `per_page` related models with their join rows, without
-    /// counting them, as [`Builder::simple_paginate`] does.
+    /// Fetches the requested page of `per_page` related models with their join rows, without
+    /// counting them, like [`Builder::simple_paginate`].
     ///
     /// # Errors
-    /// Fails when the connection can't be resolved, or on query or mapping errors.
+    ///
+    /// Returns an error when the connection can't be resolved, the query fails, or a row
+    /// can't be read into the model.
     #[track_caller]
     pub fn simple_paginate(&self, per_page: u64) -> Paginate<SimplePaginator<Joined<N, J>>> {
         let query = self.query.clone().called_at(self.query.call_site());
         crate::pagination::simple_paginate(query, per_page, |page| Box::pin(Self::new(page).get()))
     }
 
-    /// Stream the related models with their join rows from one query, without loading them all.
+    /// Streams the related models with their join rows from one query, without loading them all
+    /// into memory.
     ///
     /// # Errors
-    /// Fails when the query loads relations, as [`Builder::cursor`] does.
+    ///
+    /// Returns an error when the query loads relations, like [`Builder::cursor`].
     #[track_caller]
     pub fn cursor(&self) -> BoxStream<'static, Result<Joined<N, J>>> {
         if !self.query.eager.is_empty() {
@@ -672,7 +727,7 @@ impl<N: Model, J: JoinRow> JoinedQuery<N, J> {
         )
     }
 
-    /// The query of the related rows with the join row's columns.
+    /// Returns the query of the related rows with the join row's columns.
     fn rows(&self) -> Builder {
         let mut rows = self.query.model_rows();
         <J as JoinItem<N>>::__select(&mut rows.select.columns);
@@ -693,7 +748,7 @@ impl<N: Model, J: JoinRow> FromRow for Decoded<N, J> {
     }
 }
 
-/// `rows` as joined models, with the relations of `loaders` loaded into the models.
+/// Reads `rows` as joined models and loads the relations of `loaders` into the models.
 async fn loaded<N: Model, J>(
     loaders: Vec<Arc<dyn Loader<N>>>,
     rows: Vec<Decoded<N, J>>,

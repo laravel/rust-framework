@@ -1,4 +1,4 @@
-//! Typed column tokens: `User::email` as a `Column<User, String>`.
+//! Typed columns, such as `User::email` as a `Column<User, String>`.
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -10,11 +10,11 @@ use crate::db::{
 };
 use crate::time::{Timestamp, ZonedDateTime};
 
-/// A column of model `M` whose values have type `T`, such as `User::email`. `#[model]` adds one
-/// per field.
+/// A column of model `M` whose values have type `T`, such as `User::email`.
 ///
-/// It works wherever a query takes a column, such as `order_by`, `add_select`, and `pluck`, as the
-/// column qualified with the model's table. Its comparisons take only values of the column's type:
+/// `#[model]` adds a column for each field. A column works wherever a query takes a column, such
+/// as `order_by`, `add_select`, and `pluck`, and the query qualifies it with the model's table.
+/// Its comparisons only accept values of the column's type:
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
@@ -40,7 +40,7 @@ use crate::time::{Timestamp, ZonedDateTime};
 /// # Ok(()) }
 /// ```
 ///
-/// A value of another type doesn't compile:
+/// Comparing with a value of another type doesn't compile:
 ///
 /// ```compile_fail
 /// # use laravel::model::model;
@@ -56,7 +56,7 @@ use crate::time::{Timestamp, ZonedDateTime};
 /// let condition = User::name.is_null();
 /// ```
 ///
-/// Only a text column has `like` and its relatives:
+/// Only a text column has `like`, `starts_with`, `ends_with`, and `contains`:
 ///
 /// ```compile_fail
 /// # use laravel::model::model;
@@ -102,13 +102,13 @@ impl<M, T> Column<M, T> {
         }
     }
 
-    /// The column's name, without the table.
+    /// Returns the column's name, without the table.
     #[must_use]
     pub const fn name(&self) -> &'static str {
         self.name
     }
 
-    /// The model's value of this column.
+    /// Returns the model's value for this column.
     #[doc(hidden)]
     pub fn get<'a>(&self, model: &'a M) -> &'a T {
         (self.get)(model)
@@ -121,7 +121,9 @@ impl<M, T> Column<M, T> {
 }
 
 impl<M, T> Column<M, T> {
-    /// `=`. On a column of an `Option` type, `eq(None)` matches rows where the column is NULL.
+    /// Matches rows where the column equals `value`.
+    ///
+    /// On a column of an `Option` type, `eq(None)` matches rows where the column is NULL.
     pub fn eq(self, value: impl ComparableTo<T>) -> Condition
     where
         T: Send + Sync + 'static,
@@ -134,43 +136,45 @@ impl<M, T> Column<M, T> {
         }
     }
 
-    /// `<>`. On a column of an `Option` type, `ne(None)` matches rows where the column isn't NULL.
+    /// Matches rows where the column doesn't equal `value`.
+    ///
+    /// On a column of an `Option` type, `ne(None)` matches rows where the column isn't NULL.
     pub fn ne(self, value: impl ComparableTo<T>) -> Condition {
         self.expr().ne(value.into_expr())
     }
 
-    /// `<`.
+    /// Matches rows where the column is less than `value`.
     pub fn lt(self, value: impl ComparableTo<T>) -> Condition {
         self.expr().lt(value.into_expr())
     }
 
-    /// `<=`.
+    /// Matches rows where the column is less than or equal to `value`.
     pub fn le(self, value: impl ComparableTo<T>) -> Condition {
         self.expr().le(value.into_expr())
     }
 
-    /// `>`.
+    /// Matches rows where the column is greater than `value`.
     pub fn gt(self, value: impl ComparableTo<T>) -> Condition {
         self.expr().gt(value.into_expr())
     }
 
-    /// `>=`.
+    /// Matches rows where the column is greater than or equal to `value`.
     pub fn ge(self, value: impl ComparableTo<T>) -> Condition {
         self.expr().ge(value.into_expr())
     }
 
-    /// `in (...)`. An empty list matches no rows.
+    /// Matches rows where the column equals one of `values`. An empty list matches no rows.
     pub fn is_in(self, values: impl IntoIterator<Item: ComparableTo<T>>) -> Condition {
         let values: Vec<Expr> = values.into_iter().map(IntoExpr::into_expr).collect();
         self.expr().is_in(values)
     }
 
-    /// `between low and high`, which includes both ends.
+    /// Matches rows where the column is between `low` and `high`, including both ends.
     pub fn between(self, low: impl ComparableTo<T>, high: impl ComparableTo<T>) -> Condition {
         self.expr().between(low.into_expr(), high.into_expr())
     }
 
-    /// Order by this column, ascending.
+    /// Orders by this column, smallest first.
     pub fn asc(self) -> Order
     where
         T: Decode,
@@ -178,7 +182,7 @@ impl<M, T> Column<M, T> {
         self.order(Direction::Asc)
     }
 
-    /// Order by this column, descending.
+    /// Orders by this column, largest first.
     pub fn desc(self) -> Order
     where
         T: Decode,
@@ -196,23 +200,26 @@ impl<M, T> Column<M, T> {
         }
     }
 
-    /// The column as an expression, qualified with its table, such as `"users"."email"`.
+    /// Returns the column as an expression qualified with its table, such as `"users"."email"`.
     pub fn expr(self) -> Expr {
         col(format!("{}.{}", self.table, self.name))
     }
 }
 
 impl<M, T> Column<M, Option<T>> {
-    /// `is null`. Negate it with `!` for `is not null`.
+    /// Matches rows where the column is NULL. Negate the condition with `!` to match rows where
+    /// the column isn't NULL.
     pub fn is_null(self) -> Condition {
         self.expr().is_null()
     }
 }
 
-/// The checks against the application's clock, on a column that compares with
-/// [`laravel::now()`](crate::now): a `Timestamp` or an `Option<Timestamp>`. Each reads the clock
-/// when it's called, so tests that [travel](crate::Application::travel) move it, and a NULL value
-/// meets neither a check nor its negation.
+/// Conditions that compare a `Timestamp` or `Option<Timestamp>` column with
+/// [`laravel::now()`](crate::now).
+///
+/// Each method reads the application's clock when you call it, so a test that
+/// [travels](crate::Application::travel) in time changes the result. A NULL value meets neither a
+/// condition nor its negation.
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
@@ -226,13 +233,21 @@ impl<M, T> Column<M, Option<T>> {
 ///     pub due_at: Timestamp,
 /// }
 ///
-/// let overdue = Invoice::query().filter(Invoice::due_at.is_past() & Invoice::paid_at.is_null()).get().await?;
+/// let overdue = Invoice::query()
+///     .filter(Invoice::due_at.is_past() & Invoice::paid_at.is_null())
+///     .get()
+///     .await?;
+///
 /// let due_today = Invoice::query().filter(Invoice::due_at.is_today()).get().await?;
-/// let due_later = Invoice::query().filter(!Invoice::due_at.is_before_today()).get().await?;
+///
+/// let due_later = Invoice::query()
+///     .filter(!Invoice::due_at.is_before_today())
+///     .get()
+///     .await?;
 /// # Ok(()) }
 /// ```
 ///
-/// A column of another type doesn't have them:
+/// A column of another type doesn't have these methods:
 ///
 /// ```compile_fail
 /// # use laravel::model::model;
@@ -243,39 +258,51 @@ impl<M, T> Column<M, T>
 where
     ZonedDateTime: ComparableTo<T>,
 {
-    /// Earlier than now. Negate it with `!` for now or earlier. See [`Expr::is_past`].
+    /// Matches rows where the column is earlier than now. Negate the condition with `!` to match
+    /// now or later.
+    ///
+    /// The condition is the same as [`Expr::is_past`].
     #[track_caller]
     pub fn is_past(self) -> Condition {
         self.expr().is_past()
     }
 
-    /// Later than now. Negate it with `!` for now or later. See [`Expr::is_future`].
+    /// Matches rows where the column is later than now. Negate the condition with `!` to match
+    /// now or earlier.
+    ///
+    /// The condition is the same as [`Expr::is_future`].
     #[track_caller]
     pub fn is_future(self) -> Condition {
         self.expr().is_future()
     }
 
-    /// On today's date in UTC. See [`Expr::is_today`].
+    /// Matches rows where the column falls on today's date in UTC.
+    ///
+    /// The condition is the same as [`Expr::is_today`].
     #[track_caller]
     pub fn is_today(self) -> Condition {
         self.expr().is_today()
     }
 
-    /// On a date before today in UTC. Negate it with `!` for today or later.
+    /// Matches rows where the column falls on a date before today in UTC. Negate the condition
+    /// with `!` to match today or later.
     #[track_caller]
     pub fn is_before_today(self) -> Condition {
         self.expr().is_before_today()
     }
 
-    /// On a date after today in UTC. Negate it with `!` for today or earlier.
+    /// Matches rows where the column falls on a date after today in UTC. Negate the condition
+    /// with `!` to match today or earlier.
     #[track_caller]
     pub fn is_after_today(self) -> Condition {
         self.expr().is_after_today()
     }
 }
 
-/// A column type that `like` and its relatives match as text: a `String`, a
-/// [`db::Newtype`](macro@crate::db::Newtype) over one, or an `Option` of either.
+/// A column type that `like` and the other text conditions match as text.
+///
+/// A `String`, a [`db::Newtype`](macro@crate::db::Newtype) over one, and an `Option` of either
+/// implement it.
 #[doc(hidden)]
 pub trait __Text {}
 
@@ -284,31 +311,41 @@ impl __Text for String {}
 impl<T: __Text> __Text for Option<T> {}
 
 impl<M, T: __Text> Column<M, T> {
-    /// A `like` match with a pattern in which `%` matches any text and `_` matches one character.
-    /// PostgreSQL ignores case. MySQL and SQLite ignore case with their default collations, and
-    /// SQLite only for ASCII letters.
+    /// Matches rows where the column matches `pattern`, in which `%` matches any text and `_`
+    /// matches one character.
+    ///
+    /// PostgreSQL ignores case. MySQL and SQLite also ignore case with their default collations,
+    /// but SQLite only ignores the case of ASCII letters.
     pub fn like(self, pattern: impl AsRef<str>) -> Condition {
         self.expr().like(pattern.as_ref().to_owned())
     }
 
-    /// A `like` match that tells upper and lower case apart on every database. See
-    /// [`Expr::like_case_sensitive`].
+    /// Matches rows where the column matches `pattern`, treating upper and lower case as
+    /// different on every database.
+    ///
+    /// The condition is the same as [`Expr::like_case_sensitive`].
     pub fn like_case_sensitive(self, pattern: impl AsRef<str>) -> Condition {
         self.expr().like_case_sensitive(pattern.as_ref().to_owned())
     }
 
-    /// Whether the value starts with `text`. `%` and `_` in `text` match only themselves. Case
-    /// sensitivity is the same as for [`Self::like`].
+    /// Matches rows where the column starts with `text`.
+    ///
+    /// The `%` and `_` characters in `text` match only themselves. Each database ignores case the
+    /// same way it does for [`Self::like`].
     pub fn starts_with(self, text: impl AsRef<str>) -> Condition {
         self.expr().like_text("", text.as_ref(), "%")
     }
 
-    /// Whether the value ends with `text`, as for [`Self::starts_with`].
+    /// Matches rows where the column ends with `text`.
+    ///
+    /// As with [`Self::starts_with`], the `%` and `_` characters in `text` match only themselves.
     pub fn ends_with(self, text: impl AsRef<str>) -> Condition {
         self.expr().like_text("%", text.as_ref(), "")
     }
 
-    /// Whether the value contains `text`, as for [`Self::starts_with`].
+    /// Matches rows where the column contains `text`.
+    ///
+    /// As with [`Self::starts_with`], the `%` and `_` characters in `text` match only themselves.
     pub fn contains(self, text: impl AsRef<str>) -> Condition {
         self.expr().like_text("%", text.as_ref(), "%")
     }
@@ -332,8 +369,10 @@ impl<M, T, V: ComparableTo<T>> InOrderOfColumn<V> for Column<M, T> {
     }
 }
 
-/// A type whose columns a query of model `M` can name: `M` itself, or a
-/// [`JoinRow`](super::JoinRow), whose table the query of a relation's related models joins.
+/// A type whose columns a query of model `M` can name.
+///
+/// The type is either `M` itself or a [`JoinRow`](super::JoinRow), whose table a relation's query
+/// joins.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "a column of `{Self}` isn't a column of a `{M}` query",
@@ -368,9 +407,11 @@ impl<M, T> From<Column<M, T>> for Selection {
     }
 }
 
-/// A value that a column of type `T` compares with: a `T`, a reference to one, or another column
-/// of type `T`. A column of `Option<T>` also compares with a `T` and with `None`. Text columns
-/// take `&str`, integer columns take any integer type, and `Timestamp` columns take a `ZonedDateTime`,
+/// A value that a column of type `T` can be compared with.
+///
+/// Every column compares with a `T`, a reference to a `T`, or another column of type `T`. A
+/// column of `Option<T>` also compares with a `T` and with `None`. Text columns accept `&str`,
+/// integer columns accept any integer type, and `Timestamp` columns accept a `ZonedDateTime`,
 /// such as `laravel::now()`.
 #[diagnostic::on_unimplemented(
     message = "a `{T}` column can't be compared with `{Self}`",
@@ -378,7 +419,8 @@ impl<M, T> From<Column<M, T>> for Selection {
     note = "compare a column with a value of its own type, or use `col(..)` for an untyped comparison"
 )]
 pub trait ComparableTo<T>: IntoExpr {
-    /// The value as the column's type, when it is one, which a find-or-create's create reads.
+    /// Returns the value as the column's type, when it has that type. A find-or-create's create
+    /// reads it.
     #[doc(hidden)]
     fn __typed(&self) -> Option<T> {
         None
@@ -427,7 +469,8 @@ impl ComparableTo<Option<String>> for &str {
     }
 }
 
-/// A `ZonedDateTime`, such as `laravel::now()`, compares with a `Timestamp` column as its instant.
+/// Lets a `ZonedDateTime`, such as `laravel::now()`, compare with a `Timestamp` column as an
+/// instant.
 macro_rules! comparable_zoned {
     ($($zoned:ty),*) => { $(
         impl ComparableTo<Timestamp> for $zoned {

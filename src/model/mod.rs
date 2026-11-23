@@ -1,9 +1,10 @@
-//! Models: structs that are rows of a table, with typed columns and queries.
+//! Models, which are structs whose values are rows of a table, with typed columns and queries.
 //!
 //! Most of an application's work is reading and writing rows, such as users and their posts.
 //! [`#[model]`](model) makes a struct the model of a table. The struct gets a typed [`Column`]
-//! constant per field, queries that return the struct, creates and updates whose values the
-//! compiler checks against the columns' types, and relations that load related models.
+//! constant for each field and queries that return the struct. It also gets creates and updates
+//! whose values the compiler checks against the columns' types, and relations that load related
+//! models.
 //!
 //! ```no_run
 //! # async fn example() -> laravel::Result<()> {
@@ -28,10 +29,10 @@
 //! # Ok(()) }
 //! ```
 //!
-//! The [models guide](https://github.com/laravel/rust-framework/blob/1.x/docs/models.md) covers
-//! declaring, querying, and writing models, and the
-//! [relationships guide](https://github.com/laravel/rust-framework/blob/1.x/docs/model-relationships.md)
-//! covers relations.
+//! To learn how to declare, query, and write models, check out the
+//! [models guide](https://github.com/laravel/rust-framework/blob/1.x/docs/models.md). To learn
+//! about relations, check out the
+//! [relationships guide](https://github.com/laravel/rust-framework/blob/1.x/docs/model-relationships.md).
 
 mod route;
 mod users;
@@ -62,20 +63,23 @@ pub use laravel_database::model::{
     RelationQuery, Replica, Stamp, SyncChanges, Unique, UpdateValue, Updated, without_events,
 };
 
-/// Fill a model's columns from a struct's fields of the same names, for a create's or an update's
-/// `fill`, and `..input` in [`create!`] and [`update!`].
+/// Derives [`Fill`], which fills a model's columns from a struct's fields of the same names.
 ///
-/// `#[fills(User)]` names the model. It may also name a [`JoinRow`], such as `#[fills(Membership)]`,
-/// whose values `..input` fills in [`joined!`] and `fill` fills on its values builder. Each field fills the model's column of the same name, or the
-/// one that `#[fill(column = "..")]` names. A field marked `#[fill(skip)]` fills no column. A
-/// field with no such column, or with a type that can't fill the column, is a compile error. A
-/// `String` or [`Password`](crate::hash::Password) field fills a
-/// [`PasswordHash`](crate::hash::PasswordHash) column with its hash. A
-/// [`Sometimes`](crate::validation::Sometimes) field fills its column only when the request sent the field.
+/// A create's or an update's `fill` takes the struct, and so does `..input` in [`create!`] and
+/// [`update!`]. `#[fills(User)]` names the model. It may also name a [`JoinRow`], such as
+/// `#[fills(Membership)]`. Then `..input` fills the join row's values in [`joined!`], and `fill`
+/// fills them on the join row's values builder.
+///
+/// Each field fills the model's column of the same name, or the column that
+/// `#[fill(column = "..")]` names. A field marked `#[fill(skip)]` fills no column. A field with no
+/// matching column, or with a type that can't fill the column, is a compile error. A `String` or
+/// [`Password`](crate::hash::Password) field fills a [`PasswordHash`](crate::hash::PasswordHash)
+/// column with its hash. A [`Sometimes`](crate::validation::Sometimes) field fills its column only
+/// when the request sent the field.
 ///
 /// A reference to the struct fills the same columns with clones of the fields, so the struct stays
-/// usable, as in `..&input`. It implements `Fill` when the struct is `Sync` and every filled field is
-/// `Clone`.
+/// usable, as in `..&input`. The reference implements `Fill` when the struct is `Sync` and every
+/// filled field is `Clone`.
 ///
 /// ```no_run
 /// # use laravel::model::model;
@@ -106,8 +110,10 @@ pub use laravel_database::model::{
 /// ```
 pub use laravel_rust_model_macros::Fill;
 
-/// Create models with struct syntax. It returns the model's create builder, so `.quietly()`
-/// chains, and awaiting it inserts the row and returns the model.
+/// Creates models with struct syntax.
+///
+/// The macro returns the model's create builder, so you may chain `.quietly()`. Awaiting the
+/// builder inserts the row and returns the model.
 ///
 /// ```no_run
 /// # use laravel::model::{BelongsTo, Fill, HasMany, model};
@@ -140,14 +146,15 @@ pub use laravel_rust_model_macros::Fill;
 /// | `user: User { .. }` | `.user(..)`, which creates the user before the post |
 /// | `[Post { .. }, ..]` | [`CreateMany`], which returns a `Vec` |
 ///
-/// A create with related models runs in one transaction, and so does a list. Inside a
-/// transaction, it runs in a savepoint. To give a field the value of a struct literal, put the
-/// value in parentheses.
+/// A create with related models runs in one transaction, and so does a list of creates. Inside an
+/// existing transaction, the create runs in a savepoint. To give a field the value of a struct
+/// literal, put the value in parentheses.
 ///
 /// Leaving out a required column is a compile error, such as
-/// ``can't create a `Post` without `user` (or `user_id`) and `title` ``. If the model has `hooks`,
-/// the create goes through a relationship, or the fields end with `..input` or a bare `..`, the
-/// check runs when you await the create instead. The create then fails before it inserts the row.
+/// ``can't create a `Post` without `user` (or `user_id`) and `title` ``. The check runs when you
+/// await the create instead in these cases: the model has `hooks`, the create goes through a
+/// relationship, or the fields end with `..input` or a bare `..`. The create then fails before it
+/// inserts the row.
 ///
 /// ```compile_fail,E0080
 /// # use laravel::model::{BelongsTo, create, model};
@@ -159,7 +166,8 @@ pub use laravel_rust_model_macros::Fill;
 /// ```
 pub use laravel_rust_model_macros::create;
 
-/// Make a unit struct the factory of a model: the model's default row, for tests and seeders.
+/// Makes a unit struct the factory of a model, which builds the model's default row for tests and
+/// seeders.
 ///
 /// The struct's `definition` returns the row, usually as a [`create!`] literal, and its other
 /// methods are states. `#[factory(User)]` adds `User::factory()`, which returns the factory:
@@ -197,11 +205,15 @@ pub use laravel_rust_model_macros::create;
 /// ```
 ///
 /// The macro gives the struct [`Factory`]'s methods: `state`, `has`, `for_`, `recycle`,
-/// `after_creating`, `count`, and `create`. It implements [`IntoParent`], so a definition may give
-/// a `#[belongs_to]` field another factory, as in `user: User::factory()`, [`ForParent`], so
-/// `for_` takes it, and [`IntoChildren`], so `has` takes it.
+/// `after_creating`, `count`, and `create`. It also implements these traits for the factory:
 ///
-/// The compiler checks a factory's relations. `has` takes only factories of the relation's model:
+/// - [`IntoParent`], so a definition may give a `#[belongs_to]` field another factory, as in
+///   `user: User::factory()`.
+/// - [`ForParent`], so `for_` accepts the factory.
+/// - [`IntoChildren`], so `has` accepts the factory.
+///
+/// The compiler checks a factory's relations. `has` only accepts factories of the relation's
+/// model:
 ///
 /// ```compile_fail
 /// # use laravel::model::{Faker, HasMany, IntoCreate, create, factory, model};
@@ -215,7 +227,7 @@ pub use laravel_rust_model_macros::create;
 /// User::factory().has(User::posts, Tag::factory());
 /// ```
 ///
-/// `for_` takes only a `#[belongs_to]` relation:
+/// `for_` only accepts a `#[belongs_to]` relation:
 ///
 /// ```compile_fail
 /// # use laravel::model::{Faker, BelongsTo, HasMany, IntoCreate, create, factory, model};
@@ -228,7 +240,8 @@ pub use laravel_rust_model_macros::create;
 /// Post::factory().for_(Post::comments, Comment::factory());
 /// ```
 ///
-/// It takes a model or a factory, not a create, which would make one model for every `create`:
+/// `for_` accepts a model or a factory, but not a create, which would make one model for every
+/// `create`:
 ///
 /// ```compile_fail
 /// # use laravel::model::{Faker, BelongsTo, IntoCreate, create, factory, model};
@@ -241,7 +254,7 @@ pub use laravel_rust_model_macros::create;
 /// Post::factory().for_(Post::user, create!(User { name: "Taylor" }));
 /// ```
 ///
-/// Through a `#[has_one]` relation, `has` takes one factory, not `count` of one:
+/// Through a `#[has_one]` relation, `has` accepts one factory, but not `count` of one:
 ///
 /// ```compile_fail
 /// # use laravel::model::{Faker, BelongsTo, HasOne, IntoCreate, create, factory, model};
@@ -254,13 +267,13 @@ pub use laravel_rust_model_macros::create;
 /// User::factory().has(User::profile, Profile::factory().count(2));
 /// ```
 ///
-/// These checks read the related model's path as written. `#[model]` treats two paths as one
-/// model when one ends with the other, so `User` and `crate::models::User` are the same. When a
-/// model relates to two different models with one name, such as `Account` and
-/// `billing::Account`, write both paths in full, as `auth::Account` and `billing::Account`.
-/// Otherwise `for_` and `has` through the second relation fail to compile.
+/// These checks read the related model's path as written. `#[model]` treats two paths as the same
+/// model when one ends with the other, so `User` and `crate::models::User` match. When a model
+/// relates to two different models with the same name, such as `Account` and `billing::Account`,
+/// write both paths in full, as `auth::Account` and `billing::Account`. Otherwise, `for_` and
+/// `has` through the second relation fail to compile.
 ///
-/// A definition sets every column without a default, as any [`create!`] does:
+/// Like any [`create!`], a definition must set every column that has no default:
 ///
 /// ```compile_fail
 /// # use laravel::model::{Faker, IntoCreate, create, factory, model};
@@ -275,16 +288,17 @@ pub use laravel_rust_model_macros::create;
 /// }
 /// ```
 ///
-/// A factory runs inside the application, which holds the values that [`Faker::unique`] gave out
-/// and the hash of each password that the factory's definitions and states set. Every user that
-/// sets `password: "password"` shares one hash.
+/// A factory runs inside the application, which holds the values that [`Faker::unique`] has
+/// returned and the hash of each password that the factory's definitions and states set. Every
+/// user that sets `password: "password"` shares one hash.
 pub use laravel_rust_model_macros::factory;
 
-/// Make a struct of a join table's columns a [`JoinRow`]. Like [`#[model]`](model), it derives
-/// `Clone`, `Debug`, and serde's `Serialize`.
+/// Makes a struct of a join table's columns a [`JoinRow`].
+///
+/// Like [`#[model]`](model), the attribute derives `Clone`, `Debug`, and serde's `Serialize`.
 pub use laravel_rust_model_macros::join_row;
 
-/// Make a struct a model: a row of a table, with a typed column per field.
+/// Makes a struct a model, whose values are rows of a table, with a typed column for each field.
 ///
 /// ```no_run
 /// use laravel::model::model;
@@ -320,22 +334,24 @@ pub use laravel_rust_model_macros::join_row;
 /// | `#[belongs_to_many]` | A [`BelongsToMany`] field. Takes `table`, `parent_column`, and `related_column` |
 /// | `#[has_one_through(A::first, B::second)]`, `#[has_many_through(..)]` | A [`HasOneThrough`] or [`HasManyThrough`] field, which reaches its rows through the model's relation `first` and the intermediate model's relation `second`. `#[has_one_through]` takes `latest_of_many`, `oldest_of_many`, and `of_many` |
 ///
-/// `latest_of_many` and `oldest_of_many` make a relation that holds one model hold the related
-/// row with the largest or smallest key, or the largest or smallest value of the column they
-/// name, as in `latest_of_many = Order::placed_at`. `of_many(Order::price, max)` names the column
-/// and `max` or `min`. Ties go to the larger or smaller key, and rows whose column is `NULL`
-/// aren't picked. A condition on such a relation, in `has_where` or an eager load's `query`,
-/// applies to the row it picked.
+/// A relation that holds one model may pick one of many related rows. `latest_of_many` and
+/// `oldest_of_many` pick the row with the largest or smallest key, or with the largest or
+/// smallest value of the column they name, as in `latest_of_many = Order::placed_at`.
+/// `of_many(Order::price, max)` names the column and `max` or `min`. Ties go to the larger or
+/// smaller key, and rows whose column is NULL are never picked. A condition on such a relation,
+/// in `has_where` or an eager load's `query`, applies to the row it picked.
 ///
-/// Every relation attribute but `#[morph_to]` takes `filter`, a condition that every related row
-/// meets, as in `#[has_many(filter = !Post::published_at.is_null())]`. The relation's query,
+/// Every relation attribute except `#[morph_to]` accepts `filter`, a condition that every related
+/// row meets, as in `#[has_many(filter = !Post::published_at.is_null())]`. The relation's query,
 /// `with`, `with_count`, `has`, `has_where`, `doesnt_have_where`, nested route bindings, and
-/// through relations that name it read only the rows that meet it, and `latest_of_many` picks
-/// among them. A `#[belongs_to_many]` filter may name its join row's columns. A create through
-/// the relation sets the columns that the filter compares with `eq`, and a `#[belongs_to_many]`
-/// relation's `attach`, `sync`, and `toggle` set them on the join rows they insert. Its
-/// `detach`, `sync`, `toggle`, and `update_join_row` touch only the join rows of related models
-/// that meet the filter.
+/// through relations that name the relation only read the rows that meet the filter, and
+/// `latest_of_many` picks among those rows. A `#[belongs_to_many]` filter may name its join row's
+/// columns.
+///
+/// A create through the relation sets the columns that the filter compares with `eq`. A
+/// `#[belongs_to_many]` relation's `attach`, `sync`, and `toggle` set those columns on the join
+/// rows they insert. Its `detach`, `sync`, `toggle`, and `update_join_row` only touch the join
+/// rows of related models that meet the filter.
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
@@ -366,41 +382,47 @@ pub use laravel_rust_model_macros::join_row;
 /// ```
 ///
 /// A relation field isn't a column. Rows read from the database leave it unloaded, and `update`
-/// doesn't write it. For each relation field, the macro adds a method of the same name that
-/// starts a query of the related rows, such as `user.posts()`, and that names the relation as
-/// a value, such as `User::posts` in `with`. A loaded relation serializes under the field's
-/// name, such as `posts`, and a `with_count` count under the name with `_count` added, such as
-/// `posts_count`. An unloaded relation is left out. When the struct derives `Deserialize`, it
-/// reads both keys back, so the model has the same relations loaded and counted.
+/// doesn't write it. For each relation field, the macro adds a method of the same name. Calling
+/// the method starts a query of the related rows, such as `user.posts()`, and the method as a
+/// value names the relation, such as `User::posts` in `with`.
+///
+/// A loaded relation serializes under the field's name, such as `posts`. A `with_count` count
+/// serializes under the name with `_count` added, such as `posts_count`. An unloaded relation is
+/// left out. When the struct derives `Deserialize`, it reads both keys back, so the model has the
+/// same relations loaded and counted.
 ///
 /// The macro derives `Clone`, `Debug`, and serde's `Serialize`, so the struct doesn't derive them
-/// itself. Every column serializes, so mark the ones that must stay on the server
+/// itself. Every column serializes, so mark the columns that must stay on the server with
 /// `#[serde(skip)]`. Derive `Deserialize` when you read the model back, such as from a cache.
 ///
-/// The macro implements [`Model`], [`Hooks`] unless the model has `hooks`, [`FromRow`](crate::db::FromRow), and
-/// [`RouteModel`](crate::routing::RouteModel), and a handler can take the model as an argument.
-/// It adds a [`Column`] constant per field, such as `Person::slug`, and the methods `query`,
-/// `all`, `find`, `find_or_fail`, `find_many`, `first_where`, `create`, `destroy`,
-/// `first_or_create`, `update_or_create`, `upsert`, `update`, `increment`, `decrement`, `delete`,
-/// `delete_quietly`, `fresh`, `refresh`, `is`, `is_not`, `without_relations`, `replicate`, and
-/// `load`. A field can't take one of those names, or `fill` or `quietly`, which the builders below
-/// have. Give it
-/// another name, and keep the column's name with `#[column("..")]`.
+/// The macro implements [`Model`], [`FromRow`](crate::db::FromRow), and
+/// [`RouteModel`](crate::routing::RouteModel), so a handler can take the model as an argument. It
+/// also implements [`Hooks`] unless the model has `hooks`. It adds a [`Column`] constant for each
+/// field, such as `Person::slug`, and the methods `query`, `all`, `find`, `find_or_fail`,
+/// `find_many`, `first_where`, `create`, `destroy`, `first_or_create`, `update_or_create`,
+/// `upsert`, `update`, `increment`, `decrement`, `delete`, `delete_quietly`, `fresh`, `refresh`,
+/// `is`, `is_not`, `without_relations`, `replicate`, and `load`.
+///
+/// A field can't use one of those names, or `fill` or `quietly`, which the builders have. Give
+/// the field another name, and keep the column's name with `#[column("..")]`.
 ///
 /// `create` returns a create builder, such as `PersonCreate`, and `update` returns an update
-/// builder, such as `PersonUpdate`. Each has a setter per column, named after the field, and a
-/// setter per `#[belongs_to]` relation that takes the related model. A create builder also has a
-/// setter per `#[has_one]`, `#[has_many]`, and `#[belongs_to_many]` relation that takes create
-/// builders of the related model, which it creates after the row. [`create!`] and [`update!`]
-/// build them from struct syntax.
+/// builder, such as `PersonUpdate`. Each builder has a setter for each column, named after the
+/// field, and a setter for each `#[belongs_to]` relation that takes the related model. A create
+/// builder also has a setter for each `#[has_one]`, `#[has_many]`, and `#[belongs_to_many]`
+/// relation. That setter takes create builders of the related model, which the create runs after
+/// it inserts the row. [`create!`] and [`update!`] build these builders from struct syntax.
 ///
 /// `created_at` and `updated_at` fields of type `Timestamp` or `Option<Timestamp>` hold the times
-/// that creates and updates set. The times come from [`laravel::now`](crate::now), so time travel in
-/// a test moves them, and an update truncates them to the connection's
+/// that creates and updates set. The times come from [`laravel::now`](crate::now), so time travel
+/// in a test changes them. An update truncates them to the connection's
 /// [`time_precision`](crate::config::database::ConnectionConfig::time_precision), as the database
-/// stores them, so the model equals its fresh copy. A create or an update that sets a timestamp keeps that value. A model query's `update`,
-/// `increment`, and `decrement` set `updated_at` unless the values set it, and its `upsert` sets
-/// both timestamps on new rows and `updated_at` on updated rows. Its `insert` sets neither.
+/// stores them, so the model equals its fresh copy. A create or an update that sets a timestamp
+/// keeps that value.
+///
+/// A model query's `update`, `increment`, and `decrement` set `updated_at` unless the values set
+/// it. Its `upsert` sets both timestamps on new rows and `updated_at` on updated rows. Its
+/// `insert` sets neither.
 ///
 /// On MariaDB, a create needs version 10.5 or later.
 ///
@@ -408,9 +430,9 @@ pub use laravel_rust_model_macros::join_row;
 /// listener's error reaches the code that wrote the model, after the write. `quietly` on a create
 /// with related models mutes the events of every row it creates.
 ///
-/// A [`Queueable`](derive@crate::queue::Queueable) job, queued listener's event, or callback may
-/// hold a model, which the queue stores as its key. A queued listener may take [`Created`] and
-/// [`Updated`], but not [`Deleted`], because its row is gone:
+/// A [`Queueable`](derive@crate::queue::Queueable) job, a queued listener's event, or a callback
+/// may hold a model, which the queue stores as its key. A queued listener may take [`Created`]
+/// and [`Updated`], but not [`Deleted`], because the row no longer exists:
 ///
 /// ```compile_fail
 /// # use laravel::model::{Deleted, model};
@@ -422,8 +444,8 @@ pub use laravel_rust_model_macros::join_row;
 /// ```
 pub use laravel_rust_model_macros::model;
 
-/// Declare the models that a `#[morph_to]` relation may hold, as an enum with one variant per
-/// model, such as the posts and videos a comment belongs to.
+/// Declares the models that a `#[morph_to]` relation may hold, as an enum with one variant for
+/// each model, such as the posts and videos that a comment belongs to.
 ///
 /// ```no_run
 /// use laravel::model::{MorphMany, MorphTo, MorphType, model, morph};
@@ -459,15 +481,15 @@ pub use laravel_rust_model_macros::model;
 /// }
 /// ```
 ///
-/// The enum is the relation's morph map. Its type column stores each model's morph name, such as
-/// `post` for `Post`, which is the struct's name in snake case unless `#[model(morph = "..")]`
-/// gives another. Every variant's model has the same key type, and two of them can't share a
-/// morph name.
+/// The enum is the relation's morph map. The relation's type column stores each model's morph
+/// name, such as `post` for `Post`. The name defaults to the struct's name in snake case, and
+/// `#[model(morph = "..")]` sets a different one. Every variant's model must have the same key
+/// type, and no two variants may share a morph name.
 ///
 /// Like `#[model]`, the attribute derives `Clone`, `Debug`, and serde's `Serialize`. A value
 /// serializes as the model it holds, with no tag, because the row's type column says which model
-/// it is. A model that derives `Deserialize` needs its `#[morph_to]` enum to derive it too, which
-/// reads each value as the first variant whose model it matches.
+/// it is. When a model derives `Deserialize`, its `#[morph_to]` enum must derive it too. The enum
+/// reads each value as the first variant whose model matches it.
 ///
 /// ```compile_fail
 /// # use laravel::model::{model, morph};
@@ -481,9 +503,11 @@ pub use laravel_rust_model_macros::model;
 /// ```
 pub use laravel_rust_model_macros::morph;
 
-/// Write a row of a model for its `insert` and `upsert`, with the fields of [`create!`]: the
-/// columns, `user: &user` for a `#[belongs_to]` parent that exists, and `..input` to fill from a
-/// [`Fill`] struct. A list, `row!([Post { .. }, ..])`, returns an array of rows.
+/// Writes a row of a model for its `insert` and `upsert`.
+///
+/// The macro accepts the fields of [`create!`]: the columns, `user: &user` for an existing
+/// `#[belongs_to]` parent, and `..input` to fill from a [`Fill`] struct. A list,
+/// `row!([Post { .. }, ..])`, returns an array of rows.
 ///
 /// ```no_run
 /// # use laravel::model::{BelongsTo, model};
@@ -498,14 +522,19 @@ pub use laravel_rust_model_macros::morph;
 /// ]))
 /// .await?;
 ///
-/// Post::upsert([row!(Post { slug: "hello", title: "Hello, world", user: &user })], [Post::slug], [Post::title]).await?;
+/// Post::upsert(
+///     [row!(Post { slug: "hello", title: "Hello, world", user: &user })],
+///     [Post::slug],
+///     [Post::title],
+/// )
+/// .await?;
 /// # Ok(()) }
 /// ```
 ///
-/// `insert` and `upsert` run no hooks and create no related models, so they take no `create!`, and
-/// a related model's struct literal in `row!` is a compile error. Leaving out a required column is
-/// a compile error too, unless the fields end with `..input`. A fill struct's row is checked before
-/// the statement runs.
+/// `insert` and `upsert` run no hooks and create no related models, so they don't accept
+/// `create!`, and a related model's struct literal in `row!` is a compile error. Leaving out a
+/// required column is also a compile error, unless the fields end with `..input`. The method
+/// checks a fill struct's row before the statement runs.
 ///
 /// ```compile_fail
 /// # use laravel::model::{create, model};
@@ -533,8 +562,10 @@ pub use laravel_rust_model_macros::morph;
 /// ```
 pub use laravel_rust_model_macros::row;
 
-/// Update a model, or the rows of a model query, with struct syntax. For a model, it returns the
-/// model's update builder, so `.quietly()` chains, and awaiting it writes the columns that changed.
+/// Updates a model, or the rows of a model query, with struct syntax.
+///
+/// For a model, the macro returns the model's update builder, so you may chain `.quietly()`.
+/// Awaiting the builder writes the columns that changed.
 ///
 /// ```no_run
 /// # use laravel::model::{Fill, model};
@@ -550,17 +581,18 @@ pub use laravel_rust_model_macros::row;
 /// # Ok(()) }
 /// ```
 ///
-/// `title: "New title"` is `.title("New title")`, and `..input` is `.fill(input)`, before the
-/// other fields. `..&input` is `.fill(&input)`, which leaves `input` usable. `views += 1` and
+/// `title: "New title"` calls `.title("New title")`, and `..input` calls `.fill(input)` before the
+/// other fields. `..&input` calls `.fill(&input)`, which leaves `input` usable. `views += 1` and
 /// `views -= 1` add and subtract in the database, as `views = views + 1`, like `increment` and
 /// `decrement`.
 ///
-/// After the update, the model holds the new values. If the write fails, it keeps them, and
-/// `refresh` reloads its row.
+/// After the update, the model holds the new values. If the write fails, the model keeps them,
+/// and `refresh` reloads its row.
 ///
-/// A model query in place of the model updates every row it matches, without loading the rows,
-/// and returns how many changed. The fields work as they do for a model, and the update also sets
-/// `updated_at`. It runs no hooks and dispatches no events:
+/// When you pass a model query instead of a model, the macro updates every row the query matches
+/// without loading the rows, and returns the number of rows it changed. The fields work the same
+/// way as for a model, and the update also sets `updated_at`. It runs no hooks and dispatches no
+/// events:
 ///
 /// ```no_run
 /// # use laravel::model::{BelongsTo, HasMany, model};
@@ -578,7 +610,7 @@ pub use laravel_rust_model_macros::row;
 /// # Ok(()) }
 /// ```
 ///
-/// A misspelled column or a value of the wrong type fails to compile, as it does for a model:
+/// As with a model, a misspelled column or a value of the wrong type fails to compile:
 ///
 /// ```compile_fail
 /// # use laravel::model::{model, update};
