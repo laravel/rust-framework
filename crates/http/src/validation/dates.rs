@@ -161,7 +161,7 @@ pub(super) fn compare(
     })
 }
 
-/// Compare a date, or a timestamp's date in UTC, with today's date in UTC.
+/// Compares a date, or a timestamp's date in UTC, with today's date in UTC.
 pub(super) fn against_today(field: &Field<'_>, rule: &'static str, expected: fn(Ordering) -> bool) -> Option<Message> {
     let date = match Temporal::parse(field.value) {
         Some(Temporal::Calendar(date)) => date,

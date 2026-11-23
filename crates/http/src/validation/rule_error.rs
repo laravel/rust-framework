@@ -1,26 +1,27 @@
 /// The error a custom rule returns: a rejected field, or a check that couldn't run.
 ///
-/// Return [`RuleError::invalid`] or [`Field::reject`](super::Field::reject) for invalid input.
+/// To reject invalid input, return [`RuleError::invalid`] or [`Field::reject`](super::Field::reject).
 /// Propagate service and I/O errors with `?`, including [`laravel::Result`](crate::Result) failures
-/// from the database or cache. Those errors abort validation and reach the application's exception
+/// from the database or cache. Those errors stop validation and reach the application's exception
 /// handler with their original status, headers, and location.
 ///
 /// ```
 /// use laravel::validation::{Field, RuleError, ValidationRule};
-/// struct Allowed;
-/// impl ValidationRule for Allowed {
+///
+/// struct NotReserved;
+///
+/// impl ValidationRule for NotReserved {
 ///     async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
-///         if field.value.and_then(|value| value.as_str()) == Some("allowed") {
-///             Ok(())
-///         } else {
-///             Err(RuleError::invalid("This value is unavailable."))
+///         match field.value.and_then(|value| value.as_str()) {
+///             Some("admin" | "root") => Err(RuleError::invalid("This username is reserved.")),
+///             _ => Ok(()),
 ///         }
 ///     }
 /// }
 /// ```
 #[derive(Debug)]
 pub enum RuleError {
-    /// The field is invalid, with the message to show for it.
+    /// The field is invalid. The string is the message to show for the field.
     Invalid(String),
     /// The check couldn't run, such as when the database is unavailable.
     Failed(crate::Error),
@@ -34,8 +35,8 @@ impl RuleError {
     }
 }
 
-/// Anything `?` converts into [`laravel::Error`](crate::Error): any error type,
-/// `anyhow::Error`, and `laravel::Error` itself.
+/// Converts any error that [`laravel::Error`](crate::Error) converts from into
+/// [`RuleError::Failed`], so `?` works on I/O errors, `anyhow::Error`, and `laravel::Error`.
 impl<E> From<E> for RuleError
 where
     crate::Error: From<E>,

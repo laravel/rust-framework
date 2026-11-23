@@ -5,9 +5,9 @@ use super::InvalidInput;
 /// The error from validating input: field errors, or a failure that stopped validation.
 ///
 /// [`Request::validate`](crate::http::Request::validate) and [`Rules::validate`](super::Rules::validate)
-/// return it, so a handler can match the field errors without downcasting. Propagating it with `?`
-/// from a handler that returns [`laravel::Result`](crate::Result) sends the usual validation or
-/// error response.
+/// return this error, so a handler can match the field errors without downcasting. When a handler
+/// that returns [`laravel::Result`](crate::Result) propagates it with `?`, the response is the usual
+/// validation response for field errors, or the usual error response for a failure.
 ///
 /// ```no_run
 /// use laravel::prelude::*;
@@ -32,15 +32,16 @@ use super::InvalidInput;
 ///         }
 ///         Err(ValidationError::Failed(error)) => return Err(error),
 ///     };
+///
 ///     Ok(Response::new(format!("Hello, {}", input.name)))
 /// }
 /// ```
 #[derive(Debug)]
 pub enum ValidationError {
-    /// Field errors, including decoding failures.
+    /// One or more fields failed their rules or didn't decode into the field's type.
     Invalid(InvalidInput),
-    /// Validation stopped: `authorize` returned `false`, which is a `403`, or a check couldn't run,
-    /// such as when the database is unavailable.
+    /// Validation stopped before it finished. This holds a `403` when `authorize` returns `false`,
+    /// or the error of a check that couldn't run, such as when the database is unavailable.
     Failed(crate::Error),
 }
 

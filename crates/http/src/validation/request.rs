@@ -9,8 +9,8 @@ use crate::http::Request;
 use crate::http::upload::Files;
 
 impl Request {
-    /// An input value, deserialized into a type, such as a date, an enum, a float, or a list.
-    /// It's `None` when the input is missing, `null`, or an empty string.
+    /// Returns one input value, deserialized into a type such as a date, an enum, a float, or a
+    /// list. Returns `None` when the input is missing, `null`, or an empty string.
     ///
     /// ```no_run
     /// # async fn search(request: laravel::http::Request) -> laravel::Result<()> {
@@ -19,19 +19,19 @@ impl Request {
     /// enum Status { Active, Archived }
     ///
     /// let status: Option<Status> = request.get("status")?;
-    /// let price: f64 = request.get("max_price")?.unwrap_or(100.0);
+    /// let max_price: f64 = request.get("max_price")?.unwrap_or(100.0);
     /// # Ok(())
     /// # }
     /// ```
     ///
-    /// Forms and query strings send every value as text, so numbers and
-    /// booleans are read from it: `?max_price=9.99` is an `f64`. Numbers must fit the requested
-    /// type, and floats must be finite.
+    /// Forms and query strings send every value as text, so numbers and booleans are parsed from
+    /// the text. For example, `?max_price=9.99` reads as an `f64`. A number must fit the requested
+    /// type, and a float must be finite.
     ///
     /// # Errors
     ///
-    /// Fails with a `422` naming the field when the value doesn't fit the type, as
-    /// [`parse`](Self::parse) does.
+    /// Like [`parse`](Self::parse), returns a `422` error that names the field when the value
+    /// doesn't fit the type.
     pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<Option<T>> {
         let Some(value) = self
             .input(path)
@@ -46,9 +46,9 @@ impl Request {
             .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
     }
 
-    /// The body as JSON, deserialized into a type, whatever its shape: an
-    /// object, a list such as a batch of items, or a single value. Input
-    /// only holds objects, so this is how a handler reads the others.
+    /// Returns the JSON body deserialized into a type, whatever its shape: an object, a list such
+    /// as a batch of items, or a single value. Request input holds only objects, so a handler
+    /// reads a list or a single value with this method.
     ///
     /// ```no_run
     /// # #[derive(serde::Deserialize)] struct Item { sku: String }
@@ -60,37 +60,43 @@ impl Request {
     ///
     /// # Errors
     ///
-    /// Fails with a `400` when the body isn't JSON or is a multipart form, and with a `422`
-    /// naming the field when it doesn't fit the type, as [`parse`](Self::parse) does. Fails with
-    /// a `500` in middleware that hasn't read the body with [`load_input`](Self::load_input).
+    /// Returns a `400` error when the body isn't JSON or is a multipart form. Like
+    /// [`parse`](Self::parse), returns a `422` error that names the field when the body doesn't fit
+    /// the type. In middleware that hasn't read the body with [`load_input`](Self::load_input),
+    /// returns a `500` error.
     pub fn json<T: DeserializeOwned>(&self) -> Result<T> {
         typed::deserialize(&self.json_body()?, &[])
             .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
     }
 
-    /// Decode and validate input with the rules declared on `T`.
+    /// Decodes and validates the request's input with the rules declared on `T`.
     ///
-    /// First, `T`'s [`authorize`](ValidatesRequest::authorize) runs. Then validation
-    /// uses the rules that `T`'s [`rules`](ValidatesRequest::rules) returns. Both rule
-    /// and decoding errors are collected, even when another field prevents the type from being
+    /// First, `T`'s [`authorize`](ValidatesRequest::authorize) runs. Then validation uses the
+    /// rules that `T`'s [`rules`](ValidatesRequest::rules) returns. The error lists both rule
+    /// errors and decoding errors, even when one field's error prevents the type from being
     /// constructed.
     ///
     /// # Errors
     ///
-    /// Fails with [`ValidationError::Invalid`](ValidationError::Invalid) when
-    /// fields don't pass. As a response, it's a `422` for JSON and API requests, and for browser
-    /// requests with a session, a redirect back with the errors and old input, without passwords.
-    /// Fails with [`ValidationError::Failed`](ValidationError::Failed) holding
-    /// a `403` when `authorize` returns `false`, or the error of `authorize`, `rules`, or an async
-    /// rule that couldn't run. Match `Invalid` to render the form yourself, or use `?` for the
+    /// Returns [`ValidationError::Invalid`] when fields don't pass. As a response, that error is a
+    /// `422` for JSON and API requests. A browser request with a session gets a redirect back with
+    /// the errors and old input, without passwords.
+    ///
+    /// Returns [`ValidationError::Failed`] with a `403` when `authorize` returns `false`. It also
+    /// returns `Failed` with the error of `authorize`, `rules`, or an async rule that couldn't run.
+    /// Match `Invalid` to render the form yourself, or propagate the error with `?` for the
     /// standard responses.
     ///
     /// ```no_run
     /// # async fn store(request: laravel::http::Request) -> laravel::Result<()> {
     /// #[derive(serde::Deserialize, laravel::validation::Validate)]
     /// #[validate(anyone)]
-    /// struct Input { #[validate(bail, required)] name: String }
-    /// let input: Input = request.validate().await?;
+    /// struct StorePost {
+    ///     #[validate(bail, required, max_length = 255)]
+    ///     title: String,
+    /// }
+    ///
+    /// let post: StorePost = request.validate().await?;
     /// # Ok(())
     /// # }
     /// ```
@@ -100,13 +106,16 @@ impl Request {
         self.validate_with(|rules| rules)
     }
 
-    /// Decode and validate input with the rules declared on `T`, plus rules the handler adds, for
-    /// a rule that needs a value only the handler has. The closure receives `T`'s rules and
-    /// returns them. Added rules run after the field's declared rules.
+    /// Decodes and validates input with the rules declared on `T`, plus rules that the handler
+    /// adds.
+    ///
+    /// Use this when a rule needs a value that only the handler has, such as the ID of the record
+    /// being updated. The closure receives `T`'s rules and returns the rules to validate with. Added
+    /// rules run after the field's declared rules.
     ///
     /// # Errors
     ///
-    /// Fails as [`validate`](Self::validate) does, with the same responses.
+    /// Returns the same errors as [`validate`](Self::validate), with the same responses.
     ///
     /// ```no_run
     /// # #[cfg(feature = "database")]
@@ -170,9 +179,10 @@ impl Request {
         }
     }
 
-    /// Deserialize all input into a type. Forms send every value as text,
-    /// so numbers and booleans are read from it: `age=42` is a `u32`, and a
-    /// checkbox's `on` is `true`.
+    /// Deserializes all of the request's input into a type.
+    ///
+    /// Forms send every value as text, so numbers and booleans are parsed from the text. For
+    /// example, `age=42` reads as a `u32`, and a checked checkbox's `on` reads as `true`.
     ///
     /// Nested fields such as `address[city]` or `items[0][sku]` deserialize into nested structs
     /// and lists. A list holds its entries in index order, even when the form sends `items[1]`
@@ -180,10 +190,10 @@ impl Request {
     ///
     /// # Errors
     ///
-    /// Fails with [`InvalidInput`](InvalidInput), a `422 Unprocessable
-    /// Content`, naming each field that doesn't match the type: a missing
-    /// `email` is "The email field is required." The error names at most 1,000 fields. In input
-    /// of more than about a thousand values, it names only the first missing fields.
+    /// Returns an [`InvalidInput`] error, a `422 Unprocessable Content`, that names each field
+    /// that doesn't match the type. For example, a missing `email` field gets the message "The
+    /// email field is required." The error names at most 1,000 fields. For input of more than
+    /// about a thousand values, it names only the first missing fields.
     pub fn parse<T: DeserializeOwned>(&self) -> Result<T> {
         typed::deserialize_input(self.all()).map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
     }

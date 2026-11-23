@@ -18,17 +18,18 @@ const MAX_FAILED_FIELDS: usize = 1_000;
 
 /// Field errors for invalid input, with messages keyed by field path, such as `user.email`.
 ///
-/// As a response, it's a `422 Unprocessable Content`. A JSON request receives this body:
+/// As a response, `InvalidInput` is a `422 Unprocessable Content`. A JSON request receives this
+/// body:
 ///
 /// ```json
 /// { "message": "The email field is required.", "errors": { "email": ["The email field is required."] } }
 /// ```
 ///
-/// A browser request with a session is redirected back with the errors and old input instead,
-/// whichever code created the `InvalidInput`. [`Request::parse`](crate::http::Request::parse)
-/// returns one naming each field that doesn't fit the type, and
-/// [`Request::validate`](crate::http::Request::validate) adds the errors from declared rules.
-/// Serializing it writes only the messages by field.
+/// A browser request with a session gets a redirect back with the errors and old input instead,
+/// no matter which code created the `InvalidInput`. [`Request::parse`](crate::http::Request::parse)
+/// returns an `InvalidInput` that names each field that doesn't fit the type, and
+/// [`Request::validate`](crate::http::Request::validate) adds the errors from the declared rules.
+/// Serializing an `InvalidInput` writes only the messages, keyed by field.
 ///
 /// ```
 /// use laravel::validation::InvalidInput;
@@ -37,9 +38,9 @@ const MAX_FAILED_FIELDS: usize = 1_000;
 /// assert_eq!(errors.errors()["email"], ["This email address is already taken."]);
 /// ```
 ///
-/// The errors belong to the page's `default` form unless you name another with
-/// [`for_form`](Self::for_form), so a page with several forms can show each
-/// form's errors on their own.
+/// The errors belong to the page's `default` form unless you name another form with
+/// [`for_form`](Self::for_form). A page with several forms uses this to show each form's errors
+/// next to that form.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Status)]
 #[serde(transparent)]
 #[status(422)]
@@ -69,7 +70,8 @@ impl InvalidInput {
         Self::default()
     }
 
-    /// Adds a message for a field and returns the errors. A field may have several messages.
+    /// Adds a message for a field and returns the errors, for building them in one expression. A
+    /// field may have several messages.
     #[must_use]
     pub fn with(mut self, field: impl Into<String>, message: impl Into<String>) -> Self {
         self.add(field, message);
@@ -100,12 +102,17 @@ impl InvalidInput {
     }
 
     /// Names the form the errors belong to, for a page with several forms.
-    /// Views read them with `error("email", form="login")`. JSON responses don't name the form.
+    ///
+    /// Views read a named form's errors with `error("email", form="login")`. JSON responses don't
+    /// include the form's name.
     ///
     /// ```
     /// use laravel::validation::InvalidInput;
     ///
-    /// let errors = InvalidInput::new().with("email", "These credentials do not match our records.").for_form("login");
+    /// let errors = InvalidInput::new()
+    ///     .with("email", "These credentials do not match our records.")
+    ///     .for_form("login");
+    ///
     /// assert_eq!(errors.form(), "login");
     /// ```
     #[must_use]
@@ -114,7 +121,8 @@ impl InvalidInput {
         self
     }
 
-    /// Returns the form the errors belong to: `default`, unless named with [`for_form`](Self::for_form).
+    /// Returns the name of the form the errors belong to. It's `default` unless
+    /// [`for_form`](Self::for_form) named another form.
     #[must_use]
     pub fn form(&self) -> &str {
         &self.form
@@ -171,12 +179,11 @@ pub(crate) fn render(error: &Error, request: &Request, status: StatusCode) -> Op
 
 /// Returns an [`InvalidInput`] error from the current function, built from `field => message` pairs.
 ///
-/// It expands to `return Err(errors.into())`, so the function's error type must convert from
-/// `InvalidInput`, as [`laravel::Error`](crate::Error) does.
+/// The macro expands to `return Err(errors.into())`, so the function's error type must convert
+/// from `InvalidInput`, as [`laravel::Error`](crate::Error) does.
 ///
-/// A field is a name, or a quoted path such as `"items.0.quantity"`. A list
-/// of messages, or the same field more than once, gives a field several
-/// messages, in order.
+/// Write each field as a name, or as a quoted path such as `"items.0.quantity"`. To give a field
+/// several messages, pass a list of messages or repeat the field. The messages keep their order.
 ///
 /// ```
 /// use laravel::validation::invalid;
@@ -194,14 +201,17 @@ pub(crate) fn render(error: &Error, request: &Request, status: StatusCode) -> Op
 /// }
 ///
 /// let error = check(true).unwrap_err();
-/// let errors = error.downcast_ref::<laravel::validation::InvalidInput>().unwrap().errors();
+/// let errors = error
+///     .downcast_ref::<laravel::validation::InvalidInput>()
+///     .unwrap()
+///     .errors();
 ///
 /// assert_eq!(errors["password"].len(), 2);
 /// assert_eq!(errors["items.0.quantity"], ["Only 3 are left in stock."]);
 /// ```
 ///
-/// To decide after collecting errors, build an [`InvalidInput`] with
-/// [`add`](InvalidInput::add) and return it when it isn't empty.
+/// To check several conditions before you decide, collect the errors in an [`InvalidInput`] with
+/// [`add`](InvalidInput::add), and return it when it isn't empty.
 #[macro_export]
 #[doc(hidden)]
 macro_rules! __invalid {
