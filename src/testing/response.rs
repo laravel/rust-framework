@@ -28,7 +28,8 @@ const SUMMARY_LENGTH: usize = 2000;
 /// The session key that holds the input flashed for the next page.
 const OLD_INPUT: &str = "_old_input";
 
-/// Methods that each assert one status code, with the doc comment's first line as their summary.
+/// Define methods that each assert one status code, with the given doc comment as each method's
+/// summary.
 macro_rules! status_assertions {
     ($($(#[$doc:meta])* $name:ident => $status:literal;)*) => {
         $(
@@ -47,8 +48,9 @@ macro_rules! status_assertions {
 
 /// The application's response to a [`TestRequest`](super::TestRequest), with assertions.
 ///
-/// Each assertion returns the response, so assertions chain. Assertions borrow the response, so
-/// bind it to read its body or send its cookies afterward:
+/// Each assertion returns the response, so assertions chain. Because assertions borrow the
+/// response, you may bind it to a variable and still read its body or send its cookies
+/// afterward:
 ///
 /// ```no_run
 /// use laravel::testing::MakesHttpRequests;
@@ -64,14 +66,16 @@ macro_rules! status_assertions {
 ///
 /// # Panics
 ///
-/// Dropping a response whose body failed part way, as an erroring stream does, panics unless
-/// the test asserted the failure with [`assert_body_failed`](Self::assert_body_failed).
+/// Dropping a response whose body failed part way through, as a stream that returns an error
+/// does, panics unless the test asserted the failure with
+/// [`assert_body_failed`](Self::assert_body_failed).
 #[derive(Debug)]
 pub struct TestResponse {
     pub(super) application: Application,
     pub(super) root: String,
     pub(super) path: String,
-    /// The request's `Referer`, the page [`assert_redirect_back`](Self::assert_redirect_back) expects.
+    /// The request's `Referer`, which is the page that
+    /// [`assert_redirect_back`](Self::assert_redirect_back) expects.
     pub(super) referer: Option<String>,
     pub(super) status: StatusCode,
     pub(super) headers: HeaderMap,
@@ -85,30 +89,34 @@ pub struct TestResponse {
     pub(super) earlier_cookies: Vec<cookie::Cookie<'static>>,
     pub(super) received_at: SystemTime,
     pub(super) requested_at: &'static Location<'static>,
-    /// The request as it was sent, to [reload](crate::inertia::AssertablePage::reload) an Inertia page.
+    /// The request as it was sent, so an Inertia page can
+    /// [reload](crate::inertia::AssertablePage::reload) itself.
     #[cfg(feature = "inertia")]
     pub(super) request: super::TestRequest,
 }
 
 impl TestResponse {
-    /// The status code.
+    /// The response's status code.
     pub const fn status(&self) -> StatusCode {
         self.status
     }
 
-    /// The headers.
+    /// The response's headers.
     pub const fn headers(&self) -> &HeaderMap {
         &self.headers
     }
 
-    /// A header's value, or `None` when the header is missing or its value isn't visible ASCII.
+    /// A header's value, or `None` when the header is missing or its value isn't visible ASCII
+    /// text.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|value| value.to_str().ok())
     }
 
-    /// The value the application gave a cookie the response sets, decrypted if it's encrypted,
-    /// so you can send it back with [`TestRequest::cookie`](super::TestRequest::cookie). `None`
-    /// when the response doesn't set the cookie.
+    /// The value of a cookie that the response sets, as the application gave it.
+    ///
+    /// An encrypted cookie's value is decrypted, so you can send it back with
+    /// [`TestRequest::cookie`](super::TestRequest::cookie). Returns `None` when the response
+    /// doesn't set the cookie.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -153,8 +161,9 @@ impl TestResponse {
         expires.is_some_and(|expires| expires < OffsetDateTime::from(time))
     }
 
-    /// Assert the value of a cookie the response sets, as the application
-    /// gave it, decrypted if it's encrypted.
+    /// Assert the value of a cookie that the response sets, as the application gave it.
+    ///
+    /// The assertion decrypts an encrypted cookie before it compares the value.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -210,7 +219,7 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the response sets a cookie, with any value, and doesn't remove it.
+    /// Assert that the response sets a cookie to any value, and doesn't remove it.
     ///
     /// # Panics
     ///
@@ -231,8 +240,11 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the response doesn't set a cookie. A response that removes the cookie sets
-    /// it, so use [`assert_cookie_expired`](Self::assert_cookie_expired) for that.
+    /// Assert that the response doesn't set a cookie.
+    ///
+    /// Removing a cookie also sets it, with an expired date, so this assertion fails for a
+    /// response that removes the cookie. To check a removal, use
+    /// [`assert_cookie_expired`](Self::assert_cookie_expired).
     ///
     /// # Panics
     ///
@@ -259,12 +271,12 @@ impl TestResponse {
         decrypted.unwrap_or_else(|| cookie.value().to_owned())
     }
 
-    /// The body, as text, with invalid UTF-8 replaced by `�`.
+    /// The response's body as text, with invalid UTF-8 replaced by `�`.
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
     }
 
-    /// The body, as JSON.
+    /// The response's body as JSON.
     ///
     /// # Panics
     ///
@@ -362,7 +374,7 @@ impl TestResponse {
         self
     }
 
-    /// Assert a successful status, meaning any `2xx`.
+    /// Assert a successful status, which is any `2xx` status.
     ///
     /// # Panics
     ///
@@ -372,7 +384,7 @@ impl TestResponse {
         self.assert_status_class(self.status.is_success(), "a successful")
     }
 
-    /// Assert a client error, meaning any `4xx`.
+    /// Assert a client error, which is any `4xx` status.
     ///
     /// # Panics
     ///
@@ -382,7 +394,9 @@ impl TestResponse {
         self.assert_status_class(self.status.is_client_error(), "a client error")
     }
 
-    /// Assert a server error, meaning any `5xx`. For a `500` only, use
+    /// Assert a server error, which is any `5xx` status.
+    ///
+    /// To assert only a `500`, use
     /// [`assert_internal_server_error`](Self::assert_internal_server_error).
     ///
     /// # Panics
@@ -404,7 +418,7 @@ impl TestResponse {
         self
     }
 
-    /// Assert a redirect, meaning a `3xx` status with a `location` header.
+    /// Assert a redirect, which is a `3xx` status with a `location` header.
     ///
     /// # Panics
     ///
@@ -420,10 +434,11 @@ impl TestResponse {
         self
     }
 
-    /// Assert a redirect to the given path or URL. A path resolves against the
-    /// request's own scheme and host, as the application saw them, so a
-    /// redirect elsewhere doesn't match it. URLs match however they're
-    /// written, so a redirect to `http://localhost` is a redirect to `/`.
+    /// Assert a redirect to the given path or URL.
+    ///
+    /// A path resolves against the request's scheme and host, as the application saw them, so a
+    /// redirect to another host doesn't match it. URLs match however they're written, so a
+    /// redirect to `http://localhost` matches `/` when the request went to `localhost`.
     ///
     /// # Panics
     ///
@@ -446,8 +461,10 @@ impl TestResponse {
         self
     }
 
-    /// Assert a redirect to the URL of the route a handler handles, filled in with `parameters`.
-    /// The URLs compare as in [`assert_redirect_to`](Self::assert_redirect_to).
+    /// Assert a redirect to the URL of the route that `handler` handles, filled in with
+    /// `parameters`.
+    ///
+    /// The URLs compare as they do in [`assert_redirect_to`](Self::assert_redirect_to).
     ///
     /// # Panics
     ///
@@ -492,8 +509,10 @@ impl TestResponse {
     }
 
     /// Assert a redirect back to the page the request came from, as
-    /// [`Redirect::back`](crate::http::Redirect::back) gives. Send the request
-    /// [`from`](super::TestRequest::from) that page, so the test knows it.
+    /// [`Redirect::back`](crate::http::Redirect::back) returns.
+    ///
+    /// Send the request [`from`](super::TestRequest::from) that page, so the assertion knows
+    /// which page to expect.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -522,9 +541,9 @@ impl TestResponse {
         self.assert_redirect_to(previous)
     }
 
-    /// Assert a redirect back, as [`assert_redirect_back`](Self::assert_redirect_back) does, with
+    /// Assert a redirect back, as [`assert_redirect_back`](Self::assert_redirect_back) does, and
     /// a validation error in the session for each field, as
-    /// [`assert_invalid`](Self::assert_invalid) checks them.
+    /// [`assert_invalid`](Self::assert_invalid) does.
     ///
     /// # Panics
     ///
@@ -534,8 +553,8 @@ impl TestResponse {
         self.assert_redirect_back().assert_invalid(fields)
     }
 
-    /// Assert a redirect back, as [`assert_redirect_back`](Self::assert_redirect_back) does,
-    /// without any validation errors.
+    /// Assert a redirect back, as [`assert_redirect_back`](Self::assert_redirect_back) does, with
+    /// no validation errors in the session.
     ///
     /// # Panics
     ///
@@ -545,10 +564,12 @@ impl TestResponse {
         self.assert_redirect_back().assert_valid(&[])
     }
 
-    /// Assert a redirect to a [signed URL](crate::url::signed_route) of the route a handler
-    /// handles, filled in with `parameters`. The signature must be valid and, for a
-    /// [temporary](crate::url::temporary_signed_route) URL, unexpired. The URLs compare as in
-    /// [`assert_redirect_to`](Self::assert_redirect_to), without the `expires` and `signature`
+    /// Assert a redirect to a [signed URL](crate::url::signed_route) of the route that `handler`
+    /// handles, filled in with `parameters`.
+    ///
+    /// The signature must be valid. A [temporary](crate::url::temporary_signed_route) URL must
+    /// also be unexpired. The URLs compare as they do in
+    /// [`assert_redirect_to`](Self::assert_redirect_to), ignoring the `expires` and `signature`
     /// parameters.
     ///
     /// # Panics
@@ -646,7 +667,7 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the response has a header, with any value.
+    /// Assert that the response has a header with any value.
     ///
     /// # Panics
     ///
@@ -679,8 +700,9 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the response is a download, as [`File::download`](crate::http::File::download)
-    /// and [`Download`](crate::http::Download) send, of a file with this name.
+    /// Assert that the response is a download of a file with this name, as
+    /// [`File::download`](crate::http::File::download) and [`Download`](crate::http::Download)
+    /// send.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -710,10 +732,11 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the body contains the text, either escaped for HTML, as a
-    /// view prints a value, or as written, as in a template's own text. For
-    /// example, `assert_see("O'Reilly")` matches both `O&#039;Reilly` and `O'Reilly`. Use
-    /// [`assert_see_html`](Self::assert_see_html) to match markup exactly.
+    /// Assert that the body contains the text.
+    ///
+    /// The text matches either escaped for HTML, as a view prints a value, or as written, as in a
+    /// template's own text. For example, `assert_see("O'Reilly")` matches both `O&#039;Reilly` and
+    /// `O'Reilly`. To match markup exactly, use [`assert_see_html`](Self::assert_see_html).
     ///
     /// # Panics
     ///
@@ -743,9 +766,10 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the body contains the texts in the given order, such as
-    /// a list sorted by date. Each text matches escaped or as written, as with
-    /// [`assert_see`](Self::assert_see).
+    /// Assert that the body contains the texts in the given order, such as the items of a list
+    /// sorted by date.
+    ///
+    /// Each text matches escaped or as written, as it does with [`assert_see`](Self::assert_see).
     ///
     /// # Panics
     ///
@@ -766,8 +790,9 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the body doesn't contain the text, either escaped for HTML or
-    /// as written, as with [`assert_see`](Self::assert_see).
+    /// Assert that the body doesn't contain the text, either escaped for HTML or as written.
+    ///
+    /// The text matches as it does with [`assert_see`](Self::assert_see).
     ///
     /// # Panics
     ///
@@ -797,9 +822,11 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the JSON body contains the given JSON. Objects may have
-    /// keys the expected JSON doesn't mention. Lists match item by item from the
-    /// first, so they may have more items after the given ones.
+    /// Assert that the JSON body contains the given JSON.
+    ///
+    /// Objects in the body may have keys that the expected JSON doesn't mention. Lists match item
+    /// by item from the first, so a list in the body may have more items after the expected
+    /// ones.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -819,8 +846,10 @@ impl TestResponse {
         self.assert_json_against(expected, Match::Contains)
     }
 
-    /// Assert that the JSON body is exactly the given JSON, with no other keys or
-    /// items, and with lists in the same order. Objects' keys may be in any order.
+    /// Assert that the JSON body is exactly the given JSON.
+    ///
+    /// The body may have no other keys or items, and its lists must have their items in the same
+    /// order. Object keys may be in any order.
     ///
     /// # Panics
     ///
@@ -830,8 +859,9 @@ impl TestResponse {
         self.assert_json_against(expected, Match::Exact)
     }
 
-    /// Assert that the JSON body is the given JSON, with lists in any order and
-    /// no other keys or items.
+    /// Assert that the JSON body is the given JSON, with list items in any order.
+    ///
+    /// The body may have no other keys or items.
     ///
     /// # Panics
     ///
@@ -861,8 +891,10 @@ impl TestResponse {
         self
     }
 
-    /// Assert how many items the JSON body's top-level array or object has, or, with
-    /// [`assert_json_count_at`](Self::assert_json_count_at), the array or object at a path.
+    /// Assert how many items the JSON body's top-level array or object has.
+    ///
+    /// To count the items of an array or object at a path, use
+    /// [`assert_json_count_at`](Self::assert_json_count_at).
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -943,7 +975,9 @@ impl TestResponse {
     }
 
     /// Assert that the value at a dot-notation path of the JSON body reads as a `T` that passes
-    /// the check. Name the type in the closure, as in `|total: u64| total > 10`.
+    /// the check.
+    ///
+    /// Name the type in the closure, as in `|total: u64| total > 10`.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -966,7 +1000,9 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the JSON body has no value at a dot-notation path. A `null` is a value.
+    /// Assert that the JSON body has no value at a dot-notation path.
+    ///
+    /// A `null` counts as a value, so this assertion fails for a path that holds `null`.
     ///
     /// # Panics
     ///
@@ -984,8 +1020,10 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the given JSON appears anywhere in the JSON body: some object or list in it
-    /// contains the given JSON as [`assert_json`](Self::assert_json) matches it.
+    /// Assert that the given JSON appears anywhere in the JSON body.
+    ///
+    /// The assertion passes when some object or list in the body contains the given JSON, as
+    /// [`assert_json`](Self::assert_json) matches it.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -1014,8 +1052,9 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the given JSON appears nowhere in the JSON body, the opposite of
-    /// [`assert_json_fragment`](Self::assert_json_fragment).
+    /// Assert that the given JSON appears nowhere in the JSON body.
+    ///
+    /// This assertion is the opposite of [`assert_json_fragment`](Self::assert_json_fragment).
     ///
     /// # Panics
     ///
@@ -1041,9 +1080,10 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the JSON body has the keys a structure names, whatever their values. A list
-    /// in the structure names keys, an object names keys with the structure of their values,
-    /// and the key `*` gives the structure of every item of a list or object:
+    /// Assert that the JSON body has the keys that a structure names, whatever their values.
+    ///
+    /// In the structure, a list names keys, and an object names keys along with the structure of
+    /// their values. The key `*` gives the structure of every item of a list or object:
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -1065,8 +1105,9 @@ impl TestResponse {
         self.assert_structure(structure, false)
     }
 
-    /// Assert that the JSON body has exactly the keys a structure names, with no others, as in
-    /// [`assert_json_structure`](Self::assert_json_structure).
+    /// Assert that the JSON body has exactly the keys that a structure names, and no others.
+    ///
+    /// The structure works as it does in [`assert_json_structure`](Self::assert_json_structure).
     ///
     /// # Panics
     ///
@@ -1092,10 +1133,12 @@ impl TestResponse {
         self
     }
 
-    /// Assert on the JSON body with [`AssertableJson`]'s methods, in a closure. The closure must
-    /// assert on every key or item at the top level, or call [`etc`](AssertableJson::etc) to allow
-    /// the others, so the test fails when the response gains a key it doesn't expect, such as a
-    /// password hash.
+    /// Assert on the JSON body with [`AssertableJson`]'s methods, in a closure.
+    ///
+    /// The closure must assert on every key or item at the top level, or call
+    /// [`etc`](AssertableJson::etc) to allow the keys it doesn't check. Without `etc`, the test
+    /// fails when the response gains a key that the test doesn't expect, such as a password
+    /// hash.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -1149,11 +1192,12 @@ impl TestResponse {
         );
     }
 
-    /// Assert that the response is an Inertia page, returning it for
-    /// assertions on its component and props. When the application has a
-    /// `resources/js/pages` directory, asserting the page's
-    /// [`component`](crate::inertia::AssertablePage::component) also asserts
-    /// that the component has a page file there.
+    /// Assert that the response is an Inertia page, and return the page for assertions on its
+    /// component and props.
+    ///
+    /// When the application has a `resources/js/pages` directory, asserting the page's
+    /// [`component`](crate::inertia::AssertablePage::component) also asserts that the component
+    /// has a page file there.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -1162,10 +1206,10 @@ impl TestResponse {
     /// # }
     /// ```
     ///
-    /// The page can [reload](crate::inertia::AssertablePage::reload) itself
-    /// with an Inertia visit. The visit sends this request's headers, cookies,
-    /// [user](super::TestRequest::acting_as), and IP address, plus the cookies
-    /// that this response set:
+    /// The page can [reload](crate::inertia::AssertablePage::reload) itself with an Inertia
+    /// visit. The visit sends this request's headers, cookies,
+    /// [user](super::TestRequest::acting_as), and IP address, plus the cookies that this response
+    /// set:
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -1226,8 +1270,10 @@ impl TestResponse {
         })
     }
 
-    /// Read the response's head for assertions on its tags: the `<head>` of an HTML document, or
-    /// the head prop of an Inertia visit's page, so one test covers both.
+    /// Read the response's head for assertions on its tags.
+    ///
+    /// The head is the `<head>` of an HTML document, or the head prop of an Inertia visit's page,
+    /// so the same assertions work for both kinds of response.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -1297,8 +1343,9 @@ impl TestResponse {
         self
     }
 
-    /// Assert a value of the view's own data, by dot-notation key, such as `ticket.subject`. It
-    /// checks the data given to this view, not what's shared with every view.
+    /// Assert a value of the view's own data, by dot-notation key, such as `ticket.subject`.
+    ///
+    /// The assertion checks the data given to this view, not the data shared with every view.
     ///
     /// # Panics
     ///
@@ -1316,7 +1363,7 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the view's own data has a value at this dot-notation key, whatever it is.
+    /// Assert that the view's own data has a value of any kind at this dot-notation key.
     ///
     /// # Panics
     ///
@@ -1331,8 +1378,9 @@ impl TestResponse {
         self
     }
 
-    /// Assert that a value of the view's own data reads as a `T` that passes the check. Name the
-    /// type in the closure, as in `|posts: Vec<Post>| posts.len() == 3`.
+    /// Assert that a value of the view's own data reads as a `T` that passes the check.
+    ///
+    /// Name the type in the closure, as in `|posts: Vec<Post>| posts.len() == 3`.
     ///
     /// # Panics
     ///
@@ -1380,8 +1428,10 @@ impl TestResponse {
     }
 
     /// Assert that each field has a validation error, in the JSON body's `errors` or the
-    /// session's `default` form. An empty list asserts that some field has one. Field names are
-    /// error keys as written, such as `items.0.name`, not patterns. For a
+    /// session's `default` form.
+    ///
+    /// An empty list asserts that at least one field has an error. Field names are error keys as
+    /// written, such as `items.0.name`, not patterns. For a
     /// [named form](crate::validation::InvalidInput::for_form), use
     /// [`assert_invalid_in`](Self::assert_invalid_in).
     ///
@@ -1398,7 +1448,7 @@ impl TestResponse {
     ///
     /// # Panics
     ///
-    /// Panics when the response has no errors or a named field has none.
+    /// Panics when the response has no validation errors, or a named field has none.
     #[track_caller]
     pub fn assert_invalid(&self, fields: &[&str]) -> &Self {
         let errors = self.validation_errors();
@@ -1414,8 +1464,9 @@ impl TestResponse {
     }
 
     /// Assert validation errors in the session for the named
-    /// [form](crate::validation::InvalidInput::for_form), as with
-    /// [`assert_invalid`](Self::assert_invalid).
+    /// [form](crate::validation::InvalidInput::for_form).
+    ///
+    /// The fields work as they do with [`assert_invalid`](Self::assert_invalid).
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -1453,8 +1504,10 @@ impl TestResponse {
         self
     }
 
-    /// Assert that each field has a validation error containing its text, in the JSON body or
-    /// the session's `default` form. Part of the message is enough.
+    /// Assert that each field has a validation error that contains the given text, in the JSON
+    /// body or the session's `default` form.
+    ///
+    /// The text may be part of the error message.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -1467,7 +1520,7 @@ impl TestResponse {
     ///
     /// # Panics
     ///
-    /// Panics when a field has no errors, or none containing its text.
+    /// Panics when a field has no errors, or has no error that contains its text.
     #[track_caller]
     pub fn assert_invalid_messages(&self, expected: &[(&str, &str)]) -> &Self {
         let errors = self.validation_errors();
@@ -1490,7 +1543,9 @@ impl TestResponse {
     }
 
     /// Assert that none of the fields has a validation error, in the JSON body or the session's
-    /// `default` form. An empty list asserts that no field has one.
+    /// `default` form.
+    ///
+    /// An empty list asserts that no field has an error.
     ///
     /// # Panics
     ///
@@ -1536,17 +1591,19 @@ impl TestResponse {
         errors
     }
 
-    /// A session value, by dot-notation key, as the request left the session, including values
-    /// it flashed for the next request. `None` when the key is missing or the route has no
-    /// session.
+    /// A session value by dot-notation key, as the request left the session.
+    ///
+    /// The values include those the request flashed for the next request. Returns `None` when
+    /// the key is missing or the route has no session.
     pub fn session(&self, key: &str) -> Option<&Value> {
         let (first, rest) = key.split_once('.').unwrap_or((key, ""));
 
         descend(self.session.as_ref()?.get(first)?, rest)
     }
 
-    /// Assert a session value, by dot-notation key, as the request left the session. Values
-    /// flashed for the next request, such as a redirect's status message, also match.
+    /// Assert a session value by dot-notation key, as the request left the session.
+    ///
+    /// Values flashed for the next request, such as a redirect's status message, also match.
     ///
     /// # Panics
     ///
@@ -1565,7 +1622,7 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the session has no value for a key, or a null one.
+    /// Assert that the session has no value for a key, or has `null` for it.
     ///
     /// # Panics
     ///
@@ -1583,8 +1640,10 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the session has a value for a key, whatever it is, as the request left the
-    /// session. Flashed values match too.
+    /// Assert that the session has a value of any kind for a key, as the request left the
+    /// session.
+    ///
+    /// Values flashed for the next request also match.
     ///
     /// # Panics
     ///
@@ -1600,8 +1659,9 @@ impl TestResponse {
         self
     }
 
-    /// Assert that a session value reads as a `T` that passes the check. Name the type in the
-    /// closure, as in `|cart: Vec<u64>| cart.contains(&7)`.
+    /// Assert that a session value reads as a `T` that passes the check.
+    ///
+    /// Name the type in the closure, as in `|cart: Vec<u64>| cart.contains(&7)`.
     ///
     /// # Panics
     ///
@@ -1614,9 +1674,11 @@ impl TestResponse {
         self
     }
 
-    /// Assert the old input that the response flashed for the next page's
-    /// [`old`](crate::http::Request::old), by dot-notation path, as
-    /// [`Redirect::with_input`](crate::http::Redirect::with_input) and a failed validation flash it.
+    /// Assert the old input that the response flashed for the next page, by dot-notation path.
+    ///
+    /// The next page reads this input with [`old`](crate::http::Request::old).
+    /// [`Redirect::with_input`](crate::http::Redirect::with_input) and failed validation both
+    /// flash it.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -1665,9 +1727,11 @@ impl TestResponse {
     }
 
     /// Assert that a user is logged in to the session after the request, such as after a login
-    /// form. It reads the session the request left, so a request sent
-    /// [`acting_as`](super::TestRequest::acting_as) a user, which doesn't log them in to the
-    /// session, isn't logged in unless the handler logged them in.
+    /// form.
+    ///
+    /// The assertion reads the session that the request left. A request sent
+    /// [`acting_as`](super::TestRequest::acting_as) a user doesn't log the user in to the
+    /// session, so the assertion fails for that request unless the handler logged the user in.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -1745,16 +1809,19 @@ impl TestResponse {
         );
     }
 
-    /// A value of the view's own data, by dot-notation key, such as `ticket.subject` or
-    /// `tickets.0.id`, if the response is a view that received the value.
+    /// A value of the view's own data by dot-notation key, such as `ticket.subject` or
+    /// `tickets.0.id`.
+    ///
+    /// Returns `None` when the response isn't a view, or the view didn't receive the value.
     pub fn view_data(&self, name: &str) -> Option<&serde_json::Value> {
         let (first, rest) = name.split_once('.').unwrap_or((name, ""));
 
         descend(self.view.as_ref()?.data.get(first)?, rest)
     }
 
-    /// The error the application handled while responding, if any. This is
-    /// the error itself, rather than the page rendered for it.
+    /// The error the application handled while responding, if any.
+    ///
+    /// This is the error itself, not the page that the application rendered for it.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -1768,8 +1835,9 @@ impl TestResponse {
         self.handled.as_ref().map(|handled| &*handled.error)
     }
 
-    /// Assert that the response was rendered for an error of the given type,
-    /// including one wrapped in context or kept as another error's `#[source]`.
+    /// Assert that the application rendered the response for an error of the given type.
+    ///
+    /// The error may also be wrapped in context or kept as another error's `#[source]`.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -1794,8 +1862,8 @@ impl TestResponse {
         self.assert_error_where(|_: &E| true)
     }
 
-    /// Assert that the response was rendered for an error of the given type
-    /// that passes a check, such as on its fields.
+    /// Assert that the application rendered the response for an error of the given type that
+    /// passes a check, such as a check on its fields.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -1813,8 +1881,8 @@ impl TestResponse {
     ///
     /// # Panics
     ///
-    /// Panics when the response has no error, an error of another type, or
-    /// one that fails the check.
+    /// Panics when the response has no error, has an error of another type, or has an error that
+    /// fails the check.
     #[track_caller]
     pub fn assert_error_where<E>(&self, check: impl FnOnce(&E) -> bool) -> &Self
     where
@@ -1848,10 +1916,12 @@ impl TestResponse {
             .chain(self.reports.iter().map(|error| &**error))
     }
 
-    /// Assert that an error of the given type was reported, meaning logged and
-    /// passed to the application's reporters. The error may have failed the
-    /// request or been passed to [`report`](crate::report), and may be kept as
-    /// another error's `#[source]`, as with [`assert_error`](Self::assert_error).
+    /// Assert that the application reported an error of the given type, which means it logged
+    /// the error and passed it to the application's reporters.
+    ///
+    /// The error may have failed the request, or the application may have passed it to
+    /// [`report`](crate::report). As with [`assert_error`](Self::assert_error), the error may be
+    /// kept as another error's `#[source]`.
     ///
     /// # Panics
     ///
@@ -1869,8 +1939,10 @@ impl TestResponse {
         self
     }
 
-    /// Assert that no error of the given type was reported, such as an error the application
-    /// handles as an expected outcome. Errors of other types may have been.
+    /// Assert that the application reported no error of the given type, such as an error it
+    /// handles as an expected outcome.
+    ///
+    /// The application may have reported errors of other types.
     ///
     /// # Panics
     ///
@@ -1887,7 +1959,7 @@ impl TestResponse {
         self
     }
 
-    /// Assert that no error was reported.
+    /// Assert that the application reported no errors.
     ///
     /// # Panics
     ///
@@ -1902,9 +1974,10 @@ impl TestResponse {
         self
     }
 
-    /// Assert that the body failed part way, as an erroring stream does. The
-    /// client got the status, the headers and the start of the body, which
-    /// [`text`](Self::text) returns, and then a broken response.
+    /// Assert that the body failed part way through, as a stream that returns an error does.
+    ///
+    /// The client received the status, the headers, and the start of the body, which
+    /// [`text`](Self::text) returns, and then the response broke off.
     ///
     /// ```no_run
     /// # use laravel::testing::MakesHttpRequests;
@@ -1916,7 +1989,7 @@ impl TestResponse {
     /// # }
     /// ```
     ///
-    /// Without this assertion, a body that fails part way fails the test.
+    /// Without this assertion, a body that fails part way through fails the test.
     ///
     /// # Panics
     ///
@@ -2034,8 +2107,8 @@ fn find(body: &str, text: &str) -> Option<(usize, usize)> {
     found.into_iter().flatten().min_by_key(|(at, _)| *at)
 }
 
-/// The file name in an `attachment` disposition: its exact `filename*` when it has one, or else
-/// its ASCII `filename`.
+/// The file name in an `attachment` disposition. This is the exact `filename*` when the
+/// disposition has one, or else its ASCII `filename`.
 fn download_name(disposition: &str) -> Option<String> {
     let mut parts = disposition.split(';').map(str::trim);
     if !parts.next()?.eq_ignore_ascii_case("attachment") {

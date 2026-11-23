@@ -14,8 +14,10 @@ use crate::queue::{QueueManager, QueueManagerInternals as _};
 use crate::workflow::store::{EntryStatus, Kind, NewRun};
 use crate::workflow::{Manager, RunId, RunInfo, Status, Token, Workflow};
 
-/// Runs a workflow in the test's process, without a queue or a worker, until the run finishes
-/// or suspends. The test then moves time and resumes waits, and advances the run again.
+/// Runs a workflow in the test's process, without a queue or a worker.
+///
+/// The run advances until it finishes or suspends. The test can then move the application's
+/// time or resume a wait, and advance the run again.
 ///
 /// ```
 /// use laravel::testing::RunsWorkflows;
@@ -61,8 +63,10 @@ impl RunsWorkflows for Application {
     }
 }
 
-/// A run about to start, from [`RunsWorkflows::workflow`]. Await it to start the run and advance
-/// it until it finishes or suspends.
+/// A run about to start, from [`RunsWorkflows::workflow`].
+///
+/// Await it to start the run and advance it until it finishes or suspends. Awaiting it returns
+/// a [`TestRun`].
 #[must_use = "a test workflow does nothing unless awaited"]
 pub struct TestWorkflow<W> {
     application: Application,
@@ -77,8 +81,9 @@ impl<W> fmt::Debug for TestWorkflow<W> {
 }
 
 impl<W: Workflow> TestWorkflow<W> {
-    /// Record `output` for the step `name` in place of running its work, so a test needn't fake
-    /// the service behind it.
+    /// Record `output` as the result of the step `name`, so the step's work doesn't run.
+    ///
+    /// The test then doesn't need to fake the service that the step calls.
     ///
     /// # Panics
     ///
@@ -152,9 +157,11 @@ fn store(context: &Context) -> std::sync::Arc<dyn crate::workflow::ErasedStore> 
         .unwrap_or_else(|error| panic!("the workflow store isn't available: {error}"))
 }
 
-/// A run that a test started with [`RunsWorkflows::workflow`]. It advances only when the test
-/// calls [`advance`](Self::advance) or [`resume`](Self::resume), and its assertions read the run
-/// as it was after the last of them.
+/// A run that a test started with [`RunsWorkflows::workflow`].
+///
+/// The run advances only when the test calls [`advance`](Self::advance) or
+/// [`resume`](Self::resume). Its assertions check the run as it was after the most recent of
+/// those calls.
 pub struct TestRun {
     application: Application,
     id: RunId,
@@ -162,7 +169,7 @@ pub struct TestRun {
     info: Mutex<Option<RunInfo>>,
 }
 
-/// The run as `workflow:show` lists it, one line per step, for assertion messages.
+/// Formats the run as `workflow:show` lists it, with one line per step, for assertion messages.
 impl fmt::Debug for TestRun {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let state = self.state();
@@ -199,7 +206,7 @@ impl TestRun {
         self.id
     }
 
-    /// The run as it was after the last advance, or `None` once it's gone from its store.
+    /// The run as it was after the most recent advance, or `None` once its store no longer has it.
     #[must_use]
     pub fn info(&self) -> Option<RunInfo> {
         self.state().clone()
@@ -209,7 +216,8 @@ impl TestRun {
         self.info.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Advance the run once, as a worker's wake-up would, at the application's current time.
+    /// Advance the run once at the application's current time, as a worker does when the run
+    /// wakes up.
     ///
     /// # Panics
     ///
@@ -234,7 +242,7 @@ impl TestRun {
     }
 
     /// Give `value` to the run's wait for `token`, as [`workflow::resume`](crate::workflow::resume)
-    /// would, then advance the run.
+    /// does, and then advance the run.
     ///
     /// # Panics
     ///
@@ -269,22 +277,23 @@ impl TestRun {
         self.read(RunInfo::status)
     }
 
-    /// Assert the run completed.
+    /// Assert that the run completed.
     ///
     /// # Panics
     ///
-    /// Panics when it didn't, showing the run.
+    /// Panics when the run didn't complete. The message shows the run.
     #[track_caller]
     pub fn assert_completed(&self) -> &Self {
         assert_eq!(self.status(), Status::Completed, "the run didn't complete\n{self:?}");
         self
     }
 
-    /// Assert the run completed, and its workflow returned `expected`.
+    /// Assert that the run completed, and that its workflow returned `expected`.
     ///
     /// # Panics
     ///
-    /// Panics when it didn't complete or returned something else, showing the run.
+    /// Panics when the run didn't complete, with a message that shows the run, or when the
+    /// workflow returned another value.
     #[track_caller]
     pub fn assert_completed_with(&self, expected: impl Serialize) -> &Self {
         self.assert_completed();
@@ -294,22 +303,23 @@ impl TestRun {
         self
     }
 
-    /// Assert the run failed for good.
+    /// Assert that the run failed and won't be tried again.
     ///
     /// # Panics
     ///
-    /// Panics when it didn't fail, showing the run.
+    /// Panics when the run didn't fail. The message shows the run.
     #[track_caller]
     pub fn assert_failed(&self) -> &Self {
         assert_eq!(self.status(), Status::Failed, "the run didn't fail\n{self:?}");
         self
     }
 
-    /// Assert the run failed for good with an error that contains `message`.
+    /// Assert that the run failed and won't be tried again, with an error that contains `message`.
     ///
     /// # Panics
     ///
-    /// Panics when it didn't fail, or failed with another error, showing the run.
+    /// Panics when the run didn't fail, with a message that shows the run, or when it failed
+    /// with another error.
     #[track_caller]
     pub fn assert_failed_with(&self, message: &str) -> &Self {
         self.assert_failed();
@@ -321,11 +331,11 @@ impl TestRun {
         self
     }
 
-    /// Assert the run is sleeping.
+    /// Assert that the run is sleeping.
     ///
     /// # Panics
     ///
-    /// Panics when it isn't, showing the run.
+    /// Panics when the run isn't sleeping. The message shows the run.
     #[track_caller]
     pub fn assert_sleeping(&self) -> &Self {
         let sleeping = self.read(|info| {
@@ -339,11 +349,11 @@ impl TestRun {
         self
     }
 
-    /// Assert the run is waiting for `token`.
+    /// Assert that the run is waiting for `token`.
     ///
     /// # Panics
     ///
-    /// Panics when it isn't, showing the run.
+    /// Panics when the run isn't waiting for `token`. The message shows the run.
     #[track_caller]
     pub fn assert_waiting_for(&self, token: impl AsRef<str>) -> &Self {
         let token = token.as_ref();
@@ -353,11 +363,12 @@ impl TestRun {
         self
     }
 
-    /// Assert the step `name` failed a try and waits for its backoff to try again.
+    /// Assert that the step `name` failed a try and is waiting for its backoff before it tries
+    /// again.
     ///
     /// # Panics
     ///
-    /// Panics when it doesn't, showing the run.
+    /// Panics when the step isn't waiting to retry. The message shows the run.
     #[track_caller]
     pub fn assert_retrying(&self, name: &str) -> &Self {
         let retrying = self.read(|info| {
@@ -370,11 +381,11 @@ impl TestRun {
         self
     }
 
-    /// Assert the step `name` completed.
+    /// Assert that the step `name` completed.
     ///
     /// # Panics
     ///
-    /// Panics when it didn't, showing the run.
+    /// Panics when the step didn't complete. The message shows the run.
     #[track_caller]
     pub fn assert_step_ran(&self, name: &str) -> &Self {
         let ran = self.read(|info| {
@@ -386,11 +397,11 @@ impl TestRun {
         self
     }
 
-    /// Assert the step `name` hasn't run.
+    /// Assert that the step `name` hasn't run.
     ///
     /// # Panics
     ///
-    /// Panics when it was tried, showing the run.
+    /// Panics when the step was tried. The message shows the run.
     #[track_caller]
     pub fn assert_step_not_ran(&self, name: &str) -> &Self {
         let tried = self.read(|info| {
@@ -402,11 +413,11 @@ impl TestRun {
         self
     }
 
-    /// Assert the step `name` was tried this many times.
+    /// Assert that the step `name` was tried this many times.
     ///
     /// # Panics
     ///
-    /// Panics when it was tried another number of times, showing the run.
+    /// Panics when the step was tried another number of times. The message shows the run.
     #[track_caller]
     pub fn assert_step_tries(&self, name: &str, count: u32) -> &Self {
         let tries = self.read(|info| {
