@@ -1,8 +1,8 @@
-# Laravel for Rust
+# Laravel Rust
 
-A full-stack Rust web framework inspired by Laravel. This repository holds the `laravel-rust` framework crate; new applications start from the [application skeleton](../rust).
+A full-stack Rust web framework inspired by Laravel PHP. This repository holds the `laravel-rust` framework crate; new applications start from the [application skeleton](../rust).
 
-Laravel for Rust is built on [Axum](https://docs.rs/axum) and [Tokio](https://tokio.rs), giving it a fast, fully asynchronous foundation. On top of that foundation, Laravel provides routing, sessions, validation, models, queues, mail, notifications, broadcasting, and testing out of the box.
+Laravel Rust is built on [Axum](https://docs.rs/axum) and [Tokio](https://tokio.rs), giving it a fast, fully asynchronous foundation. On top of that foundation, Laravel Rust provides routing, sessions, validation, models, queues, mail, notifications, broadcasting, and testing out of the box.
 
 ```rust
 use laravel::prelude::*;
