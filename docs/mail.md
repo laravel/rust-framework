@@ -300,7 +300,8 @@ Mail views are standard [views](views.md) stored in `resources/views`. Extending
 
 {% block content %}
     <h1>Your order shipped</h1>
-    <p>Order #{{ order.id }} is on its way.</p>
+    <p>Thanks for shopping with us! We've packed up order #{{ order.id }} and handed it to the carrier.</p>
+    <p>Use the tracking link below for the latest updates. It may take a few hours for the first scan to appear.</p>
 
     {% call mail.panel() %}
         <strong>Estimated delivery</strong><br>
