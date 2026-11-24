@@ -13,7 +13,7 @@ pub fn routes(route: &mut Router) {
 }
 
 async fn home() -> &'static str {
-    "Welcome to Laravel for Rust"
+    "Welcome to Laravel Rust"
 }
 
 async fn store(request: Request) -> laravel::Result<Redirect> {
