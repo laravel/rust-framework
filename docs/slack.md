@@ -288,6 +288,8 @@ Never pass text that users wrote to `Markdown::raw`.
 <a name="blocks"></a>
 ### Blocks
 
+![An invoice-paid Slack message with amount and plan fields, plus buttons to view the invoice and open billing](images/slack-invoice-paid.webp)
+
 Chain block methods on `Message` to stack [Block Kit elements](https://docs.slack.dev/reference/block-kit/block-elements) in order from top to bottom:
 
 ```rust
