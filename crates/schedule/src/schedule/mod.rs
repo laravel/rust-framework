@@ -136,8 +136,8 @@ impl ScheduleInternals for Schedule {
 }
 
 impl Schedule {
-    /// Choose the cache store that holds the overlap locks of [`Task::without_overlapping`] and
-    /// the claims of [`Task::on_one_runner`].
+    /// Choose the cache store that holds the overlap locks of [`Task::without_overlapping`], the
+    /// claims of [`Task::on_one_runner`], and the signal of `schedule:interrupt`.
     ///
     /// The scheduler uses the application's default cache store unless you choose another. Every
     /// server that runs the scheduler must use the same shared store and cache prefix.

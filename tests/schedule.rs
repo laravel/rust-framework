@@ -1755,6 +1755,51 @@ async fn interrupts_stop_admitting_repeats_and_drain_active_attempts_through_hoo
     assert_eq!(started.elapsed(), Duration::from_secs(4));
 }
 
+#[tokio::test(start_paused = true)]
+async fn interrupt_signals_stop_the_repeats_of_runs_in_progress_and_not_of_later_runs() {
+    use std::time::Duration;
+
+    let store = laravel::cache::MemoryStore::default();
+    let started = tokio::time::Instant::now();
+    let scheduler = coordinated(store.clone())
+        .with_schedule(move |schedule, _| {
+            schedule
+                .call(move |records: Inject<Records>| async move {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    records.push(format!("first:{}", started.elapsed().as_secs()));
+                })
+                .blocking();
+            schedule
+                .call(move |records: Inject<Records>| async move {
+                    records.push(format!("tick:{}", started.elapsed().as_secs()));
+                })
+                .every_second();
+            schedule.call(move |records: Inject<Records>| async move {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                records.push(format!("slow:{}", started.elapsed().as_secs()));
+            });
+        })
+        .create();
+    let deploy = coordinated(store).create();
+
+    at(&scheduler, "2026-10-05T12:00:10Z");
+    let (run, interrupt) = tokio::join!(scheduler.command("schedule:run"), async {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        deploy.command("schedule:interrupt").await
+    });
+    interrupt
+        .assert_successful()
+        .assert_error_output_contains("Interrupt signal sent.");
+    run.assert_successful();
+    assert_eq!(records(&scheduler).await, ["first:2", "tick:2", "slow:5"]);
+    assert_eq!(started.elapsed(), Duration::from_secs(5));
+
+    scheduler.resolve::<Records>().await.clear();
+    at(&scheduler, "2026-10-05T12:00:56Z");
+    scheduler.command("schedule:run").await.assert_successful();
+    assert_eq!(records(&scheduler).await, ["first:7", "tick:7", "tick:8", "slow:10"]);
+}
+
 #[tokio::test]
 async fn task_failures_remove_terminal_escapes_from_the_error() {
     let app = configure()

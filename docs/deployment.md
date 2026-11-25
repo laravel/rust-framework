@@ -150,6 +150,12 @@ If your application has [scheduled tasks](scheduling.md), add one cron entry tha
 * * * * * cd /path/to/example-app && ./example-app schedule:run >> /dev/null 2>&1
 ```
 
+If your schedule has [sub-minute tasks](scheduling.md#sub-minute-tasks), run `schedule:interrupt` once the new build is in place, so a `schedule:run` that's already repeating them stops instead of running your previous build until the end of the minute:
+
+```shell
+./example-app schedule:interrupt
+```
+
 <a name="deploying-to-laravel-cloud"></a>
 ## Deploying to Laravel Cloud
 

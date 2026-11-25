@@ -15,6 +15,7 @@
     - [Naming tasks](#naming-tasks)
 - [Running tasks in order](#concurrent-tasks)
 - [Sub-minute tasks](#sub-minute-tasks)
+    - [Interrupting sub-minute tasks](#interrupting-sub-minute-tasks)
 - [Task output](#output-and-hooks)
 - [Task hooks](#task-hooks)
 - [Events](#lifecycle-events)
@@ -348,6 +349,17 @@ schedule.command("orders:sync").every_second();
 When a sub-minute task is due, `schedule:run` stays active for the remainder of the minute and repeats the task on schedule. Additional constraints still apply at the minute level, so `every_ten_seconds().weekdays()` runs only on weekdays. If a previous iteration is still running when the next interval arrives, the scheduler skips that tick. Keep sub-minute tasks lightweight by [dispatching queued jobs](#scheduling-queued-jobs) for heavy work, and combine them with [`on_one_runner`](#running-on-one-runner) across multiple servers.
 
 For recurring work scoped to each web server process, such as flushing in-memory buffers, use a [tick](tasks.md#ticks) instead. Ticks run inside `serve` and do not require cron.
+
+<a name="interrupting-sub-minute-tasks"></a>
+### Interrupting sub-minute tasks
+
+Because `schedule:run` keeps running for the rest of the minute when a sub-minute task is due, a run that started before you deployed keeps repeating its tasks with your previous build until the minute ends. To stop it sooner, add the `schedule:interrupt` command to your deployment script, after the new build is in place:
+
+```shell
+./your-app schedule:interrupt
+```
+
+Each `schedule:run` in progress, on every server, notices the signal within a second. It starts no more repeats, waits for the tasks already running to finish, and exits. The next minute's `schedule:run` uses your new build. The signal travels through the same cache store as the scheduler's [overlap locks](#preventing-overlap), so that store must be one every process shares, such as `database` or `redis`, rather than `memory`.
 
 <a name="output-and-hooks"></a>
 ## Task output

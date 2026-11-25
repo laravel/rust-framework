@@ -12,9 +12,11 @@ use tokio::time::Instant;
 use tracing::Instrument;
 
 use super::events::{ScheduledTaskFailed, ScheduledTaskFinished, ScheduledTaskSkipped, ScheduledTaskStarting};
+use super::task::cache_store;
 use super::{Schedule, Task, TaskResult};
 use crate::Result;
 use crate::cache::Lock;
+use crate::config::cache::StoreConfig;
 use crate::console::markup::clean;
 use crate::console::theme::elapsed;
 use crate::console::{Commands, Console, Invoke, clap, trap_stop};
@@ -24,7 +26,84 @@ use crate::event;
 use crate::exceptions::panic;
 
 pub fn register(commands: &mut Commands) {
-    commands.add::<Run>().add::<List>().add::<Work>().add::<ClearCache>();
+    commands
+        .add::<Run>()
+        .add::<List>()
+        .add::<Work>()
+        .add::<ClearCache>()
+        .add::<Interrupt>();
+}
+
+const INTERRUPT: &str = "laravel:schedule-interrupt";
+
+/// How often a run with sub-minute tasks checks for `schedule:interrupt`'s signal.
+const INTERRUPT_POLL: Duration = Duration::from_secs(1);
+
+/// How long the signal stays in the cache, well past the end of every run it interrupts.
+const INTERRUPT_KEPT_FOR: Duration = Duration::from_secs(60 * 60);
+
+/// Stop the sub-minute repeats of the `schedule:run` commands in progress.
+#[derive(clap::Parser)]
+#[command(name = "schedule:interrupt")]
+struct Interrupt;
+
+#[crate::console::command]
+impl Interrupt {
+    async fn handle(self, schedule: Inject<Schedule>, console: &mut Console) -> Result<()> {
+        let cache = &crate::config().cache;
+        let name = schedule.cache_store.as_deref().unwrap_or(&cache.default);
+        match cache.stores.get(name) {
+            Some(StoreConfig::Discard) => {
+                return Err(crate::error::fail(format!(
+                    "the cache store `{name}` keeps nothing, so no scheduler would see this; set `CACHE_STORE` to \
+                     a shared store, such as `database` or `redis`, or call `use_cache` with one"
+                )));
+            }
+            Some(StoreConfig::Memory) => console.warn(format!(
+                "The `{name}` cache store only reaches this process. Set `CACHE_STORE` to a shared store, such as \
+                 `database`, or call `use_cache` with one."
+            )),
+            _ => {}
+        }
+
+        cache_store(schedule.cache_store.as_deref())?
+            .put(INTERRUPT, crate::str::uuid7().to_string(), INTERRUPT_KEPT_FOR)
+            .await?;
+        console.success("Interrupt signal sent.");
+        Ok(())
+    }
+}
+
+/// `schedule:interrupt`'s signal, as one run sees it: a new value since the run first read it.
+struct InterruptSignal {
+    store: Option<String>,
+    /// The value at the run's first successful read, or `None` before it.
+    started_with: Option<Option<String>>,
+    received: bool,
+}
+
+impl InterruptSignal {
+    const fn new(store: Option<String>) -> Self {
+        Self {
+            store,
+            started_with: None,
+            received: false,
+        }
+    }
+
+    async fn check(&mut self) {
+        let read = panic::catch(async { cache_store(self.store.as_deref())?.get::<String>(INTERRUPT).await }).await;
+        match (read, &self.started_with) {
+            (Ok(value), None) => self.started_with = Some(value),
+            // Only a new signal interrupts, not one that expired or `cache:clear` removed.
+            (Ok(value), Some(started_with)) => self.received |= value.is_some() && value != *started_with,
+            (Err(error), _) => tracing::warn!(
+                target: crate::foundation::telemetry::SCHEDULE_TARGET,
+                %error,
+                "The scheduler couldn't read the interrupt signal from the cache"
+            ),
+        }
+    }
 }
 
 /// Run due scheduled tasks.
@@ -72,11 +151,15 @@ impl Run {
         let mut blocking = None;
         let mut failed = false;
         let mut output_error = None;
+        let mut interrupt = InterruptSignal::new(schedule.cache_store.clone());
+        let mut polls = tokio::time::interval(INTERRUPT_POLL);
+        polls.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
             let now = Instant::now();
-            let finished =
-                *stop.borrow() || output_error.is_some() || (initial == due.len() && (!has_repeats || now >= deadline));
+            let finished = *stop.borrow()
+                || output_error.is_some()
+                || (initial == due.len() && (!has_repeats || now >= deadline || interrupt.received));
             if finished && running.is_empty() {
                 break;
             }
@@ -104,6 +187,8 @@ impl Run {
             tokio::select! {
                 biased;
                 Ok(()) = stop.changed() => {}
+                // The first tick reads the signal before any task starts.
+                _ = polls.tick(), if has_repeats && !finished => interrupt.check().await,
                 Some(completion) = running.next(), if !running.is_empty() => {
                     let (index, result): (usize, Result<(Option<Progress>, bool)>) = completion;
                     active[index] = false;

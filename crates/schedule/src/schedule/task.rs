@@ -681,7 +681,7 @@ impl Window {
     }
 }
 
-fn cache_store(store: Option<&str>) -> Result<crate::cache::Repository> {
+pub(super) fn cache_store(store: Option<&str>) -> Result<crate::cache::Repository> {
     match store {
         Some(store) => crate::cache::store(store),
         None => crate::cache::manager().default_store(),
