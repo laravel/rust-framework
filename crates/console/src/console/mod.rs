@@ -108,13 +108,18 @@ pub use clap;
 ///
 /// The `long_running` option marks a command that runs until something stops it, as a server or a
 /// worker does. Laravel runs such a command without a `command` span, so no span stays open for
-/// the life of the process. On an impl, `long_running` is the only option the attribute takes.
+/// the life of the process.
+///
+/// The `ticks` option also runs the application's [ticks](crate::task::Ticks) while the command
+/// runs, with [`Host::Command`](crate::foundation::Host::Command) and the command's name as their
+/// host, and their shutdown ticks once it returns. A command with `ticks` is long-running too. On
+/// an impl, `long_running` and `ticks` are the only options the attribute takes.
 ///
 /// ```
 /// use laravel::console::command;
 ///
 /// /// Fetch new posts from every feed until stopped.
-/// #[command("feeds:watch", long_running)]
+/// #[command("feeds:watch", ticks)]
 /// async fn watch_feeds() {
 ///     std::future::pending::<()>().await;
 /// }
@@ -167,6 +172,12 @@ pub trait Command: clap::Parser + Send + 'static {
     /// A long-running command has no `command` span, so no span stays open for the life of the
     /// process. [`macro@command`] sets this constant from its `long_running` option.
     const LONG_RUNNING: bool = false;
+
+    /// Whether the command runs the application's [ticks](crate::task::Ticks) while it runs.
+    ///
+    /// Tests that run the command don't run its ticks. [`macro@command`] sets this constant from
+    /// its `ticks` option.
+    const TICKS: bool = false;
 
     /// Run the command and return its exit status.
     ///
@@ -291,6 +302,7 @@ type Run = for<'a> fn(clap::ArgMatches, &'a mut Console) -> BoxFuture<'a, Result
 struct Registered {
     definition: clap::Command,
     long_running: bool,
+    ticks: bool,
     run: Run,
 }
 
@@ -337,6 +349,7 @@ impl Commands {
             Registered {
                 definition,
                 long_running: C::LONG_RUNNING,
+                ticks: C::TICKS,
                 run: |matches, console| {
                     Box::pin(async move {
                         let command = C::from_arg_matches(&matches)?;
@@ -565,6 +578,11 @@ impl CommandsInternals for Commands {
         }
         let running = context.local::<Running>();
         let _ = running.definition.set(definition);
+
+        // Tests run commands with a captured console, and run ticks themselves...
+        if registered.ticks && !console.is_captured() {
+            crate::task::ticks::start(&context, crate::foundation::Host::Command(name.clone()));
+        }
 
         if !registered.long_running {
             let _ = running.span.set(tracing::info_span!(

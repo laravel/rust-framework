@@ -212,7 +212,10 @@ impl Application {
         let grace = self.config().server.shutdown_timeout;
         let max_connections = self.config().server.max_connections;
         let shared = Arc::clone(&self.shared);
-        let ticks = crate::task::ticks::start(&self.shared);
+        crate::task::ticks::start(
+            &Context::new(Arc::clone(&self.shared), None),
+            crate::foundation::Host::Server,
+        );
 
         console.info(format!("Server running at `http://{address}`. Press Ctrl+C to stop."));
 
@@ -245,7 +248,7 @@ impl Application {
                 if result.is_err() { self.shared.shutdown.cut_off(); }
                 // Background work and ticks in progress may buffer what the shutdown ticks flush...
                 self.shared.shutdown.background_finished().await;
-                ticks.finish(&self.shared).await;
+                self.shared.part::<crate::task::ticks::Ticking>().finish(&self.shared).await;
                 close_database(&self.shared).await;
                 result
             } => result,
@@ -283,7 +286,7 @@ fn close_database(shared: &App) -> impl Future<Output = ()> + Send + use<> {
     }
 }
 
-async fn finish(shared: &App, interrupted: impl Future<Output = ()>) {
+async fn finish(shared: &Arc<App>, interrupted: impl Future<Output = ()>) {
     if shared.shutdown.is_stopping() {
         return;
     }
@@ -303,6 +306,15 @@ async fn finish(shared: &App, interrupted: impl Future<Output = ()>) {
             false
         }
     };
+
+    // A worker's or command's shutdown ticks flush what its jobs and background work buffered...
+    let finished = finished
+        && tokio::time::timeout_at(deadline, shared.part::<crate::task::ticks::Ticking>().finish(shared))
+            .await
+            .inspect_err(|_| {
+                tracing::warn!(target: super::telemetry::COMMAND_TARGET, "Cutting off shutdown ticks still running after {grace}");
+            })
+            .is_ok();
 
     // Cut-off work ends at its next poll, so let it release connections before the pools close...
     if !finished {
@@ -1032,6 +1044,82 @@ mod tests {
         let total = ticked.0.load(Ordering::SeqCst);
         tokio::time::sleep(Duration::from_millis(60)).await;
         assert_eq!(ticked.0.load(Ordering::SeqCst), total, "ticks stop with the server");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_worker_runs_the_ticks_its_host_allows_then_their_shutdown_ticks() {
+        use crate::foundation::Host;
+        use crate::time::ToSpan;
+
+        #[derive(clap::Parser)]
+        #[command(name = "hosting")]
+        struct Hosting;
+
+        #[crate::console::command]
+        impl Hosting {
+            async fn handle(self, events: Inject<Events>) {
+                crate::task::ticks::start(
+                    &Context::expect("hosting"),
+                    Host::Worker {
+                        connection: "redis".to_owned(),
+                        queues: vec!["high".to_owned()],
+                    },
+                );
+                while events.0.lock().unwrap().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        }
+
+        #[derive(Default)]
+        struct Events(std::sync::Mutex<Vec<String>>);
+        impl Events {
+            fn push(&self, event: impl Into<String>) {
+                self.0.lock().unwrap().push(event.into());
+            }
+        }
+
+        let app = Application::configure()
+            .replace_env(crate::config::Env::default())
+            .with_services(|services| {
+                services.instance(Events::default());
+            })
+            .with_commands(|commands, _| {
+                commands.add::<Hosting>();
+            })
+            .with_ticks(|ticks, _| {
+                ticks
+                    .every(1.hour(), |events: Inject<Events>| async move { events.push("server") })
+                    .immediately()
+                    .when(Host::is_server)
+                    .run_on_shutdown();
+                ticks
+                    .every(1.hour(), |events: Inject<Events>| async move {
+                        events.push(format!("{:?}", crate::foundation::host()))
+                    })
+                    .immediately()
+                    .when(Host::is_worker);
+                ticks
+                    .every(1.hour(), |events: Inject<Events>| async move {
+                        events.push("high worker stopping")
+                    })
+                    .when(|host| matches!(host, Host::Worker { queues, .. } if queues == &["high"]))
+                    .run_on_shutdown();
+            })
+            .create();
+
+        let (code, _) = run_and_finish(&app, "hosting", std::future::pending()).await;
+
+        assert_eq!(code, 0);
+        let events = app.resolve::<Events>().await;
+        assert_eq!(
+            *events.0.lock().unwrap(),
+            [
+                r#"Some(Worker { connection: "redis", queues: ["high"] })"#,
+                "high worker stopping"
+            ],
+        );
+        assert!(app.host().is_some_and(|host| host.is_worker()));
     }
 
     #[tokio::test]

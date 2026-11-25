@@ -59,6 +59,22 @@ use crate::routing::{RouteTable, Routing, table};
 use crate::schedule::Schedule;
 use crate::task::Ticks;
 use crate::view::ViewConfig;
+#[doc(inline)]
+pub use laravel_core::foundation::Host;
+
+/// Returns the kind of process that runs the application.
+///
+/// Returns `None` in one-off console commands, such as `migrate` or `schedule:run`, and in tests.
+/// The [`Host`] example shows how to check it.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+#[must_use]
+#[track_caller]
+pub fn host() -> Option<Host> {
+    Context::expect("laravel::foundation::host()").host().cloned()
+}
 
 /// A built application, with its configuration, services, routes, and providers.
 ///
@@ -195,8 +211,9 @@ impl Application {
 
     /// Run the [tick](crate::task::Ticks) named `name` once and return its result.
     ///
-    /// The tick runs in a context of its own, the way the server runs it. Ticks don't run on their
-    /// own in tests, so call this to run one.
+    /// The tick runs in a context of its own, the way the server runs it, without checking its
+    /// [`when`](crate::task::Tick::when) condition. Ticks don't run on their own in tests, so call
+    /// this to run one.
     ///
     /// # Errors
     ///
@@ -229,6 +246,16 @@ impl Application {
             Some(result) => result,
             None => panic!("no tick is named `{name}`"),
         }
+    }
+
+    /// Returns the kind of process that runs the application, as
+    /// [`foundation::host`](crate::foundation::host) does inside it.
+    ///
+    /// Returns `None` until the server, a queue worker, or a command with the `ticks` option
+    /// starts, and always in tests.
+    #[must_use]
+    pub fn host(&self) -> Option<Host> {
+        self.shared.host.get().cloned()
     }
 
     async fn boot_or_panic(&self) {
@@ -673,7 +700,7 @@ impl ApplicationBuilder {
         self.registration(|app, config| configure(app.schedule(), config))
     }
 
-    /// Add ticks, which repeat while the application serves requests.
+    /// Add ticks, which repeat in the server and in queue workers.
     ///
     /// The callback runs after every provider has added its ticks, and it receives the final
     /// configuration.
@@ -1123,6 +1150,7 @@ fn assemble(
         parts.insert(views);
         parts.insert_shared(assets);
         parts.insert(head);
+        parts.insert(crate::task::ticks::Ticking::default());
         parts.insert(AuthProblems(auth_problems));
 
         App {
@@ -1133,6 +1161,7 @@ fn assemble(
             shutdown: Shutdown::default(),
             clock: Clock::default(),
             lottery_draws: crate::lottery::Draws::default(),
+            host: std::sync::OnceLock::new(),
             parts: {
                 parts.insert_shared(handler);
                 parts

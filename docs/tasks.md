@@ -7,6 +7,7 @@
 - [Spawned tasks](#spawned-tasks)
 - [Blocking work](#blocking-work)
 - [Ticks](#ticks)
+    - [Choosing where ticks run](#choosing-where-ticks-run)
     - [Testing ticks](#testing-ticks)
 
 <a name="introduction"></a>
@@ -188,7 +189,7 @@ Database queries and HTTP client requests are already async and do not need `spa
 <a name="ticks"></a>
 ## Ticks
 
-Sometimes each server process maintains in-memory state, such as buffered view counts that you flush periodically instead of writing to the database on every request. A tick runs an async callback on a repeating interval inside each running server process. Register ticks with `with_ticks` in `src/app.rs`:
+Sometimes each process of your application maintains in-memory state, such as buffered view counts that you flush periodically instead of writing to the database on every request. A tick runs an async callback on a repeating interval inside each server process and each queue worker. Register ticks with `with_ticks` in `src/app.rs`:
 
 ```rust
 use laravel::prelude::*;
@@ -204,6 +205,7 @@ Application::configure()
         ticks
             .every(10.seconds(), flush_view_counts)
             .name("flush-view-counts")
+            .when(|host| host.is_server())
             .run_on_shutdown();
     })
 ```
@@ -215,19 +217,60 @@ Each interval starts after the previous tick finishes, so ticks never overlap. Y
 | Method | Effect |
 | --- | --- |
 | `name("flush-view-counts")` | Names the tick for log output and [testing](#testing-ticks). |
-| `immediately()` | Runs the first tick as soon as the server boots instead of waiting one interval. |
-| `jitter(2.seconds())` | Randomizes each wait by up to the given duration so servers started together don't tick in lockstep. |
-| `run_on_shutdown()` | Runs the tick one final time during shutdown after in-flight requests finish, flushing any remaining buffered state. |
+| `immediately()` | Runs the first tick as soon as the process starts instead of waiting one interval. |
+| `jitter(2.seconds())` | Randomizes each wait by up to the given duration so processes started together don't tick in lockstep. |
+| `run_on_shutdown()` | Runs the tick one final time during shutdown after in-flight requests or jobs finish, flushing any remaining buffered state. |
+| `when(\|host\| host.is_server())` | Runs the tick only in the processes the closure accepts. |
 
-Only the HTTP server (`serve`) runs ticks; console commands, the scheduler, and tests do not run them automatically.
+Ticks run in the HTTP server (`serve`) and in every [queue worker](queues.md#running-the-worker) (`queue:work`). Other console commands, the scheduler, and tests do not run them automatically.
+
+<a name="choosing-where-ticks-run"></a>
+### Choosing where ticks run
+
+Some ticks only make sense in one kind of process. For example, only requests add to buffered view counts, so a queue worker has nothing to flush. A tick's `when` closure receives the process's `Host`, and Laravel runs the tick only when the closure returns `true`. The closure runs before each tick, so it may also check a config value:
+
+```rust
+use laravel::foundation::Host;
+use laravel::prelude::*;
+
+Application::configure()
+    .with_ticks(|ticks, _| {
+        ticks
+            .every(10.seconds(), flush_view_counts)
+            .when(|host| host.is_server());
+
+        ticks
+            .every(10.seconds(), flush_job_metrics)
+            .when(|host| host.is_worker());
+
+        ticks
+            .every(10.seconds(), flush_priority_metrics)
+            .when(|host| match host {
+                Host::Worker { queues, .. } => queues.iter().any(|queue| queue == "high"),
+                _ => false,
+            });
+    })
+```
+
+`Host::Server` is the HTTP server, and `Host::Worker` is a queue worker, with the connection and queues it processes. Your own long-running commands may run ticks too, by adding the `ticks` option to [`#[command]`](console.md), as in `#[command("feeds:watch", ticks)]`. Laravel gives those ticks `Host::Command` with the command's name.
+
+You may also check the host anywhere else in your application, such as in a job or a service, with `foundation::host`. It returns `None` in one-off console commands and in tests:
+
+```rust
+use laravel::foundation;
+
+if foundation::host().is_some_and(|host| host.is_worker()) {
+    // Running in a queue worker...
+}
+```
 
 > [!NOTE]
-> Every server process runs every tick independently. For work that should run once across your entire fleet or at a specific time of day, use the [scheduler](scheduling.md) instead.
+> Every server process and every queue worker runs every tick its `when` closure allows. For work that should run once across your entire fleet or at a specific time of day, use the [scheduler](scheduling.md) instead.
 
 <a name="testing-ticks"></a>
 ### Testing ticks
 
-Tests do not run ticks on a timer. To execute a named tick inside a test, call `app.tick` and assert on its effects:
+Tests do not run ticks on a timer. To execute a named tick inside a test, call `app.tick` and assert on its effects. `app.tick` runs the tick without checking its `when` closure:
 
 ```rust
 use laravel::testing::prelude::*;

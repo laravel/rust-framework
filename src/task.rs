@@ -11,7 +11,7 @@
 //! for whichever of several operations finishes first, [`timeout`] to give an operation a time
 //! limit, and [`sleep`] to pause. Use [`spawn`] for an independently scheduled task,
 //! [`spawn_blocking`] for synchronous work, [`background`] for best-effort work that the
-//! application's shutdown waits for, and [`Ticks`] for work that repeats while the server runs.
+//! application's shutdown waits for, and [`Ticks`] for work that repeats while the server or a queue worker runs.
 //!
 //! ```no_run
 //! use laravel::task;

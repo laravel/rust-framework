@@ -1,6 +1,6 @@
 use std::fmt;
 use std::panic::Location;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use jiff::ZonedDateTimeArithmetic;
@@ -11,15 +11,18 @@ use crate::Result;
 use crate::container::{self, BoxedCall, Callback, CallbackResult, Requirement};
 use crate::context::{App, Context, Internals};
 use crate::exceptions::panic;
+use crate::foundation::Host;
 use crate::time::ExactDuration;
 
-/// The ticks that the application runs while it serves.
+/// The ticks that the application runs in its long-lived processes.
 ///
-/// A tick is a callback that repeats at an interval in each server process, such as flushing
-/// counters buffered in memory or refreshing feature flags. Define ticks with
+/// A tick is a callback that repeats at an interval in each process, such as flushing counters
+/// buffered in memory or refreshing feature flags. Define ticks with
 /// [`ApplicationBuilder::with_ticks`](crate::foundation::ApplicationBuilder::with_ticks) or
-/// [`Registrar::ticks`](crate::container::Registrar::ticks). Only the `serve` command runs them.
-/// Console commands and tests don't, but a test may run one tick with
+/// [`Registrar::ticks`](crate::container::Registrar::ticks). The server, each `queue:work`
+/// worker, and each command with the `ticks` option of [`command`](crate::console::command) run
+/// them. A tick's [`when`](Tick::when) condition limits it to some of those processes. Other
+/// console commands and tests don't run ticks, but a test may run one tick with
 /// [`Application::tick`](crate::Application::tick).
 ///
 /// Each tick runs in a context of its own, where `resolve`, `config`, and `once` work as they do
@@ -28,9 +31,10 @@ use crate::time::ExactDuration;
 /// jitter as long as its interval, an empty name, or an unregistered service, and when two ticks
 /// share a name.
 ///
-/// When the server stops, it stops starting ticks and waits for the requests, background work,
-/// and ticks in progress. Then it runs the [`run_on_shutdown`](Tick::run_on_shutdown) ticks. At
-/// the shutdown deadline, the server cuts off any tick that is still running.
+/// When the process stops, it stops starting ticks and waits for the requests or jobs,
+/// background work, and ticks in progress. Then it runs the
+/// [`run_on_shutdown`](Tick::run_on_shutdown) ticks. At the shutdown deadline, the process cuts
+/// off any tick that is still running.
 ///
 /// ```
 /// use laravel::container::Inject;
@@ -51,7 +55,7 @@ pub struct Ticks {
     ticks: Vec<Tick>,
 }
 
-/// A callback that repeats at an interval while the application serves, added with
+/// A callback that repeats at an interval in the application's long-lived processes, added with
 /// [`Ticks::every`].
 pub struct Tick {
     name: Option<String>,
@@ -60,9 +64,12 @@ pub struct Tick {
     jitter: Duration,
     immediately: bool,
     run_on_shutdown: bool,
+    condition: Option<Condition>,
     dependencies: Vec<Requirement>,
     call: BoxedCall,
 }
+
+type Condition = Box<dyn Fn(&Host) -> bool + Send + Sync>;
 
 impl Ticks {
     /// Runs a callback every `interval`, such as `10.seconds()` with
@@ -88,6 +95,7 @@ impl Ticks {
             jitter: Duration::ZERO,
             immediately: false,
             run_on_shutdown: false,
+            condition: None,
             dependencies: H::dependencies(),
             call: container::boxed(callback),
         })
@@ -126,16 +134,17 @@ impl Tick {
         self
     }
 
-    /// Runs the first tick as soon as the server starts, rather than one interval later.
+    /// Runs the first tick as soon as the process starts, rather than one interval later.
     ///
-    /// The server takes requests without waiting for the first tick to finish.
+    /// The server takes requests, and a worker takes jobs, without waiting for the first tick to
+    /// finish.
     pub const fn immediately(&mut self) -> &mut Self {
         self.immediately = true;
         self
     }
 
     /// Varies each wait between ticks by a random amount up to `jitter`, longer or shorter than
-    /// the interval, so servers started together don't all tick at once.
+    /// the interval, so processes started together don't all tick at once.
     ///
     /// The jitter must be shorter than the interval.
     pub fn jitter(&mut self, jitter: impl Into<ZonedDateTimeArithmetic>) -> &mut Self {
@@ -143,13 +152,38 @@ impl Tick {
         self
     }
 
-    /// Runs the tick once more when the server stops, so the data that requests buffered isn't
-    /// lost.
+    /// Runs the tick once more when the process stops, so the data that requests or jobs
+    /// buffered isn't lost.
     ///
-    /// This last tick runs after the requests in progress and their background work finish. The
-    /// server's shutdown timeout limits how long it may run.
+    /// This last tick runs after the requests or jobs in progress and their background work
+    /// finish. The `server` section's `shutdown_timeout` limits how long it may run.
     pub const fn run_on_shutdown(&mut self) -> &mut Self {
         self.run_on_shutdown = true;
+        self
+    }
+
+    /// Runs the tick only when `condition` returns `true` for the process's [`Host`].
+    ///
+    /// The condition runs before each tick, including the last one that
+    /// [`run_on_shutdown`](Self::run_on_shutdown) adds, in the tick's context, so `config()` works
+    /// inside it. When it returns `false`, the tick waits one more interval. Calling `when` again
+    /// replaces the condition. [`Application::tick`](crate::Application::tick) runs the tick
+    /// without checking it.
+    ///
+    /// ```
+    /// use laravel::foundation::Host;
+    /// use laravel::time::ToSpan;
+    ///
+    /// laravel::Application::configure().with_ticks(|ticks, _| {
+    ///     ticks.every(10.seconds(), || async {}).name("flush-view-counts").when(|host| host.is_server());
+    ///     ticks
+    ///         .every(10.seconds(), || async {})
+    ///         .name("flush-priority-metrics")
+    ///         .when(|host| matches!(host, Host::Worker { queues, .. } if queues.iter().any(|queue| queue == "high")));
+    /// });
+    /// ```
+    pub fn when(&mut self, condition: impl Fn(&Host) -> bool + Send + Sync + 'static) -> &mut Self {
+        self.condition = Some(Box::new(condition));
         self
     }
 
@@ -193,13 +227,20 @@ impl Tick {
             .await
     }
 
-    async fn run_and_report(&self, app: &Arc<App>) {
+    async fn run_and_report(&self, app: &Arc<App>, host: &Host) {
         let context = Context::new(Arc::clone(app), None);
 
         context
             .clone()
             .scope(async {
-                if let Err(error) = self.invoke().await {
+                let run = panic::catch(async {
+                    if self.condition.as_ref().is_none_or(|condition| condition(host)) {
+                        (self.call)().await
+                    } else {
+                        Ok(())
+                    }
+                });
+                if let Err(error) = run.await {
                     context.report(error);
                 }
             })
@@ -230,6 +271,7 @@ impl fmt::Debug for Tick {
             .field("jitter", &self.jitter)
             .field("immediately", &self.immediately)
             .field("run_on_shutdown", &self.run_on_shutdown)
+            .field("when", &self.condition.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -247,13 +289,37 @@ pub fn check_dependencies(app: &App) -> Result<(), String> {
     Ok(())
 }
 
+/// The application's tick loops, once its process starts them, which the application holds as
+/// a part.
+#[derive(Debug, Default)]
+pub struct Ticking(Mutex<Option<Running>>);
+
+impl Ticking {
+    /// Stops the tick loops, then runs the shutdown ticks once the process has started any.
+    pub async fn finish(&self, app: &Arc<App>) {
+        let running = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let (Some(running), Some(host)) = (running, app.host.get()) {
+            running.finish(app, host).await;
+        }
+    }
+}
+
 #[derive(Debug)]
-pub struct Running {
+struct Running {
     ticks: Arc<Ticks>,
     loops: Vec<JoinHandle<()>>,
 }
 
-pub fn start(app: &Arc<App>) -> Running {
+/// Records `host` as the kind of process that runs `context`'s application and starts its ticks.
+/// `Application::run` and the server run the shutdown ticks once they finish.
+///
+/// An application starts its ticks once, so a worker that a scheduled task starts inside another
+/// host leaves that host's ticks alone.
+pub fn start(context: &Context, host: Host) {
+    let app = context.app();
+    if app.host.set(host).is_err() {
+        return;
+    }
     let ticks = app
         .services
         .built::<Ticks>()
@@ -262,13 +328,13 @@ pub fn start(app: &Arc<App>) -> Running {
         .map(|index| tokio::spawn(repeat(Arc::clone(&ticks), index, Arc::clone(app))))
         .collect();
 
-    Running { ticks, loops }
+    *app.part::<Ticking>().0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Running { ticks, loops });
 }
 
 impl Running {
-    pub async fn finish(self, app: &Arc<App>) {
+    async fn finish(self, app: &Arc<App>, host: &Host) {
         let last = self.ticks.ticks.iter().filter(|tick| tick.run_on_shutdown);
-        futures_util::future::join_all(last.map(|tick| tick.run_and_report(app))).await;
+        futures_util::future::join_all(last.map(|tick| tick.run_and_report(app, host))).await;
     }
 }
 
@@ -282,6 +348,7 @@ impl Drop for Running {
 
 async fn repeat(ticks: Arc<Ticks>, index: usize, app: Arc<App>) {
     let tick = &ticks.ticks[index];
+    let host = app.host.get().expect("the host is set before ticks start").clone();
     let stopping = app.shutdown.begun();
     tokio::pin!(stopping);
 
@@ -299,7 +366,7 @@ async fn repeat(ticks: Arc<Ticks>, index: usize, app: Arc<App>) {
         tokio::select! {
             biased;
             () = app.shutdown.cutting_off() => return,
-            () = tick.run_and_report(&app) => {}
+            () = tick.run_and_report(&app, &host) => {}
         }
 
         wait = tick.wait();

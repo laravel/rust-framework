@@ -70,6 +70,9 @@ pub struct App {
     pub shutdown: Shutdown,
     pub clock: Clock,
     pub lottery_draws: crate::lottery::Draws,
+    /// The kind of process that runs the application, once a server, worker, or command that runs
+    /// ticks starts.
+    pub host: std::sync::OnceLock<crate::foundation::Host>,
     /// What the rest of the framework builds for the application, one value per type, such as its
     /// route table and its views. [`Context::part`] reads them.
     pub parts: TypeMap,
@@ -279,6 +282,10 @@ impl Context {
         self.state.request.is_some()
     }
 
+    pub(crate) fn app(&self) -> &Arc<App> {
+        &self.state.app
+    }
+
     pub(crate) fn clock(&self) -> &Clock {
         &self.state.app.clock
     }
@@ -366,6 +373,10 @@ pub trait Internals: Sized {
     /// A guard for work that runs after a database transaction commits, which shutdown waits for.
     #[cfg(feature = "database")]
     fn committed_work(&self) -> Option<Background>;
+
+    /// The kind of process that runs the application, or `None` before a server, worker, or
+    /// command that runs ticks starts.
+    fn host(&self) -> Option<&crate::foundation::Host>;
 
     /// Resolves once the application starts shutting down.
     fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static;
@@ -498,6 +509,10 @@ impl Internals for Context {
         self.state.app.shutdown.committed()
     }
 
+    fn host(&self) -> Option<&crate::foundation::Host> {
+        self.state.app.host.get()
+    }
+
     fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static {
         self.state.app.shutdown.begun()
     }
@@ -562,6 +577,7 @@ impl App {
             shutdown: Shutdown::default(),
             clock: Clock::default(),
             lottery_draws: crate::lottery::Draws::default(),
+            host: std::sync::OnceLock::new(),
             parts: TypeMap::default(),
             config,
         })

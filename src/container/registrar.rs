@@ -344,7 +344,7 @@ impl Registrar {
         &mut self.schedule
     }
 
-    /// Returns the ticks, to add work that repeats while the application serves. These come before
+    /// Returns the ticks, to add work that repeats in the server and queue workers. These come before
     /// the application's ticks.
     ///
     /// ```

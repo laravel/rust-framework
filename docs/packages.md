@@ -98,7 +98,7 @@ Inside `register`, `Registrar` exposes builders corresponding to the callbacks i
 | `events()` | [Event listeners](events.md) | `with_events` |
 | `commands()` | [Console commands](#commands) | `with_commands` |
 | `schedule()` | [Scheduled tasks](#commands) | `with_schedule` |
-| `ticks()` | [Ticks](tasks.md#ticks) that repeat while serving | `with_ticks` |
+| `ticks()` | [Ticks](tasks.md#ticks) that repeat in the server and queue workers | `with_ticks` |
 | `exceptions()` | Custom [error](#errors) statuses and renderers | `with_exceptions` |
 | `logging()` | Custom [`tracing` layers](#logging) | `with_logging` |
 | `head()` | Default [`<head>` tags](head.md) | `with_head` |

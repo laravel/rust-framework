@@ -73,6 +73,17 @@ impl Work {
         } else {
             self.queue.clone()
         };
+        // Tests run the worker with a captured console, and run ticks themselves...
+        if !console.is_captured() {
+            let context = Context::expect("queue:work");
+            crate::task::ticks::start(
+                &context,
+                crate::foundation::Host::Worker {
+                    connection: connection.clone(),
+                    queues: queues.clone(),
+                },
+            );
+        }
         console.info(format!(
             "Processing jobs from {}. Press Ctrl+C to stop.",
             queues
