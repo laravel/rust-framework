@@ -184,7 +184,7 @@ impl Worker {
             queue: job.queue().to_owned(),
             payload: job.payload().to_owned(),
             error: error.to_string(),
-            failed_at: unix_now(),
+            failed_at: crate::clock::system_timestamp(),
         };
 
         if let Err(error) = failed.record(&record).await {

@@ -3,8 +3,8 @@ use uuid::Uuid;
 
 use super::{Batch, BatchId, BatchSpec, Created, Ended, Options, Reached};
 use crate::Result;
+use crate::clock::system_timestamp;
 use crate::db::{AnyConnection, Builder, Values, col, values};
-use crate::queue::payload::unix_now;
 use crate::queue::{JobId, QueueManager};
 
 /// How many jobs' rows one statement inserts or updates, within every database's limit on
@@ -24,7 +24,15 @@ pub(crate) struct Store {
     jobs_table: String,
 }
 
-type BatchRow = (Option<String>, i64, i64, i64, i64, Option<i64>, Option<i64>);
+type BatchRow = (
+    Option<String>,
+    i64,
+    i64,
+    i64,
+    Timestamp,
+    Option<Timestamp>,
+    Option<Timestamp>,
+);
 
 impl Store {
     pub(crate) fn open(manager: &QueueManager) -> Result<Self> {
@@ -64,7 +72,7 @@ impl Store {
         let members = batch.member_ids();
         let options = serde_json::to_string(&batch.options)
             .map_err(|error| crate::error::fail(format!("the batch couldn't be encoded: {error}")))?;
-        let now = unix_now();
+        let now = system_timestamp();
         let total = count(members.len());
         self.connection
             .transaction(async |_| {
@@ -101,7 +109,7 @@ impl Store {
                     .update(values! {
                         total_jobs: col("total_jobs") + added,
                         pending_jobs: col("pending_jobs") + added,
-                        finished_at: None::<i64>,
+                        finished_at: None::<Timestamp>,
                     })
                     .await?;
                 if updated == 0 {
@@ -179,7 +187,7 @@ impl Store {
                 let Some((pending, failed, cancelled_at, finished_at, options)) = self
                     .batch(&batch)
                     .select(["pending_jobs", "failed_jobs", "cancelled_at", "finished_at", "options"])
-                    .first::<(i64, i64, Option<i64>, Option<i64>, String)>()
+                    .first::<(i64, i64, Option<Timestamp>, Option<Timestamp>, String)>()
                     .await?
                 else {
                     return Ok(None);
@@ -188,7 +196,7 @@ impl Store {
                 let mut cancelled = cancelled_at.is_some();
                 let finished = finished_at.is_some();
                 let options = decode_options(&options)?;
-                let now = unix_now();
+                let now = system_timestamp();
 
                 let failed_now = ended == Ended::Failed && changed > 0;
                 if failed_now && !options.allow_failures && !cancelled {
@@ -242,7 +250,7 @@ impl Store {
     pub(crate) async fn cancel(&self, id: BatchId) -> Result<()> {
         self.batch(&id.to_string())
             .filter(col("cancelled_at").is_null())
-            .update(values! { cancelled_at: unix_now() })
+            .update(values! { cancelled_at: system_timestamp() })
             .await?;
 
         Ok(())
@@ -266,7 +274,7 @@ impl Store {
             .collect()
     }
 
-    pub(crate) async fn prune(&self, prune: Prune, before: i64) -> Result<u64> {
+    pub(crate) async fn prune(&self, prune: Prune, before: Timestamp) -> Result<u64> {
         let selected = match prune {
             Prune::Finished => !col("finished_at").is_null() & col("finished_at").lt(before),
             Prune::Unfinished => col("finished_at").is_null() & col("created_at").lt(before),
@@ -316,28 +324,21 @@ impl Store {
             .first()
             .await?;
 
-        row.map(|row| batch(id, row)).transpose()
+        Ok(row.map(|row| batch(id, row)))
     }
 }
 
-fn batch(
-    id: BatchId,
-    (name, total, pending, failed, created_at, cancelled_at, finished_at): BatchRow,
-) -> Result<Batch> {
+fn batch(id: BatchId, (name, total, pending, failed, created_at, cancelled_at, finished_at): BatchRow) -> Batch {
     let unsigned = |value: i64| u64::try_from(value).unwrap_or(0);
-    let time = |seconds: i64| {
-        Timestamp::from_second(seconds)
-            .map_err(|error| crate::error::fail(format!("the batch `{id}` has an invalid time: {error}")))
-    };
 
-    Ok(Batch::new(
+    Batch::new(
         id,
         name,
         (unsigned(total), unsigned(pending), unsigned(failed)),
-        time(created_at)?,
-        cancelled_at.map(time).transpose()?,
-        finished_at.map(time).transpose()?,
-    ))
+        created_at,
+        cancelled_at,
+        finished_at,
+    )
 }
 
 fn decode_options(options: &str) -> Result<Options> {

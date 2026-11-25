@@ -80,7 +80,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         .create("cache", |table| {
             table.string("key").primary();
             table.medium_text("value");
-            table.big_integer("expiration").index();
+            table.timestamp("expiration").index();
         })
         .await?;
 
@@ -88,7 +88,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         .create("cache_locks", |table| {
             table.string("key").primary();
             table.string("owner");
-            table.big_integer("expiration").index();
+            table.timestamp("expiration").index();
         })
         .await
 }

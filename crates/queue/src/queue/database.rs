@@ -1,13 +1,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::payload::unix_now;
+use jiff::Timestamp;
+
 use super::{Driver, JobId, LEASE, QueueSizes, Reservation, ReservedJob};
+use crate::clock::system_timestamp;
 use crate::config::queue::{DatabaseFailedJobs, DatabaseQueue};
 use crate::db::{AnyConnection, Builder, Condition, DatabaseManager, Expr, Values, col, values};
 use crate::error::Result;
-
-const LEASE_SECONDS: i64 = LEASE.as_secs().cast_signed();
 
 /// How many jobs one `INSERT` adds at most, which keeps its bound values under every database's limit.
 const BULK_ROWS: usize = 500;
@@ -38,9 +38,10 @@ impl Driver for Jobs {
     type Job = Reserved;
 
     async fn push(&self, queue: &str, payload: String, delay: Duration) -> Result<()> {
-        let now = unix_now();
-        let available_at = now.saturating_add(seconds(delay));
-        self.table()?.insert(job(queue, payload, available_at, now)).await?;
+        let now = system_timestamp();
+        self.table()?
+            .insert(job(queue, payload, later(now, delay), now))
+            .await?;
 
         Ok(())
     }
@@ -62,7 +63,7 @@ impl Driver for Jobs {
 
     async fn bulk(&self, queue: &str, payloads: Vec<String>) -> Result<()> {
         let table = self.table()?;
-        let now = unix_now();
+        let now = system_timestamp();
         let mut payloads = payloads.into_iter().peekable();
         while payloads.peek().is_some() {
             let rows: Vec<Values> = payloads
@@ -77,30 +78,26 @@ impl Driver for Jobs {
     }
 
     async fn sizes(&self, queue: &str) -> Result<Option<QueueSizes>> {
-        let now = unix_now();
+        let now = system_timestamp();
         let jobs = self.table()?.filter(col("queue").eq(queue)).use_write_connection();
         let pending = jobs.clone().filter(available(now));
         let delayed = jobs
             .clone()
             .filter(col("reserved_at").is_null() & col("available_at").gt(now));
-        let reserved = jobs.filter(col("reserved_at").gt(now - LEASE_SECONDS));
+        let reserved = jobs.filter(col("reserved_at").gt(lease_start(now)));
 
         Ok(Some(QueueSizes {
             pending: pending.count().await?,
             delayed: delayed.count().await?,
             reserved: reserved.count().await?,
-            oldest_pending: pending
-                .order_by("id")
-                .value::<i64>("created_at")
-                .await?
-                .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok()),
+            oldest_pending: pending.order_by("id").value::<Timestamp>("created_at").await?,
             approximate: false,
         }))
     }
 }
 
 /// A new job's row, available to workers from `available_at`.
-fn job(queue: &str, payload: String, available_at: i64, created_at: i64) -> Values {
+fn job(queue: &str, payload: String, available_at: Timestamp, created_at: Timestamp) -> Values {
     values! {
         queue: queue,
         payload: payload,
@@ -111,8 +108,18 @@ fn job(queue: &str, payload: String, available_at: i64, created_at: i64) -> Valu
 }
 
 /// Whether a worker can take a job now: it's past its delay and unreserved, or its reservation lapsed.
-fn available(now: i64) -> Condition {
-    (col("reserved_at").is_null() & col("available_at").le(now)) | col("reserved_at").le(now - LEASE_SECONDS)
+fn available(now: Timestamp) -> Condition {
+    (col("reserved_at").is_null() & col("available_at").le(now)) | col("reserved_at").le(lease_start(now))
+}
+
+/// When a reservation made now would have to have started to still hold.
+fn lease_start(now: Timestamp) -> Timestamp {
+    now.checked_sub(LEASE).unwrap_or(Timestamp::MIN)
+}
+
+/// When a job delayed by `delay` from `now` becomes available.
+fn later(now: Timestamp, delay: Duration) -> Timestamp {
+    now.checked_add(delay).unwrap_or(Timestamp::MAX)
 }
 
 #[derive(Clone)]
@@ -127,7 +134,7 @@ impl Table {
 
     async fn reserve(&self, queue: &str) -> Result<Option<Reserved>> {
         loop {
-            let now = unix_now();
+            let now = system_timestamp();
             let candidates: Vec<(i64, i64)> = self
                 .0
                 .clone()
@@ -150,7 +157,7 @@ impl Table {
         }
     }
 
-    async fn claim(&self, id: i64, attempts: i64, now: i64) -> Result<Option<Reserved>> {
+    async fn claim(&self, id: i64, attempts: i64, now: Timestamp) -> Result<Option<Reserved>> {
         let claimed = self
             .attempt(id, attempts)
             .filter(available(now))
@@ -211,7 +218,7 @@ impl ReservedJob for Reserved {
         let renewed = self
             .reservation()
             .filter(!col("reserved_at").is_null())
-            .update(values! { reserved_at: unix_now() })
+            .update(values! { reserved_at: system_timestamp() })
             .await?;
 
         Ok(Reservation::held_if(renewed > 0))
@@ -228,7 +235,7 @@ impl ReservedJob for Reserved {
             .reservation()
             .update(values! {
                 reserved_at: None::<Expr>,
-                available_at: unix_now().saturating_add(seconds(delay)),
+                available_at: later(system_timestamp(), delay),
             })
             .await?;
 
@@ -243,10 +250,10 @@ pub(crate) struct FailedJob {
     pub(crate) queue: String,
     pub(crate) payload: String,
     pub(crate) error: String,
-    pub(crate) failed_at: i64,
+    pub(crate) failed_at: Timestamp,
 }
 
-type FailedRow = (String, String, String, String, String, i64);
+type FailedRow = (String, String, String, String, String, Timestamp);
 
 pub(crate) struct Failed(Builder);
 
@@ -306,7 +313,7 @@ impl Failed {
         Ok(self.job(id).delete().await? > 0)
     }
 
-    pub(crate) async fn flush(&self, before: Option<i64>) -> Result<u64> {
+    pub(crate) async fn flush(&self, before: Option<Timestamp>) -> Result<u64> {
         self.0
             .clone()
             .filter(before.map(|before| col("failed_at").lt(before)))
@@ -340,23 +347,9 @@ fn count(value: i64) -> u32 {
     u32::try_from(value.max(0)).unwrap_or(u32::MAX)
 }
 
-fn seconds(delay: Duration) -> i64 {
-    let seconds = delay.as_secs().saturating_add(u64::from(delay.subsec_nanos() > 0));
-
-    i64::try_from(seconds).unwrap_or(i64::MAX)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn delays_round_partial_seconds_up() {
-        assert_eq!(seconds(Duration::ZERO), 0);
-        assert_eq!(seconds(Duration::from_millis(1)), 1);
-        assert_eq!(seconds(Duration::from_secs(90)), 90);
-        assert_eq!(seconds(Duration::from_millis(90_500)), 91);
-    }
 
     #[cfg(feature = "database-sqlite")]
     #[tokio::test]
@@ -377,8 +370,8 @@ mod tests {
             .unwrap()
             .query(
                 "CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue VARCHAR(255) NOT NULL, \
-                 payload TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, reserved_at BIGINT, \
-                 available_at BIGINT NOT NULL, created_at BIGINT NOT NULL)",
+                 payload TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, reserved_at DATETIME, \
+                 available_at DATETIME NOT NULL, created_at DATETIME NOT NULL)",
             )
             .statement()
             .await

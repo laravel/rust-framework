@@ -191,6 +191,16 @@ struct Reported(std::sync::Arc<Records>);
 
 const NOW: i64 = 1_800_000_000;
 
+/// The time `seconds` after the epoch.
+fn at(seconds: i64) -> Timestamp {
+    Timestamp::from_second(seconds).unwrap()
+}
+
+/// The time `seconds` after the epoch as an SQL literal.
+fn sql_at(seconds: i64) -> String {
+    format!("'{}'", at(seconds).strftime("%Y-%m-%dT%H:%M:%S+00:00"))
+}
+
 async fn application(url: impl Into<String>) -> Application {
     application_with(url, |_| {}).await
 }
@@ -292,8 +302,8 @@ async fn statement(app: &Application, sql: &str) {
 struct Row {
     queue: String,
     attempts: i64,
-    reserved_at: Option<i64>,
-    available_at: i64,
+    reserved_at: Option<Timestamp>,
+    available_at: Timestamp,
 }
 
 async fn rows(app: &Application) -> Vec<Row> {
@@ -343,7 +353,7 @@ fn row(queue: &str, attempts: i64, available_in: i64) -> Row {
         queue: queue.into(),
         attempts,
         reserved_at: None,
-        available_at: NOW + available_in,
+        available_at: at(NOW + available_in),
     }
 }
 
@@ -437,7 +447,7 @@ async fn worker_contract(app: &Application) {
     dispatch(app, Poll).await;
     statement(
         app,
-        &format!("UPDATE jobs SET attempts = 1, reserved_at = {}", NOW - 120),
+        &format!("UPDATE jobs SET attempts = 1, reserved_at = {}", sql_at(NOW - 120)),
     )
     .await;
     let result = work(app, "--queue=default,polls").await;
@@ -486,7 +496,11 @@ async fn worker_contract(app: &Application) {
 async fn wait_for_reservation(app: &Application, expected: impl Fn(i64) -> bool) -> i64 {
     let reserved_at = async {
         loop {
-            if let Some(reserved_at) = rows(app).await.first().and_then(|row| row.reserved_at)
+            if let Some(reserved_at) = rows(app)
+                .await
+                .first()
+                .and_then(|row| row.reserved_at)
+                .map(Timestamp::as_second)
                 && expected(reserved_at)
             {
                 return reserved_at;
@@ -527,14 +541,17 @@ async fn sizes_contract(app: &Application) {
     dispatch(app, Note("abandoned".into())).await;
     statement(
         app,
-        &format!("UPDATE jobs SET attempts = 1, reserved_at = {NOW} WHERE payload LIKE '%running%'"),
+        &format!(
+            "UPDATE jobs SET attempts = 1, reserved_at = {} WHERE payload LIKE '%running%'",
+            sql_at(NOW)
+        ),
     )
     .await;
     statement(
         app,
         &format!(
             "UPDATE jobs SET attempts = 1, reserved_at = {} WHERE payload LIKE '%abandoned%'",
-            NOW - 120
+            sql_at(NOW - 120)
         ),
     )
     .await;
@@ -898,8 +915,9 @@ mod sqlite {
             &app,
             &format!(
                 "INSERT INTO jobs (queue, payload, attempts, available_at, created_at) VALUES \
-                 ('default', 'not json', 0, 0, 0), \
-                 ('default', '{{\"version\":1,\"id\":\"{id}\",\"job\":\"removed.job\",\"data\":null,\"dispatched_at\":0}}', 0, 0, 0)"
+                 ('default', 'not json', 0, {epoch}, {epoch}), \
+                 ('default', '{{\"version\":1,\"id\":\"{id}\",\"job\":\"removed.job\",\"data\":null,\"dispatched_at\":0}}', 0, {epoch}, {epoch})",
+                epoch = sql_at(0)
             ),
         )
         .await;
@@ -945,10 +963,18 @@ mod sqlite {
         ];
         statement(&app, "UPDATE jobs SET attempts = 2").await;
         work(&app, "").await.assert_successful();
-        statement(&app, &format!("UPDATE failed_jobs SET failed_at = {}", NOW - 7200)).await;
         statement(
             &app,
-            &format!("UPDATE failed_jobs SET failed_at = {NOW} WHERE job_id = '{}'", ids[2]),
+            &format!("UPDATE failed_jobs SET failed_at = {}", sql_at(NOW - 7200)),
+        )
+        .await;
+        statement(
+            &app,
+            &format!(
+                "UPDATE failed_jobs SET failed_at = {} WHERE job_id = '{}'",
+                sql_at(NOW),
+                ids[2]
+            ),
         )
         .await;
         assert_eq!(failed(&app).await.len(), 3);

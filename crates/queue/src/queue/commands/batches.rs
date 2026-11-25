@@ -5,7 +5,6 @@ use crate::container::Inject;
 use crate::queue::QueueManager;
 use crate::queue::batch::BatchId;
 use crate::queue::batch::store::{Prune, Store};
-use crate::queue::payload::unix_now;
 
 pub(super) fn register(commands: &mut Commands) {
     commands.add::<RetryBatch>().add::<PruneBatches>();
@@ -97,7 +96,9 @@ impl PruneBatches {
             let Some(hours) = hours else {
                 continue;
             };
-            let before = unix_now().saturating_sub(i64::from(hours) * 3600);
+            let before = crate::clock::system_timestamp()
+                .checked_sub(std::time::Duration::from_secs(u64::from(hours) * 3600))
+                .unwrap_or(jiff::Timestamp::MIN);
             let deleted = store.prune(prune, before).await?;
             match deleted {
                 0 => console.info(format!("No {kind} batches found.")),

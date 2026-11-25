@@ -97,10 +97,10 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.string("status").length(16);
             table.long_text("output").nullable();
             table.text("error").nullable();
-            table.big_integer("wake_at").nullable();
-            table.big_integer("leased_until").nullable();
-            table.big_integer("created_at");
-            table.big_integer("finished_at").nullable();
+            table.timestamp("wake_at").nullable();
+            table.timestamp("leased_until").nullable();
+            table.timestamp("created_at");
+            table.timestamp("finished_at").nullable();
             table.string("unique_key").nullable().unique();
             table.boolean("purge_data").default(false);
 
@@ -120,9 +120,9 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.integer("tries");
             table.long_text("output").nullable();
             table.text("error").nullable();
-            table.big_integer("wake_at").nullable();
-            table.big_integer("started_at");
-            table.big_integer("finished_at").nullable();
+            table.timestamp("wake_at").nullable();
+            table.timestamp("started_at");
+            table.timestamp("finished_at").nullable();
 
             table.unique(["run_id", "kind", "name"]);
         })
@@ -133,7 +133,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.string("token");
             table.string("run_id").length(36);
             table.integer("number").nullable();
-            table.big_integer("resumed_at").nullable();
+            table.timestamp("resumed_at").nullable();
 
             table.primary(["token", "run_id"]);
             table.index("run_id");
@@ -145,7 +145,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.string("token");
             table.big_integer("number");
             table.long_text("value");
-            table.big_integer("created_at");
+            table.timestamp("created_at");
 
             table.primary(["token", "number"]);
         })

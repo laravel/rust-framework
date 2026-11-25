@@ -298,7 +298,7 @@ mod database {
 
     #[derive(db::FromRow)]
     struct Row {
-        available_at: i64,
+        available_at: Timestamp,
     }
 
     async fn available_at(app: &Application) -> Vec<i64> {
@@ -312,7 +312,7 @@ mod database {
             .await
             .unwrap();
 
-        rows.into_iter().map(|row| row.available_at - NOW).collect()
+        rows.into_iter().map(|row| row.available_at.as_second() - NOW).collect()
     }
 
     async fn records(app: &Application) -> Vec<String> {

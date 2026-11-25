@@ -250,7 +250,9 @@ impl Blueprint {
         self.column(name, Type::Date)
     }
 
-    /// Add a date and time column without a time zone.
+    /// Add a date and time column for a wall-clock time without a time zone, such as a
+    /// [`civil::DateTime`](crate::time::civil::DateTime). For a moment in time, use
+    /// [`Self::timestamp`].
     ///
     /// The column keeps the connection's
     /// [`time_precision`](crate::config::database::ConnectionConfig::time_precision), which is
@@ -260,19 +262,6 @@ impl Blueprint {
             name,
             Type::DateTime {
                 precision: self.time_precision,
-                time_zone: false,
-            },
-        )
-    }
-
-    /// Add a date and time column with a time zone on PostgreSQL. On other databases, it is the
-    /// same as [`Self::date_time`].
-    pub fn date_time_tz(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
-        self.column(
-            name,
-            Type::DateTime {
-                precision: self.time_precision,
-                time_zone: true,
             },
         )
     }
@@ -300,26 +289,17 @@ impl Blueprint {
         )
     }
 
-    /// Add a timestamp column, which keeps the connection's time precision. It is `timestamp` on
-    /// PostgreSQL, MySQL, and MariaDB, and `datetime` on SQLite.
+    /// Add a timestamp column, for a moment in time such as a [`Timestamp`](crate::time::Timestamp).
+    /// It keeps the connection's time precision.
+    ///
+    /// It is `timestamp with time zone` on PostgreSQL, which stores the moment in UTC. It is
+    /// `datetime` on MySQL and MariaDB, whose `timestamp` type ends in 2038 and converts values
+    /// through the session's time zone, and on SQLite. Laravel writes times to them in UTC.
     pub fn timestamp(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(
             name,
             Type::Timestamp {
                 precision: self.time_precision,
-                time_zone: false,
-            },
-        )
-    }
-
-    /// Add a timestamp column with a time zone on PostgreSQL. On other databases, it is the same as
-    /// [`Self::timestamp`].
-    pub fn timestamp_tz(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
-        self.column(
-            name,
-            Type::Timestamp {
-                precision: self.time_precision,
-                time_zone: true,
             },
         )
     }
@@ -341,13 +321,6 @@ impl Blueprint {
         self.last_two()
     }
 
-    /// Add nullable `created_at` and `updated_at` timestamp columns with time zones.
-    pub fn timestamps_tz(&mut self) -> Timestamps<'_> {
-        self.timestamp_tz("created_at").nullable();
-        self.timestamp_tz("updated_at").nullable();
-        self.last_two()
-    }
-
     fn last_two(&mut self) -> Timestamps<'_> {
         let start = self.columns.len() - 2;
         Timestamps {
@@ -359,11 +332,6 @@ impl Blueprint {
     /// setting the column instead of deleting the row.
     pub fn soft_deletes(&mut self) -> &mut ColumnDefinition {
         self.timestamp("deleted_at").nullable()
-    }
-
-    /// Add a nullable `deleted_at` timestamp column with a time zone.
-    pub fn soft_deletes_tz(&mut self) -> &mut ColumnDefinition {
-        self.timestamp_tz("deleted_at").nullable()
     }
 
     /// Add a year column, which is `year` on MySQL and MariaDB and an integer on other databases.
@@ -942,7 +910,7 @@ impl ColumnDefinition {
     /// column keeps, up to 6. On a float column, set the number of bits of its mantissa instead.
     pub fn precision(&mut self, digits: u8) -> &mut Self {
         match &mut self.kind {
-            Type::DateTime { precision, .. } | Type::Time { precision, .. } | Type::Timestamp { precision, .. } => {
+            Type::DateTime { precision } | Type::Time { precision, .. } | Type::Timestamp { precision } => {
                 *precision = digits;
             }
             Type::Float(precision) => *precision = digits,
@@ -1123,7 +1091,6 @@ pub(crate) enum Type {
     Date,
     DateTime {
         precision: u8,
-        time_zone: bool,
     },
     Time {
         precision: u8,
@@ -1131,7 +1098,6 @@ pub(crate) enum Type {
     },
     Timestamp {
         precision: u8,
-        time_zone: bool,
     },
     Year,
     Binary {

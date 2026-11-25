@@ -69,15 +69,15 @@ struct Gate {
 }
 
 fn create_table(connection: &AnyConnection) -> String {
-    let payload = match connection.driver() {
-        db::Driver::MySql | db::Driver::MariaDb => "MEDIUMTEXT",
-        _ => "TEXT",
+    let (payload, time) = match connection.driver() {
+        db::Driver::MySql | db::Driver::MariaDb => ("MEDIUMTEXT", "DATETIME(6)"),
+        _ => ("TEXT", "TIMESTAMPTZ(6)"),
     };
 
     format!(
         "CREATE TABLE {TABLE} (id VARCHAR(255) NOT NULL PRIMARY KEY, user_id BIGINT NULL, \
          ip_address VARCHAR(45) NULL, user_agent TEXT NULL, payload {payload} NOT NULL, \
-         last_activity BIGINT NOT NULL)"
+         last_activity {time} NOT NULL)"
     )
 }
 
@@ -195,7 +195,7 @@ fn sqlite(directory: &TempDir) -> ConnectionConfig {
 const NEVER: Lottery = Lottery { wins: 0, out_of: 1 };
 const ALWAYS: Lottery = Lottery { wins: 1, out_of: 1 };
 
-async fn rows(app: &Application) -> laravel::Result<Vec<(String, i64)>> {
+async fn rows(app: &Application) -> laravel::Result<Vec<(String, laravel::time::Timestamp)>> {
     let rows = sessions(app)
         .await?
         .query(db::sqlx::AssertSqlSafe(format!(
@@ -385,7 +385,7 @@ async fn sqlite_keeps_sessions_in_the_table() -> laravel::Result<()> {
 }
 
 #[tokio::test]
-async fn rows_hold_the_session_json_and_unix_last_activity() -> laravel::Result<()> {
+async fn rows_hold_the_session_json_and_its_last_activity() -> laravel::Result<()> {
     let directory = TempDir::new("session-sqlite-rows");
     let app = application(sqlite(&directory), NEVER).await?;
     app.travel_to("2026-10-12T12:00:00Z".parse::<laravel::time::Timestamp>()?);
@@ -404,7 +404,10 @@ async fn rows_hold_the_session_json_and_unix_last_activity() -> laravel::Result<
 
     assert_eq!(row.try_get::<String>(0_usize)?, id);
     assert_eq!(payload["name"], "Taylor");
-    assert_eq!(row.try_get::<i64>(2_usize)?, 1_791_806_400);
+    assert_eq!(
+        row.try_get::<laravel::time::Timestamp>(2_usize)?,
+        "2026-10-12T12:00:00Z".parse::<laravel::time::Timestamp>()?
+    );
     Ok(())
 }
 

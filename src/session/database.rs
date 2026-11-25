@@ -1,5 +1,7 @@
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use super::{Identity, SessionStore, Write};
 use crate::config::session::{Driver, Session as SessionConfig};
@@ -84,7 +86,7 @@ impl SessionStore for DatabaseStore {
             ip_address: identity.ip_address().map(|ip| ip.to_string()),
             user_agent: identity.user_agent(),
             payload: payload,
-            last_activity: now(),
+            last_activity: crate::clock::system_timestamp(),
         };
 
         // Only update a session that was read, so a request in flight during a logout can't store it again...
@@ -124,16 +126,11 @@ impl SessionStore for DatabaseStore {
     }
 }
 
-fn now() -> i64 {
-    let elapsed = crate::clock::system_now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-
-    i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
-}
-
-fn idle_since(lifetime: Duration) -> i64 {
-    now().saturating_sub(i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX))
+/// The last activity before which a session has expired.
+fn idle_since(lifetime: Duration) -> Timestamp {
+    crate::clock::system_timestamp()
+        .checked_sub(lifetime)
+        .unwrap_or(Timestamp::MIN)
 }
 
 /// Bind a user's ID as the column type it most likely has: integers for a `BIGINT`, UUIDs for a PostgreSQL `UUID`,

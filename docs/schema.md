@@ -143,9 +143,11 @@ The schema builder provides methods for adding every common column type to your 
 | `enumeration(name, ["draft", "published"])` | Text restricted to the listed allowed values |
 | `set(name, values)` | A MySQL and MariaDB `set` |
 | `json`, `jsonb` | A JSON document. Only PostgreSQL distinguishes `jsonb` |
-| `date`, `time`, `time_tz`, `date_time`, `date_time_tz`, `timestamp`, `timestamp_tz` | Dates and times. Time columns use the connection's [time precision](database.md#time-precision) (microseconds by default), and only PostgreSQL stores the time zone of the `_tz` types |
-| `timestamps()`, `timestamps_tz()` | Nullable `created_at` and `updated_at` columns |
-| `soft_deletes()`, `soft_deletes_tz()` | A nullable `deleted_at` column |
+| `date`, `time`, `time_tz` | A calendar date or a time of day. Only PostgreSQL stores the time zone of `time_tz` |
+| `date_time` | A wall-clock date and time without a time zone, such as an appointment at 9:00 wherever it takes place |
+| `timestamp` | A moment in time: `timestamp with time zone` on PostgreSQL, and `datetime` on MySQL, MariaDB, and SQLite, where Laravel writes it in UTC |
+| `timestamps()` | Nullable `created_at` and `updated_at` timestamps |
+| `soft_deletes()` | A nullable `deleted_at` timestamp |
 | `year` | A year |
 | `binary` | Binary data |
 | `uuid`, `ulid` | A UUID or ULID |

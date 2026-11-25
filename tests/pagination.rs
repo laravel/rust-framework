@@ -505,7 +505,7 @@ async fn seed_articles() -> laravel::Result<()> {
             table.id();
             table.big_integer("author_id");
             table.string("title");
-            table.timestamp_tz("published_at");
+            table.timestamp("published_at");
         })
         .await?;
     db::table("authors").insert(values! { name: "Ursula" }).await?;

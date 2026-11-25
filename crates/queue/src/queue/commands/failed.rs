@@ -242,9 +242,11 @@ impl Flush {
             console.warn(NOT_KEPT);
             return Ok(());
         };
-        let before = self
-            .hours
-            .map(|hours| unix_now().saturating_sub(i64::from(hours) * 3600));
+        let before = self.hours.map(|hours| {
+            crate::clock::system_timestamp()
+                .checked_sub(Duration::from_secs(u64::from(hours) * 3600))
+                .unwrap_or(Timestamp::MIN)
+        });
         let deleted = failed.flush(before).await?;
 
         match deleted {
@@ -269,12 +271,8 @@ fn job_name(job: &FailedJob) -> String {
 }
 
 fn failed_at(job: &FailedJob) -> String {
-    Timestamp::from_second(job.failed_at).map_or_else(
-        |_| job.failed_at.to_string(),
-        |time| {
-            time.to_zoned_datetime(crate::now().time_zone().clone())
-                .strftime("%Y-%m-%d %H:%M:%S")
-                .to_string()
-        },
-    )
+    job.failed_at
+        .to_zoned_datetime(crate::now().time_zone().clone())
+        .strftime("%Y-%m-%d %H:%M:%S")
+        .to_string()
 }

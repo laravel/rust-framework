@@ -43,9 +43,9 @@ type RunRow = (
     String,
     Option<String>,
     Option<String>,
-    Option<i64>,
-    i64,
-    Option<i64>,
+    Option<Timestamp>,
+    Timestamp,
+    Option<Timestamp>,
     bool,
 );
 
@@ -56,12 +56,12 @@ type EntryRow = (
     i64,
     Option<String>,
     Option<String>,
-    Option<i64>,
-    i64,
-    Option<i64>,
+    Option<Timestamp>,
+    Timestamp,
+    Option<Timestamp>,
 );
 
-/// Keeps runs in five database tables. Times are Unix milliseconds.
+/// Keeps runs in five database tables. Times are date-times.
 ///
 /// A run's `unique_key` is set while it's unfinished, and a unique index on it keeps two
 /// unfinished runs from holding one key. The attributes table holds one row per run and name.
@@ -226,9 +226,9 @@ impl DatabaseStore {
                 status: record.status.as_str(),
                 output: record.output.as_deref(),
                 error: record.error.as_deref(),
-                wake_at: None::<i64>,
-                finished_at: record.finished_at.map(Timestamp::as_millisecond),
-                leased_until: None::<i64>,
+                wake_at: None::<Timestamp>,
+                finished_at: record.finished_at,
+                leased_until: None::<Timestamp>,
                 unique_key: None::<String>,
             })
             .await?;
@@ -248,7 +248,7 @@ impl DatabaseStore {
         if record.status == Status::Failed && !record.purge {
             self.waits()?
                 .filter(col("run_id").eq(key))
-                .update(values! { number: None::<i64>, resumed_at: None::<i64> })
+                .update(values! { number: None::<i64>, resumed_at: None::<Timestamp> })
                 .await?;
         } else {
             self.forget(&[key]).await?;
@@ -272,8 +272,8 @@ impl Store for DatabaseStore {
                 connection: run.connection.as_str(),
                 queue: run.queue.as_str(),
                 status: run.status.as_str(),
-                wake_at: run.wake_at.map(Timestamp::as_millisecond),
-                created_at: run.created_at.as_millisecond(),
+                wake_at: run.wake_at,
+                created_at: run.created_at,
                 unique_key: unique.as_deref(),
                 purge_data: run.purge,
             }
@@ -354,9 +354,9 @@ impl Store for DatabaseStore {
                     tries: i64::from(entry.tries),
                     output: entry.output,
                     error: entry.error,
-                    wake_at: entry.wake_at.map(Timestamp::as_millisecond),
-                    started_at: entry.started_at.as_millisecond(),
-                    finished_at: entry.finished_at.map(Timestamp::as_millisecond),
+                    wake_at: entry.wake_at,
+                    started_at: entry.started_at,
+                    finished_at: entry.finished_at,
                 },
                 ["run_id", "kind", "name"],
                 ["status", "tries", "output", "error", "wake_at", "finished_at"],
@@ -374,7 +374,7 @@ impl Store for DatabaseStore {
                     token: token,
                     run_id: key.as_str(),
                     number: i64::from(number),
-                    resumed_at: None::<i64>,
+                    resumed_at: None::<Timestamp>,
                 },
                 ["token", "run_id"],
                 ["number", "resumed_at"],
@@ -397,7 +397,7 @@ impl Store for DatabaseStore {
 
     async fn stop_waiting(&self, id: RunId, token: &str) -> Result<()> {
         self.wait_row(token, &id.to_string())?
-            .update(values! { number: None::<i64>, resumed_at: None::<i64> })
+            .update(values! { number: None::<i64>, resumed_at: None::<Timestamp> })
             .await?;
 
         Ok(())
@@ -478,8 +478,8 @@ impl Store for DatabaseStore {
                 .running(&key)?
                 .update(values! {
                     status: Status::Waiting.as_str(),
-                    wake_at: wake_at.map(Timestamp::as_millisecond),
-                    leased_until: None::<i64>,
+                    wake_at: wake_at,
+                    leased_until: None::<Timestamp>,
                 })
                 .await?;
 
@@ -559,8 +559,8 @@ impl Store for DatabaseStore {
             .update(values! {
                 status: Status::Pending.as_str(),
                 error: None::<String>,
-                wake_at: now.as_millisecond(),
-                finished_at: None::<i64>,
+                wake_at: now,
+                finished_at: None::<Timestamp>,
             })
             .await?;
         if retried == 0 {
@@ -576,7 +576,7 @@ impl Store for DatabaseStore {
 
     async fn overdue(&self, now: Timestamp) -> Result<Vec<RunRecord>> {
         let waiting = [Status::Pending, Status::Waiting].map(Status::as_str);
-        let due = col("status").is_in(waiting) & col("wake_at").le(now.as_millisecond());
+        let due = col("status").is_in(waiting) & col("wake_at").le(now);
         let abandoned = col("status").eq(Status::Running.as_str())
             & (col("leased_until").is_null() | col("leased_until").le(system_now()));
         let resumed: Vec<String> = self
@@ -594,7 +594,6 @@ impl Store for DatabaseStore {
     }
 
     async fn prune(&self, before: Timestamp) -> Result<u64> {
-        let before = before.as_millisecond();
         let mut deleted = 0;
         loop {
             let ids: Vec<String> = self
@@ -618,29 +617,24 @@ impl Store for DatabaseStore {
 
     async fn prune_resumes(&self, before: Timestamp) -> Result<u64> {
         self.resumes()?
-            .filter(col("created_at").lt(before.as_millisecond()) & !col("token").is_in(self.remembered()?))
+            .filter(col("created_at").lt(before) & !col("token").is_in(self.remembered()?))
             .delete()
             .await
     }
 }
 
-/// The time on the system's clock, which leases use, in Unix milliseconds.
-fn system_now() -> i64 {
-    Timestamp::now().as_millisecond()
+/// The time on the system's clock, which leases use.
+fn system_now() -> Timestamp {
+    Timestamp::now()
 }
 
-fn after(now: i64, lease: Duration) -> i64 {
-    now.saturating_add(i64::try_from(lease.as_millis()).unwrap_or(i64::MAX))
+fn after(now: Timestamp, lease: Duration) -> Timestamp {
+    now.checked_add(lease).unwrap_or(Timestamp::MAX)
 }
 
 fn run_id(id: &str) -> Result<RunId> {
     id.parse()
         .map_err(|error| crate::error::fail(format!("the workflow run ID `{id}` is invalid: {error}")))
-}
-
-fn time(run: impl std::fmt::Display, milliseconds: i64) -> Result<Timestamp> {
-    Timestamp::from_millisecond(milliseconds)
-        .map_err(|error| crate::error::fail(format!("the workflow run `{run}` has an invalid time: {error}")))
 }
 
 fn run_record(
@@ -653,9 +647,9 @@ fn run_record(
         status,
         output,
         error,
-        wake_at: wake_at.map(|at| time(&id, at)).transpose()?,
-        created_at: time(&id, created_at)?,
-        finished_at: finished_at.map(|at| time(&id, at)).transpose()?,
+        wake_at,
+        created_at,
+        finished_at,
         attributes: BTreeMap::new(),
         purge,
         id: run_id(&id)?,
@@ -683,9 +677,9 @@ fn entry(
         tries: u32::try_from(tries).unwrap_or(0),
         output,
         error,
-        wake_at: wake_at.map(|at| time(run, at)).transpose()?,
-        started_at: time(run, started_at)?,
-        finished_at: finished_at.map(|at| time(run, at)).transpose()?,
+        wake_at,
+        started_at,
+        finished_at,
         name,
     })
 }

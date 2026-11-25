@@ -943,9 +943,9 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.integer("pending_jobs");
             table.integer("failed_jobs");
             table.long_text("options");
-            table.big_integer("created_at");
-            table.big_integer("cancelled_at").nullable();
-            table.big_integer("finished_at").nullable();
+            table.timestamp("created_at");
+            table.timestamp("cancelled_at").nullable();
+            table.timestamp("finished_at").nullable();
         })
         .await?;
 

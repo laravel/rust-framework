@@ -512,9 +512,9 @@ pub(crate) mod database {
                     queue VARCHAR(255) NOT NULL,
                     payload TEXT NOT NULL,
                     attempts INTEGER NOT NULL DEFAULT 0,
-                    reserved_at BIGINT,
-                    available_at BIGINT NOT NULL,
-                    created_at BIGINT NOT NULL
+                    reserved_at TIMESTAMPTZ(6),
+                    available_at TIMESTAMPTZ(6) NOT NULL,
+                    created_at TIMESTAMPTZ(6) NOT NULL
                 )"
             }
             Driver::MySql | Driver::MariaDb => {
@@ -523,9 +523,9 @@ pub(crate) mod database {
                     queue VARCHAR(255) NOT NULL,
                     payload LONGTEXT NOT NULL,
                     attempts INT NOT NULL DEFAULT 0,
-                    reserved_at BIGINT NULL,
-                    available_at BIGINT NOT NULL,
-                    created_at BIGINT NOT NULL,
+                    reserved_at DATETIME(6) NULL,
+                    available_at DATETIME(6) NOT NULL,
+                    created_at DATETIME(6) NOT NULL,
                     INDEX jobs_queue_index (queue)
                 )"
             }
@@ -535,9 +535,9 @@ pub(crate) mod database {
                     queue VARCHAR(255) NOT NULL,
                     payload TEXT NOT NULL,
                     attempts INTEGER NOT NULL DEFAULT 0,
-                    reserved_at BIGINT,
-                    available_at BIGINT NOT NULL,
-                    created_at BIGINT NOT NULL
+                    reserved_at TIMESTAMPTZ(6),
+                    available_at TIMESTAMPTZ(6) NOT NULL,
+                    created_at TIMESTAMPTZ(6) NOT NULL
                 )"
             }
         }
@@ -570,9 +570,9 @@ pub(crate) mod database {
         queue: String,
         payload: String,
         attempts: i64,
-        reserved_at: Option<i64>,
-        available_at: i64,
-        created_at: i64,
+        reserved_at: Option<laravel::time::Timestamp>,
+        available_at: laravel::time::Timestamp,
+        created_at: laravel::time::Timestamp,
     }
 
     async fn rows(connection: &AnyConnection) -> Vec<Row> {
@@ -593,7 +593,7 @@ pub(crate) mod database {
                     queue VARCHAR(255) NOT NULL,
                     payload TEXT NOT NULL,
                     error TEXT NOT NULL,
-                    failed_at BIGINT NOT NULL
+                    failed_at TIMESTAMPTZ(6) NOT NULL
                 )"
             }
             Driver::MySql | Driver::MariaDb => {
@@ -604,7 +604,7 @@ pub(crate) mod database {
                     queue VARCHAR(255) NOT NULL,
                     payload LONGTEXT NOT NULL,
                     error LONGTEXT NOT NULL,
-                    failed_at BIGINT NOT NULL
+                    failed_at DATETIME(6) NOT NULL
                 )"
             }
             _ => {
@@ -615,7 +615,7 @@ pub(crate) mod database {
                     queue VARCHAR(255) NOT NULL,
                     payload TEXT NOT NULL,
                     error TEXT NOT NULL,
-                    failed_at BIGINT NOT NULL
+                    failed_at TIMESTAMPTZ(6) NOT NULL
                 )"
             }
         }
@@ -662,12 +662,12 @@ pub(crate) mod database {
         assert!(records(app).await.is_empty(), "nothing runs until a worker takes it");
         let queues: Vec<_> = rows
             .iter()
-            .map(|row| (row.queue.as_str(), row.available_at - now))
+            .map(|row| (row.queue.as_str(), row.available_at.as_second() - now))
             .collect();
         assert_eq!(queues, [("podcasts", 0), ("default", 90), ("later", 3600)]);
         assert!(
             rows.iter()
-                .all(|row| row.attempts == 0 && row.reserved_at.is_none() && row.created_at == now)
+                .all(|row| row.attempts == 0 && row.reserved_at.is_none() && row.created_at.as_second() == now)
         );
 
         let payload: Value = serde_json::from_str(&rows[0].payload).unwrap();

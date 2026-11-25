@@ -40,6 +40,11 @@ pub fn system_now() -> SystemTime {
     Context::current().map_or_else(SystemTime::now, |context| context.clock().now())
 }
 
+/// [`system_now`] as a [`Timestamp`], for framework stores that write the time to a database.
+pub fn system_timestamp() -> Timestamp {
+    Timestamp::try_from(system_now()).unwrap_or(Timestamp::MAX)
+}
+
 pub fn exact_duration(lifetime: impl Into<ZonedDateTimeArithmetic>) -> Duration {
     let now = utc(system_now());
     let Ok(later) = now.checked_add(lifetime) else {
