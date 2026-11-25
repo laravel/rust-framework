@@ -2,6 +2,8 @@
 
 - [Meet Laravel](#meet-laravel)
 - [Creating an application](#creating-an-application)
+    - [Installing the Laravel CLI](#installing-the-laravel-cli)
+    - [Creating your application](#creating-your-application)
     - [Databases and migrations](#databases-and-migrations)
     - [Running the application](#running-the-application)
 - [Running in production](#running-in-production)
@@ -19,7 +21,7 @@ Laravel is built on [Axum](https://docs.rs/axum) and [Tokio](https://tokio.rs), 
 <a name="creating-an-application"></a>
 ## Creating an application
 
-Before you create your first Laravel application, install Rust and Node.js on your machine.
+Before you create your first Laravel application, install Rust, Node.js, and Git on your machine.
 
 Laravel needs Rust 1.99 or later. If you don't have Rust yet, install it with [rustup](https://rustup.rs), Rust's official installer:
 
@@ -29,28 +31,46 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
 On Windows, download the installer from [rustup.rs](https://rustup.rs) instead. If you already have Rust, run `rustup update` to get the latest stable release.
 
-Your application's frontend is built with Node.js. Download the LTS release from the [Node.js website](https://nodejs.org/en/download), which offers graphical installers for macOS and Windows.
+Your application's frontend is built with Node.js. Download the LTS release from the [Node.js website](https://nodejs.org/en/download), which offers graphical installers for macOS and Windows. Most machines already have Git. If yours doesn't, download it from the [Git website](https://git-scm.com/downloads).
 
-Next, install the Laravel installer and create your application:
+<a name="installing-the-laravel-cli"></a>
+### Installing the Laravel CLI
+
+The Laravel CLI creates new applications and runs your application's commands. On macOS and Linux, install it with this command:
 
 ```shell
-cargo install laravel-rust-cli
-laravel-rust new example-app
+curl -fsSL https://laravel.com/install.sh | sh
 ```
 
-Your new application comes set up with [Inertia](inertia.md), React, TypeScript, Tailwind, and [Vite Plus](https://viteplus.dev/). The installer also creates your `.env` file. From your application's directory, generate an encryption key:
+On Windows, run this command in PowerShell instead:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://laravel.com/install.ps1 | iex"
+```
+
+The installer puts the `laravel` command in `~/.laravel/bin` and adds that directory to your `PATH`, so open a new terminal before you use it. When a newer version of the CLI comes out, `laravel new` tells you and offers to update it for you.
+
+> [!NOTE]
+> [Laravel Herd](https://herd.laravel.com) also provides a `laravel` command. If you use Herd, run `laravel --version` in your new terminal and check that it prints `Laravel CLI`. If it doesn't, Herd's directory comes before `~/.laravel/bin` on your `PATH`. On macOS and Linux, move the line the installer added to your shell profile, such as `~/.zshrc`, below Herd's lines. On Windows, move `%USERPROFILE%\.laravel\bin` above Herd's directory in your user `Path` environment variable. Then open a new terminal.
+
+<a name="creating-your-application"></a>
+### Creating your application
+
+Now create your application with `laravel new`. When it asks which language you'd like to use, choose Rust. If you'd rather skip the question, such as in a script, pass `--rust`:
 
 ```shell
+laravel new example-app
 cd example-app
-cargo run -- key:generate
 ```
 
-The `key:generate` command sets `APP_KEY` in your `.env` file. This key encrypts your cookies and sessions, so keep it secret. To change it later, follow the [key rotation guide](encryption.md#gracefully-rotating-encryption-keys).
+The CLI downloads a new application into the `example-app` directory, creates its `.env` file, installs its frontend dependencies, and compiles it, so your first command starts right away. Your new application comes set up with [Inertia](inertia.md), React, TypeScript, Tailwind, and [Vite Plus](https://viteplus.dev/).
+
+The CLI also generates your application's encryption key and sets it as `APP_KEY` in `.env`. This key encrypts your cookies and sessions, so keep it secret. To change it later, follow the [key rotation guide](encryption.md#gracefully-rotating-encryption-keys).
 
 Your `.env` file holds the settings that change between your machine and your servers, such as database URLs and API keys. Since it holds your secrets, don't commit it to source control. The [configuration guide](configuration.md) covers `.env` and the config files in `src/config/`.
 
 > [!NOTE]
-> The skeleton's library is always named `app`, whatever you call your project, so your imports start with `app::`. To rename your project, change the `name` in the `[package]` section of `Cargo.toml`.
+> Your application's library is always named `app`, whatever you call your project, so your imports start with `app::`. To rename your project, change the `name` in the `[package]` section of `Cargo.toml`.
 
 <a name="databases-and-migrations"></a>
 ### Databases and migrations
@@ -62,10 +82,10 @@ DB_CONNECTION=postgres
 DATABASE_URL=postgres://postgres@127.0.0.1/laravel
 ```
 
-You may change these defaults to suit your database. The [database guide](database.md#configuration) covers these settings in detail. Then run your [migrations](migrations.md) to create the `users`, `sessions`, and queue tables:
+You may change these defaults to suit your database. The [database guide](database.md#configuration) covers these settings in detail. Then run your [migrations](migrations.md) from your application's directory to create the `users`, `sessions`, and queue tables:
 
 ```shell
-cargo run -- migrate
+laravel migrate
 ```
 
 If the database doesn't exist yet, `migrate` offers to create it.
@@ -82,16 +102,23 @@ The `?mode=rwc` option tells SQLite to create the file the first time your appli
 <a name="running-the-application"></a>
 ### Running the application
 
-Next, install your frontend dependencies with npm and start your application with `npm run dev`, which starts your application, a queue worker, and Vite Plus all at once:
+Next, start your application with `laravel dev`, which starts your application, a queue worker, and Vite Plus all at once:
 
 ```shell
-npm install
-npm run dev
+laravel dev
 ```
 
 Once the application starts, visit `http://127.0.0.1:8000` in your browser to see its welcome page. When you change your Rust code or `.env` file, your application rebuilds and restarts, and the page in your browser refreshes once the server is back.
 
 While Vite runs, your frontend edits appear in the browser through hot reloading, and the page refreshes when you edit a template in `resources/views/`.
+
+Your application has console commands of its own, such as `route:list`, which [lists your routes](routing.md#listing-your-routes). Run them through `laravel` from your application's directory or any directory inside it. The CLI compiles your application first, and only shows the compiler's output when the build fails:
+
+```shell
+laravel route:list
+```
+
+To see every command your application has, run `laravel list`.
 
 To check your frontend's formatting, lint rules, and types, run `npm run check`. To apply the fixes it can make, run `npm run check:fix`.
 

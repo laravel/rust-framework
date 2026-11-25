@@ -285,7 +285,7 @@ configureEcho({
 
 By default, Echo prefixes event names with `App.Events`, which Laravel Rust's events do not use. Setting `namespace: false` disables that prefix so you can listen for events by the exact name they broadcast with, such as `'OrderShipped'`.
 
-Finally, rebuild your assets with `npm run build`, or run `npm run dev` during local development.
+Finally, rebuild your assets with `npm run build`, or run `laravel dev` during local development.
 
 <a name="listening-for-events"></a>
 ### Listening for events

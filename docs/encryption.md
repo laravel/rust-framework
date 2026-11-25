@@ -22,10 +22,10 @@ Laravel also uses the encrypter for your [cookies](cookies.md), including the se
 <a name="configuration"></a>
 ## Configuration
 
-The encrypter uses the key in the `APP_KEY` variable of your `.env` file. You set it when you [installed](installation.md) your application, by running the `key:generate` command, which writes a secure random key:
+The encrypter uses the key in the `APP_KEY` variable of your `.env` file. The Laravel CLI sets it when you [create your application](installation.md#creating-your-application). If you don't have a `.env` file yet, such as after you clone your application onto another machine, run the `key:generate` command. It creates `.env` from `.env.example` and writes a secure random key:
 
 ```shell
-cargo run -- key:generate
+laravel key:generate
 ```
 
 Keep the key secret. Anyone who has it can read your encrypted values, forge your cookies, and create [signed URLs](urls.md#signed-urls) that your application trusts.
@@ -49,7 +49,7 @@ Laravel always encrypts with the current key. To decrypt, it tries the current k
 To rotate the key, copy the current `APP_KEY` into `APP_PREVIOUS_KEYS`, then generate a new key. `key:generate` refuses to replace a key that's already set, so pass `--force`:
 
 ```shell
-cargo run -- key:generate --force
+laravel key:generate --force
 ```
 
 Existing database values remain encrypted under the old key until they are rewritten, so keep old keys in `APP_PREVIOUS_KEYS` until you migrate those rows. To learn how, check out [Re-encrypting columns with a new key](#re-encrypting-columns).
