@@ -984,7 +984,21 @@ For a table without a model, pass the table's name and then the column's name, a
 
 Each rule checks one value. To check each ID in a list, use `each(exists(..))`. That runs one query per item, so limit the list with `max_items` and add `bail`, which stops a list that's too long before any queries run.
 
-The comparison follows the column's collation. A MySQL column with a case-insensitive collation finds `Taylor@example.com` when the row has `taylor@example.com`, while PostgreSQL compares text exactly.
+The comparison follows the column's collation. A MySQL column with a case-insensitive collation finds `Taylor@example.com` when the row has `taylor@example.com`, but PostgreSQL and SQLite compare text exactly, so `unique` would let `Taylor@example.com` sign up when `taylor@example.com` already has an account. To compare text in any case on every database, add `ignore_case` to the rule:
+
+```rust
+use crate::models::{Tag, User};
+
+#[laravel::form]
+pub struct Register {
+    #[validate(required, email, unique(User::email, ignore_case))]
+    email: String,
+    #[validate(required, exists(Tag::name, ignore_case))]
+    tag: String,
+}
+```
+
+The rule then compares the lowercased column with the lowercased value, which an index on the column doesn't speed up. If the table is large, you may store the values in lowercase and index the column instead.
 
 <a name="ignoring-a-row"></a>
 #### Ignoring a row

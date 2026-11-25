@@ -135,6 +135,17 @@ struct JoinTeam {
 
 #[derive(Deserialize, Validate)]
 #[validate(anyone)]
+struct Signup {
+    #[validate(required, unique("users", "email", ignore_case))]
+    #[expect(dead_code, reason = "only validated")]
+    email: String,
+    #[validate(required, exists("teams", "name", ignore_case, filter = col("archived_at").is_null()))]
+    #[expect(dead_code, reason = "only validated")]
+    team: String,
+}
+
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
 struct Invitation {
     #[validate(required, email)]
     email: String,
@@ -202,6 +213,7 @@ fn application(connection: ConnectionConfig) -> Application {
                 });
                 route.put("/teams/{team}/name", rename_team);
                 route.post("/teams/join", join_team);
+                route.post("/signup", |_: Valid<Signup>| async { "signed up" });
                 route.post("/teams/{team}/invitations", invite);
                 route.post(
                     "/projects/{project}/labels",
@@ -346,6 +358,32 @@ async fn check_database_rules(app: Application) -> laravel::Result<()> {
         .await
         .assert_status(422)
         .assert_invalid_messages(&[("team_id", "The selected team id is invalid.")]);
+
+    let response = app
+        .post("/signup")
+        .json(json!({ "email": "Taylor@Example.com", "team": "LARAVEL" }))
+        .await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["errors"],
+        json!({ "email": ["The email has already been taken."] }),
+        "ignore_case finds a value in any case, whatever the column's collation"
+    );
+    let response = app
+        .post("/signup")
+        .json(json!({ "email": "dayle@example.com", "team": "CLASSIC" }))
+        .await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["errors"],
+        json!({ "team": ["The selected team is invalid."] }),
+        "ignore_case keeps the rule's filters"
+    );
+    app.post("/signup")
+        .json(json!({ "email": "dayle@example.com", "team": "laravel" }))
+        .await
+        .assert_ok()
+        .assert_see("signed up");
 
     app.post("/teams/3/invitations")
         .json(json!({ "email": "taylor@example.com" }))

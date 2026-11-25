@@ -58,6 +58,8 @@ struct Lookup {
     column: String,
     /// The connection to look on, or `None` for the default connection.
     connection: Option<&'static str>,
+    /// Whether text compares in any case, which `ignore_case` sets.
+    ignore_case: bool,
     /// The conditions a row must also meet, each added by a `filter` call.
     filters: Vec<Condition>,
     /// The conditions that read route parameters, built for each request.
@@ -210,6 +212,21 @@ impl Unique {
         self
     }
 
+    /// Compares text in any case, so `Taylor@example.com` is taken when a row has
+    /// `taylor@example.com`, whatever the column's collation. The rule compares the lowercased
+    /// column with the lowercased value, which an index on the column doesn't speed up.
+    ///
+    /// ```
+    /// use laravel::validation::{DatabaseRules, Rule};
+    ///
+    /// let rule = Rule::unique_in::<String>("users", "email").ignore_case();
+    /// ```
+    #[must_use]
+    pub fn ignore_case(mut self) -> Self {
+        self.lookup.ignore_case = true;
+        self
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn __filter_route(mut self, condition: RouteCondition) -> Self {
@@ -272,6 +289,21 @@ impl Exists {
         self
     }
 
+    /// Compares text in any case, so `BILLING` finds a row that has `billing`, whatever the
+    /// column's collation. The rule compares the lowercased column with the lowercased value,
+    /// which an index on the column doesn't speed up.
+    ///
+    /// ```
+    /// use laravel::validation::{DatabaseRules, Rule};
+    ///
+    /// let rule = Rule::exists_in::<String>("tags", "name").ignore_case();
+    /// ```
+    #[must_use]
+    pub fn ignore_case(mut self) -> Self {
+        self.0.ignore_case = true;
+        self
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn __filter_route(mut self, condition: RouteCondition) -> Self {
@@ -306,6 +338,7 @@ impl Lookup {
             table,
             column,
             connection,
+            ignore_case: false,
             filters: Vec::new(),
             route_filters: Vec::new(),
             bind: |value| {
@@ -366,10 +399,18 @@ impl Lookup {
             Ignored::Key(key) => Some(col(column).is_distinct_from(key)),
         });
 
-        let query = connection
-            .table(self.table.as_str())
-            .filter(col(&self.column).eq(value))
-            .filter(skipped);
+        let compared = match &value {
+            db::Value::Text(Some(text)) if self.ignore_case => {
+                let text = text.to_string();
+                db::expr(db::raw!(AssertSqlSafe(format!(
+                    "lower({})",
+                    quote(driver, &self.column)
+                ))))
+                .eq(db::raw!("lower({text})"))
+            }
+            _ => col(&self.column).eq(value),
+        };
+        let query = connection.table(self.table.as_str()).filter(compared).filter(skipped);
 
         self.filters
             .iter()
@@ -435,12 +476,13 @@ pub trait DatabaseRules {
     /// compile. If the value doesn't decode, the rule passes, and the field reports its type error.
     /// A value the database can't store, such as a `u64` above `i64::MAX` on PostgreSQL, matches no
     /// row, so `unique` passes and `exists` fails without a query. Text comparisons follow the
-    /// column's collation.
+    /// column's collation unless the rule calls [`ignore_case`](Unique::ignore_case).
     ///
     /// In a derive attribute, `unique(User::email, ignore = user)` calls
     /// [`ignore_user`](Unique::ignore_user), and `unique(Team::name, ignore = route("team"))`
     /// calls [`ignore_route`](Unique::ignore_route) for the column's model. `ignore = user("uuid")`
-    /// also calls [`ignore_column`](Unique::ignore_column).
+    /// also calls [`ignore_column`](Unique::ignore_column), and `ignore_case` calls
+    /// [`ignore_case`](Unique::ignore_case).
     ///
     /// The constructor returns the [`Unique`] builder, which can skip a row and filter the rows
     /// the rule checks. To list the rule with other rules, pass the rules as a tuple.

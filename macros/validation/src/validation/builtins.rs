@@ -184,10 +184,10 @@ impl Arguments {
             Self::Bounds => format!("expected `{name}(1, 10)`"),
             Self::Places => format!("expected `{name}(2)` or `{name}(2, 4)`"),
             Self::Lookup => format!(
-                "expected `{name}(Model::column)`, `{name}(\"table\")`, or `{name}(\"table\", \"column\")`, and optionally `filter = col(\"active\").eq(true)`"
+                "expected `{name}(Model::column)`, `{name}(\"table\")`, or `{name}(\"table\", \"column\")`, and optionally `ignore_case` or `filter = col(\"active\").eq(true)`"
             ),
             Self::UniqueLookup => format!(
-                "expected `{name}(Model::column)`, `{name}(\"table\")`, or `{name}(\"table\", \"column\")`, and optionally `ignore = user`, `ignore = user(\"column\")`, `ignore = route::<Model>(\"parameter\")`, or `filter = col(\"active\").eq(true)`"
+                "expected `{name}(Model::column)`, `{name}(\"table\")`, or `{name}(\"table\", \"column\")`, and optionally `ignore_case`, `ignore = user`, `ignore = user(\"column\")`, `ignore = route::<Model>(\"parameter\")`, or `filter = col(\"active\").eq(true)`"
             ),
         }
     }
@@ -316,11 +316,13 @@ impl Arguments {
                 let mut column = None;
                 let mut ignore = None;
                 let mut filter = None;
+                let mut ignore_case = None;
                 while content.parse::<Option<Token![,]>>()?.is_some() && !content.is_empty() {
                     if table.is_some()
                         && column.is_none()
                         && ignore.is_none()
                         && filter.is_none()
+                        && ignore_case.is_none()
                         && content.peek(LitStr)
                     {
                         let name: LitStr = content.parse()?;
@@ -332,6 +334,9 @@ impl Arguments {
                         content.parse::<kw::filter>()?;
                         content.parse::<Token![=]>()?;
                         filter = Some(parse_filter(&content)?);
+                    } else if ignore_case.is_none() && content.peek(kw::ignore_case) {
+                        content.parse::<kw::ignore_case>()?;
+                        ignore_case = Some(quote!(.ignore_case()));
                     } else {
                         return Err(usage(span));
                     }
@@ -369,7 +374,7 @@ impl Arguments {
                     },
                     (None, None) => unreachable!("the rule names a table or a column"),
                 };
-                quote!(#rule::from(#lookup #ignore #filter))
+                quote!(#rule::from(#lookup #ignore_case #ignore #filter))
             }
             (Self::Bounds, Shape::Listed(content)) => {
                 let bounds: Vec<Expr> = content
@@ -439,6 +444,7 @@ fn counts(input: ParseStream<'_>) -> syn::Result<Vec<usize>> {
 mod kw {
     syn::custom_keyword!(filter);
     syn::custom_keyword!(ignore);
+    syn::custom_keyword!(ignore_case);
 }
 
 /// Parse a `filter = ..` condition into a `.filter(..)` call, or, when it reads route models with

@@ -149,6 +149,10 @@ fn database_rules_bind_the_field_type_and_default_to_the_rust_field_name() {
             team_id: i64,
             #[validate(unique("members", "email", filter = col("active"), ignore = user))]
             member_email: String,
+            #[validate(unique("users", "email", ignore_case, ignore = user))]
+            login: String,
+            #[validate(exists(Tag::name, ignore_case))]
+            tag: String,
         }
     ))
     .unwrap()
@@ -160,6 +164,8 @@ fn database_rules_bind_the_field_type_and_default_to_the_rust_field_name() {
         "DatabaseRules > :: unique_in :: < String > (\"users\" , \"handle\") . ignore_user () . ignore_column (\"uuid\")",
         "DatabaseRules > :: exists_in :: < i64 > (\"teams\" , \"id\") . filter (col (\"archived_at\") . is_null ())",
         "DatabaseRules > :: unique_in :: < String > (\"members\" , \"email\") . ignore_user () . filter (col (\"active\"))",
+        "DatabaseRules > :: unique_in :: < String > (\"users\" , \"email\") . ignore_case () . ignore_user ()",
+        "__exists_field :: < String , _ , _ > (Tag :: name) . ignore_case ()",
     ] {
         assert!(result.contains(expected), "{expected} in {result}");
     }
@@ -318,15 +324,15 @@ fn misuse_names_the_expected_syntax_or_the_intended_rule() {
         ),
         (
             quote!(#[validate(unique)]),
-            "expected `unique(Model::column)`, `unique(\"table\")`, or `unique(\"table\", \"column\")`, and optionally `ignore = user`, `ignore = user(\"column\")`, `ignore = route::<Model>(\"parameter\")`, or `filter = col(\"active\").eq(true)`",
+            "expected `unique(Model::column)`, `unique(\"table\")`, or `unique(\"table\", \"column\")`, and optionally `ignore_case`, `ignore = user`, `ignore = user(\"column\")`, `ignore = route::<Model>(\"parameter\")`, or `filter = col(\"active\").eq(true)`",
         ),
         (
             quote!(#[validate(exists("users", ignore = user))]),
-            "expected `exists(Model::column)`, `exists(\"table\")`, or `exists(\"table\", \"column\")`, and optionally `filter = col(\"active\").eq(true)`",
+            "expected `exists(Model::column)`, `exists(\"table\")`, or `exists(\"table\", \"column\")`, and optionally `ignore_case` or `filter = col(\"active\").eq(true)`",
         ),
         (
             quote!(#[validate(exists("users", filter = col("a"), filter = col("b")))]),
-            "expected `exists(Model::column)`, `exists(\"table\")`, or `exists(\"table\", \"column\")`, and optionally `filter = col(\"active\").eq(true)`",
+            "expected `exists(Model::column)`, `exists(\"table\")`, or `exists(\"table\", \"column\")`, and optionally `ignore_case` or `filter = col(\"active\").eq(true)`",
         ),
         (
             quote!(#[validate(unique("users; DROP TABLE users"))]),
@@ -346,7 +352,7 @@ fn misuse_names_the_expected_syntax_or_the_intended_rule() {
         ),
         (
             quote!(#[validate(unique("users", 5))]),
-            "expected `unique(Model::column)`, `unique(\"table\")`, or `unique(\"table\", \"column\")`, and optionally `ignore = user`, `ignore = user(\"column\")`, `ignore = route::<Model>(\"parameter\")`, or `filter = col(\"active\").eq(true)`",
+            "expected `unique(Model::column)`, `unique(\"table\")`, or `unique(\"table\", \"column\")`, and optionally `ignore_case`, `ignore = user`, `ignore = user(\"column\")`, `ignore = route::<Model>(\"parameter\")`, or `filter = col(\"active\").eq(true)`",
         ),
         (quote!(#[validate(foo)]), "validation rule `foo` doesn't exist"),
         (
