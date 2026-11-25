@@ -162,9 +162,12 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     let duration_ms = crate::foundation::telemetry::duration_ms(elapsed);
     let elapsed = crate::console::theme::elapsed(elapsed);
 
+    // Outside local development, the platform's access logs already record each request...
+    let is_quiet = is_health_check || is_reload_stream || !kernel.app.config.app.env.is_local();
+
     // In the request's context, so the line carries its values and Laravel Cloud's request ID...
     context.clone().sync_scope(|| {
-        if is_health_check || is_reload_stream {
+        if is_quiet {
             tracing::debug!(target: REQUEST_TARGET, status, duration_ms, "{method} {path} {status} {elapsed}");
         } else {
             tracing::info!(target: REQUEST_TARGET, status, duration_ms, "{method} {path} {status} {elapsed}");

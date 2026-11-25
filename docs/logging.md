@@ -250,7 +250,7 @@ LOG_LEVEL=info,laravel::cache=debug,sqlx::query=debug
 
 | Target | Level | What it logs |
 | --- | --- | --- |
-| `laravel::request` | `info` | Each completed request, including `status` and `duration_ms` |
+| `laravel::request` | `info` locally, `debug` otherwise | Each completed request, including `status` and `duration_ms` |
 | `laravel::console` | `debug` | Each completed [console command](console.md), including `exit_code` and `duration_ms` |
 | `laravel::queue` | `debug` | Each processed [job](queues.md), including `outcome` and `duration_ms` |
 | `laravel::workflow` | `warn` | Each failed [workflow](workflows.md) step attempt that will be retried, including `run`, `step`, and `error` |
@@ -260,6 +260,12 @@ LOG_LEVEL=info,laravel::cache=debug,sqlx::query=debug
 | `laravel::mail` | `debug` | Each email sent by a [mailer](mail.md#tracing-and-logging) |
 | `laravel::view` | `debug` | Each rendered [view](views.md), including `duration_ms` |
 | `sqlx::query` | `debug` | Each [database](database.md) statement (statements slower than one second log at `warn`) |
+
+Request lines log at `info` only while `APP_ENV` is `local`, so you can watch requests in your terminal as you develop. In production, your hosting platform's access logs already record each request, so Laravel logs these lines at `debug` to avoid writing every request twice. If nothing in front of your application keeps access logs, you may turn the lines back on:
+
+```ini
+LOG_LEVEL=info,laravel::request=debug
+```
 
 <a name="sending-logs-elsewhere"></a>
 ## Sending logs elsewhere

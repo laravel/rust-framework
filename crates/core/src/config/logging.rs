@@ -20,9 +20,11 @@
 //! context's values). A request's lines also have its `Cloud-Request-ID` as `cloud_request_id`.
 //!
 //! When a command fails, the `stdout` and `stderr` channels leave out the reported error, because
-//! the command already displays it. With `APP_ENV=local`, text lines on those channels show a
-//! finished request in a short form, such as `GET /users 200 12ms`. Files, JSON lines, and added
-//! layers keep the full fields.
+//! the command already displays it. Finished requests log on the `laravel::request` target at
+//! `info` with `APP_ENV=local` and at `debug` otherwise, since hosting platforms keep their own
+//! access logs. With `APP_ENV=local`, text lines on those channels show a finished request in a
+//! short form, such as `GET /users 200 12ms`. Files, JSON lines, and added layers keep the full
+//! fields.
 //!
 //! Queries, cache operations, Redis commands, and mail also run in their own `debug` spans for
 //! tracing. The channels leave out those spans and their OpenTelemetry attributes. A layer added

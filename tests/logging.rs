@@ -158,10 +158,30 @@ async fn log_lines_carry_the_requests_fields() {
 async fn every_request_is_logged_with_its_status() {
     let (lines, _guard) = Lines::capture();
 
-    app(Env::default()).get("/missing").await.assert_not_found();
+    app(Env::from_iter([("APP_ENV", "local")]))
+        .get("/missing")
+        .await
+        .assert_not_found();
 
     let line = lines.find("GET /missing 404");
+    assert_eq!(line["level"], "INFO");
     assert_eq!(line["fields"]["status"], 404);
+}
+
+#[tokio::test]
+async fn requests_are_logged_quietly_outside_local_development() {
+    for environment in ["staging", "production"] {
+        let (lines, _guard) = Lines::capture();
+
+        app(Env::from_iter([("APP_ENV", environment)]))
+            .get("/missing")
+            .await
+            .assert_not_found();
+
+        let line = lines.find("GET /missing 404");
+        assert_eq!(line["level"], "DEBUG", "{environment}");
+        assert_eq!(line["fields"]["status"], 404, "{environment}");
+    }
 }
 
 #[tokio::test]
@@ -402,12 +422,18 @@ fn local_request_lines_are_concise_without_changing_other_logs() {
         assert!(output.status.success(), "{output:?}");
         let raw = String::from_utf8(output.stderr).unwrap();
         let stderr = console::strip_ansi_codes(&raw);
-        let request = stderr
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let file = daily_log(&root);
+        let json: Vec<Value> = stdout
             .lines()
-            .find(|line| line.starts_with("GET") || line.contains("GET /users/7 200 "))
-            .unwrap();
-        let missing = stderr.lines().find(|line| line.contains("/missing")).unwrap();
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .collect();
         if environment == "local" {
+            let request = stderr
+                .lines()
+                .find(|line| line.starts_with("GET     /users/7"))
+                .unwrap();
+            let missing = stderr.lines().find(|line| line.contains("/missing")).unwrap();
             assert!(request.starts_with("GET     /users/7  200  "), "{request}");
             assert!(missing.starts_with("GET     /missing  404  "), "{missing}");
             let options = stderr.lines().find(|line| line.starts_with("OPTIONS")).unwrap();
@@ -431,10 +457,31 @@ fn local_request_lines_are_concise_without_changing_other_logs() {
                 assert!(request.contains("\x1b[38;5;243m"), "{request:?}");
                 assert!(request.ends_with("\x1b[0m"), "{request:?}");
             }
-        } else {
+
+            let request = json
+                .iter()
+                .find(|line| {
+                    line["message"]
+                        .as_str()
+                        .is_some_and(|message| message.starts_with("GET /users/7 200 "))
+                })
+                .unwrap();
+            assert_eq!(request["request"]["method"], "GET");
+            assert_eq!(request["request"]["path"], "/users/7");
+            assert_eq!(request["request"]["route"], "/users/{user}");
+            assert!(request["duration_ms"].is_number());
+
+            let request = file.lines().find(|line| line.contains("GET /users/7 200 ")).unwrap();
             assert!(request.contains("laravel::request:"), "{request}");
             assert!(request.contains("status=200"), "{request}");
+            assert!(request.contains("duration_ms="), "{request}");
+        } else {
+            for output in [stderr.as_ref(), stdout.as_str(), file.as_str()] {
+                assert!(!output.contains("/users/7 200"), "{output}");
+                assert!(!output.contains("/missing"), "{output}");
+            }
         }
+
         let warning = stderr
             .lines()
             .find(|line| line.contains("application request warning"))
@@ -445,35 +492,11 @@ fn local_request_lines_are_concise_without_changing_other_logs() {
         if !ansi {
             assert!(!raw.contains('\x1b'));
         }
-
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        let json: Vec<Value> = stdout
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .collect();
-        let request = json
-            .iter()
-            .find(|line| {
-                line["message"]
-                    .as_str()
-                    .is_some_and(|message| message.starts_with("GET /users/7 200 "))
-            })
-            .unwrap();
-        assert_eq!(request["request"]["method"], "GET");
-        assert_eq!(request["request"]["path"], "/users/7");
-        assert_eq!(request["request"]["route"], "/users/{user}");
-        assert!(request["duration_ms"].is_number());
         let warning = json
             .iter()
             .find(|line| line["message"] == "application request warning")
             .unwrap();
         assert_eq!(warning["context"]["tenant"], "acme");
-
-        let file = daily_log(&root);
-        let request = file.lines().find(|line| line.contains("GET /users/7 200 ")).unwrap();
-        assert!(request.contains("laravel::request:"), "{request}");
-        assert!(request.contains("status=200"), "{request}");
-        assert!(request.contains("duration_ms="), "{request}");
         let warning = file
             .lines()
             .find(|line| line.contains("application request warning"))
