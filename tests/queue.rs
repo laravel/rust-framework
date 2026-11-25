@@ -512,9 +512,9 @@ pub(crate) mod database {
                     queue VARCHAR(255) NOT NULL,
                     payload TEXT NOT NULL,
                     attempts INTEGER NOT NULL DEFAULT 0,
-                    reserved_at TIMESTAMPTZ(6),
-                    available_at TIMESTAMPTZ(6) NOT NULL,
-                    created_at TIMESTAMPTZ(6) NOT NULL
+                    reserved_at TIMESTAMP(6),
+                    available_at TIMESTAMP(6) NOT NULL,
+                    created_at TIMESTAMP(6) NOT NULL
                 )"
             }
             Driver::MySql | Driver::MariaDb => {
@@ -535,9 +535,9 @@ pub(crate) mod database {
                     queue VARCHAR(255) NOT NULL,
                     payload TEXT NOT NULL,
                     attempts INTEGER NOT NULL DEFAULT 0,
-                    reserved_at TIMESTAMPTZ(6),
-                    available_at TIMESTAMPTZ(6) NOT NULL,
-                    created_at TIMESTAMPTZ(6) NOT NULL
+                    reserved_at TIMESTAMP(6),
+                    available_at TIMESTAMP(6) NOT NULL,
+                    created_at TIMESTAMP(6) NOT NULL
                 )"
             }
         }
@@ -593,7 +593,7 @@ pub(crate) mod database {
                     queue VARCHAR(255) NOT NULL,
                     payload TEXT NOT NULL,
                     error TEXT NOT NULL,
-                    failed_at TIMESTAMPTZ(6) NOT NULL
+                    failed_at TIMESTAMP(6) NOT NULL
                 )"
             }
             Driver::MySql | Driver::MariaDb => {
@@ -615,7 +615,7 @@ pub(crate) mod database {
                     queue VARCHAR(255) NOT NULL,
                     payload TEXT NOT NULL,
                     error TEXT NOT NULL,
-                    failed_at TIMESTAMPTZ(6) NOT NULL
+                    failed_at TIMESTAMP(6) NOT NULL
                 )"
             }
         }

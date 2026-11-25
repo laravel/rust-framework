@@ -71,7 +71,7 @@ struct Gate {
 fn create_table(connection: &AnyConnection) -> String {
     let (payload, time) = match connection.driver() {
         db::Driver::MySql | db::Driver::MariaDb => ("MEDIUMTEXT", "DATETIME(6)"),
-        _ => ("TEXT", "TIMESTAMPTZ(6)"),
+        _ => ("TEXT", "TIMESTAMP(6)"),
     };
 
     format!(

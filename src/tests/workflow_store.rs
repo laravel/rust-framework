@@ -28,16 +28,16 @@ async fn the_database_store_keeps_the_contract() {
             "CREATE TABLE workflow_runs (id VARCHAR(36) PRIMARY KEY, workflow VARCHAR(255) NOT NULL, \
              input TEXT NOT NULL, context TEXT NOT NULL, connection VARCHAR(255) NOT NULL, \
              queue VARCHAR(255) NOT NULL, status VARCHAR(16) NOT NULL, output TEXT, error TEXT, \
-             wake_at TIMESTAMPTZ(6), leased_until TIMESTAMPTZ(6), created_at TIMESTAMPTZ(6) NOT NULL, finished_at TIMESTAMPTZ(6), \
+             wake_at TIMESTAMP(6), leased_until TIMESTAMP(6), created_at TIMESTAMP(6) NOT NULL, finished_at TIMESTAMP(6), \
              unique_key VARCHAR(255) UNIQUE, purge_data BOOLEAN NOT NULL DEFAULT FALSE)",
             "CREATE TABLE workflow_steps (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id VARCHAR(36) NOT NULL, \
              kind VARCHAR(8) NOT NULL, name VARCHAR(255) NOT NULL, status VARCHAR(16) NOT NULL, \
-             tries INTEGER NOT NULL, output TEXT, error TEXT, wake_at TIMESTAMPTZ(6), started_at TIMESTAMPTZ(6) NOT NULL, \
-             finished_at TIMESTAMPTZ(6), UNIQUE (run_id, kind, name))",
+             tries INTEGER NOT NULL, output TEXT, error TEXT, wake_at TIMESTAMP(6), started_at TIMESTAMP(6) NOT NULL, \
+             finished_at TIMESTAMP(6), UNIQUE (run_id, kind, name))",
             "CREATE TABLE workflow_waits (token VARCHAR(255) NOT NULL, run_id VARCHAR(36) NOT NULL, \
-             number INTEGER, resumed_at TIMESTAMPTZ(6), PRIMARY KEY (token, run_id))",
+             number INTEGER, resumed_at TIMESTAMP(6), PRIMARY KEY (token, run_id))",
             "CREATE TABLE workflow_resumes (token VARCHAR(255) NOT NULL, number BIGINT NOT NULL, \
-             value TEXT NOT NULL, created_at TIMESTAMPTZ(6) NOT NULL, PRIMARY KEY (token, number))",
+             value TEXT NOT NULL, created_at TIMESTAMP(6) NOT NULL, PRIMARY KEY (token, number))",
             "CREATE TABLE workflow_attributes (run_id VARCHAR(36) NOT NULL, name VARCHAR(255) NOT NULL, \
              value VARCHAR(255) NOT NULL, PRIMARY KEY (run_id, name))",
         ] {

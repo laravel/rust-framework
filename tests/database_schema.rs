@@ -96,7 +96,7 @@ fn creating_a_table_compiles_for_postgres() {
     assert_eq!(
         sql(&postgres().schema().create("posts", posts)),
         [
-            r#"create table "posts" ("id" bigserial not null primary key, "user_id" bigint not null, "title" varchar(255) not null, "slug" varchar(100) not null, "body" text null, "status" varchar(255) not null default E'draft', "votes" integer not null default 0, "price" decimal(8, 2) not null default (-1.5), "featured" boolean not null default FALSE, "tags" json null, "quantity" integer not null default 1, "total" integer generated always as ("price" * "quantity") stored, "published_at" timestamp(6) with time zone null default current_timestamp, "created_at" timestamp(6) with time zone null, "updated_at" timestamp(6) with time zone null, "deleted_at" timestamp(6) with time zone null, constraint "posts_user_id_foreign" foreign key ("user_id") references "users" ("id") on delete cascade, constraint "posts_votes_check" check ("votes" >= 0))"#,
+            r#"create table "posts" ("id" bigserial not null primary key, "user_id" bigint not null, "title" varchar(255) not null, "slug" varchar(100) not null, "body" text null, "status" varchar(255) not null default E'draft', "votes" integer not null default 0, "price" decimal(8, 2) not null default (-1.5), "featured" boolean not null default FALSE, "tags" json null, "quantity" integer not null default 1, "total" integer generated always as ("price" * "quantity") stored, "published_at" timestamp(6) without time zone null default current_timestamp, "created_at" timestamp(6) without time zone null, "updated_at" timestamp(6) without time zone null, "deleted_at" timestamp(6) without time zone null, constraint "posts_user_id_foreign" foreign key ("user_id") references "users" ("id") on delete cascade, constraint "posts_votes_check" check ("votes" >= 0))"#,
             r#"comment on column "posts"."body" is E'The post''s body'"#,
             r#"alter table "posts" add constraint "posts_slug_unique" unique ("slug")"#,
             r#"create index "posts_user_id_published_at_index" on "posts" ("user_id", "published_at")"#,
@@ -191,7 +191,7 @@ fn column_types_compile_for_postgres() {
     assert_eq!(
         sql(&postgres().schema().create("types", types)),
         [
-            r#"create table "types" ("a" serial not null primary key, "b" smallint not null, "c" smallint not null, "d" integer not null, "e" bigint not null, "f" float(53) not null, "g" double precision not null, "h" char(2) not null, "i" text not null, "j" text not null, "k" text not null, "l" varchar(255) check ("l" in (E'x', E'y')) not null, "m" jsonb not null, "n" date not null, "o" timestamp(3) without time zone not null, "p" timestamp(6) with time zone not null, "q" time(6) without time zone not null, "r" time(6) with time zone not null, "s" timestamp(6) with time zone not null, "t" integer not null, "u" bytea not null, "v" bytea not null, "w" uuid not null, "x" char(26) not null, "y" varchar(45) not null, "z" varchar(17) not null, "aa" uuid not null, "ab" bytea not null, "taggable_type" varchar(255) not null, "taggable_id" bigint not null, "remember_token" varchar(100) null)"#,
+            r#"create table "types" ("a" serial not null primary key, "b" smallint not null, "c" smallint not null, "d" integer not null, "e" bigint not null, "f" float(53) not null, "g" double precision not null, "h" char(2) not null, "i" text not null, "j" text not null, "k" text not null, "l" varchar(255) check ("l" in (E'x', E'y')) not null, "m" jsonb not null, "n" date not null, "o" timestamp(3) without time zone not null, "p" timestamp(6) without time zone not null, "q" time(6) without time zone not null, "r" time(6) with time zone not null, "s" timestamp(6) without time zone not null, "t" integer not null, "u" bytea not null, "v" bytea not null, "w" uuid not null, "x" char(26) not null, "y" varchar(45) not null, "z" varchar(17) not null, "aa" uuid not null, "ab" bytea not null, "taggable_type" varchar(255) not null, "taggable_id" bigint not null, "remember_token" varchar(100) null)"#,
             r#"create index "types_taggable_type_taggable_id_index" on "types" ("taggable_type", "taggable_id")"#,
         ]
     );
@@ -284,7 +284,7 @@ fn column_modifiers_compile_for_postgres() {
         sql(&postgres().schema().alter("users", added_columns)),
         [
             r#"alter table "users" add column "nickname" varchar(255) collate "utf8mb4_bin" null"#,
-            r#"alter table "users" add column "seen_at" timestamp(6) with time zone not null default current_timestamp"#,
+            r#"alter table "users" add column "seen_at" timestamp(6) without time zone not null default current_timestamp"#,
             r#"alter table "users" add column "score" integer generated always as ("votes" + 1) virtual"#,
             r#"alter table "users" add column "code" varchar(255) not null"#,
             r#"alter table "users" add column "legacy_id" integer not null default (42)"#,

@@ -145,7 +145,7 @@ The schema builder provides methods for adding every common column type to your 
 | `json`, `jsonb` | A JSON document. Only PostgreSQL distinguishes `jsonb` |
 | `date`, `time`, `time_tz` | A calendar date or a time of day. Only PostgreSQL stores the time zone of `time_tz` |
 | `date_time` | A wall-clock date and time without a time zone, such as an appointment at 9:00 wherever it takes place |
-| `timestamp` | A moment in time: `timestamp with time zone` on PostgreSQL, and `datetime` on MySQL, MariaDB, and SQLite, where Laravel writes it in UTC |
+| `timestamp` | A moment in time, which Laravel writes in UTC: `timestamp` on PostgreSQL, and `datetime` on MySQL, MariaDB, and SQLite |
 | `timestamps()` | Nullable `created_at` and `updated_at` timestamps |
 | `soft_deletes()` | A nullable `deleted_at` timestamp |
 | `year` | A year |

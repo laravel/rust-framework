@@ -292,9 +292,9 @@ impl Blueprint {
     /// Add a timestamp column, for a moment in time such as a [`Timestamp`](crate::time::Timestamp).
     /// It keeps the connection's time precision.
     ///
-    /// It is `timestamp with time zone` on PostgreSQL, which stores the moment in UTC. It is
-    /// `datetime` on MySQL and MariaDB, whose `timestamp` type ends in 2038 and converts values
-    /// through the session's time zone, and on SQLite. Laravel writes times to them in UTC.
+    /// It is `timestamp without time zone` on PostgreSQL, and `datetime` on MySQL and MariaDB, whose
+    /// `timestamp` type ends in 2038 and converts values through the session's time zone, and on
+    /// SQLite. Laravel writes times to them in UTC and reads them back in UTC.
     pub fn timestamp(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(
             name,

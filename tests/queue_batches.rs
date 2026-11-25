@@ -153,9 +153,9 @@ pub(crate) fn create_batch_tables(driver: Driver) -> [&'static str; 2] {
                 pending_jobs INTEGER NOT NULL,
                 failed_jobs INTEGER NOT NULL,
                 options TEXT NOT NULL,
-                created_at TIMESTAMPTZ(6) NOT NULL,
-                cancelled_at TIMESTAMPTZ(6),
-                finished_at TIMESTAMPTZ(6)
+                created_at TIMESTAMP(6) NOT NULL,
+                cancelled_at TIMESTAMP(6),
+                finished_at TIMESTAMP(6)
             )",
             "CREATE TABLE job_batch_jobs (
                 batch_id VARCHAR(36) NOT NULL,

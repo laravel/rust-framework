@@ -17,7 +17,7 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 fn time(connection: &AnyConnection) -> &'static str {
     match connection.driver() {
         Driver::MySql | Driver::MariaDb => "DATETIME(6)",
-        _ => "TIMESTAMPTZ(6)",
+        _ => "TIMESTAMP(6)",
     }
 }
 

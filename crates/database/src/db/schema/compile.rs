@@ -803,8 +803,9 @@ impl Ddl {
                 Type::Json => "json".into(),
                 Type::Jsonb => "jsonb".into(),
                 Type::Date => "date".into(),
-                Type::DateTime { precision } => format!("timestamp({precision}) without time zone"),
-                Type::Timestamp { precision } => format!("timestamp({precision}) with time zone"),
+                Type::DateTime { precision } | Type::Timestamp { precision } => {
+                    format!("timestamp({precision}) without time zone")
+                }
                 Type::Time { precision, time_zone } => {
                     format!(
                         "time({precision}) {} time zone",

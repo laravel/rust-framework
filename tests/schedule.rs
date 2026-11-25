@@ -560,9 +560,7 @@ async fn one_server_uses_shared_database_locks_and_distinguishes_process_definit
     }
     let connection = apps[0].resolve::<DatabaseManager>().await.connection("elections")?;
     connection
-        .query(
-            "CREATE TABLE cache_locks (key TEXT PRIMARY KEY, owner TEXT NOT NULL, expiration TIMESTAMPTZ(6) NOT NULL)",
-        )
+        .query("CREATE TABLE cache_locks (key TEXT PRIMARY KEY, owner TEXT NOT NULL, expiration TIMESTAMP(6) NOT NULL)")
         .statement()
         .await?;
     for app in &apps {
@@ -645,9 +643,7 @@ async fn overlap_backend_failures_fail_closed_and_release_errors_fail_the_invoca
     app.resolve::<DatabaseManager>()
         .await
         .connection("locks")?
-        .query(
-            "CREATE TABLE cache_locks (key TEXT PRIMARY KEY, owner TEXT NOT NULL, expiration TIMESTAMPTZ(6) NOT NULL)",
-        )
+        .query("CREATE TABLE cache_locks (key TEXT PRIMARY KEY, owner TEXT NOT NULL, expiration TIMESTAMP(6) NOT NULL)")
         .statement()
         .await?;
     app.command("schedule:run").await.assert_exit_code(1);
