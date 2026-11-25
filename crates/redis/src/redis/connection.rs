@@ -28,6 +28,8 @@ use crate::config::redis::{ConnectionConfig, Source};
 /// looks the host up again and selects the same database. A command that the demoted primary refused never ran, so
 /// it runs once more on the new connection instead of failing. After a closed socket, the command may have run, so
 /// only reads, such as `GET` and `HGETALL`, run again, and writes fail. Pipelines and transactions never run again.
+/// Servers and proxies may close a connection that sits idle, so when the server hasn't answered for over a minute,
+/// the next command first sends `PING`, and runs on a new connection when the `PING` finds the old one lost.
 /// When Redis is unreachable, opening the connection tries three more times, waiting up to a second between
 /// attempts, before the command fails.
 ///
@@ -427,14 +429,16 @@ impl Target {
     async fn send(&self, cmd: &Cmd) -> RedisResult<Value> {
         match self {
             Self::Server(server) => {
-                let shared = server.shared();
-                let reply = (*shared).clone().req_packed_command(cmd).await;
+                let shared = server.checked().await;
+                let reply = shared.manager.clone().req_packed_command(cmd).await;
                 let lost = match &reply {
                     Ok(value) => is_read_only(value),
                     Err(error) => is_unusable(error),
                 };
                 if lost {
                     server.forget(&shared);
+                } else if reply.is_ok() {
+                    shared.answered();
                 }
 
                 reply
@@ -446,14 +450,20 @@ impl Target {
     async fn send_pipeline(&self, pipeline: &Pipeline, offset: usize, count: usize) -> RedisResult<Vec<Value>> {
         match self {
             Self::Server(server) => {
-                let shared = server.shared();
-                let replies = (*shared).clone().req_packed_commands(pipeline, offset, count).await;
+                let shared = server.checked().await;
+                let replies = shared
+                    .manager
+                    .clone()
+                    .req_packed_commands(pipeline, offset, count)
+                    .await;
                 let lost = match &replies {
                     Ok(replies) => replies.iter().any(is_read_only),
                     Err(error) => is_unusable(error),
                 };
                 if lost {
                     server.forget(&shared);
+                } else if replies.is_ok() {
+                    shared.answered();
                 }
 
                 replies
@@ -473,8 +483,30 @@ struct Server {
     client: Client,
     connect_timeout: Duration,
     response_timeout: Option<Duration>,
-    shared: Mutex<Option<Arc<ConnectionManager>>>,
+    shared: Mutex<Option<Arc<SharedConnection>>>,
 }
+
+/// The connection that commands share, and when the server last answered on it.
+struct SharedConnection {
+    manager: ConnectionManager,
+    answered_at: Mutex<tokio::time::Instant>,
+}
+
+impl SharedConnection {
+    fn answered(&self) {
+        *self.answered_at.lock().unwrap_or_else(PoisonError::into_inner) = tokio::time::Instant::now();
+    }
+
+    fn idle_for(&self) -> Duration {
+        self.answered_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .elapsed()
+    }
+}
+
+/// How long the shared connection may go without an answer before it's pinged ahead of the next command.
+const PING_IDLE_AFTER: Duration = Duration::from_mins(1);
 
 impl Server {
     fn new(url: &str, config: &ConnectionConfig) -> RedisResult<Self> {
@@ -492,7 +524,29 @@ impl Server {
         })
     }
 
-    fn shared(&self) -> Arc<ConnectionManager> {
+    /// The shared connection, pinged first when it sat idle. A server's `timeout` or a proxy may close an idle
+    /// socket, and a command sent after that fails before it's written, with the same error as a command that
+    /// was cut off after it ran. The `PING` is safe to lose, and a lost connection is replaced before the command.
+    async fn checked(&self) -> Arc<SharedConnection> {
+        let shared = self.shared();
+        if shared.idle_for() <= PING_IDLE_AFTER {
+            return shared;
+        }
+
+        match shared.manager.clone().req_packed_command(&::redis::cmd("PING")).await {
+            Ok(_) => {
+                shared.answered();
+                shared
+            }
+            Err(error) if is_unusable(&error) => {
+                self.forget(&shared);
+                self.shared()
+            }
+            Err(_) => shared,
+        }
+    }
+
+    fn shared(&self) -> Arc<SharedConnection> {
         // Created on first use rather than at lookup, since it needs a Tokio runtime...
         let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         let shared = shared.get_or_insert_with(|| {
@@ -505,7 +559,10 @@ impl Server {
             let manager = ConnectionManager::new_lazy_with_config(self.client.clone(), config)
                 .expect("the configuration subscribes to nothing, so it has no push sender to require");
 
-            Arc::new(manager)
+            Arc::new(SharedConnection {
+                manager,
+                answered_at: Mutex::new(tokio::time::Instant::now()),
+            })
         });
 
         Arc::clone(shared)
@@ -514,7 +571,7 @@ impl Server {
     /// After a lost connection, give the next command a fresh connection, which looks the host up again...
     /// A demoted primary keeps its socket open but answers writes with `READONLY`, so reconnecting in place
     /// would stay on it. Only the connection that failed is forgotten, not one another command already replaced...
-    fn forget(&self, used: &Arc<ConnectionManager>) {
+    fn forget(&self, used: &Arc<SharedConnection>) {
         let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         if shared.as_ref().is_some_and(|current| Arc::ptr_eq(current, used)) {
             *shared = None;

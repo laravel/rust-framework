@@ -318,6 +318,8 @@ let upload: Option<[String; 2]> = worker.blpop("uploads", 5.0).await?;
 
 When Redis restarts or fails over, Laravel automatically opens a fresh connection on the next command. Read commands such as `GET` that were in flight when the connection dropped are retried once, while write commands return an error because the server may already have executed them.
 
+Many hosted Redis servers and proxies also close connections that sit idle for a few minutes. If the server hasn't answered on a connection for over a minute, Laravel sends a `PING` before the next command, and opens a new connection when the `PING` finds the old one closed. So the first write after a quiet period, such as a queued job's first cache update, runs normally instead of failing.
+
 <a name="adding-connections-at-runtime"></a>
 ## Adding connections at runtime
 

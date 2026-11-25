@@ -192,6 +192,51 @@ async fn a_write_whose_socket_dropped_isnt_repeated() {
 }
 
 #[tokio::test]
+async fn a_write_after_the_server_closed_an_idle_connection_runs_on_a_new_one() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("redis://{}", listener.local_addr().unwrap());
+    let writes = Arc::new(AtomicUsize::new(0));
+    let received = Arc::clone(&writes);
+    tokio::spawn(async move {
+        let mut first = true;
+        while let Ok((socket, _)) = listener.accept().await {
+            let (closes_when_idle, received) = (std::mem::take(&mut first), Arc::clone(&received));
+            tokio::spawn(async move {
+                let (reader, mut writer) = socket.into_split();
+                let mut reader = tokio::io::BufReader::new(reader);
+                while let Some(command) = read_command(&mut reader).await {
+                    let reply: &[u8] = match command.as_str() {
+                        "INCRBY" => {
+                            received.fetch_add(1, Ordering::SeqCst);
+                            b":1\r\n"
+                        }
+                        "PING" => b"+PONG\r\n",
+                        _ => b"+OK\r\n",
+                    };
+                    writer.write_all(reply).await.unwrap();
+                    if closes_when_idle && command == "SET" {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    let mut connection = manager([("default", ConnectionConfig::new(url))])
+        .default_connection()
+        .unwrap();
+    connection.set("name", "Taylor").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    let visits = connection.incr("visits", 1).await;
+
+    assert_eq!(visits.unwrap(), 1);
+    assert_eq!(writes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn a_connection_that_stops_answering_is_replaced_after_a_timeout() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("redis://{}", listener.local_addr().unwrap());
@@ -566,6 +611,12 @@ async fn a_lost_connection_repeats_safe_commands_but_not_others() {
     let error = connection.incr(visits.as_str(), 1).await.unwrap_err();
     assert!(error.is_connection_dropped(), "{error:?}");
     assert_eq!(connection.incr(visits.as_str(), 1).await.unwrap(), 1);
+
+    lose_connection(&mut connection).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    assert_eq!(connection.incr(visits.as_str(), 1).await.unwrap(), 2);
 
     connection.del(&[name.as_str(), visits.as_str()]).await.unwrap();
 }
