@@ -118,7 +118,7 @@ pub mod __queueable {
 /// | `retry_for = 1.hours()` | How long after dispatch the job may be retried. Replaces the `tries` limit |
 /// | `debounce_for = 30.seconds()` | How long each dispatch waits. Only the latest dispatch with the same debounce ID runs |
 /// | `max_wait = 2.minutes()` | How long later dispatches may keep replacing earlier ones before one runs. Requires `debounce_for` |
-/// | `delete_when_missing_models` | Delete the job, rather than fail it, when one of its models' rows is gone |
+/// | `fail_when_missing_models` | Fail the job for good, rather than delete it, when one of its models' rows is gone |
 ///
 /// Each duration is a span such as `30.seconds()`, or any other value that converts into
 /// `jiff::ZonedDateTimeArithmetic`. The attribute imports [`ToSpan`](crate::time::ToSpan) so that
@@ -236,6 +236,9 @@ pub use laravel_rust_queue_macros::job_middleware as middleware;
 /// The worker never retries a callback. It reports the callback's error or panic, and the job
 /// keeps the outcome it ended with. If the worker stops before it calls a callback, the callback
 /// never runs, so dispatch a job from the callback for work that must happen.
+///
+/// When the row of one of the callback's models is gone, the worker skips the callback.
+/// `#[callback(fail_when_missing_models)]` reports a [`MissingModels`] error instead.
 ///
 /// ```no_run
 /// use laravel::container::Inject;

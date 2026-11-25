@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::fake::Dispatched;
 use super::queueable::ModelRows;
-use super::{Batch, Queueable};
+use super::{Batch, MissingModels, Queueable};
 use crate::context::{Context, Internals};
 use crate::exceptions::panic;
 use crate::{Error, Result};
@@ -23,6 +23,10 @@ use crate::{Error, Result};
 pub trait Callback: Queueable {
     /// The name that the batch or chain stores the callback under and finds it by.
     const NAME: &'static str;
+
+    /// Whether the callback reports a [`MissingModels`] error, rather than being skipped, when
+    /// the row of one of its models is gone.
+    const FAIL_WHEN_MISSING_MODELS: bool = false;
 }
 
 /// A callback with a `then` method, which a batch calls once every one of its jobs has
@@ -178,15 +182,44 @@ impl __CallbackRegistration {
 inventory::collect!(__CallbackRegistration);
 
 fn then<C: Then>(data: Value, batch: &Batch) -> BoxFuture<'_, Result<()>> {
-    Box::pin(async move { restore::<C>(data).await?.then(batch).await })
+    Box::pin(async move {
+        match restore_unless_missing::<C>(data).await? {
+            Some(callback) => callback.then(batch).await,
+            None => Ok(()),
+        }
+    })
 }
 
 fn catch<'a, C: Catch>(data: Value, batch: Option<&'a Batch>, error: &'a Error) -> BoxFuture<'a, Result<()>> {
-    Box::pin(async move { restore::<C>(data).await?.catch(batch, error).await })
+    Box::pin(async move {
+        match restore_unless_missing::<C>(data).await? {
+            Some(callback) => callback.catch(batch, error).await,
+            None => Ok(()),
+        }
+    })
 }
 
 fn finally<C: Finally>(data: Value, batch: &Batch) -> BoxFuture<'_, Result<()>> {
-    Box::pin(async move { restore::<C>(data).await?.finally(batch).await })
+    Box::pin(async move {
+        match restore_unless_missing::<C>(data).await? {
+            Some(callback) => callback.finally(batch).await,
+            None => Ok(()),
+        }
+    })
+}
+
+/// Restore the callback, or return `None` to skip it when one of its models' rows is gone and it
+/// doesn't ask to fail.
+async fn restore_unless_missing<C: Callback>(data: Value) -> Result<Option<C>> {
+    match restore::<C>(data).await {
+        Ok(callback) => Ok(Some(callback)),
+        Err(error) if error.is::<MissingModels>() && !C::FAIL_WHEN_MISSING_MODELS => {
+            tracing::info!(target: "laravel::queue", callback = C::NAME, %error, "Skipped a callback whose models are gone");
+
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) async fn restore<C: Callback>(data: Value) -> Result<C> {

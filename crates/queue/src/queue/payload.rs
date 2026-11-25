@@ -342,11 +342,13 @@ impl Payload {
     }
 }
 
-/// How a job ends when it couldn't be restored from its payload: deleted when a model is gone and
-/// the job allows it, failed for good when a model is gone or the data doesn't decode, and
-/// retried when a query failed.
+/// How a job ends when it couldn't be restored from its payload: deleted when a model is gone,
+/// unless the job asks to fail, failed for good when a model is gone or the data doesn't decode,
+/// and retried when a query failed.
 fn unrestorable(registered: &__Registration, error: Error) -> Outcome {
-    if error.is::<MissingModels>() && registered.options().delete_when_missing_models {
+    if error.is::<MissingModels>() && !registered.options().fail_when_missing_models {
+        tracing::info!(target: "laravel::queue", job = registered.name(), %error, "Deleted a job whose models are gone");
+
         return Outcome::MissingModels;
     }
     let retry = !is_unrestorable(&error);

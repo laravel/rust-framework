@@ -117,8 +117,9 @@ pub struct JobOptions {
     /// without waiting, or `None` for no limit. The queue ignores this limit without
     /// `debounce_for`.
     pub max_wait: Option<ExactDuration>,
-    /// Whether to delete the job, rather than fail it, when the row of one of its models is gone.
-    pub delete_when_missing_models: bool,
+    /// Whether to fail the job for good, rather than delete it, when the row of one of its models
+    /// is gone.
+    pub fail_when_missing_models: bool,
 }
 
 impl JobOptions {
@@ -187,12 +188,14 @@ impl JobOptions {
         self
     }
 
-    /// Delete the job, rather than fail it, when the row of one of its models is gone.
+    /// Fail the job for good with a [`MissingModels`](super::MissingModels) error, rather than
+    /// delete it, when the row of one of its models is gone.
     ///
-    /// The jobs after this job in a chain don't run, and a batch counts them as skipped.
+    /// Without this option, the worker deletes the job without running it, the jobs after it in a
+    /// chain don't run, and a batch counts them as skipped.
     #[must_use]
-    pub const fn delete_when_missing_models(mut self) -> Self {
-        self.delete_when_missing_models = true;
+    pub const fn fail_when_missing_models(mut self) -> Self {
+        self.fail_when_missing_models = true;
         self
     }
 }

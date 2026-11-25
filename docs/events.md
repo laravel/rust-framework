@@ -211,7 +211,7 @@ pub async fn send_receipt(event: Event<OrderPlaced>) -> laravel::Result<()> {
 
 Dispatching the event now pushes a job containing the event so a [queue worker](queues.md#running-the-worker) executes the listener asynchronously, while any non-queued listeners still run inline. Inside a database transaction, the job is pushed only after the transaction commits, like any [queued job](queues.md#database-transactions).
 
-Queued listeners behave like [jobs](queues.md#inside-a-job). After `Event<T>`, they may accept `Inject<T>` services, `Section<T>` config sections, and `&Attempt` to release, delete, or fail the job. Event fields may also hold [models](queues.md#models-in-jobs), which the worker reloads from the database before invoking the listener.
+Queued listeners behave like [jobs](queues.md#inside-a-job). After `Event<T>`, they may accept `Inject<T>` services, `Section<T>` config sections, and `&Attempt` to release, delete, or fail the job. Event fields may also hold [models](queues.md#models-in-jobs), which the worker reloads from the database before invoking the listener. If a model's row has been deleted by then, the worker deletes the job without invoking the listener, unless the listener has the `fail_when_missing_models` option.
 
 <a name="queue-options"></a>
 ### Queue options

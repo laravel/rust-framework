@@ -136,8 +136,9 @@ pub use crate::__serde_queueable as serde_queueable;
 /// Before the job runs, the worker reads the rows from the database's writer connection, with one
 /// query per model type and without relationships. A `Vec` field leaves out the models whose rows
 /// are gone and keeps the rest in their stored order. When the row of a model field or an
-/// `Option` field is gone, the job fails for good with a [`MissingModels`] error. With the
-/// `delete_when_missing_models` option, the worker deletes the job instead.
+/// `Option` field is gone, the worker deletes the job without running it. With the
+/// `fail_when_missing_models` option, the job fails for good with a [`MissingModels`] error
+/// instead.
 ///
 /// A field may take the following `#[serde(..)]` attributes, which have Serde's meaning. They
 /// let jobs that are already on the queue still run after you change the field:
@@ -183,8 +184,9 @@ pub use laravel_rust_queue_macros::Queueable;
 /// The error for a queued job, listener, or callback that can't run because the rows of some of
 /// its models are gone.
 ///
-/// The job fails for good without a retry, unless the `delete_when_missing_models` option deletes
-/// it instead. The job's `failed` hook doesn't run.
+/// The worker deletes the job, or skips the callback, without running it. With the
+/// `fail_when_missing_models` option, the job fails for good with this error instead, without a
+/// retry and without running its `failed` hook, and a callback reports it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub struct MissingModels {
     model: &'static str,

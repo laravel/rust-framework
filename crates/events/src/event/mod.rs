@@ -58,7 +58,7 @@ use crate::context::{Context, Internals};
 /// [`&Attempt`](crate::queue::Attempt). The attribute turns the function into a unit struct with
 /// the function's name, and [`Dispatcher::listen`] also accepts that struct. A queued listener
 /// takes the `name`, `queue`, `tries`, `max_errors`, `backoff`, `timeout`, `retry_for`,
-/// `debounce_for`, `max_wait`, and `delete_when_missing_models` options of
+/// `debounce_for`, `max_wait`, and `fail_when_missing_models` options of
 /// [`#[job]`](macro@crate::queue::job), and these two options of its own:
 ///
 /// | Option | Meaning |

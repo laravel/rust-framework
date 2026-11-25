@@ -332,11 +332,13 @@ impl ProcessPodcast {
 
 Pass the model directly when dispatching, as in `ProcessPodcast { podcast }.dispatch().await?`. `Option<Podcast>` and `Vec<Podcast>` fields also store keys and reload the models when the job runs. Relationships are not serialized, so load any relationships `handle` needs, such as `self.podcast.load(Podcast::episodes).await?`.
 
-If a model's row no longer exists when the job runs, the job fails permanently with a `MissingModels` error since retrying cannot restore the deleted record. For a `Vec<Podcast>` field, deleted records are omitted and the job runs with the remaining models. When a deleted record means the job is no longer relevant, add `delete_when_missing_models` to discard it silently instead:
+If a model's row no longer exists when the job runs, the worker deletes the job without running it. For example, there's no reason to process a podcast that its author has since deleted, and retrying the job couldn't bring the record back anyway. The worker logs each job it deletes this way at the `info` level, naming the missing model and its keys. For a `Vec<Podcast>` field, the worker leaves out the deleted records and runs the job with the remaining models.
+
+If a deleted record means something went wrong, such as a payment job whose invoice should never disappear, add `fail_when_missing_models` to fail the job permanently with a `MissingModels` error instead. The failed job's `failed` hook doesn't run, since the worker can't load the job's models to pass to it:
 
 ```rust
-#[job(delete_when_missing_models)]
-impl ProcessPodcast {
+#[job(fail_when_missing_models)]
+impl ChargeInvoice {
     // ...
 }
 ```
@@ -541,7 +543,7 @@ With these options, a failing job waits 10 seconds before its second attempt and
 | `max_errors = 3` | Maximum failed attempts before [stopping retries](#limiting-errors) | Governed by `tries` |
 | `debounce_for`, `max_wait` | Deduplication window for [debounced jobs](#debounced-jobs) | Not debounced |
 | `name = "podcasts.process"` | Stable [job name](#job-names) stored in the queue payload | The type's path |
-| `delete_when_missing_models` | Discards the job when [a model row is missing](#models-in-jobs) | Fails the job |
+| `fail_when_missing_models` | Fails the job when [a model row is missing](#models-in-jobs) | Deletes the job |
 
 Job options are attached to the job type, so updating them applies to jobs already sitting on the queue once you deploy the new code.
 
@@ -893,7 +895,7 @@ impl PodcastFailed {
 }
 ```
 
-The worker invokes `catch` immediately, before running the failed job's [`failed` hook](#handling-failures). Because callbacks run inline rather than as queued jobs, they are not retried; any error they return is reported to your exception handler. For long-running or retryable cleanup, dispatch a job from the callback instead.
+The worker invokes `catch` immediately, before running the failed job's [`failed` hook](#handling-failures). Because callbacks run inline rather than as queued jobs, they are not retried; any error they return is reported to your exception handler. If one of a callback's model rows is gone, the worker skips the callback, unless you add `fail_when_missing_models` to its `#[callback]` attribute to report a `MissingModels` error instead. For long-running or retryable cleanup, dispatch a job from the callback instead.
 
 If you later [retry the failed job](#failed-jobs) and it succeeds, the chain resumes with the remaining jobs.
 
@@ -1347,12 +1349,10 @@ use laravel::queue::{JobTimedOut, MissingModels};
 
 #[listener]
 pub async fn notify_on_job_failure(event: Event<JobFailed>) -> laravel::Result<()> {
-    if event.error.is::<MissingModels>() {
-        return Ok(());
-    }
-
     let reason = if event.error.is::<JobTimedOut>() {
         "timed out"
+    } else if event.error.is::<MissingModels>() {
+        "lost its models"
     } else {
         "failed"
     };
@@ -1375,7 +1375,7 @@ Common error types you can match on `event.error` include:
 | Error type | Cause |
 | --- | --- |
 | `laravel::queue::JobTimedOut` | The attempt exceeded the job's configured `timeout` |
-| `laravel::queue::MissingModels` | A model field's database record was deleted before the job ran |
+| `laravel::queue::MissingModels` | A model field's database record was deleted before a job with `fail_when_missing_models` ran |
 | `laravel::rate_limit::TooManyAttempts` | A rate-limited job could not run before its `retry_for` window expired |
 | Application errors | Any error type returned from `handle` or passed to `attempt.fail(error)` |
 

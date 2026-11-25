@@ -1,7 +1,8 @@
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 use syn::parse::{Parse, ParseStream};
-use syn::{FnArg, ItemFn, ItemImpl, Meta, Type};
+use syn::punctuated::Punctuated;
+use syn::{FnArg, ItemFn, ItemImpl, Meta, Token, Type};
 
 use crate::queue::{self, Provided};
 use crate::syntax::{self, FnOrImpl, is_dependency, is_reference_to};
@@ -9,22 +10,34 @@ use crate::syntax::{self, FnOrImpl, is_dependency, is_reference_to};
 #[derive(Default)]
 pub(crate) struct Options {
     name: Option<syn::LitStr>,
+    fail_when_missing_models: bool,
 }
+
+const OPTIONS: &str =
+    "`callback` takes a name and `fail_when_missing_models`, such as `#[callback(name = \"imports.finished\")]`";
 
 impl Parse for Options {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        if input.is_empty() {
-            return Ok(Self::default());
+        let mut options = Self::default();
+        for option in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
+            let given = match &option {
+                Meta::NameValue(name) if name.path.is_ident("name") => {
+                    options.name.replace(syntax::string(&name.value, "name")?).is_some()
+                }
+                Meta::Path(path) if path.is_ident("fail_when_missing_models") => {
+                    std::mem::replace(&mut options.fail_when_missing_models, true)
+                }
+                option => return Err(syn::Error::new_spanned(option, OPTIONS)),
+            };
+            if given {
+                return Err(syn::Error::new_spanned(
+                    option.path(),
+                    format!("`{}` is given twice", option.path().to_token_stream()),
+                ));
+            }
         }
-        match input.parse::<Meta>()? {
-            Meta::NameValue(option) if option.path.is_ident("name") && input.is_empty() => Ok(Self {
-                name: Some(syntax::string(&option.value, "name")?),
-            }),
-            option => Err(syn::Error::new_spanned(
-                option,
-                "`callback` takes only a name, such as `#[callback(name = \"imports.finished\")]`",
-            )),
-        }
+
+        Ok(options)
     }
 }
 
@@ -245,12 +258,14 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
     }
 
     let name = syntax::registered_name(options.name.as_ref(), ident);
+    let fail_when_missing_models = options.fail_when_missing_models;
 
     Ok(quote! {
         #implementation
 
         impl ::laravel::queue::Callback for #ty {
             const NAME: &'static str = #name;
+            const FAIL_WHEN_MISSING_MODELS: bool = #fail_when_missing_models;
         }
 
         #(#impls)*
@@ -307,7 +322,12 @@ mod tests {
             (
                 "queue = \"x\"",
                 "impl Example { async fn then(self) {} }",
-                "takes only a name",
+                "takes a name and `fail_when_missing_models`",
+            ),
+            (
+                "fail_when_missing_models, fail_when_missing_models",
+                "impl Example { async fn then(self) {} }",
+                "`fail_when_missing_models` is given twice",
             ),
         ] {
             let error = error(options, input);
