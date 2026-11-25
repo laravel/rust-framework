@@ -261,7 +261,7 @@ LOG_LEVEL=info,laravel::cache=debug,sqlx::query=debug
 | `laravel::view` | `debug` | Each rendered [view](views.md), including `duration_ms` |
 | `sqlx::query` | `debug` | Each [database](database.md) statement (statements slower than one second log at `warn`) |
 
-Request lines log at `info` only while `APP_ENV` is `local`, so you can watch requests in your terminal as you develop. In production, your hosting platform's access logs already record each request, so Laravel logs these lines at `debug` to avoid writing every request twice. If nothing in front of your application keeps access logs, you may turn the lines back on:
+Request lines log at `info` only while `APP_ENV` is `local`, so you can watch requests in your terminal as you develop. In production, your hosting platform's access logs typically already record each request, so Laravel logs these lines at `debug` to avoid writing every request twice. If nothing in front of your application keeps access logs, you may turn the lines back on:
 
 ```ini
 LOG_LEVEL=info,laravel::request=debug
