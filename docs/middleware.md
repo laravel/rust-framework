@@ -140,12 +140,12 @@ route.middleware(Authenticate).group(|route| {
 });
 ```
 
-To assign several middleware at once, pass a tuple. Laravel runs them in the order you list them, so in this example, `Authenticate` makes sure the user is logged in before `EnsureEmailIsVerified` checks their email address:
+To assign several middleware at once, pass a tuple. Laravel runs them in the order you list them, so in this example, `Authenticate` makes sure the user is logged in before `RequireVerifiedEmail` checks their email address:
 
 ```rust
-use laravel::auth::{Authenticate, EnsureEmailIsVerified};
+use laravel::auth::{Authenticate, RequireVerifiedEmail};
 
-route.get("/billing", billing::show).middleware((Authenticate, EnsureEmailIsVerified));
+route.get("/billing", billing::show).middleware((Authenticate, RequireVerifiedEmail));
 ```
 
 <a name="middleware-groups"></a>
@@ -154,11 +154,11 @@ route.get("/billing", billing::show).middleware((Authenticate, EnsureEmailIsVeri
 When several routes share the same set of middleware, such as billing pages that need a logged-in user with a verified email address, you may bundle the middleware into a `MiddlewareGroup`. Build the group in a function, then attach it to your routes as you would a single middleware:
 
 ```rust
-use laravel::auth::{Authenticate, EnsureEmailIsVerified};
+use laravel::auth::{Authenticate, RequireVerifiedEmail};
 use laravel::http::MiddlewareGroup;
 
 pub fn verified() -> MiddlewareGroup {
-    MiddlewareGroup::new().with(Authenticate).with(EnsureEmailIsVerified)
+    MiddlewareGroup::new().with(Authenticate).with(RequireVerifiedEmail)
 }
 
 pub fn routes(route: &mut Router) {

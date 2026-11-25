@@ -14,7 +14,7 @@ pub enum __PageKind {
     ResetPassword,
     /// Where [`RedirectIfAuthenticated`](super::RedirectIfAuthenticated) sends logged-in users.
     Home,
-    /// Where [`EnsureEmailIsVerified`](super::EnsureEmailIsVerified) sends users who haven't verified
+    /// Where [`RequireVerifiedEmail`](super::RequireVerifiedEmail) sends users who haven't verified
     /// their email.
     VerificationNotice,
     /// Where verification emails link to, with the user's ID and a hash of their email in its path.

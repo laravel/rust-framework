@@ -25,7 +25,7 @@ pub use self::guard::{AuthCache, RequestUser};
 pub(crate) use self::middleware::redirect_guest;
 #[doc(hidden)]
 pub use self::middleware::unauthenticated;
-pub use self::middleware::{Authenticate, AuthenticateVia, EnsureEmailIsVerified, RedirectIfAuthenticated};
+pub use self::middleware::{Authenticate, AuthenticateVia, RedirectIfAuthenticated, RequireVerifiedEmail};
 #[doc(hidden)]
 pub use self::pages::Pages;
 #[doc(hidden)]
@@ -127,7 +127,7 @@ pub use laravel_rust_http_macros::policy;
 ///   to. Its route needs a `{token}` parameter, and the link puts the email in the query string.
 /// - `#[laravel::auth::page(home)]`: where [`RedirectIfAuthenticated`] sends logged-in users,
 ///   usually their dashboard. Without it, they go to `/`.
-/// - `#[laravel::auth::page(verification_notice)]`: where [`EnsureEmailIsVerified`] sends users
+/// - `#[laravel::auth::page(verification_notice)]`: where [`RequireVerifiedEmail`] sends users
 ///   who haven't verified their email. Without it, they get a `403`.
 /// - `#[laravel::auth::page(verify_email)]`: the handler that [`EmailVerification::send_link`]
 ///   links to, which verifies the email. Its route needs `{id}` and `{hash}` parameters.

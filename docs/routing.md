@@ -389,11 +389,11 @@ route.prefix("/admin").middleware(Authenticate).group(|route| {
 You may also assign middleware to a single route. Inside a group, the route runs its own middleware after the group's middleware. Here, every admin page requires a logged-in user, and the billing page also requires a verified email address:
 
 ```rust
-use laravel::auth::{Authenticate, EnsureEmailIsVerified};
+use laravel::auth::{Authenticate, RequireVerifiedEmail};
 
 route.prefix("/admin").middleware(Authenticate).group(|route| {
     route.get("/", admin::dashboard);
-    route.get("/billing", admin::billing).middleware(EnsureEmailIsVerified);
+    route.get("/billing", admin::billing).middleware(RequireVerifiedEmail);
 });
 ```
 
@@ -609,14 +609,14 @@ A single resource may have any action except `index`, since there's only one of 
 `resource!` returns the resource's routes, so you may add [middleware](middleware.md) to all of them with `middleware`, or to only some of their actions with `middleware_for`. To keep some actions from running one of the group's middleware, call `without_middleware_for`. In this example, anyone may browse the photos, but only a logged-in user with a verified email address may upload, change, or delete one:
 
 ```rust
-use laravel::auth::{Authenticate, EnsureEmailIsVerified};
+use laravel::auth::{Authenticate, RequireVerifiedEmail};
 use laravel::routing::{Action, resource};
 
 route.middleware(Authenticate).group(|route| {
     resource!(photos)
         .middleware_for(
             [Action::Store, Action::Update, Action::Destroy],
-            EnsureEmailIsVerified,
+            RequireVerifiedEmail,
         )
         .without_middleware_for::<Authenticate>([Action::Index, Action::Show]);
 });

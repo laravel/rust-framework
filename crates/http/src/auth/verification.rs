@@ -23,7 +23,7 @@ use super::Authenticatable;
 ///
 /// Deriving `MustVerifyEmail` turns on email verification for the session guard's users.
 /// `EmailVerification` sends and checks verification links, and
-/// [`EnsureEmailIsVerified`](super::EnsureEmailIsVerified) keeps users who haven't verified their
+/// [`RequireVerifiedEmail`](super::RequireVerifiedEmail) keeps users who haven't verified their
 /// email out of routes. The provider records each verification in
 /// [`UserProvider::mark_email_as_verified`](super::UserProvider::mark_email_as_verified).
 ///

@@ -185,16 +185,16 @@ impl Middleware for RedirectIfAuthenticated {
 /// ```no_run
 /// # use laravel::routing::Router;
 /// # async fn show() {}
-/// use laravel::auth::{Authenticate, EnsureEmailIsVerified};
+/// use laravel::auth::{Authenticate, RequireVerifiedEmail};
 ///
 /// # fn routes(route: &mut Router) {
-/// route.get("/billing", show).middleware(Authenticate).middleware(EnsureEmailIsVerified);
+/// route.get("/billing", show).middleware(Authenticate).middleware(RequireVerifiedEmail);
 /// # }
 /// ```
 #[derive(Debug, Clone, Copy, Default)]
-pub struct EnsureEmailIsVerified;
+pub struct RequireVerifiedEmail;
 
-impl Middleware for EnsureEmailIsVerified {
+impl Middleware for RequireVerifiedEmail {
     async fn handle(&self, request: Request, next: Next) -> Result<Response> {
         let registry = registry(&request).await?;
 

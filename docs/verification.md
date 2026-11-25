@@ -212,19 +212,19 @@ You may also handle either error globally by registering a custom [error rendere
 <a name="requiring-a-verified-email"></a>
 ## Requiring a verified email
 
-Some pages, such as billing, should wait until the user has verified their email. The `EnsureEmailIsVerified` middleware lets only those users through. Put it after `Authenticate`:
+Some pages, such as billing, should wait until the user has verified their email. The `RequireVerifiedEmail` middleware lets only those users through. Put it after `Authenticate`:
 
 ```rust
-use laravel::auth::{Authenticate, EnsureEmailIsVerified};
+use laravel::auth::{Authenticate, RequireVerifiedEmail};
 
-route.middleware(Authenticate).middleware(EnsureEmailIsVerified).group(|route| {
+route.middleware(Authenticate).middleware(RequireVerifiedEmail).group(|route| {
     route.get("/billing", billing::show);
 });
 ```
 
-`EnsureEmailIsVerified` redirects unverified users to your notice page. Once they open the link, `Redirect::intended` in your `verify` handler sends them back to the page they originally requested. Requests expecting JSON receive a `403` instead.
+`RequireVerifiedEmail` redirects unverified users to your notice page. Once they open the link, `Redirect::intended` in your `verify` handler sends them back to the page they originally requested. Requests expecting JSON receive a `403` instead.
 
-If `User` doesn't derive `MustVerifyEmail`, `EnsureEmailIsVerified` allows every logged-in user through. To check verification status directly in your own code, call `user.has_verified_email()`:
+If `User` doesn't derive `MustVerifyEmail`, `RequireVerifiedEmail` allows every logged-in user through. To check verification status directly in your own code, call `user.has_verified_email()`:
 
 ```rust
 use laravel::auth::MustVerifyEmail;

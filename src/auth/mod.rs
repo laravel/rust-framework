@@ -45,7 +45,7 @@
 //! Then take [`Auth`] as a handler argument to log users in and out, and protect routes with the
 //! [`Authenticate`] middleware. [`Passwords`] sends password reset links and resets passwords.
 //! [`EmailVerification`] sends email verification links and verifies emails, and
-//! [`EnsureEmailIsVerified`] keeps users who haven't verified their email out of routes.
+//! [`RequireVerifiedEmail`] keeps users who haven't verified their email out of routes.
 //!
 //! To authenticate requests by something other than the session, such as an API key, implement
 //! [`RequestGuard`] and protect routes with [`Authenticate::via`].
@@ -60,8 +60,8 @@ pub use laravel_http::auth::{__Page, __PageKind, __VerifiedUser, __authenticated
 #[doc(inline)]
 pub use laravel_http::auth::{
     Ability, Access, Auth, AuthConfig, Authenticatable, Authenticate, AuthenticateVia, Authenticated, Authorizable,
-    Decision, EnsureEmailIsVerified, MustVerifyEmail, PendingAttempt, PendingLogin, RedirectIfAuthenticated,
-    RememberToken, RequestGuard, UserProvider, page, policy,
+    Decision, MustVerifyEmail, PendingAttempt, PendingLogin, RedirectIfAuthenticated, RememberToken, RequestGuard,
+    RequireVerifiedEmail, UserProvider, page, policy,
 };
 
 pub use self::passwords::{Passwords, ResetPasswordEmail};

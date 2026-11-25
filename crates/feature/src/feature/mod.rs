@@ -26,7 +26,7 @@ pub(crate) use self::middleware::Shared;
 #[cfg(feature = "minijinja")]
 #[doc(hidden)]
 pub use self::middleware::add_template_function;
-pub use self::middleware::{__RequestScope, EnsureFeatureIsActive, ShareFeatures};
+pub use self::middleware::{__RequestScope, RequireFeature, ShareFeatures};
 use self::store::Store;
 pub use self::store::{Drivers, FeatureStore, StoredValues};
 

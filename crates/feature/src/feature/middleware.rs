@@ -25,10 +25,10 @@ use tower::ServiceExt;
 /// # use laravel::feature::flag;
 /// # #[flag] fn new_api() -> bool { true }
 /// # async fn index() {}
-/// use laravel::feature::EnsureFeatureIsActive;
+/// use laravel::feature::RequireFeature;
 ///
 /// fn api(route: &mut Router) {
-///     route.get("/api/servers", index).middleware(EnsureFeatureIsActive::new(new_api));
+///     route.get("/api/servers", index).middleware(RequireFeature::new(new_api));
 /// }
 /// ```
 ///
@@ -36,7 +36,7 @@ use tower::ServiceExt;
 /// another scope, write a middleware that finds the scope and calls `scope.features().active(..)`:
 ///
 /// ```compile_fail,E0277
-/// # use laravel::feature::{flag, EnsureFeatureIsActive, HasFeatures, ScopeKey};
+/// # use laravel::feature::{flag, RequireFeature, HasFeatures, ScopeKey};
 /// # pub struct Team;
 /// # impl HasFeatures for Team {
 /// #     fn feature_key(&self) -> ScopeKey { ScopeKey::new("Team", 1) }
@@ -46,16 +46,16 @@ use tower::ServiceExt;
 /// fn billing_v2(_team: &Team) -> bool { true }
 ///
 /// fn billing(route: &mut laravel::routing::Router) {
-///     route.get("/billing", index).middleware(EnsureFeatureIsActive::new(billing_v2));
+///     route.get("/billing", index).middleware(RequireFeature::new(billing_v2));
 /// }
 /// ```
 #[derive(Clone)]
-pub struct EnsureFeatureIsActive<F> {
+pub struct RequireFeature<F> {
     feature: F,
     otherwise: Option<MethodRouter>,
 }
 
-impl<F> EnsureFeatureIsActive<F>
+impl<F> RequireFeature<F>
 where
     F: Feature,
     F::Scope: __RequestScope,
@@ -79,13 +79,13 @@ where
     /// # use laravel::feature::flag;
     /// # #[flag] fn new_api() -> bool { true }
     /// # async fn index() {}
-    /// use laravel::feature::EnsureFeatureIsActive;
+    /// use laravel::feature::RequireFeature;
     /// use laravel::http::Redirect;
     ///
     /// fn api(route: &mut Router) {
     ///     route
     ///         .get("/servers", index)
-    ///         .middleware(EnsureFeatureIsActive::new(new_api).otherwise(async || Redirect::to("/upgrade")));
+    ///         .middleware(RequireFeature::new(new_api).otherwise(async || Redirect::to("/upgrade")));
     /// }
     /// ```
     #[must_use]
@@ -104,16 +104,16 @@ where
     }
 }
 
-impl<F: Feature> fmt::Debug for EnsureFeatureIsActive<F> {
+impl<F: Feature> fmt::Debug for RequireFeature<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EnsureFeatureIsActive")
+        f.debug_struct("RequireFeature")
             .field("feature", &F::NAME)
             .field("otherwise", &self.otherwise.is_some())
             .finish()
     }
 }
 
-impl<F> Middleware for EnsureFeatureIsActive<F>
+impl<F> Middleware for RequireFeature<F>
 where
     F: Feature,
     F::Scope: __RequestScope,
@@ -273,11 +273,11 @@ fn shared(name: &str) -> std::result::Result<Json, String> {
     })
 }
 
-/// A scope that [`EnsureFeatureIsActive`] finds in the request: the request's user, or
+/// A scope that [`RequireFeature`] finds in the request: the request's user, or
 /// [`Global`](super::Global) for an application-wide feature.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
-    message = "`EnsureFeatureIsActive` can't find a `{Self}` in the request",
+    message = "`RequireFeature` can't find a `{Self}` in the request",
     label = "this flag is checked for a `{Self}`",
     note = "write your own `#[middleware]` that finds the `{Self}` and calls `scope.features().active(..)`"
 )]

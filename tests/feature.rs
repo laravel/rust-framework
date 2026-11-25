@@ -5,7 +5,7 @@ use std::time::Duration;
 use laravel::auth::{Authenticated, RememberToken, UserProvider};
 use laravel::config::Section;
 use laravel::container::Inject;
-use laravel::feature::{self, EnsureFeatureIsActive, FeatureStore, HasFeatures, ScopeKey, StoredValues, flag};
+use laravel::feature::{self, FeatureStore, HasFeatures, RequireFeature, ScopeKey, StoredValues, flag};
 use laravel::foundation::ApplicationBuilder;
 use laravel::hash::PasswordHash;
 use laravel::http::{Json, NoContent, Request, StatusCode, header};
@@ -274,14 +274,14 @@ pub(crate) fn configure() -> ApplicationBuilder {
                 route.get("/early-access", show_early_access);
                 route
                     .get("/servers", servers)
-                    .middleware(EnsureFeatureIsActive::new(early_access))
-                    .middleware(EnsureFeatureIsActive::new(maintenance_banner));
+                    .middleware(RequireFeature::new(early_access))
+                    .middleware(RequireFeature::new(maintenance_banner));
                 route
                     .get("/tour", servers)
-                    .middleware(EnsureFeatureIsActive::new(welcome_tour));
+                    .middleware(RequireFeature::new(welcome_tour));
                 route
                     .post("/early", servers)
-                    .middleware(EnsureFeatureIsActive::new(early_access).otherwise(not_early));
+                    .middleware(RequireFeature::new(early_access).otherwise(not_early));
             });
         })
 }
@@ -662,7 +662,7 @@ fn a_users_key_holds_its_id_as_written() {
 }
 
 #[tokio::test]
-async fn ensure_feature_is_active_answers_400_unless_every_feature_is_active() {
+async fn require_feature_answers_400_unless_every_feature_is_active() {
     let app = app();
 
     app.get("/servers")
@@ -697,7 +697,7 @@ async fn ensure_feature_is_active_answers_400_unless_every_feature_is_active() {
 }
 
 #[tokio::test]
-async fn ensure_feature_is_active_can_respond_with_a_handler_instead() {
+async fn require_feature_can_respond_with_a_handler_instead() {
     let app = app();
 
     app.post("/early")

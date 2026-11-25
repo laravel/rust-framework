@@ -319,10 +319,10 @@ if feature::active(features::maintenance_banner).await? {
 <a name="middleware"></a>
 ### Middleware
 
-To restrict a route to users who have a feature enabled, attach `EnsureFeatureIsActive` middleware. When the feature is inactive, Laravel responds with `400 Bad Request`:
+To restrict a route to users who have a feature enabled, attach `RequireFeature` middleware. When the feature is inactive, Laravel responds with `400 Bad Request`:
 
 ```rust
-use laravel::feature::EnsureFeatureIsActive;
+use laravel::feature::RequireFeature;
 use laravel::prelude::*;
 
 use crate::features;
@@ -330,22 +330,22 @@ use crate::features;
 pub fn routes(route: &mut Router) {
     route
         .get("/api/servers", servers::index)
-        .middleware(EnsureFeatureIsActive::new(features::new_api));
+        .middleware(RequireFeature::new(features::new_api));
 }
 ```
 
-To require multiple features, attach one `EnsureFeatureIsActive` per feature. To return a custom response when the feature is inactive, chain `.otherwise(..)` with a handler:
+To require multiple features, attach one `RequireFeature` per feature. To return a custom response when the feature is inactive, chain `.otherwise(..)` with a handler:
 
 ```rust
 route
     .get("/servers", servers::index)
     .middleware(
-        EnsureFeatureIsActive::new(features::new_api)
+        RequireFeature::new(features::new_api)
             .otherwise(async || Redirect::to("/upgrade")),
     );
 ```
 
-`EnsureFeatureIsActive` supports user features and application-wide features. For team-scoped features, write custom [middleware](middleware.md) that resolves the team and calls `team.features().active(..)`.
+`RequireFeature` supports user features and application-wide features. For team-scoped features, write custom [middleware](middleware.md) that resolves the team and calls `team.features().active(..)`.
 
 <a name="sharing-features-with-pages"></a>
 ### Sharing features with pages
@@ -407,7 +407,7 @@ Templates can then call `feature(name)` with a flag's stored name. Passing an un
 ```
 
 > [!WARNING]
-> Hiding a link or button in the UI does not protect the route behind it. Always check the feature in the route's handler or guard it with [`EnsureFeatureIsActive`](#middleware).
+> Hiding a link or button in the UI does not protect the route behind it. Always check the feature in the route's handler or guard it with [`RequireFeature`](#middleware).
 
 <a name="eager-loading"></a>
 ### Eager loading

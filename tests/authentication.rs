@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use laravel::OrAbort;
 use laravel::auth::{
-    self, Auth, Authenticatable, Authenticate, Authenticated, EmailVerification, EnsureEmailIsVerified,
-    MustVerifyEmail, Passwords, RedirectIfAuthenticated, RememberToken, RequestGuard, ResetPasswordEmail, UserProvider,
+    self, Auth, Authenticatable, Authenticate, Authenticated, EmailVerification, MustVerifyEmail, Passwords,
+    RedirectIfAuthenticated, RememberToken, RequestGuard, RequireVerifiedEmail, ResetPasswordEmail, UserProvider,
     VerificationEmail,
 };
 use laravel::axum::extract::FromRequestParts;
@@ -466,7 +466,7 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                 route
                     .get("/settings", settings)
                     .middleware(Authenticate)
-                    .middleware(EnsureEmailIsVerified);
+                    .middleware(RequireVerifiedEmail);
                 route.middleware(Authenticate).group(|route| {
                     route.get("/verify-email", verification_notice);
                     route.post("/verify-email", resend_verification);
@@ -509,7 +509,7 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                 route
                     .get("/status", me)
                     .middleware(Authenticate::via::<EmailTokens>())
-                    .middleware(EnsureEmailIsVerified);
+                    .middleware(RequireVerifiedEmail);
             });
         })
 }
@@ -1671,7 +1671,7 @@ impl UserProvider for Members {
 }
 
 #[tokio::test]
-async fn users_whose_type_doesnt_verify_emails_pass_ensure_email_is_verified() {
+async fn users_whose_type_doesnt_verify_emails_pass_require_verified_email() {
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_services(|app| {
@@ -1687,7 +1687,7 @@ async fn users_whose_type_doesnt_verify_emails_pass_ensure_email_is_verified() {
                         format!("Settings for {}", member.id)
                     })
                     .middleware(Authenticate)
-                    .middleware(EnsureEmailIsVerified);
+                    .middleware(RequireVerifiedEmail);
             });
         })
         .create();
