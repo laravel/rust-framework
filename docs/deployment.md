@@ -181,6 +181,16 @@ Cloud runs your binary to serve your application. For queued jobs, enable the `s
 
 Application logs, scheduled command output, and reported server errors stream to Cloud's [Logs](https://laravel.com/cloud/docs/logs) and Exceptions pages automatically, with passwords, tokens, and cookies redacted and file and line numbers preserved in release stack traces.
 
+So that each line of a stack trace on the Exceptions page also names the function it's in, new applications keep their own function names in release builds, while dependencies leave out debug info to keep the binary small. If your application's `Cargo.toml` doesn't have these lines yet, you may add them:
+
+```toml
+[profile.release]
+debug = "limited"
+
+[profile.release.package."*"]
+debug = false
+```
+
 Cloud runs your [scheduled tasks](scheduling.md) too, with no cron entry to manage. Enable the **Scheduler** toggle on your environment's App cluster, as Cloud's [scheduled tasks guide](https://laravel.com/cloud/docs/scheduled-tasks) shows, and Cloud runs `schedule:run` every minute. When your environment runs several instances, mark tasks that should run only once with [`on_one_runner`](scheduling.md#running-on-one-runner), and set `CACHE_STORE` to a store every instance shares, such as `database`.
 
 To deploy your first application, [get started with Laravel Cloud](https://laravel.com/cloud).

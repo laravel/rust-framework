@@ -360,12 +360,11 @@ where
     F: FormatEvent<S, N>,
 {
     fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
-        if self.console && event.metadata().target() == "laravel::exceptions" {
-            let mut rendered = ConsoleRendered(false);
-            event.record(&mut rendered);
-            if rendered.0 {
-                return Ok(());
-            }
+        if self.console
+            && event.metadata().target() == "laravel::exceptions"
+            && crate::exceptions::report::console_rendered()
+        {
+            return Ok(());
         }
 
         let fields = event.metadata().fields();
@@ -408,18 +407,6 @@ where
         }
         writeln!(writer)
     }
-}
-
-struct ConsoleRendered(bool);
-
-impl tracing::field::Visit for ConsoleRendered {
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        if field.name() == "console_rendered" {
-            self.0 = value;
-        }
-    }
-
-    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn fmt::Debug) {}
 }
 
 struct RequestMessage(String);
@@ -631,10 +618,17 @@ where
     }
 }
 
-/// The event's message and fields, as JSON values.
+/// The event's message and fields, as JSON values. A reported error's `causes`, which its field
+/// carries as JSON text, are a list.
 fn event_fields(event: &Event<'_>) -> Map<String, Value> {
     let mut fields = EventFields(Map::new());
     event.record(&mut fields);
+    if event.metadata().target() == "laravel::exceptions"
+        && let Some(causes) = fields.0.get_mut("causes")
+        && let Some(list) = causes.as_str().and_then(|text| serde_json::from_str(text).ok())
+    {
+        *causes = list;
+    }
     fields.0
 }
 

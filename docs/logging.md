@@ -223,11 +223,11 @@ To store a context value without writing it to your logs, use [`add_hidden`](con
 <a name="errors-and-panics"></a>
 ## Errors and panics
 
-The [error handler](errors.md) logs every `5xx` server failure at the `error` level. The entry's message is the error's own message, and its fields record the error's type, source location, cause chain, and request context. When a handler panics, the log entry includes the file and line where the panic occurred:
+The [error handler](errors.md) logs every `5xx` server failure at the `error` level. The entry's message is the error's own message, and its fields record the error's type, source location, and request context, along with its chain of causes when it has any. When a handler panics, the log entry includes the file and line where the panic occurred:
 
 ```text
-ERROR request{id=… method=GET path=/reports}: laravel::exceptions: No such file or directory (os error 2) type="core::io::error::Error" location=src/http/handlers/reports.rs:42:31 causes=[]
-ERROR request{id=… method=GET path=/reports}: laravel::exceptions: panic at src/http/handlers/reports.rs:42:9: the disk is full type="laravel::exceptions::panic::Panic" causes=[]
+ERROR request{id=… method=GET path=/reports}: laravel::exceptions: No such file or directory (os error 2) type="core::io::error::Error" location=src/http/handlers/reports.rs:42:31
+ERROR request{id=… method=GET path=/reports}: laravel::exceptions: panic at src/http/handlers/reports.rs:42:9: the disk is full type="laravel::exceptions::panic::Panic"
 ```
 
 The error handler only logs `5xx` failures. Client errors such as `404` or failed validation are expected outcomes and don't produce `error` log entries. To exclude a specific server error from your logs as well, [ignore its type](errors.md#ignoring-errors-by-type).

@@ -592,8 +592,13 @@ fn command_errors_are_reported_without_duplicate_console_logs() {
                 assert_eq!(result.error_output(), "cache store `missing-store` isn't defined\n");
                 assert!(result.output().is_empty());
             }
-            app.scope(async || laravel::report(std::io::Error::other("separate reported failure")))
-                .await;
+            app.scope(async || {
+                laravel::report(
+                    laravel::Error::from(std::io::Error::other("the disk is full"))
+                        .context("separate reported failure"),
+                );
+            })
+            .await;
         });
         assert_eq!(reports.load(Ordering::Relaxed), 4);
         assert_eq!(
@@ -632,7 +637,23 @@ fn command_errors_are_reported_without_duplicate_console_logs() {
         }
         let output = daily_log(&root);
         assert_eq!(output.matches("missing-store").count(), 3, "{output}");
-        assert!(output.contains("separate reported failure"), "{output}");
+        assert!(!output.contains("console_rendered"), "{output}");
+        // Only the reported error with a cause has causes, which JSON lines write as a list...
+        assert_eq!(output.matches("causes").count(), 1, "{output}");
+        if json {
+            let report: Value = output
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .find(|line| line["target"] == "laravel::exceptions" && line["causes"].is_array())
+                .unwrap_or_else(|| panic!("{output}"));
+            assert_eq!(report["causes"], serde_json::json!(["the disk is full"]), "{report}");
+        } else {
+            let report = output
+                .lines()
+                .find(|line| line.contains("separate reported failure"))
+                .unwrap();
+            assert!(report.contains(r#"causes=["the disk is full"]"#), "{report}");
+        }
     }
 }
 

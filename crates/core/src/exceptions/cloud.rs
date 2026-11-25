@@ -384,8 +384,9 @@ impl CloudReporter {
         Value::Object(redacted)
     }
 
-    /// The frames of the error's backtrace, starting where the error was created, without the
-    /// standard library's frames, such as its panic machinery and thread start.
+    /// The error's trace in Laravel Classic's frames: where the error was created, then each line
+    /// further out in its backtrace with the function called there, without the standard
+    /// library's frames, such as its panic machinery and thread start.
     fn trace(&self, error: &Error) -> Vec<Value> {
         let location = error
             .location()
@@ -394,36 +395,52 @@ impl CloudReporter {
                 let panic = error.downcast_ref::<super::panic::Panic>()?.location()?;
                 Some((panic.file.clone(), panic.line))
             });
-        let mut frames: Vec<Value> = location
-            .into_iter()
-            .map(|(file, line)| json!({ "file": self.relative(&file), "line": line }))
-            .collect();
 
-        let Some(trace) = error.trace() else {
-            return frames;
-        };
-        let mut trace = trace.as_ref().clone();
-        trace.resolve();
-        let symbols = trace.frames().iter().flat_map(backtrace::BacktraceFrame::symbols);
-        // Frames without a file are no use on the exceptions page, and an async stack ends in
-        // hundreds of the runtime's frames...
-        let mut recording = true;
-        let found = symbols.filter_map(|symbol| {
-            let function = format!("{:#}", symbol.name()?);
-            let (file, line) = (symbol.filename()?, symbol.lineno()?);
-            // The standard library's frames point into its sources under `/rustc/<hash>/`...
-            if file.starts_with("/rustc/") {
-                return None;
+        let mut sites = Vec::new();
+        if let Some(trace) = error.trace() {
+            let mut trace = trace.as_ref().clone();
+            trace.resolve();
+            let symbols = trace.frames().iter().flat_map(backtrace::BacktraceFrame::symbols);
+            // Frames without a file are no use on the exceptions page, and an async stack ends in
+            // hundreds of the runtime's frames...
+            let mut recording = true;
+            let found = symbols.filter_map(|symbol| {
+                let (file, line) = (symbol.filename()?, symbol.lineno()?);
+                // The standard library's frames point into its sources under `/rustc/<hash>/`...
+                if file.starts_with("/rustc/") {
+                    return None;
+                }
+                let relative = self.relative(&file.to_string_lossy());
+                // Release builds inline these frames under short names, such as `new`, so they're
+                // known by their files...
+                recording = recording && records_the_trace(file, &relative);
+                (!recording).then(|| Site {
+                    function: symbol.name().map(|name| format!("{name:#}")),
+                    file: relative,
+                    line,
+                })
+            });
+            sites.extend(found.take(MAX_FRAMES));
+        }
+
+        // The backtrace starts where the error was created, which is its location, unless a
+        // `#[track_caller]` function created it for a line further out...
+        if let Some((file, line)) = location {
+            let file = self.relative(&file);
+            match sites.iter().position(|site| site.file == file && site.line == line) {
+                Some(at) => drop(sites.drain(..at)),
+                None => sites.insert(
+                    0,
+                    Site {
+                        function: None,
+                        file,
+                        line,
+                    },
+                ),
             }
-            let relative = self.relative(&file.to_string_lossy());
-            // Release builds inline these frames under short names, such as `new`, so they're
-            // known by their files...
-            recording = recording && records_the_trace(file, &relative);
-            (!recording).then(|| json!({ "function": function, "file": relative, "line": line }))
-        });
-        frames.extend(found.take(MAX_FRAMES));
+        }
 
-        frames
+        classic_frames(&sites)
     }
 
     /// The path relative to the application's base path, when it's inside it, or to where Cargo
@@ -437,9 +454,11 @@ impl CloudReporter {
     }
 }
 
-/// A file's path from the dependency it's in, when Cargo downloaded the dependency: a crate from a
-/// registry starts at its name and version, such as `axum-0.8.9/src/routing/mod.rs`, and a Git
-/// repository at its name, such as `rust-framework/crates/http/src/lib.rs`.
+/// A file's path from the dependency it's in under `vendor/`, where Laravel Cloud collapses a
+/// trace's frames as it does a PHP application's Composer packages, when Cargo downloaded the
+/// dependency: a crate from a registry starts at its name and version, such as
+/// `vendor/axum-0.8.9/src/routing/mod.rs`, and a Git repository at its name, such as
+/// `vendor/rust-framework/crates/http/src/lib.rs`.
 fn dependency_path(path: &Path) -> Option<String> {
     let components: Vec<String> = path
         .components()
@@ -464,7 +483,144 @@ fn dependency_path(path: &Path) -> Option<String> {
             .collect()
     };
 
-    (parts.len() > 1).then(|| parts.join("/"))
+    (parts.len() > 1).then(|| format!("vendor/{}", parts.join("/")))
+}
+
+/// A line of a backtrace, and the function it's in, when the backtrace names it.
+struct Site {
+    function: Option<String>,
+    file: String,
+    line: u32,
+}
+
+/// Laravel Classic's frames for a backtrace's lines, from the innermost out. A PHP frame names the
+/// function called at its line, so Laravel Cloud labels each line with the next frame's function,
+/// the one the line is in: the first frame has only where the error was created, each frame after
+/// it the function the line before it is in, and a last frame without a file the outermost
+/// line's function.
+fn classic_frames(sites: &[Site]) -> Vec<Value> {
+    let mut frames = Vec::with_capacity(sites.len() + 1);
+    let mut called: Option<&str> = None;
+    for site in sites {
+        let mut frame = json!({ "file": site.file, "line": site.line });
+        if let (Some(function), Value::Object(frame)) = (called, &mut frame) {
+            frame.extend(callable(function));
+        }
+        frames.push(frame);
+        called = site.function.as_deref();
+    }
+    if let Some(function) = called {
+        frames.push(Value::Object(callable(function)));
+    }
+
+    frames
+}
+
+/// The `class`, `type`, and `function` of a frame for a demangled Rust function name, such as
+/// `app::http::handlers::logs` and `error` for `app::http::handlers::logs::error::{closure#0}`. A
+/// closure or async body is known by the function it's in, and generic arguments are left out. A
+/// trait method is known by its type, such as `axum::routing::Router` and `call` for
+/// `<axum::routing::Router<S> as tower_service::Service<R>>::call`, or by its trait when the type
+/// is a function, a closure, or a type without a name of its own, such as `str`.
+fn callable(name: &str) -> Map<String, Value> {
+    let mut path = path_of(name);
+    let mut callable = Map::new();
+    match path.pop() {
+        Some(function) => {
+            if !path.is_empty() {
+                callable.insert("class".into(), path.join("::").into());
+                callable.insert("type".into(), "::".into());
+            }
+            callable.insert("function".into(), function.into());
+        }
+        // A short name, such as `{async_fn#0}`, which line tables alone give an inlined function...
+        None => {
+            callable.insert("function".into(), "{closure}".into());
+        }
+    }
+
+    callable
+}
+
+/// The named segments of a demangled path, without its closures, async bodies, impl blocks, and
+/// generic arguments.
+fn path_of(name: &str) -> Vec<String> {
+    let mut segments = split_path(name).into_iter();
+    let mut path = Vec::new();
+    if let Some(first) = segments.next() {
+        match first.strip_prefix('<').and_then(|inner| inner.strip_suffix('>')) {
+            // `<Type as Trait>` or `<Type>`...
+            Some(qualified) => {
+                let (ty, r#trait) = split_as(qualified);
+                // A type's name starts with a capital, unlike a function's or a closure's...
+                let named = !ty.starts_with("dyn ")
+                    && split_path(ty)
+                        .last()
+                        .is_some_and(|last| last.starts_with(|c: char| c.is_uppercase()));
+                match r#trait {
+                    Some(r#trait) if !named => path.extend(path_of(r#trait)),
+                    _ => path.extend(path_of(ty)),
+                }
+            }
+            None => path.extend(named_segment(&first)),
+        }
+    }
+    path.extend(segments.filter_map(|segment| named_segment(&segment)));
+
+    path
+}
+
+/// A path segment without its generic arguments, or nothing for a closure, an async body, an impl
+/// block, or a turbofish.
+fn named_segment(segment: &str) -> Option<String> {
+    let end = segment.find(['<', '{']).unwrap_or(segment.len());
+    let name = &segment[..end];
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// A demangled path's segments, split at the `::` outside its generic arguments, parentheses, and
+/// brackets. The `>` of a function type's `->` doesn't close anything.
+fn split_path(name: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let (mut depth, mut start) = (0_usize, 0);
+    let bytes = name.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'-' if bytes.get(i + 1) == Some(&b'>') => i += 1,
+            b'<' | b'(' | b'[' => depth += 1,
+            b'>' | b')' | b']' => depth = depth.saturating_sub(1),
+            b':' if depth == 0 && bytes.get(i + 1) == Some(&b':') => {
+                segments.push(name[start..i].to_owned());
+                i += 1;
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    segments.push(name[start..].to_owned());
+
+    segments
+}
+
+/// A qualified path's type and, after its top-level ` as `, its trait.
+fn split_as(qualified: &str) -> (&str, Option<&str>) {
+    let bytes = qualified.as_bytes();
+    let mut depth = 0_usize;
+    for (i, &byte) in bytes.iter().enumerate() {
+        match byte {
+            b'<' | b'(' | b'[' => depth += 1,
+            b'>' if i > 0 && bytes[i - 1] == b'-' => {}
+            b'>' | b')' | b']' => depth = depth.saturating_sub(1),
+            b' ' if depth == 0 && qualified[i..].starts_with(" as ") => {
+                return (&qualified[..i], Some(&qualified[i + 4..]));
+            }
+            _ => {}
+        }
+    }
+
+    (qualified, None)
 }
 
 /// The most frames of a backtrace that Laravel Cloud receives.
@@ -473,7 +629,9 @@ const MAX_FRAMES: usize = 64;
 /// Whether a frame at the top of a backtrace records it: the `backtrace` crate's frames, and the
 /// framework's frames that create the error or catch the panic.
 fn records_the_trace(file: &Path, relative: &str) -> bool {
-    relative.starts_with("backtrace-") || file.ends_with(crate::error::FILE) || file.ends_with(super::panic::FILE)
+    relative.starts_with("vendor/backtrace-")
+        || file.ends_with(crate::error::FILE)
+        || file.ends_with(super::panic::FILE)
 }
 
 /// A value's length in place of the value, as Laravel Classic redacts it.
@@ -570,16 +728,100 @@ mod tests {
         let path = |path: &str| dependency_path(Path::new(path));
         assert_eq!(
             path("/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/axum-0.8.9/src/handler/mod.rs"),
-            Some("axum-0.8.9/src/handler/mod.rs".to_owned())
+            Some("vendor/axum-0.8.9/src/handler/mod.rs".to_owned())
         );
         assert_eq!(
             path("/root/.cargo/git/checkouts/rust-framework-3c1f9a2b7d4e5f60/74ec6ce/crates/http/src/lib.rs"),
-            Some("rust-framework/crates/http/src/lib.rs".to_owned())
+            Some("vendor/rust-framework/crates/http/src/lib.rs".to_owned())
         );
         assert_eq!(path("/srv/app/src/lib.rs"), None);
         assert_eq!(
             path("/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f"),
             None
+        );
+    }
+
+    #[test]
+    fn each_frame_names_the_function_called_at_its_line() {
+        let sites = [
+            Site {
+                function: Some("app::http::handlers::logs::error::{closure#0}".into()),
+                file: "src/http/handlers/logs.rs".into(),
+                line: 26,
+            },
+            Site {
+                function: Some(
+                    "<app::routes::{closure#2} as laravel::routing::handler::Handler<()>>::into_method_router::{closure#0}"
+                        .into(),
+                ),
+                file: "vendor/rust-framework/crates/http/src/routing/handler.rs".into(),
+                line: 85,
+            },
+        ];
+
+        assert_eq!(
+            classic_frames(&sites),
+            vec![
+                json!({ "file": "src/http/handlers/logs.rs", "line": 26 }),
+                json!({
+                    "file": "vendor/rust-framework/crates/http/src/routing/handler.rs",
+                    "line": 85,
+                    "class": "app::http::handlers::logs",
+                    "type": "::",
+                    "function": "error",
+                }),
+                json!({ "class": "laravel::routing::handler::Handler", "type": "::", "function": "into_method_router" }),
+            ]
+        );
+    }
+
+    #[test]
+    fn functions_are_named_by_their_path_without_closures_or_generics() {
+        let label = |name: &str| {
+            let callable = callable(name);
+            let class = callable
+                .get("class")
+                .and_then(Value::as_str)
+                .map(|class| format!("{class}::"));
+            format!(
+                "{}{}",
+                class.unwrap_or_default(),
+                callable["function"].as_str().unwrap()
+            )
+        };
+
+        assert_eq!(label("app::routes::{closure#1}"), "app::routes");
+        assert_eq!(label("<app::ProbeFail>::handle::{closure#0}"), "app::ProbeFail::handle");
+        assert_eq!(
+            label("<laravel::console::Commands>::add::<app::ProbeFail>::{closure#0}::{closure#0}"),
+            "laravel::console::Commands::add"
+        );
+        assert_eq!(
+            label(
+                "<futures_util::future::future::map::Map<core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = ()> + core::marker::Send>>, fn(()) -> core::result::Result<(), !>> as core::future::Future>::poll"
+            ),
+            "futures_util::future::future::map::Map::poll"
+        );
+        assert_eq!(
+            label(
+                "<<app::routes::{closure#2} as laravel::routing::handler::Handler<()>>::into_method_router::{closure#0} as axum::handler::Handler<((),), ()>>::call::{closure#0}"
+            ),
+            "axum::handler::Handler::call"
+        );
+        assert_eq!(
+            label("<dyn core::any::Any as core::fmt::Debug>::fmt"),
+            "core::fmt::Debug::fmt"
+        );
+        assert_eq!(
+            label("<app::failing_task as laravel::container::callback::Callback<()>>::call::{closure#0}"),
+            "laravel::container::callback::Callback::call"
+        );
+        // Line tables alone name an inlined function without its path...
+        assert_eq!(label("poll<core::pin::Pin<alloc::boxed::Box<()>>, fn() -> ()>"), "poll");
+        assert_eq!(label("{async_fn#0}"), "{closure}");
+        assert_eq!(
+            label("{async_block#0}<fn() -> app::failing_task::{async_fn_env#0}, ()>"),
+            "{closure}"
         );
     }
 

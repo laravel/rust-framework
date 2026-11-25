@@ -1,12 +1,14 @@
 //! Reporting errors: the statuses that error types declare, the log line of a reported error, and
 //! the reports a request records.
 
+use std::cell::Cell;
 use std::error::Error as StdError;
 use std::sync::Arc;
 
 use axum_core::body::Body;
 use axum_core::response::{IntoResponse, Response};
 use http::StatusCode;
+use serde_json::Value;
 
 use super::cloud::CloudReporter;
 use super::panic;
@@ -32,17 +34,34 @@ pub(crate) fn derived_status(error: &Error) -> Option<(StatusCode, &(dyn StdErro
 }
 
 /// Logs a reported error with its message as the line's message, as Laravel Classic does, and its
-/// type, location, and causes as the line's fields.
+/// type, location, and causes as the line's fields. The causes are a JSON list, which the JSON log
+/// formats write as a list, and an error without causes has no `causes` field.
 pub(crate) fn log(error: &Error, console_rendered: bool) {
-    let causes: Vec<String> = error.chain().skip(1).map(crate::error::message).collect();
+    let causes: Vec<Value> = error
+        .chain()
+        .skip(1)
+        .map(|cause| crate::error::message(cause).into())
+        .collect();
+    CONSOLE_RENDERED.set(console_rendered);
     tracing::error!(
         target: "laravel::exceptions",
         r#type = error.type_name(),
         location = error.location().map(tracing::field::display),
-        ?causes,
-        console_rendered,
+        causes = (!causes.is_empty()).then(|| tracing::field::display(serde_json::Value::Array(causes))),
         "{error}"
     );
+    CONSOLE_RENDERED.set(false);
+}
+
+thread_local! {
+    static CONSOLE_RENDERED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the reported error that this thread is logging is one the console printed already, so
+/// the stderr and stdout log channels leave its line out. Log formatters run on the thread that
+/// logs the event, so the line needs no field of its own to say so.
+pub fn console_rendered() -> bool {
+    CONSOLE_RENDERED.get()
 }
 
 // Not `Debug`, since formatting the reports under their lock would format application errors...
