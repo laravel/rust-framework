@@ -897,7 +897,7 @@ impl PodcastFailed {
 }
 ```
 
-The worker invokes `catch` immediately, before running the failed job's [`failed` hook](#handling-failures). Because callbacks run inline rather than as queued jobs, they are not retried; any error they return is reported to your exception handler. If one of a callback's model rows is gone, the worker skips the callback, unless you add `fail_when_missing_models` to its `#[callback]` attribute to report a `MissingModels` error instead. For long-running or retryable cleanup, dispatch a job from the callback instead.
+The worker invokes `catch` immediately, before running the failed job's [`failed` hook](#handling-failures). Because callbacks run inline rather than as queued jobs, they are not retried; any error they return is reported to your exception handler. If one of a callback's model rows has been deleted, the worker skips the callback, unless you add `fail_when_missing_models` to its `#[callback]` attribute to report a `MissingModels` error instead. For long-running or retryable cleanup, dispatch a job from the callback instead.
 
 If you later [retry the failed job](#failed-jobs) and it succeeds, the chain resumes with the remaining jobs.
 
