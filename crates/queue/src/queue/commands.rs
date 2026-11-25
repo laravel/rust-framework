@@ -220,7 +220,9 @@ fn report(processed: &Processed, console: &mut Console) {
     }
     match processed.outcome {
         JobOutcome::Succeeded => console.success(line),
-        JobOutcome::Released | JobOutcome::Deleted | JobOutcome::Debounced => console.info(line),
+        JobOutcome::Released | JobOutcome::Deleted | JobOutcome::Debounced | JobOutcome::MissingModels => {
+            console.info(line);
+        }
         JobOutcome::Retrying => console.warn(line),
         JobOutcome::Failed => console.error(line),
     }

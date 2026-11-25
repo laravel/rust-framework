@@ -79,6 +79,9 @@ pub enum JobOutcome {
     /// A later dispatch of the debounced job replaced this one, so the job was removed without
     /// running.
     Debounced,
+    /// The row of one of the job's models was gone, so the job was removed without running, and
+    /// its chain ended.
+    MissingModels,
     /// The attempt failed, and the job will be retried after its backoff.
     Retrying,
     /// The attempt failed, and the job failed for good.
@@ -92,6 +95,7 @@ impl fmt::Display for JobOutcome {
             Self::Released => "released",
             Self::Deleted => "deleted",
             Self::Debounced => "debounced",
+            Self::MissingModels => "missing models",
             Self::Retrying => "retrying",
             Self::Failed => "failed",
         })

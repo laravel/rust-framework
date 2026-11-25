@@ -332,9 +332,11 @@ impl ProcessPodcast {
 
 Pass the model directly when dispatching, as in `ProcessPodcast { podcast }.dispatch().await?`. `Option<Podcast>` and `Vec<Podcast>` fields also store keys and reload the models when the job runs. Relationships are not serialized, so load any relationships `handle` needs, such as `self.podcast.load(Podcast::episodes).await?`.
 
-If a model's row no longer exists when the job runs, the worker deletes the job without running it. For example, there's no reason to process a podcast that its author has since deleted, and retrying the job couldn't bring the record back anyway. The worker logs each job it deletes this way at the `info` level, naming the missing model and its keys. For a `Vec<Podcast>` field, the worker leaves out the deleted records and runs the job with the remaining models.
+If a model's row no longer exists when the job runs, the worker deletes the job without running it. For example, there's no reason to process a podcast that its author has since deleted, and retrying the job couldn't bring the record back anyway. The worker logs each job it deletes this way at the `info` level, naming the missing model and its keys, and the [`JobProcessed`](#events) event for the job reports the `MissingModels` outcome. For a `Vec<Podcast>` field, the worker leaves out the deleted records and runs the job with the remaining models.
 
-If a deleted record means something went wrong, such as a payment job whose invoice should never disappear, add `fail_when_missing_models` to fail the job permanently with a `MissingModels` error instead. The failed job's `failed` hook doesn't run, since the worker can't load the job's models to pass to it:
+When the deleted job is part of a [chain](#job-chains), the rest of the chain doesn't run, and the [chain's `catch` callback](#chain-failures) isn't called, since no job failed. In a [batch](#job-batches), the job and the rest of its chain count as skipped, so the batch can still finish and run its `then` callbacks.
+
+If a deleted record means something went wrong, such as a payment job whose invoice should never disappear, or a chain that must undo its earlier steps in `catch`, add `fail_when_missing_models` to fail the job permanently with a `MissingModels` error instead. The failed job's `failed` hook doesn't run, since the worker can't load the job's models to pass to it:
 
 ```rust
 #[job(fail_when_missing_models)]
@@ -1318,7 +1320,7 @@ Workers dispatch [events](events.md) in `laravel::queue::events` as they process
 
 Both `JobProcessed` and `JobFailed` include an `event.job` field of type `JobInfo` describing the job: `id`, `name`, `connection`, `queue`, and the 1-based `attempt` number.
 
-`JobProcessed` fires after every attempt with `event.duration` and `event.outcome`, which is one of `Succeeded`, `Released`, `Deleted`, `Debounced`, `Retrying`, or `Failed`. For example, this listener logs a warning whenever a job takes longer than 30 seconds:
+`JobProcessed` fires after every attempt with `event.duration` and `event.outcome`, which is one of `Succeeded`, `Released`, `Deleted`, `Debounced`, `MissingModels`, `Retrying`, or `Failed`. A job the worker deleted because [a model's row was gone](#models-in-jobs) reports `MissingModels`, so you may count or alert on those jobs without failing them. For example, this listener logs a warning whenever a job takes longer than 30 seconds:
 
 ```rust
 use laravel::event::{Event, listener};

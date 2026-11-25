@@ -265,7 +265,8 @@ impl Run<'_> {
     async fn settle(&self, outcome: Outcome, context: Option<&ContextValues>) -> Result<JobOutcome> {
         let outcome = match outcome {
             Outcome::Succeeded => self.delete(JobOutcome::Succeeded).await?,
-            Outcome::Deleted | Outcome::Skipped | Outcome::MissingModels => self.delete(JobOutcome::Deleted).await?,
+            Outcome::Deleted | Outcome::Skipped => self.delete(JobOutcome::Deleted).await?,
+            Outcome::MissingModels => self.delete(JobOutcome::MissingModels).await?,
             Outcome::Debounced => self.delete(JobOutcome::Debounced).await?,
             Outcome::Settled(_) => self.delete(JobOutcome::Failed).await?,
             Outcome::Released(delay) => {

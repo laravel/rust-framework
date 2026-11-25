@@ -8,6 +8,7 @@ use laravel::container::Inject;
 use laravel::db;
 use laravel::event::{Event, listener};
 use laravel::model::{Created, HasMany, Updated, create, model, update};
+use laravel::queue::events::JobProcessed;
 use laravel::queue::{self, Batch, Queueable, callback, job};
 use laravel::testing::{MakesConsoleRequests, RunsJobs, TestCommandResult};
 use serde_json::{Value, json};
@@ -193,6 +194,10 @@ struct Queries(Arc<Mutex<Vec<String>>>);
 #[derive(Clone, Default)]
 struct Reported(Arc<Mutex<Vec<String>>>);
 
+/// Each processed job's name and outcome.
+#[derive(Default)]
+struct Processed(Mutex<Vec<String>>);
+
 async fn application(name: &str) -> (TempDir, Application) {
     let directory = TempDir::new(name);
     let url = format!("sqlite://{}?mode=rwc", directory.join("models.sqlite").display());
@@ -213,6 +218,7 @@ async fn application(name: &str) -> (TempDir, Application) {
                 services.instance(Records::default());
                 services.instance(Queries::default());
                 services.instance(reported);
+                services.instance(Processed::default());
             }
         })
         .with_exceptions(move |exceptions, _| {
@@ -222,6 +228,10 @@ async fn application(name: &str) -> (TempDir, Application) {
             events.listen(welcome);
             events.listen(reverify);
             events.listen(audit);
+            events.listen(|event: Event<JobProcessed>, processed: Inject<Processed>| async move {
+                let line = format!("{} {}", event.job.name, event.outcome);
+                processed.0.lock().unwrap().push(line);
+            });
         })
         .create();
     app.scope(async || {
@@ -273,6 +283,10 @@ async fn queued(app: &Application) -> Vec<Value> {
     })
     .await
     .unwrap()
+}
+
+async fn processed(app: &Application) -> Vec<String> {
+    app.resolve::<Processed>().await.0.lock().unwrap().clone()
 }
 
 async fn reported(app: &Application) -> Vec<String> {
@@ -431,6 +445,7 @@ async fn a_missing_row_deletes_the_job_by_default() {
     assert_eq!(records(&app).await, Vec::<String>::new());
     assert_eq!(queued(&app).await, Vec::<Value>::new());
     assert_eq!(failed_errors(&app).await, Vec::<String>::new());
+    assert_eq!(processed(&app).await, ["models.forget missing models"]);
     app.job(forget()).await.assert_deleted();
 }
 
