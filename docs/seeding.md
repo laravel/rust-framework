@@ -45,7 +45,7 @@ pub async fn database() -> laravel::Result<()> {
 To populate your database using your default seeder, execute the `db:seed` command:
 
 ```shell
-cargo run -- db:seed
+laravel db:seed
 ```
 
 <a name="writing-seeders"></a>
@@ -215,8 +215,8 @@ Required reference data that your application depends on before handling request
 Run `db:seed` to execute your default seeder, or pass a seeder's name to run only that seeder:
 
 ```shell
-cargo run -- db:seed
-cargo run -- db:seed posts
+laravel db:seed
+laravel db:seed posts
 ```
 
 `db:seed` prints each completed seeder alongside its execution time:
@@ -239,8 +239,8 @@ If foreign key constraints make insertion order difficult, wrap the operation in
 To rebuild and seed your development database in one command, pass `--seed` to `migrate:fresh` (or `--seeder=posts` to run a specific seeder). The `migrate` command accepts the same options:
 
 ```shell
-cargo run -- migrate:fresh --seed
-cargo run -- migrate:fresh --seeder=posts
+laravel migrate:fresh --seed
+laravel migrate:fresh --seeder=posts
 ```
 
 <a name="choosing-a-connection"></a>
@@ -249,7 +249,7 @@ cargo run -- migrate:fresh --seeder=posts
 Seeders run against your default connection unless you specify another with `--database`. While the command runs, that connection becomes the default so your models and queries target it automatically:
 
 ```shell
-cargo run -- db:seed --database=reporting
+laravel db:seed --database=reporting
 ```
 
 <a name="forcing-seeding-production"></a>

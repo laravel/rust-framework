@@ -30,7 +30,7 @@ Each migration is a Rust file in `database/migrations` that changes your schema 
 You may use the `make:migration` command to generate a migration. It writes a file in `database/migrations` whose name starts with the current UTC time, so your migrations run in the order you create them:
 
 ```shell
-cargo run -- make:migration create_posts_table
+laravel make:migration create_posts_table
 ```
 
 `make:migration` infers the target table and operation from the migration name. Names such as `create_posts_table` or `create_posts` scaffold a new `posts` table with an `id` and timestamps, while names such as `add_slug_to_posts_table` scaffold an `alter("posts", ..)` block by extracting the table name after the final `_to_`, `_from_`, or `_in_`.
@@ -147,7 +147,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
 To run every migration that hasn't run yet, use the `migrate` command:
 
 ```shell
-cargo run -- migrate
+laravel migrate
 ```
 
 `migrate` creates the `migrations` table the first time, then runs the pending migrations in name order. If a migration fails, `migrate` stops and prints the database's error with the SQL that caused it. The migrations before it stay applied, so once you fix the failing migration, run `migrate` again to run the rest.
@@ -181,7 +181,7 @@ Migration                                  Batch  Status
 During local development, you may want to rebuild your database from scratch. The `migrate:fresh` command drops every table and view in the database and then runs all migrations from the beginning:
 
 ```shell
-cargo run -- migrate:fresh
+laravel migrate:fresh
 ```
 
 `migrate:fresh` drops all tables in the database, including tables created outside Laravel migrations, so avoid running it against a database shared with another application.
@@ -189,7 +189,7 @@ cargo run -- migrate:fresh
 To seed the database immediately after rebuilding it, pass `--seed` to run your [default seeder](seeding.md), or pass `--seeder=posts` to run a specific seeder:
 
 ```shell
-cargo run -- migrate:fresh --seed
+laravel migrate:fresh --seed
 ```
 
 <a name="choosing-a-connection"></a>
@@ -198,13 +198,13 @@ cargo run -- migrate:fresh --seed
 Migrations run against your default connection unless you pass `--database` to `migrate`, `migrate:fresh`, or `migrate:status`. That connection also becomes the default while the command runs, so raw `db::query!` calls inside migrations automatically target it as well:
 
 ```shell
-cargo run -- migrate --database reporting
+laravel migrate --database reporting
 ```
 
 <a name="running-migrations-in-production"></a>
 ### Running migrations in production
 
-Because migrations can alter or drop production data, `migrate` and `migrate:fresh` ask for confirmation whenever `APP_ENV` is `production` or unset. Pass `--force` to run without prompting, such as in a deployment script (on a server, invoke your compiled binary directly rather than `cargo run`):
+Because migrations can alter or drop production data, `migrate` and `migrate:fresh` ask for confirmation whenever `APP_ENV` is `production` or unset. Pass `--force` to run without prompting, such as in a deployment script (on a server, invoke your compiled binary directly rather than `laravel`):
 
 ```shell
 ./app migrate --force

@@ -79,7 +79,7 @@ Most of your code lives in `src`, with a module for each kind of code, such as `
 
 `src/app.rs` configures your application. Its `configure` function registers your migrations, your packages' [service providers](packages.md#service-providers), your [authentication](authentication.md) guard, your route files, and your [middleware](middleware.md). You'll come back to it whenever you register something new.
 
-`src/main.rs` runs that configuration. With no arguments, it serves your application, and with a command name, such as `cargo run -- migrate`, it runs that [console command](console.md).
+`src/main.rs` runs that configuration. With no arguments, it serves your application, and with a command name, such as `laravel migrate`, it runs that [console command](console.md).
 
 `src/testing.rs` starts from the same `configure` function, so your tests run the application you ship. It adds `for_testing`, which isolates your tests from `.env`, and `refresh_database`, which gives each test its own database. `#[laravel::test]` calls its `create` function, so add test-only settings there, as [Configuring your tests](testing.md#configuring-your-tests) describes.
 
@@ -107,7 +107,7 @@ The `src/config` directory holds your [configuration files](configuration.md#con
 
 The `src/console` directory holds your [console commands](console.md#writing-commands). `src/console/mod.rs` declares each command's file and holds your [schedule](scheduling.md).
 
-Your application starts with an example `inspire` command in `inspire.rs`, which prints an inspiring quote when you run `cargo run -- inspire`, and a schedule that runs it every hour. It's there to show you a command's shape, so you may delete it once you've written your own. Remove its `mod` line and its schedule entry from `src/console/mod.rs` too.
+Your application starts with an example `inspire` command in `inspire.rs`, which prints an inspiring quote when you run `laravel inspire`, and a schedule that runs it every hour. It's there to show you a command's shape, so you may delete it once you've written your own. Remove its `mod` line and its schedule entry from `src/console/mod.rs` too.
 
 <a name="events-and-listeners"></a>
 ### Events and listeners

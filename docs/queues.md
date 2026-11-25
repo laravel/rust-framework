@@ -59,7 +59,7 @@
 
 While building your web application, you may have work that takes too long to do while a user waits, such as transcoding an uploaded podcast or sending a batch of emails. Queues let you defer that work as a job, so your application responds right away while a separate queue worker process handles it in the background.
 
-Laravel provides a unified queueing API across database, Redis, Amazon SQS, and Laravel Cloud managed queues. Each job is a struct with an async `handle` method that runs when a worker picks it up via `cargo run -- queue:work`.
+Laravel provides a unified queueing API across database, Redis, Amazon SQS, and Laravel Cloud managed queues. Each job is a struct with an async `handle` method that runs when a worker picks it up via `laravel queue:work`.
 
 For lightweight work that does not need to survive a restart, [`task::background`](tasks.md#managed-background-work) runs in the current process without a queue. To queue an event listener, use [queued listeners](events.md#queued-listeners).
 
@@ -71,7 +71,7 @@ Before you dispatch a job, it's important to know the difference between connect
 When you dispatch a job without specifying a queue, it's pushed onto the connection's `default` queue. Using separate queues lets you prioritize work. For example, you may push urgent jobs onto a `high` queue and instruct your worker to process them first:
 
 ```shell
-cargo run -- queue:work --queue=high,default
+laravel queue:work --queue=high,default
 ```
 
 <a name="configuration"></a>
@@ -110,7 +110,7 @@ The `sync` driver is useful during local development when you don't want to run 
 The `database` driver stores queued jobs in a `jobs` table and moves permanently [failed jobs](#failed-jobs) to a `failed_jobs` table so you can inspect and retry them later. Your application's `create_jobs_table` migration creates both tables, so run your migrations before dispatching jobs:
 
 ```shell
-cargo run -- migrate
+laravel migrate
 ```
 
 If you customize `DB_QUEUE_TABLE` or `DB_QUEUE_FAILED_TABLE`, update the table names in that migration to match. Permanently failed jobs are written to `failed_jobs` regardless of which queue driver you use, except on [Laravel Cloud](#laravel-cloud), where managed queues store failed jobs in the Laravel Cloud dashboard so you can inspect, retry, or delete them there instead. If you prefer to discard failed jobs instead of storing them, set `queue.failed` to `FailedJobs::Discard` in [your queue configuration](#defining-your-own-connections):
@@ -1118,7 +1118,7 @@ queue::batch(jobs).allow_failures().catch(ImportFinished { import_id }).await?;
 With `allow_failures`, `catch` callbacks run on the first failure, while `then` callbacks run only after every failed job has been retried and succeeded. You can retry all failed jobs in a batch with `queue:retry-batch`. Batches without `allow_failures` are cancelled on their first failure and cannot be retried this way:
 
 ```shell
-cargo run -- queue:retry-batch 0199f3c2-5b8d-7f3e-9a16-2d4b8e0c7f53
+laravel queue:retry-batch 0199f3c2-5b8d-7f3e-9a16-2d4b8e0c7f53
 ```
 
 A retried job may add new jobs to a finished batch or resume its chain. In that case, the batch stays open until those jobs finish and then runs its `finally` callbacks again, so write `finally` callbacks to be idempotent.
@@ -1145,7 +1145,7 @@ Pass `--unfinished=N` to also prune unfinished batches older than `N` hours, or 
 Start a queue worker with the `queue:work` command to begin processing queued jobs:
 
 ```shell
-cargo run -- queue:work
+laravel queue:work
 ```
 
 The worker runs continuously until you stop it, printing each job's name without the leading `app::`, its outcome, and its duration:
@@ -1168,8 +1168,8 @@ npm run dev
 By default, the worker processes the default queue on your default connection. You can pass a specific connection name or list multiple queues in priority order. When listing multiple queues, the worker drains higher-priority queues before pulling from lower-priority ones:
 
 ```shell
-cargo run -- queue:work redis
-cargo run -- queue:work --queue=high,default
+laravel queue:work redis
+laravel queue:work --queue=high,default
 ```
 
 | Option | Description | Default |
@@ -1190,7 +1190,7 @@ Before exiting, the worker finishes any jobs currently in flight.
 To process multiple jobs concurrently within a single worker process, pass `--concurrency`:
 
 ```shell
-cargo run -- queue:work --concurrency=8
+laravel queue:work --concurrency=8
 ```
 
 Because concurrent jobs share one worker process, concurrency works best for I/O-bound jobs waiting on the network or database. Offload CPU-heavy or blocking work, such as image processing, to [`task::spawn_blocking`](tasks.md#blocking-work) so it does not stall other jobs. You may also run multiple worker processes across one or more servers; each job is claimed by only one worker.
@@ -1234,7 +1234,7 @@ During traffic spikes, Cloud spins up additional workers to drain backlogs befor
 Because workers keep running the binary they started with, restart them on every deploy. Running `queue:restart` signals all running workers to finish their current jobs and exit gracefully so your process supervisor can boot them with the new release:
 
 ```shell
-cargo run -- queue:restart
+laravel queue:restart
 ```
 
 Restart signals are coordinated through your default [cache](cache.md) store, so use a shared store such as `database` or `redis`.
@@ -1245,14 +1245,14 @@ Restart signals are coordinated through your default [cache](cache.md) store, so
 To stop workers from claiming jobs from a specific queue without shutting the workers down, such as during maintenance, pause the queue. Specify `connection:queue`, or pass only the queue name to target the default connection:
 
 ```shell
-cargo run -- queue:pause database:emails
-cargo run -- queue:pause emails
+laravel queue:pause database:emails
+laravel queue:pause emails
 ```
 
 Workers finish any jobs already running and leave new jobs on the paused queue untouched until you resume it with `queue:continue`:
 
 ```shell
-cargo run -- queue:continue database:emails
+laravel queue:continue database:emails
 ```
 
 Pass `--all` to `queue:pause` or `queue:continue` to pause or resume every queue across all connections. Like `queue:restart`, pause state is shared through your default cache store.
@@ -1283,27 +1283,27 @@ if let Some(sizes) = queue::manager().sizes("database", "emails").await? {
 Things don't always go as planned. When a job fails permanently, Laravel records it in the `failed_jobs` table. Run `queue:failed` to inspect failed jobs, ordered with the most recent first:
 
 ```shell
-cargo run -- queue:failed
+laravel queue:failed
 ```
 
 To retry a failed job, pass its ID to `queue:retry`, or pass `all` to retry every failed job. Retried jobs are pushed back onto their original connection and queue with a fresh attempt count:
 
 ```shell
-cargo run -- queue:retry 0199f3c2-5b8d-7f3e-9a16-2d4b8e0c7f53
-cargo run -- queue:retry all
+laravel queue:retry 0199f3c2-5b8d-7f3e-9a16-2d4b8e0c7f53
+laravel queue:retry all
 ```
 
 To delete a single failed job, pass its ID to `queue:forget`. To clear the entire table, run `queue:flush`, or pass `--hours=48` to delete only jobs that failed more than 48 hours ago. You can schedule `queue:flush` to keep the table manageable:
 
 ```shell
-cargo run -- queue:forget 0199f3c2-5b8d-7f3e-9a16-2d4b8e0c7f53
-cargo run -- queue:flush --hours=48
+laravel queue:forget 0199f3c2-5b8d-7f3e-9a16-2d4b8e0c7f53
+laravel queue:flush --hours=48
 ```
 
 To delete all pending jobs from a queue, run `queue:clear`:
 
 ```shell
-cargo run -- queue:clear redis --queue=emails
+laravel queue:clear redis --queue=emails
 ```
 
 > [!NOTE]

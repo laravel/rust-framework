@@ -27,16 +27,16 @@
 
 Not every task in your application begins with an HTTP request. You may need to import a CSV file nightly, prune stale drafts, or repair data in production. Console commands handle these tasks directly from your application's binary, with full access to your configuration, services, and models.
 
-Running your application binary with no command starts the HTTP server. Passing a command name executes that command instead:
+Running your application binary with no command starts the HTTP server. Passing a command name executes that command instead. While you develop, run commands through the [Laravel CLI](installation.md#installing-the-laravel-cli), which compiles your application and then runs the command you name. It shows the compiler's output only when the build fails:
 
 ```shell
-cargo run                        # serve the application
-cargo run -- route:list          # run a command
-cargo run -- list                # list every command
-cargo run -- help route:list     # show a command's help
+laravel serve                # serve the application
+laravel route:list           # run a command
+laravel list                 # list every command
+laravel help route:list      # show a command's help
 ```
 
-The `--` separator tells Cargo to forward the remaining arguments to your application.
+In production, you run the binary you built with the same arguments, such as `./app migrate --force`.
 
 Every command boots your application and executes inside an [application context](context.md), so `config`, `resolve`, URL helpers, and your [log channels](logging.md) work as they do in HTTP handlers. Because there is no incoming HTTP request, session and request helpers are not available.
 
@@ -80,8 +80,8 @@ pub async fn publish_post(
 The function's doc comment becomes the description shown in `list` and `--help`, and each argument's doc comment documents that argument. Laravel [discovers command functions](#registering-commands) automatically, so you can run the command immediately:
 
 ```shell
-cargo run -- posts:publish 42 --force
-cargo run -- posts:publish --help
+laravel posts:publish 42 --force
+laravel posts:publish --help
 ```
 
 In addition to CLI arguments, a command may accept `&mut Console` for output and prompts, [services](container.md) via `Inject<T>`, [config sections](configuration.md#your-own-config-sections) via `Section<T>`, and `&Application`, in any order. These injected parameters are excluded from command-line parsing. For example, the included `inspire` command takes `Inject<Inspiring>` to retrieve its quotes.
@@ -117,7 +117,7 @@ pub async fn publish_posts(
 Clap converts snake-case parameter names into kebab-case flags:
 
 ```shell
-cargo run -- posts:publish 3 7 12 -f --min-votes=10
+laravel posts:publish 3 7 12 -f --min-votes=10
 ```
 
 Each parameter's Rust type determines how clap parses it:
@@ -288,9 +288,9 @@ Colors accept ANSI names such as `red`, [Tailwind CSS colors](https://tailwindcs
 Every command supports the global `--quiet` (`-q`) and `--verbose` (`-v`) flags. Repeat `-v` up to three times to increase detail:
 
 ```shell
-cargo run -- users:import -v
-cargo run -- users:import -vvv
-cargo run -- users:import --quiet
+laravel users:import -v
+laravel users:import -vvv
+laravel users:import --quiet
 ```
 
 Write verbosity-gated messages using `verbose`, `very_verbose`, and `debug`. Each line prints only when the user passes that verbosity level or higher:
@@ -486,7 +486,7 @@ When a deploy script or cron job runs your command, nobody is present to answer 
 Because `--quiet` does not disable prompts on its own, pass both flags for fully unattended runs:
 
 ```shell
-cargo run -- user:create --quiet --no-interaction
+laravel user:create --quiet --no-interaction
 ```
 
 <a name="showing-progress"></a>
@@ -696,7 +696,7 @@ Laravel waits up to `SERVER_SHUTDOWN_TIMEOUT` (20 seconds by default), and Ctrl+
 <a name="testing-commands"></a>
 ## Testing commands
 
-To test a command, pass the command string (the part after `cargo run --`) to `app.command`:
+To test a command, pass the command string (the part after `laravel`) to `app.command`:
 
 ```rust
 use laravel::model::create;

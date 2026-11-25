@@ -165,7 +165,7 @@ Due tasks run concurrently, and `schedule:run` waits for all of them to finish b
 During local development, you don't need to configure cron. Run `schedule:work` instead to invoke `schedule:run` at the start of every minute until you stop it:
 
 ```shell
-cargo run -- schedule:work
+laravel schedule:work
 ```
 
 <a name="listing-tasks"></a>
@@ -174,7 +174,7 @@ cargo run -- schedule:work
 Run `schedule:list` to view every scheduled task along with its cron expression and next run time in UTC. Pass `-v` to include full command lines, or `--json` for machine-readable output:
 
 ```shell
-cargo run -- schedule:list
+laravel schedule:list
 ```
 
 <a name="frequencies-and-constraints"></a>
@@ -289,7 +289,7 @@ Callbacks using `without_overlapping` must specify a `name` so the scheduler can
 If a crash leaves an overlap lock behind, run `schedule:clear-cache` to clear all overlap locks. Use it only for crash recovery, since it also releases locks held by tasks that are still running:
 
 ```shell
-cargo run -- schedule:clear-cache
+laravel schedule:clear-cache
 ```
 
 <a name="running-on-one-runner"></a>

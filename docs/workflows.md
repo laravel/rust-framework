@@ -857,7 +857,7 @@ Pass `--json` to `workflow:list` or `workflow:show {id}` for single-line JSON ou
 When invoked without IDs, `workflow:cancel` targets unfinished runs matching `--status`, `--name`, and `--attribute`, capped at `--limit` which defaults to 50. It prompts for confirmation unless you pass `--force`:
 
 ```shell
-cargo run -- workflow:cancel --attribute tenant=acme --reason="the tenant closed their account"
+laravel workflow:cancel --attribute tenant=acme --reason="the tenant closed their account"
 ```
 
 Because wake-ups are scheduled as delayed queue jobs, a worker crash between persisting a run and enqueueing its wake-up, or a cleared queue, can leave a run stranded. [Schedule](scheduling.md) `workflow:recover` and `workflow:prune` in `src/console/mod.rs` to recover stranded runs and keep your workflow tables clean:

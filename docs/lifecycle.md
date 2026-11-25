@@ -48,7 +48,7 @@ Next, the application boots. Every provider's `boot` method runs, followed by th
 
 Booting doesn't build your services. Laravel builds each one the first time something asks for it, such as a handler's `Inject<T>` argument, and shares it from then on.
 
-Once the application boots, `run` serves it, on `127.0.0.1:8000` by default. When you name a [console command](console.md), such as `cargo run -- route:list`, `run` runs that command instead, with the same configuration and services.
+Once the application boots, `run` serves it, on `127.0.0.1:8000` by default. When you name a [console command](console.md), such as `laravel route:list`, `run` runs that command instead, with the same configuration and services.
 
 <a name="handling-a-request"></a>
 ## Handling a request

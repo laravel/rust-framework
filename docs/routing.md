@@ -184,7 +184,7 @@ The view receives only the data [shared with every view](views.md#sharing-data-w
 The `route:list` [console command](console.md) gives you an overview of every route your application defines:
 
 ```shell
-cargo run -- route:list
+laravel route:list
 ```
 
 You may also add a few options to the command. `-v` shows each route's middleware, and `--json` prints the list as JSON for scripts and other tools. To see only some of your routes, filter the list by URI with `--path=admin`, or by handler with `--handler=users`.

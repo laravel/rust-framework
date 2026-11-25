@@ -471,13 +471,13 @@ feature::everyone()
 Use the `feature:purge` command to delete stored feature rows from the store. Purging a feature that is still defined in your code causes it to be re-computed from its `#[flag]` function on the next check, while purging a removed feature cleans up its old rows:
 
 ```shell
-cargo run -- feature:purge new_api purchase-button
+laravel feature:purge new_api purchase-button
 ```
 
 Running `feature:purge` with no names purges all stored features so every defined flag is re-evaluated. Pass `--except` to keep specific names, or pass `--except-defined` (for example, during deployment) to purge only flags that are no longer defined in your application:
 
 ```shell
-cargo run -- feature:purge --except-defined
+laravel feature:purge --except-defined
 ```
 
 <a name="flags-by-name"></a>

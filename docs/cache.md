@@ -99,8 +99,8 @@ By default, the `database` store uses your default database connection. You may 
 Laravel automatically prunes expired rows roughly once an hour, so no scheduled task is required. To prune expired entries immediately, run `cache:prune` (passing an optional store name to target a specific store):
 
 ```shell
-cargo run -- cache:prune
-cargo run -- cache:prune reports
+laravel cache:prune
+laravel cache:prune reports
 ```
 
 > [!NOTE]
@@ -323,8 +323,8 @@ cache::flush().await?;
 You may also flush the default store, or a specific store by name, using the `cache:clear` command:
 
 ```shell
-cargo run -- cache:clear
-cargo run -- cache:clear reports
+laravel cache:clear
+laravel cache:clear reports
 ```
 
 Each running process keeps a separate `memory` store, so `cache:clear` cannot clear the in-memory cache of a running web server. Restart the server to clear a `memory` store instead.
