@@ -336,7 +336,7 @@ If a model's row no longer exists when the job runs, the worker deletes the job 
 
 When the deleted job is part of a [chain](#job-chains), the rest of the chain doesn't run, and the [chain's `catch` callback](#chain-failures) isn't called, since no job failed. In a [batch](#job-batches), the job and the rest of its chain count as skipped, so the batch can still finish and run its `then` callbacks.
 
-If a deleted record means something went wrong, such as a payment job whose invoice should never disappear, or a chain that must undo its earlier steps in `catch`, add `fail_when_missing_models` to fail the job permanently with a `MissingModels` error instead. The failed job's `failed` hook doesn't run, since the worker can't load the job's models to pass to it:
+If a deleted record means something went wrong, such as a payment job whose invoice should never disappear, or a chain that must undo its earlier steps in `catch`, add `fail_when_missing_models` to fail the job permanently with a `MissingModels` error instead:
 
 ```rust
 #[job(fail_when_missing_models)]
@@ -344,6 +344,8 @@ impl ChargeInvoice {
     // ...
 }
 ```
+
+Even when using `fail_when_missing_models`, the failed job's `failed` hook does not run, since the worker can't load the job's models to pass to it.
 
 <a name="job-names"></a>
 ### Job names
