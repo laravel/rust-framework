@@ -174,7 +174,7 @@ fn the_host_and_scheme_are_known() {
 fn accepted_types_are_ordered_by_preference() {
     let request = request(
         "/",
-        &[("accept", "text/html;q=0.8, application/json, text/csv;q=0, */*;q=0.1")],
+        &[("accept", "text/html;Q=0.8, application/json, text/csv;Q=0, */*;q=0.1")],
     );
 
     assert_eq!(request.acceptable_types(), ["application/json", "text/html", "*/*"]);

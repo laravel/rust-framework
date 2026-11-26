@@ -1002,6 +1002,7 @@ async fn only_routed_pages_are_remembered_as_previous() {
     for request in [
         app.get("/theme").header("x-requested-with", "XMLHttpRequest"),
         app.get("/theme").header("purpose", "prefetch"),
+        app.get("/theme").header("sec-purpose", "prefetch;prerender"),
         app.post("/echo"),
         app.get("/no-such-page"),
     ] {
