@@ -588,12 +588,14 @@ impl Request {
     }
 
     /// Whether the browser is prefetching the page. A request is a prefetch when its `Purpose`,
-    /// `Sec-Purpose`, or `X-Moz` header is `prefetch`, in any letter case.
+    /// `Sec-Purpose`, or `X-Moz` header is `prefetch`, in any letter case. This includes
+    /// prerender requests with `Sec-Purpose: prefetch;prerender`.
     pub fn prefetch(&self) -> bool {
-        ["purpose", "sec-purpose", "x-moz"].iter().any(|name| {
-            self.header(*name)
-                .is_some_and(|value| value.eq_ignore_ascii_case("prefetch"))
-        })
+        let sec_purpose = self.header("sec-purpose").and_then(|value| value.split(';').next());
+        [sec_purpose, self.header("purpose"), self.header("x-moz")]
+            .into_iter()
+            .flatten()
+            .any(|value| value.trim().eq_ignore_ascii_case("prefetch"))
     }
 
     /// Whether the most preferred type in the `Accept` header is JSON, such as `application/json`
@@ -618,8 +620,9 @@ impl Request {
                 let mut parts = item.split(';');
                 let kind = parts.next()?.trim().to_ascii_lowercase();
                 let quality = parts
-                    .filter_map(|parameter| parameter.trim().strip_prefix("q="))
-                    .find_map(|quality| quality.trim().parse::<f32>().ok())
+                    .filter_map(|parameter| parameter.trim().split_once('='))
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("q"))
+                    .find_map(|(_, quality)| quality.trim().parse::<f32>().ok())
                     .unwrap_or(1.0);
                 (!kind.is_empty() && quality > 0.0).then_some((kind, quality))
             })
