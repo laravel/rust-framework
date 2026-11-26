@@ -477,6 +477,9 @@ impl<'writer> FormatFields<'writer> for JsonChannelFields {
     ) -> fmt::Result {
         let mut added = String::new();
         self.format_fields(Writer::new(&mut added), fields)?;
+        if added == "{}" {
+            return Ok(());
+        }
         if current.fields.is_empty() {
             current.fields = added;
             return Ok(());
@@ -626,6 +629,11 @@ where
         line.insert("level".into(), level.into());
         line.insert("message".into(), message);
         line.insert("target".into(), metadata.target().into());
+        #[cfg(feature = "opentelemetry")]
+        if let Some((trace_id, span_id)) = trace_ids() {
+            line.insert("trace_id".into(), trace_id.into());
+            line.insert("span_id".into(), span_id.into());
+        }
         if !error.is_empty() {
             line.insert("error".into(), error.into());
         }
@@ -686,6 +694,27 @@ where
 
         writeln!(writer, "{}", Value::Object(line))
     }
+}
+
+/// The active OpenTelemetry trace and span IDs, when tracing is exporting spans.
+#[cfg(feature = "opentelemetry")]
+fn trace_ids() -> Option<(String, String)> {
+    use opentelemetry::trace::TraceContextExt;
+
+    // `tracing_opentelemetry` attaches each entered traced span to OpenTelemetry's current
+    // context, so reading it avoids re-entering `tracing`'s dispatcher and stays on the nearest
+    // traced span even inside untraced `trace_span!` scopes...
+    let otel = opentelemetry::Context::current();
+    if otel.is_telemetry_suppressed() {
+        return None;
+    }
+    let span = otel.span();
+    let context = span.span_context();
+    if !context.is_valid() {
+        return None;
+    }
+
+    Some((context.trace_id().to_string(), context.span_id().to_string()))
 }
 
 /// The event's message and fields, as JSON values. A reported error's `causes`, which its field
@@ -832,6 +861,7 @@ fn is_telemetry_field(name: &str) -> bool {
             | "http.request.method"
             | "http.route"
             | "http.response.status_code"
+            | "http.request.resend_count"
             | "url.path"
             | "url.scheme"
             | "url.full"
@@ -1145,9 +1175,11 @@ mod tests {
                     otel.name = "GET",
                     http.request.method = "GET",
                     http.route = tracing::field::Empty,
+                    http.request.resend_count = tracing::field::Empty,
                 );
                 let _request = request.enter();
                 request.record("http.route", "/users");
+                request.record("http.request.resend_count", 1_i64);
                 request.record("route", "/users");
                 let _query = tracing::info_span!(target: DB_TARGET, "db_query", db.query.text = "select 1").entered();
                 tracing::info!("found");
@@ -1230,5 +1262,67 @@ mod tests {
             lines[2]["context"],
             serde_json::json!({ "user_id": 42, "tenant": "acme\nINFO forged", "odd key": true })
         );
+    }
+
+    #[cfg(feature = "opentelemetry")]
+    #[test]
+    fn json_lines_carry_the_active_opentelemetry_trace_and_span_ids() {
+        use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+
+        let exporter = InMemorySpanExporter::default();
+        let provider = SdkTracerProvider::builder()
+            .with_simple_exporter(exporter.clone())
+            .build();
+        let lines = Lines::default();
+        let (writer, guard) = tracing_appender::non_blocking(lines.clone());
+        let mut config = crate::config::Config::default();
+        config.logging.level = "trace".parse().unwrap();
+        let json_layer = channel_layer(
+            &LogChannel::stderr().format(LogFormat::Json),
+            &config.logging,
+            writer,
+            false,
+            &Environment::Production,
+        );
+        let otel_layer = super::super::opentelemetry::layer(&provider, &config);
+
+        tracing::subscriber::with_default(Registry::default().with(vec![json_layer, otel_layer]), || {
+            {
+                let _request = tracing::info_span!(target: REQUEST_TARGET, "request", id = "req-1").entered();
+                {
+                    let _detail = tracing::trace_span!("detail").entered();
+                    tracing::info!("inside traced request");
+                }
+                {
+                    let _untraced = super::super::telemetry::untraced().entered();
+                    tracing::info!("inside untraced work");
+                }
+                tracing::info!("back inside traced request");
+            }
+            tracing::info!("outside traced spans");
+        });
+        drop(guard);
+        let exported = exporter.get_finished_spans().unwrap();
+        let _ = provider.shutdown();
+        let request_span = exported.iter().find(|span| span.name == "request").unwrap();
+        let bytes = lines.0.lock().unwrap();
+        let lines: Vec<Value> = String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert_eq!(lines[0]["message"], "inside traced request");
+        assert_eq!(lines[0]["trace_id"], request_span.span_context.trace_id().to_string());
+        assert_eq!(lines[0]["span_id"], request_span.span_context.span_id().to_string());
+        assert_eq!(lines[1]["message"], "inside untraced work");
+        assert!(lines[1].get("trace_id").is_none(), "{}", lines[1]);
+        assert!(lines[1].get("span_id").is_none(), "{}", lines[1]);
+        assert_eq!(lines[2]["message"], "back inside traced request");
+        assert_eq!(lines[2]["trace_id"], request_span.span_context.trace_id().to_string());
+        assert_eq!(lines[2]["span_id"], request_span.span_context.span_id().to_string());
+        assert_eq!(lines[3]["message"], "outside traced spans");
+        assert!(lines[3].get("trace_id").is_none(), "{}", lines[3]);
+        assert!(lines[3].get("span_id").is_none(), "{}", lines[3]);
     }
 }

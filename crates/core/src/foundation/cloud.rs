@@ -39,20 +39,25 @@ impl Socket {
         }
     }
 
-    /// Writes `line`, which ends with a newline.
+    /// Writes `line`, which ends with a newline. If a cached connection has closed, reconnects and
+    /// retries once before dropping the line.
     ///
     /// # Errors
     ///
     /// Fails when the socket can't be reached or written, and drops the line.
     pub fn send(&self, line: &[u8]) -> io::Result<()> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let written = match state.stream.as_mut() {
-            Some(stream) => stream.write_all(line),
-            None => self.connect().and_then(|mut stream| {
+        let written = if let Some(stream) = state.stream.as_mut()
+            && stream.write_all(line).is_ok()
+        {
+            Ok(())
+        } else {
+            state.stream = None;
+            self.connect().and_then(|mut stream| {
                 let written = stream.write_all(line);
                 state.stream = Some(stream);
                 written
-            }),
+            })
         };
 
         match written {
@@ -176,7 +181,8 @@ mod tests {
 
     #[test]
     fn lines_reach_the_socket_and_a_restarted_socket_receives_the_next_line() {
-        let path = std::env::temp_dir().join(format!("laravel-cloud-{}.sock", crate::str::uuid7()));
+        // macOS `std::env::temp_dir()` paths are long enough to exceed `SUN_LEN` (104 bytes) with a UUID...
+        let path = std::path::PathBuf::from(format!("/tmp/laravel-cloud-{}.sock", crate::str::uuid7()));
         let socket = Socket::new(format!("unix://{}", path.display()));
 
         assert!(socket.send(b"dropped\n").is_err(), "nothing listens yet");
@@ -187,13 +193,16 @@ mod tests {
         let mut lines = BufReader::new(accepted).lines();
         assert_eq!(lines.next().unwrap().unwrap(), r#"{"first":1}"#);
 
-        // The listener closing the connection fails a later write, which reconnects after...
+        // The listener closing the connection triggers a reconnect on the next write without losing the line...
         drop(lines);
-        assert!(socket.send(b"lost\n").is_err());
         socket.send(b"{\"second\":2}\n").unwrap();
         let (accepted, _) = listener.accept().unwrap();
         let received: Vec<String> = BufReader::new(accepted).lines().take(1).map(Result::unwrap).collect();
         assert_eq!(received, [r#"{"second":2}"#]);
-        let _ = std::fs::remove_file(path);
+
+        // When the listener is gone completely, writes fail and drop the line...
+        drop(listener);
+        let _ = std::fs::remove_file(&path);
+        assert!(socket.send(b"{\"dropped\":3}\n").is_err());
     }
 }

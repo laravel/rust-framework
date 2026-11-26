@@ -141,6 +141,7 @@ async fn charge() -> laravel::Result<String> {
             .connect(ConnectionConfig::new("sqlite::memory:"))?
             .typed::<db::sqlx::Sqlite>()?;
         db::query!(connection, "select 1").select().await?;
+        let _ = db::query!(connection, "select * from missing_table").select().await;
     }
     laravel::mail::to("taylor@laravel.com")
         .send(laravel::mail::Message::new().subject("Receipt").text("Paid"))
@@ -197,6 +198,11 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         .with_commands(|commands, _| {
             commands.add::<Report>();
         })
+        .with_schedule(|schedule, _| {
+            schedule
+                .call(|| async { Err::<(), _>(laravel::Error::msg("cleanup failed")) })
+                .name("cleanup");
+        })
         .with_logging(move |logging, _| {
             logging.tracer_provider(provider);
         })
@@ -210,6 +216,7 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         .await;
     response.assert_ok();
     app.command("report").await.assert_successful();
+    app.command("schedule:run").await.assert_exit_code(1);
     app.command("queue:work --stop-when-empty").await.assert_successful();
 
     assert!(exported.0.lock().unwrap().is_empty(), "the batch isn't due yet");
@@ -276,12 +283,31 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
 
     #[cfg(feature = "database-sqlite")]
     {
-        let query = find(&spans, "SELECT");
+        let query = spans
+            .iter()
+            .find(|span| {
+                span.name == "SELECT" && attributes_of(span).get("db.query.text") == Some(&Value::from("select 1"))
+            })
+            .expect("the succeeding SELECT span");
         assert_eq!(query.span_kind, SpanKind::Client);
         assert_eq!(query.parent_span_id, request.span_context.span_id());
+        assert_eq!(query.status, Status::Unset);
         let attributes = attributes_of(query);
         assert_eq!(attributes["db.system.name"], Value::from("sqlite"));
         assert_eq!(attributes["db.query.text"], Value::from("select 1"));
+
+        let failed_query = spans
+            .iter()
+            .find(|span| {
+                span.name == "SELECT"
+                    && attributes_of(span).get("db.query.text") == Some(&Value::from("select * from missing_table"))
+            })
+            .expect("the failing SELECT span");
+        assert!(
+            matches!(failed_query.status, Status::Error { .. }),
+            "the failed query's span failed: {:?}",
+            failed_query.status
+        );
     }
 
     let outgoing = find(&spans, "POST");
@@ -322,12 +348,22 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     assert_eq!(attributes_of(receipt)["cache.key"], Value::from("receipt:7"));
     let outside: Vec<_> = spans
         .iter()
-        .filter(|span| span.span_context.trace_id() != request.span_context.trace_id() && span.name != "report")
+        .filter(|span| {
+            span.span_context.trace_id() != request.span_context.trace_id()
+                && !matches!(span.name.as_ref(), "report" | "schedule:run" | "cleanup")
+        })
         .map(|span| &span.name)
         .collect();
     assert!(
         outside.is_empty(),
         "the worker has no span of its own, and its polling isn't traced: {outside:?}",
+    );
+
+    let scheduled = find(&spans, "cleanup");
+    assert!(
+        matches!(scheduled.status, Status::Error { .. }),
+        "the failed scheduled task's span failed: {:?}",
+        scheduled.status
     );
 
     let command = find(&spans, "report");

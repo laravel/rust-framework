@@ -11,11 +11,14 @@
 //! | Each outgoing request, including its retries | The method | `http.request.method`, `url.full` without its query or credentials, `server.address`, `server.port`, and `http.response.status_code`. A `4xx` or `5xx` response, or no response, marks the span as failed |
 //! | Each console command, except long-running ones such as `serve`, `schedule:work`, and `queue:work` | The command's name | `process.exit.code`. A nonzero exit code marks the span as failed |
 //! | Each attempt of a queued job | The job's name | `messaging.system`, `messaging.operation.type`, `messaging.destination.name` for the queue, and `messaging.message.id` for the job's ID. `messaging.system` is `aws_sqs` on SQS and Laravel Cloud, and the connection's driver otherwise. A failed attempt marks the span as failed |
-//! | Each scheduled task | The task's description | |
-//! | Each database query | The statement, such as `SELECT` | `db.system.name`, `db.operation.name`, and `db.query.text`, with placeholders rather than bound values |
+//! | Each scheduled task | The task's description | A failed task marks the span as failed |
+//! | Each advance of a workflow run | `workflow` and the workflow's name | `workflow` and `run`. A failed run marks the span as failed |
+//! | Each attempt of a workflow step | `step` and the step's name | `workflow`, `run`, `step`, and `attempt`. A failed attempt marks the span as failed |
+//! | Each database query | The statement, such as `SELECT` | `db.system.name`, `db.operation.name`, and `db.query.text`, with placeholders rather than bound values. A failed query marks the span as failed |
 //! | Each cache operation | `cache.get`, `cache.put`, `cache.remove`, `cache.increment`, or `cache.flush` | `cache.store`, `cache.key`, and `cache.hit` for a read |
-//! | Each Redis command or pipeline | The command, or `PIPELINE` | `db.system.name` and `db.operation.name`, without the arguments |
+//! | Each Redis command or pipeline | The command, or `PIPELINE` | `db.system.name` and `db.operation.name`, without the arguments. A failed command marks the span as failed |
 //! | Each mail render and transport call | `mail.render` or `mail.send` | `mail.mailer`, `mail.transport`, `mail.message.id`, `mail.recipients` as a count, and `mail.provider.message_id`, without addresses, subjects, or bodies |
+//! | Each SMS send | `sms.send` | `sms.sender`, `sms.driver`, `sms.message.id`, and `sms.provider.message_id`, without phone numbers or bodies |
 //!
 //! Spans also keep the fields that log lines show, such as the request's `id`. A request's span
 //! ends when the server has sent the whole response, including a streamed body. A queue worker

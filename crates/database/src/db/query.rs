@@ -282,6 +282,7 @@ impl<'c, DB: Backend> Query<'c, DB> {
             "db_query",
             otel.name = system,
             otel.kind = "client",
+            otel.status_code = tracing::field::Empty,
             db.system.name = system,
             db.operation.name = tracing::field::Empty,
             db.query.text = self.sql.as_str(),
@@ -661,8 +662,13 @@ where
         let span = self.span();
         // A type-erased future keeps SQLx's deep connection types out of every caller's future type...
         // Otherwise rustc's layout and `Send` checks walk them and can overflow their depth limit...
-        let query: BoxFuture<'_, Result<T>> = Box::pin(self.run_query(access, execute).instrument(span));
-        query.await
+        let query: BoxFuture<'_, Result<T>> = Box::pin(self.run_query(access, execute).instrument(span.clone()));
+        let outcome = query.await;
+        if outcome.is_err() {
+            span.record("otel.status_code", "error");
+        }
+
+        outcome
     }
 
     async fn run_query<T: Send>(
@@ -906,12 +912,17 @@ where
         let mut stream = Box::pin(stream);
         Box::pin(futures_util::stream::poll_fn(move |cx| {
             let _entered = span.enter();
-            match &context {
+            let polled = match &context {
                 Some(context) => context
                     .clone()
                     .sync_scope(|| futures_util::Stream::poll_next(stream.as_mut(), cx)),
                 None => futures_util::Stream::poll_next(stream.as_mut(), cx),
+            };
+            if matches!(polled, std::task::Poll::Ready(Some(Err(_)))) {
+                span.record("otel.status_code", "error");
             }
+
+            polled
         }))
     }
 }

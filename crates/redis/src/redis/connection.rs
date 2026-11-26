@@ -300,13 +300,18 @@ impl Connection {
 impl ConnectionLike for Connection {
     fn req_packed_command<'a>(&'a mut self, cmd: &'a Cmd) -> RedisFuture<'a, Value> {
         let span = self.span(Some(cmd));
+        let recorded = span.clone();
         let send = async move {
             let started = Instant::now();
             let reply = match self.0.target.send(cmd).await {
                 reply if should_repeat(cmd, &reply) => self.0.target.send(cmd).await,
                 reply => reply,
             };
-            self.log(Some(cmd), 1, || error_of(&reply), started);
+            let error = error_of(&reply);
+            if error.is_some() {
+                recorded.record("otel.status_code", "error");
+            }
+            self.log(Some(cmd), 1, || error, started);
 
             reply
         };
@@ -321,14 +326,18 @@ impl ConnectionLike for Connection {
         count: usize,
     ) -> RedisFuture<'a, Vec<Value>> {
         let span = self.span(None);
+        let recorded = span.clone();
         let send = async move {
             let started = Instant::now();
             let replies = self.0.target.send_pipeline(pipeline, offset, count).await;
-            let error = || match &replies {
+            let error = match &replies {
                 Ok(replies) => replies.iter().find_map(server_error),
                 Err(error) => Some(error.to_string()),
             };
-            self.log(None, pipeline.len(), error, started);
+            if error.is_some() {
+                recorded.record("otel.status_code", "error");
+            }
+            self.log(None, pipeline.len(), || error, started);
 
             replies
         };
@@ -361,6 +370,7 @@ impl Connection {
             "redis",
             otel.name = tracing::field::Empty,
             otel.kind = "client",
+            otel.status_code = tracing::field::Empty,
             db.system.name = "redis",
             db.operation.name = tracing::field::Empty,
         );

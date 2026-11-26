@@ -301,9 +301,16 @@ impl Invocation {
     /// Run one task, returning its progress line and whether the task or a listener failed.
     async fn attempt(self, index: usize) -> Result<(Option<Progress>, bool)> {
         let task = &self.schedule.tasks[index];
-        let span = tracing::info_span!(target: crate::foundation::telemetry::SCHEDULE_TARGET, "scheduled_task", task = %task.description, otel.name = %task.description);
+        let span = tracing::info_span!(
+            target: crate::foundation::telemetry::SCHEDULE_TARGET,
+            "scheduled_task",
+            task = %task.description,
+            otel.name = %task.description,
+            otel.status_code = tracing::field::Empty,
+        );
 
-        self.context
+        let outcome = self
+            .context
             .of_application()
             .scope(async {
                 let overlap = match panic::catch(self.admit(index)).await {
@@ -344,8 +351,13 @@ impl Invocation {
                     Ok((Some(fail(result).await), true))
                 }
             })
-            .instrument(span)
-            .await
+            .instrument(span.clone())
+            .await;
+        if matches!(outcome, Err(_) | Ok((_, true))) {
+            span.record("otel.status_code", "error");
+        }
+
+        outcome
     }
 
     async fn admit(&self, index: usize) -> Result<Admission> {

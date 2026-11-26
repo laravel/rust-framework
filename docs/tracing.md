@@ -94,8 +94,11 @@ Laravel names each span and attaches attributes following OpenTelemetry's semant
 | Each [cache](cache.md) operation | The operation name, such as `cache.get` |
 | Each [Redis](redis.md) command | The command name, such as `GET` |
 | Each [email](mail.md#tracing-and-logging) rendered and sent | `mail.render` or `mail.send` |
+| Each [SMS](sms.md) sent | `sms.send` |
 
-Laravel marks a span as failed when a request returns a `5xx` status, a command exits with an error, a job attempt fails, or a workflow run or step fails. Spans never include bound query parameters, Redis command arguments, or email addresses and bodies.
+Laravel marks a span as failed when a request returns a `5xx` status, a command exits with an error, a job attempt, scheduled task, workflow run, or workflow step fails, or a database query, Redis command, outgoing request, mail send, or SMS send fails. Spans never include bound query parameters, Redis command arguments, phone numbers, or email addresses and bodies.
+
+When OpenTelemetry tracing is enabled, JSON log lines also include the active span's `trace_id` and `span_id` so log tools can link directly to the trace.
 
 <a name="your-own-spans"></a>
 ## Your own spans

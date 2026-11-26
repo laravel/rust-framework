@@ -24,7 +24,8 @@
 //! header as `cloud_request_id`. Other spans are in `spans`, by name. The line's own fields are in
 //! `fields`, and values added with [`context::add`](crate::context::add) are in `context`. A
 //! reported error's line also has an `error` object with the error's `type`, its `location`, and
-//! its `causes`, when it has any.
+//! its `causes`, when it has any. When OpenTelemetry tracing is active, the line also includes
+//! `trace_id` and `span_id`.
 //!
 //! The `laravel-cloud-socket` channel always writes these JSON lines, whatever its format.
 //!
