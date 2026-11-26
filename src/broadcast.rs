@@ -40,7 +40,9 @@
 //! a broadcast with a `4xx` status other than `408`, `409`, or `429`, such as a `401` for a wrong
 //! secret, the job fails without another attempt. The `sync` queue connection publishes in the
 //! dispatching process. The `log` and `discard` connections follow the same queue and transaction
-//! rules, and issue no subscription grants.
+//! rules. A broadcast through a Reverb connection fails before it publishes or queues, and while
+//! faked, when its request would exceed the connection's
+//! [`max_request_size`](crate::config::broadcasting::Reverb::max_request_size()).
 //!
 //! With `dispatch_background`, Laravel reports broadcast errors rather than returning them,
 //! and a background event isn't durable until its delivery job reaches the queue. A process

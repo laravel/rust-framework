@@ -17,6 +17,7 @@
 - [One-off broadcasts](#one-off-broadcasts)
 - [Queues and transactions](#delivery-and-transactions)
 - [Testing](#testing)
+    - [Testing channel authorization](#testing-channel-authorization)
 
 <a name="introduction"></a>
 ## Introduction
@@ -137,6 +138,8 @@ pub struct OrderShipped {
 In this example, `order_id` and `trackingNumber` are sent to the browser, while `warehouse` and `internal_note` are omitted.
 
 Every subscriber on the channel receives the same payload, so only include data that every authorized subscriber is allowed to see.
+
+Keep payloads small, too. Reverb refuses any request over its `max_request_size`, which is 10,000 bytes by default, so an event that broadcasts a whole post with its body can fail once the post grows. Laravel checks each broadcast against the same limit before it publishes or queues it, and while broadcasts are [faked](#testing), so a test fails with the error production would see. For a large record, broadcast its ID and let the page load the rest. If you raise the limit on your Reverb server, set `REVERB_MAX_REQUEST_SIZE` in your application's `.env` file to the same value.
 
 <a name="custom-broadcasts"></a>
 ### Custom broadcasts
@@ -272,16 +275,24 @@ VITE_REVERB_PORT="${REVERB_PORT}"
 VITE_REVERB_SCHEME="${REVERB_SCHEME}"
 ```
 
-Next, configure Echo once at the top of `resources/js/app.tsx`:
+Next, configure Echo once at the top of `resources/js/app.tsx`, passing it these values:
 
 ```js
 import { configureEcho } from '@laravel/echo-react';
 
 configureEcho({
     broadcaster: 'reverb',
+    key: import.meta.env.VITE_REVERB_APP_KEY,
+    wsHost: import.meta.env.VITE_REVERB_HOST,
+    wsPort: import.meta.env.VITE_REVERB_PORT,
+    wssPort: import.meta.env.VITE_REVERB_PORT,
+    forceTLS: (import.meta.env.VITE_REVERB_SCHEME ?? 'https') === 'https',
+    enabledTransports: ['ws', 'wss'],
     namespace: false,
 });
 ```
+
+Echo can read these values itself in the browser, but not during [server-side rendering](inertia.md#server-side-rendering), so passing them explicitly keeps pages that use Echo's hooks rendering on the server. Without them, server-side rendering fails with "You must pass your app key when you instantiate Pusher", and each page falls back to rendering in the browser.
 
 By default, Echo prefixes event names with `App.Events`, which Laravel Rust's events do not use. Setting `namespace: false` disables that prefix so you can listen for events by the exact name they broadcast with, such as `'OrderShipped'`.
 
@@ -538,3 +549,56 @@ assert_eq!(records[0].payload, json!({ "percent": 75 }));
 ```
 
 An [event fake](events.md#testing-events) records the event without broadcasting it, so use `broadcast::fake()` on its own when testing broadcasts.
+
+<a name="testing-channel-authorization"></a>
+### Testing channel authorization
+
+Your channel callbacks decide who may listen to private data, so test both sides of each one: the users who may subscribe, and the users who may not. Send the request Echo sends, a `POST` to `/broadcasting/auth` whose body holds a socket ID and the channel's full name, including its `private-` or `presence-` prefix. For example, these tests check the `orders.{order}` channel from [authorizing subscriptions](#authorizing-subscriptions):
+
+```rust
+use laravel::model::create;
+use laravel::testing::prelude::*;
+use serde_json::json;
+
+use app::models::{Order, User};
+
+#[laravel::test]
+async fn customers_may_listen_to_their_own_orders(app: Application) -> laravel::Result<()> {
+    let customer = User::factory().create().await?;
+    let order = create!(Order::factory() { user_id: customer.id }).await?;
+
+    app.post("/broadcasting/auth")
+        .acting_as(&customer)
+        .json(json!({
+            "socket_id": "1234.5678",
+            "channel_name": format!("private-orders.{}", order.id),
+        }))
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn other_users_may_not_listen_to_an_order(app: Application) -> laravel::Result<()> {
+    let customer = User::factory().create().await?;
+    let stranger = User::factory().create().await?;
+    let order = create!(Order::factory() { user_id: customer.id }).await?;
+    let channel = format!("private-orders.{}", order.id);
+
+    app.post("/broadcasting/auth")
+        .acting_as(&stranger)
+        .json(json!({ "socket_id": "1234.5678", "channel_name": channel }))
+        .await
+        .assert_forbidden();
+
+    app.post("/broadcasting/auth")
+        .json(json!({ "socket_id": "1234.5678", "channel_name": channel }))
+        .await
+        .assert_forbidden();
+
+    Ok(())
+}
+```
+
+Tests broadcast through the `discard` connection, which has no Reverb credentials to sign with. Laravel still runs your channel callbacks, and answers an authorized subscription with a `200` response that has no `auth` signature. A presence channel's response still includes the member's `channel_data`, so you may assert on the member information other subscribers would see.
