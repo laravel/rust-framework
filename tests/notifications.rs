@@ -535,6 +535,7 @@ async fn the_notification_fake_records_package_channel_messages_by_route() {
         .await;
 }
 
+#[cfg(feature = "database-sqlite")]
 #[laravel::model::model]
 struct NotificationTeam {
     pub id: i64,
@@ -543,6 +544,7 @@ struct NotificationTeam {
     pub members: laravel::model::HasMany<NotificationMember>,
 }
 
+#[cfg(feature = "database-sqlite")]
 #[laravel::model::model]
 struct NotificationMember {
     pub id: i64,
@@ -552,6 +554,7 @@ struct NotificationMember {
     pub team: laravel::model::BelongsTo<NotificationTeam>,
 }
 
+#[cfg(feature = "database-sqlite")]
 #[laravel::model::model]
 struct NotificationInvoice {
     pub id: i64,
@@ -560,11 +563,13 @@ struct NotificationInvoice {
     pub member: laravel::model::BelongsTo<NotificationMember>,
 }
 
+#[cfg(feature = "database-sqlite")]
 #[laravel::model::join_row(table = "notification_project_members")]
 struct NotificationMembership {
     pub role: String,
 }
 
+#[cfg(feature = "database-sqlite")]
 #[laravel::model::model]
 struct NotificationProject {
     pub id: i64,
@@ -576,16 +581,19 @@ struct NotificationProject {
     pub members: laravel::model::BelongsToMany<NotificationMember, NotificationMembership>,
 }
 
+#[cfg(feature = "database-sqlite")]
 impl ReceivesMail for NotificationMember {
     fn mail_address(&self) -> Option<Address> {
         Some(Address::new(&self.email))
     }
 }
 
+#[cfg(feature = "database-sqlite")]
 struct MemberAlert {
     text: &'static str,
 }
 
+#[cfg(feature = "database-sqlite")]
 #[notification]
 impl MemberAlert {
     fn mail(&self, _member: &NotificationMember) -> impl Mailable {
@@ -593,6 +601,7 @@ impl MemberAlert {
     }
 }
 
+#[cfg(feature = "database-sqlite")]
 #[tokio::test]
 async fn loaded_relationships_work_directly_as_notifiables() -> laravel::Result<()> {
     let root = views();

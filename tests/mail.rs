@@ -1419,6 +1419,7 @@ async fn mailables_messages_and_rendered_emails_preview_as_http_responses() {
     app.get("/preview/manual").await.assert_ok().assert_see("Hi");
 }
 
+#[cfg(feature = "database-sqlite")]
 #[laravel::model::model]
 struct MailTeam {
     pub id: i64,
@@ -1427,6 +1428,7 @@ struct MailTeam {
     pub members: laravel::model::HasMany<MailMember>,
 }
 
+#[cfg(feature = "database-sqlite")]
 #[laravel::model::model]
 struct MailMember {
     pub id: i64,
@@ -1436,6 +1438,7 @@ struct MailMember {
     pub team: laravel::model::BelongsTo<MailTeam>,
 }
 
+#[cfg(feature = "database-sqlite")]
 #[laravel::model::model]
 struct MailOrder {
     pub id: i64,
@@ -1444,12 +1447,14 @@ struct MailOrder {
     pub member: laravel::model::BelongsTo<MailMember>,
 }
 
+#[cfg(feature = "database-sqlite")]
 impl From<&MailMember> for Address {
     fn from(member: &MailMember) -> Self {
         Address::new(&member.email)
     }
 }
 
+#[cfg(feature = "database-sqlite")]
 #[tokio::test]
 async fn loaded_relationships_work_directly_as_mail_recipients() -> laravel::Result<()> {
     let root = views();
