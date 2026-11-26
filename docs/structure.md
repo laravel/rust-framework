@@ -67,7 +67,7 @@ In production, you'll usually store uploads in object storage instead, so every 
 <a name="the-tests-directory"></a>
 ### The `tests` directory
 
-The `tests` directory holds your [tests](testing.md). Cargo compiles each file in it as a separate crate that depends on your application, so a test sees only the modules `src/lib.rs` declares `pub`. Your application starts with two: `welcome.rs` tests the welcome page, and `api.rs` tests the `/api/users` route. Run them with `cargo test`. They need a PostgreSQL database, as [Refreshing the database](testing.md#refreshing-the-database) explains.
+The `tests` directory holds your [tests](testing.md). Cargo compiles each file in it as a separate crate that depends on your application, so a test sees only the modules `src/lib.rs` declares `pub`. Your application starts with `welcome.rs`, which tests the welcome page. Run your tests with `cargo test`. They need a PostgreSQL database, as [Refreshing the database](testing.md#refreshing-the-database) explains.
 
 <a name="the-src-directory"></a>
 ## The `src` directory
@@ -88,7 +88,7 @@ Most of your code lives in `src`, with a module for each kind of code, such as `
 <a name="routes-handlers-and-middleware"></a>
 ### Routes, handlers, and middleware
 
-The `src/routes` directory holds your route files. Most routes belong in `web.rs`, whose routes run with sessions, encrypted cookies, [CSRF protection](csrf.md), and Inertia. Routes in `api.rs` are stateless, and Laravel prefixes their URIs with `/api`, so the `/users` route in `api.rs` responds at `/api/users`. `channels.rs` decides who may subscribe to your private and presence [broadcast channels](broadcasting.md). [Routing](routing.md#the-default-route-files) covers the route files in detail.
+The `src/routes` directory holds your route files. Most routes belong in `web.rs`, whose routes run with sessions, encrypted cookies, [CSRF protection](csrf.md), and Inertia. New applications start with no routes in `api.rs`. Routes you add there are stateless, and Laravel prefixes their URIs with `/api`, so an `/orders` route in `api.rs` responds at `/api/orders`. API routes have no session, so API clients usually authenticate each request with a token. To learn how to accept those tokens, check out the authentication guide's section on [stateless authentication](authentication.md#request-guards). `channels.rs` decides who may subscribe to your private and presence [broadcast channels](broadcasting.md). [Routing](routing.md#the-default-route-files) covers the route files in detail.
 
 Routes point at [handlers](handlers.md), the async functions in `src/http/handlers` that turn a request into a response. Give each resource its own module, such as `handlers::posts` for the routes that list, show, and store posts. `src/http/middleware` holds your [middleware](middleware.md), including `HandleInertiaRequests`, which [shares data](inertia.md#shared-data) with every page, and an example `#[middleware]` function you may replace.
 
