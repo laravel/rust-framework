@@ -32,6 +32,8 @@ pub mod database;
 mod missing_database;
 #[doc(hidden)]
 pub mod refresh;
+#[doc(hidden)]
+pub mod schema_dump;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -49,8 +51,9 @@ use crate::error::ErrorInternals as _;
 /// records its migrations under one batch number, which is one higher than the previous run's.
 ///
 /// `migrate:fresh` drops every table and view, whatever created them, regardless of foreign keys.
-/// On PostgreSQL, it drops the tables and views in every schema on the search path. It leaves
-/// behind sequences that no table owns, and types such as enums.
+/// On PostgreSQL, it drops them in every schema on the search path, along with the functions,
+/// procedures, types such as enums, domains, and sequences there. It leaves extensions and the
+/// objects they own alone.
 ///
 /// If a PostgreSQL or MySQL database doesn't exist, `migrate` and `migrate:fresh` offer to create
 /// it. With `--force`, they create it without asking. With `--no-interaction` and without
@@ -205,6 +208,23 @@ impl<'m> Migrator<'m> {
             Some(missing) => Ok(Some(missing)),
             None => Err(error),
         }
+    }
+
+    /// Whether any migration has run, which a new database's `migrations` table doesn't record yet.
+    pub async fn has_run(&self) -> Result<bool> {
+        Ok(!self.ran().await?.is_empty())
+    }
+
+    /// Load a schema dump, which creates the `migrations` table and records the migrations it
+    /// squashed, so drop the table first.
+    pub async fn load_schema(&self, dump: &schema_dump::SchemaFile) -> Result<()> {
+        if self.table_exists().await? {
+            self.connection.schema().drop("migrations").await?;
+        }
+        schema_dump::load(&self.connection, dump).await.map_err(|error| {
+            let path = dump.display_path(&self.connection.base_path());
+            error.for_boot(format!("loading the schema dump `{path}` failed"))
+        })
     }
 
     /// Run the pending migrations in one new batch, and return how many migrations ran. Before

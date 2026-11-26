@@ -182,9 +182,13 @@ impl AnyConnection {
     }
 
     /// Where writes go: a test's own database, the writer's first URL, or the connection's source.
-    #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
     pub(crate) fn writer_source(&self) -> crate::config::database::Source {
         dispatch!(self, AnyConnection, connection => connection.entry.writer_source())
+    }
+
+    /// The application's base path, which a relative SQLite file is in.
+    pub(crate) fn base_path(&self) -> std::path::PathBuf {
+        dispatch!(self, AnyConnection, connection => connection.entry.base_path.clone())
     }
 
     /// Return the name the connection is registered under, or `on-demand` for one from

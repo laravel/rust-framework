@@ -730,6 +730,25 @@ impl ApplicationBuilder {
         })
     }
 
+    /// Register the application's schema dumps, which `schema:dump` writes.
+    ///
+    /// When no migration has run on a connection's database, `migrate`, `migrate:fresh`, and
+    /// [`refresh_database`](Self::refresh_database) load the connection's dump first, then run the
+    /// migrations that are still pending. Without an embedded dump, they read the connection's
+    /// dump from `database/schema` on disk.
+    ///
+    /// ```ignore
+    /// laravel::Application::configure()
+    ///     .with_migrations(laravel::db::migrations!("database/migrations"))
+    ///     .with_schema(laravel::db::schema!("database/schema"));
+    /// ```
+    #[cfg(feature = "database")]
+    pub fn with_schema(self, dumps: crate::db::SchemaDumps) -> Self {
+        self.registration(|app, _| {
+            app.instance(dumps);
+        })
+    }
+
     /// Give each test a database of its own, built by the migrations, and roll back what the test
     /// changed.
     ///
@@ -1059,6 +1078,9 @@ fn register(
         let migrations = std::mem::take(&mut registrar.migrations);
         migrations.validate().map_err(StartupError::Migrations)?;
         registrar.instance(migrations);
+        if !registrar.is_bound::<crate::db::SchemaDumps>() {
+            registrar.instance(crate::db::SchemaDumps::default());
+        }
         let refreshes = registrar.is_bound::<crate::db::migrations::refresh::RefreshDatabase>();
         if refreshes && config.app.env != crate::config::app::Environment::Testing {
             return Err(StartupError::RefreshDatabase(config.app.env.as_str().to_owned()));

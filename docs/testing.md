@@ -747,7 +747,7 @@ pub fn configure() -> ApplicationBuilder {
 
 Each test borrows a numbered copy of that database, such as `laravel_test_1`, that no other running test uses, so tests run in parallel. Laravel creates the copies on PostgreSQL and MySQL, so the database user needs permission to create databases.
 
-The copies stay between test runs, so your tests don't wait for the migrations every time. When you change your application's code, including a migration, Laravel rebuilds the copies from your migrations. Changing only your tests doesn't. To rebuild the copies anyway, such as after editing a file that a migration reads, touch a source file before you run your tests:
+The copies stay between test runs, so your tests don't wait for the migrations every time. When you change your application's code, including a migration or a schema file, Laravel rebuilds the copies from your migrations. Changing only your tests doesn't. To rebuild the copies anyway, such as after editing a file that a migration reads, touch a source file before you run your tests:
 
 ```shell
 touch src/app.rs && cargo test
@@ -758,6 +758,8 @@ Each test runs in a transaction that's never committed, so its changes disappear
 - Auto-increment IDs keep counting from one test to the next, because a rollback doesn't reset them. Assert the IDs that your application returns, not fixed ones such as `1`.
 - Create tables in migrations, not in tests. On MySQL, a statement such as `CREATE TABLE` commits the transaction.
 - Rows that a test writes aren't visible to other processes, such as a queue worker you started yourself.
+
+If your application has hundreds of migrations, rebuilding the copies can take a while. To build them faster, [squash your migrations](migrations.md#squashing-migrations) into a schema file. Laravel loads the file into each copy, then runs only the migrations you've added since.
 
 To give a test the rows it needs, create them with [`create!`](models.md#creating-models) (as in [Acting as a user](#acting-as-a-user)) or with [model factories](factories.md).
 

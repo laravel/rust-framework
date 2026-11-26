@@ -50,11 +50,11 @@ pub use laravel_database::db::{
     Builder, ColumnIndex, Condition, Connection, DatabaseManager, Decode, Direction, Driver, Embed, EncodedJson, Enum,
     Expr, FromRow, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoRows, IntoSelections,
     IntoUpdates, Json, JsonElement, Literal, Migrations, MultipleRecordsFound, Newtype, Nullable, Order, OrderColumn,
-    Query, QueryError, QueryInfo, Raw, RecordNotFound, ResultSet, Search, Selection, Source, Sql, Transaction, Value,
-    Values, Vector, after_commit, all, any, begin, col, connection, connection_for, default_connection,
-    default_connection_for, excluded, exists, expr, is_check_violation, is_foreign_key_violation, is_lost_connection,
-    is_unique_violation, listen, manager, query, random, raw, schema, search, seeder, sqlx, sub, table, transaction,
-    transaction_with_attempts, union, union_all, using_connection, vector,
+    Query, QueryError, QueryInfo, Raw, RecordNotFound, ResultSet, SchemaDumps, Search, Selection, Source, Sql,
+    Transaction, Value, Values, Vector, after_commit, all, any, begin, col, connection, connection_for,
+    default_connection, default_connection_for, excluded, exists, expr, is_check_violation, is_foreign_key_violation,
+    is_lost_connection, is_unique_violation, listen, manager, query, random, raw, schema, search, seeder, sqlx, sub,
+    table, transaction, transaction_with_attempts, union, union_all, using_connection, vector,
 };
 /// A struct whose fields are columns of a model's table, re-exported here beside its derive.
 #[doc(inline)]
@@ -102,6 +102,26 @@ pub use laravel_database::model::Embed;
 /// [migrations guide](https://github.com/laravel/rust-framework/blob/0.x/docs/migrations.md#rebuilding-after-adding-a-migration)
 /// shows.
 pub use laravel_rust_database_macros::migrations;
+
+/// Compile a directory's schema dumps into the binary, returning [`SchemaDumps`].
+///
+/// The path is relative to the crate's `Cargo.toml`. The macro embeds each
+/// `<connection>-schema.sql` and `<connection>-schema.dump` file in the directory, which
+/// `schema:dump` writes, under its connection's name. When a connection has both, the `.dump`
+/// file wins. A missing or empty directory embeds no dumps. Register the dumps with
+/// [`ApplicationBuilder::with_schema`](crate::foundation::ApplicationBuilder::with_schema):
+///
+/// ```ignore
+/// laravel::Application::configure()
+///     .with_migrations(laravel::db::migrations!("database/migrations"))
+///     .with_schema(laravel::db::schema!("database/schema"));
+/// ```
+///
+/// Changing a dump rebuilds the crate. Adding the first one doesn't, so have the crate's
+/// `build.rs` print `cargo::rerun-if-changed=database/schema`, as the
+/// [migrations guide](https://github.com/laravel/rust-framework/blob/0.x/docs/migrations.md#squashing-migrations)
+/// shows.
+pub use laravel_rust_database_macros::schema;
 
 pub(crate) use self::commands::register as register_commands;
 pub(crate) use self::provider::DatabaseServiceProvider;

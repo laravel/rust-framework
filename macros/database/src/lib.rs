@@ -2,7 +2,7 @@
 //!
 //! Use these macros through the `laravel` crate, which re-exports and documents them:
 //!
-//! - `laravel::db::{query!, raw!, migrations!, seeder, FromRow, Json, Enum, Newtype, Embed}`
+//! - `laravel::db::{query!, raw!, migrations!, schema!, seeder, FromRow, Json, Enum, Newtype, Embed}`
 //! - `laravel::cache::tables!`, `laravel::queue::tables!`, `laravel::session::table!`, and
 //!   `laravel::workflow::tables!`
 
@@ -11,6 +11,7 @@ mod embeddable;
 mod from_row;
 mod migrations;
 mod query;
+mod schema;
 mod seeder;
 mod tables;
 
@@ -76,6 +77,11 @@ pub fn session_table(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn workflow_tables(input: TokenStream) -> TokenStream {
     expand(input, |Nothing| Ok(tables::workflow()))
+}
+
+#[proc_macro]
+pub fn schema(input: TokenStream) -> TokenStream {
+    expand(input, schema::expand)
 }
 
 #[proc_macro_attribute]

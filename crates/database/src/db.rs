@@ -54,6 +54,7 @@ pub use self::diagnostics::{
 };
 pub use self::literal::Literal;
 pub use self::migrations::Migrations;
+pub use self::migrations::schema_dump::SchemaDumps;
 #[doc(hidden)]
 pub use self::migrations::{Migration as __Migration, Step as __Step, StepFuture as __StepFuture};
 #[doc(hidden)]

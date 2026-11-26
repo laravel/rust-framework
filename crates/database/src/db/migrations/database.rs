@@ -7,7 +7,9 @@ use crate::db::sqlx::AssertSqlSafe;
 use crate::db::{AnyConnection, Driver};
 
 /// Drop every view and table in the connection's database, including those no migration created.
-/// Foreign keys between the tables don't stop the drop.
+/// Foreign keys between the tables don't stop the drop. On PostgreSQL, also drop the functions,
+/// procedures, types, domains, and sequences that remain, except those an extension owns, so a
+/// schema dump can create them again.
 pub async fn drop_all(connection: &AnyConnection) -> Result<()> {
     let (views, tables) = objects(connection).await?;
     let mut statements = Vec::new();
@@ -16,6 +18,16 @@ pub async fn drop_all(connection: &AnyConnection) -> Result<()> {
     }
     if !tables.is_empty() {
         statements.push(format!("DROP TABLE {}", tables.join(", ")));
+    }
+    if connection.driver() == Driver::Postgres {
+        let rows = connection
+            .query(POSTGRES_OTHER_OBJECTS)
+            .use_write_connection()
+            .select()
+            .await?;
+        for row in &rows {
+            statements.push(row.try_get("statement")?);
+        }
     }
     if statements.is_empty() {
         return Ok(());
@@ -83,6 +95,34 @@ pub async fn drop_all(connection: &AnyConnection) -> Result<()> {
 
     Ok(())
 }
+
+/// `DROP` statements for the routines, types, domains, and sequences in the schemas on the search
+/// path that no extension owns, routines first, since a domain's check can call one. Sequences that
+/// a table owns are left out, because dropping the table drops them. Each statement says `IF
+/// EXISTS`, because dropping an earlier object with `CASCADE` can drop a later one.
+const POSTGRES_OTHER_OBJECTS: &str = "\
+    SELECT statement FROM ( \
+        SELECT 1 AS rank, 'DROP ROUTINE IF EXISTS ' || quote_ident(n.nspname) || '.' || quote_ident(p.proname) \
+            || '(' || pg_get_function_identity_arguments(p.oid) || ')' AS statement \
+        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+        WHERE p.prokind IN ('f', 'p') AND n.nspname = ANY (current_schemas(false)) \
+        AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e') \
+        UNION ALL \
+        SELECT CASE t.typtype WHEN 'd' THEN 2 ELSE 3 END, \
+            CASE t.typtype WHEN 'd' THEN 'DROP DOMAIN IF EXISTS ' ELSE 'DROP TYPE IF EXISTS ' END \
+            || quote_ident(n.nspname) || '.' || quote_ident(t.typname) \
+        FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace \
+        WHERE n.nspname = ANY (current_schemas(false)) \
+        AND (t.typtype IN ('e', 'd', 'r') \
+            OR (t.typtype = 'c' AND (SELECT c.relkind FROM pg_class c WHERE c.oid = t.typrelid) = 'c')) \
+        AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e') \
+        UNION ALL \
+        SELECT 4, 'DROP SEQUENCE IF EXISTS ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) \
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+        WHERE c.relkind = 'S' AND n.nspname = ANY (current_schemas(false)) \
+        AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid \
+            AND (d.deptype = 'e' OR (d.deptype IN ('a', 'i') AND d.refclassid = 'pg_class'::regclass))) \
+    ) objects ORDER BY rank, statement";
 
 /// The connection's views and tables, as quoted identifiers. On PostgreSQL, those in every schema
 /// on the search path, except PostGIS's `spatial_ref_sys` table. On SQLite, a virtual table but not

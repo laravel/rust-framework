@@ -8,9 +8,10 @@
 //!
 //! A slot holds one row: the fingerprint of the build that built it. Each `migrations!` call writes
 //! a number that's new each time its crate compiles, so any change to the application's code, a
-//! migration included, changes the fingerprint. A test deletes the row inside its transaction.
-//! When the delete finds no row, the application has recompiled, or something committed a previous
-//! test's transaction, such as DDL on MySQL, and the test rebuilds the slot.
+//! migration included, changes the fingerprint. The fingerprint also hashes the schema dump, so a
+//! new dump changes it too, even from a crate that didn't recompile. A test deletes the row inside
+//! its transaction. When the delete finds no row, the application has recompiled, or something
+//! committed a previous test's transaction, such as DDL on MySQL, and the test rebuilds the slot.
 //!
 //! Booting the application prepares the slot. After that, only the connection's pools, which
 //! [`Mode::Test`] builds, know that a test is running. Queries and transactions don't.
@@ -22,6 +23,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::database::drop_all;
+use super::schema_dump::{SchemaDumps, SchemaFile};
 use super::{Migrations, Migrator};
 use crate::Result;
 use crate::config::database::Source;
@@ -84,11 +86,21 @@ impl Refresh {
 }
 
 /// Refresh the default connection's database for a test: borrow a slot, switch every connection
-/// to the test's pools, and claim the slot, rebuilding it first when it needs that. With a
+/// to the test's pools, and claim the slot, rebuilding it first when it needs that. A rebuild
+/// loads the connection's schema dump, if it has one, then runs the pending migrations. With a
 /// `seed_once` seeder, the slots are the seeder's own, and a rebuild seeds them.
-pub async fn refresh(manager: &DatabaseManager, migrations: &Migrations, seed: Option<&__Seeder>) -> Result<()> {
+pub async fn refresh(
+    manager: &DatabaseManager,
+    migrations: &Migrations,
+    dumps: &SchemaDumps,
+    seed: Option<&__Seeder>,
+) -> Result<()> {
     let name = manager.default_connection_name();
     let entry = manager.entry(&name)?;
+    let target = Build {
+        migrations,
+        dump: dumps.for_connection(&name, &entry.base_path)?,
+    };
     let slot = Slot::lease(&entry, migrations.unit_tests, seed.map(|seed| seed.name))?;
     let refresh = manager.refresh.get_or_init(|| Refresh {
         connection: name,
@@ -105,12 +117,11 @@ pub async fn refresh(manager: &DatabaseManager, migrations: &Migrations, seed: O
 
     let connection = AnyConnection::new(Arc::clone(&entry))?;
     let Some(slot) = &refresh.slot else {
-        let migrator = Migrator { connection, migrations };
-        migrator.migrate(|_| {}).await?;
+        build(&connection, &target).await?;
         manager.add_seeded(run_seed(seed).await?);
         return Ok(());
     };
-    let fingerprint = fingerprint(migrations);
+    let fingerprint = fingerprint(&target);
     if let Some(seeded) = claim(&connection, &fingerprint).await? {
         manager.add_seeded(seeded);
         return Ok(());
@@ -122,7 +133,7 @@ pub async fn refresh(manager: &DatabaseManager, migrations: &Migrations, seed: O
         pinned: false,
     };
     entry.connect_with(unpinned).close().await;
-    let rebuilt = Box::pin(rebuild(manager, &connection, migrations, &fingerprint, seed)).await;
+    let rebuilt = Box::pin(rebuild(manager, &connection, &target, &fingerprint, seed)).await;
     entry.connect_with(refresh.mode(&entry.name)).close().await;
     rebuilt?;
 
@@ -136,12 +147,43 @@ pub async fn refresh(manager: &DatabaseManager, migrations: &Migrations, seed: O
     )))
 }
 
+/// What builds a test's database: the schema dump, if any, then the migrations.
+struct Build<'a> {
+    migrations: &'a Migrations,
+    dump: Option<SchemaFile>,
+}
+
+/// Load the schema dump into a new database, then run the pending migrations.
+async fn build(connection: &AnyConnection, build: &Build<'_>) -> Result<()> {
+    let migrator = Migrator {
+        connection: connection.clone(),
+        migrations: build.migrations,
+    };
+    if let Some(dump) = &build.dump
+        && !migrator.has_run().await?
+    {
+        migrator.load_schema(dump).await?;
+    }
+    migrator.migrate(|_| {}).await?;
+    Ok(())
+}
+
 /// A hash of the builds of the crates that registered migrations, which changes whenever one of
-/// them recompiles. It leaves out the `seed_once` seeder, whose slots are its own.
-fn fingerprint(migrations: &Migrations) -> String {
-    let mut builds = migrations.builds.clone();
+/// them recompiles, and of the schema dump. It leaves out the `seed_once` seeder, whose slots are
+/// its own.
+fn fingerprint(build: &Build<'_>) -> String {
+    let mut builds = build.migrations.builds.clone();
     builds.sort_unstable();
-    format!("{:016x}", fnv1a(builds.into_iter().flat_map(u64::to_le_bytes)))
+    let dump = build.dump.as_ref().map_or(&[][..], SchemaFile::contents);
+    format!(
+        "{:016x}",
+        fnv1a(
+            builds
+                .into_iter()
+                .flat_map(u64::to_le_bytes)
+                .chain(dump.iter().copied())
+        )
+    )
 }
 
 /// Run the `seed_once` seeder, if there is one, and return the seeders that ran.
@@ -198,7 +240,8 @@ async fn claim(connection: &AnyConnection, fingerprint: &str) -> Result<Option<B
     }))
 }
 
-/// Rebuild the slot's database from the migrations, creating it if it doesn't exist.
+/// Rebuild the slot's database from the schema dump and the migrations, creating it if it doesn't
+/// exist.
 #[cfg_attr(
     not(any(feature = "database-postgres", feature = "database-mysql")),
     expect(unused_variables, reason = "only PostgreSQL and MySQL create a missing database")
@@ -206,20 +249,22 @@ async fn claim(connection: &AnyConnection, fingerprint: &str) -> Result<Option<B
 async fn rebuild(
     manager: &DatabaseManager,
     connection: &AnyConnection,
-    migrations: &Migrations,
+    build: &Build<'_>,
     fingerprint: &str,
     seed: Option<&__Seeder>,
 ) -> Result<()> {
-    let migrator = Migrator {
-        connection: connection.clone(),
-        migrations,
-    };
     #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
-    if let Some(missing) = migrator.missing_database().await? {
-        missing.create(manager).await?;
+    {
+        let migrator = Migrator {
+            connection: connection.clone(),
+            migrations: build.migrations,
+        };
+        if let Some(missing) = migrator.missing_database().await? {
+            missing.create(manager).await?;
+        }
     }
     drop_all(connection).await?;
-    migrator.migrate(|_| {}).await?;
+    self::build(connection, build).await?;
     let seeded = Vec::from_iter(run_seed(seed).await?).join(",");
     connection
         .query("CREATE TABLE refreshed_database (fingerprint VARCHAR(16) NOT NULL, seeded TEXT NOT NULL)")

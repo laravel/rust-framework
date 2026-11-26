@@ -16,6 +16,7 @@
 - [Registering migrations](#registering-migrations)
     - [Rebuilding after adding a migration](#rebuilding-after-adding-a-migration)
     - [Package migrations](#package-migrations)
+- [Squashing migrations](#squashing-migrations)
 - [Testing](#testing)
 
 <a name="introduction"></a>
@@ -195,6 +196,8 @@ Migration                                  Batch  Status
 
 `pending, out of order` indicates a pending migration with an earlier timestamp than one that has already run (such as a migration merged from another branch); `migrate` will still execute it. `ran, not registered` indicates a migration recorded in the database that is no longer present in your application, usually because its file was renamed or deleted.
 
+After you [squash your migrations](#squashing-migrations), the migrations in the schema dump no longer have files. `migrate:status` leaves them out of the list and counts them on one line below it instead, such as `42 migrations are squashed into the schema dump.`
+
 <a name="rebuilding-the-database"></a>
 ### Rebuilding the database
 
@@ -204,7 +207,7 @@ During local development, you may want to rebuild your database from scratch. Th
 laravel migrate:fresh
 ```
 
-`migrate:fresh` drops all tables in the database, including tables created outside Laravel migrations, so avoid running it against a database shared with another application.
+`migrate:fresh` drops all tables in the database, including tables created outside Laravel migrations, so avoid running it against a database shared with another application. On PostgreSQL, it also drops the functions, procedures, types such as enums, domains, and sequences in the schemas on your search path. Extensions you've installed, such as `citext`, stay, along with the types and functions they provide.
 
 To seed the database immediately after rebuilding it, pass `--seed` to run your [default seeder](seeding.md), or pass `--seeder=posts` to run a specific seeder:
 
@@ -282,7 +285,61 @@ fn register(&self, app: &mut Registrar) {
 
 The path is relative to the package's `Cargo.toml`, and the package needs a `build.rs` watching `database/migrations`, as covered in the [package development guide](packages.md#migrations).
 
+<a name="squashing-migrations"></a>
+## Squashing migrations
+
+As you build your application, you may accumulate more and more migrations over time. This can lead to your `database/migrations` directory holding hundreds of migrations, and every new database, including each of your test databases, runs all of them. If you'd like, you may "squash" your migrations into a single SQL file. To get started, run the `schema:dump` command:
+
+```shell
+laravel schema:dump
+
+# Dump the current database schema and prune all existing migrations...
+laravel schema:dump --prune
+```
+
+When you run this command, Laravel writes a schema file to your application's `database/schema` directory, named after the database connection, such as `database/schema/postgres-schema.sql`. The file holds your database's tables, indexes, and other objects, followed by the rows of its `migrations` table. Pass `--without-migration-data` to leave out those rows, or `--path` to write the file somewhere else.
+
+`--prune` deletes the `.rs` files in `database/migrations` but keeps the directory itself. It adds a `.gitkeep` file so Git keeps the empty directory, `migrations!` still compiles, and new migrations have a place to go. It leaves your packages' migrations alone.
+
+Now, when you migrate a database and no migration has run on it yet, Laravel first runs the SQL statements in the schema file of the connection you're using. After that, Laravel runs any remaining migrations that weren't part of the schema dump. `migrate:fresh` does the same after it drops your tables. You may pass `--schema-path` to load a different file, or `--schema-only` to load the schema file without running any migrations:
+
+```shell
+laravel migrate:fresh --schema-path=database/schema/archive-schema.sql
+```
+
+New applications compile the schema files into the binary, as they do migrations, so a server that has only your binary can still build a new database after you prune. The dumps are registered next to your migrations in `src/app.rs`, and `build.rs` watches the directory, so adding the first dump rebuilds your application:
+
+```rust
+// src/app.rs
+pub fn configure() -> ApplicationBuilder {
+    Application::configure()
+        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_schema(laravel::db::schema!("database/schema"))
+        // ...
+}
+
+// build.rs
+fn main() {
+    println!("cargo::rerun-if-changed=database/migrations");
+    println!("cargo::rerun-if-changed=database/schema");
+}
+```
+
+If a connection has no schema file compiled in, Laravel reads `database/schema/<connection>-schema.sql` from disk instead.
+
+If your application's tests use a different database connection than the one you use during local development, dump a schema file for that connection too, so your tests can build their database from it. You may want to do this after dumping the connection you use locally:
+
+```shell
+laravel schema:dump
+laravel schema:dump --database=testing --prune
+```
+
+You should commit your schema files to source control, so other developers on your team can quickly create your application's initial database structure.
+
+> [!WARNING]
+> Migration squashing is available for PostgreSQL, MySQL, MariaDB, and SQLite, and uses the database's command-line client: `pg_dump` and `psql` for PostgreSQL, `mysqldump` and `mysql` for MySQL and MariaDB, and `sqlite3` for SQLite. Install the client on every machine that dumps or loads a schema, including the one that runs your tests. Tests on an in-memory SQLite database load the schema file without one.
+
 <a name="testing"></a>
 ## Testing
 
-To run your migrations automatically before each test, call [`refresh_database`](testing.md#refreshing-the-database) when building your test application. Laravel caches the migrated schema and re-runs migrations whenever a migration file changes.
+To run your migrations automatically before each test, call [`refresh_database`](testing.md#refreshing-the-database) when building your test application. Laravel caches the migrated schema and re-runs migrations whenever a migration file changes. If you've [squashed your migrations](#squashing-migrations), Laravel loads the schema file first, then runs the migrations that came after it.

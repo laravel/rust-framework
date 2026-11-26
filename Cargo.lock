@@ -2660,6 +2660,7 @@ dependencies = [
  "laravel-rust-core",
  "laravel-rust-database-macros",
  "percent-encoding",
+ "regex",
  "rstest",
  "serde",
  "serde_json",

@@ -9,6 +9,7 @@ use regex::Regex;
 use super::Migrations;
 use super::migrations::Migrator;
 use super::migrations::database::drop_all;
+use super::migrations::schema_dump::{self, SchemaDumps, SchemaFile};
 use super::seed;
 use crate::Result;
 use crate::console::theme::Tone;
@@ -19,7 +20,12 @@ use crate::db::seeders::Seeders;
 use crate::str::Str;
 
 pub(crate) fn register(commands: &mut Commands) {
-    commands.add::<Make>().add::<Migrate>().add::<Fresh>().add::<Status>();
+    commands
+        .add::<Make>()
+        .add::<Migrate>()
+        .add::<Fresh>()
+        .add::<Status>()
+        .add::<Dump>();
 }
 
 /// Create a migration.
@@ -138,6 +144,8 @@ struct Migrate {
     #[arg(long)]
     force: bool,
     #[command(flatten)]
+    schema: SchemaOptions,
+    #[command(flatten)]
     seed: SeedAfter,
 }
 
@@ -147,6 +155,7 @@ impl Migrate {
         self,
         manager: Inject<DatabaseManager>,
         migrations: Inject<Migrations>,
+        dumps: Inject<SchemaDumps>,
         seeders: Inject<Seeders>,
         console: &mut Console,
     ) -> Result<u8> {
@@ -160,7 +169,7 @@ impl Migrate {
             if !create_missing_database(&manager, &migrator, self.force, console).await? {
                 return Ok(1);
             }
-            migrate(&migrator, console).await?;
+            migrate(&migrator, &self.schema, &dumps, console).await?;
             if let Some(seeder) = seeder {
                 seed::seed(seeder, console).await?;
             }
@@ -181,6 +190,8 @@ struct Fresh {
     #[arg(long)]
     force: bool,
     #[command(flatten)]
+    schema: SchemaOptions,
+    #[command(flatten)]
     seed: SeedAfter,
 }
 
@@ -190,6 +201,7 @@ impl Fresh {
         self,
         manager: Inject<DatabaseManager>,
         migrations: Inject<Migrations>,
+        dumps: Inject<SchemaDumps>,
         seeders: Inject<Seeders>,
         console: &mut Console,
     ) -> Result<u8> {
@@ -205,13 +217,35 @@ impl Fresh {
             }
             console.step("Dropping all tables...");
             drop_all(&migrator.connection).await?;
-            migrate(&migrator, console).await?;
+            migrate(&migrator, &self.schema, &dumps, console).await?;
             if let Some(seeder) = seeder {
                 seed::seed(seeder, console).await?;
             }
             Ok(0)
         })
         .await
+    }
+}
+
+/// The schema dump options of `migrate` and `migrate:fresh`.
+#[derive(clap::Args)]
+struct SchemaOptions {
+    /// Load this schema dump instead of the connection's.
+    #[arg(long, value_name = "PATH")]
+    schema_path: Option<String>,
+    /// Load the schema dump without running any migrations.
+    #[arg(long)]
+    schema_only: bool,
+}
+
+impl SchemaOptions {
+    /// The dump to load into a new database: `--schema-path` from disk, or the connection's.
+    fn dump(&self, dumps: &SchemaDumps, connection: &str) -> Result<Option<SchemaFile>> {
+        let base_path = &crate::config().app.base_path;
+        match &self.schema_path {
+            Some(path) => SchemaFile::read(&base_path.join(path)),
+            None => dumps.for_connection(connection, base_path),
+        }
     }
 }
 
@@ -251,9 +285,13 @@ impl Status {
         self,
         manager: Inject<DatabaseManager>,
         migrations: Inject<Migrations>,
+        dumps: Inject<SchemaDumps>,
         console: &mut Console,
     ) -> Result<()> {
         let migrator = migrator(&manager, self.database.as_deref(), &migrations)?;
+        let squashing = dumps
+            .for_connection(migrator.connection.name(), &crate::config().app.base_path)?
+            .is_some();
         let ran = migrator.ran().await?;
         let latest = ran.iter().map(|ran| ran.name.as_str()).max();
 
@@ -269,16 +307,27 @@ impl Status {
                 (name, (String::new(), status))
             })
             .collect();
+        // With a schema dump, a recorded migration without a file is one the dump squashed.
+        let mut squashed = 0;
         for ran in &ran {
             let status = match rows.contains_key(ran.name.as_str()) {
                 true => "ran",
+                false if squashing => {
+                    squashed += 1;
+                    continue;
+                }
                 false => "ran, not registered",
             };
             rows.insert(&ran.name, (ran.batch.to_string(), status));
         }
+        let squashed = match squashed {
+            0 => None,
+            1 => Some("1 migration is squashed into the schema dump.".to_owned()),
+            count => Some(format!("{count} migrations are squashed into the schema dump.")),
+        };
 
         if rows.is_empty() {
-            console.info("No migrations found.");
+            console.info(squashed.as_deref().unwrap_or("No migrations found."));
             return Ok(());
         }
         let colors = console.stdout_colors();
@@ -293,8 +342,78 @@ impl Status {
                 ]
             }),
         );
+        if let Some(squashed) = squashed {
+            console.info(squashed);
+        }
         Ok(())
     }
+}
+
+/// Dump the given database schema.
+#[derive(clap::Parser)]
+#[command(name = "schema:dump")]
+struct Dump {
+    /// The database connection to use.
+    #[arg(long, value_name = "CONNECTION")]
+    database: Option<String>,
+    /// The path where the schema dump file should be stored.
+    #[arg(long, value_name = "PATH")]
+    path: Option<String>,
+    /// Delete all existing migration files.
+    #[arg(long)]
+    prune: bool,
+    /// Dump the schema without the migration data.
+    #[arg(long)]
+    without_migration_data: bool,
+}
+
+#[crate::console::command]
+impl Dump {
+    async fn handle(self, manager: Inject<DatabaseManager>, console: &mut Console) -> Result<()> {
+        let connection = match self.database.as_deref() {
+            Some(name) => manager.connection(name)?,
+            None => manager.default_connection()?,
+        };
+        let base_path = &crate::config().app.base_path;
+        let path = match &self.path {
+            Some(path) => base_path.join(path),
+            None => base_path.join(format!("database/schema/{}-schema.sql", connection.name())),
+        };
+        schema_dump::dump(&connection, &path, !self.without_migration_data).await?;
+
+        if !self.prune {
+            console.success("Database schema dumped successfully.");
+            return Ok(());
+        }
+        prune(&base_path.join("database/migrations"))?;
+        console.success("Database schema dumped and pruned successfully.");
+        Ok(())
+    }
+}
+
+/// Delete the migrations that `migrations!` compiles from the directory, its top-level `.rs`
+/// files, and keep the directory in Git with a `.gitkeep` file.
+fn prune(directory: &std::path::Path) -> Result<()> {
+    use crate::ErrorContext as _;
+
+    let failed = || format!("failed to prune `{}`", directory.display());
+    if directory.is_dir() {
+        for entry in fs::read_dir(directory).with_context(failed)? {
+            let path = entry.with_context(failed)?.path();
+            let hidden = path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with('.'));
+            if path.is_file() && !hidden && path.extension().is_some_and(|extension| extension == "rs") {
+                fs::remove_file(&path).with_context(failed)?;
+            }
+        }
+    }
+    fs::create_dir_all(directory).with_context(failed)?;
+    let gitkeep = directory.join(".gitkeep");
+    if !gitkeep.exists() {
+        fs::write(gitkeep, "").with_context(failed)?;
+    }
+    Ok(())
 }
 
 /// Offer to create the connection's database when it doesn't exist, as on a new machine. `--force`
@@ -342,7 +461,26 @@ async fn create_missing_database(_: &DatabaseManager, _: &Migrator<'_>, _: bool,
     Ok(true)
 }
 
-async fn migrate(migrator: &Migrator<'_>, console: &mut Console) -> Result<()> {
+/// Load the schema dump into a database no migration has run on, then run the pending migrations
+/// unless `--schema-only` says not to.
+async fn migrate(
+    migrator: &Migrator<'_>,
+    schema: &SchemaOptions,
+    dumps: &SchemaDumps,
+    console: &mut Console,
+) -> Result<()> {
+    if let Some(dump) = schema.dump(dumps, migrator.connection.name())?
+        && !migrator.has_run().await?
+    {
+        let path = dump.display_path(&crate::config().app.base_path);
+        console.info("Loading stored database schemas.");
+        console.step(format!("Loading `{path}`..."));
+        migrator.load_schema(&dump).await?;
+    }
+    if schema.schema_only {
+        return Ok(());
+    }
+
     let ran = migrator
         .migrate(|name| console.step(format!("Migrating `{name}`...")))
         .await?;

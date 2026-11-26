@@ -15,7 +15,7 @@ name = "laravel"
 doc = false
 
 [features]
-database = ["dep:async-stream", "dep:sqlx", "dep:sqlx-core", "dep:fake", "laravel_core/database"]
+database = ["dep:async-stream", "dep:sqlx", "dep:sqlx-core", "dep:fake", "dep:regex", "dep:tempfile", "laravel_core/database"]
 database-mysql = ["database", "dep:time", "sqlx/mysql", "laravel_core/database-mysql"]
 database-postgres = ["database", "dep:time", "sqlx/postgres", "laravel_core/database-postgres"]
 database-sqlite = ["database", "sqlx/sqlite", "laravel_core/database-sqlite"]
@@ -37,11 +37,13 @@ http.workspace = true
 inventory.workspace = true
 jiff.workspace = true
 percent-encoding.workspace = true
+regex = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 serde_urlencoded.workspace = true
 sqlx = { workspace = true, optional = true }
 sqlx-core = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 time = { workspace = true, optional = true }
 tokio.workspace = true
