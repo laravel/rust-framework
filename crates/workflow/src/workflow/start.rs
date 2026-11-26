@@ -179,8 +179,12 @@ impl<W: Workflow, S> PendingStart<W, S> {
         let mut rows = ModelRows::new();
         let input = crate::queue::store_queueable("workflow", W::NAME, &self.workflow, &mut rows)?;
         let id = RunId::generate();
-        if Fakes::of(&context).record(W::NAME, &input, rows, &connection, &queue) {
-            return Ok(Started::New(id));
+        if let Some(recording) = Fakes::of(&context).active() {
+            return start_after_commit(id, async move {
+                recording.record(W::NAME, input, rows, connection, queue);
+                Ok(None)
+            })
+            .await;
         }
 
         let created_at = advance::now();
@@ -202,24 +206,30 @@ impl<W: Workflow, S> PendingStart<W, S> {
             purge: self.purge,
         };
         let store = Manager::of(context.services()).store()?;
-        let start = move || async move {
+        start_after_commit(id, async move {
             let (connection, queue) = (run.connection.clone(), run.queue.clone());
             if let Some(existing) = store.create(run).await? {
-                return Ok(Started::Existing(existing));
+                return Ok(Some(existing));
             }
             advance::schedule(id, W::NAME, &connection, &queue, Some(wake_at)).await?;
 
-            Ok(Started::New(id))
-        };
-
-        #[cfg(feature = "database")]
-        if crate::db::callbacks::current().is_some() {
-            crate::db::after_commit(move || async move { start().await.map(drop) }).await?;
-            return Ok(Started::Pending(id));
-        }
-
-        start().await
+            Ok(None)
+        })
+        .await
     }
+}
+
+async fn start_after_commit(
+    id: RunId,
+    start: impl Future<Output = Result<Option<RunId>>> + Send + 'static,
+) -> Result<Started> {
+    #[cfg(feature = "database")]
+    if crate::db::callbacks::current().is_some() {
+        crate::db::after_commit(move || async move { start.await.map(drop) }).await?;
+        return Ok(Started::Pending(id));
+    }
+
+    Ok(start.await?.map_or(Started::New(id), Started::Existing))
 }
 
 impl<W: Workflow> IntoFuture for PendingStart<W> {

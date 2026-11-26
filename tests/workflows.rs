@@ -1428,6 +1428,33 @@ mod database {
     }
 
     #[tokio::test]
+    async fn a_workflow_fake_records_only_committed_starts() {
+        let app = application("sqlite::memory:".into()).await;
+        app.scope(async || {
+            let fake = workflow::fake();
+            let rolled_back: laravel::Result<()> = db::transaction(async |_| {
+                Onboard { user_id: 1 }.start().await?;
+                Err(laravel::abort_with(409, "Roll back"))
+            })
+            .await;
+            assert!(rolled_back.is_err());
+            fake.assert_nothing_started();
+
+            db::transaction(async |_| {
+                let started = Onboard { user_id: 2 }.start().unique("onboard.2").await?;
+                assert_eq!(started, workflow::Started::Pending(started.id()));
+                fake.assert_nothing_started();
+                Ok(())
+            })
+            .await
+            .unwrap();
+            fake.assert_started_times::<Onboard>(1)
+                .assert_started_where::<Onboard>(|run| run.user_id == 2);
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn sqlite_keeps_runs() {
         let directory = crate::support::TempDir::new("workflows");
         let url = format!("sqlite://{}?mode=rwc", directory.join("workflows.sqlite").display());
