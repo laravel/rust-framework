@@ -266,22 +266,37 @@ async fn presence_uses_trusted_identity_and_preserves_body_extensions_and_sessio
 }
 
 #[tokio::test]
-async fn log_and_discard_connections_do_not_issue_subscription_grants() {
+async fn log_and_discard_connections_run_callbacks_and_answer_without_a_signature() {
     for driver in ["log", "discard"] {
         let app = Application::configure()
             .replace_env(Env::from_iter([("BROADCAST_CONNECTION", driver)]))
             .with_routing(|routing, _| {
                 routing.routes(|routes| {
                     let mut channels = Channels::default();
-                    channels.private("orders.{order}", || async { Ok(true) });
-                    channels.presence("rooms.{room}", || async {
-                        Ok(Some(Member::new("trusted", json!({"name": "Taylor"}))?))
+                    channels.private(
+                        "orders.{order}",
+                        |Params(order): Params<u64>| async move { order == 42 },
+                    );
+                    channels.presence("rooms.{room}", |Params(room): Params<u64>| async move {
+                        (room == 9)
+                            .then(|| Member::new("trusted", json!({"name": "Taylor"})))
+                            .transpose()
                     });
                     routes.post("/broadcasting/auth", channels);
                 });
             })
             .create();
-        for channel in ["private-orders.42", "presence-rooms.9"] {
+        app.post("/broadcasting/auth")
+            .json(json!({"socket_id": "13.27", "channel_name": "private-orders.42"}))
+            .await
+            .assert_ok()
+            .assert_exact_json(json!({}));
+        app.post("/broadcasting/auth")
+            .json(json!({"socket_id": "13.27", "channel_name": "presence-rooms.9"}))
+            .await
+            .assert_ok()
+            .assert_exact_json(json!({"channel_data": r#"{"user_id":"trusted","user_info":{"name":"Taylor"}}"#}));
+        for channel in ["private-orders.43", "presence-rooms.10", "private-unregistered"] {
             app.post("/broadcasting/auth")
                 .json(json!({"socket_id": "13.27", "channel_name": channel}))
                 .await

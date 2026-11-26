@@ -95,6 +95,10 @@ struct Route {
 /// client submits can't change the response. Authorization requests keep the session's flash
 /// data for the next page.
 ///
+/// A `log` or `discard` connection has no credentials to sign with. The endpoint still runs the
+/// handlers, and answers an authorized subscription with `{}`, or with only `channel_data` for a
+/// presence channel.
+///
 /// ```
 /// use laravel::{broadcast::Channels, routing::Params};
 ///
@@ -268,8 +272,8 @@ impl Channels {
             .connection(connection)
             .map_err(|error| crate::error::fail(error))?
         {
-            ConnectionConfig::Reverb(settings) => settings,
-            ConnectionConfig::Log | ConnectionConfig::Discard => return Err(crate::abort(403)),
+            ConnectionConfig::Reverb(settings) => Some(settings),
+            ConnectionConfig::Log | ConnectionConfig::Discard => None,
             _ => unreachable!("every broadcast connection the configuration defines is handled above"),
         };
         let socket = socket.to_owned();
@@ -291,7 +295,14 @@ impl Channels {
                 }))
             })
             .transpose()?;
-        let response = super::grant(settings, &socket, &wire, channel_data);
+        // Log and discard connections have no server to sign for, so their grant carries no `auth`.
+        let response = match settings {
+            Some(settings) => super::grant(settings, &socket, &wire, channel_data),
+            None => match channel_data {
+                Some(data) => json!({ "channel_data": data }),
+                None => json!({}),
+            },
+        };
         Ok(axum::Json(response).into_response())
     }
 }
