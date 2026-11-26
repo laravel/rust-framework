@@ -66,7 +66,7 @@ The `text` format writes one human-readable line per message, making it easy to 
 LOG_FORMAT=json
 ```
 
-Each JSON log entry is written on a single line. It starts with the entry's `time` in UTC, its `level` (`trace`, `debug`, `info`, `warning`, or `error`), its `message`, and its `target`, the module that logged it. The request, command, scheduled task, tick, or job that wrote the entry follows as an object of its own, such as `request` or `job`, so log aggregators can query paths like `request.path` or `job.queue`. The entry's own fields are under `fields`, and the [context values](#adding-context) you add are under `context`. This example is formatted across multiple lines for readability:
+Each JSON log entry is written on a single line. It starts with the entry's `time` in UTC, its `level` (`trace`, `debug`, `info`, `warning`, or `error`), its `message`, and its `target`, the module that logged it. The request, command, scheduled task, tick, job, or workflow that wrote the entry follows as an object of its own, such as `request` or `job`, so log aggregators can query paths like `request.path`, `job.queue`, or `workflow.step`. The entry's own fields are under `fields`, and the [context values](#adding-context) you add are under `context`. This example is formatted across multiple lines for readability:
 
 ```json
 {
@@ -86,7 +86,7 @@ Each JSON log entry is written on a single line. It starts with the entry's `tim
 }
 ```
 
-A command, scheduled task, tick, or job names itself with `name`, such as `"job": {"name": "podcasts.process", "queue": "podcasts", …}`. On [Laravel Cloud](https://laravel.com/cloud), the `laravel-cloud-socket` channel sends these same lines to Cloud's Logs page, and a request's object also carries Cloud's request ID as `cloud_request_id`.
+A command, scheduled task, tick, job, or workflow names itself with `name`, such as `"job": {"name": "podcasts.process", "queue": "podcasts", …}` or `"workflow": {"name": "orders.fulfil", "run": "…", "step": "charge", "attempt": 1}`. On [Laravel Cloud](https://laravel.com/cloud), the `laravel-cloud-socket` channel sends these same lines to Cloud's Logs page, and a request's object also carries Cloud's request ID as `cloud_request_id`.
 
 <a name="channels"></a>
 ### Channels

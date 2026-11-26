@@ -79,7 +79,7 @@ pub async fn advance(id: RunId, replacements: HashMap<String, String>) -> Result
     advancing.restore_values(logged, hidden);
 
     let span = tracing::info_span!(
-        target: "laravel::workflow",
+        target: crate::foundation::telemetry::WORKFLOW_TARGET,
         "workflow",
         run = %id,
         workflow = %record.workflow,

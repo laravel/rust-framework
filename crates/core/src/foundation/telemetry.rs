@@ -22,6 +22,8 @@ pub const SCHEDULE_TARGET: &str = "laravel::schedule";
 
 pub const QUEUE_TARGET: &str = "laravel::queue";
 
+pub const WORKFLOW_TARGET: &str = "laravel::workflow";
+
 pub const DB_TARGET: &str = "laravel::db";
 
 pub const CACHE_TARGET: &str = "laravel::cache";

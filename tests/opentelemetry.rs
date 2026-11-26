@@ -267,7 +267,7 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     assert_eq!(reserved.status, Status::Unset);
     let attributes = attributes_of(reserved);
     assert_eq!(attributes["step"], Value::from("reserve stock"));
-    assert_eq!(attributes["try"], Value::I64(1));
+    assert_eq!(attributes["attempt"], Value::I64(1));
     assert_eq!(attributes["run"], attributes_of(workflow)["run"]);
     assert!(matches!(
         find(&spans, "step notify warehouse").status,

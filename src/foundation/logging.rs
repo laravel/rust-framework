@@ -20,7 +20,7 @@ use tracing_subscriber::{Layer, Registry};
 use super::Application;
 use super::telemetry::{
     CACHE_TARGET, COMMAND_TARGET, DB_TARGET, MAIL_TARGET, QUEUE_TARGET, REDIS_TARGET, REQUEST_TARGET, SCHEDULE_TARGET,
-    SMS_TARGET, TICK_TARGET, UNTRACED_TARGET,
+    SMS_TARGET, TICK_TARGET, UNTRACED_TARGET, WORKFLOW_TARGET,
 };
 use crate::config::app::Environment;
 use crate::config::logging::{Destination, LogChannel, LogFormat, Logging};
@@ -284,18 +284,14 @@ fn channel_layer(
     ansi: bool,
     env: &Environment,
 ) -> BoxedLayer {
-    // Retain the request, command, job, and task spans at every channel level so warning-only channels keep their fields...
+    // Retain work spans at every channel level so warning-only channels keep their fields...
     let filter = channel
         .level
         .as_ref()
         .unwrap_or(&config.level)
         .filter()
         .or(filter_fn(|metadata| {
-            metadata.is_span()
-                && matches!(
-                    metadata.target(),
-                    REQUEST_TARGET | TICK_TARGET | COMMAND_TARGET | SCHEDULE_TARGET | QUEUE_TARGET
-                )
+            metadata.is_span() && work_span(metadata).is_some()
         }))
         .and(filter_fn(|metadata| !is_operation_span(metadata)));
     let layer = tracing_subscriber::fmt::layer().with_writer(writer);
@@ -506,22 +502,82 @@ impl<'writer> FormatFields<'writer> for JsonChannelFields {
 ///
 /// The level is `trace`, `debug`, `info`, `warning`, or `error`. A reported error's type, location,
 /// and causes are its `error`. Each span of the work the event belongs to, a `request`, `command`,
-/// `job`, `scheduled_task`, or `tick`, is an object of its own, which gives the work's name as
-/// `name`, and a request's object has its `Cloud-Request-ID` header as `cloud_request_id`. The
-/// event's other spans are in `spans`, by name. The event's own fields are its `fields`, and the
-/// [context's values](crate::context::add) are its `context`. Empty objects are left out.
+/// `job`, `scheduled_task`, `tick`, or `workflow` (with any active `step` folded in), is an object
+/// of its own, which gives the work's name as `name`, and a request's object has its
+/// `Cloud-Request-ID` header as `cloud_request_id`. The event's other spans are in `spans`, by
+/// name. The event's own fields are its `fields`, and the [context's values](crate::context::add)
+/// are its `context`. Empty objects are left out.
 struct JsonLine {
     skip_console_errors: bool,
 }
 
-/// The spans of the work an event belongs to: target, span name, and the field that names the work.
-const WORK: [(&str, &str, Option<&str>); 5] = [
-    (REQUEST_TARGET, "request", None),
-    (COMMAND_TARGET, "command", Some("command")),
-    (QUEUE_TARGET, "job", Some("job")),
-    (SCHEDULE_TARGET, "scheduled_task", Some("task")),
-    (TICK_TARGET, "tick", Some("tick")),
+/// How a framework work span maps onto a top-level JSON object.
+struct WorkSpan {
+    target: &'static str,
+    span: &'static str,
+    object: &'static str,
+    name_field: Option<&'static str>,
+    omit: &'static [&'static str],
+}
+
+/// Framework work spans, shared between `channel_layer`'s span-retention filter and `JsonLine`.
+const WORK_SPANS: &[WorkSpan] = &[
+    WorkSpan {
+        target: REQUEST_TARGET,
+        span: "request",
+        object: "request",
+        name_field: None,
+        omit: &[],
+    },
+    WorkSpan {
+        target: COMMAND_TARGET,
+        span: "command",
+        object: "command",
+        name_field: Some("command"),
+        omit: &[],
+    },
+    WorkSpan {
+        target: QUEUE_TARGET,
+        span: "job",
+        object: "job",
+        name_field: Some("job"),
+        omit: &[],
+    },
+    WorkSpan {
+        target: SCHEDULE_TARGET,
+        span: "scheduled_task",
+        object: "scheduled_task",
+        name_field: Some("task"),
+        omit: &[],
+    },
+    WorkSpan {
+        target: TICK_TARGET,
+        span: "tick",
+        object: "tick",
+        name_field: Some("tick"),
+        omit: &[],
+    },
+    WorkSpan {
+        target: WORKFLOW_TARGET,
+        span: "workflow",
+        object: "workflow",
+        name_field: Some("workflow"),
+        omit: &[],
+    },
+    WorkSpan {
+        target: WORKFLOW_TARGET,
+        span: "step",
+        object: "workflow",
+        name_field: None,
+        omit: &["run", "workflow"],
+    },
 ];
+
+fn work_span(metadata: &Metadata<'_>) -> Option<&'static WorkSpan> {
+    WORK_SPANS
+        .iter()
+        .find(|work| work.target == metadata.target() && work.span == metadata.name())
+}
 
 impl<S, N> FormatEvent<S, N> for JsonLine
 where
@@ -585,21 +641,26 @@ where
                 .get::<FormattedFields<N>>()
                 .and_then(|fields| serde_json::from_str::<Map<String, Value>>(fields).ok())
                 .unwrap_or_default();
-            let target = span.metadata().target();
-            let name = span.name();
-            let Some((_, _, names)) = WORK
-                .iter()
-                .find(|(work_target, work, _)| *work_target == target && *work == name)
-            else {
-                spans.insert(name.to_owned(), Value::Object(span_fields));
+            let Some(spec) = work_span(span.metadata()) else {
+                spans.insert(span.name().to_owned(), Value::Object(span_fields));
                 continue;
             };
 
+            for field in spec.omit {
+                span_fields.shift_remove(*field);
+            }
+            if spec.object != spec.span
+                && let Some(Value::Object(parent)) = line.get_mut(spec.object)
+            {
+                parent.extend(span_fields);
+                continue;
+            }
+
             let mut work = Map::new();
-            if let Some(value) = names.and_then(|field| span_fields.shift_remove(field)) {
+            if let Some(value) = spec.name_field.and_then(|field| span_fields.shift_remove(field)) {
                 work.insert("name".into(), value);
             }
-            if name == "request"
+            if spec.object == "request"
                 && let Some(id) = cloud_request_id
             {
                 if let Some(request_id) = span_fields.shift_remove("id") {
@@ -608,7 +669,7 @@ where
                 work.insert("cloud_request_id".into(), id.into());
             }
             work.extend(span_fields);
-            line.insert(name.to_owned(), work.into());
+            line.insert(spec.object.to_owned(), work.into());
         }
         if !spans.is_empty() {
             line.insert("spans".into(), spans.into());
@@ -846,6 +907,26 @@ mod tests {
                 .entered();
                 tracing::warn!("the podcast timed out");
             }
+            {
+                let _workflow = tracing::info_span!(
+                    target: WORKFLOW_TARGET,
+                    "workflow",
+                    run = "run-1",
+                    workflow = "orders.fulfil",
+                )
+                .entered();
+                tracing::warn!("advancing failed");
+                let _step = tracing::info_span!(
+                    target: WORKFLOW_TARGET,
+                    "step",
+                    run = "run-1",
+                    workflow = "orders.fulfil",
+                    step = "charge",
+                    attempt = 2,
+                )
+                .entered();
+                tracing::warn!("step failed");
+            }
         });
         drop(guard);
 
@@ -855,7 +936,7 @@ mod tests {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
 
-        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines.len(), 5, "{lines:?}");
         assert_eq!(lines[0]["message"], "the card was declined");
         assert_eq!(lines[0]["level"], "warning");
         assert_eq!(lines[0]["request"]["id"], "abc");
@@ -871,6 +952,25 @@ mod tests {
                 "attempt": 2,
             })
         );
+        assert_eq!(lines[3]["message"], "advancing failed");
+        assert_eq!(
+            lines[3]["workflow"],
+            serde_json::json!({
+                "name": "orders.fulfil",
+                "run": "run-1",
+            })
+        );
+        assert_eq!(lines[4]["message"], "step failed");
+        assert_eq!(
+            lines[4]["workflow"],
+            serde_json::json!({
+                "name": "orders.fulfil",
+                "run": "run-1",
+                "step": "charge",
+                "attempt": 2,
+            })
+        );
+        assert!(lines[4].get("spans").is_none(), "{:?}", lines[4]);
     }
 
     #[test]

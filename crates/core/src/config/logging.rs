@@ -8,6 +8,7 @@
 //! - A `command` span, with the command's name.
 //! - A `scheduled_task` span, with the task's description.
 //! - A `job` span, with the job's ID, name, connection, queue, and attempt.
+//! - A `workflow` span, with the workflow's name, run ID, and active step and attempt.
 //!
 //! In the `json` format, each line is one JSON object:
 //!

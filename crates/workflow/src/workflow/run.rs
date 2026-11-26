@@ -627,11 +627,11 @@ where
                     None => later(now(), backoff_after(&backoff, tries)),
                 };
                 tracing::warn!(
-                    target: "laravel::workflow",
+                    target: crate::foundation::telemetry::WORKFLOW_TARGET,
                     run = %run.id,
                     workflow = run.workflow,
                     step = %name,
-                    r#try = tries,
+                    attempt = tries,
                     error = %message,
                     "A workflow step failed, and will be tried again",
                 );
@@ -663,12 +663,12 @@ where
     W: IntoFuture<Output = Result<T>>,
 {
     let span = tracing::info_span!(
-        target: "laravel::workflow",
+        target: crate::foundation::telemetry::WORKFLOW_TARGET,
         "step",
         run = %run.id,
         workflow = run.workflow,
         step = %name,
-        r#try = i64::from(tries),
+        attempt = i64::from(tries),
         otel.name = %format_args!("step {name}"),
         otel.status_code = tracing::field::Empty,
     );
