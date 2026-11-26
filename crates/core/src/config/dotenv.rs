@@ -26,10 +26,15 @@ fn invalid_line(contents: &str, text: &str) -> String {
     let start = contents[..at].rfind('\n').map_or(0, |newline| newline + 1);
     let number = contents[..start].matches('\n').count() + 1;
     let line = contents[start..].lines().next().unwrap_or_default().trim_start();
-    let name = line.strip_prefix("export ").unwrap_or(line);
-    let name = name.split_once('=').map_or(name, |(name, _)| name).trim();
+    let name = line.find('=').and_then(|equals| {
+        let assignment = &line[..=equals];
+        dotenvy::from_read_iter(assignment.as_bytes()).next()?.ok()
+    });
 
-    format!("line {number} (`{name}`) is invalid")
+    match name {
+        Some((name, _)) => format!("line {number} (`{name}`) is invalid"),
+        None => format!("line {number} is invalid"),
+    }
 }
 
 pub fn value<'a>(vars: &'a [(String, String)], key: &str) -> Option<&'a str> {
@@ -114,6 +119,13 @@ mod tests {
 
             assert!(message.contains(expected), "{message}");
             assert!(!message.contains("secret"), "{message}");
+        }
+    }
+
+    #[test]
+    fn malformed_assignments_do_not_print_the_line_as_a_variable_name() {
+        for line in ["MAIL_PASSWORD sesame", "MAIL_PASSWORD sesame=tail"] {
+            assert_eq!(parse(line).unwrap_err(), "line 1 is invalid");
         }
     }
 

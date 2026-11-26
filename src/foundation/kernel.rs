@@ -95,23 +95,28 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
 
     let is_reload_stream = kernel.app.config.app.debug && method == Method::GET && path == crate::view::reload::PATH;
 
-    let mut response = if is_health_check {
-        health(&kernel.app).instrument(span.clone()).await
+    let response = if is_health_check {
+        Some(health(&kernel.app).instrument(span.clone()).await)
     } else if is_reload_stream {
-        crate::view::reload::stream(&context)
+        Some(crate::view::reload::stream(&context))
     } else {
         let cut_off = context.cutting_off();
         let handled = context.clone().scope(next.run(request)).instrument(span.clone());
 
         tokio::select! {
-            response = handled => response,
-            () = cut_off => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                [(header::CONNECTION, "close")],
-                "The server stopped before the request finished.",
-            )
-                .into_response(),
+            biased;
+            () = cut_off => None,
+            response = handled => Some(response),
         }
+    };
+    let mut response = match response {
+        Some(response) => response.map(|body| InContext::wrap(body, context.clone(), span.clone())),
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::CONNECTION, "close")],
+            "The server stopped before the request finished.",
+        )
+            .into_response(),
     };
 
     if let Ok(value) = HeaderValue::try_from(id.as_str()) {
@@ -150,7 +155,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
         }
     });
 
-    response.map(|body| InContext::wrap(body, context, span.clone()))
+    response
 }
 
 #[derive(Debug, Clone, Default)]
@@ -362,23 +367,30 @@ mod tests {
         let handled = tokio::time::timeout(Duration::from_secs(5), app.get("/api/held"));
         let (response, ()) = tokio::join!(handled, cut_off);
 
-        response.expect("the request is cut off").assert_status(503);
+        response
+            .expect("the request is cut off")
+            .assert_status(503)
+            .assert_see("The server stopped before the request finished.");
     }
 
     #[tokio::test]
     async fn bodies_still_streaming_are_cut_off() {
         let app = app(&Arc::default());
-        let response = tower::ServiceExt::oneshot(app.clone().into_router(), get("/api/pending-body"))
+        let router = app.clone().into_router();
+        let pending = tower::ServiceExt::oneshot(router.clone(), get("/api/pending-body"))
             .await
             .unwrap();
+        let ready = tower::ServiceExt::oneshot(router, get("/api/lazy")).await.unwrap();
 
         app.cut_off_requests();
-        let body = tokio::time::timeout(
-            Duration::from_secs(5),
-            http_body_util::BodyExt::collect(response.into_body()),
-        )
-        .await;
+        for response in [pending, ready] {
+            let body = tokio::time::timeout(
+                Duration::from_secs(5),
+                http_body_util::BodyExt::collect(response.into_body()),
+            )
+            .await;
 
-        assert!(body.expect("the body is cut off").is_err());
+            assert!(body.expect("the body is cut off").is_err());
+        }
     }
 }

@@ -3,6 +3,7 @@ use std::task::{self, Poll};
 
 use axum_core::body::Body;
 use bytes::Bytes;
+use futures_util::FutureExt;
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use tracing::Span;
 
@@ -24,7 +25,7 @@ impl std::fmt::Debug for InContext {
 
 impl InContext {
     pub fn wrap(body: Body, context: Context, span: Span) -> Body {
-        let cut_off = Box::pin(context.cutting_off());
+        let cut_off = Box::pin(context.cutting_off().fuse());
 
         Body::new(Self {
             body,
@@ -45,27 +46,23 @@ impl HttpBody for InContext {
     ) -> Poll<Option<Result<Frame<Bytes>, axum_core::Error>>> {
         let this = self.get_mut();
 
-        let frame = {
-            let _entered = this.span.enter();
-            this.context.clone().sync_scope(|| {
-                let polled = crate::exceptions::panic::catch_unwind_sync(|| Pin::new(&mut this.body).poll_frame(cx));
+        let _entered = this.span.enter();
+        this.context.clone().sync_scope(|| {
+            if this.cut_off.as_mut().poll(cx).is_ready() {
+                this.body = Body::empty();
+                return Poll::Ready(Some(Err(axum_core::Error::new(
+                    "the server stopped before the response was sent",
+                ))));
+            }
 
-                polled.unwrap_or_else(|panicked| {
-                    this.body = Body::empty();
-                    this.context.report(crate::exceptions::panic::into_error(&*panicked));
+            let polled = crate::exceptions::panic::catch_unwind_sync(|| Pin::new(&mut this.body).poll_frame(cx));
+            polled.unwrap_or_else(|panicked| {
+                this.body = Body::empty();
+                this.context.report(crate::exceptions::panic::into_error(&*panicked));
 
-                    Poll::Ready(Some(Err(axum_core::Error::new("the response's body panicked"))))
-                })
+                Poll::Ready(Some(Err(axum_core::Error::new("the response's body panicked"))))
             })
-        };
-
-        if frame.is_pending() && this.cut_off.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(Some(Err(axum_core::Error::new(
-                "the server stopped before the response was sent",
-            ))));
-        }
-
-        frame
+        })
     }
 
     fn is_end_stream(&self) -> bool {
