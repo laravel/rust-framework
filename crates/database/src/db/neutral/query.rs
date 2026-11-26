@@ -225,6 +225,10 @@ impl<'c> AnyQuery<'c> {
         dispatch!(self, AnyQuery, query => query.select().await.map(|rows| rows.into_iter().map(Into::into).collect()), error => Err(error))
     }
 
+    pub(crate) async fn column_names(self) -> Result<Vec<String>> {
+        dispatch!(self, AnyQuery, query => query.column_names().await, error => Err(error))
+    }
+
     /// Run the query as a read and return its first row, or `None` when it returns no rows.
     ///
     /// # Errors

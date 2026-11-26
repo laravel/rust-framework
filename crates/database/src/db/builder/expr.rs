@@ -1903,6 +1903,17 @@ impl From<Raw> for Order {
 #[derive(Clone, Debug)]
 pub struct Source(pub(crate) SourceKind);
 
+impl Source {
+    pub(super) fn qualifier(&self) -> Option<String> {
+        match &self.0 {
+            SourceKind::Table { alias: Some(alias), .. } | SourceKind::Subquery { alias, .. } => Some(alias.clone()),
+            SourceKind::Table { name, .. } => Some(name.to_string()),
+            SourceKind::Union { queries, .. } => Some(union_alias(queries).to_owned()),
+            SourceKind::Raw(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum SourceKind {
     Table {

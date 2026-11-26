@@ -354,6 +354,19 @@ where
             .await
     }
 
+    pub(crate) async fn column_names(self) -> Result<Vec<String>> {
+        self.run(Access::Read, |connection, query| {
+            Box::pin(async move {
+                let statement = connection.prepare(query.sql()).await?;
+                Ok(sqlx::Statement::columns(&statement)
+                    .iter()
+                    .map(|column| column.name().to_owned())
+                    .collect())
+            })
+        })
+        .await
+    }
+
     /// Run the query as a read and return its first row, or `None` when it returns no rows.
     ///
     /// # Errors
