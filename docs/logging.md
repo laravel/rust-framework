@@ -66,23 +66,27 @@ The `text` format writes one human-readable line per message, making it easy to 
 LOG_FORMAT=json
 ```
 
-Each JSON log entry is written on a single line with the message and structured fields at the top level, while metadata from the active request, command, scheduled task, or job is nested under its own object (such as `request` or `job`) so log aggregators can query paths like `request.path` or `job.queue` (formatted across multiple lines below for readability):
+Each JSON log entry is written on a single line. It starts with the entry's `time` in UTC, its `level` (`trace`, `debug`, `info`, `warning`, or `error`), its `message`, and its `target`, the module that logged it. The request, command, scheduled task, tick, or job that wrote the entry follows as an object of its own, such as `request` or `job`, so log aggregators can query paths like `request.path` or `job.queue`. The entry's own fields are under `fields`, and the [context values](#adding-context) you add are under `context`. This example is formatted across multiple lines for readability:
 
 ```json
 {
-    "timestamp": "2026-11-25T15:02:58.476885Z",
-    "level": "INFO",
-    "target": "app::orders",
+    "time": "2026-11-25T15:02:58.476885Z",
+    "level": "info",
     "message": "Order shipped",
-    "order.id": 42,
+    "target": "app::orders",
     "request": {
         "id": "4bf92f…",
         "method": "POST",
         "path": "/orders/42/ship",
         "route": "/orders/{order}/ship"
+    },
+    "fields": {
+        "order.id": 42
     }
 }
 ```
+
+A command, scheduled task, tick, or job names itself with `name`, such as `"job": {"name": "podcasts.process", "queue": "podcasts", …}`. On [Laravel Cloud](https://laravel.com/cloud), the `laravel-cloud-socket` channel sends these same lines to Cloud's Logs page, and a request's object also carries Cloud's request ID as `cloud_request_id`.
 
 <a name="channels"></a>
 ### Channels
@@ -169,7 +173,7 @@ pub async fn publish(
 }
 ```
 
-In `text` format, the fields appear after the message. In `json` format, each field becomes a JSON key so your log aggregator can search for every event related to post `42`:
+In `text` format, the fields appear after the message. In `json` format, each field becomes a key of the entry's `fields` object so your log aggregator can search for every event related to post `42`:
 
 ```text
 INFO request{id=4bf92f… method=POST path=/posts/42/publish route=/posts/{post}/publish}: app::http::handlers::posts: Post published post.id=42 user.id=7
@@ -235,6 +239,12 @@ The [error handler](errors.md) logs every `5xx` server failure at the `error` le
 ```text
 ERROR request{id=… method=GET path=/reports}: laravel::exceptions: No such file or directory (os error 2) type="core::io::error::Error" location=src/http/handlers/reports.rs:42:31
 ERROR request{id=… method=GET path=/reports}: laravel::exceptions: panic at src/http/handlers/reports.rs:42:9: the disk is full type="laravel::exceptions::panic::Panic"
+```
+
+In `json` format, the error's type, location, and causes are under the entry's `error` object instead of its `fields`:
+
+```json
+{"time": "2026-11-25T15:02:58.476885Z", "level": "error", "message": "the report couldn't be read", "target": "laravel::exceptions", "error": {"type": "core::io::error::Error", "location": "src/http/handlers/reports.rs:42:31", "causes": ["No such file or directory (os error 2)"]}, "request": {"id": "4bf92f…", "method": "GET", "path": "/reports", "route": "/reports"}}
 ```
 
 The error handler only logs `5xx` failures. Client errors such as `404` or failed validation are expected outcomes and don't produce `error` log entries. To exclude a specific server error from your logs as well, [ignore its type](errors.md#ignoring-errors-by-type).

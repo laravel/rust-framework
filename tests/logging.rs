@@ -469,7 +469,7 @@ fn local_request_lines_are_concise_without_changing_other_logs() {
             assert_eq!(request["request"]["method"], "GET");
             assert_eq!(request["request"]["path"], "/users/7");
             assert_eq!(request["request"]["route"], "/users/{user}");
-            assert!(request["duration_ms"].is_number());
+            assert!(request["fields"]["duration_ms"].is_number());
 
             let request = file.lines().find(|line| line.contains("GET /users/7 200 ")).unwrap();
             assert!(request.contains("laravel::request:"), "{request}");
@@ -667,9 +667,13 @@ fn command_errors_are_reported_without_duplicate_console_logs() {
             let report: Value = output
                 .lines()
                 .map(|line| serde_json::from_str::<Value>(line).unwrap())
-                .find(|line| line["target"] == "laravel::exceptions" && line["causes"].is_array())
+                .find(|line| line["target"] == "laravel::exceptions" && line["error"]["causes"].is_array())
                 .unwrap_or_else(|| panic!("{output}"));
-            assert_eq!(report["causes"], serde_json::json!(["the disk is full"]), "{report}");
+            assert_eq!(
+                report["error"]["causes"],
+                serde_json::json!(["the disk is full"]),
+                "{report}"
+            );
         } else {
             let report = output
                 .lines()

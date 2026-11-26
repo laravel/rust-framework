@@ -12,7 +12,6 @@ use tracing_log::{AsLog, AsTrace, NormalizeEvent};
 use tracing_subscriber::field::{RecordFields, VisitOutput};
 use tracing_subscriber::filter::{FilterExt, filter_fn};
 use tracing_subscriber::fmt::format::{DefaultVisitor, JsonVisitor, Writer};
-use tracing_subscriber::fmt::time::{FormatTime, SystemTime};
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, FormattedFields};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
@@ -302,13 +301,11 @@ fn channel_layer(
     let layer = tracing_subscriber::fmt::layer().with_writer(writer);
     let local = env.is_local();
 
-    // Laravel Cloud reads the socket's lines as Laravel Classic's, whatever the format...
+    // Laravel Cloud reads JSON lines, whatever the format...
     if channel.destination == Destination::LaravelCloudSocket {
         return layer
             .fmt_fields(JsonChannelFields)
-            .event_format(MonologLine {
-                channel: env.to_string(),
-            })
+            .event_format(JsonLine)
             .with_filter(filter)
             .boxed();
     }
@@ -515,12 +512,31 @@ impl<'writer> FormatFields<'writer> for JsonChannelFields {
     }
 }
 
-/// Writes an event as one JSON object. The event's time, level, target, message, and fields are
-/// at the top level. The fields of each span the event is in sit under the span's name, such as
-/// `"request": {"id": .., "method": ..}`, and the [context's values](crate::context::add) under
-/// `context`. An event field wins over a span with the same name, and an inner span wins over an
-/// outer one.
+/// Writes an event as one JSON object, for the `json` format and Laravel Cloud's socket:
+///
+/// ```json
+/// {"time":"2026-11-26T01:34:45.210307Z","level":"error","message":"…","target":"laravel::exceptions",
+///  "error":{"type":"…","location":"src/routes/api.rs:10:13","causes":["…"]},
+///  "request":{"id":"…","cloud_request_id":"…","method":"GET","path":"/api/users","route":"/api/users"},
+///  "fields":{"order_id":7},"context":{"tenant":"acme"}}
+/// ```
+///
+/// The level is `trace`, `debug`, `info`, `warning`, or `error`. A reported error's type, location,
+/// and causes are its `error`. Each span of the work the event belongs to, a `request`, `command`,
+/// `job`, `scheduled_task`, or `tick`, is an object of its own, which gives the work's name as
+/// `name`, and a request's object has its `Cloud-Request-ID` header as `cloud_request_id`. The
+/// event's other spans are in `spans`, by name. The event's own fields are its `fields`, and the
+/// [context's values](crate::context::add) are its `context`. Empty objects are left out.
 struct JsonLine;
+
+/// The spans of the work an event belongs to, and the field of each that names the work.
+const WORK: [(&str, Option<&str>); 5] = [
+    ("request", None),
+    ("command", Some("command")),
+    ("job", Some("job")),
+    ("scheduled_task", Some("task")),
+    ("tick", Some("tick")),
+];
 
 impl<S, N> FormatEvent<S, N> for JsonLine
 where
@@ -528,90 +544,82 @@ where
     N: for<'writer> FormatFields<'writer> + 'static,
 {
     fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
-        let mut timestamp = String::new();
-        SystemTime.format_time(&mut Writer::new(&mut timestamp))?;
         let normalized = event.normalized_metadata();
         let metadata = normalized.as_ref().unwrap_or_else(|| event.metadata());
-
-        let mut line = Map::new();
-        line.insert("timestamp".into(), timestamp.into());
-        line.insert("level".into(), metadata.level().as_str().into());
-        line.insert("target".into(), metadata.target().into());
-        for (name, value) in event_fields(event) {
-            line.entry(name).or_insert(value);
-        }
-        for (name, fields) in span_fields(ctx) {
-            line.entry(name).or_insert(fields);
-        }
-        if let Some(context) = Context::current() {
-            let values = context.values();
-            if !values.logged.is_empty() {
-                line.entry("context").or_insert_with(|| values.logged.clone().into());
-            }
-        }
-
-        writeln!(writer, "{}", Value::Object(line))
-    }
-}
-
-/// Writes an event as Laravel Classic's Monolog channels do, for Laravel Cloud: the `message`,
-/// the event's other fields as its `context`, `level` and `level_name`, the application's
-/// environment as its `channel`, and `datetime`. The `extra` object holds the event's target, the
-/// fields of each span the event is in by the span's name, and the
-/// [context's values](crate::context::add). A request's line also has its `Cloud-Request-ID`
-/// header as `cloud_request_id`.
-struct MonologLine {
-    channel: String,
-}
-
-impl<S, N> FormatEvent<S, N> for MonologLine
-where
-    S: Subscriber + for<'span> LookupSpan<'span>,
-    N: for<'writer> FormatFields<'writer> + 'static,
-{
-    fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
-        let normalized = event.normalized_metadata();
-        let metadata = normalized.as_ref().unwrap_or_else(|| event.metadata());
-        let (level, level_name) = match *metadata.level() {
-            tracing::Level::TRACE | tracing::Level::DEBUG => (100, "DEBUG"),
-            tracing::Level::INFO => (200, "INFO"),
-            tracing::Level::WARN => (300, "WARNING"),
-            tracing::Level::ERROR => (400, "ERROR"),
+        let level = match *metadata.level() {
+            tracing::Level::TRACE => "trace",
+            tracing::Level::DEBUG => "debug",
+            tracing::Level::INFO => "info",
+            tracing::Level::WARN => "warning",
+            tracing::Level::ERROR => "error",
         };
 
         let mut fields = event_fields(event);
-        let message = fields.shift_remove("message").unwrap_or_default();
-        let mut extra = Map::new();
-        extra.insert("target".into(), metadata.target().into());
-        for (name, fields) in span_fields(ctx) {
-            extra.entry(name).or_insert(fields);
-        }
-        let context = Context::current();
-        if let Some(context) = &context {
-            for (key, value) in &context.values().logged {
-                extra.entry(key.clone()).or_insert_with(|| value.clone());
+        let message = fields
+            .shift_remove("message")
+            .unwrap_or_else(|| Value::String(String::new()));
+        let mut error = Map::new();
+        if metadata.target() == "laravel::exceptions" {
+            for key in ["type", "location", "causes"] {
+                if let Some(value) = fields.shift_remove(key) {
+                    error.insert(key.into(), value);
+                }
             }
         }
 
         let mut line = Map::new();
-        line.insert("message".into(), message);
-        line.insert("context".into(), fields.into());
-        line.insert("level".into(), level.into());
-        line.insert("level_name".into(), level_name.into());
-        line.insert("channel".into(), self.channel.clone().into());
         line.insert(
-            "datetime".into(),
+            "time".into(),
             jiff::Timestamp::now()
-                .strftime("%Y-%m-%dT%H:%M:%S%.6f+00:00")
+                .strftime("%Y-%m-%dT%H:%M:%S%.6fZ")
                 .to_string()
                 .into(),
         );
-        line.insert("extra".into(), extra.into());
-        if let Some(id) = context
+        line.insert("level".into(), level.into());
+        line.insert("message".into(), message);
+        line.insert("target".into(), metadata.target().into());
+        if !error.is_empty() {
+            line.insert("error".into(), error.into());
+        }
+
+        let context = Context::current();
+        let cloud_request_id = context
             .as_ref()
-            .and_then(|context| context.request()?.cloud_request_id())
-        {
-            line.insert("cloud_request_id".into(), id.into());
+            .and_then(|context| context.request()?.cloud_request_id());
+        let mut spans = Map::new();
+        for (name, span) in span_fields(ctx) {
+            let Some((_, names)) = WORK.iter().find(|(work, _)| *work == name) else {
+                spans.insert(name, span);
+                continue;
+            };
+            let Value::Object(span) = span else { continue };
+            let mut work = Map::new();
+            if let Some(value) = names.and_then(|names| span.get(names)) {
+                work.insert("name".into(), value.clone());
+            }
+            for (key, value) in span {
+                if Some(key.as_str()) == *names {
+                    continue;
+                }
+                let is_id = key == "id";
+                work.insert(key, value);
+                if let (true, "request", Some(id)) = (is_id, name.as_str(), cloud_request_id) {
+                    work.insert("cloud_request_id".into(), id.into());
+                }
+            }
+            line.insert(name, work.into());
+        }
+        if !spans.is_empty() {
+            line.insert("spans".into(), spans.into());
+        }
+        if !fields.is_empty() {
+            line.insert("fields".into(), fields.into());
+        }
+        if let Some(context) = &context {
+            let values = context.values();
+            if !values.logged.is_empty() {
+                line.insert("context".into(), values.logged.clone().into());
+            }
         }
 
         writeln!(writer, "{}", Value::Object(line))
@@ -854,9 +862,10 @@ mod tests {
 
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!(lines[0]["message"], "the card was declined");
+        assert_eq!(lines[0]["level"], "warning");
         assert_eq!(lines[0]["request"]["id"], "abc");
         assert_eq!(lines[1]["message"], "the flush failed");
-        assert_eq!(lines[1]["tick"]["tick"], "flush-view-counts");
+        assert_eq!(lines[1]["tick"], serde_json::json!({ "name": "flush-view-counts" }));
     }
 
     #[test]
@@ -998,7 +1007,7 @@ mod tests {
         assert_eq!(lines.len(), 3, "{output}");
         assert!(lines[1].get("context").is_none(), "{output}");
         assert_eq!(lines[2]["message"], "charged");
-        assert_eq!(lines[2]["cents"], 500);
+        assert_eq!(lines[2]["fields"]["cents"], 500);
         assert_eq!(
             lines[2]["context"],
             serde_json::json!({ "user_id": 42, "tenant": "acme\nINFO forged", "odd key": true })

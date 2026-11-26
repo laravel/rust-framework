@@ -9,15 +9,23 @@
 //! - A `scheduled_task` span, with the task's description.
 //! - A `job` span, with the job's ID, name, connection, queue, and attempt.
 //!
-//! In the `json` format, the line's message and fields are at the top level, and each span's fields
-//! are in an object named after the span, such as `request` or `job`. A field of the line wins over
-//! a span of the same name. Values added with [`context::add`](crate::context::add) appear in the
-//! line's `context` object.
+//! In the `json` format, each line is one JSON object:
 //!
-//! The `laravel-cloud-socket` channel always writes JSON in the shape Laravel Cloud's Logs page
-//! reads: `message`, `context` (the line's fields), `level`, `level_name`, `channel` (the
-//! application's environment), `datetime`, and `extra` (the target, each span's fields, and the
-//! context's values). A request's lines also have its `Cloud-Request-ID` as `cloud_request_id`.
+//! ```json
+//! {"time":"2026-11-26T01:34:45.210307Z","level":"info","message":"order shipped","target":"app::orders",
+//!  "request":{"id":"7b8b…","method":"POST","path":"/orders","route":"/orders"},
+//!  "fields":{"order_id":7},"context":{"tenant":"acme"}}
+//! ```
+//!
+//! `time` is in UTC, and `level` is `trace`, `debug`, `info`, `warning`, or `error`. Each span of the
+//! work the line belongs to is an object named after the span, with the work's name as `name`, such
+//! as `"job":{"name":"podcasts.process",…}`, and a request's object has its `Cloud-Request-ID`
+//! header as `cloud_request_id`. Other spans are in `spans`, by name. The line's own fields are in
+//! `fields`, and values added with [`context::add`](crate::context::add) are in `context`. A
+//! reported error's line also has an `error` object with the error's `type`, its `location`, and
+//! its `causes`, when it has any.
+//!
+//! The `laravel-cloud-socket` channel always writes these JSON lines, whatever its format.
 //!
 //! When a command fails, the `stdout` and `stderr` channels leave out the reported error, because
 //! the command already displays it. Finished requests log on the `laravel::request` target at
@@ -287,8 +295,8 @@ impl LogChannel {
     }
 
     /// Returns a channel that writes to [Laravel Cloud](https://cloud.laravel.com)'s socket, for
-    /// Laravel Cloud's Logs page. Its lines are always JSON, with the keys of Laravel Classic's
-    /// Monolog lines, whatever the channel's format.
+    /// Laravel Cloud's Logs page. Its lines are always the `json` format's, whatever the channel's
+    /// format.
     pub const fn laravel_cloud_socket() -> Self {
         Self::to(Destination::LaravelCloudSocket)
     }
