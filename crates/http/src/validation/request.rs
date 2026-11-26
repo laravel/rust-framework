@@ -62,7 +62,7 @@ impl Request {
     ///
     /// Returns a `400` error when the body isn't JSON or is a multipart form. Like
     /// [`parse`](Self::parse), returns a `422` error that names the field when the body doesn't fit
-    /// the type. In middleware that hasn't read the body with [`load_input`](Self::load_input),
+    /// the type. In middleware that hasn't read the body with [`load_content`](Self::load_content),
     /// returns a `500` error.
     pub fn json<T: DeserializeOwned>(&self) -> Result<T> {
         typed::deserialize(&self.json_body()?, &[])

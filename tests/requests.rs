@@ -284,7 +284,7 @@ mod bodies {
 
     impl Middleware for VerifySignature {
         async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
-            request.load_input().await?;
+            request.load_content().await?;
             let expected = request.header("x-signature").or_abort(400)?.to_owned();
             let actual = request.content().or_abort(400)?.len().to_string();
             laravel::abort_unless(actual == expected, 403)?;
@@ -305,6 +305,10 @@ mod bodies {
                         Ok::<_, laravel::Error>(
                             items.iter().map(|item| item.sku.as_str()).collect::<Vec<_>>().join(","),
                         )
+                    });
+                    route.post("/import-one", |request: Request| async move {
+                        let item: Item = request.json()?;
+                        Ok::<_, laravel::Error>(item.sku)
                     });
                     route.post("/signup", |request: Request| async move {
                         let signup: Signup = request.parse()?;
@@ -374,6 +378,18 @@ mod bodies {
     }
 
     #[tokio::test]
+    async fn middleware_can_check_bodies_that_arent_input_before_they_are_parsed() {
+        let list = r#"[{"text":"batched"}]"#;
+        let (status, text) = send("/api/webhook", list, &[("x-signature", "20")]).await;
+        assert_eq!((status, text.as_str()), (200, "20:"));
+
+        let (status, _) = send("/api/webhook", "{broken", &[("x-signature", "99")]).await;
+        assert_eq!(status, 403);
+        let (status, _) = send("/api/webhook", "{broken", &[("x-signature", "7")]).await;
+        assert_eq!(status, 400);
+    }
+
+    #[tokio::test]
     async fn json_bodies_may_be_lists_or_single_values() {
         let app = app();
 
@@ -405,6 +421,16 @@ mod bodies {
             .assert_json(serde_json::json!({
                 "message": "The 1.sku field is required.",
                 "errors": { "1.sku": ["The 1.sku field is required."] },
+            }));
+
+        app()
+            .post("/api/import-one")
+            .json(serde_json::json!([{ "sku": "A" }]))
+            .await
+            .assert_status(422)
+            .assert_json(serde_json::json!({
+                "message": "The sku field is required.",
+                "errors": { "sku": ["The sku field is required."] },
             }));
 
         let (status, _) = send("/api/count", "not json", &[("content-type", "text/plain")]).await;

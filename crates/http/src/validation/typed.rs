@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::fmt;
+use std::sync::LazyLock;
 
 use indexmap::IndexMap;
 use serde::de::{self, DeserializeOwned, DeserializeSeed, Visitor};
@@ -521,6 +522,12 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
                 self.at(visitor.visit_map(Fields::new(&self, map, fields)))
             }
             Slot::Placeholder(_) => self.at(visitor.visit_map(Fields::placeholder(&self, fields))),
+            // A whole body that isn't an object, such as a JSON list, has none of the fields, as in
+            // Laravel Classic, rather than failing as "The input field must be an array."
+            Slot::Value(_) if self.path.is_empty() => {
+                static NO_FIELDS: LazyLock<Map<String, Value>> = LazyLock::new(Map::new);
+                self.at(visitor.visit_map(Fields::new(&self, &NO_FIELDS, fields)))
+            }
             Slot::Value(_) => {
                 self.mismatch(Message::rule("array").implied_by_type());
                 let placeholder = self.placeholder();

@@ -371,6 +371,8 @@ pub async fn import(request: Request) -> laravel::Result<String> {
 
 If the body isn't JSON, `json` fails with a `400` error. If the JSON doesn't fit your type, it fails with a `422` error that names the field, such as "The 1.sku field is required." for a second item with no `sku`.
 
+Like the input, the JSON you read with `json` passes through Laravel's default middleware. So a string inside a JSON object, such as `{"title": "  Hello  "}`, arrives trimmed as `"Hello"`. When you need a value exactly as the client sent it, read `content` instead.
+
 Sometimes you need the exact bytes the client sent, such as to verify the signature on a webhook from Stripe. For that, use `content`. It returns the body exactly as the client sent it, before Laravel parses it or trims any whitespace. For a JSON body, that's the JSON text, such as `{"name":"  Taylor  "}`. For a URL-encoded form, it's the encoded text, such as `name=++Taylor++`. A request without a body gives you an empty value. For a `multipart/form-data` body, `content` returns `None`, because Laravel saves uploaded files to disk rather than keeping the body in memory:
 
 ```rust
@@ -379,6 +381,8 @@ let signature = request.header("stripe-signature").or_abort(400)?;
 
 // Verify the signature against the payload...
 ```
+
+In a handler, the body is already loaded. To check a signature in a middleware instead, load the body first, as the [input in middleware](#input-in-middleware) section shows.
 
 <a name="old-input"></a>
 ### Old input
@@ -522,6 +526,30 @@ pub async fn log_login_attempts(
     Ok(next.run(request).await)
 }
 ```
+
+Some middleware need the body's exact bytes rather than its fields, such as one that verifies the signature on a webhook. Call `load_content` for that instead. It reads the body so that `content` returns it, but doesn't parse the body as input. So the check still runs when the body isn't valid input, such as a JSON list that a provider sends with a batch of events:
+
+```rust
+use laravel::OrAbort;
+use laravel::http::{Next, Request, Response, middleware};
+
+#[middleware]
+pub async fn verify_stripe_signature(
+    mut request: Request,
+    next: Next,
+) -> laravel::Result<Response> {
+    request.load_content().await?;
+
+    let payload = request.content().or_abort(400)?;
+    let signature = request.header("stripe-signature").or_abort(400)?;
+
+    // Verify the signature against the payload...
+
+    Ok(next.run(request).await)
+}
+```
+
+Until a middleware loads the body, `content` returns `None`. If the middleware compared an empty payload, it would reject every correctly signed request.
 
 <a name="changing-input"></a>
 ### Changing input

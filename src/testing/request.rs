@@ -81,6 +81,12 @@ pub trait MakesHttpRequests {
     fn delete(&self, uri: impl AsRef<str>) -> TestRequest {
         self.request(Method::DELETE, uri)
     }
+
+    /// Send an `OPTIONS` request to the application, such as a CORS preflight.
+    #[track_caller]
+    fn options(&self, uri: impl AsRef<str>) -> TestRequest {
+        self.request(Method::OPTIONS, uri)
+    }
 }
 
 impl MakesHttpRequests for Application {

@@ -52,6 +52,9 @@ pub struct Request {
     parts: Parts,
     body: SyncWrapper<Body>,
     loaded: Option<Loaded>,
+    /// Whether the body's input is merged into `input`. [`load_content`](Self::load_content) reads
+    /// a JSON or form body without parsing it, so the body may be loaded but not yet parsed.
+    parsed: bool,
     input: Arc<Map<String, Value>>,
     files: Files,
     /// The input paths that validation found holding passwords...
@@ -136,6 +139,7 @@ impl Loaded {
 #[derive(Clone)]
 struct LoadedInput {
     body: Loaded,
+    parsed: bool,
     input: Arc<Map<String, Value>>,
     files: Files,
 }
@@ -146,20 +150,21 @@ impl Request {
     pub fn from_http(request: http::Request<Body>) -> Self {
         let (mut parts, body) = request.into_parts();
 
-        let (input, loaded, files) = if let Some(loaded) = parts.extensions.remove::<LoadedInput>() {
-            (loaded.input, Some(loaded.body), loaded.files)
+        let (input, loaded, parsed, files) = if let Some(loaded) = parts.extensions.remove::<LoadedInput>() {
+            (loaded.input, Some(loaded.body), loaded.parsed, loaded.files)
         } else {
             let mut input = parts.uri.query().map(input::parse_form).unwrap_or_default();
             if let Some(transforms) = Transforms::of(&parts.extensions) {
                 transforms.apply(&mut input);
             }
-            (Arc::new(input), None, Files::default())
+            (Arc::new(input), None, false, Files::default())
         };
 
         Self {
             parts,
             body: SyncWrapper::new(body),
             loaded,
+            parsed,
             input,
             files,
             passwords: Mutex::default(),
@@ -228,6 +233,7 @@ impl Request {
                 };
                 self.parts.extensions.insert(LoadedInput {
                     body: loaded,
+                    parsed: self.parsed,
                     input: self.input,
                     files: self.files,
                 });
@@ -274,7 +280,10 @@ impl Request {
 
     /// Read the body and merge its JSON or form input into the query input. A body value wins
     /// over a query parameter with the same name, and a multipart form's files become available
-    /// through [`file`](Self::file). Once the body is read, later calls do nothing.
+    /// through [`file`](Self::file). Once the body's input is merged, later calls do nothing.
+    ///
+    /// A JSON body that isn't an object, such as a list, adds no input. Read it with
+    /// [`json`](Self::json) instead.
     ///
     /// # Errors
     ///
@@ -286,6 +295,50 @@ impl Request {
     /// than the `server` config section allows. It fails with `400 Bad Request` when the body
     /// can't be read or isn't valid for its content type.
     pub async fn load_input(&mut self) -> Result<()> {
+        self.load_content().await?;
+        if self.parsed {
+            return Ok(());
+        }
+        let Some(Loaded::Bytes(bytes)) = &self.loaded else {
+            unreachable!("`load_content` parses a multipart body as it reads it");
+        };
+
+        let max_fields = config_of(&self.parts.extensions).server.max_input_vars;
+        let body = body_input(self.body_kind(), bytes, max_fields)?;
+
+        self.merge_body_input(body);
+        self.parsed = true;
+        Ok(())
+    }
+
+    /// Read the body into memory without parsing it as input, so [`content`](Self::content)
+    /// returns it. A middleware that verifies a webhook's signature calls this before reading
+    /// `content`, so a body that isn't valid input, such as a JSON list, still reaches the check:
+    ///
+    /// ```
+    /// # fn verify(payload: &[u8], signature: &str) -> laravel::Result<()> { Ok(()) }
+    /// use laravel::OrAbort;
+    /// use laravel::http::{Next, Request, Response, middleware};
+    ///
+    /// #[middleware]
+    /// async fn verify_signature(mut request: Request, next: Next) -> laravel::Result<Response> {
+    ///     request.load_content().await?;
+    ///     let signature = request.header("x-signature").or_abort(400)?;
+    ///     verify(request.content().or_abort(400)?, signature)?;
+    ///
+    ///     Ok(next.run(request).await)
+    /// }
+    /// ```
+    ///
+    /// The input is parsed later, when the handler or a later middleware reads it. A multipart
+    /// form isn't kept in memory, so this reads it as [`load_input`](Self::load_input) does. Once
+    /// the body is read, later calls do nothing.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`load_input`](Self::load_input) does, except that a JSON or form body that isn't
+    /// valid doesn't fail until its input is read.
+    pub async fn load_content(&mut self) -> Result<()> {
         let limit = self.max_body().unwrap_or(usize::MAX);
 
         if let Some(loaded) = &self.loaded {
@@ -307,6 +360,7 @@ impl Request {
             self.merge_body_input(body);
             self.files = files;
             self.loaded = Some(Loaded::Multipart { length });
+            self.parsed = true;
             return Ok(());
         }
 
@@ -318,10 +372,6 @@ impl Request {
             }
         })?;
 
-        let max_fields = config_of(&self.parts.extensions).server.max_input_vars;
-        let body = body_input(kind, &bytes, max_fields)?;
-
-        self.merge_body_input(body);
         self.loaded = Some(Loaded::Bytes(bytes));
         Ok(())
     }
@@ -715,8 +765,9 @@ impl Request {
     /// }
     /// ```
     ///
-    /// Like the input, the body is read before a handler runs, and in middleware once the
-    /// middleware calls [`load_input`](Self::load_input). Until then, `content` returns `None`.
+    /// Like the input, the body is read before a handler runs. In middleware, it's read once the
+    /// middleware calls [`load_content`](Self::load_content) or [`load_input`](Self::load_input),
+    /// and until then, `content` returns `None`.
     /// It also returns `None` for a multipart body, because a multipart form's files are written
     /// to disk rather than kept in memory.
     pub const fn content(&self) -> Option<&Bytes> {
@@ -738,7 +789,7 @@ impl Request {
             }
             None => {
                 return Err(crate::error::fail(
-                    "the body hasn't been read: call `load_input` first in a middleware",
+                    "the body hasn't been read: call `load_content` first in a middleware",
                 ));
             }
         };

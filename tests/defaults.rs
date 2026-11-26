@@ -132,7 +132,7 @@ async fn hosts_arent_checked_locally() {
 #[tokio::test]
 async fn preflights_allow_the_headers_and_method_asked_for_including_authorization() {
     app(&[])
-        .request(laravel::http::Method::OPTIONS, "/api/users")
+        .options("/api/users")
         .header("origin", "https://spa.example.com")
         .header("access-control-request-method", "DELETE")
         .header("access-control-request-headers", "authorization,content-type")
@@ -147,13 +147,13 @@ async fn preflights_allow_the_headers_and_method_asked_for_including_authorizati
 async fn options_requests_that_arent_preflights_reach_the_router() {
     let app = app(&[]);
 
-    app.request(laravel::http::Method::OPTIONS, "/api/webhooks")
+    app.options("/api/webhooks")
         .header("origin", "https://spa.example.com")
         .await
         .assert_ok()
         .assert_see("webhook options")
         .assert_header("access-control-allow-origin", "*");
-    app.request(laravel::http::Method::OPTIONS, "/api/users")
+    app.options("/api/users")
         .await
         .assert_ok()
         .assert_header("allow", "GET,HEAD");
@@ -162,7 +162,7 @@ async fn options_requests_that_arent_preflights_reach_the_router() {
 #[tokio::test]
 async fn preflights_are_answered_even_where_a_route_handles_options() {
     app(&[])
-        .request(laravel::http::Method::OPTIONS, "/api/webhooks")
+        .options("/api/webhooks")
         .header("origin", "https://spa.example.com")
         .header("access-control-request-method", "POST")
         .await
@@ -245,7 +245,7 @@ async fn wildcard_lists_allow_anything_even_with_credentials() {
         config.cors.credentials = true;
     });
 
-    app.request(laravel::http::Method::OPTIONS, "/api/users")
+    app.options("/api/users")
         .header("origin", "https://spa.example.com")
         .header("access-control-request-method", "DELETE")
         .header("access-control-request-headers", "authorization")

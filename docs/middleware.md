@@ -51,7 +51,7 @@ pub async fn ensure_token_is_valid(request: Request, next: Next) -> laravel::Res
 If the token doesn't match, the middleware stops the request with a `403` [error page](errors.md). Otherwise, `next.run(request)` passes the request deeper into your application, and the middleware returns the response that comes back. A middleware that never fails may return `Response` instead of `laravel::Result<Response>`.
 
 > [!NOTE]
-> This example only reads a header. Laravel doesn't read a request's body until something asks for it, so a middleware that needs form or JSON input has to load the body first. To learn more, check out the requests guide's section on [input in middleware](requests.md#input-in-middleware).
+> This example only reads a header. Laravel doesn't read a request's body until something asks for it, so a middleware that needs form or JSON input, or the raw body to check a webhook's signature, has to load the body first. To learn more, check out the requests guide's section on [input in middleware](requests.md#input-in-middleware).
 
 <a name="middleware-arguments"></a>
 ### Middleware arguments
@@ -273,7 +273,7 @@ A new Laravel application comes with several middleware already registered. Some
 | `TrustHosts` | Global | Rejects requests for [hosts your application doesn't serve](#trusting-hosts). |
 | `HandleCors` | Global | Answers [cross-origin requests](routing.md#cors) to your API. |
 | `SpoofMethods` | Global | Lets [HTML forms](routing.md#form-method-spoofing) send `PUT`, `PATCH`, and `DELETE` requests. |
-| `TrimStrings` | Global | Trims whitespace from string input, except passwords. |
+| `TrimStrings` | Global | Trims whitespace from string input, including strings in a JSON body read with `json`, except passwords. |
 | `ConvertEmptyStringsToNull` | Global | Turns empty string input into `null`. |
 | `EncryptCookies` | `web` | Encrypts the [cookies](cookies.md) you set, and decrypts them when they come back. |
 | `StartSession` | `web` | Loads the [session](session.md) before the request and saves it after. |

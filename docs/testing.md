@@ -157,7 +157,7 @@ async fn prices_are_shown_in_euros(app: Application) {
 <a name="making-requests"></a>
 ## Making requests
 
-Send HTTP requests in a test by calling `get`, `post`, `put`, `patch`, or `delete` on `app` and awaiting the request, which returns a `TestResponse` for chaining [assertions](#available-assertions):
+Send HTTP requests in a test by calling `get`, `post`, `put`, `patch`, `delete`, or `options` on `app` and awaiting the request, which returns a `TestResponse` for chaining [assertions](#available-assertions):
 
 ```rust
 use laravel::testing::prelude::*;
@@ -169,6 +169,18 @@ async fn posts_are_listed(app: Application) {
 ```
 
 Requests target the host configured in `APP_URL` from `127.0.0.1`, and the test client automatically marks them as same-origin requests so [CSRF protection](csrf.md) allows them through.
+
+Browsers send an `OPTIONS` request before a cross-origin request that changes data, and only send the real request if the response allows it. To test that your [CORS settings](routing.md#cors) answer this preflight as you expect, use `options` with the headers a browser sends:
+
+```rust
+app.options("/api/posts")
+    .header("origin", "https://evil.test")
+    .header("access-control-request-method", "POST")
+    .await
+    .assert_header_missing("access-control-allow-origin");
+```
+
+For any other method, call `request` with the method, such as `app.request(laravel::http::Method::HEAD, "/posts")`.
 
 <a name="customizing-request-headers"></a>
 ### Customizing request headers
