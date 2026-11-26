@@ -25,6 +25,8 @@ A handler that takes `Inject<Stripe>` doesn't need to know where the API key com
 
 Laravel registers its own services, such as the database, the cache, and the mailer, and you reach them through helpers such as `laravel::mail::to(..)`. You'll use the container for the services your application adds.
 
+Reserve the container for types that hold configuration, external clients, shared state, or a [trait contract](#trait-contracts) you want to swap in tests. Stateless domain logic, such as placing an order or building an export, doesn't need an empty struct registered as a singleton. Write plain `pub async fn` functions in a module such as `src/orders.rs` instead, and call your models, helpers such as `laravel::mail::to(..)`, or [`laravel::resolve`](#anywhere-else) directly from them.
+
 <a name="registering-services"></a>
 ## Registering services
 
