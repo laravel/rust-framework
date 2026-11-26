@@ -2110,7 +2110,20 @@ fn find(body: &str, text: &str) -> Option<(usize, usize)> {
 /// The file name in an `attachment` disposition. This is the exact `filename*` when the
 /// disposition has one, or else its ASCII `filename`.
 fn download_name(disposition: &str) -> Option<String> {
-    let mut parts = disposition.split(';').map(str::trim);
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut parts = disposition
+        .split(|c| {
+            if escaped {
+                escaped = false;
+            } else if c == '"' {
+                quoted = !quoted;
+            } else if quoted && c == '\\' {
+                escaped = true;
+            }
+            c == ';' && !quoted
+        })
+        .map(str::trim);
     if !parts.next()?.eq_ignore_ascii_case("attachment") {
         return None;
     }
