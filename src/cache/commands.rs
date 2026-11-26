@@ -33,7 +33,7 @@ impl Clear {
             Some(crate::config::cache::StoreConfig::Memory)
         ) {
             console.warn(format!(
-                "The `{}` cache store only reaches this process, so other processes keep their entries.",
+                "Cache store `{}` only reaches this process, so other processes keep their entries.",
                 store.name()
             ));
         }

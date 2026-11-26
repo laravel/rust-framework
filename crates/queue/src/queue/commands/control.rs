@@ -152,7 +152,7 @@ fn shared_store(console: &mut Console) -> Result<Repository> {
             )));
         }
         Some(StoreConfig::Memory) => console.warn(format!(
-            "The `{}` cache store only reaches this process. Set `CACHE_STORE` to a shared store, such as `database`.",
+            "Cache store `{}` only reaches this process. Set `CACHE_STORE` to a shared store, such as `database`.",
             cache.default
         )),
         _ => {}

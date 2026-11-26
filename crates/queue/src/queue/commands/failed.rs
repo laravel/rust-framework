@@ -81,8 +81,7 @@ impl Retry {
         }
 
         let Some(failed) = manager.failed()? else {
-            console.warn(NOT_KEPT);
-            return Ok(1);
+            return Err(not_kept());
         };
         let jobs: Vec<_> = if ids.iter().any(|id| id == "all") {
             let jobs = failed.all().await?;
@@ -209,8 +208,7 @@ struct Forget {
 impl Forget {
     async fn handle(self, manager: Inject<QueueManager>, console: &mut Console) -> Result<u8> {
         let Some(failed) = manager.failed()? else {
-            console.warn(NOT_KEPT);
-            return Ok(1);
+            return Err(not_kept());
         };
         let forgotten = match self.id.parse() {
             Ok(id) => failed.forget(id).await?,
@@ -258,7 +256,12 @@ impl Flush {
     }
 }
 
-pub(super) const NOT_KEPT: &str = "Failed jobs aren't kept. `config.queue.failed` is `FailedJobs::Discard`.";
+const NOT_KEPT: &str = "Failed jobs aren't kept. `config.queue.failed` is `FailedJobs::Discard`.";
+
+/// The failure of a command that needs a failed job when none are kept.
+pub(super) fn not_kept() -> crate::Error {
+    crate::error::fail("failed jobs aren't kept; `config.queue.failed` is `FailedJobs::Discard`")
+}
 
 fn job_name(job: &FailedJob) -> String {
     serde_json::from_str::<Value>(&job.payload)

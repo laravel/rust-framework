@@ -61,7 +61,7 @@ impl Interrupt {
                 )));
             }
             Some(StoreConfig::Memory) => console.warn(format!(
-                "The `{name}` cache store only reaches this process. Set `CACHE_STORE` to a shared store, such as \
+                "Cache store `{name}` only reaches this process. Set `CACHE_STORE` to a shared store, such as \
                  `database`, or call `use_cache` with one."
             )),
             _ => {}

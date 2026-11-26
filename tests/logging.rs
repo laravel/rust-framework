@@ -443,15 +443,15 @@ fn local_request_lines_are_concise_without_changing_other_logs() {
         if environment == "local" {
             let request = stderr
                 .lines()
-                .find(|line| line.starts_with("GET     /users/7"))
+                .find(|line| line.starts_with("GET     200  /users/7"))
                 .unwrap();
             let missing = stderr.lines().find(|line| line.contains("/missing")).unwrap();
-            assert!(request.starts_with("GET     /users/7  200  "), "{request}");
-            assert!(missing.starts_with("GET     /missing  404  "), "{missing}");
+            assert!(request.starts_with("GET     200  /users/7  "), "{request}");
+            assert!(missing.starts_with("GET     404  /missing  "), "{missing}");
             let options = stderr.lines().find(|line| line.starts_with("OPTIONS")).unwrap();
-            assert!(options.starts_with("OPTIONS /ready  200  "), "{options}");
+            assert!(options.starts_with("OPTIONS 200  /ready  "), "{options}");
             for line in [request, missing, options] {
-                assert_eq!(line.find('/'), Some(8), "{line}");
+                assert_eq!(line.find('/'), Some(13), "{line}");
                 assert!(!line.contains("laravel::request"), "{line}");
                 assert!(!line.contains("status="), "{line}");
                 assert!(!line.contains("duration_ms="), "{line}");
@@ -464,7 +464,7 @@ fn local_request_lines_are_concise_without_changing_other_logs() {
                 }
                 let request = raw
                     .lines()
-                    .find(|line| line.contains("/users/7  ") && line.starts_with('\x1b'))
+                    .find(|line| line.contains("  /users/7  ") && line.starts_with('\x1b'))
                     .unwrap();
                 assert!(request.contains("\x1b[38;5;243m"), "{request:?}");
                 assert!(request.ends_with("\x1b[0m"), "{request:?}");

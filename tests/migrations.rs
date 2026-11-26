@@ -503,7 +503,7 @@ async fn postgres_migrate_offers_to_create_a_missing_database_and_fresh_drops_it
         .await
         .assert_failed()
         .assert_error_output_contains(&format!(
-            "database `{name}` doesn't exist on the `postgres` connection; use `--force` to create it"
+            "database `{name}` doesn't exist on connection `postgres`; use `--force` to create it"
         ));
     app.command("migrate")
         .expects_confirmation("Would you like to create it?", false)
@@ -516,9 +516,7 @@ async fn postgres_migrate_offers_to_create_a_missing_database_and_fresh_drops_it
         .expects_confirmation("Would you like to create it?", true)
         .await
         .assert_successful()
-        .assert_error_output_contains(&format!(
-            "The database `{name}` doesn't exist on the `postgres` connection."
-        ))
+        .assert_error_output_contains(&format!("Database `{name}` doesn't exist on connection `postgres`."))
         .assert_error_output_contains(&format!("Database `{name}` created."));
     assert_eq!(exists().await?, Some(1));
     assert_eq!(recorded(&app, "postgres").await?, ran(&[(USERS, 1), (INDEX, 1)]));

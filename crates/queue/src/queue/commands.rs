@@ -246,7 +246,7 @@ struct Clear {
     /// The queue connection to clear.
     connection: Option<String>,
     /// The queue to clear, instead of the connection's.
-    #[arg(long)]
+    #[arg(long, value_name = "QUEUE")]
     queue: Option<String>,
 }
 

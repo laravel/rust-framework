@@ -313,13 +313,13 @@ async fn create_missing_database(
     if !force {
         if console.no_interaction {
             return Err(crate::error::fail(format!(
-                "database `{}` doesn't exist on the `{}` connection; use `--force` to create it",
+                "database `{}` doesn't exist on connection `{}`; use `--force` to create it",
                 missing.name,
                 migrator.connection.name()
             )));
         }
         console.warn(format!(
-            "The database `{}` doesn't exist on the `{}` connection.",
+            "Database `{}` doesn't exist on connection `{}`.",
             missing.name,
             migrator.connection.name()
         ));

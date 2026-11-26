@@ -1042,6 +1042,10 @@ mod sqlite {
             .await
             .assert_successful()
             .assert_error_output_contains("Failed jobs aren't kept");
+        app.command("queue:forget 1")
+            .await
+            .assert_exit_code(1)
+            .assert_error_output_contains("failed jobs aren't kept; `config.queue.failed` is `FailedJobs::Discard`");
     }
 
     #[tokio::test]
@@ -1080,7 +1084,7 @@ mod sqlite {
             .await
             .assert_successful()
             .assert_error_output_contains("Queue `database:high` paused.")
-            .assert_error_output_contains("The `memory` cache store only reaches this process.");
+            .assert_error_output_contains("Cache store `memory` only reaches this process.");
         work(&app, "--queue=high,low")
             .await
             .assert_successful()

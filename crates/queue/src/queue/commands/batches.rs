@@ -1,4 +1,4 @@
-use super::failed::{NOT_KEPT, retry_and_report};
+use super::failed::{not_kept, retry_and_report};
 use crate::Result;
 use crate::console::{Commands, Console, clap};
 use crate::container::Inject;
@@ -23,8 +23,7 @@ struct RetryBatch {
 impl RetryBatch {
     async fn handle(self, manager: Inject<QueueManager>, console: &mut Console) -> Result<u8> {
         let Some(failed) = manager.failed()? else {
-            console.warn(NOT_KEPT);
-            return Ok(1);
+            return Err(not_kept());
         };
         let store = Store::open(&manager)?;
 

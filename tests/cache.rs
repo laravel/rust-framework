@@ -484,7 +484,7 @@ async fn cache_clear_flushes_the_default_or_a_named_store() -> laravel::Result<(
     assert_eq!(cleared.output(), "");
     assert_eq!(
         cleared.error_output(),
-        "The `other` cache store only reaches this process, so other processes keep their entries.\n\
+        "Cache store `other` only reaches this process, so other processes keep their entries.\n\
          Cache store `other` cleared.\n"
     );
     assert!(!app.scope(async || { cache::store("other")?.has("key").await }).await?);

@@ -405,7 +405,7 @@ impl RequestMessage {
         let status = tone.map_or_else(|| status.to_owned(), |tone| tone.paint(status, colors));
         let method = Tone::Accent.paint(format!("{method:<7}"), colors);
         let duration = Tone::Muted.paint(duration, colors);
-        writeln!(writer, "{method} {path}  {status}  {duration}")
+        writeln!(writer, "{method} {status}  {path}  {duration}")
     }
 }
 
