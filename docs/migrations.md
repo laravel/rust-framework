@@ -166,14 +166,14 @@ SQLite creates the database file itself when the connection URL ends in `?mode=r
 
 ```text
 Migration                                  Batch  Status
-2026_09_01_120000_create_audits_table      1      Ran, not registered
-2026_10_20_090000_create_teams_table       1      Ran
-2026_10_21_110000_add_team_to_users               Pending, out of order
-2026_10_27_143000_create_posts_table       2      Ran
-2026_10_28_101500_create_comments_table           Pending
+2026_09_01_120000_create_audits_table      1      ran, not registered
+2026_10_20_090000_create_teams_table       1      ran
+2026_10_21_110000_add_team_to_users               pending, out of order
+2026_10_27_143000_create_posts_table       2      ran
+2026_10_28_101500_create_comments_table           pending
 ```
 
-`Pending, out of order` indicates a pending migration with an earlier timestamp than one that has already run (such as a migration merged from another branch); `migrate` will still execute it. `Ran, not registered` indicates a migration recorded in the database that is no longer present in your application, usually because its file was renamed or deleted.
+`pending, out of order` indicates a pending migration with an earlier timestamp than one that has already run (such as a migration merged from another branch); `migrate` will still execute it. `ran, not registered` indicates a migration recorded in the database that is no longer present in your application, usually because its file was renamed or deleted.
 
 <a name="rebuilding-the-database"></a>
 ### Rebuilding the database

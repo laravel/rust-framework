@@ -139,6 +139,10 @@ pub trait ConsoleInternals: Sized {
     /// Render a clap argument parsing error to stderr.
     fn argument_error(&mut self, error: &clap::Error);
 
+    /// Report arguments that parsed but that `command`'s handler rejects together, as a parse
+    /// error with the command's usage, and return the parse errors' exit status, 2.
+    fn usage_error(&mut self, command: &str, message: impl Into<String>) -> u8;
+
     /// The color capability of stdout, for help and listings.
     fn stdout_colors(&self) -> Colors;
 
@@ -199,6 +203,18 @@ impl ConsoleInternals for Console {
 
     fn argument_error(&mut self, error: &clap::Error) {
         self.error(super::arguments::parser_error(error));
+    }
+
+    fn usage_error(&mut self, command: &str, message: impl Into<String>) -> u8 {
+        let mut definition = super::commands();
+        let error = clap::Error::raw(clap::error::ErrorKind::ArgumentConflict, message.into());
+        let error = match definition.find_subcommand_mut(command) {
+            Some(command) => error.format(command),
+            None => error.format(&mut definition),
+        };
+        self.argument_error(&error);
+
+        2
     }
 
     fn stdout_colors(&self) -> Colors {

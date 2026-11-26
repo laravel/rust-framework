@@ -11,6 +11,12 @@ use super::{Console, Verbosity};
 /// The global options every command accepts, as long and short names.
 const GLOBAL_OPTIONS: [(&str, char); 3] = [("no-interaction", 'n'), ("quiet", 'q'), ("verbose", 'v')];
 
+/// Where the global options sit in help: after a command's own options, as `-q`, `-v`, `-n`, and
+/// then clap's generated `-h`, which sorts at 999.
+const QUIET_ORDER: usize = 996;
+const VERBOSE_ORDER: usize = 997;
+const NO_INTERACTION_ORDER: usize = 998;
+
 /// The global options' definitions, shown after a command's own options.
 pub(super) fn global_options() -> [clap::Arg; 3] {
     [
@@ -18,14 +24,14 @@ pub(super) fn global_options() -> [clap::Arg; 3] {
             .long("no-interaction")
             .short('n')
             .global(true)
-            .display_order(usize::MAX - 3)
+            .display_order(NO_INTERACTION_ORDER)
             .help("Use prompt defaults without asking questions")
             .action(clap::ArgAction::SetTrue),
         clap::Arg::new("quiet")
             .long("quiet")
             .short('q')
             .global(true)
-            .display_order(usize::MAX - 2)
+            .display_order(QUIET_ORDER)
             .conflicts_with("verbose")
             .help("Show errors only")
             .action(clap::ArgAction::SetTrue),
@@ -212,7 +218,7 @@ fn verbose_option() -> clap::Arg {
         .long("verbose")
         .short('v')
         .global(true)
-        .display_order(usize::MAX - 1)
+        .display_order(VERBOSE_ORDER)
         .help("Increase output detail (-v, -vv, -vvv)")
         .action(clap::ArgAction::Count)
 }

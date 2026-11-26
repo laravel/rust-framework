@@ -215,8 +215,8 @@ async fn migrate_runs_pending_migrations_in_name_order_as_one_batch() -> laravel
 
     let status = app.command("migrate:status").await;
     status.assert_successful();
-    assert_eq!(status_line(status.output(), USERS), format!("{USERS} 1 Ran"));
-    assert_eq!(status_line(status.output(), INDEX), format!("{INDEX} 1 Ran"));
+    assert_eq!(status_line(status.output(), USERS), format!("{USERS} 1 ran"));
+    assert_eq!(status_line(status.output(), INDEX), format!("{INDEX} 1 ran"));
     Ok(())
 }
 
@@ -240,7 +240,7 @@ async fn a_failed_migration_keeps_neither_its_changes_nor_its_record() -> larave
     assert!(!schema(&app, "primary").await?.contains(&"posts".to_owned()));
 
     let status = app.command("migrate:status").await;
-    assert_eq!(status_line(status.output(), POSTS), format!("{POSTS} Pending"));
+    assert_eq!(status_line(status.output(), POSTS), format!("{POSTS} pending"));
     Ok(())
 }
 
@@ -328,14 +328,14 @@ async fn status_flags_unregistered_and_out_of_order_migrations_and_migrate_runs_
 
     let status = app.command("migrate:status").await;
     status.assert_successful();
-    assert_eq!(status_line(status.output(), USERS), format!("{USERS} 1 Ran"));
+    assert_eq!(status_line(status.output(), USERS), format!("{USERS} 1 ran"));
     assert_eq!(
         status_line(status.output(), INDEX),
-        format!("{INDEX} Pending, out of order")
+        format!("{INDEX} pending, out of order")
     );
     assert_eq!(
         status_line(status.output(), removed),
-        format!("{removed} 1 Ran, not registered")
+        format!("{removed} 1 ran, not registered")
     );
 
     app.command("migrate").await.assert_successful();
@@ -352,7 +352,7 @@ async fn status_without_a_migrations_table_lists_every_migration_as_pending() ->
 
     let status = app.command("migrate:status").await;
     status.assert_successful();
-    assert_eq!(status_line(status.output(), USERS), format!("{USERS} Pending"));
+    assert_eq!(status_line(status.output(), USERS), format!("{USERS} pending"));
     assert_eq!(schema(&app, "primary").await?, Vec::<String>::new());
     Ok(())
 }

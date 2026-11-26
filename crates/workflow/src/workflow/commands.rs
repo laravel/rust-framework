@@ -9,7 +9,7 @@ use super::store::{Entry, Filter, RunRecord};
 use super::store::{EntryStatus, Kind};
 use super::{Manager, RunId, Status};
 use crate::Result;
-use crate::console::theme::{Tone, type_label};
+use crate::console::theme::{Tone, elapsed, type_label};
 use crate::console::{Commands, Console, clap};
 use crate::context::{Context, Internals};
 
@@ -241,7 +241,12 @@ fn show(run: &RunRecord, entries: &[Entry], console: &mut Console) {
             let took = entry
                 .finished_at
                 .map(|finished_at| {
-                    crate::time::ExactDuration::from(finished_at.duration_since(entry.started_at)).to_string()
+                    elapsed(
+                        finished_at
+                            .duration_since(entry.started_at)
+                            .try_into()
+                            .unwrap_or_default(),
+                    )
                 })
                 .unwrap_or_default();
             vec![
@@ -321,14 +326,16 @@ impl Cancel {
         let mut failing = false;
         let ids = if self.ids.is_empty() {
             if self.select.is_empty() {
-                console.error(
+                return Ok(console.usage_error(
+                    "workflow:cancel",
                     "give the IDs of the runs to cancel, or select them with `--status`, `--name` or `--attribute`",
-                );
-                return Ok(1);
+                ));
             }
             if self.select.status.is_some_and(Status::has_ended) {
-                console.error("a run that has completed, failed or been cancelled can't be cancelled");
-                return Ok(1);
+                return Ok(console.usage_error(
+                    "workflow:cancel",
+                    "a run that has completed, failed or been cancelled can't be cancelled",
+                ));
             }
             let ids: Vec<RunId> = store()?
                 .list(self.select.filter())
@@ -352,8 +359,10 @@ impl Cancel {
             ids
         } else {
             if !self.select.is_empty() {
-                console.error("give either the IDs of the runs to cancel or filters, not both");
-                return Ok(1);
+                return Ok(console.usage_error(
+                    "workflow:cancel",
+                    "give either the IDs of the runs to cancel or filters, not both",
+                ));
             }
             let mut ids = Vec::new();
             for given in &self.ids {

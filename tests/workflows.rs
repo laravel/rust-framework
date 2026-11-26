@@ -1072,11 +1072,20 @@ async fn commands_filter_by_attribute_print_json_and_cancel_in_bulk_with_a_reaso
     assert_eq!(run["steps"][0]["name"], "charge card");
     assert_eq!(run["attributes"]["tenant"], "acme");
 
-    app.command("workflow:cancel").await.assert_exit_code(1);
+    app.command("workflow:cancel")
+        .await
+        .assert_exit_code(2)
+        .assert_error_output_contains("give the IDs of the runs to cancel")
+        .assert_error_output_contains("Usage: ")
+        .assert_error_output_contains("workflow:cancel [OPTIONS] [IDS]...");
     app.command("workflow:cancel --status=completed")
         .await
-        .assert_exit_code(1)
+        .assert_exit_code(2)
         .assert_error_output_contains("can't be cancelled");
+    app.command(&format!("workflow:cancel {acme} --name=orders"))
+        .await
+        .assert_exit_code(2)
+        .assert_error_output_contains("give either the IDs of the runs to cancel or filters, not both");
     app.command("workflow:cancel --attribute tenant=acme")
         .expects_confirmation("Cancel 1 workflow run?", false)
         .await

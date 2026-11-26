@@ -134,12 +134,31 @@ pub fn type_label(name: &str) -> &str {
     name.strip_prefix("app::").unwrap_or(name)
 }
 
-/// How long something took, as `12.3ms` or `1.25s`.
+/// How long something took, as `12.3ms` or `1.25s`, and from a minute up as its two largest whole
+/// units without a zero second unit, as `1m 5s`, `3m`, `2h 15m`, or `4d 6h`.
 pub fn elapsed(duration: std::time::Duration) -> String {
     if duration < std::time::Duration::from_secs(1) {
-        format!("{:.1}ms", duration.as_secs_f64() * 1000.0)
-    } else {
-        format!("{:.2}s", duration.as_secs_f64())
+        return format!("{:.1}ms", duration.as_secs_f64() * 1000.0);
+    }
+    if duration < std::time::Duration::from_secs(60) {
+        return format!("{:.2}s", duration.as_secs_f64());
+    }
+
+    let seconds = duration.as_secs();
+    let units = [
+        (seconds / 86_400, "d"),
+        (seconds / 3_600 % 24, "h"),
+        (seconds / 60 % 60, "m"),
+        (seconds % 60, "s"),
+    ];
+    let largest = units
+        .iter()
+        .position(|(count, _)| *count > 0)
+        .expect("the duration is at least a minute");
+    let (count, unit) = units[largest];
+    match units[largest + 1] {
+        (0, _) => format!("{count}{unit}"),
+        (next, next_unit) => format!("{count}{unit} {next}{next_unit}"),
     }
 }
 
@@ -449,6 +468,27 @@ impl cliclack::Theme for ConsoleTheme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elapsed_shows_the_two_largest_units_from_a_minute_up() {
+        use std::time::Duration;
+
+        for (duration, expected) in [
+            (Duration::from_micros(1_500), "1.5ms"),
+            (Duration::from_millis(999), "999.0ms"),
+            (Duration::from_millis(1_250), "1.25s"),
+            (Duration::from_millis(59_990), "59.99s"),
+            (Duration::from_secs(60), "1m"),
+            (Duration::from_millis(65_900), "1m 5s"),
+            (Duration::from_secs(180), "3m"),
+            (Duration::from_secs(3_600 + 59), "1h"),
+            (Duration::from_secs(2 * 3_600 + 15 * 60 + 30), "2h 15m"),
+            (Duration::from_secs(4 * 86_400 + 6 * 3_600 + 59 * 60), "4d 6h"),
+            (Duration::from_secs(3 * 86_400 + 5 * 60), "3d"),
+        ] {
+            assert_eq!(elapsed(duration), expected, "{duration:?}");
+        }
+    }
 
     #[test]
     fn prompt_styles_follow_the_detected_colors_rather_than_stdout() {
