@@ -853,6 +853,25 @@ async fn a_cancelled_run_doesnt_advance_again() {
 }
 
 #[derive(Queueable)]
+struct PanicsAfterStep;
+
+#[workflow]
+impl PanicsAfterStep {
+    async fn handle(self, run: &Run) -> laravel::Result<()> {
+        run.step("first", async { Ok(()) }).await?;
+        panic!("unexpected workflow state");
+    }
+}
+
+#[tokio::test]
+async fn a_panic_between_steps_fails_the_run() {
+    app()
+        .workflow(PanicsAfterStep)
+        .await
+        .assert_failed_with("unexpected workflow state");
+}
+
+#[derive(Queueable)]
 struct ReadsOutsideAStep;
 
 #[workflow]
