@@ -19,8 +19,12 @@ use crate::{Application, Error};
 /// [`TestCallback`]. Await either one to run it.
 ///
 /// The job is encoded to its payload and decoded again, as it would be for a worker, so it reads
-/// its models again from the database. It runs in a fresh context of the application. When the
-/// job fails, its `failed` hook doesn't run. When the job succeeds, the jobs it added to its
+/// its models again from the database. It runs in a fresh context of the application. As on a
+/// worker, the attempt fails with [`JobTimedOut`](crate::queue::JobTimedOut) when it runs past the
+/// job's `timeout`, and a job that returns
+/// [`TooManyAttempts`](crate::rate_limit::TooManyAttempts) is released until the rate limit
+/// allows it, or fails when that's past its `retry_for`. When the job fails, its `failed` hook
+/// doesn't run. When the job succeeds, the jobs it added to its
 /// chain aren't dispatched, and [`TestJobResult::chain`] lists them instead. A job run
 /// [`in_batch`](TestJob::in_batch) doesn't change a stored batch either, and
 /// [`TestJobResult::added_to_batch`] lists the jobs it added.
@@ -136,7 +140,9 @@ impl<J: Job> TestJob<J> {
                             queue,
                             number: attempt,
                         };
-                        payload.run(place).instrument(payload.span(place)).await
+                        let mut ran = payload.run(place).instrument(payload.span(place)).await;
+                        ran.outcome = payload.release_over_rate_limit(&J::options(), ran.outcome);
+                        ran
                     }
                     Err(error) => Ran::failed(error),
                 };

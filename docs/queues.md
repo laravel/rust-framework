@@ -551,7 +551,7 @@ With these options, a failing job waits 10 seconds before its second attempt and
 
 Job options are attached to the job type, so updating them applies to jobs already sitting on the queue once you deploy the new code.
 
-When a job exceeds its `timeout`, the worker cancels it at its next `.await` point and fails the attempt with a `JobTimedOut` error. Because Rust futures can only be cancelled at `.await` points, move CPU-bound or blocking work into [`task::spawn_blocking`](tasks.md#blocking-work).
+When a job exceeds its `timeout`, Laravel cancels it at its next `.await` point and fails the attempt with a `JobTimedOut` error. The timeout applies wherever the job runs, including `dispatch_sync`, the `sync` connection, and [test attempts](#testing-a-job). Because Rust futures can only be cancelled at `.await` points, move CPU-bound or blocking work into [`task::spawn_blocking`](tasks.md#blocking-work).
 
 Once a job fails permanently, the worker records it in the [failed jobs table](#failed-jobs), invokes its [`failed` hook](#handling-failures), and reports the error through your [error handler](errors.md#reporting-errors).
 
@@ -1645,7 +1645,7 @@ async fn uploading_podcasts_are_released(app: Application) -> laravel::Result<()
 }
 ```
 
-The job runs through its [middleware](#job-middleware) as it would on a worker. Call `attempt(n)` to simulate a specific retry count for `attempt.number()`. Available outcome assertions include `assert_succeeded`, `assert_released`, `assert_released_after`, `assert_deleted`, `assert_failed`, and `assert_failed_with::<E>()`. Test attempts run once without retrying or invoking `failed`.
+The job runs through its [middleware](#job-middleware) and stops at its `timeout` as it would on a worker. A job that returns a [rate limit](#releasing-deleting-and-failing) error is released too, so `assert_released` passes. Call `attempt(n)` to simulate a specific retry count for `attempt.number()`. Available outcome assertions include `assert_succeeded`, `assert_released`, `assert_released_after`, `assert_deleted`, `assert_failed`, and `assert_failed_with::<E>()`. Test attempts run once without retrying or invoking `failed`.
 
 <a name="testing-chains"></a>
 ### Testing chains

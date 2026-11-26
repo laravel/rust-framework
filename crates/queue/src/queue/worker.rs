@@ -14,12 +14,9 @@ use super::payload::{ContextValues, Outcome, Payload, Place, Ran, unix_now};
 use super::{ErasedDriver, ErasedJob, Failed, HEARTBEAT, JobId, JobOptions, JobTimedOut, QueueManager, Reservation};
 use crate::context::{Context, Internals};
 use crate::errors::panic;
-use crate::rate_limit::TooManyAttempts;
 use crate::{Error, Result};
 
 const DEFAULT_TRIES: u32 = 1;
-
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
 const ERRORS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -80,7 +77,7 @@ impl Worker {
                 queue: job.queue(),
                 number: job.attempts(),
             },
-            timeout: options.timeout.map_or(DEFAULT_TIMEOUT, Duration::from),
+            timeout: options.attempt_timeout(),
             errors: options.max_errors.map(|max| Errors::new(payload.id, max)),
             options,
         };
@@ -221,32 +218,23 @@ impl Run<'_> {
         let renewals = heartbeat(Arc::clone(self.job)).instrument(crate::foundation::telemetry::untraced());
         let heartbeat = AbortOnDrop(crate::task::spawn(renewals));
 
-        let ran = match tokio::time::timeout(self.timeout, self.payload.attempt(self.place)).await {
-            Ok(Ran {
-                outcome,
-                chain,
-                batch,
-                context,
-            }) => {
-                // The job stays queued until its batch and chain have it, so neither is lost...
-                let outcome = match self.payload.finish(&outcome, chain, batch, context.as_ref()).await {
-                    Ok(()) => outcome,
-                    Err(error) if matches!(outcome, Outcome::Failed { .. }) => {
-                        self.payload.report(error, context.as_ref()).await;
-                        outcome
-                    }
-                    Err(error) => Outcome::Failed { error, retry: true },
-                };
-                (outcome, context)
+        let Ran {
+            outcome,
+            chain,
+            batch,
+            context,
+        } = self.payload.attempt(self.place).await;
+        let outcome = self.payload.release_over_rate_limit(&self.options, outcome);
+        // The job stays queued until its batch and chain have it, so neither is lost...
+        let outcome = match self.payload.finish(&outcome, chain, batch, context.as_ref()).await {
+            Ok(()) => outcome,
+            Err(error) if matches!(outcome, Outcome::Failed { .. }) => {
+                self.payload.report(error, context.as_ref()).await;
+                outcome
             }
-            Err(_) => (
-                Outcome::Failed {
-                    error: JobTimedOut::new(self.timeout).into(),
-                    retry: true,
-                },
-                None,
-            ),
+            Err(error) => Outcome::Failed { error, retry: true },
         };
+        let ran = (outcome, context);
         drop(heartbeat);
         if let Some(errors) = &self.errors {
             errors.finished().await;
@@ -265,17 +253,6 @@ impl Run<'_> {
             Outcome::Released(delay) => {
                 self.worker.finish(self.job.release(delay).await?);
                 return Ok(JobOutcome::Released);
-            }
-            Outcome::Failed { error, retry: true } if error.is::<TooManyAttempts>() => {
-                let delay = error
-                    .downcast_ref::<TooManyAttempts>()
-                    .map_or(Duration::ZERO, |too_many| too_many.retry_after().into());
-                if expires_within(self.payload, &self.options, delay) {
-                    self.fail(error, context).await?
-                } else {
-                    self.worker.finish(self.job.release(delay).await?);
-                    return Ok(JobOutcome::Released);
-                }
             }
             Outcome::Failed { error, retry } => {
                 if !retry || self.out_of_retries().await {
@@ -417,7 +394,7 @@ fn expired(payload: &Payload, options: &JobOptions) -> bool {
 
 /// Whether the job's `retry_for` ends within `delay` from now, so a release for `delay` would only
 /// fail it when it comes back.
-fn expires_within(payload: &Payload, options: &JobOptions, delay: Duration) -> bool {
+pub(super) fn expires_within(payload: &Payload, options: &JobOptions, delay: Duration) -> bool {
     options.retry_for.is_some_and(|window| {
         let window = i64::try_from(window.as_secs()).unwrap_or(i64::MAX);
         let delay = i64::try_from(delay.as_secs()).unwrap_or(i64::MAX);

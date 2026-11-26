@@ -790,11 +790,12 @@ pub fn batch<Kind>(jobs: impl IntoBatchJobs<Kind>) -> PendingBatch {
 /// The job runs the way the `sync` connection runs it. The `dispatch_sync` method that
 /// [`#[job]`](macro@job) adds to each job calls this function. The job runs in a fresh
 /// application context that starts with the dispatching context's values, and it doesn't wait
-/// for a database transaction to commit. When the job fails, its `failed` hook runs.
+/// for a database transaction to commit. When the job runs past its `timeout`, it's cancelled
+/// and fails with [`JobTimedOut`]. When the job fails, its `failed` hook runs.
 ///
 /// # Errors
 ///
-/// Returns the job's error, or the error from encoding or decoding the job.
+/// Returns the job's error, [`JobTimedOut`], or the error from encoding or decoding the job.
 ///
 /// # Panics
 ///

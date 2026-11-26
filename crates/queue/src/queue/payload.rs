@@ -12,9 +12,10 @@ use super::chain::{Chain, EncodedJob};
 use super::fake::Dispatched;
 use super::job::__Registration;
 use super::queueable::{MissingModels, Undecodable};
-use super::{Attempt, JobId};
+use super::{Attempt, JobId, JobOptions, JobTimedOut};
 use crate::context::{Context, Internals, Values};
 use crate::errors::panic;
+use crate::rate_limit::TooManyAttempts;
 use crate::{Error, Result};
 
 const VERSION: u32 = 1;
@@ -146,11 +147,19 @@ impl Payload {
                 return Ran::ended(Outcome::Debounced);
             }
             let attempt = Arc::new(Attempt::new(self, registered.name(), place));
-            let handle = match panic::catch(registered.run(self.data.clone(), Arc::clone(&attempt))).await {
-                Ok(handle) => handle,
-                Err(error) => return Ran::ended(unrestorable(registered, error)),
+            let timeout = registered.options().attempt_timeout();
+            let ran = tokio::time::timeout(timeout, async {
+                let handle = panic::catch(registered.run(self.data.clone(), Arc::clone(&attempt))).await?;
+                Ok(panic::catch(handle).await)
+            });
+            let result = match ran.await {
+                Ok(Ok(result)) => result,
+                Ok(Err(error)) => return Ran::ended(unrestorable(registered, error)),
+                Err(_) => {
+                    let error = JobTimedOut::new(timeout).into();
+                    return Ran::ended(Outcome::Failed { error, retry: true });
+                }
             };
-            let result = panic::catch(handle).await;
             let Effects {
                 requested,
                 chain: jobs,
@@ -180,6 +189,24 @@ impl Payload {
             }
         })
         .await
+    }
+
+    /// How a worker ends an attempt that failed over a [rate limit](crate::rate_limit): released
+    /// until the limit allows the job again, or failed for good when that's past its `retry_for`.
+    pub fn release_over_rate_limit(&self, options: &JobOptions, outcome: Outcome) -> Outcome {
+        match outcome {
+            Outcome::Failed { error, retry: true } if error.is::<TooManyAttempts>() => {
+                let delay = error
+                    .downcast_ref::<TooManyAttempts>()
+                    .map_or(Duration::ZERO, |too_many| too_many.retry_after().into());
+                if super::worker::expires_within(self, options, delay) {
+                    Outcome::Failed { error, retry: false }
+                } else {
+                    Outcome::Released(delay)
+                }
+            }
+            outcome => outcome,
+        }
     }
 
     pub(crate) async fn finish(

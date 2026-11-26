@@ -123,6 +123,11 @@ pub struct JobOptions {
 }
 
 impl JobOptions {
+    /// How long one attempt may run, wherever it runs.
+    pub(crate) fn attempt_timeout(&self) -> Duration {
+        self.timeout.map_or(Duration::from_secs(60), Duration::from)
+    }
+
     /// Create options with nothing set, so the worker's defaults apply.
     #[must_use]
     pub fn new() -> Self {

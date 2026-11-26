@@ -5,7 +5,8 @@ use laravel::config::Env;
 use laravel::container::Inject;
 use laravel::foundation::StartupError;
 use laravel::queue::Queueable;
-use laravel::queue::{self, Attempt, job};
+use laravel::queue::{self, Attempt, JobTimedOut, job};
+use laravel::rate_limit::{self, Limit};
 use laravel::testing::{MakesHttpRequests, RunsJobs};
 use laravel::time::ToSpan;
 
@@ -463,6 +464,77 @@ async fn test_jobs_report_how_an_attempt_ended() {
             "processed 5 for \"\" on discard/podcasts as attempt 1",
         ],
         "test jobs don't run failed hooks"
+    );
+}
+
+#[derive(Queueable)]
+struct Limited;
+
+#[job]
+impl Limited {
+    async fn handle(self) -> laravel::Result<()> {
+        rate_limit::attempt("probe", Limit::per_minute(1)).await??;
+
+        Ok(())
+    }
+}
+
+#[derive(Queueable)]
+struct LimitedSoon;
+
+#[job(retry_for = 30.seconds())]
+impl LimitedSoon {
+    async fn handle(self) -> laravel::Result<()> {
+        rate_limit::attempt("probe", Limit::per_minute(1)).await??;
+
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn test_jobs_over_a_rate_limit_are_released_as_on_a_worker() {
+    let app = configure("discard").create();
+
+    app.job(Limited).await.assert_succeeded();
+    app.job(Limited).await.assert_released();
+    app.job(LimitedSoon)
+        .await
+        .assert_failed_with::<rate_limit::TooManyAttempts>();
+}
+
+#[derive(Queueable)]
+struct Slow;
+
+#[job(timeout = 100.milliseconds())]
+impl Slow {
+    async fn handle(self, records: Inject<Records>) {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        records.push("slow finished");
+    }
+
+    async fn failed(self, error: &laravel::Error, records: Inject<Records>) {
+        records.push(format!("slow failed: {error}"));
+    }
+}
+
+#[tokio::test]
+async fn test_jobs_and_dispatch_sync_stop_at_the_jobs_timeout() {
+    let app = configure("discard").create();
+    let started = std::time::Instant::now();
+
+    app.job(Slow).await.assert_failed_with::<JobTimedOut>();
+    let error = app.scope(async || Slow.dispatch_sync().await).await.unwrap_err();
+
+    assert!(error.is::<JobTimedOut>(), "{error}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        records(&app).await,
+        ["slow failed: the job ran longer than its timeout of 100ms"],
+        "only dispatch_sync runs the failed hook"
     );
 }
 

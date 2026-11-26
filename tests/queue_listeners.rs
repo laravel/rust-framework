@@ -483,3 +483,28 @@ async fn tests_run_queued_listeners_inline_even_on_their_own_connection() {
         ]
     );
 }
+
+#[derive(Debug, Event, Queueable)]
+struct PaymentCaptured {
+    payment_id: i64,
+}
+
+struct SendPaymentReceipt;
+
+#[listener(queued, retry_for = 1.hours())]
+impl SendPaymentReceipt {
+    async fn handle(_event: Event<PaymentCaptured>) -> laravel::Result<()> {
+        laravel::rate_limit::attempt("receipts", laravel::rate_limit::Limit::per_minute(1)).await??;
+
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn test_attempts_release_queued_listeners_over_a_rate_limit() {
+    let app = configure().create();
+    let captured = || Queued::<SendPaymentReceipt>::new(PaymentCaptured { payment_id: 7 });
+
+    app.job(captured()).await.assert_succeeded();
+    app.job(captured()).await.assert_released();
+}
