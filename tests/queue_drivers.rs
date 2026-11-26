@@ -1064,6 +1064,7 @@ mod sqs {
             "{preview}"
         );
         assert!(failed_job["started_at"].as_str().unwrap().len() == 26, "{failed_job}");
+        assert!(failed_job.get("exception_id").is_none(), "{failed_job}");
         assert!(
             failed(&app).await.is_empty(),
             "Laravel Cloud keeps the failed job, not the table"
