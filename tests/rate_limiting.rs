@@ -153,8 +153,8 @@ fn app() -> Application {
         .with_auth(|auth, _| {
             auth.session::<Users>();
         })
-        .with_exceptions(|exceptions, _| {
-            exceptions.render(|error: &TooManyAttempts, request, status| {
+        .with_errors(|errors, _| {
+            errors.render(|error: &TooManyAttempts, request, status| {
                 (request.path() == "/custom")
                     .then(|| (status, format!("Wait {:?}", error.retry_after())).into_response())
             });

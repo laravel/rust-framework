@@ -1,14 +1,14 @@
 //! Reporting and rendering errors.
 //!
-//! When a handler returns an error, the exception handler logs the error if it's a failure and
+//! When a handler returns an error, the error handler logs the error if it's a failure and
 //! renders it as a response. Requests that expect JSON get a JSON response, and other requests
-//! get an error page. Configure the handler with [`Exceptions`], and give your own error types a
+//! get an error page. Configure the handler with [`Errors`], and give your own error types a
 //! status with the [`Status`] derive. To learn more, check out the
 //! [error handling guide](https://github.com/laravel/rust-framework/blob/0.x/docs/errors.md).
 //!
 //! # Rendering
 //!
-//! The exception handler renders an error where it happens, with the request as the
+//! The error handler renders an error where it happens, with the request as the
 //! route's handler received it, so a renderer can read what middleware set up,
 //! such as the session. The response then passes back out through the route's
 //! middleware. Headers returned alongside an error, such as
@@ -47,15 +47,15 @@
 //! # Panicking handlers
 //!
 //! A panic in a handler renders as a `500`, the same as a returned failure, and
-//! the exception handler reports it with the file and line where it happened.
+//! the error handler reports it with the file and line where it happened.
 //! The handler also reports a panic in an error renderer or error page, and
 //! answers it with a built-in `500`. In debug mode, that response is JSON with
 //! the panic message, whatever the request accepts. Otherwise, it's a plain
 //! "Server Error". A panic while a streamed response body is sent comes after
-//! the status, so the exception handler reports it and ends the response early.
+//! the status, so the error handler reports it and ends the response early.
 
 #[doc(hidden)]
-pub use laravel_http::exceptions::__Status;
-pub(crate) use laravel_http::exceptions::*;
+pub use laravel_http::errors::__Status;
+pub(crate) use laravel_http::errors::*;
 #[doc(inline)]
-pub use laravel_http::exceptions::{Exceptions, Status};
+pub use laravel_http::errors::{Errors, Status};

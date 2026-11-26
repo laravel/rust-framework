@@ -356,10 +356,10 @@ async fn optional_promotion_failures_are_reported() {
     let reported = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let app = laravel::Application::configure()
         .replace_env(laravel::config::Env::default())
-        .with_exceptions({
+        .with_errors({
             let reported = reported.clone();
-            move |exceptions, _| {
-                exceptions.report_all(move |error| reported.lock().unwrap().push(error.to_string()));
+            move |errors, _| {
+                errors.report_all(move |error| reported.lock().unwrap().push(error.to_string()));
             }
         })
         .create();

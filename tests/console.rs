@@ -267,8 +267,8 @@ async fn missing_services_are_errors_and_are_reported() {
         .with_commands(|commands, _| {
             commands.add::<SendEmails>();
         })
-        .with_exceptions(move |exceptions, _| {
-            exceptions.report_all(move |_| {
+        .with_errors(move |errors, _| {
+            errors.report_all(move |_| {
                 counter.fetch_add(1, Ordering::SeqCst);
             });
         })
@@ -1206,8 +1206,8 @@ async fn panics_become_reported_command_failures() {
         .with_commands(|commands, _| {
             commands.add::<Panicking>();
         })
-        .with_exceptions(move |exceptions, _| {
-            exceptions.report_all(move |_| {
+        .with_errors(move |errors, _| {
+            errors.report_all(move |_| {
                 counter.fetch_add(1, Ordering::SeqCst);
             });
         })
@@ -1496,8 +1496,8 @@ async fn cancelled_prompts_exit_without_reporting_an_application_failure() {
         .with_commands(|commands, _| {
             commands.add::<Cancel>();
         })
-        .with_exceptions(move |exceptions, _| {
-            exceptions.report_all(move |_| {
+        .with_errors(move |errors, _| {
+            errors.report_all(move |_| {
                 counter.fetch_add(1, Ordering::SeqCst);
             });
         })

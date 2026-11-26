@@ -875,7 +875,7 @@ fn schedule(schedule: &mut Schedule) {
 <a name="events"></a>
 ## Events
 
-Laravel dispatches [events](events.md) from `laravel::workflow::events`: `RunCompleted` when a workflow finishes, `RunFailed` after a permanent failure and its `failed` hook, and `RunCancelled` with its `reason` when a run is cancelled. Failed runs are also reported to your exception handler. Any [context values](context.md) captured when the run started, such as the active tenant, are restored before your [listeners](events.md#defining-listeners) execute so log entries include them automatically:
+Laravel dispatches [events](events.md) from `laravel::workflow::events`: `RunCompleted` when a workflow finishes, `RunFailed` after a permanent failure and its `failed` hook, and `RunCancelled` with its `reason` when a run is cancelled. Failed runs are also reported to your error handler. Any [context values](context.md) captured when the run started, such as the active tenant, are restored before your [listeners](events.md#defining-listeners) execute so log entries include them automatically:
 
 ```rust
 use laravel::event::{Event, listener};

@@ -99,7 +99,7 @@ Inside `register`, `Registrar` exposes builders corresponding to the callbacks i
 | `commands()` | [Console commands](#commands) | `with_commands` |
 | `schedule()` | [Scheduled tasks](#commands) | `with_schedule` |
 | `ticks()` | [Ticks](tasks.md#ticks) that repeat in the server and queue workers | `with_ticks` |
-| `exceptions()` | Custom [error](#errors) statuses and renderers | `with_exceptions` |
+| `errors()` | Custom [error](#errors) statuses and renderers | `with_errors` |
 | `logging()` | Custom [`tracing` layers](#logging) | `with_logging` |
 | `head()` | Default [`<head>` tags](head.md) | `with_head` |
 | `migrations()` | Package [migrations](#migrations) | `with_migrations` |
@@ -472,7 +472,7 @@ Scheduled package tasks run automatically whenever the consuming application run
 Attach HTTP status codes to your package's domain errors using [`#[derive(Status)]`](errors.md#errors-with-their-own-status) so consuming applications do not have to map each error manually:
 
 ```rust
-use laravel::exceptions::Status;
+use laravel::errors::Status;
 
 #[derive(Debug, thiserror::Error, Status)]
 #[error("The card was declined.")]
@@ -480,7 +480,7 @@ use laravel::exceptions::Status;
 pub struct CardDeclined;
 ```
 
-For additional error handling, use `app.exceptions()` inside your service provider's `register` method (which exposes the same `Exceptions` builder as an application's `with_exceptions`). For example, a billing package might suppress logging for expected declines, keep sensitive payment fields out of flashed old input, and render a structured JSON response for API requests:
+For additional error handling, use `app.errors()` inside your service provider's `register` method (which exposes the same `Errors` builder as an application's `with_errors`). For example, a billing package might suppress logging for expected declines, keep sensitive payment fields out of flashed old input, and render a structured JSON response for API requests:
 
 ```rust
 use laravel::container::Registrar;
@@ -490,12 +490,12 @@ use serde_json::json;
 
 impl ServiceProvider for BillingServiceProvider {
     fn register(&self, app: &mut Registrar) {
-        let exceptions = app.exceptions();
+        let errors = app.errors();
 
-        exceptions.dont_report::<CardDeclined>();
-        exceptions.dont_flash(["card.number", "card.cvc"]);
+        errors.dont_report::<CardDeclined>();
+        errors.dont_flash(["card.number", "card.cvc"]);
 
-        exceptions.render(|error: &CardDeclined, request, status| {
+        errors.render(|error: &CardDeclined, request, status| {
             if !request.wants_json() {
                 return None;
             }
@@ -511,7 +511,7 @@ impl ServiceProvider for BillingServiceProvider {
 }
 ```
 
-Consuming applications run their own `with_exceptions` callback after all providers, so application status mappings and renderers always take precedence over a package's defaults for the same error type.
+Consuming applications run their own `with_errors` callback after all providers, so application status mappings and renderers always take precedence over a package's defaults for the same error type.
 
 <a name="logging"></a>
 ## Logging

@@ -337,10 +337,7 @@ where
     F: FormatEvent<S, N>,
 {
     fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
-        if self.console
-            && event.metadata().target() == "laravel::exceptions"
-            && crate::exceptions::report::console_rendered()
-        {
+        if self.console && event.metadata().target() == "laravel::errors" && crate::errors::report::console_rendered() {
             return Ok(());
         }
 
@@ -552,7 +549,7 @@ impl<'writer> FormatFields<'writer> for JsonChannelFields {
 /// Writes an event as one JSON object, for the `json` format and Laravel Cloud's socket:
 ///
 /// ```json
-/// {"time":"2026-11-26T01:34:45.210307Z","level":"error","message":"…","target":"laravel::exceptions",
+/// {"time":"2026-11-26T01:34:45.210307Z","level":"error","message":"…","target":"laravel::errors",
 ///  "error":{"type":"…","location":"src/routes/api.rs:10:13","causes":["…"]},
 ///  "request":{"id":"…","cloud_request_id":"…","method":"GET","path":"/api/users","route":"/api/users"},
 ///  "fields":{"order_id":7},"context":{"tenant":"acme"}}
@@ -659,7 +656,7 @@ where
             .shift_remove("message")
             .unwrap_or_else(|| Value::String(String::new()));
         let mut error = Map::new();
-        if metadata.target() == "laravel::exceptions" {
+        if metadata.target() == "laravel::errors" {
             for key in ["type", "location", "causes"] {
                 if let Some(value) = fields.shift_remove(key) {
                     error.insert(key.into(), value);
@@ -771,7 +768,7 @@ fn trace_ids() -> Option<(String, String)> {
 fn event_fields(event: &Event<'_>) -> Map<String, Value> {
     let mut fields = EventFields(Map::new());
     event.record(&mut fields);
-    if event.metadata().target() == "laravel::exceptions"
+    if event.metadata().target() == "laravel::errors"
         && let Some(causes) = fields.0.get_mut("causes")
         && let Some(list) = causes.as_str().and_then(|text| serde_json::from_str(text).ok())
     {
@@ -1141,7 +1138,7 @@ mod tests {
             let _command = tracing::info_span!(target: COMMAND_TARGET, "command", command = "migrate").entered();
             let _task = tracing::info_span!(target: SCHEDULE_TARGET, "scheduled_task", task = "prune").entered();
             let error = crate::Error::from(std::io::Error::other("connection refused")).context("migration failed");
-            crate::exceptions::report::Reporter::default().report_for_console(&error);
+            crate::errors::report::Reporter::default().report_for_console(&error);
         });
         drop(guard);
 
@@ -1156,7 +1153,7 @@ mod tests {
         assert!(line["time"].as_str().is_some_and(|time| time.ends_with('Z')), "{line}");
         assert_eq!(line["level"], "error");
         assert_eq!(line["message"], "migration failed: connection refused");
-        assert_eq!(line["target"], "laravel::exceptions");
+        assert_eq!(line["target"], "laravel::errors");
         assert_eq!(line["error"]["type"], std::any::type_name::<std::io::Error>());
         assert!(line["error"]["location"].is_string(), "{line}");
         assert_eq!(line["error"]["causes"], serde_json::json!(["connection refused"]));

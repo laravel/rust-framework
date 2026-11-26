@@ -13,7 +13,7 @@ use super::job::__Registration;
 use super::payload::{ContextValues, Outcome, Payload, Place, Ran, unix_now};
 use super::{ErasedDriver, ErasedJob, Failed, HEARTBEAT, JobId, JobOptions, JobTimedOut, QueueManager, Reservation};
 use crate::context::{Context, Internals};
-use crate::exceptions::panic;
+use crate::errors::panic;
 use crate::rate_limit::TooManyAttempts;
 use crate::{Error, Result};
 

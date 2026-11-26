@@ -10,7 +10,7 @@ use crate::cache::CacheManager;
 use crate::container::Container;
 use crate::context::{self, Context, Internals};
 use crate::error::{ErrorInternals as _, Result};
-use crate::exceptions::panic;
+use crate::errors::panic;
 
 pub type Booted = Box<dyn FnOnce(Container) -> BoxFuture<'static, Result<()>> + Send>;
 

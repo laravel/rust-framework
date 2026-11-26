@@ -6,7 +6,7 @@
 //! - `laravel::config::Section` and `#[laravel::config::section]`
 //! - `#[laravel::console::command]`
 //! - `#[laravel::container::singleton]` and `#[laravel::container::bind]`
-//! - `laravel::exceptions::Status`
+//! - `laravel::errors::Status`
 //! - `#[laravel::feature::flag]`
 //! - `#[laravel::schedule::tasks]`
 

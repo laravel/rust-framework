@@ -37,8 +37,8 @@ fn app_with_key(key: Option<String>) -> Application {
             config.app.key = key;
             config.session.driver = Driver::Memory;
         })
-        .with_exceptions(|exceptions, _| {
-            exceptions.render(|invalid: &InvalidSignature, _request, status| {
+        .with_errors(|errors, _| {
+            errors.render(|invalid: &InvalidSignature, _request, status| {
                 (*invalid == InvalidSignature::Expired)
                     .then_some((status, "This link has expired: we've sent you a new one."))
             });

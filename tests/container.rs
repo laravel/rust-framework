@@ -353,10 +353,10 @@ async fn failed_builds_are_reported_and_tried_again() {
                 });
             }
         })
-        .with_exceptions({
+        .with_errors({
             let reports = Arc::clone(&reports);
-            move |exceptions, _| {
-                exceptions.report::<io::Error>(move |_| {
+            move |errors, _| {
+                errors.report::<io::Error>(move |_| {
                     reports.fetch_add(1, Ordering::SeqCst);
                 });
             }
@@ -389,7 +389,7 @@ async fn failed_builds_are_reported_and_tried_again() {
 
 #[tokio::test]
 async fn failed_builds_keep_the_errors_status_and_headers() {
-    #[derive(Debug, thiserror::Error, laravel::exceptions::Status)]
+    #[derive(Debug, thiserror::Error, laravel::errors::Status)]
     #[error("the payment provider is down")]
     #[status(503)]
     struct ProviderDown;
@@ -409,8 +409,8 @@ async fn failed_builds_keep_the_errors_status_and_headers() {
             services.singleton(|_| async { Err::<Search, _>(SearchDown.into()) });
             services.singleton(|_| async { Err::<Throttled, _>(laravel::abort(503).with_header("retry-after", "30")) });
         })
-        .with_exceptions(|exceptions, _| {
-            exceptions.status::<SearchDown>(503);
+        .with_errors(|errors, _| {
+            errors.status::<SearchDown>(503);
         })
         .with_routing(|routing, _| {
             routing.routes(|route| {
@@ -1489,8 +1489,8 @@ async fn boot_failures_keep_their_causes_and_reach_typed_reporters() {
         let reporter = Arc::clone(&reports);
         let mut builder = Application::configure()
             .replace_env(Env::default())
-            .with_exceptions(move |exceptions, _| {
-                exceptions.report::<io::Error>(move |_| {
+            .with_errors(move |errors, _| {
+                errors.report::<io::Error>(move |_| {
                     reporter.fetch_add(1, Ordering::SeqCst);
                 });
             });

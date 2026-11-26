@@ -10,7 +10,7 @@ use tracing::Instrument;
 
 use super::telemetry::REQUEST_TARGET;
 use crate::context::{App, Context, InContext, Internals, RequestState};
-use crate::exceptions::ResponseBoundary;
+use crate::errors::ResponseBoundary;
 use crate::http::RequestId;
 use crate::http::middleware::TrustProxies;
 use crate::http::request::origin;
@@ -318,7 +318,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_body_that_panics_is_reported_and_fails() {
-        let reports = crate::exceptions::RecordReports::default();
+        let reports = crate::errors::RecordReports::default();
         let mut request = get("/api/panicking-body");
         request.extensions_mut().insert(reports.clone());
 

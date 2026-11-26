@@ -81,8 +81,8 @@ fn app(reported: Arc<Mutex<Vec<String>>>) -> WithDir {
                 });
             });
         })
-        .with_exceptions(move |exceptions, _| {
-            exceptions.report_all(move |error| reported.lock().unwrap().push(error.to_string()));
+        .with_errors(move |errors, _| {
+            errors.report_all(move |error| reported.lock().unwrap().push(error.to_string()));
         })
         .create();
 

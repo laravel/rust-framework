@@ -174,7 +174,7 @@ impl fmt::Debug for Token {
 }
 
 /// Why a social login failed. When returned with `?`, each variant responds with its own status.
-#[derive(Debug, thiserror::Error, crate::exceptions::Status)]
+#[derive(Debug, thiserror::Error, crate::errors::Status)]
 pub enum Error {
     /// The provider's client ID or secret isn't set. The response is a `404` that says only "Not
     /// Found", so visitors don't learn how the application is configured. A warning in the log

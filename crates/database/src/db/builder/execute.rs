@@ -20,7 +20,7 @@ use crate::db::{AnyConnection, AnyQuery, AnyRow, Decode, Driver, FromRow, RowRea
 /// The error a query returns when it needs a row and no row matches, such as [`Builder::sole`].
 ///
 /// When a handler returns this error, the response has status 404.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, crate::exceptions::Status)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, crate::errors::Status)]
 #[error("No query results.")]
 #[status(404)]
 pub struct RecordNotFound;
@@ -29,7 +29,7 @@ pub struct RecordNotFound;
 /// [`Builder::sole`].
 ///
 /// When a handler returns this error, the response has status 500.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, crate::exceptions::Status)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, crate::errors::Status)]
 #[error("several records match the query")]
 #[status(500)]
 pub struct MultipleRecordsFound;

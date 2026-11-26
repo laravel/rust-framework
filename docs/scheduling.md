@@ -155,7 +155,7 @@ The `schedule:run` command evaluates your schedule and runs every task due in th
 * * * * * cd /path/to/your-app && ./your-app schedule:run >> /dev/null 2>&1
 ```
 
-Due tasks run concurrently, and `schedule:run` waits for all of them to finish before exiting. If a task fails, Laravel reports the error to your [exception handler](errors.md#reporting-errors) and continues running the remaining tasks. The scheduler does not backfill missed minutes after downtime.
+Due tasks run concurrently, and `schedule:run` waits for all of them to finish before exiting. If a task fails, Laravel reports the error to your [error handler](errors.md#reporting-errors) and continues running the remaining tasks. The scheduler does not backfill missed minutes after downtime.
 
 > [!NOTE]
 > When deploying on [Laravel Cloud](https://laravel.com/cloud), Cloud can manage and run the scheduler for your application automatically without requiring a manual cron entry.

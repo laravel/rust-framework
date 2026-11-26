@@ -257,13 +257,13 @@ If your application runs behind a load balancer that terminates TLS, [trust the 
 
 When someone opens a signed link that has expired or been modified, Laravel responds with a generic `403` error page. The underlying error is an `InvalidSignature`, which distinguishes between `InvalidSignature::Expired` for a temporary link that has run out and `InvalidSignature::Incorrect` for a missing or invalid signature.
 
-To render a custom response, such as offering to send a fresh link when one expires, register an exception [renderer](errors.md#rendering-errors) in `src/app.rs`:
+To render a custom response, such as offering to send a fresh link when one expires, register an error [renderer](errors.md#rendering-errors) in `src/app.rs`:
 
 ```rust
 use laravel::url::InvalidSignature;
 
-.with_exceptions(|exceptions, _| {
-    exceptions.render(|invalid: &InvalidSignature, _request, status| {
+.with_errors(|errors, _| {
+    errors.render(|invalid: &InvalidSignature, _request, status| {
         if *invalid == InvalidSignature::Expired {
             return Some((status, "This link has expired. Please request a new one."));
         }

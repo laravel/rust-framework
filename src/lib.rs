@@ -87,8 +87,8 @@ pub mod crypt;
 #[cfg(feature = "database")]
 pub mod db;
 pub mod embed;
+pub mod errors;
 pub mod event;
-pub mod exceptions;
 pub mod feature;
 pub mod foundation;
 pub mod hash;

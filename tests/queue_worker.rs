@@ -229,8 +229,8 @@ async fn application_with(url: impl Into<String>, configure: impl FnOnce(&mut Co
                 services.instance(reported);
             }
         })
-        .with_exceptions(move |exceptions, _| {
-            exceptions.report_all(move |error| {
+        .with_errors(move |errors, _| {
+            errors.report_all(move |error| {
                 let step = laravel::context::get::<String>("step");
                 reported.0.push(format!("{error} with step {step:?}"));
             });

@@ -29,7 +29,7 @@
 
 When you create a new Laravel project, error handling is already configured for you. Whenever a handler returns an error, such as when a requested post doesn't exist or a database query fails, Laravel converts it into an HTTP response: JSON for API clients and an error page for browsers. When an error is a server [failure](#failures-and-expected-outcomes), Laravel also logs it so you can investigate what went wrong.
 
-Whenever you need to customize how your application reports or renders errors, configure the error handler with `with_exceptions` in `src/app.rs`.
+Whenever you need to customize how your application reports or renders errors, configure the error handler with `with_errors` in `src/app.rs`.
 
 <a name="debug-mode"></a>
 ## Debug mode
@@ -115,7 +115,7 @@ pub fn save_receipt(path: &str, contents: &str) -> Result<(), PaymentError> {
 To associate an HTTP status code with an error type, such as `409 Conflict` for a double booking, derive `Status` and add `#[status(..)]`. Returning that error from a handler with `?` then responds with that status:
 
 ```rust
-use laravel::exceptions::Status;
+use laravel::errors::Status;
 
 #[derive(Debug, thiserror::Error, Status)]
 #[error("This time slot is already booked")]
@@ -126,7 +126,7 @@ pub struct BookingConflict;
 On an enum, you may give each variant its own status. Any variant without a `#[status(..)]` attribute defaults to `500`:
 
 ```rust
-use laravel::exceptions::Status;
+use laravel::errors::Status;
 
 #[derive(Debug, thiserror::Error, Status)]
 pub enum PaymentError {
@@ -145,14 +145,14 @@ pub enum PaymentError {
 
 The status may be a numeric code such as `402` or a `StatusCode` constant such as `StatusCode::PAYMENT_REQUIRED`.
 
-You can't derive `Status` on an error type defined in another crate. Instead, map its status inside `with_exceptions` in `src/app.rs`. Mapping a type there also overrides a derived status, such as one from a package:
+You can't derive `Status` on an error type defined in another crate. Instead, map its status inside `with_errors` in `src/app.rs`. Mapping a type there also overrides a derived status, such as one from a package:
 
 ```rust
 use laravel::prelude::*;
 
 Application::configure()
-    .with_exceptions(|exceptions, _| {
-        exceptions.status::<laravel::db::sqlx::Error>(503);
+    .with_errors(|errors, _| {
+        errors.status::<laravel::db::sqlx::Error>(503);
     })
 ```
 
@@ -350,7 +350,7 @@ To customize your error pages, create a [view](views.md) named after the status 
 {% endblock %}
 ```
 
-If your application uses [Inertia](inertia.md), you may render errors with a frontend page component instead. Return the component's name from your `HandleInertiaRequests` middleware's `error_page` method. The component receives an `exception` prop holding `status` and `message`, along with your shared props. New applications include an `Error` page component you can customize:
+If your application uses [Inertia](inertia.md), you may render errors with a frontend page component instead. Return the component's name from your `HandleInertiaRequests` middleware's `error_page` method. The component receives an `error` prop holding `status` and `message`, along with your shared props. New applications include an `Error` page component you can customize:
 
 ```rust
 use laravel::inertia;
@@ -367,13 +367,13 @@ To learn more about setting titles and other metadata on error pages, check out 
 <a name="customizing-the-error-handler"></a>
 ## Customizing the error handler
 
-To customize how your application reports and renders errors, call `with_exceptions` in `src/app.rs`. Its closure receives the `Exceptions` builder and your application's configuration, so you may conditionally register reporters when an error tracker's key is configured:
+To customize how your application reports and renders errors, call `with_errors` in `src/app.rs`. Its closure receives the `Errors` builder and your application's configuration, so you may conditionally register reporters when an error tracker's key is configured:
 
 ```rust
 use laravel::prelude::*;
 
 Application::configure()
-    .with_exceptions(|exceptions, config| {
+    .with_errors(|errors, config| {
         // ...
     })
 ```
@@ -381,10 +381,10 @@ Application::configure()
 <a name="reporting-errors"></a>
 ### Reporting errors
 
-Laravel logs every server failure automatically. To also send failures of a specific type to an external service, register a reporter for that type inside `with_exceptions`:
+Laravel logs every server failure automatically. To also send failures of a specific type to an external service, register a reporter for that type inside `with_errors`:
 
 ```rust
-exceptions.report(|error: &PaymentError| {
+errors.report(|error: &PaymentError| {
     // Send the error to your error tracker...
 });
 ```
@@ -392,7 +392,7 @@ exceptions.report(|error: &PaymentError| {
 To report every failure regardless of its type, use `report_all`. Its closure receives `laravel::Error`, which you may [inspect](#inspecting-errors):
 
 ```rust
-exceptions.report_all(|error| {
+errors.report_all(|error| {
     // Send every failure to your error tracker...
 });
 ```
@@ -407,7 +407,7 @@ To keep expected failures out of your logs and reporters, ignore their type with
 ```rust
 use laravel::http::client;
 
-exceptions.dont_report::<client::Error>();
+errors.dont_report::<client::Error>();
 ```
 
 Ignored errors still render responses as usual.
@@ -423,7 +423,7 @@ Laravel sends whatever response your renderer returns, so include the status cod
 use laravel::inertia::props;
 use serde_json::json;
 
-exceptions.render(|error: &PaymentError, request, status| {
+errors.render(|error: &PaymentError, request, status| {
     let PaymentError::Declined { reason } = error else {
         return None;
     };
@@ -451,7 +451,7 @@ exceptions.render(|error: &PaymentError, request, status| {
 To modify every rendered error response, register a callback with `respond`. It receives the rendered `Response`, the error, and the request, and returns the response to send. For example, this responder prevents browsers and proxies from caching error pages:
 
 ```rust
-exceptions.respond(|response, _error, _request| {
+errors.respond(|response, _error, _request| {
     response.with_header("cache-control", "no-store")
 });
 ```
@@ -464,13 +464,13 @@ If your application uses Inertia, you may also use `respond` to redirect users b
 When an invalid form redirects back, Laravel flashes the submitted fields to the session as [old input](validation.md#errors-and-old-input). Laravel never flashes `password`, `password_confirmation`, or `current_password`. To exclude additional sensitive fields, list them with `dont_flash`, using "dot" notation for nested fields:
 
 ```rust
-exceptions.dont_flash(["ssn", "card.number", "card.cvc"]);
+errors.dont_flash(["ssn", "card.number", "card.cvc"]);
 ```
 
 <a name="errors-from-packages"></a>
 ### Errors from packages
 
-Packages configure their own errors through `app.exceptions()` in their service provider's `register` method, using the same `Exceptions` builder as `with_exceptions`. Your application's `with_exceptions` runs after every service provider, so your status mappings override a package's for the same error type, and your renderers run first (returning `None` falls back to the package's renderer). To learn more about registering errors in a package, check out the package development guide's section on [errors](packages.md#errors).
+Packages configure their own errors through `app.errors()` in their service provider's `register` method, using the same `Errors` builder as `with_errors`. Your application's `with_errors` runs after every service provider, so your status mappings override a package's for the same error type, and your renderers run first (returning `None` falls back to the package's renderer). To learn more about registering errors in a package, check out the package development guide's section on [errors](packages.md#errors).
 
 <a name="inspecting-errors"></a>
 ### Inspecting errors

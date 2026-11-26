@@ -15,8 +15,8 @@ use super::{Bindings, Container};
 use crate::config::Config;
 use crate::console::Commands;
 use crate::error::Result;
+use crate::errors::Errors;
 use crate::event::Dispatcher;
-use crate::exceptions::Exceptions;
 use crate::foundation::LogLayers;
 use crate::head::HeadConfig;
 use crate::http::MiddlewareConfig;
@@ -76,7 +76,7 @@ pub struct Registrar {
     pub(crate) middleware: MiddlewareConfig,
     pub(crate) views: ViewConfig,
     pub(crate) logging: LogLayers,
-    pub(crate) exceptions: Exceptions,
+    pub(crate) errors: Errors,
     pub(crate) head: HeadConfig,
     pub(crate) auth: crate::auth::AuthConfig,
     pub(crate) commands: Commands,
@@ -107,7 +107,7 @@ impl Registrar {
             routing: Routing::default(),
             middleware: MiddlewareConfig::default(),
             logging: LogLayers::default(),
-            exceptions: Exceptions::default(),
+            errors: Errors::default(),
             head: HeadConfig::default(),
             auth: crate::auth::AuthConfig::default(),
             commands: Commands::default(),
@@ -287,10 +287,10 @@ impl Registrar {
         &mut self.logging
     }
 
-    /// Returns the exception configuration, to register how errors are reported and rendered.
-    /// These register before the application's exception callbacks.
-    pub const fn exceptions(&mut self) -> &mut Exceptions {
-        &mut self.exceptions
+    /// Returns the error configuration, to register how errors are reported and rendered.
+    /// These register before the application's error callbacks.
+    pub const fn errors(&mut self) -> &mut Errors {
+        &mut self.errors
     }
 
     /// Returns the head configuration, to set head defaults and error page metadata. The

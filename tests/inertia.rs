@@ -410,10 +410,7 @@ async fn shared_props_named_status_and_message_keep_their_values_on_the_error_pa
         .assert_status(403)
         .assert_inertia()
         .component("Error")
-        .equals(
-            "exception",
-            serde_json::json!({ "status": 403, "message": "Admins only." }),
-        )
+        .equals("error", serde_json::json!({ "status": 403, "message": "Admins only." }))
         .equals("status", "Request sent.")
         .equals("message", "An admin will review it.");
 }
@@ -429,7 +426,7 @@ async fn errors_from_web_group_middleware_render_as_the_error_page() {
         .assert_forbidden()
         .assert_inertia()
         .component("Error")
-        .equals("exception.status", 403)
+        .equals("error.status", 403)
         .equals("appName", "Test");
 }
 
@@ -443,7 +440,7 @@ async fn the_error_page_leaves_out_the_errors_context() {
         .assert_not_found()
         .assert_inertia()
         .component("Error")
-        .equals("exception.message", "Not Found");
+        .equals("error.message", "Not Found");
 }
 
 #[cfg(feature = "database")]
@@ -483,8 +480,8 @@ async fn the_error_page_shows_a_missing_models_status() {
             .assert_not_found()
             .assert_inertia()
             .component("Error")
-            .equals("exception.status", 404)
-            .equals("exception.message", "Not Found");
+            .equals("error.status", 404)
+            .equals("error.message", "Not Found");
     }
 }
 
@@ -499,7 +496,7 @@ async fn a_failing_prop_renders_as_any_error_does() {
         .assert_nothing_reported()
         .assert_inertia()
         .component("Error")
-        .equals("exception.status", 404)
+        .equals("error.status", 404)
         .equals("appName", "Test")
         .equals("path", "/stats/missing");
 
@@ -512,7 +509,7 @@ async fn a_failing_prop_renders_as_any_error_does() {
         .assert_reported::<CardDeclined>()
         .assert_inertia()
         .component("Error")
-        .equals("exception.status", 500);
+        .equals("error.status", 500);
 
     let declined = app()
         .get("/stats/declined/directly")
@@ -538,7 +535,7 @@ async fn panics_render_as_the_error_page() {
         .assert_internal_server_error()
         .assert_inertia()
         .component("Error")
-        .equals("exception.status", 500)
+        .equals("error.status", 500)
         .equals("appName", "Test");
 }
 
@@ -579,8 +576,8 @@ fn app_with(routes: impl FnOnce(&mut laravel::routing::Routing) + 'static) -> Ap
                 web.append(inertia::middleware(HandleInertiaRequests));
             });
         })
-        .with_exceptions(|exceptions, _| {
-            exceptions
+        .with_errors(|errors, _| {
+            errors
                 .status::<CardDeclined>(402)
                 .render(|error: &CardDeclined, request, status| {
                     if request.expects_json() {
@@ -778,7 +775,7 @@ async fn a_shared_prop_that_fails_is_left_out_of_the_error_page() {
         .assert_nothing_reported()
         .assert_inertia()
         .component("Error")
-        .equals("exception.status", 404)
+        .equals("error.status", 404)
         .equals("eagerCount", 0)
         .missing("missing")
         .has("head");

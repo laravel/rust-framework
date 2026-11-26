@@ -11,7 +11,7 @@ use super::fake::Dispatched;
 use super::queueable::ModelRows;
 use super::{Batch, MissingModels, Queueable};
 use crate::context::{Context, Internals};
-use crate::exceptions::panic;
+use crate::errors::panic;
 use crate::{Error, Result};
 
 /// A [`Queueable`] struct with `then`, `catch`, or `finally` methods that a batch or chain calls

@@ -21,8 +21,8 @@ use crate::console::Invoke;
 use crate::console::{Commands, CommandsInternals as _, Console};
 use crate::container::{Callback, CallbackResult, Requirement};
 use crate::context::{Context, Internals};
+use crate::errors::panic;
 use crate::event::{Event, Listener};
-use crate::exceptions::panic;
 
 /// One scheduled callback, application command, program, or shell command.
 ///

@@ -445,7 +445,7 @@ async fn errors_show_their_details_in_debug_mode() {
     app.get("/broken")
         .header("accept", "application/json")
         .await
-        .assert_json(json!({ "message": "the disk is full", "exception": type_name::<std::io::Error>() }));
+        .assert_json(json!({ "message": "the disk is full", "error": type_name::<std::io::Error>() }));
 }
 
 fn listed_routes(app: &Application) -> Vec<(String, String)> {

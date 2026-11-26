@@ -12,7 +12,7 @@ use http::{HeaderMap, HeaderName, StatusCode, header};
 use tower::{Layer, Service};
 
 use super::report::PendingError;
-use super::{ExceptionHandler, Handled, append_missing, panic};
+use super::{ErrorHandler, Handled, append_missing, panic};
 use crate::error::abort;
 use crate::http::Request;
 use crate::http::file::PendingFile;
@@ -23,11 +23,11 @@ pub(crate) struct RenderRequest(pub(crate) Arc<http::request::Parts>);
 
 #[derive(Debug, Clone)]
 pub struct ResponseBoundary {
-    handler: Arc<ExceptionHandler>,
+    handler: Arc<ErrorHandler>,
 }
 
 impl ResponseBoundary {
-    pub const fn new(handler: Arc<ExceptionHandler>) -> Self {
+    pub const fn new(handler: Arc<ErrorHandler>) -> Self {
         Self { handler }
     }
 }
@@ -46,7 +46,7 @@ impl<S> Layer<S> for ResponseBoundary {
 #[derive(Clone)]
 pub struct ResponseBoundaryService<S> {
     inner: S,
-    handler: Arc<ExceptionHandler>,
+    handler: Arc<ErrorHandler>,
 }
 
 impl<S> std::fmt::Debug for ResponseBoundaryService<S> {

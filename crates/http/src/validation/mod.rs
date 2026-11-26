@@ -429,7 +429,7 @@ pub trait ValidationRule: Send + Sync {
     ///
     /// Return [`Field::reject`] to reject the field with a message template, or
     /// [`RuleError::invalid`] to reject it with literal text. Any other error, propagated with `?`,
-    /// stops validation and reaches the exception handler.
+    /// stops validation and reaches the error handler.
     fn validate(&self, field: &Field<'_>) -> impl Future<Output = Result<(), RuleError>> + Send;
 
     /// Returns whether the rule also runs on missing values, blank strings, and null on nullable

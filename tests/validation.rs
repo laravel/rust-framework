@@ -70,8 +70,8 @@ fn app() -> Application {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
             config.session.driver = Driver::Memory;
         })
-        .with_exceptions(|exceptions, _| {
-            exceptions.dont_flash(["ssn", "card.cvc"]);
+        .with_errors(|errors, _| {
+            errors.dont_flash(["ssn", "card.cvc"]);
         })
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {

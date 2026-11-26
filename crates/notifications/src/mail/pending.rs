@@ -152,7 +152,7 @@ impl PendingMail {
     ///
     /// `send_background` builds and renders the mailable before it returns. The transport then
     /// runs in a background task that keeps the caller's context and tracing span, and the
-    /// application's exception handler reports any error from the transport.
+    /// application's error handler reports any error from the transport.
     ///
     /// Inside a database transaction, the send waits for the commit, and a rollback discards it.
     /// Shutdown waits for background sends until its deadline. A background send isn't retried,
@@ -162,7 +162,7 @@ impl PendingMail {
     ///
     /// Fails when the mailable can't be built or rendered, the email has no recipients, the mailer
     /// isn't defined, there's no Tokio runtime, or the application is shutting down. Errors from
-    /// the transport go to the exception handler instead.
+    /// the transport go to the error handler instead.
     ///
     /// # Panics
     ///

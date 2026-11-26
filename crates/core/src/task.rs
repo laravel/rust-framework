@@ -13,7 +13,7 @@ use tokio::task::JoinHandle;
 use tracing::Instrument;
 
 use crate::context::{Context, Internals};
-use crate::exceptions::panic;
+use crate::errors::panic;
 use crate::foundation::shutdown::Background;
 use crate::{Error, Result};
 
@@ -163,7 +163,7 @@ where
 /// Starts best-effort async work and reports its errors and unwind panics.
 ///
 /// The work starts right away and shares the caller's context and tracing span. `Ok` means that
-/// the work started, not that it finished. The exception handler reports the work's error or
+/// the work started, not that it finished. The error handler reports the work's error or
 /// panic.
 ///
 /// During graceful shutdown, the server waits for work that has started, and

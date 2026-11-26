@@ -511,7 +511,7 @@ async fn hold(
 /// Dispatch an event in a background task, without waiting for its listeners.
 ///
 /// The task broadcasts a [`Broadcast`](crate::broadcast::Broadcast) event first, then runs the
-/// listeners in order, in the caller's context and tracing span. The exception handler reports
+/// listeners in order, in the caller's context and tracing span. The error handler reports
 /// the listeners' errors and panics. The task runs in this process, so it isn't durable and
 /// isn't retried. Server shutdown and the end of a console command wait for the task until
 /// their deadline, then cancel it. Nested command invocations, test command invocations, and

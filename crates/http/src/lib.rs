@@ -11,7 +11,7 @@ pub mod auth;
 pub mod broadcast;
 pub mod cookie;
 mod defaults;
-pub mod exceptions;
+pub mod errors;
 pub mod head;
 pub mod http;
 #[cfg(feature = "inertia")]

@@ -15,7 +15,7 @@ use tower::ServiceExt;
 
 use super::TestResponse;
 use crate::cookie::PlaintextCookies;
-use crate::exceptions::{Handled, RecordReports};
+use crate::errors::{Handled, RecordReports};
 use crate::foundation::{Application, RecordRoot};
 use crate::http::client::Attachment;
 use crate::session::{Session, SessionSeed};

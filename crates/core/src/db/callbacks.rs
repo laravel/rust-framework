@@ -6,7 +6,7 @@ use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 
 use crate::context::{Context, Internals};
-use crate::exceptions::panic;
+use crate::errors::panic;
 use crate::{Error, Result};
 
 pub type Callback = Box<dyn FnOnce() -> BoxFuture<'static, Result<()>> + Send>;

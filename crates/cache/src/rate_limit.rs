@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::Result;
 use crate::cache;
-use crate::exceptions::Status;
+use crate::errors::Status;
 use crate::time::ExactDuration;
 
 /// A number of attempts allowed within a span of time, such as 60 a minute.

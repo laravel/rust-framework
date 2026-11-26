@@ -24,7 +24,7 @@ use crate::config::Config;
 use crate::container::{BuildScope, Services};
 use crate::crypt::{Encrypter, KeyError};
 use crate::error::Result;
-use crate::exceptions::report::{RecordReports, Reporter};
+use crate::errors::report::{RecordReports, Reporter};
 use crate::foundation::shutdown::{Background, Shutdown};
 use crate::type_map::TypeMap;
 

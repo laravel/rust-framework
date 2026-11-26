@@ -491,8 +491,8 @@ async fn error_renderers_of_the_application_see_the_error_metadata() {
         .with_head(|head, _| {
             head.error(402, Head::new().canonical_url("/pricing"));
         })
-        .with_exceptions(|exceptions, _| {
-            exceptions
+        .with_errors(|errors, _| {
+            errors
                 .status::<PaymentFailed>(402)
                 .render(|_: &PaymentFailed, _request, status| Some((status, page())))
                 .status::<ReceiptTooLarge>(413)

@@ -66,10 +66,10 @@ async fn spawned_work_shares_request_context_services_and_memos() {
 async fn handles_return_operation_errors_and_panics_without_automatic_reporting() {
     let reports = Arc::new(Mutex::new(Vec::new()));
     let app = app()
-        .with_exceptions({
+        .with_errors({
             let reports = Arc::clone(&reports);
-            move |exceptions, _| {
-                exceptions.report_all(move |error| reports.lock().unwrap().push(error.to_string()));
+            move |errors, _| {
+                errors.report_all(move |error| reports.lock().unwrap().push(error.to_string()));
             }
         })
         .create();
@@ -100,11 +100,11 @@ async fn background_outlives_the_handler_and_reports_failures_with_context() {
         let reported = Arc::new(Notify::new());
         let reports = Arc::new(Mutex::new(Vec::new()));
         let app = app()
-            .with_exceptions({
+            .with_errors({
                 let reported = Arc::clone(&reported);
                 let reports = Arc::clone(&reports);
-                move |exceptions, _| {
-                    exceptions.report_all(move |error| {
+                move |errors, _| {
+                    errors.report_all(move |error| {
                         assert_eq!(context::get::<u64>("order"), Some(43));
                         reports.lock().unwrap().push(error.to_string());
                         reported.notify_one();

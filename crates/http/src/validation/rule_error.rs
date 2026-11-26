@@ -2,7 +2,7 @@
 ///
 /// To reject invalid input, return [`RuleError::invalid`] or [`Field::reject`](super::Field::reject).
 /// Propagate service and I/O errors with `?`, including [`laravel::Result`](crate::Result) failures
-/// from the database or cache. Those errors stop validation and reach the application's exception
+/// from the database or cache. Those errors stop validation and reach the application's error
 /// handler with their original status, headers, and location.
 ///
 /// ```

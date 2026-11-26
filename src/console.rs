@@ -50,7 +50,7 @@
 //! A command that returns `()` or `Ok(())` exits with status `0`, and one that returns a `u8`
 //! exits with that status. When a command returns an error or panics, the console prints the
 //! message and its causes to stderr, joined with `: `. Laravel then reports the error through the
-//! application's exception handler, and the command exits with status `1`. The built-in `stdout`
+//! application's error handler, and the command exits with status `1`. The built-in `stdout`
 //! and `stderr` log channels skip an error that the console already printed.
 //!
 //! Invalid arguments exit with status `2`, and a returned [`PromptError::Cancelled`] exits with

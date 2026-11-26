@@ -11,7 +11,7 @@ use tracing::Instrument;
 
 use crate::context::{Context, Internals};
 use crate::error::Result;
-use crate::exceptions::panic::catch_quietly;
+use crate::errors::panic::catch_quietly;
 
 mod arguments;
 #[doc(hidden)]
@@ -183,7 +183,7 @@ pub trait Command: clap::Parser + Send + 'static {
     /// # Errors
     ///
     /// An error fails the command. The console prints the error to stderr, Laravel reports it
-    /// through the application's exception handler, and the command exits with status `1`.
+    /// through the application's error handler, and the command exits with status `1`.
     fn handle(self, console: &mut Console) -> impl Future<Output = Result<u8>> + Send;
 }
 

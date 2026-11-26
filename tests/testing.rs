@@ -492,8 +492,8 @@ async fn errors_rendered_as_the_redirect_are_reported() {
                 });
             });
         })
-        .with_exceptions(|exceptions, _| {
-            exceptions.render(|_: &std::io::Error, _, _| Some(Redirect::to("/")));
+        .with_errors(|errors, _| {
+            errors.render(|_: &std::io::Error, _, _| Some(Redirect::to("/")));
         })
         .create();
 

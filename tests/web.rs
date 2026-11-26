@@ -1241,8 +1241,8 @@ fn cookie_session_app(env: laravel::config::app::Environment) -> (Application, A
             configure(config, Driver::Cookie);
             config.app.env = env;
         })
-        .with_exceptions(move |exceptions, _| {
-            exceptions.report_all(move |error| reports.lock().unwrap().push(error.to_string()));
+        .with_errors(move |errors, _| {
+            errors.report_all(move |error| reports.lock().unwrap().push(error.to_string()));
         })
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
