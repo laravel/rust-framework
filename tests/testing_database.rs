@@ -297,11 +297,8 @@ async fn awaited_failures_name_the_line_that_made_the_assertion(app: Application
     assert!(message.contains(&at(line)), "{message}");
 
     let line = line!() + 1;
-    let message = panic_message(
-        app.assert_database_count("laravel_locations", 0)
-            .connection("undefined"),
-    )
-    .await;
+    let assertion = app.assert_database_count("laravel_locations", 0);
+    let message = panic_message(assertion.connection("undefined")).await;
     assert!(message.contains(&at(line)), "{message}");
 
     Ok(())
