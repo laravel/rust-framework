@@ -18,7 +18,12 @@ fn a_feature_enables_itself_in_every_internal_crate_that_has_it() {
         for (feature, enables) in &package.features {
             for (rename, dependency) in &package.internal {
                 let forwarded = format!("{rename}/{feature}");
-                if workspace.packages[dependency].features.contains_key(feature) && !enables.contains(&forwarded) {
+                // An optional crate takes the feature with `rename?/feature`, which doesn't enable the crate itself.
+                let optional = format!("{rename}?/{feature}");
+                if workspace.packages[dependency].features.contains_key(feature)
+                    && !enables.contains(&forwarded)
+                    && !enables.contains(&optional)
+                {
                     missing.push(format!(
                         "add \"{forwarded}\" to `{feature} = [..]` in {}",
                         package.manifest.display()
@@ -373,6 +378,35 @@ fn framework_only_members(directory: &Path) -> Vec<String> {
     }
 
     members
+}
+
+#[test]
+fn every_package_carries_the_license() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let license = std::fs::read_to_string(repository.join("LICENSE.md")).expect("the repository's license");
+    let missing: Vec<String> = metadata(repository)["packages"]
+        .as_array()
+        .expect("`cargo metadata` lists the packages")
+        .iter()
+        .map(|package| {
+            Path::new(package["manifest_path"].as_str().expect("a manifest's path")).with_file_name("LICENSE.md")
+        })
+        .filter(|copy| std::fs::read_to_string(copy).ok().as_ref() != Some(&license))
+        .map(|copy| {
+            format!(
+                "cp LICENSE.md {}",
+                copy.strip_prefix(repository)
+                    .expect("a crate in the repository")
+                    .display()
+            )
+        })
+        .collect();
+
+    assert!(
+        missing.is_empty(),
+        "a crate's package holds only its own directory, so each crate needs a copy of the license:\n{}",
+        missing.join("\n")
+    );
 }
 
 /// Each package of the repository, with the repository's packages that it depends on outside tests.

@@ -6,7 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
 
 # Every crate of the framework is the `laravel` library, so type names, log targets, and the paths in compiler errors
 # read `laravel::…` wherever the code lives.
@@ -15,6 +17,10 @@ name = "laravel"
 doc = false
 
 [features]
+# The search engines read and write through `laravel::db`, which needs a database driver to compile.
+database-mysql = ["laravel_core/database-mysql", "laravel_cache/database-mysql", "laravel_database/database-mysql", "laravel_events/database-mysql", "laravel_queue/database-mysql"]
+database-postgres = ["laravel_core/database-postgres", "laravel_cache/database-postgres", "laravel_database/database-postgres", "laravel_events/database-postgres", "laravel_queue/database-postgres"]
+database-sqlite = ["laravel_core/database-sqlite", "laravel_cache/database-sqlite", "laravel_database/database-sqlite", "laravel_events/database-sqlite", "laravel_queue/database-sqlite"]
 
 [dependencies]
 laravel_core = { workspace = true, features = ["database"] }
@@ -34,6 +40,11 @@ sha2.workspace = true
 tokio.workspace = true
 ulid.workspace = true
 uuid.workspace = true
+
+# crates.io's verification and docs.rs build this crate alone, so they need a driver too. `scripts/release` passes these
+# features to `cargo publish`.
+[package.metadata.docs.rs]
+features = ["database-sqlite"]
 
 [dev-dependencies]
 # The examples in this crate's docs use the whole framework, as an application does. `scripts/rustdoc` compiles them

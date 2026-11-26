@@ -6,7 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
+# Only the tests read these certificates and their private key.
+exclude = ["/src/reverb/testdata"]
 
 # Every crate of the framework is the `laravel` library, so type names, log targets, and the paths in compiler errors
 # read `laravel::…` wherever the code lives.
