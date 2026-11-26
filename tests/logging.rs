@@ -199,7 +199,11 @@ async fn panics_are_reported_with_where_they_happened() {
     assert!(message.starts_with("panic at tests/logging.rs:"), "{message}");
     assert!(message.ends_with(": the disk is full"), "{message}");
     assert_eq!(report["fields"]["type"], "laravel::exceptions::panic::Panic");
-    assert!(report["fields"].get("location").is_none(), "not the kernel's: {report}");
+    let location = report["fields"]["location"].as_str().unwrap();
+    assert!(
+        message.starts_with(&format!("panic at {location}: ")),
+        "where it panicked, not the kernel's: {report}"
+    );
 }
 
 #[tokio::test]
@@ -377,12 +381,20 @@ fn local_request_lines_are_concise_without_changing_other_logs() {
                 routing.routes(|route| {
                     route.get("/users/{user}", || async {
                         laravel::context::add("tenant", "acme");
-                        tracing::warn!(target: "laravel::request", status = 200, duration_ms = 0.5, "application request warning");
+                        tracing::warn!(
+                            target: "laravel::request",
+                            status = 200,
+                            duration_ms = 0.5,
+                            reason = %"the card was declined",
+                            "application request warning"
+                        );
                         "user"
                     });
                     route.options("/ready", || async { "ready" });
                     route.get("/redirect", || async { laravel::http::StatusCode::FOUND });
-                    route.get("/failure", || async { laravel::http::StatusCode::INTERNAL_SERVER_ERROR });
+                    route.get("/failure", || async {
+                        laravel::http::StatusCode::INTERNAL_SERVER_ERROR
+                    });
                 });
             })
             .create();
@@ -489,6 +501,8 @@ fn local_request_lines_are_concise_without_changing_other_logs() {
         assert!(warning.contains("WARN"), "{warning}");
         assert!(warning.contains("id="), "{warning}");
         assert!(warning.contains("tenant=\"acme\""), "{warning}");
+        // A displayed value with spaces is quoted, so each `key=value` pair parses back...
+        assert!(warning.contains("reason=\"the card was declined\""), "{warning}");
         if !ansi {
             assert!(!raw.contains('\x1b'));
         }
@@ -497,11 +511,13 @@ fn local_request_lines_are_concise_without_changing_other_logs() {
             .find(|line| line["message"] == "application request warning")
             .unwrap();
         assert_eq!(warning["context"]["tenant"], "acme");
+        assert_eq!(warning["fields"]["reason"], "the card was declined");
         let warning = file
             .lines()
             .find(|line| line.contains("application request warning"))
             .unwrap();
         assert!(warning.contains("tenant=\"acme\""), "{warning}");
+        assert!(warning.contains("reason=\"the card was declined\""), "{warning}");
         assert!(!file.contains('\x1b'));
     }
 }
@@ -654,7 +670,15 @@ fn command_errors_are_reported_without_duplicate_console_logs() {
         assert!(result.status.success(), "{result:?}");
         for bytes in [&result.stdout, &result.stderr] {
             let output = String::from_utf8_lossy(bytes);
-            assert!(!output.contains("missing-store"), "{output}");
+            // A log collector reads JSON lines, so they keep the errors the console printed...
+            let logged = output
+                .lines()
+                .filter(|line| line.starts_with('{') && line.contains("missing-store"))
+                .count();
+            assert_eq!(logged, if json { 3 } else { 0 }, "{output}");
+            if !json {
+                assert!(!output.contains("missing-store"), "{output}");
+            }
             assert!(output.contains("reporter diagnostic"), "{output}");
             assert!(output.contains("separate reported failure"), "{output}");
         }

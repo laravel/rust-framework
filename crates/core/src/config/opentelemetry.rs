@@ -37,6 +37,10 @@
 //! the trace of the job before it. A job dispatched outside any span starts a new trace on each
 //! attempt.
 //!
+//! A scheduled task's process gets the task span's trace context in its `TRACEPARENT` and
+//! `TRACESTATE` variables. A command that starts outside any span continues the trace those
+//! variables name, so a scheduled command's span is a child of its task's span.
+//!
 //! # Shutdown
 //!
 //! By default, the exporter sends a batch of spans every five seconds. It also exports the

@@ -691,8 +691,8 @@ where
     };
 
     let output = panic::catch(limited).instrument(span.clone()).await;
-    if output.is_err() {
-        span.record("otel.status_code", "error");
+    if let Err(error) = &output {
+        crate::foundation::telemetry::fail(&span, error);
     }
 
     output

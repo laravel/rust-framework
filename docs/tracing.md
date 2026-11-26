@@ -96,7 +96,7 @@ Laravel names each span and attaches attributes following OpenTelemetry's semant
 | Each [email](mail.md#tracing-and-logging) rendered and sent | `mail.render` or `mail.send` |
 | Each [SMS](sms.md) sent | `sms.send` |
 
-Laravel marks a span as failed when a request returns a `5xx` status, a command exits with an error, a job attempt, scheduled task, workflow run, or workflow step fails, or a database query, Redis command, outgoing request, mail send, or SMS send fails. Spans never include bound query parameters, Redis command arguments, phone numbers, or email addresses and bodies.
+Laravel marks a span as failed when a request returns a `5xx` status, a command exits with an error, a job attempt, scheduled task, workflow run, or workflow step fails, or a database query, Redis command, outgoing request, mail send, or SMS send fails. A span that fails because of an error also carries the error's message, so your tracing tool shows why it failed, such as `the payment gateway timed out`. Spans never include bound query parameters, Redis command arguments, phone numbers, or email addresses and bodies.
 
 When OpenTelemetry tracing is enabled, JSON log lines also include the active span's `trace_id` and `span_id` so log tools can link directly to the trace.
 
@@ -146,7 +146,7 @@ A background task spawned with [`task::spawn`](tasks.md) inherits the active spa
 
 When one service calls another, Laravel propagates traces automatically using W3C Trace Context headers. An incoming request carrying a `traceparent` header continues that upstream trace, and every [outgoing HTTP request](http-client.md) sends a `traceparent` header so downstream services can join your trace.
 
-A [queued job](queues.md) also continues the trace of the request or command that dispatched it, even when a worker on another server processes the job.
+A [queued job](queues.md) also continues the trace of the request or command that dispatched it, even when a worker on another server processes the job. When the [scheduler](scheduling.md) runs one of your commands in its own process, the command's span is a child of its scheduled task's span, so one trace shows everything a `schedule:run` did. Laravel passes the trace to the process in the `TRACEPARENT` and `TRACESTATE` environment variables, so a scheduled `exec` or `shell` task whose program reads those variables joins the trace as well.
 
 <a name="exporting-another-way"></a>
 ## Exporting another way

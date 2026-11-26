@@ -303,8 +303,13 @@ impl Client {
             .send(self, context.part::<crate::http::client::Fakes>())
             .instrument(span.clone())
             .await;
-        if outcome.as_ref().map_or(true, StreamedResponse::failed) {
-            span.record("otel.status_code", "error");
+        // A failed status is the reason, so only an error without a response describes one...
+        match &outcome {
+            Err(error) => crate::foundation::telemetry::fail(&span, error),
+            Ok(response) if response.failed() => {
+                span.record("otel.status_code", "error");
+            }
+            Ok(_) => {}
         }
 
         outcome

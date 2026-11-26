@@ -264,10 +264,10 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     let workflow = find(&spans, "workflow orders.fulfil");
     assert_eq!(workflow.parent_span_id, advance.span_context.span_id());
     assert_eq!(attributes_of(workflow)["workflow"], Value::from("orders.fulfil"));
-    assert!(
-        matches!(workflow.status, Status::Error { .. }),
-        "the failed run's span failed: {:?}",
-        workflow.status
+    assert_eq!(
+        workflow.status,
+        Status::error("the step `notify warehouse` failed: The warehouse is down"),
+        "the failed run's span says why it failed"
     );
     let reserved = find(&spans, "step reserve stock");
     assert_eq!(reserved.parent_span_id, workflow.span_context.span_id());
@@ -276,10 +276,10 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     assert_eq!(attributes["step"], Value::from("reserve stock"));
     assert_eq!(attributes["attempt"], Value::I64(1));
     assert_eq!(attributes["run"], attributes_of(workflow)["run"]);
-    assert!(matches!(
+    assert_eq!(
         find(&spans, "step notify warehouse").status,
-        Status::Error { .. }
-    ));
+        Status::error("The warehouse is down")
+    );
 
     #[cfg(feature = "database-sqlite")]
     {
@@ -332,10 +332,10 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         job.parent_span_is_remote,
         "the job continues the trace from its payload"
     );
-    assert!(
-        matches!(job.status, Status::Error { .. }),
-        "the failed job's span failed: {:?}",
-        job.status
+    assert_eq!(
+        job.status,
+        Status::error("The mail server is down"),
+        "the failed job's span says why it failed"
     );
     let attributes = attributes_of(job);
     assert_eq!(attributes["messaging.system"], Value::from("memory"));
@@ -360,10 +360,10 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     );
 
     let scheduled = find(&spans, "cleanup");
-    assert!(
-        matches!(scheduled.status, Status::Error { .. }),
-        "the failed scheduled task's span failed: {:?}",
-        scheduled.status
+    assert_eq!(
+        scheduled.status,
+        Status::error("cleanup failed"),
+        "the failed scheduled task's span says why it failed"
     );
 
     let command = find(&spans, "report");

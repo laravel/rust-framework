@@ -90,9 +90,7 @@ async fn deliver(name: &str, sender: &SenderConfig, sms: &Sms) -> Result<SentSms
                 "SMS sent",
             );
         }
-        Err(_) => {
-            span.record("otel.status_code", "error");
-        }
+        Err(error) => crate::foundation::telemetry::fail(&span, error),
     }
 
     sent

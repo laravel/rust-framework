@@ -90,8 +90,8 @@ pub async fn advance(id: RunId, replacements: HashMap<String, String>) -> Result
         .scope(advance_claimed(store, record, entries, replacements))
         .instrument(span.clone())
         .await;
-    if matches!(advanced, Err(_) | Ok(Advanced::Failed(_))) {
-        span.record("otel.status_code", "error");
+    if let Err(error) | Ok(Advanced::Failed(error)) = &advanced {
+        crate::foundation::telemetry::fail(&span, error);
     }
 
     advanced

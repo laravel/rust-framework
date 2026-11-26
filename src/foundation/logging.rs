@@ -302,9 +302,7 @@ fn channel_layer(
     if channel.destination == Destination::LaravelCloudSocket || format == LogFormat::Json {
         return layer
             .fmt_fields(JsonChannelFields)
-            .event_format(JsonLine {
-                skip_console_errors: console,
-            })
+            .event_format(JsonLine)
             .with_filter(filter)
             .boxed();
     }
@@ -442,7 +440,7 @@ struct ChannelFields<const CHANNEL: usize>;
 impl<'writer, const CHANNEL: usize> FormatFields<'writer> for ChannelFields<CHANNEL> {
     fn format_fields<R: RecordFields>(&self, writer: Writer<'writer>, fields: R) -> fmt::Result {
         let mut visitor = DefaultVisitor::new(writer, true);
-        fields.record(&mut WithoutTelemetry(&mut visitor));
+        fields.record(&mut WithoutTelemetry(&mut Quoted(&mut visitor)));
         visitor.finish()
     }
 
@@ -453,8 +451,65 @@ impl<'writer, const CHANNEL: usize> FormatFields<'writer> for ChannelFields<CHAN
     ) -> fmt::Result {
         let is_empty = current.fields.is_empty();
         let mut visitor = DefaultVisitor::new(current.as_writer(), is_empty);
-        fields.record(&mut WithoutTelemetry(&mut visitor));
+        fields.record(&mut WithoutTelemetry(&mut Quoted(&mut visitor)));
         visitor.finish()
+    }
+}
+
+/// Quotes a `%` or `?` value when it's empty or has a space or `=`, as `step="charge card"`, so
+/// every `key=value` pair parses back. `fmt` already quotes plain strings, and leaves these bare.
+/// A value that's already quoted, or a list or object, such as a reported error's causes, stays
+/// as it is.
+struct Quoted<'a, V>(&'a mut V);
+
+impl<V: tracing::field::Visit> tracing::field::Visit for Quoted<'_, V> {
+    fn record_f64(&mut self, field: &tracing::field::Field, value: f64) {
+        self.0.record_f64(field, value);
+    }
+
+    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+        self.0.record_i64(field, value);
+    }
+
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        self.0.record_u64(field, value);
+    }
+
+    fn record_i128(&mut self, field: &tracing::field::Field, value: i128) {
+        self.0.record_i128(field, value);
+    }
+
+    fn record_u128(&mut self, field: &tracing::field::Field, value: u128) {
+        self.0.record_u128(field, value);
+    }
+
+    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        self.0.record_bool(field, value);
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.record_str(field, value);
+    }
+
+    fn record_bytes(&mut self, field: &tracing::field::Field, value: &[u8]) {
+        self.0.record_bytes(field, value);
+    }
+
+    fn record_error(&mut self, field: &tracing::field::Field, value: &(dyn std::error::Error + 'static)) {
+        self.0.record_error(field, value);
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
+        if field.name() == "message" {
+            return self.0.record_debug(field, value);
+        }
+        let text = format!("{value:?}");
+        let structured = text.starts_with(['"', '[', '{']);
+        if !structured && (text.is_empty() || text.contains(|c: char| c.is_whitespace() || c == '=')) {
+            self.0.record_str(field, &text);
+        } else {
+            self.0.record_debug(field, &format_args!("{text}"));
+        }
     }
 }
 
@@ -510,9 +565,10 @@ impl<'writer> FormatFields<'writer> for JsonChannelFields {
 /// `Cloud-Request-ID` header as `cloud_request_id`. The event's other spans are in `spans`, by
 /// name. The event's own fields are its `fields`, and the [context's values](crate::context::add)
 /// are its `context`. Empty objects are left out.
-struct JsonLine {
-    skip_console_errors: bool,
-}
+///
+/// A JSON line is for a log collector rather than a reader, so the line of an error that the
+/// console printed is written too, unlike the text format's.
+struct JsonLine;
 
 /// How a framework work span maps onto a top-level JSON object.
 struct WorkSpan {
@@ -588,13 +644,6 @@ where
     N: for<'writer> FormatFields<'writer> + 'static,
 {
     fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
-        if self.skip_console_errors
-            && event.metadata().target() == "laravel::exceptions"
-            && crate::exceptions::report::console_rendered()
-        {
-            return Ok(());
-        }
-
         let normalized = event.normalized_metadata();
         let metadata = normalized.as_ref().unwrap_or_else(|| event.metadata());
         let level = match *metadata.level() {

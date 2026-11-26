@@ -664,8 +664,8 @@ where
         // Otherwise rustc's layout and `Send` checks walk them and can overflow their depth limit...
         let query: BoxFuture<'_, Result<T>> = Box::pin(self.run_query(access, execute).instrument(span.clone()));
         let outcome = query.await;
-        if outcome.is_err() {
-            span.record("otel.status_code", "error");
+        if let Err(error) = &outcome {
+            crate::foundation::telemetry::fail(&span, error);
         }
 
         outcome
@@ -918,8 +918,8 @@ where
                     .sync_scope(|| futures_util::Stream::poll_next(stream.as_mut(), cx)),
                 None => futures_util::Stream::poll_next(stream.as_mut(), cx),
             };
-            if matches!(polled, std::task::Poll::Ready(Some(Err(_)))) {
-                span.record("otel.status_code", "error");
+            if let std::task::Poll::Ready(Some(Err(error))) = &polled {
+                crate::foundation::telemetry::fail(&span, error);
             }
 
             polled

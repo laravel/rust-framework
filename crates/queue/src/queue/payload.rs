@@ -242,15 +242,15 @@ impl Payload {
 
             match outcome {
                 Outcome::Failed { error, .. } => {
-                    tracing::Span::current().record("otel.status_code", "error");
+                    crate::foundation::telemetry::fail(&tracing::Span::current(), &error);
                     if let Err(error) = finished {
                         self.report(error, context.as_ref()).await;
                     }
                     self.run_failed_hook(place, &error, context.as_ref()).await;
                     Err(error)
                 }
-                Outcome::Settled(_) => {
-                    tracing::Span::current().record("otel.status_code", "error");
+                Outcome::Settled(error) => {
+                    crate::foundation::telemetry::fail(&tracing::Span::current(), &error);
                     finished
                 }
                 _ => finished,

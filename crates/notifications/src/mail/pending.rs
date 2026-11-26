@@ -400,8 +400,8 @@ pub(super) fn render<M: Mailable>(context: &Context, mailable: &M, envelope: Env
     let email = mailable
         .build()
         .and_then(|message| message.render(envelope, id, &context.config().mail.from));
-    if email.is_err() {
-        span.record("otel.status_code", "error");
+    if let Err(error) = &email {
+        crate::foundation::telemetry::fail(&span, error);
     }
 
     email

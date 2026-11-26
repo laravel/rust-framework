@@ -308,8 +308,8 @@ impl ConnectionLike for Connection {
                 reply => reply,
             };
             let error = error_of(&reply);
-            if error.is_some() {
-                recorded.record("otel.status_code", "error");
+            if let Some(error) = &error {
+                crate::foundation::telemetry::fail(&recorded, error);
             }
             self.log(Some(cmd), 1, || error, started);
 
@@ -334,8 +334,8 @@ impl ConnectionLike for Connection {
                 Ok(replies) => replies.iter().find_map(server_error),
                 Err(error) => Some(error.to_string()),
             };
-            if error.is_some() {
-                recorded.record("otel.status_code", "error");
+            if let Some(error) = &error {
+                crate::foundation::telemetry::fail(&recorded, error);
             }
             self.log(None, pipeline.len(), || error, started);
 

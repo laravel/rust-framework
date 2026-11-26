@@ -364,7 +364,7 @@ Each `schedule:run` in progress, on every server, notices the signal within a se
 <a name="output-and-hooks"></a>
 ## Task output
 
-By default, the scheduler discards output from scheduled commands and processes. To capture output to a file, use `send_output_to` to overwrite the file or `append_output_to` to append to it. Make sure the target directory exists first:
+By default, the scheduler discards output from scheduled commands and processes. Your application's own commands still write their log lines to your [log channels](logging.md#channels), including standard error, so their messages and errors reach the same place as the scheduler's. To capture output to a file, use `send_output_to` to overwrite the file or `append_output_to` to append to it. Make sure the target directory exists first:
 
 ```rust
 schedule

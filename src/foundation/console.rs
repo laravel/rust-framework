@@ -130,13 +130,21 @@ impl Application {
 
                 let span = crate::console::command_span(&context).entered();
                 let code = match result {
-                    Ok(code) => code,
-                    Err(error) => self.command_failed(&error, console),
+                    Ok(code) => {
+                        if code != 0 {
+                            span.record("otel.status_code", "error");
+                        }
+                        code
+                    }
+                    Err(error) => {
+                        let code = self.command_failed(&error, console);
+                        if code != 0 {
+                            crate::foundation::telemetry::fail(&span, &error);
+                        }
+                        code
+                    }
                 };
                 span.record("process.exit.code", i64::from(code));
-                if code != 0 {
-                    span.record("otel.status_code", "error");
-                }
                 tracing::debug!(
                     target: super::telemetry::COMMAND_TARGET,
                     exit_code = code,

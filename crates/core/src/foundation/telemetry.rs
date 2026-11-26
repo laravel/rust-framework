@@ -12,6 +12,49 @@ pub fn duration_ms(elapsed: std::time::Duration) -> f64 {
     (elapsed.as_secs_f64() * 1_000_000.0).round() / 1000.0
 }
 
+/// The variables that carry `span`'s trace to a child process, `TRACEPARENT` and `TRACESTATE`, as
+/// OpenTelemetry's environment carriers name them. Without the `opentelemetry` feature, there are
+/// none.
+pub fn trace_env(span: &tracing::Span) -> Vec<(String, String)> {
+    #[cfg(feature = "opentelemetry")]
+    return propagation::job_trace(span)
+        .into_iter()
+        .map(|(name, value)| (name.to_ascii_uppercase(), value))
+        .collect();
+    #[cfg(not(feature = "opentelemetry"))]
+    {
+        let _ = span;
+        Vec::new()
+    }
+}
+
+/// Continue the trace that the process's `TRACEPARENT` and `TRACESTATE` variables name, such as a
+/// scheduled command's, when no span is active, so `span` is the root of the process's work.
+pub fn continue_from_env(span: &tracing::Span) {
+    #[cfg(feature = "opentelemetry")]
+    if tracing::Span::current().is_none() {
+        let carrier: std::collections::HashMap<String, String> = ["traceparent", "tracestate"]
+            .into_iter()
+            .filter_map(|name| Some((name.to_owned(), std::env::var(name.to_ascii_uppercase()).ok()?)))
+            .collect();
+        propagation::continue_from(span, &carrier);
+    }
+    #[cfg(not(feature = "opentelemetry"))]
+    let _ = span;
+}
+
+/// Mark `span` as failed, with the error's message as the reason its trace shows.
+pub fn fail(span: &tracing::Span, error: &dyn std::fmt::Display) {
+    span.record("otel.status_code", "error");
+    #[cfg(feature = "opentelemetry")]
+    tracing_opentelemetry::OpenTelemetrySpanExt::set_status(
+        span,
+        opentelemetry::trace::Status::error(error.to_string()),
+    );
+    #[cfg(not(feature = "opentelemetry"))]
+    let _ = error;
+}
+
 pub const REQUEST_TARGET: &str = "laravel::request";
 
 pub const TICK_TARGET: &str = "laravel::tick";

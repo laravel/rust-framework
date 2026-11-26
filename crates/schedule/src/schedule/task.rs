@@ -651,7 +651,11 @@ impl Task {
             Action::Shell(script) => crate::process::shell(script),
         };
 
-        command.current_dir(base_path).stdin(Stdio::null()).kill_on_drop(true);
+        command
+            .current_dir(base_path)
+            .stdin(Stdio::null())
+            .envs(crate::foundation::telemetry::trace_env(&tracing::Span::current()))
+            .kill_on_drop(true);
         if let Some((path, mode)) = &self.output {
             let file = output_file(&base_path.join(path), *mode).await?.into_std().await;
             command.stderr(file.try_clone()?).stdout(file);
@@ -659,6 +663,9 @@ impl Task {
             command
                 .stderr(stream.try_clone()?.into_stdio()?)
                 .stdout(stream.into_stdio()?);
+        } else if matches!(self.action, Action::Command(_)) {
+            // The application's own command writes its log lines to stderr, so keep them in the scheduler's logs...
+            command.stdout(Stdio::null()).stderr(Stdio::inherit());
         } else {
             command.stdout(Stdio::null()).stderr(Stdio::null());
         }

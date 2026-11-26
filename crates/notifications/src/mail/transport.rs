@@ -131,9 +131,7 @@ fn finish(span: &tracing::Span, sent: &Result<SentMessage>) {
                 span.record("mail.provider.message_id", id);
             }
         }
-        Err(_) => {
-            span.record("otel.status_code", "error");
-        }
+        Err(error) => crate::foundation::telemetry::fail(span, error),
     }
 }
 

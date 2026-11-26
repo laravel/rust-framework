@@ -41,11 +41,18 @@ pub(crate) fn log(error: &Error, console_rendered: bool) {
         .skip(1)
         .map(|cause| crate::error::message(cause).into())
         .collect();
+    // A panic has no caller location of its own, so its location is where it panicked...
+    let location = error.location().map(ToString::to_string).or_else(|| {
+        error
+            .downcast_ref::<panic::Panic>()?
+            .location()
+            .map(ToString::to_string)
+    });
     CONSOLE_RENDERED.set(console_rendered);
     tracing::error!(
         target: "laravel::exceptions",
         r#type = error.type_name(),
-        location = error.location().map(tracing::field::display),
+        location = location.map(tracing::field::display),
         causes = (!causes.is_empty()).then(|| tracing::field::display(serde_json::Value::Array(causes))),
         "{error}"
     );
@@ -57,7 +64,7 @@ thread_local! {
 }
 
 /// Whether the reported error that this thread is logging is one the console printed already, so
-/// the stderr and stdout log channels leave its line out. Log formatters run on the thread that
+/// the stderr and stdout log channels that write text leave its line out. Log formatters run on the thread that
 /// logs the event, so the line needs no field of its own to say so.
 pub fn console_rendered() -> bool {
     CONSOLE_RENDERED.get()

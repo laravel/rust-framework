@@ -238,7 +238,7 @@ The [error handler](errors.md) logs every `5xx` server failure at the `error` le
 
 ```text
 ERROR request{id=… method=GET path=/reports}: laravel::exceptions: No such file or directory (os error 2) type="core::io::error::Error" location=src/http/handlers/reports.rs:42:31
-ERROR request{id=… method=GET path=/reports}: laravel::exceptions: panic at src/http/handlers/reports.rs:42:9: the disk is full type="laravel::exceptions::panic::Panic"
+ERROR request{id=… method=GET path=/reports}: laravel::exceptions: panic at src/http/handlers/reports.rs:42:9: the disk is full type="laravel::exceptions::panic::Panic" location=src/http/handlers/reports.rs:42:9
 ```
 
 In `json` format, the error's type, location, and causes are under the entry's `error` object instead of its `fields`:

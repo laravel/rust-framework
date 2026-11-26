@@ -580,14 +580,16 @@ impl CommandsInternals for Commands {
         }
 
         if !registered.long_running {
-            let _ = running.span.set(tracing::info_span!(
+            let span = tracing::info_span!(
                 target: crate::foundation::telemetry::COMMAND_TARGET,
                 "command",
                 command = %name,
                 otel.name = %name,
                 otel.status_code = tracing::field::Empty,
                 process.exit.code = tracing::field::Empty,
-            ));
+            );
+            crate::foundation::telemetry::continue_from_env(&span);
+            let _ = running.span.set(span);
         }
 
         signals::SignalScope::new(console)

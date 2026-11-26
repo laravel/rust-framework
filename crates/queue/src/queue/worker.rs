@@ -95,8 +95,15 @@ impl Worker {
                 _ => None,
             };
             let outcome = run.settle(outcome, context.as_ref()).await;
-            if matches!(outcome, Err(_) | Ok(JobOutcome::Failed | JobOutcome::Retrying)) {
-                tracing::Span::current().record("otel.status_code", "error");
+            match (&outcome, &error) {
+                (Err(error), _) => crate::foundation::telemetry::fail(&tracing::Span::current(), error),
+                (Ok(JobOutcome::Failed | JobOutcome::Retrying), Some(error)) => {
+                    crate::foundation::telemetry::fail(&tracing::Span::current(), error);
+                }
+                (Ok(JobOutcome::Failed | JobOutcome::Retrying), None) => {
+                    tracing::Span::current().record("otel.status_code", "error");
+                }
+                _ => {}
             }
             let outcome = outcome?;
             let duration = started.elapsed();

@@ -1,6 +1,7 @@
 use crate::console::ConsoleInternals as _;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use comfy_table::Cell;
@@ -308,6 +309,7 @@ impl Invocation {
             otel.name = %task.description,
             otel.status_code = tracing::field::Empty,
         );
+        let described = AtomicBool::new(false);
 
         let outcome = self
             .context
@@ -319,6 +321,8 @@ impl Invocation {
                         return Ok((None, emit(ScheduledTaskSkipped { task: task.info() }).await));
                     }
                     Err(error) => {
+                        crate::foundation::telemetry::fail(&tracing::Span::current(), &error);
+                        described.store(true, Ordering::Relaxed);
                         let result = TaskResult {
                             task: task.info(),
                             exit_code: None,
@@ -341,6 +345,10 @@ impl Invocation {
                     result.error.get_or_insert(error);
                 }
                 failed |= emit(ScheduledTaskFinished { result: result.clone() }).await;
+                if let Some(error) = &result.error {
+                    crate::foundation::telemetry::fail(&tracing::Span::current(), error);
+                    described.store(true, Ordering::Relaxed);
+                }
                 if result.succeeded() {
                     let progress = Progress::Finished {
                         name: result.task.name.clone(),
@@ -353,8 +361,13 @@ impl Invocation {
             })
             .instrument(span.clone())
             .await;
-        if matches!(outcome, Err(_) | Ok((_, true))) {
-            span.record("otel.status_code", "error");
+        match &outcome {
+            Err(error) => crate::foundation::telemetry::fail(&span, error),
+            // A failed task already gave its reason, and a failed listener has none of its own...
+            Ok((_, true)) if !described.load(Ordering::Relaxed) => {
+                span.record("otel.status_code", "error");
+            }
+            _ => {}
         }
 
         outcome
