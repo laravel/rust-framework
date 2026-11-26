@@ -171,6 +171,10 @@ where
 /// cancel the work at the shutdown deadline. Nested command invocations, test command
 /// invocations, and custom runtimes don't wait for the work.
 ///
+/// The work starts at once, even inside a database transaction, and runs outside that
+/// transaction, so it runs and keeps its writes when the transaction rolls back. Start it from
+/// `db::after_commit` to wait for the commit.
+///
 /// The work doesn't wait until the response is sent, and it isn't durable. Nothing retries it,
 /// and nothing runs it after the process exits. For work that must happen, dispatch a
 /// [queued job](crate::queue) instead.

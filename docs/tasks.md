@@ -135,6 +135,21 @@ pub async fn ship(Params(id): Params<u64>) -> laravel::Result<Redirect> {
 
 The future returns `laravel::Result<()>`, and Laravel [reports](errors.md#reporting-errors) any errors or panics as it does for handlers. Capture owned values such as IDs with `async move`, and avoid reading the request or session inside the task since it may outlive the HTTP response. `background` itself only returns an error if the application has already started shutting down, so propagate it with `?`.
 
+A background task starts as soon as you call `task::background`, even inside a [database transaction](database.md#transactions). It doesn't wait for the transaction to commit, so if the transaction rolls back, the task still runs and anything it writes stays saved. Queued jobs and events behave differently, because they wait for the commit. If the task depends on data the transaction writes, start it from [after-commit work](database.md#after-commit-work-from-business-logic) instead, so it only starts once the data is committed:
+
+```rust
+use laravel::{db, task};
+
+db::after_commit(async move || {
+    task::background(async move {
+        // Notify the webhook...
+
+        Ok(())
+    })
+})
+.await?;
+```
+
 During graceful shutdown, the server waits for in-flight background work to complete, up to `SERVER_SHUTDOWN_TIMEOUT`. Console commands also wait for background work before exiting, so you may use `task::background` inside [commands](console.md#background-work) and [scheduled](scheduling.md) callbacks as well.
 
 > [!WARNING]

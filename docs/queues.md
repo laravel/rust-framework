@@ -678,6 +678,15 @@ pub async fn mail_rate_limit(next: Next) -> laravel::Result<()> {
 }
 ```
 
+Each release counts toward the job's `tries`, so when many jobs wait on the same limit, a job can use up its tries before it gets to run. Give jobs behind a rate limit a `retry_for` window instead, and pair it with `max_errors` so a job that keeps failing still stops [retrying](#limiting-errors):
+
+```rust
+#[job(retry_for = 1.hours(), max_errors = 3)]
+impl SendNewsletter {
+    // ...
+}
+```
+
 `next.run()` executes the rest of the pipeline and returns its result, allowing your job middleware to run code before and after `handle`, or skip it altogether. Before `next`, a middleware function may accept any injected parameters that `handle` accepts, including `&Attempt` to release, delete, or fail the job.
 
 To pass data from the job into a middleware function, such as a user ID, declare those parameters after `next`. Parameters before `next` are injected by Laravel, while parameters after `next` become arguments you pass when [assigning the middleware to a job](#assigning-middleware-to-jobs), such as `skip_unverified_users(self.user_id)`. For example, this middleware deletes the job when the user has not verified their email address:
@@ -1658,6 +1667,8 @@ let queue = queue::fake().except::<SendInvoice>();
 ```
 
 The fake remains active until its handle is dropped.
+
+The fake records each dispatch as it happens, without running the job. So it records every dispatch of a [debounced job](#debounced-jobs), even the ones a worker would discard. For example, if a test dispatches a debounced job three times, `assert_pushed_times` counts three, while a worker would only run the last dispatch.
 
 <a name="testing-a-job"></a>
 ### Testing a job
