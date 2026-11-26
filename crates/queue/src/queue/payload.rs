@@ -263,7 +263,7 @@ impl Payload {
     pub fn span(&self, place: Place<'_>) -> tracing::Span {
         let manager = Context::current().map(|context| super::QueueManager::of(context.services()));
         tracing::info_span!(
-            target: "laravel::queue",
+            target: crate::foundation::telemetry::QUEUE_TARGET,
             "job",
             id = %self.id,
             job = %self.job,

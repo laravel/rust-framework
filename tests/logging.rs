@@ -780,3 +780,110 @@ fn a_log_logger_installed_first_keeps_the_application_logs() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("a line after the `log` logger"), "{stderr}");
 }
+
+#[test]
+fn laravel_cloud_socket_sends_json_lines_for_requests_and_failed_commands() {
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+
+    use laravel::testing::MakesConsoleRequests;
+
+    if let Some(socket) = std::env::var_os("LARAVEL_TEST_CLOUD_SOCKET") {
+        let socket = socket.to_string_lossy().into_owned();
+        let app = Application::configure()
+            .replace_env(Env::from_iter([
+                ("LOG_CHANNEL", "laravel-cloud-socket"),
+                ("LOG_FORMAT", "text"),
+                ("LARAVEL_CLOUD_LOG_SOCKET", socket.as_str()),
+            ]))
+            .with_routing(|routing, _| {
+                routing.routes(|route: &mut Router| {
+                    route.post("/orders/{order}", || async {
+                        laravel::context::add("tenant", "acme");
+                        tracing::info!(order_id = 7, "charging order");
+                        Err::<&str, laravel::Error>(
+                            laravel::Error::from(std::io::Error::other("gateway timed out")).context("charge failed"),
+                        )
+                    });
+                });
+            })
+            .create();
+        let guard = app.init_logging().unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            app.post("/orders/7")
+                .header("Cloud-Request-ID", "0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11")
+                .await
+                .assert_internal_server_error();
+            app.command("cache:clear missing-store").await.assert_exit_code(1);
+        });
+        drop(guard);
+        return;
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let socket = format!("tcp://{}", listener.local_addr().unwrap());
+    let received = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        BufReader::new(stream)
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+            .collect::<Vec<_>>()
+    });
+
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "logging::laravel_cloud_socket_sends_json_lines_for_requests_and_failed_commands",
+            "--nocapture",
+        ])
+        .env("LARAVEL_TEST_CLOUD_SOCKET", &socket)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    let lines = received.join().unwrap();
+
+    let info = lines
+        .iter()
+        .find(|line| line["message"] == "charging order")
+        .unwrap_or_else(|| panic!("missing info line: {lines:#?}"));
+    assert!(info["time"].as_str().is_some_and(|time| time.ends_with('Z')), "{info}");
+    assert_eq!(info["level"], "info");
+    assert_eq!(info["fields"], serde_json::json!({ "order_id": 7 }));
+    assert_eq!(info["context"], serde_json::json!({ "tenant": "acme" }));
+    assert_eq!(
+        info["request"]["cloud_request_id"],
+        "0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11"
+    );
+    assert_eq!(info["request"]["method"], "POST");
+    assert_eq!(info["request"]["path"], "/orders/7");
+    assert_eq!(info["request"]["route"], "/orders/{order}");
+    assert!(info["request"]["id"].is_string(), "{info}");
+
+    let request_error = lines
+        .iter()
+        .find(|line| line["target"] == "laravel::exceptions" && line.get("request").is_some())
+        .unwrap_or_else(|| panic!("missing request error line: {lines:#?}"));
+    assert_eq!(request_error["level"], "error");
+    assert_eq!(request_error["message"], "charge failed: gateway timed out");
+    assert_eq!(request_error["error"]["type"], std::any::type_name::<std::io::Error>());
+    assert!(request_error["error"]["location"].is_string(), "{request_error}");
+    assert_eq!(
+        request_error["error"]["causes"],
+        serde_json::json!(["gateway timed out"])
+    );
+    assert_eq!(
+        request_error["request"]["cloud_request_id"],
+        "0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11"
+    );
+    assert_eq!(request_error["context"], serde_json::json!({ "tenant": "acme" }));
+
+    let command_error = lines
+        .iter()
+        .find(|line| line["target"] == "laravel::exceptions" && line.get("command").is_some())
+        .unwrap_or_else(|| panic!("missing command error line: {lines:#?}"));
+    assert_eq!(command_error["level"], "error");
+    assert_eq!(command_error["message"], "cache store `missing-store` isn't defined");
+    assert_eq!(command_error["command"], serde_json::json!({ "name": "cache:clear" }));
+    assert!(command_error["error"]["type"].is_string(), "{command_error}");
+}

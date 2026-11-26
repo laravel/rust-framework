@@ -19,8 +19,8 @@ use tracing_subscriber::{Layer, Registry};
 
 use super::Application;
 use super::telemetry::{
-    CACHE_TARGET, COMMAND_TARGET, DB_TARGET, MAIL_TARGET, REDIS_TARGET, REQUEST_TARGET, SCHEDULE_TARGET, SMS_TARGET,
-    TICK_TARGET, UNTRACED_TARGET,
+    CACHE_TARGET, COMMAND_TARGET, DB_TARGET, MAIL_TARGET, QUEUE_TARGET, REDIS_TARGET, REQUEST_TARGET, SCHEDULE_TARGET,
+    SMS_TARGET, TICK_TARGET, UNTRACED_TARGET,
 };
 use crate::config::app::Environment;
 use crate::config::logging::{Destination, LogChannel, LogFormat, Logging};
@@ -284,7 +284,7 @@ fn channel_layer(
     ansi: bool,
     env: &Environment,
 ) -> BoxedLayer {
-    // Retain the request, command and task spans at every channel level so warning-only channels keep their fields...
+    // Retain the request, command, job, and task spans at every channel level so warning-only channels keep their fields...
     let filter = channel
         .level
         .as_ref()
@@ -294,57 +294,43 @@ fn channel_layer(
             metadata.is_span()
                 && matches!(
                     metadata.target(),
-                    REQUEST_TARGET | TICK_TARGET | COMMAND_TARGET | SCHEDULE_TARGET
+                    REQUEST_TARGET | TICK_TARGET | COMMAND_TARGET | SCHEDULE_TARGET | QUEUE_TARGET
                 )
         }))
         .and(filter_fn(|metadata| !is_operation_span(metadata)));
     let layer = tracing_subscriber::fmt::layer().with_writer(writer);
-    let local = env.is_local();
+    let console = matches!(channel.destination, Destination::Stderr | Destination::Stdout);
+    let format = channel.format.unwrap_or(config.format);
 
-    // Laravel Cloud reads JSON lines, whatever the format...
-    if channel.destination == Destination::LaravelCloudSocket {
+    // Laravel Cloud reads JSON lines, whatever the channel's format...
+    if channel.destination == Destination::LaravelCloudSocket || format == LogFormat::Json {
         return layer
             .fmt_fields(JsonChannelFields)
-            .event_format(JsonLine)
+            .event_format(JsonLine {
+                skip_console_errors: console,
+            })
             .with_filter(filter)
             .boxed();
     }
 
-    match channel.format.unwrap_or(config.format) {
-        LogFormat::Text => {
-            let layer = layer.with_ansi(ansi).event_format(WithContext {
-                // Set ANSI on the format too because WithContext may write through a non-terminal buffer...
-                format: tracing_subscriber::fmt::format().with_ansi(ansi),
-                json: false,
-                ansi,
-                console: matches!(channel.destination, Destination::Stderr | Destination::Stdout),
-                lean_requests: local && matches!(channel.destination, Destination::Stderr | Destination::Stdout),
-            });
-            // Use a field-format type per destination to avoid sharing cached span fields between channels...
-            match channel.destination {
-                Destination::Stderr => layer.fmt_fields(ChannelFields::<0>).with_filter(filter).boxed(),
-                Destination::Stdout => layer.fmt_fields(ChannelFields::<1>).with_filter(filter).boxed(),
-                Destination::Daily => layer.fmt_fields(ChannelFields::<2>).with_filter(filter).boxed(),
-                Destination::LaravelCloudSocket => unreachable!("the socket's lines are always JSON"),
-            }
-        }
-        LogFormat::Json => layer
-            .fmt_fields(JsonChannelFields)
-            .event_format(WithContext {
-                format: JsonLine,
-                json: true,
-                ansi: false,
-                console: matches!(channel.destination, Destination::Stderr | Destination::Stdout),
-                lean_requests: false,
-            })
-            .with_filter(filter)
-            .boxed(),
+    let layer = layer.with_ansi(ansi).event_format(WithContext {
+        // Set ANSI on the format too because WithContext may write through a non-terminal buffer...
+        format: tracing_subscriber::fmt::format().with_ansi(ansi),
+        ansi,
+        console,
+        lean_requests: env.is_local() && console,
+    });
+    // Use a field-format type per destination to avoid sharing cached span fields between channels...
+    match channel.destination {
+        Destination::Stderr => layer.fmt_fields(ChannelFields::<0>).with_filter(filter).boxed(),
+        Destination::Stdout => layer.fmt_fields(ChannelFields::<1>).with_filter(filter).boxed(),
+        Destination::Daily => layer.fmt_fields(ChannelFields::<2>).with_filter(filter).boxed(),
+        Destination::LaravelCloudSocket => unreachable!("the socket's lines are always JSON"),
     }
 }
 
 struct WithContext<F> {
     format: F,
-    json: bool,
     ansi: bool,
     console: bool,
     lean_requests: bool,
@@ -377,10 +363,7 @@ where
             return message.write(writer, self.ansi);
         }
 
-        // JSON lines write the context's values themselves...
-        let values = Context::current()
-            .filter(|_| !self.json)
-            .map(|context| context.values());
+        let values = Context::current().map(|context| context.values());
         let Some(values) = values.filter(|values| !values.logged.is_empty()) else {
             return self.format.format_event(ctx, writer, event);
         };
@@ -527,15 +510,17 @@ impl<'writer> FormatFields<'writer> for JsonChannelFields {
 /// `name`, and a request's object has its `Cloud-Request-ID` header as `cloud_request_id`. The
 /// event's other spans are in `spans`, by name. The event's own fields are its `fields`, and the
 /// [context's values](crate::context::add) are its `context`. Empty objects are left out.
-struct JsonLine;
+struct JsonLine {
+    skip_console_errors: bool,
+}
 
-/// The spans of the work an event belongs to, and the field of each that names the work.
-const WORK: [(&str, Option<&str>); 5] = [
-    ("request", None),
-    ("command", Some("command")),
-    ("job", Some("job")),
-    ("scheduled_task", Some("task")),
-    ("tick", Some("tick")),
+/// The spans of the work an event belongs to: target, span name, and the field that names the work.
+const WORK: [(&str, &str, Option<&str>); 5] = [
+    (REQUEST_TARGET, "request", None),
+    (COMMAND_TARGET, "command", Some("command")),
+    (QUEUE_TARGET, "job", Some("job")),
+    (SCHEDULE_TARGET, "scheduled_task", Some("task")),
+    (TICK_TARGET, "tick", Some("tick")),
 ];
 
 impl<S, N> FormatEvent<S, N> for JsonLine
@@ -544,6 +529,13 @@ where
     N: for<'writer> FormatFields<'writer> + 'static,
 {
     fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
+        if self.skip_console_errors
+            && event.metadata().target() == "laravel::exceptions"
+            && crate::exceptions::report::console_rendered()
+        {
+            return Ok(());
+        }
+
         let normalized = event.normalized_metadata();
         let metadata = normalized.as_ref().unwrap_or_else(|| event.metadata());
         let level = match *metadata.level() {
@@ -587,27 +579,36 @@ where
             .as_ref()
             .and_then(|context| context.request()?.cloud_request_id());
         let mut spans = Map::new();
-        for (name, span) in span_fields(ctx) {
-            let Some((_, names)) = WORK.iter().find(|(work, _)| *work == name) else {
-                spans.insert(name, span);
+        for span in ctx.event_scope().into_iter().flat_map(|scope| scope.from_root()) {
+            let mut span_fields = span
+                .extensions()
+                .get::<FormattedFields<N>>()
+                .and_then(|fields| serde_json::from_str::<Map<String, Value>>(fields).ok())
+                .unwrap_or_default();
+            let target = span.metadata().target();
+            let name = span.name();
+            let Some((_, _, names)) = WORK
+                .iter()
+                .find(|(work_target, work, _)| *work_target == target && *work == name)
+            else {
+                spans.insert(name.to_owned(), Value::Object(span_fields));
                 continue;
             };
-            let Value::Object(span) = span else { continue };
+
             let mut work = Map::new();
-            if let Some(value) = names.and_then(|names| span.get(names)) {
-                work.insert("name".into(), value.clone());
+            if let Some(value) = names.and_then(|field| span_fields.shift_remove(field)) {
+                work.insert("name".into(), value);
             }
-            for (key, value) in span {
-                if Some(key.as_str()) == *names {
-                    continue;
+            if name == "request"
+                && let Some(id) = cloud_request_id
+            {
+                if let Some(request_id) = span_fields.shift_remove("id") {
+                    work.insert("id".into(), request_id);
                 }
-                let is_id = key == "id";
-                work.insert(key, value);
-                if let (true, "request", Some(id)) = (is_id, name.as_str(), cloud_request_id) {
-                    work.insert("cloud_request_id".into(), id.into());
-                }
+                work.insert("cloud_request_id".into(), id.into());
             }
-            line.insert(name, work.into());
+            work.extend(span_fields);
+            line.insert(name.to_owned(), work.into());
         }
         if !spans.is_empty() {
             line.insert("spans".into(), spans.into());
@@ -638,26 +639,6 @@ fn event_fields(event: &Event<'_>) -> Map<String, Value> {
         *causes = list;
     }
     fields.0
-}
-
-/// The fields of each span the event is in, by the span's name, from the outermost span in. An
-/// inner span replaces an outer span with the same name.
-fn span_fields<S, N>(ctx: &FmtContext<'_, S, N>) -> Map<String, Value>
-where
-    S: Subscriber + for<'span> LookupSpan<'span>,
-    N: for<'writer> FormatFields<'writer> + 'static,
-{
-    let mut spans = Map::new();
-    for span in ctx.event_scope().into_iter().flat_map(|scope| scope.from_root()) {
-        let fields = span
-            .extensions()
-            .get::<FormattedFields<N>>()
-            .and_then(|fields| serde_json::from_str::<Map<String, Value>>(fields).ok())
-            .unwrap_or_default();
-        spans.insert(span.name().to_owned(), Value::Object(fields));
-    }
-
-    spans
 }
 
 struct EventFields(Map<String, Value>);
@@ -835,7 +816,7 @@ mod tests {
     }
 
     #[test]
-    fn channels_tag_events_in_spans_of_their_own_with_the_request_or_tick_whatever_their_level() {
+    fn channels_tag_events_in_spans_of_their_own_with_the_work_spans_whatever_their_level() {
         let lines = Lines::default();
         let (writer, guard) = tracing_appender::non_blocking(lines.clone());
         let channel = LogChannel::stderr().level("warn").format(LogFormat::Json);
@@ -843,14 +824,97 @@ mod tests {
 
         tracing::subscriber::with_default(Registry::default().with(layer), || {
             {
-                let _request = tracing::info_span!(target: "laravel::request", "request", id = "abc").entered();
+                let _request = tracing::info_span!(target: REQUEST_TARGET, "request", id = "abc").entered();
                 let _charge = tracing::info_span!("charge", cents = 500).entered();
 
                 tracing::info!("charging");
                 tracing::warn!("the card was declined");
             }
-            let _tick = tracing::info_span!(target: TICK_TARGET, "tick", tick = "flush-view-counts").entered();
-            tracing::warn!("the flush failed");
+            {
+                let _tick = tracing::info_span!(target: TICK_TARGET, "tick", tick = "flush-view-counts").entered();
+                tracing::warn!("the flush failed");
+            }
+            {
+                let _job = tracing::info_span!(
+                    target: QUEUE_TARGET,
+                    "job",
+                    id = "job-1",
+                    job = "podcasts.process",
+                    queue = "podcasts",
+                    attempt = 2,
+                )
+                .entered();
+                tracing::warn!("the podcast timed out");
+            }
+        });
+        drop(guard);
+
+        let bytes = lines.0.lock().unwrap();
+        let lines: Vec<Value> = String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines[0]["message"], "the card was declined");
+        assert_eq!(lines[0]["level"], "warning");
+        assert_eq!(lines[0]["request"]["id"], "abc");
+        assert_eq!(lines[1]["message"], "the flush failed");
+        assert_eq!(lines[1]["tick"], serde_json::json!({ "name": "flush-view-counts" }));
+        assert_eq!(lines[2]["message"], "the podcast timed out");
+        assert_eq!(
+            lines[2]["job"],
+            serde_json::json!({
+                "name": "podcasts.process",
+                "id": "job-1",
+                "queue": "podcasts",
+                "attempt": 2,
+            })
+        );
+    }
+
+    #[test]
+    fn user_spans_named_like_work_spans_stay_in_spans_without_clobbering_the_request() {
+        let lines = Lines::default();
+        let (writer, guard) = tracing_appender::non_blocking(lines.clone());
+        let channel = LogChannel::stderr().format(LogFormat::Json);
+        let layer = channel_layer(&channel, &Logging::default(), writer, false, &Environment::Production);
+        let app = Application::configure()
+            .replace_env(crate::config::Env::default())
+            .create();
+        let request = http::Request::builder()
+            .uri("/orders")
+            .header("Cloud-Request-ID", "cloud-req-42")
+            .body(())
+            .unwrap();
+        let context = Context::new(
+            std::sync::Arc::clone(&app.shared),
+            Some(crate::context::RequestState::new(
+                &request,
+                "https://example.com".into(),
+            )),
+        );
+
+        tracing::subscriber::with_default(Registry::default().with(layer), || {
+            context.clone().sync_scope(|| {
+                {
+                    let _request = tracing::info_span!(
+                        target: REQUEST_TARGET,
+                        "request",
+                        id = "req-1",
+                        method = "POST",
+                        path = "/orders",
+                    )
+                    .entered();
+                    let _user_request = tracing::info_span!("request", upstream = "stripe").entered();
+                    let _charge = tracing::info_span!("charge", cents = 500).entered();
+                    tracing::info!(order_id = 7, "charged");
+                }
+                {
+                    let _request = tracing::info_span!(target: REQUEST_TARGET, "request", path = "/orders").entered();
+                    tracing::info!("without request id");
+                }
+            });
         });
         drop(guard);
 
@@ -861,11 +925,65 @@ mod tests {
             .collect();
 
         assert_eq!(lines.len(), 2, "{lines:?}");
-        assert_eq!(lines[0]["message"], "the card was declined");
-        assert_eq!(lines[0]["level"], "warning");
-        assert_eq!(lines[0]["request"]["id"], "abc");
-        assert_eq!(lines[1]["message"], "the flush failed");
-        assert_eq!(lines[1]["tick"], serde_json::json!({ "name": "flush-view-counts" }));
+        assert_eq!(
+            lines[0]["request"],
+            serde_json::json!({
+                "id": "req-1",
+                "cloud_request_id": "cloud-req-42",
+                "method": "POST",
+                "path": "/orders",
+            })
+        );
+        assert_eq!(
+            lines[0]["spans"],
+            serde_json::json!({
+                "request": { "upstream": "stripe" },
+                "charge": { "cents": 500 },
+            })
+        );
+        assert_eq!(lines[0]["fields"], serde_json::json!({ "order_id": 7 }));
+        assert_eq!(
+            lines[1]["request"],
+            serde_json::json!({
+                "cloud_request_id": "cloud-req-42",
+                "path": "/orders",
+            })
+        );
+    }
+
+    #[test]
+    fn laravel_cloud_socket_always_writes_json_including_command_errors() {
+        let lines = Lines::default();
+        let (writer, guard) = tracing_appender::non_blocking(lines.clone());
+        let channel = LogChannel::laravel_cloud_socket().format(LogFormat::Text);
+        let layer = channel_layer(&channel, &Logging::default(), writer, false, &Environment::Production);
+
+        tracing::subscriber::with_default(Registry::default().with(layer), || {
+            let _command = tracing::info_span!(target: COMMAND_TARGET, "command", command = "migrate").entered();
+            let _task = tracing::info_span!(target: SCHEDULE_TARGET, "scheduled_task", task = "prune").entered();
+            let error = crate::Error::from(std::io::Error::other("connection refused")).context("migration failed");
+            crate::exceptions::report::Reporter::default().report_for_console(&error);
+        });
+        drop(guard);
+
+        let bytes = lines.0.lock().unwrap();
+        let lines: Vec<Value> = String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let line = &lines[0];
+        assert!(line["time"].as_str().is_some_and(|time| time.ends_with('Z')), "{line}");
+        assert_eq!(line["level"], "error");
+        assert_eq!(line["message"], "migration failed: connection refused");
+        assert_eq!(line["target"], "laravel::exceptions");
+        assert_eq!(line["error"]["type"], std::any::type_name::<std::io::Error>());
+        assert!(line["error"]["location"].is_string(), "{line}");
+        assert_eq!(line["error"]["causes"], serde_json::json!(["connection refused"]));
+        assert_eq!(line["command"], serde_json::json!({ "name": "migrate" }));
+        assert_eq!(line["scheduled_task"], serde_json::json!({ "name": "prune" }));
+        assert!(line.get("fields").is_none(), "{line}");
     }
 
     #[test]
