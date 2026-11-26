@@ -13,7 +13,7 @@ use super::job::__Registration;
 use super::payload::{ContextValues, Outcome, Payload, Place, Ran, unix_now};
 use super::{ErasedDriver, ErasedJob, Failed, HEARTBEAT, JobId, JobOptions, JobTimedOut, QueueManager, Reservation};
 use crate::context::{Context, Internals};
-use crate::exceptions::{cloud, panic};
+use crate::exceptions::panic;
 use crate::rate_limit::TooManyAttempts;
 use crate::{Error, Result};
 
@@ -87,22 +87,8 @@ impl Worker {
         let span = payload.span(run.place);
         #[cfg(feature = "opentelemetry")]
         crate::foundation::telemetry::continue_from(&span, &payload.trace);
-        let cloud = Context::expect("a queue worker")
-            .config()
-            .cloud
-            .exceptions
-            .is_some()
-            .then(|| cloud::Job {
-                started_at: jiff::Timestamp::now(),
-                attempt: run.place.number,
-                attempt_id: crate::str::uuid7().to_string(),
-                uuid: payload.id.to_string(),
-                name: payload.display_name.clone().unwrap_or_else(|| payload.job.clone()),
-                connection: run.place.connection.to_owned(),
-                queue: run.place.queue.to_owned(),
-            });
 
-        let processed = async {
+        async {
             let (outcome, context) = run.attempt().await;
             let error = match &outcome {
                 Outcome::Failed { error, .. } | Outcome::Settled(error) => Some(error.to_string()),
@@ -134,8 +120,8 @@ impl Worker {
                 error,
             })
         }
-        .instrument(span);
-        cloud::Execution::job(cloud, processed).await
+        .instrument(span)
+        .await
     }
 
     async fn unreadable(&self, job: &Reserved, error: Error, started: Instant) -> Result<Processed> {

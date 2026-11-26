@@ -10,7 +10,6 @@ use axum_core::response::{IntoResponse, Response};
 use http::StatusCode;
 use serde_json::Value;
 
-use super::cloud::CloudReporter;
 use super::panic;
 use crate::error::Error;
 
@@ -33,9 +32,9 @@ pub(crate) fn derived_status(error: &Error) -> Option<(StatusCode, &(dyn StdErro
         .find_map(|status| (status.of)(error))
 }
 
-/// Logs a reported error with its message as the line's message, as Laravel Classic does, and its
-/// type, location, and causes as the line's fields. The causes are a JSON list, which the JSON log
-/// formats write as a list, and an error without causes has no `causes` field.
+/// Logs a reported error with its message as the line's message, and its type, location, and
+/// causes as the line's fields. The causes are a JSON list, which the JSON log format writes as a
+/// list, and an error without causes has no `causes` field.
 pub(crate) fn log(error: &Error, console_rendered: bool) {
     let causes: Vec<Value> = error
         .chain()
@@ -74,7 +73,6 @@ pub struct Reporter {
     statuses: Vec<(Find, StatusCode)>,
     ignored: Vec<Matches>,
     reporters: Vec<Report>,
-    cloud: Option<CloudReporter>,
 }
 
 impl Reporter {
@@ -83,15 +81,7 @@ impl Reporter {
             statuses,
             ignored,
             reporters,
-            cloud: None,
         }
-    }
-
-    /// Sends reported errors to Laravel Cloud too, when `cloud` is `Some`.
-    #[must_use]
-    pub fn with_cloud(mut self, cloud: Option<CloudReporter>) -> Self {
-        self.cloud = cloud;
-        self
     }
 
     /// The status the error responds with, and the error whose type gave it, when its type did.
@@ -121,11 +111,7 @@ impl Reporter {
                 log(&panic::into_error(&*panicked), false);
             }
         }
-        // Laravel Cloud takes the place of the log line once it has the error, unless told not to...
-        let sent_to_cloud = self.cloud.as_ref().is_some_and(|cloud| cloud.report(error));
-        if !sent_to_cloud {
-            log(error, console_rendered);
-        }
+        log(error, console_rendered);
 
         true
     }
@@ -151,7 +137,6 @@ impl std::fmt::Debug for Reporter {
             .field("statuses", &self.statuses.len())
             .field("ignored", &self.ignored.len())
             .field("reporters", &self.reporters.len())
-            .field("cloud", &self.cloud.is_some())
             .finish()
     }
 }

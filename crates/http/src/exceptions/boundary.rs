@@ -78,14 +78,6 @@ where
         Box::pin(async move {
             let (parts, body) = request.into_parts();
             let snapshot = parts.clone();
-            // Before the route's handler runs, so the errors it reports itself name the route too...
-            if let (Some(route), Some(context)) = (
-                parts.extensions.get::<crate::routing::CurrentRoute>(),
-                crate::context::Context::current(),
-            ) {
-                let (domain, handler) = (route.domain(), route.handler());
-                super::cloud::Request::record_route(&context, route.methods(), domain, route.uri(), handler);
-            }
 
             let request = axum::extract::Request::from_parts(parts, body);
             let handled = panic::catch_unwind(async move { inner.call(request).await }).await;

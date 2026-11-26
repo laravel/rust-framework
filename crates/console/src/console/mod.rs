@@ -11,7 +11,6 @@ use tracing::Instrument;
 
 use crate::context::{Context, Internals};
 use crate::error::Result;
-use crate::exceptions::cloud;
 use crate::exceptions::panic::catch_quietly;
 
 mod arguments;
@@ -572,10 +571,6 @@ impl CommandsInternals for Commands {
         definition.build();
 
         let context = Context::expect("console command execution");
-        if let Some(config) = &context.config().cloud.exceptions {
-            let line = cloud_command_line(config, &name, definition.find_subcommand(&name), &matches);
-            cloud::Command::record(&context, name.clone(), line);
-        }
         let running = context.local::<Running>();
         let _ = running.definition.set(definition);
 
@@ -600,37 +595,6 @@ impl CommandsInternals for Commands {
             .instrument(command_span(&context))
             .await?
     }
-}
-
-/// The command line Laravel Cloud receives with the command's errors: its name, then the
-/// arguments and options given on the command line, with the configured ones redacted.
-fn cloud_command_line(
-    config: &crate::config::cloud::Exceptions,
-    name: &str,
-    command: Option<&clap::Command>,
-    matches: &clap::ArgMatches,
-) -> String {
-    let mut tokens = vec![name.to_owned()];
-    for arg in command.into_iter().flat_map(clap::Command::get_arguments) {
-        let id = arg.get_id().as_str();
-        let Ok(Some(values)) = matches.try_get_raw(id) else {
-            continue;
-        };
-        if matches.value_source(id) != Some(clap::parser::ValueSource::CommandLine) {
-            continue;
-        }
-        let field = arg.get_long().unwrap_or(id);
-        let values = values.map(|value| cloud::command_value(config, field, &value.to_string_lossy()));
-        if arg.is_positional() {
-            tokens.extend(values);
-        } else if arg.get_action().takes_values() {
-            tokens.extend(values.map(|value| format!("--{field}={value}")));
-        } else {
-            tokens.push(format!("--{field}"));
-        }
-    }
-
-    tokens.join(" ")
 }
 
 /// A function that runs a command line in the current command's application, as the application's

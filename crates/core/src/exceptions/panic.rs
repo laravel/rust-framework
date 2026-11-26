@@ -26,9 +26,6 @@ struct Panicked {
     trace: Option<Arc<backtrace::Backtrace>>,
 }
 
-/// This file, whose panic hook's frames start the backtraces of panics.
-pub(crate) const FILE: &str = file!();
-
 pub fn capture_locations() {
     static INSTALLED: Once = Once::new();
 

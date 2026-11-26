@@ -5,7 +5,7 @@ use std::backtrace::{Backtrace, BacktraceStatus};
 use std::error::Error as StdError;
 use std::fmt;
 use std::panic::Location;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 
@@ -70,8 +70,6 @@ struct Inner {
     /// Whether the error's message already says what its causes say, as a failed query's does.
     states_its_causes: bool,
     trace: Option<Arc<backtrace::Backtrace>>,
-    /// The ID Laravel Cloud knows the error by, made when it's first asked for.
-    report_id: Arc<OnceLock<uuid::Uuid>>,
 }
 
 impl Error {
@@ -130,7 +128,6 @@ impl Error {
             location: Some(Location::caller()),
             states_its_causes: false,
             trace: wants_trace().then(|| Arc::new(backtrace::Backtrace::new_unresolved())),
-            report_id: Arc::default(),
         }))
     }
 
@@ -346,10 +343,6 @@ pub trait ErrorInternals: Sized {
     #[must_use]
     fn without_location(self) -> Self;
 
-    /// The ID that Laravel Cloud knows the error by, which a failed job's event shares with the
-    /// error's report. Clones of the error, with or without context, share it.
-    fn report_id(&self) -> uuid::Uuid;
-
     /// An error that was boxed, such as by a prop callback, named by the type it had before it was boxed.
     #[cfg(feature = "inertia")]
     fn from_boxed(error: Box<dyn StdError + Send + Sync>, type_name: &'static str) -> Self;
@@ -389,10 +382,6 @@ impl ErrorInternals for Error {
     fn stating_its_causes(mut self) -> Self {
         Arc::make_mut(&mut self.0).states_its_causes = true;
         self
-    }
-
-    fn report_id(&self) -> uuid::Uuid {
-        *self.0.report_id.get_or_init(crate::str::uuid7)
     }
 
     fn without_location(mut self) -> Self {
@@ -468,17 +457,10 @@ impl fmt::Display for Error {
     }
 }
 
-/// This file, whose frames start the backtraces of the errors it creates.
-pub(crate) const FILE: &str = file!();
-
-/// Whether a new error or panic records its backtrace: when the debug page shows it, or when
-/// Laravel Cloud receives it. Recording costs microseconds, and only a reported error resolves
-/// its frames.
+/// Whether a new error or panic records its backtrace for the debug page. Recording costs
+/// microseconds, and only a rendered error resolves its frames.
 pub(crate) fn wants_trace() -> bool {
-    crate::context::Context::current().is_some_and(|context| {
-        let config = context.config();
-        config.app.debug || config.cloud.exceptions.is_some()
-    })
+    crate::context::Context::current().is_some_and(|context| context.config().app.debug)
 }
 
 /// An error's message. SQLx ends a PostgreSQL error's message with the line of PostgreSQL's own
@@ -779,7 +761,7 @@ pub fn report(error: impl Into<Error>) {
     let error = error.into();
 
     match crate::context::Context::current() {
-        Some(context) => crate::exceptions::cloud::handled(|| context.report(error)),
+        Some(context) => context.report(error),
         None => crate::exceptions::report::log(&error, false),
     }
 }

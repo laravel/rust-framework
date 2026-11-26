@@ -11,7 +11,6 @@ use tracing::Instrument;
 use super::telemetry::REQUEST_TARGET;
 use crate::context::{App, Context, InContext, Internals, RequestState};
 use crate::exceptions::ResponseBoundary;
-use crate::exceptions::cloud;
 use crate::http::RequestId;
 use crate::http::middleware::TrustProxies;
 use crate::http::request::origin;
@@ -90,11 +89,6 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     }
 
     let context = Context::new(Arc::clone(&kernel.app), Some(RequestState::new(&request, origin)));
-    cloud::Request::record(
-        &context,
-        &request,
-        crate::http::request::client_ip(request.extensions()),
-    );
 
     let is_health_check =
         (method == Method::GET || method == Method::HEAD) && kernel.health.as_deref() == Some(path.as_str());

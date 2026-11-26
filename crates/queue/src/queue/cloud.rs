@@ -10,8 +10,6 @@ use tokio::time::Instant;
 use super::sqs::{Opened, Reserved, Sqs, SqsDriver, SqsJob, released_for};
 use super::{Driver, Failed, QueueSizes, Reservation, ReservedJob};
 use crate::config::queue::CloudQueue;
-use crate::context::Internals as _;
-use crate::error::ErrorInternals as _;
 use crate::{Error, Result};
 
 #[cfg(feature = "database")]
@@ -247,22 +245,19 @@ impl ReservedJob for CloudJob {
             .ok()
             .and_then(|payload| Some(payload.get("job")?.as_str()?.to_owned()))
             .unwrap_or_default();
-        let mut event = json!({
-            "_cloud_event": "failed_job",
-            "id": crate::str::uuid7().to_string(),
-            "queue": self.queue,
-            "started_at": self.started_at,
-            "attempts": self.attempts(),
-            "payload": payload,
-            "exception_preview": preview(error).chars().take(1001).collect::<String>(),
-            "job_name": job_name,
-            "exception": describe(error),
-        });
-        // As in Laravel Classic, the event names the failure's report only when Laravel Cloud receives errors.
-        if crate::context::Context::current().is_some_and(|context| context.config().cloud.exceptions.is_some()) {
-            event["exception_id"] = error.report_id().to_string().into();
-        }
-        self.events.emit(event).await;
+        self.events
+            .emit(json!({
+                "_cloud_event": "failed_job",
+                "id": crate::str::uuid7().to_string(),
+                "queue": self.queue,
+                "started_at": self.started_at,
+                "attempts": self.attempts(),
+                "payload": payload,
+                "exception_preview": preview(error).chars().take(1001).collect::<String>(),
+                "job_name": job_name,
+                "exception": describe(error),
+            }))
+            .await;
         self.finished("failed", failed_at).await;
 
         Ok(Failed::Kept)

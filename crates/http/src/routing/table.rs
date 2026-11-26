@@ -55,7 +55,6 @@ struct RouteIdentity {
     scoped_bindings: ScopedBindings,
     fields: Vec<(String, String)>,
     location: &'static Location<'static>,
-    methods: Vec<String>,
 }
 
 impl CurrentRoute {
@@ -115,11 +114,6 @@ impl CurrentRoute {
     #[must_use]
     pub fn params(&self) -> &[(String, String)] {
         &self.params
-    }
-
-    /// The methods the route answers, such as `["GET", "HEAD"]`.
-    pub(crate) fn methods(&self) -> &[String] {
-        &self.route.methods
     }
 
     pub(crate) fn group(&self) -> Option<Group> {
@@ -725,7 +719,6 @@ fn compile_route(route: &Route, middleware: &MiddlewareConfig, serving: &Serving
         scoped_bindings: route.scoped_bindings,
         fields: super::pattern::fields(&route.uri),
         location: route.location,
-        methods: method_names(&route.methods),
     });
 
     let group_middleware = middleware_for_group(middleware, route.group).without(&route.excluded);

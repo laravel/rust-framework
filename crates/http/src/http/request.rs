@@ -555,7 +555,13 @@ impl Request {
     /// such as `::ffff:203.0.113.5`. When the server doesn't know the peer, such as for a request
     /// built by hand, the address is `0.0.0.0`.
     pub fn ip(&self) -> IpAddr {
-        client_ip(&self.parts.extensions)
+        self.extension::<TrustedClient>()
+            .map(|client| client.0)
+            .or_else(|| {
+                self.extension::<ConnectInfo<SocketAddr>>()
+                    .map(|info| info.0.ip().to_canonical())
+            })
+            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
     }
 
     /// A cookie's value as the browser sent it. On routes in the `web` group, the value is already
@@ -1003,19 +1009,6 @@ fn is_valid_host(value: &str) -> bool {
         });
 
     host_is_valid && port_is_valid
-}
-
-/// The client's IP address, as [`Request::ip`] gives it, from a request's extensions.
-pub fn client_ip(extensions: &http::Extensions) -> IpAddr {
-    extensions
-        .get::<TrustedClient>()
-        .map(|client| client.0)
-        .or_else(|| {
-            extensions
-                .get::<ConnectInfo<SocketAddr>>()
-                .map(|info| info.0.ip().to_canonical())
-        })
-        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
 }
 
 #[cfg(test)]

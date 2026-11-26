@@ -237,55 +237,6 @@ async fn defaults_aliases_and_fresh_contexts_share_the_booted_application() {
     assert!(laravel::context::Context::current().is_none());
 }
 
-/// Print the trace ID that jobs dispatched now would carry to Laravel Cloud.
-#[derive(clap::Parser)]
-#[command(name = "cloud:trace-id")]
-struct CloudTraceId;
-
-#[laravel::console::command]
-impl CloudTraceId {
-    async fn handle(self, console: &mut Console) -> laravel::Result<()> {
-        let trace_id: Option<String> = laravel::context::get_hidden("laravel_cloud_trace_id");
-        console.info(format!("trace_id={trace_id:?}"));
-        Ok(())
-    }
-}
-
-#[tokio::test]
-async fn commands_give_the_jobs_they_dispatch_their_laravel_cloud_trace_id() {
-    let app = |reports_to_cloud: bool| {
-        Application::configure()
-            .replace_env(Env::from_iter([
-                ("LARAVEL_CLOUD_EXCEPTIONS", "{}"),
-                (
-                    "LARAVEL_CLOUD_COMMAND_UUID",
-                    "comm-0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11",
-                ),
-            ]))
-            .with_config(move |config, _| {
-                if reports_to_cloud {
-                    config.cloud.exceptions = Some(Default::default());
-                }
-            })
-            .with_commands(|commands, _| {
-                commands.add::<CloudTraceId>();
-            })
-            .create()
-    };
-
-    app(true)
-        .command("cloud:trace-id")
-        .await
-        .assert_successful()
-        .assert_error_output_contains(r#"trace_id=Some("0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11")"#);
-    // Laravel Cloud's exceptions page doesn't support Laravel Rust yet, so its variable changes nothing...
-    app(false)
-        .command("cloud:trace-id")
-        .await
-        .assert_successful()
-        .assert_error_output_contains("trace_id=None");
-}
-
 #[tokio::test]
 async fn help_uses_descriptions_and_argument_docs_and_boots_without_resolving_handler_dependencies() {
     let boots = Arc::new(AtomicUsize::new(0));

@@ -772,9 +772,6 @@ impl<U: Authenticatable> Auth<U> {
     }
 
     fn set_user(&self, user: Loaded<U>) {
-        if let Loaded::User(user) = &user {
-            crate::exceptions::cloud::remember_user(&user.auth_id());
-        }
         let replaced = std::mem::replace(&mut self.current().user, user);
         // Drop the replaced user after the lock, since the user type's `Drop` is application code...
         drop(replaced);
