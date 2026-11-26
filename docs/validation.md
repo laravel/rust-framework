@@ -1149,7 +1149,7 @@ use laravel::validation::PasswordRule;
 
 Application::configure()
     .with_services(|app| {
-        app.instance(PasswordRule::min(8).letters().mixed_case().numbers().symbols());
+        app.instance(PasswordRule::min(8).letters().mixed_case().numbers());
     })
 ```
 
@@ -1162,9 +1162,7 @@ Application::configure()
 | `numbers()` | At least one number |
 | `symbols()` | At least one symbol, such as punctuation or a space |
 
-When a password misses several requirements, the user sees a message for each one, such as "The password field must contain at least one number." To override these messages, use the `password_letters`, `password_mixed_case`, `password_numbers`, and `password_symbols` keys of [`messages`](#custom-messages-and-labels), and `min_length` or `max_length` for the length.
-
-If one field needs other requirements than the rest of your application, such as an admin password that needs 12 characters and a symbol, list them on the rule. A rule with its own requirements doesn't use your application's `PasswordRule`, and its length defaults to 8:
+If one field needs other requirements than the rest of your application, such as an admin password that needs 12 characters and a symbol, list them on the rule:
 
 ```rust
 #[validate(required, password(min = 12, symbols), confirmed)]
