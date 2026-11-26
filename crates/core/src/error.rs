@@ -19,8 +19,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 ///
 /// Any error type converts into an `Error` with `?`, including [`anyhow::Error`]. A converted
 /// error responds with a `500 Internal Server Error`, unless the application
-/// [maps its type to a status](crate::exceptions::Exceptions::status) or the type
-/// [derives one](crate::exceptions::Status). Context added with [`ErrorContext`] shows on the
+/// [maps its type to a status](crate::errors::Errors::status) or the type
+/// [derives one](crate::errors::Status). Context added with [`ErrorContext`] shows on the
 /// debug page and in the logs while keeping the original error's type:
 ///
 /// ```no_run
@@ -36,7 +36,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// ```
 ///
 /// [`abort`] and the related helpers create HTTP errors with other statuses. The application's
-/// [exception handler](crate::exceptions::Exceptions) reports and renders every error.
+/// [error handler](crate::errors::Errors) reports and renders every error.
 ///
 /// An error does nothing until it's returned. A `laravel::abort(403);` statement on its own
 /// doesn't stop the handler, so the compiler warns about it. The [`abort!`](crate::abort!) macro
@@ -92,7 +92,7 @@ impl Error {
     /// Creates a `500` error whose message is for developers, such as
     /// `Error::msg("the import file has no header row")`.
     ///
-    /// The error is a failure, so the exception handler reports it. Outside debug mode, responses
+    /// The error is a failure, so the error handler reports it. Outside debug mode, responses
     /// leave the message out. To show a message to the application's users, use `abort_with`.
     ///
     /// ```
@@ -183,16 +183,16 @@ impl Error {
     ///
     /// This is the status that [`abort`] or [`Error::new`] gave the error. If the error wasn't
     /// given one, it's the status its type derives with
-    /// [`#[status(..)]`](crate::exceptions::Status), and otherwise `500`.
+    /// [`#[status(..)]`](crate::errors::Status), and otherwise `500`.
     ///
     /// If the error wasn't given a status and the application
-    /// [maps its type](crate::exceptions::Exceptions::status) to one, the response uses the
+    /// [maps its type](crate::errors::Errors::status) to one, the response uses the
     /// mapped status instead of the one `status` returns.
     #[must_use]
     pub fn status(&self) -> StatusCode {
         self.0
             .status
-            .or_else(|| crate::exceptions::report::derived_status(self).map(|(status, _)| status))
+            .or_else(|| crate::errors::report::derived_status(self).map(|(status, _)| status))
             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
     }
 
@@ -829,9 +829,9 @@ impl<T> OrAbort<T> for Option<T> {
 ///
 /// `report` handles the error the way it handles the error of a failed request. It logs the
 /// error with the request's fields and [context](crate::context::add), then passes it to the
-/// [reporters](crate::exceptions::Exceptions::report_all). It skips expected outcomes, such as a
+/// [reporters](crate::errors::Errors::report_all). It skips expected outcomes, such as a
 /// `404`, and error types that the application
-/// [doesn't report](crate::exceptions::Exceptions::dont_report).
+/// [doesn't report](crate::errors::Errors::dont_report).
 ///
 /// Outside the application, such as in a task spawned without its
 /// [`Context`](crate::context::Context), `report` only logs the error.
@@ -841,7 +841,7 @@ pub fn report(error: impl Into<Error>) {
 
     match crate::context::Context::current() {
         Some(context) => context.report(error),
-        None => crate::exceptions::report::log(&error, false),
+        None => crate::errors::report::log(&error, false),
     }
 }
 

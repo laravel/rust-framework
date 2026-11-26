@@ -21,7 +21,7 @@ use crate::http::{Request, Response};
 ///
 /// `handle` receives the request and the rest of the stack as [`Next`]. It may pass the request
 /// on, change the request before passing it on, change the response afterward, or return its own
-/// response without calling `next`. When `handle` returns an error, the exception handler renders
+/// response without calling `next`. When `handle` returns an error, the error handler renders
 /// the error as the response.
 ///
 /// ```
@@ -47,7 +47,7 @@ pub trait Middleware: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Returning an error skips the rest of the stack, and the exception handler renders the
+    /// Returning an error skips the rest of the stack, and the error handler renders the
     /// error as the response.
     fn handle(&self, request: Request, next: Next) -> impl Future<Output = Result<Response>> + Send;
 }
@@ -99,7 +99,7 @@ pub struct Next(axum::middleware::Next);
 impl Next {
     /// Pass the request to the rest of the stack and return the stack's response.
     ///
-    /// The exception handler has already rendered any error from later in the stack, so the
+    /// The error handler has already rendered any error from later in the stack, so the
     /// response may be an error page.
     pub async fn run(self, request: Request) -> Response {
         Response::from_http(self.0.run(request.into_http()).await)

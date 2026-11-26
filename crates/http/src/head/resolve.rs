@@ -10,7 +10,7 @@ use super::element::{Element, Family, Key, Meta};
 use super::{Head, HeadConfig, Title};
 
 /// A request's head layers. Each layer has one writer: routing sets `route`,
-/// [`merge`](super::merge) writes `runtime`, and the exception handler sets `status`.
+/// [`merge`](super::merge) writes `runtime`, and the error handler sets `status`.
 /// [`resolve`] combines the layers when the head renders.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RequestHead {

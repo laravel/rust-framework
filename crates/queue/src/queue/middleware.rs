@@ -7,7 +7,7 @@ use futures_util::future::BoxFuture;
 
 use super::Attempt;
 use crate::Result;
-use crate::exceptions::panic;
+use crate::errors::panic;
 
 /// Code that runs around a job's `handle`, such as a check that decides whether the job runs
 /// now.

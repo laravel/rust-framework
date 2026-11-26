@@ -148,7 +148,7 @@ fn advance<W: Workflow>(input: Value, run: Arc<Run>) -> BoxFuture<'static, Resul
     Box::pin(async move {
         let workflow = restore::<W>(input).await?;
 
-        Ok(Box::pin(crate::exceptions::panic::catch(async move {
+        Ok(Box::pin(crate::errors::panic::catch(async move {
             let output = workflow.handle(&run).await?;
 
             Ok(serde_json::to_string(&output)?)

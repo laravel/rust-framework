@@ -553,7 +553,7 @@ Job options are attached to the job type, so updating them applies to jobs alrea
 
 When a job exceeds its `timeout`, the worker cancels it at its next `.await` point and fails the attempt with a `JobTimedOut` error. Because Rust futures can only be cancelled at `.await` points, move CPU-bound or blocking work into [`task::spawn_blocking`](tasks.md#blocking-work).
 
-Once a job fails permanently, the worker records it in the [failed jobs table](#failed-jobs), invokes its [`failed` hook](#handling-failures), and reports the error through your [exception handler](errors.md#reporting-errors).
+Once a job fails permanently, the worker records it in the [failed jobs table](#failed-jobs), invokes its [`failed` hook](#handling-failures), and reports the error through your [error handler](errors.md#reporting-errors).
 
 <a name="limiting-errors"></a>
 ### Limiting errors
@@ -899,7 +899,7 @@ impl PodcastFailed {
 }
 ```
 
-The worker invokes `catch` immediately, before running the failed job's [`failed` hook](#handling-failures). Because callbacks run inline rather than as queued jobs, they are not retried; any error they return is reported to your exception handler. If one of a callback's model rows has been deleted, the worker skips the callback, unless you add `fail_when_missing_models` to its `#[callback]` attribute to report a `MissingModels` error instead. For long-running or retryable cleanup, dispatch a job from the callback instead.
+The worker invokes `catch` immediately, before running the failed job's [`failed` hook](#handling-failures). Because callbacks run inline rather than as queued jobs, they are not retried; any error they return is reported to your error handler. If one of a callback's model rows has been deleted, the worker skips the callback, unless you add `fail_when_missing_models` to its `#[callback]` attribute to report a `MissingModels` error instead. For long-running or retryable cleanup, dispatch a job from the callback instead.
 
 If you later [retry the failed job](#failed-jobs) and it succeeds, the chain resumes with the remaining jobs.
 
@@ -1315,7 +1315,7 @@ laravel queue:clear redis --queue=emails
 ```
 
 > [!NOTE]
-> When using [Laravel Cloud managed queues](#laravel-cloud), permanently failed jobs are tracked in the Laravel Cloud dashboard rather than your database's `failed_jobs` table. You can inspect exception details and payloads, retry individual or bulk failed jobs, and delete failed records directly from the dashboard without running CLI commands against your server.
+> When using [Laravel Cloud managed queues](#laravel-cloud), permanently failed jobs are tracked in the Laravel Cloud dashboard rather than your database's `failed_jobs` table. You can inspect error details and payloads, retry individual or bulk failed jobs, and delete failed records directly from the dashboard without running CLI commands against your server.
 
 <a name="events"></a>
 ## Events
@@ -1346,7 +1346,7 @@ pub async fn warn_about_slow_jobs(event: Event<JobProcessed>) -> laravel::Result
 }
 ```
 
-`JobFailed` fires once a job fails permanently, after its `failed` hook has run. Because failed jobs are already reported to your [exception handler](errors.md#reporting-errors), listen for `JobFailed` when you want custom alerting or metrics. Along with `event.job`, it provides `event.error`, which you can inspect with `is::<E>()` or `downcast_ref::<E>()`:
+`JobFailed` fires once a job fails permanently, after its `failed` hook has run. Because failed jobs are already reported to your [error handler](errors.md#reporting-errors), listen for `JobFailed` when you want custom alerting or metrics. Along with `event.job`, it provides `event.error`, which you can inspect with `is::<E>()` or `downcast_ref::<E>()`:
 
 ```rust
 use laravel::event::{Event, listener};

@@ -11,7 +11,7 @@ use crate::console::markup::clean;
 use crate::console::{CommandsInternals as _, Console};
 use crate::context::{App, Context, Internals};
 use crate::error::ErrorInternals as _;
-use crate::exceptions::panic;
+use crate::errors::panic;
 use axum::serve::ListenerExt as _;
 use futures_util::{FutureExt, future::FusedFuture};
 
@@ -455,10 +455,10 @@ mod tests {
             tokio::task::yield_now().await;
             Err(anyhow::anyhow!("metrics are down").into())
         })
-        .with_exceptions({
+        .with_errors({
             let reported = Arc::clone(&reported);
-            move |exceptions, _| {
-                exceptions.report_all(move |error| reported.lock().unwrap().push(error.to_string()));
+            move |errors, _| {
+                errors.report_all(move |error| reported.lock().unwrap().push(error.to_string()));
             }
         })
         .create();
@@ -999,10 +999,10 @@ mod tests {
             .with_services(|services| {
                 services.instance(Ticked(AtomicUsize::new(0)));
             })
-            .with_exceptions({
+            .with_errors({
                 let reported = Arc::clone(&reported);
-                move |exceptions, _| {
-                    exceptions.report_all(move |error| {
+                move |errors, _| {
+                    errors.report_all(move |error| {
                         assert!(error.to_string().contains("tick error"));
                         assert_eq!(
                             crate::context::get::<String>("job").as_deref(),

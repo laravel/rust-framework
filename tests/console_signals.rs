@@ -153,8 +153,8 @@ async fn callback_panics_are_reported_as_command_failures() {
         .with_commands(|commands, _| {
             commands.add::<Work>();
         })
-        .with_exceptions(move |exceptions, _| {
-            exceptions.report_all(move |_| {
+        .with_errors(move |errors, _| {
+            errors.report_all(move |_| {
                 counter.fetch_add(1, Ordering::Relaxed);
             });
         })

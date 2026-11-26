@@ -190,8 +190,8 @@ use laravel::http::IntoResponse;
 use laravel::inertia::props;
 use laravel::rate_limit::TooManyAttempts;
 
-.with_exceptions(|exceptions, _| {
-    exceptions.render(|error: &TooManyAttempts, request, status| {
+.with_errors(|errors, _| {
+    errors.render(|error: &TooManyAttempts, request, status| {
         let seconds = error.retry_after().as_secs().max(1);
 
         Some(

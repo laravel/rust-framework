@@ -12,7 +12,7 @@ use tracing::Instrument;
 use super::response_headers::PendingHeaders;
 use crate::context::{Context, Internals};
 use crate::error::{Error, Result};
-use laravel_core::exceptions::panic;
+use laravel_core::errors::panic;
 
 /// A response sent chunk by chunk as it's made, such as an AI model's answer as it arrives. It
 /// works with the `useStream` hooks in `@laravel/stream-react` and `@laravel/stream-vue`.
@@ -67,7 +67,7 @@ impl Streamed {
     ///
     /// [`Sender::send`] fails once the client disconnects, so `?` stops the producer without
     /// reporting anything. When the producer returns any other error, or panics, Laravel
-    /// [reports](crate::exceptions) it and ends the response early, so the client can tell that
+    /// [reports](crate::errors) it and ends the response early, so the client can tell that
     /// the response was cut short.
     pub fn channel<F, Fut>(produce: F) -> Self
     where

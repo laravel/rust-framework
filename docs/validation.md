@@ -486,7 +486,7 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
 }
 ```
 
-`ValidationError::Invalid` holds the field errors. `ValidationError::Failed` holds an error that stopped validation, such as a database outage in a [`unique` rule](#database-records). Return it with `?` so that your exception handler reports it.
+`ValidationError::Invalid` holds the field errors. `ValidationError::Failed` holds an error that stopped validation, such as a database outage in a [`unique` rule](#database-records). Return it with `?` so that your error handler reports it.
 
 <a name="adding-rules-in-the-handler"></a>
 ### Adding rules in the handler
@@ -1527,7 +1527,7 @@ pub struct Register {
 }
 ```
 
-Put cheap rules first and add `bail`, so input that's already invalid never reaches the query. An error returned with `?`, such as a database outage, stops validation and reaches your exception handler, rather than showing up as a field error.
+Put cheap rules first and add `bail`, so input that's already invalid never reaches the query. An error returned with `?`, such as a database outage, stops validation and reaches your error handler, rather than showing up as a field error.
 
 <a name="testing"></a>
 ## Testing

@@ -1,11 +1,11 @@
-//! The items behind `laravel::exceptions`. The `laravel-rust` package re-exports them and documents
+//! The items behind `laravel::errors`. The `laravel-rust` package re-exports them and documents
 //! the module.
 
 mod boundary;
 mod input;
 mod page;
 #[doc(hidden)]
-pub use laravel_core::exceptions::{panic, report};
+pub use laravel_core::errors::{panic, report};
 
 use std::error::Error as StdError;
 use std::fmt;
@@ -27,10 +27,10 @@ pub use self::boundary::ResponseBoundary;
 
 /// Give an error type a response status with `#[status(..)]`, or give each variant of an enum its
 /// own status. When `?` converts an error of the type, the error responds with that status, as
-/// with [`Exceptions::status`]. A status set with [`Exceptions::status`] takes precedence.
+/// with [`Errors::status`]. A status set with [`Errors::status`] takes precedence.
 ///
 /// ```
-/// use laravel::exceptions::Status;
+/// use laravel::errors::Status;
 ///
 /// #[derive(Debug, thiserror::Error, Status)]
 /// #[error("This time slot is already booked")]
@@ -59,7 +59,7 @@ pub use self::boundary::ResponseBoundary;
 /// A number that isn't a valid status code fails to compile:
 ///
 /// ```compile_fail
-/// #[derive(Debug, laravel::exceptions::Status)]
+/// #[derive(Debug, laravel::errors::Status)]
 /// #[status(42)]
 /// struct NotAStatus;
 /// ```
@@ -74,18 +74,18 @@ type Renderer = Arc<dyn Fn(&Error, &Request, StatusCode) -> Option<Response> + S
 type Responder = Arc<dyn Fn(crate::http::Response, &Error, &Request) -> crate::http::Response + Send + Sync>;
 
 /// How the application reports and renders errors. You configure it with
-/// [`ApplicationBuilder::with_exceptions`](crate::foundation::ApplicationBuilder::with_exceptions),
+/// [`ApplicationBuilder::with_errors`](crate::foundation::ApplicationBuilder::with_errors),
 /// and service providers configure it with
-/// [`Registrar::exceptions`](crate::container::Registrar::exceptions).
+/// [`Registrar::errors`](crate::container::Registrar::errors).
 ///
 /// Later registrations take precedence. The application's registrations run after every
 /// provider's, so they replace a package's status or renderer for a type.
 ///
-/// By default, the exception handler logs server errors. Errors render as JSON for requests that
+/// By default, the error handler logs server errors. Errors render as JSON for requests that
 /// expect JSON, and as an HTML page otherwise, with full details when `APP_DEBUG` is on.
 ///
 /// ```
-/// use laravel::exceptions::Exceptions;
+/// use laravel::errors::Errors;
 /// use laravel::http::{IntoResponse, StatusCode};
 ///
 /// #[derive(Debug)]
@@ -99,8 +99,8 @@ type Responder = Arc<dyn Fn(crate::http::Response, &Error, &Request) -> crate::h
 ///
 /// impl std::error::Error for PaymentFailed {}
 ///
-/// fn configure(exceptions: &mut Exceptions) {
-///     exceptions
+/// fn configure(errors: &mut Errors) {
+///     errors
 ///         .status::<PaymentFailed>(StatusCode::PAYMENT_REQUIRED)
 ///         .render(|_: &PaymentFailed, _request, status| {
 ///             Some((status, "Please update your card"))
@@ -108,7 +108,7 @@ type Responder = Arc<dyn Fn(crate::http::Response, &Error, &Request) -> crate::h
 /// }
 /// ```
 #[derive(Clone)]
-pub struct Exceptions {
+pub struct Errors {
     statuses: Vec<(Find, StatusCode)>,
     renderers: Vec<Renderer>,
     reporters: Vec<Report>,
@@ -117,10 +117,10 @@ pub struct Exceptions {
     dont_flash: Vec<String>,
 }
 
-impl Exceptions {
+impl Errors {
     /// The handler without the framework's own renderers, which [`Default`] adds.
     pub(crate) fn bare() -> Self {
-        let mut exceptions = Self {
+        let mut errors = Self {
             statuses: Vec::new(),
             renderers: Vec::new(),
             reporters: Vec::new(),
@@ -128,13 +128,13 @@ impl Exceptions {
             responders: Vec::new(),
             dont_flash: Vec::new(),
         };
-        exceptions.respond(|mut response, error, _request| {
+        errors.respond(|mut response, error, _request| {
             if let Some(limited) = error.downcast_ref::<TooManyAttempts>() {
                 append_missing(&limited.headers(), response.headers_mut(), &[]);
             }
             response
         });
-        exceptions
+        errors
     }
 
     /// Render errors with a function that looks at any error, as the framework's own renderers do.
@@ -146,21 +146,21 @@ impl Exceptions {
     }
 }
 
-impl Exceptions {
+impl Errors {
     /// Respond to errors of a type with a status, as a number or a [`StatusCode`], when `?`
     /// converts them. A status given when the error is created, such as with [`Error::new`], takes
     /// precedence. Errors with a client status, such as a `402`, are expected outcomes. Laravel
     /// doesn't report them, and they never get the debug page.
     ///
     /// ```
-    /// # use laravel::exceptions::Exceptions;
+    /// # use laravel::errors::Errors;
     /// # #[derive(Debug)] struct PaymentFailed;
     /// # impl std::fmt::Display for PaymentFailed {
     /// #     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("The payment failed") }
     /// # }
     /// # impl std::error::Error for PaymentFailed {}
-    /// fn configure(exceptions: &mut Exceptions) {
-    ///     exceptions.status::<PaymentFailed>(402);
+    /// fn configure(errors: &mut Errors) {
+    ///     errors.status::<PaymentFailed>(402);
     /// }
     /// ```
     ///
@@ -185,20 +185,20 @@ impl Exceptions {
     /// function receives the error, the request, and the error's status. It returns a response, or
     /// `None` to fall back to the next renderer for the type and then to the default rendering.
     ///
-    /// The exception handler sends the response as it is, so give the response the status, and
+    /// The error handler sends the response as it is, so give the response the status, and
     /// render JSON when the request [expects it](Request::expects_json). If your application uses
     /// Inertia, render a page with `request.inertia()?.render(..)`.
     ///
     /// ```
-    /// # use laravel::exceptions::Exceptions;
+    /// # use laravel::errors::Errors;
     /// # use laravel::http::{IntoResponse, Json};
     /// # #[derive(Debug)] struct CardDeclined;
     /// # impl std::fmt::Display for CardDeclined {
     /// #     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Your card was declined") }
     /// # }
     /// # impl std::error::Error for CardDeclined {}
-    /// fn configure(exceptions: &mut Exceptions) {
-    ///     exceptions.status::<CardDeclined>(402).render(|error: &CardDeclined, request, status| {
+    /// fn configure(errors: &mut Errors) {
+    ///     errors.status::<CardDeclined>(402).render(|error: &CardDeclined, request, status| {
     ///         if request.expects_json() {
     ///             let body = Json(serde_json::json!({ "message": error.to_string() }));
     ///
@@ -210,7 +210,7 @@ impl Exceptions {
     /// }
     /// ```
     ///
-    /// The exception handler tries the renderers registered later first, so the application's
+    /// The error handler tries the renderers registered later first, so the application's
     /// renderers replace a package's.
     pub fn render<E, R>(
         &mut self,
@@ -231,7 +231,7 @@ impl Exceptions {
     /// Errors with a client status, such as a `404`, are expected outcomes, so Laravel doesn't
     /// report them.
     ///
-    /// A reporter that panics doesn't stop the request. The exception handler logs the panic
+    /// A reporter that panics doesn't stop the request. The error handler logs the panic
     /// and still sends the error response.
     pub fn report<E: StdError + Send + Sync + 'static>(
         &mut self,
@@ -256,7 +256,7 @@ impl Exceptions {
         self
     }
 
-    /// Never report errors of a type. The exception handler neither logs them nor passes them to
+    /// Never report errors of a type. The error handler neither logs them nor passes them to
     /// the reporters, but they still render as usual.
     pub fn dont_report<E: StdError + Send + Sync + 'static>(&mut self) -> &mut Self {
         self.ignored.push(Error::is::<E>);
@@ -269,9 +269,9 @@ impl Exceptions {
     /// [`Redirect::with_input`](crate::http::Redirect::with_input).
     ///
     /// ```
-    /// # use laravel::exceptions::Exceptions;
-    /// fn configure(exceptions: &mut Exceptions) {
-    ///     exceptions.dont_flash(["ssn", "card.cvc"]);
+    /// # use laravel::errors::Errors;
+    /// fn configure(errors: &mut Errors) {
+    ///     errors.dont_flash(["ssn", "card.cvc"]);
     /// }
     /// ```
     pub fn dont_flash<I, S>(&mut self, fields: I) -> &mut Self
@@ -289,9 +289,9 @@ impl Exceptions {
     /// function's response.
     ///
     /// ```
-    /// # use laravel::exceptions::Exceptions;
-    /// fn configure(exceptions: &mut Exceptions) {
-    ///     exceptions.respond(|response, _error, _request| {
+    /// # use laravel::errors::Errors;
+    /// fn configure(errors: &mut Errors) {
+    ///     errors.respond(|response, _error, _request| {
     ///         response.with_header("cache-control", "no-store")
     ///     });
     /// }
@@ -305,9 +305,9 @@ impl Exceptions {
     }
 }
 
-impl fmt::Debug for Exceptions {
+impl fmt::Debug for Errors {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Exceptions")
+        f.debug_struct("Errors")
             .field("statuses", &self.statuses.len())
             .field("renderers", &self.renderers.len())
             .field("reporters", &self.reporters.len())
@@ -319,22 +319,22 @@ impl fmt::Debug for Exceptions {
 }
 
 #[derive(Debug)]
-pub struct ExceptionHandler {
-    exceptions: Exceptions,
+pub struct ErrorHandler {
+    errors: Errors,
     reporter: Arc<Reporter>,
     debug: bool,
 }
 
-impl ExceptionHandler {
-    pub fn new(mut exceptions: Exceptions, config: &crate::config::Config) -> Self {
+impl ErrorHandler {
+    pub fn new(mut errors: Errors, config: &crate::config::Config) -> Self {
         let reporter = Reporter::new(
-            std::mem::take(&mut exceptions.statuses),
-            std::mem::take(&mut exceptions.ignored),
-            std::mem::take(&mut exceptions.reporters),
+            std::mem::take(&mut errors.statuses),
+            std::mem::take(&mut errors.ignored),
+            std::mem::take(&mut errors.reporters),
         );
 
         Self {
-            exceptions,
+            errors,
             reporter: Arc::new(reporter),
             debug: config.app.debug,
         }
@@ -346,7 +346,7 @@ impl ExceptionHandler {
     }
 
     pub(crate) fn dont_flash(&self) -> &[String] {
-        &self.exceptions.dont_flash
+        &self.errors.dont_flash
     }
 
     pub(crate) fn respond(&self, error: Error, request: &Request) -> Response {
@@ -355,7 +355,7 @@ impl ExceptionHandler {
         let reported = self.reporter.report_with(&error, status, false);
 
         let rendered = self
-            .exceptions
+            .errors
             .renderers
             .iter()
             .rev()
@@ -373,7 +373,7 @@ impl ExceptionHandler {
         }
 
         let mut response = self
-            .exceptions
+            .errors
             .responders
             .iter()
             .fold(crate::http::Response::from_http(response), |response, respond| {
@@ -437,7 +437,7 @@ impl ExceptionHandler {
             let mut body = json!({ "message": message });
 
             if self.debug && is_failure {
-                body["exception"] = Value::from(error.type_name());
+                body["error"] = Value::from(error.type_name());
                 if let Some((file, line)) = origin(error) {
                     body["file"] = Value::from(file);
                     body["line"] = Value::from(line);

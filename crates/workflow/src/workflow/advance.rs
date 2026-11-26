@@ -22,7 +22,7 @@ use super::run::{Ending, Run};
 use super::store::{Claim, Outcome, RunRecord};
 use super::{Manager, RunId};
 use crate::context::{Context, Internals};
-use crate::exceptions::panic;
+use crate::errors::panic;
 use crate::queue::{Attempt, Job, JobOptions, QueueManager, QueueManagerInternals as _};
 use crate::{Error, Result};
 

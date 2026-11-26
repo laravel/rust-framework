@@ -14,7 +14,7 @@ use tracing::Instrument;
 use super::ErasedStore;
 use super::store::{Entry, EntryStatus, Kind};
 use super::{RunId, Token};
-use crate::exceptions::panic;
+use crate::errors::panic;
 use crate::time::Moment;
 use crate::{Error, Result};
 

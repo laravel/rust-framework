@@ -23,7 +23,7 @@ pub use ::inertia::{
 use crate::broadcast::{Broadcast, Channel, ChannelKind};
 use crate::context::{Context, Internals};
 use crate::error::{Error, ErrorInternals as _, Result};
-use crate::exceptions::{ErrorPages, RenderRequest};
+use crate::errors::{ErrorPages, RenderRequest};
 use crate::http::{IntoMiddleware, MiddlewareGroup, Next, Request};
 use crate::session::Flash;
 use crate::view::{Html, View, ViewData};
@@ -121,7 +121,7 @@ pub trait Middleware: Send + Sync + 'static {
         config
     }
 
-    /// The page component that renders errors, such as `Error`. The page receives an `exception`
+    /// The page component that renders errors, such as `Error`. The page receives an `error`
     /// prop that holds the error's `status` and `message`, along with the shared props. A shared
     /// prop that fails to resolve is left out of the error page, so treat shared props there as
     /// optional.
@@ -417,7 +417,7 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
             bind(&context, None);
         }
 
-        // Inertia's root view can't return an error, so defer failures to the normal exception boundary...
+        // Inertia's root view can't return an error, so defer failures to the normal error boundary...
         if let Some(error) = failure.lock().unwrap_or_else(PoisonError::into_inner).take() {
             return Err(error);
         }
@@ -506,9 +506,7 @@ async fn render_prop_failure<M: Middleware>(
         share_head(inertia, &context, true);
     }
 
-    context
-        .part::<crate::exceptions::ExceptionHandler>()
-        .respond(error, &request)
+    context.part::<crate::errors::ErrorHandler>().respond(error, &request)
 }
 
 struct AppRootView<M> {
@@ -627,7 +625,7 @@ impl fmt::Debug for RootPage<'_> {
 fn error_pages(inertia: Inertia, component: String) -> ErrorPages {
     ErrorPages(Arc::new(move |status, message| {
         // One nested prop, so shared props such as a flashed `status` or `message` keep their values here...
-        let props = props! { exception => serde_json::json!({ "status": status.as_u16(), "message": message }) };
+        let props = props! { error => serde_json::json!({ "status": status.as_u16(), "message": message }) };
 
         (status, inertia.render(component.as_str(), props)).into_response()
     }))

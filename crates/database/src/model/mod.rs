@@ -323,7 +323,7 @@ impl ModelKey for String {
 ///
 /// The error responds with a `404`. A JSON response's message names the model, and also the key
 /// when the lookup was by key. An HTML error page says "Not Found".
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, crate::exceptions::Status)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, crate::errors::Status)]
 #[status(404)]
 pub struct ModelNotFound {
     /// The model's name, such as `User`.

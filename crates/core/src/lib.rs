@@ -22,9 +22,9 @@ pub mod embed;
 #[doc(hidden)]
 pub mod error;
 #[doc(hidden)]
-pub mod event;
+pub mod errors;
 #[doc(hidden)]
-pub mod exceptions;
+pub mod event;
 #[doc(hidden)]
 pub mod foundation;
 pub mod hash;

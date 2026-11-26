@@ -27,8 +27,8 @@ const LIFETIME: Duration = Duration::from_secs(60 * 60);
 /// ```no_run
 /// use laravel::auth::InvalidVerificationLink;
 ///
-/// laravel::Application::configure().with_exceptions(|exceptions, _| {
-///     exceptions.render(|_: &InvalidVerificationLink, _request, status| {
+/// laravel::Application::configure().with_errors(|errors, _| {
+///     errors.render(|_: &InvalidVerificationLink, _request, status| {
 ///         Some((status, "This link isn't for your current email address. Please request a new one."))
 ///     });
 /// });

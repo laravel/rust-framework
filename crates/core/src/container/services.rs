@@ -13,7 +13,7 @@ use super::{Requirement, unregistered};
 use crate::config::Config;
 use crate::context::{self, Context, Internals};
 use crate::error::{Error, Result};
-use crate::exceptions::panic;
+use crate::errors::panic;
 use crate::type_map::Erased;
 
 struct Slot {

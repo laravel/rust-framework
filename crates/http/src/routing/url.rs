@@ -333,7 +333,7 @@ impl crate::http::Redirect {
     /// Redirect to the route a handler handles, with parameters as [`route`] takes them.
     ///
     /// When the URL can't be built, such as when the handler handles no route or a parameter is
-    /// missing, the response is that error instead. The exception handler reports and renders the
+    /// missing, the response is that error instead. The error handler reports and renders the
     /// error as it does an error returned with `?`.
     ///
     /// # Panics

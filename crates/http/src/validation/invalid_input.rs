@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::context::Internals;
 use crate::error::Error;
-use crate::exceptions::Status;
+use crate::errors::Status;
 use crate::http::{Redirect, Request};
 
 // Validation and typed decoding stop at this many failed fields...

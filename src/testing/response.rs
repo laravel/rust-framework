@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 use super::find_error;
 use super::json::{AssertableJson, Match, descend, difference, find_fragment, pretty, sorted, structure_difference};
 use crate::error::Error;
-use crate::exceptions::Handled;
+use crate::errors::Handled;
 use crate::foundation::Application;
 use crate::html::escape;
 use crate::http::IntoStatusCode;

@@ -221,8 +221,8 @@ async fn application(name: &str) -> (TempDir, Application) {
                 services.instance(Processed::default());
             }
         })
-        .with_exceptions(move |exceptions, _| {
-            exceptions.report_all(move |error| reported.0.lock().unwrap().push(error.to_string()));
+        .with_errors(move |errors, _| {
+            errors.report_all(move |error| reported.0.lock().unwrap().push(error.to_string()));
         })
         .with_events(|events, _| {
             events.listen(welcome);

@@ -49,8 +49,8 @@ use crate::container::{CallbackResult, Container, Inject, Registrar, Services};
 use crate::context::{App, Context, Internals};
 use crate::crypt::{Cipher, Encrypter, KeyError};
 use crate::error::Result;
+use crate::errors::{ErrorHandler, Errors, ResponseBoundary};
 use crate::event::Dispatcher;
-use crate::exceptions::{ExceptionHandler, Exceptions, ResponseBoundary};
 use crate::head::HeadConfig;
 use crate::http::MiddlewareConfig;
 use crate::queue::QueueManagerInternals as _;
@@ -635,8 +635,8 @@ impl ApplicationBuilder {
     ///
     /// The callback runs after every service provider's registrations and receives the final
     /// configuration. The statuses and renderers it sets replace a package's.
-    pub fn with_exceptions(self, configure: impl FnOnce(&mut Exceptions, &Config) + 'static) -> Self {
-        self.registration(|app, config| configure(app.exceptions(), config))
+    pub fn with_errors(self, configure: impl FnOnce(&mut Errors, &Config) + 'static) -> Self {
+        self.registration(|app, config| configure(app.errors(), config))
     }
 
     /// Configure the document head, with defaults for every page and metadata for error pages.
@@ -941,7 +941,7 @@ impl ApplicationBuilder {
     /// scheduled tasks, ticks, log channels, drivers, and queue and mail settings, among others.
     /// Each [`StartupError`] variant names one check.
     pub fn try_create(self) -> Result<Application, StartupError> {
-        crate::exceptions::panic::capture_locations();
+        crate::errors::panic::capture_locations();
         crate::tls::install_crypto_provider();
 
         let Self {
@@ -1105,7 +1105,7 @@ fn assemble(
         mut routing,
         views,
         logging: log_layers,
-        exceptions,
+        errors,
         head,
         commands,
         mut parts,
@@ -1114,7 +1114,7 @@ fn assemble(
     let views = views.build(&config);
 
     let encrypter = Encrypter::from_config(&config.app);
-    let handler = Arc::new(ExceptionHandler::new(exceptions, &config));
+    let handler = Arc::new(ErrorHandler::new(errors, &config));
     let boundary = ResponseBoundary::new(Arc::clone(&handler));
 
     let health_path = routing.health.clone();

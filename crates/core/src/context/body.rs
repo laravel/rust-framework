@@ -55,10 +55,10 @@ impl HttpBody for InContext {
                 ))));
             }
 
-            let polled = crate::exceptions::panic::catch_unwind_sync(|| Pin::new(&mut this.body).poll_frame(cx));
+            let polled = crate::errors::panic::catch_unwind_sync(|| Pin::new(&mut this.body).poll_frame(cx));
             polled.unwrap_or_else(|panicked| {
                 this.body = Body::empty();
-                this.context.report(crate::exceptions::panic::into_error(&*panicked));
+                this.context.report(crate::errors::panic::into_error(&*panicked));
 
                 Poll::Ready(Some(Err(axum_core::Error::new("the response's body panicked"))))
             })

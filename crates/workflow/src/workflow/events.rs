@@ -45,7 +45,7 @@ pub struct RunCancelled {
 
 /// Dispatched when a run fails for good, after the workflow's `failed` hook runs.
 ///
-/// Laravel also reports the failure to the exception handler, as it does for a failed job.
+/// Laravel also reports the failure to the error handler, as it does for a failed job.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct RunFailed {

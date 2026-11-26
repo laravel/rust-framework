@@ -40,7 +40,7 @@ impl Middleware for Authenticate {
     }
 }
 
-/// A guest where a logged-in user is needed. The exception handler sends a browser to the login
+/// A guest where a logged-in user is needed. The error handler sends a browser to the login
 /// page, remembering a `GET` request's page for [`Redirect::intended`]. A request that expects
 /// JSON, or an application without a login page, gets a `401`.
 #[derive(Debug, thiserror::Error)]

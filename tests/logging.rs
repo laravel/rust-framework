@@ -64,7 +64,7 @@ impl Lines {
     pub(crate) fn report(&self) -> Value {
         self.json()
             .into_iter()
-            .find(|line| line["target"] == "laravel::exceptions")
+            .find(|line| line["target"] == "laravel::errors")
             .unwrap_or_else(|| panic!("no error was reported: {:#?}", self.json()))
     }
 }
@@ -198,7 +198,7 @@ async fn panics_are_reported_with_where_they_happened() {
     let message = report["fields"]["message"].as_str().unwrap();
     assert!(message.starts_with("panic at tests/logging.rs:"), "{message}");
     assert!(message.ends_with(": the disk is full"), "{message}");
-    assert_eq!(report["fields"]["type"], "laravel::exceptions::panic::Panic");
+    assert_eq!(report["fields"]["type"], "laravel::errors::panic::Panic");
     let location = report["fields"]["location"].as_str().unwrap();
     assert!(
         message.starts_with(&format!("panic at {location}: ")),
@@ -612,8 +612,8 @@ fn command_errors_are_reported_without_duplicate_console_logs() {
                     config.logging.format = LogFormat::Json;
                 }
             })
-            .with_exceptions(move |exceptions, _| {
-                exceptions.report_all(move |_| {
+            .with_errors(move |errors, _| {
+                errors.report_all(move |_| {
                     count.fetch_add(1, Ordering::Relaxed);
                     tracing::warn!("reporter diagnostic");
                 });
@@ -644,7 +644,7 @@ fn command_errors_are_reported_without_duplicate_console_logs() {
             layer
                 .json()
                 .iter()
-                .filter(|line| line["target"] == "laravel::exceptions")
+                .filter(|line| line["target"] == "laravel::errors")
                 .count(),
             4
         );
@@ -691,7 +691,7 @@ fn command_errors_are_reported_without_duplicate_console_logs() {
             let report: Value = output
                 .lines()
                 .map(|line| serde_json::from_str::<Value>(line).unwrap())
-                .find(|line| line["target"] == "laravel::exceptions" && line["error"]["causes"].is_array())
+                .find(|line| line["target"] == "laravel::errors" && line["error"]["causes"].is_array())
                 .unwrap_or_else(|| panic!("{output}"));
             assert_eq!(
                 report["error"]["causes"],
@@ -886,7 +886,7 @@ fn laravel_cloud_socket_sends_json_lines_for_requests_and_failed_commands() {
 
     let request_error = lines
         .iter()
-        .find(|line| line["target"] == "laravel::exceptions" && line.get("request").is_some())
+        .find(|line| line["target"] == "laravel::errors" && line.get("request").is_some())
         .unwrap_or_else(|| panic!("missing request error line: {lines:#?}"));
     assert_eq!(request_error["level"], "error");
     assert_eq!(request_error["message"], "charge failed: gateway timed out");
@@ -904,7 +904,7 @@ fn laravel_cloud_socket_sends_json_lines_for_requests_and_failed_commands() {
 
     let command_error = lines
         .iter()
-        .find(|line| line["target"] == "laravel::exceptions" && line.get("command").is_some())
+        .find(|line| line["target"] == "laravel::errors" && line.get("command").is_some())
         .unwrap_or_else(|| panic!("missing command error line: {lines:#?}"));
     assert_eq!(command_error["level"], "error");
     assert_eq!(command_error["message"], "cache store `missing-store` isn't defined");

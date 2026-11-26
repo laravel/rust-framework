@@ -49,8 +49,8 @@ fn app(reported: &Reported) -> Application {
         .with_middleware(|middleware, _| {
             middleware.append(Authenticate);
         })
-        .with_exceptions(move |exceptions, _| {
-            exceptions.report_all(move |error| {
+        .with_errors(move |errors, _| {
+            errors.report_all(move |error| {
                 let location = error.location().map(ToString::to_string).unwrap_or_default();
                 let user = laravel::context::get::<u64>("user_id");
                 reported.lock().unwrap().push((error.to_string(), location, user));

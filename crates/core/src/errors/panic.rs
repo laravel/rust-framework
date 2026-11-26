@@ -210,7 +210,7 @@ mod tests {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "exceptions::panic::tests::only_the_catching_thread_is_quiet_and_only_while_it_catches",
+                "errors::panic::tests::only_the_catching_thread_is_quiet_and_only_while_it_catches",
                 "--nocapture",
             ])
             .env(CHILD, "1")

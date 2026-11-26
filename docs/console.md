@@ -167,7 +167,7 @@ pub async fn publish_post(id: i64, console: &mut Console) -> laravel::Result<u8>
 }
 ```
 
-If a command returns `Err` or panics, Laravel prints the error to stderr, reports it through your [exception handler](errors.md#reporting-errors), and exits with status `1`. In the example above, `find_or_fail` returns an error when the post does not exist, so propagating it with `?` handles missing records cleanly.
+If a command returns `Err` or panics, Laravel prints the error to stderr, reports it through your [error handler](errors.md#reporting-errors), and exits with status `1`. In the example above, `find_or_fail` returns an error when the post does not exist, so propagating it with `?` handles missing records cleanly.
 
 <a name="command-structs"></a>
 ### Command structs
@@ -693,7 +693,7 @@ pub async fn announce_post(id: i64, console: &mut Console) -> laravel::Result<()
 }
 ```
 
-Laravel waits up to `SERVER_SHUTDOWN_TIMEOUT` (20 seconds by default), and Ctrl+C or `SIGTERM` cuts the wait short. Background task failures are sent to your [exception handler](errors.md#reporting-errors) without changing the command's exit status.
+Laravel waits up to `SERVER_SHUTDOWN_TIMEOUT` (20 seconds by default), and Ctrl+C or `SIGTERM` cuts the wait short. Background task failures are sent to your [error handler](errors.md#reporting-errors) without changing the command's exit status.
 
 <a name="testing-commands"></a>
 ## Testing commands

@@ -5,7 +5,7 @@ use anyhow::Context;
 
 use laravel::Application;
 use laravel::config::{Config, Env};
-use laravel::exceptions::Exceptions;
+use laravel::errors::Errors;
 use laravel::foundation::ServiceProvider;
 use laravel::http::{File, Request, StatusCode, header};
 use laravel::routing::{Params, Router};
@@ -152,10 +152,10 @@ fn app(debug: bool, reported: &Arc<Mutex<Vec<String>>>) -> Application {
                 });
             });
         })
-        .with_exceptions(move |exceptions, _| {
+        .with_errors(move |errors, _| {
             let every = Arc::clone(&reported);
 
-            exceptions
+            errors
                 .render(|_: &MissingInvoice, request, status| {
                     let tenant = request.extension::<Tenant>().map_or("missing", |tenant| tenant.0);
                     Some((status, format!("No such invoice for {tenant}")))
@@ -248,12 +248,12 @@ async fn failures_details_stay_out_of_json_outside_debug_mode() {
     response
         .assert_internal_server_error()
         .assert_json(json!({ "message": "Server Error" }));
-    assert!(response.json().get("exception").is_none());
+    assert!(response.json().get("error").is_none());
     assert!(response.json().get("causes").is_none());
 
     let debug = app(true, &Arc::default());
     let expected = debug.post("/invite").header("accept", "application/json").await;
-    assert!(expected.json().get("exception").is_none(), "{}", expected.text());
+    assert!(expected.json().get("error").is_none(), "{}", expected.text());
 }
 
 #[tokio::test]
@@ -298,8 +298,8 @@ async fn errors_of_ignored_types_arent_reported() {
                 route.get("/disk", disk);
             });
         })
-        .with_exceptions(move |exceptions, _| {
-            exceptions
+        .with_errors(move |errors, _| {
+            errors
                 .report_all(move |error| every.lock().unwrap().push(error.to_string()))
                 .dont_report::<std::io::Error>();
         })
@@ -319,8 +319,8 @@ async fn responders_adjust_every_rendered_error() {
                 route.get("/missing", || async { Err::<(), _>(laravel::abort(404)) });
             });
         })
-        .with_exceptions(|exceptions, _| {
-            exceptions.respond(|mut response, error, _request| {
+        .with_errors(|errors, _| {
+            errors.respond(|mut response, error, _request| {
                 response.headers_mut().insert(
                     "x-error-status",
                     laravel::http::HeaderValue::from(error.status().as_u16()),
@@ -918,8 +918,8 @@ async fn errors_on_api_routes_render_as_json_whatever_the_client_accepts() {
     let app = Application::configure()
         .replace_env(Env::default())
         .with_routing(checkout_routes)
-        .with_exceptions(|exceptions, _| {
-            exceptions.status::<PaymentFailed>(402);
+        .with_errors(|errors, _| {
+            errors.status::<PaymentFailed>(402);
         })
         .create();
 
@@ -938,17 +938,17 @@ struct BillingProvider;
 
 impl ServiceProvider for BillingProvider {
     fn register(&self, app: &mut laravel::container::Registrar) {
-        app.exceptions()
+        app.errors()
             .status::<PaymentFailed>(409)
             .render(|_: &PaymentFailed, _request, status| Some((status, "The package's page")));
     }
 }
 
-fn billing_app(configure: impl FnOnce(&mut Exceptions, &Config) + 'static) -> Application {
+fn billing_app(configure: impl FnOnce(&mut Errors, &Config) + 'static) -> Application {
     Application::configure()
         .replace_env(Env::default())
         .with_routing(checkout_routes)
-        .with_exceptions(configure)
+        .with_errors(configure)
         .with_providers(|providers| {
             providers.add(BillingProvider);
         })
@@ -966,8 +966,8 @@ async fn providers_give_their_errors_a_status_and_a_renderer() {
 
 #[tokio::test]
 async fn the_applications_statuses_and_renderers_replace_a_providers() {
-    billing_app(|exceptions, _| {
-        exceptions
+    billing_app(|errors, _| {
+        errors
             .status::<PaymentFailed>(402)
             .render(|_: &PaymentFailed, _request, status| Some((status, "The application's page")));
     })
@@ -979,9 +979,8 @@ async fn the_applications_statuses_and_renderers_replace_a_providers() {
 
 #[tokio::test]
 async fn renderers_that_decline_fall_back_to_earlier_ones() {
-    billing_app(|exceptions, _| {
-        exceptions
-            .render(|_: &PaymentFailed, request, _status| request.expects_json().then_some("The application's JSON"));
+    billing_app(|errors, _| {
+        errors.render(|_: &PaymentFailed, request, _status| request.expects_json().then_some("The application's JSON"));
     })
     .post("/checkout")
     .await
@@ -990,14 +989,14 @@ async fn renderers_that_decline_fall_back_to_earlier_ones() {
 }
 
 #[tokio::test]
-async fn the_application_configures_exceptions_with_the_final_config() {
+async fn the_application_configures_errors_with_the_final_config() {
     Application::configure()
         .replace_env(Env::from_iter([("APP_NAME", "Billing")]))
         .with_routing(checkout_routes)
-        .with_exceptions(|exceptions, config| {
+        .with_errors(|errors, config| {
             let name = config.app.name.clone();
 
-            exceptions.render(move |_: &PaymentFailed, _request, status| {
+            errors.render(move |_: &PaymentFailed, _request, status| {
                 Some((status, format!("{name} can't take payments right now")))
             });
         })
@@ -1008,7 +1007,7 @@ async fn the_application_configures_exceptions_with_the_final_config() {
         .assert_see("Billing can't take payments right now");
 }
 
-#[derive(Debug, thiserror::Error, laravel::exceptions::Status)]
+#[derive(Debug, thiserror::Error, laravel::errors::Status)]
 #[error("This time slot is already booked")]
 #[status(409)]
 struct BookingConflict;
@@ -1023,7 +1022,7 @@ mod refunds {
         next.run(request).await
     }
 
-    #[derive(Debug, thiserror::Error, laravel::exceptions::Status)]
+    #[derive(Debug, thiserror::Error, laravel::errors::Status)]
     #[status(400)]
     pub(super) enum Refund {
         #[error("The card was declined: {reason}")]
@@ -1037,12 +1036,12 @@ mod refunds {
     }
 }
 
-#[derive(Debug, thiserror::Error, laravel::exceptions::Status)]
+#[derive(Debug, thiserror::Error, laravel::errors::Status)]
 #[error("The booking service is unavailable")]
 #[status(503)]
 struct BookingsUnavailable(#[source] BookingConflict);
 
-#[derive(Debug, thiserror::Error, laravel::exceptions::Status)]
+#[derive(Debug, thiserror::Error, laravel::errors::Status)]
 enum Ledger {
     #[error("The ledger is locked")]
     #[status(423)]
@@ -1085,8 +1084,8 @@ async fn derived_statuses_respond_by_type_and_variant_unless_the_application_map
                 });
             });
         })
-        .with_exceptions(|exceptions, _| {
-            exceptions.status::<Ledger>(503);
+        .with_errors(|errors, _| {
+            errors.status::<Ledger>(503);
         })
         .create();
 
@@ -1207,10 +1206,10 @@ async fn a_renderer_that_fails_is_rendered_and_reported_in_its_place() {
         .with_routing(|routing, _| {
             routing.routes(no_such_page_routes);
         })
-        .with_exceptions({
+        .with_errors({
             let reported = Arc::clone(&reported);
-            move |exceptions, _| {
-                exceptions
+            move |errors, _| {
+                errors
                     .render(|_: &NoSuchPage, _request, _status| Some(laravel::view("errors.no-such-view", ())))
                     .report_all(move |error| reported.lock().unwrap().push(error.to_string()));
             }
@@ -1261,8 +1260,8 @@ async fn renderers_can_render_errors_with_a_file() {
         .with_routing(|routing, _| {
             routing.routes(no_such_page_routes);
         })
-        .with_exceptions(move |exceptions, _| {
-            exceptions.render(move |_: &NoSuchPage, _request, status| Some((status, File::new(page.clone()))));
+        .with_errors(move |errors, _| {
+            errors.render(move |_: &NoSuchPage, _request, status| Some((status, File::new(page.clone()))));
         })
         .create();
     let app = WithDir::new(app, pages);
@@ -1284,10 +1283,10 @@ async fn a_renderer_that_panics_gets_the_built_in_page() {
         .with_routing(|routing, _| {
             routing.routes(no_such_page_routes);
         })
-        .with_exceptions({
+        .with_errors({
             let reported = Arc::clone(&reported);
-            move |exceptions, _| {
-                exceptions
+            move |errors, _| {
+                errors
                     .render(|_: &NoSuchPage, _request, _status| -> Option<&str> { panic!("the renderer failed") })
                     .report_all(move |error| reported.lock().unwrap().push(error.to_string()));
             }
@@ -1318,8 +1317,8 @@ async fn a_renderer_that_panics_in_debug_mode_answers_json_with_the_panic() {
         .with_routing(|routing, _| {
             routing.routes(no_such_page_routes);
         })
-        .with_exceptions(|exceptions, _| {
-            exceptions.render(|_: &NoSuchPage, _request, _status| -> Option<&str> { panic!("the renderer failed") });
+        .with_errors(|errors, _| {
+            errors.render(|_: &NoSuchPage, _request, _status| -> Option<&str> { panic!("the renderer failed") });
         })
         .create();
 
@@ -1431,8 +1430,8 @@ async fn application_renderers_replace_the_built_in_responses_for_invalid_input_
                 });
             });
         })
-        .with_exceptions(|exceptions, _| {
-            exceptions
+        .with_errors(|errors, _| {
+            errors
                 .render(|_: &InvalidInput, _request, status| Some((status, "Please check the form")))
                 .render(|_: &laravel::rate_limit::TooManyAttempts, _request, status| {
                     Some((status, "Please slow down"))
@@ -1477,8 +1476,8 @@ async fn a_reporter_that_panics_doesnt_stop_the_response() {
                 });
             });
         })
-        .with_exceptions(|exceptions, _| {
-            exceptions.report_all(|_| panic!("the error tracker is down"));
+        .with_errors(|errors, _| {
+            errors.report_all(|_| panic!("the error tracker is down"));
         })
         .create();
 

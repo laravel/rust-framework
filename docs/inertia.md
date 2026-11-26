@@ -792,14 +792,14 @@ impl inertia::Middleware for HandleInertiaRequests {
 }
 ```
 
-Your `Error` component receives an `exception` prop holding the error's `status` and `message` (matching the message shown on built-in [error pages](errors.md#error-pages)) along with your shared props. Treat shared props as optional inside `Error`, because any shared prop that fails to resolve is omitted from the error page. API requests that want JSON still receive JSON, and server failures in [debug mode](errors.md#debug-mode) still display the debug page.
+Your `Error` component receives an `error` prop holding the error's `status` and `message` (matching the message shown on built-in [error pages](errors.md#error-pages)) along with your shared props. Treat shared props as optional inside `Error`, because any shared prop that fails to resolve is omitted from the error page. API requests that want JSON still receive JSON, and server failures in [debug mode](errors.md#debug-mode) still display the debug page.
 
 On routes that run `HandleInertiaRequests`, this component replaces HTML [error views](errors.md#error-pages). Because an unmatched URL doesn't run route middleware, new applications end `src/routes/web.rs` with `route.fallback(async || laravel::abort(404))` so `404` pages render through your Inertia `Error` component as well.
 
 <a name="rendering-an-error-as-a-page"></a>
 ### Rendering an error as a page
 
-To render a specific error type with a dedicated Inertia page, such as a declined-card page with a link to update billing details, register an exception [renderer](errors.md#rendering-errors) in `src/app.rs` and render the page through `request.inertia()`:
+To render a specific error type with a dedicated Inertia page, such as a declined-card page with a link to update billing details, register an error [renderer](errors.md#rendering-errors) in `src/app.rs` and render the page through `request.inertia()`:
 
 ```rust
 use laravel::inertia::props;
@@ -813,8 +813,8 @@ pub struct CardDeclined {
 }
 
 Application::configure()
-    .with_exceptions(|exceptions, _| {
-        exceptions
+    .with_errors(|errors, _| {
+        errors
             .status::<CardDeclined>(402)
             .render(|error: &CardDeclined, request, status| {
                 if request.wants_json() {
@@ -848,8 +848,8 @@ For a smoother experience, redirect the user back to their form with a notice by
 use laravel::prelude::*;
 
 Application::configure()
-    .with_exceptions(|exceptions, _| {
-        exceptions.respond(|response, _error, request| {
+    .with_errors(|errors, _| {
+        errors.respond(|response, _error, request| {
             if response.status() == 419 && request.header("X-Inertia").is_some() {
                 return Redirect::back()
                     .status(303)

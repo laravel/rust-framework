@@ -1069,7 +1069,7 @@ async fn fakes_answer_the_applications_requests_and_record_them() {
 }
 
 #[tokio::test]
-async fn failures_from_fakes_reach_the_exception_handler() {
+async fn failures_from_fakes_reach_the_error_handler() {
     let app = github_application();
     app.scope(async || {
         let _http = client::fake().with("api.github.com/*", client::response().status(500).body("down"));

@@ -23,8 +23,8 @@ use crate::console::theme::elapsed;
 use crate::console::{Commands, Console, Invoke, clap, trap_stop};
 use crate::container::Inject;
 use crate::context::{Context, Internals};
+use crate::errors::panic;
 use crate::event;
-use crate::exceptions::panic;
 
 pub fn register(commands: &mut Commands) {
     commands

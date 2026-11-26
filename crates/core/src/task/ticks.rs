@@ -10,7 +10,7 @@ use tracing::Instrument;
 use crate::Result;
 use crate::container::{self, BoxedCall, Callback, CallbackResult, Requirement};
 use crate::context::{App, Context, Internals};
-use crate::exceptions::panic;
+use crate::errors::panic;
 use crate::foundation::Host;
 use crate::time::ExactDuration;
 
@@ -78,7 +78,7 @@ impl Ticks {
     /// The interval counts from when the previous tick finishes, so ticks never overlap. The
     /// callback is an async function or closure that returns `()` or `laravel::Result<()>`. It may
     /// take `Inject<T>` services and `Section<T>` config sections, which the container resolves
-    /// on each tick. The exception handler reports the callback's errors and panics, and the next
+    /// on each tick. The error handler reports the callback's errors and panics, and the next
     /// tick runs as usual.
     ///
     /// Returns the [`Tick`], so you can name and configure it.
