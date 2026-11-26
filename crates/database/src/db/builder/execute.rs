@@ -194,20 +194,51 @@ impl Builder {
     #[track_caller]
     pub fn pluck<T: Decode + Send + 'static>(&self, column: impl IntoColumn) -> BoxFuture<'static, Result<Vec<T>>> {
         let column = Selection::from(column.into_column());
-        if let Some(name) = self.selected_name(&column) {
+        let mut query = self.select.clone();
+        if let Some((index, name)) = self.pluck_column(&column) {
             let location = Location::caller();
-            let query = self.prepare(Statement::Select(&self.select));
+            if name.is_none() {
+                query.columns[index].expr = column.expr;
+            }
+            // A star or raw select before a qualified column can expand to several result columns...
+            let read_last = name.is_none() && query.columns[..index].iter().any(|item| item.output_name().is_none());
+            if read_last {
+                query.columns.push(query.columns[index].clone());
+            }
+            let query = self.prepare(Statement::Select(&query));
             return Box::pin(async move {
                 let rows = query.select().await?;
                 rows.iter()
-                    .map(|row| row.try_get::<T>(name.as_str()).map_err(|error| error.at(location)))
+                    .map(|row| {
+                        match &name {
+                            Some(name) => row.try_get::<T>(name.as_str()),
+                            None if read_last => row.try_get::<T>(row.len() - 1),
+                            None => row.try_get::<T>(index),
+                        }
+                        .map_err(|error| error.at(location))
+                    })
                     .collect()
             });
         }
-        let mut query = self.select.clone();
         query.columns = vec![column];
         let query = self.prepare(Statement::Select(&query));
         Box::pin(async move { query.select_as::<T>().await })
+    }
+
+    fn pluck_column(&self, column: &Selection) -> Option<(usize, Option<String>)> {
+        let ExprKind::Column(requested) = &column.expr.0 else {
+            return None;
+        };
+        let name = requested.named()?;
+        let by_name = requested.qualifiers.is_empty();
+        let index = self.select.columns.iter().position(|item| {
+            if by_name {
+                return item.output_name() == Some(name);
+            }
+            matches!(&item.expr.0, ExprKind::Column(source)
+                if source == requested || (source.qualifiers.is_empty() && source.name == requested.name))
+        })?;
+        Some((index, by_name.then(|| name.to_owned())))
     }
 }
 
@@ -314,17 +345,6 @@ impl<M> Builder<M> {
             ))
         };
         Box::pin(async move { Ok(query.scalar::<Option<T>>().await?.flatten()) })
-    }
-
-    /// The name to read `column` under when the query's own select returns it. Then `pluck` and
-    /// `value` keep that select, so they can read an alias it defines.
-    fn selected_name(&self, column: &Selection) -> Option<String> {
-        let name = column.output_name()?;
-        self.select
-            .columns
-            .iter()
-            .any(|selection| selection.output_name() == Some(name))
-            .then(|| name.to_owned())
     }
 
     #[track_caller]

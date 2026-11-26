@@ -145,6 +145,10 @@ async fn store_contract(app: &Application) -> laravel::Result<()> {
     let reports = store(app, "reports").await?;
     crate::cache::store_contract(app, &cache).await?;
 
+    let (removed, stored) = tokio::join!(biased; cache.forget("report"), cache.put("report", 42, MINUTE));
+    stored?;
+    assert_eq!(cache.get::<i64>("report").await?, (!removed?).then_some(42));
+
     cache.put("user", 1, MINUTE).await?;
     assert_eq!(
         reports.get::<i64>("user").await?,
@@ -187,7 +191,9 @@ async fn prune_contract(app: &Application, cache: &Repository) -> laravel::Resul
 #[tokio::test]
 async fn sqlite_stores_values_in_their_tables() -> laravel::Result<()> {
     let directory = TempDir::new("cache-sqlite");
-    let app = application(sqlite(&directory), DatabaseStore::new().without_pruning()).await?;
+    let mut connection = sqlite(&directory);
+    connection.max_connections = 1;
+    let app = application(connection, DatabaseStore::new().without_pruning()).await?;
 
     app.scope(async || store_contract(&app).await).await
 }

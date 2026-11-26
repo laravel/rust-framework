@@ -1566,6 +1566,17 @@ async fn joins_and_unions() -> laravel::Result<()> {
         ])
         .await?;
 
+    let joined = posts()
+        .join("qb_users as u", col("u.id").eq(col("qb_posts.user_id")))
+        .order_by("qb_posts.id");
+    let users = joined.clone().select(["u.id"]);
+    assert_eq!(users.pluck::<i64>("qb_posts.id").await?, [1, 2, 3]);
+    let expanded = joined.clone().select(["u.*", "qb_posts.id", "u.id"]);
+    assert_eq!(expanded.pluck::<i64>("qb_posts.id").await?, [1, 2, 3]);
+    let both = joined.select(["qb_posts.id", "u.id"]).distinct();
+    assert_eq!(both.pluck::<i64>("u.id").await?, [1, 2, 1]);
+    assert_eq!(both.pluck::<i64>("qb_posts.id").await?, [1, 2, 3]);
+
     let authored: Vec<Authored> = posts()
         .join("qb_users as u", col("u.id").eq(col("qb_posts.user_id")))
         .select(["qb_posts.title", "u.name as author"])
