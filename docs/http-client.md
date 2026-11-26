@@ -765,7 +765,7 @@ Simulate network failures with `client::failed_connection()`, which returns `Err
 let http = client::fake().with("api.github.com/*", client::failed_connection());
 ```
 
-Faked requests still execute client hooks and retry logic, without sleeping between retries. Each wait the fake skips still counts toward the request's `total_timeout`, so a faked request gives up on a busy provider after the same attempts a real one would.
+Faked requests still execute client hooks and retry logic, without sleeping between retries.
 
 > [!NOTE]
 > `client::fake()` intercepts requests sent through `laravel::http::client`. Third-party SDKs that create their own internal HTTP client bypass this fake.
