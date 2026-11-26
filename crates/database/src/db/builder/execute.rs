@@ -291,18 +291,49 @@ impl Builder {
         };
         let name = requested.named()?;
         let by_name = requested.qualifiers.is_empty();
-        let index = self.select.columns.iter().position(|item| {
-            if by_name {
-                return item.output_name() == Some(name);
-            }
-            matches!(&item.expr.0, ExprKind::Column(source)
-                if source == requested || (source.qualifiers.is_empty() && source.name == requested.name))
-        })?;
+        let index = selected_column(&self.select.columns, requested)?;
         Some((index, by_name.then(|| name.to_owned())))
     }
 }
 
 impl<M> Builder<M> {
+    /// Locate a qualified paging key without adding columns to the rows passed to `FromRow`.
+    pub(crate) fn page_key_position(&self, key: &Expr) -> BoxFuture<'static, Result<Option<usize>>> {
+        let ExprKind::Column(key) = &key.0 else {
+            return Box::pin(async { Ok(None) });
+        };
+        if key.qualifiers.is_empty() || self.model_table.is_some() || self.select.joins.is_empty() {
+            return Box::pin(async { Ok(None) });
+        }
+        let execution = self.execution();
+        let key = key.clone();
+        let select = self.select.clone();
+        Box::pin(async move {
+            let execution = execution?;
+            let columns = execution.expanded_columns(&select).await?;
+            let Some(index) = selected_column(&columns, &key) else {
+                let table = key.qualifiers.join(".");
+                let name = key.named().unwrap_or("*");
+                return Err(
+                    crate::error::fail(format!("select `{table}.{name}` to use it as a page key"))
+                        .at(execution.location),
+                );
+            };
+            // Unaliased raw SQL can project multiple columns before the key...
+            if columns[..index]
+                .iter()
+                .any(|item| item.alias.is_none() && matches!(item.expr.0, ExprKind::Raw(_)))
+            {
+                let mut prefix = select;
+                prefix.columns = columns[..=index].to_vec();
+                prefix.order_by.clear();
+                let names = execution.query(Statement::Select(&prefix)).column_names().await?;
+                return Ok(Some(names.len() - 1));
+            }
+            Ok(Some(index))
+        })
+    }
+
     /// Return whether any row matches the query.
     ///
     /// # Errors
@@ -547,7 +578,7 @@ impl Builder {
         query.order_by = vec![column.clone().order(direction)];
         let mut remaining = query.limit;
         let mut offset = query.offset.take();
-        // The key comes back under its column's name, without a table...
+        let position = self.page_key_position(&column);
         let key = match &column.0 {
             ExprKind::Column(column) => column.named().map(str::to_owned),
             _ => None,
@@ -564,6 +595,7 @@ impl Builder {
                 return;
             };
             let mut after: Option<i64> = None;
+            let position = position.await?;
             loop {
                 let page_size = remaining.map_or(size, |remaining| remaining.min(size));
                 if page_size == 0 {
@@ -583,7 +615,8 @@ impl Builder {
                 let complete = rows.len() as u64 == page_size;
                 remaining = remaining.map(|remaining| remaining - rows.len() as u64);
                 let Some(last) = rows.last() else { break };
-                after = Some(last.try_get::<i64>(key.as_str()).map_err(|error| error.at(location))?);
+                let index = position.map_or_else(|| key.as_str().into(), crate::db::ColumnIndex::Position);
+                after = Some(last.try_get::<i64>(index).map_err(|error| error.at(location))?);
                 let rows = rows
                     .iter()
                     .map(|row| read(row, Some(&connection)).map_err(|error| error.at(location)))
@@ -1078,7 +1111,7 @@ impl<M> Builder<M> {
                 }
                 unique_output_names(&mut Arc::make_mut(first).columns);
                 if query.joins.is_empty() {
-                    let source = super::union_alias(std::slice::from_ref(first));
+                    let source = super::expr::union_alias(std::slice::from_ref(first));
                     let resolve = |column: &mut ColumnRef| {
                         if column.qualifiers.is_empty() {
                             return;
@@ -1163,7 +1196,10 @@ fn selected_column(columns: &[Selection], column: &ColumnRef) -> Option<usize> {
         return columns.iter().position(|item| item.output_name() == Some(name));
     }
     columns.iter().position(|item| match &item.expr.0 {
-        ExprKind::Column(source) => source == column || (source.qualifiers.is_empty() && source.name == column.name),
+        ExprKind::Column(source) => {
+            source.name == column.name
+                && (source.qualifiers.is_empty() || source.qualifiers.ends_with(&column.qualifiers))
+        }
         _ => false,
     })
 }

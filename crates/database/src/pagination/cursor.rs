@@ -300,7 +300,10 @@ where
         let per_page = per_page.max(1);
         let cursor = requested.as_deref().and_then(Cursor::decode);
         Box::pin(async move {
-            let orders = query::orders(&query).map_err(|message| crate::error::fail(message).at(location))?;
+            let mut orders = query::orders(&query).map_err(|message| crate::error::fail(message).at(location))?;
+            for order in &mut orders {
+                order.position = query.page_key_position(&order.expr).await?;
+            }
             // A cursor from another ordering can't place a row, so it reads as the first page...
             let cursor = cursor.filter(|cursor| orders.iter().all(|order| cursor.value(&order.key).is_some()));
             let requested = requested.filter(|_| cursor.is_some());
@@ -401,8 +404,9 @@ mod query {
         pub(super) key: String,
         /// The name the row holds the column's value under.
         column: String,
+        pub(super) position: Option<usize>,
         /// What the ordering names, which may be a select alias.
-        expr: Expr,
+        pub(super) expr: Expr,
         /// What the cursor compares, with an alias replaced by the expression it names.
         compared: Expr,
         direction: Direction,
@@ -443,6 +447,7 @@ mod query {
                 Ok(Ordered {
                     key,
                     column,
+                    position: None,
                     expr: order.expr.clone(),
                     compared,
                     direction: order.direction,
@@ -623,8 +628,12 @@ mod query {
     }
 
     fn read(row: &AnyRow, order: &Ordered) -> crate::Result<crate::db::Value<'static>> {
-        row.value(&order.column)
-            .map_err(|_| crate::error::fail(order.missing.clone()))
+        row.value(
+            order
+                .position
+                .map_or_else(|| order.column.as_str().into(), crate::db::ColumnIndex::Position),
+        )
+        .map_err(|_| crate::error::fail(order.missing.clone()))
     }
 
     /// The cursor at `row`, pointing at the rows after it, or before it.

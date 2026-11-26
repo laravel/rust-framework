@@ -1569,6 +1569,44 @@ async fn joins_and_unions() -> laravel::Result<()> {
     let joined = posts()
         .join("qb_users as u", col("u.id").eq(col("qb_posts.user_id")))
         .order_by("qb_posts.id");
+    #[derive(db::FromRow)]
+    struct Title {
+        title: String,
+    }
+    let pages = joined
+        .chunk_by_id::<Title>(1, col("qb_posts.id").desc())
+        .try_collect::<Vec<_>>()
+        .await?;
+    let titles: Vec<_> = pages.into_iter().flatten().map(|row| row.title).collect();
+    assert_eq!(titles, ["Builders", "Queues", "Laravel"]);
+
+    let missing = joined
+        .clone()
+        .select(["u.*"])
+        .chunk_by_id::<User>(1, "qb_posts.id")
+        .try_next()
+        .await;
+    assert!(missing.unwrap_err().to_string().contains("qb_posts.id"));
+
+    let newest = posts()
+        .join("qb_users as u", col("u.id").eq(col("qb_posts.user_id")))
+        .select(["qb_posts.title", "qb_posts.id", "u.*"])
+        .order_by(col("qb_posts.id").desc());
+    let first = newest.cursor_paginate::<Title>(1).await?;
+    let next = newest
+        .cursor_paginate::<Title>(1)
+        .cursor(first.next_cursor().unwrap())
+        .await?;
+    assert_eq!(
+        next.items().iter().map(|row| row.title.as_str()).collect::<Vec<_>>(),
+        ["Queues"]
+    );
+    let previous = newest
+        .cursor_paginate::<Title>(1)
+        .cursor(next.previous_cursor().unwrap())
+        .await?;
+    assert_eq!(previous.items()[0].title, "Builders");
+
     let users = joined.clone().select(["u.id"]);
     assert_eq!(users.pluck::<i64>("qb_posts.id").await?, [1, 2, 3]);
     let expanded = joined.clone().select(["u.*", "qb_posts.id", "u.id"]);

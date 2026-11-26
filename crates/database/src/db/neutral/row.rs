@@ -240,8 +240,11 @@ impl AnyRow {
 
     /// The value of the column `name` as the column's database type decodes it, so binding it
     /// compares it with the column as the same type.
-    pub(crate) fn value(&self, name: &str) -> Result<Value<'static>> {
-        let index = dispatch!(self, AnyRow, row => row.try_column(name)?.ordinal());
+    pub(crate) fn value(&self, column: ColumnIndex<'_>) -> Result<Value<'static>> {
+        let index = match column {
+            ColumnIndex::Position(index) => index,
+            ColumnIndex::Name(name) => dispatch!(self, AnyRow, row => row.try_column(name.as_ref())?.ordinal()),
+        };
         if dispatch!(self, AnyRow, row => row.try_get_raw(index)?.is_null()) {
             return Ok(Value::Text(None));
         }
