@@ -52,24 +52,26 @@ The `CACHE_STORE` environment variable selects the default store used by the fun
 
 | Store | Storage |
 | --- | --- |
-| `memory` | In each process's memory for the lifetime of the process. This is the default. |
+| `memory` | In each process's memory for the lifetime of the process. Laravel uses it when `CACHE_STORE` isn't set. |
 | `database` | In a shared [database](database.md) table configured for [the database store](#the-database-store). |
 | `redis` | In a shared [Redis](redis.md) server configured for [the Redis store](#the-redis-store). |
 | `failover` | In the `database` store, falling back to `memory` when [failing over](#failing-over). |
 | `discard` | Nowhere. Every read misses, effectively disabling caching. |
 
-The `memory` store works well when your application runs on a single server. Once you run multiple servers or processes that need to share cached data, switch to `database` or `redis`:
+New applications use the `database` store, so every process and server shares cached data:
 
 ```ini
 CACHE_STORE=database
 ```
+
+The `memory` store works well when your application runs on a single server and doesn't need its cache to survive a restart.
 
 `CACHE_PREFIX` is prepended to every cache key so multiple applications sharing a store don't collide. It defaults to a prefix derived from your application's name, such as `my_app_cache_`.
 
 <a name="the-database-store"></a>
 ### The database store
 
-The `database` store keeps cached values in a `cache` table and [atomic locks](#atomic-locks) in a `cache_locks` table. Your application's `create_cache_table` migration creates both tables, so run your migrations before switching to the `database` store:
+The `database` store keeps cached values in a `cache` table and [atomic locks](#atomic-locks) in a `cache_locks` table. Your application's `create_cache_table` migration creates both tables, so run your migrations before using the `database` store:
 
 ```shell
 laravel migrate
