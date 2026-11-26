@@ -1,8 +1,11 @@
 use laravel::Application;
+use laravel::cache;
 use laravel::config::Env;
 use laravel::container::Inject;
 use laravel::queue::Queueable;
-use laravel::queue::{Attempt, IntoMiddleware, Middleware, MiddlewareGroup, Next, job, middleware};
+use laravel::queue::{
+    Attempt, IntoMiddleware, JobTimedOut, Middleware, MiddlewareGroup, Next, job, middleware, without_overlapping,
+};
 use laravel::testing::RunsJobs;
 use laravel::time::ToSpan;
 use serde::{Deserialize, Serialize};
@@ -335,4 +338,64 @@ async fn a_panic_choosing_middleware_fails_the_job() {
     );
 
     app.job(Unchosen).await.assert_failed();
+}
+
+#[derive(Queueable)]
+struct ChargeInvoice {
+    invoice_id: i64,
+    seconds: u64,
+}
+
+#[job(name = "billing.charge", tries = 3, timeout = 100.milliseconds())]
+impl ChargeInvoice {
+    fn middleware(&self) -> impl IntoMiddleware {
+        without_overlapping(self.invoice_id)
+            .release_after(10.seconds())
+            .expire_after(1.minutes())
+    }
+
+    async fn handle(self, records: Inject<Records>) {
+        tokio::time::sleep(std::time::Duration::from_secs(self.seconds)).await;
+        records.push(format!("charged {}", self.invoice_id));
+    }
+}
+
+#[tokio::test]
+async fn without_overlapping_releases_a_job_while_another_copy_holds_its_lock() {
+    let app = application("discard");
+    let held = app
+        .scope(async || {
+            let lock = cache::lock("laravel-queue-overlap:billing.charge:7", 1.minutes()).unwrap();
+            assert!(lock.acquire().await.unwrap());
+            lock
+        })
+        .await;
+
+    let charge = |invoice_id| ChargeInvoice { invoice_id, seconds: 0 };
+    app.job(charge(7)).await.assert_released_after(10.seconds());
+    app.job(charge(8)).await.assert_succeeded();
+    app.scope(async || held.release().await.unwrap()).await;
+    app.job(charge(7)).await.assert_succeeded();
+    assert_eq!(take(&app).await, ["charged 8", "charged 7"]);
+
+    app.job(ChargeInvoice {
+        invoice_id: 9,
+        seconds: 30,
+    })
+    .await
+    .assert_failed_with::<JobTimedOut>();
+    app.scope(async || {
+        // The cancelled attempt releases its lock in the background...
+        for _ in 0..100 {
+            let lock = cache::lock("laravel-queue-overlap:billing.charge:9", 1.minutes()).unwrap();
+            if lock.acquire().await.unwrap() {
+                return lock.release().await.unwrap();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the timed-out attempt kept its lock");
+    })
+    .await;
+    app.job(charge(9)).await.assert_succeeded();
+    assert_eq!(take(&app).await, ["charged 9"], "a timed-out attempt releases its lock");
 }

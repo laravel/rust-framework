@@ -26,6 +26,7 @@
 - [Job middleware](#job-middleware)
     - [Defining middleware](#defining-middleware)
     - [Assigning middleware to jobs](#assigning-middleware-to-jobs)
+    - [Preventing job overlaps](#preventing-job-overlaps)
 - [Job chains](#job-chains)
     - [Adding jobs to the chain](#adding-jobs-to-the-chain)
     - [Chain failures](#chain-failures)
@@ -658,7 +659,7 @@ impl ProcessPodcast {
 <a name="job-middleware"></a>
 ## Job middleware
 
-When multiple jobs share the same guard or rate-limiting logic, such as staying within a mail provider's sending limit or skipping unverified users, extract it into job middleware instead of repeating it in every `handle` method. To stop a job from overlapping with itself, build a middleware around a [cache lock](cache.md#atomic-locks).
+When multiple jobs share the same guard or rate-limiting logic, such as staying within a mail provider's sending limit or skipping unverified users, extract it into job middleware instead of repeating it in every `handle` method. To stop a job from running while another copy of it is still running, use Laravel's [`without_overlapping`](#preventing-job-overlaps) middleware.
 
 <a name="defining-middleware"></a>
 ### Defining middleware
@@ -778,6 +779,40 @@ impl SendNewsletter {
 ```
 
 A job's [`timeout`](#job-options) applies to its middleware and `handle` method together. Middleware runs wherever the job executes, including on the `sync` connection and in [test attempts](#testing-a-job).
+
+<a name="preventing-job-overlaps"></a>
+### Preventing job overlaps
+
+Sometimes two copies of a job must not run at the same time. For example, if a job charges a customer's invoice, a retry of the job shouldn't start charging the invoice while an earlier attempt is still talking to the payment gateway. Laravel's `without_overlapping` middleware takes a key, and only lets one job of the same type with that key run at a time, across all of your workers:
+
+```rust
+use laravel::queue::{IntoMiddleware, job, without_overlapping};
+
+#[job(retry_for = 1.hours())]
+impl ChargeInvoice {
+    fn middleware(&self) -> impl IntoMiddleware {
+        without_overlapping(self.invoice.id)
+    }
+
+    async fn handle(self) -> laravel::Result<()> {
+        // Charge the invoice...
+
+        Ok(())
+    }
+}
+```
+
+When another `ChargeInvoice` for the same invoice is running, the worker releases this one back onto the queue. A release counts toward the job's `tries`, which is why the example sets `retry_for`. By default, the job is released without a delay. If you'd like it to wait before it's attempted again, call `release_after`:
+
+```rust
+without_overlapping(self.invoice.id).release_after(10.seconds())
+```
+
+The middleware holds a [cache lock](cache.md#atomic-locks) in your default cache store, so use a store every worker shares, such as `database` or `redis`. Laravel releases the lock when the job finishes, fails, or runs past its `timeout`. If a worker stops without releasing it, such as when the server crashes, the lock expires after the job's `timeout`. You may choose another expiry with `expire_after`:
+
+```rust
+without_overlapping(self.invoice.id).expire_after(10.minutes())
+```
 
 <a name="job-chains"></a>
 ## Job chains
