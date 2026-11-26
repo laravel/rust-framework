@@ -324,6 +324,17 @@ impl Attachment {
         Ok(())
     }
 
+    /// Read the storage and local files among `attachments` as a send would, within the email's
+    /// limit, without keeping their contents. The fake checks this before it records an email.
+    pub(super) async fn read_files(attachments: &[Self]) -> Result<()> {
+        let mut remaining = LIMIT;
+        for attachment in attachments.iter().filter(|attachment| attachment.url().is_none()) {
+            attachment.read_within(&mut remaining).await?;
+        }
+
+        Ok(())
+    }
+
     #[doc(hidden)]
     pub fn check(&self) -> Result<()> {
         super::check_line(self.file_name(), "an attachment's file name")?;

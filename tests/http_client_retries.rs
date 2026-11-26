@@ -236,6 +236,31 @@ async fn a_total_timeout_bounds_retry_after_instead_of_the_timeout() {
 }
 
 #[tokio::test]
+async fn faked_retry_waits_count_toward_the_total_timeout() {
+    let app = application();
+    app.scope(async || {
+        let busy = || client::response().status(429).header("retry-after", "4");
+        let http = client::fake().with(
+            "example.com/*",
+            client::sequence().push(busy()).push(busy()).push("done"),
+        );
+
+        let error = client::get("https://example.com/rates")
+            .retry(3, 100.milliseconds())
+            .total_timeout(6.seconds())
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            error.response().map(|response| response.status()),
+            Some(StatusCode::TOO_MANY_REQUESTS)
+        );
+        http.assert_sent_count(2);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn the_request_span_counts_its_resends() {
     let (lines, _guard) = crate::logging::Lines::capture();
     let app = application();

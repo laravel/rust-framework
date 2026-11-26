@@ -31,7 +31,7 @@ pub(super) struct Prepared {
 impl Prepared {
     /// Send the request with `client`, attempting it again while it fails and its retries allow.
     pub(super) async fn send(&self, client: &Client, fakes: &Fakes) -> Result<StreamedResponse, Error> {
-        let deadline = Some(self.total_timeout)
+        let mut deadline = Some(self.total_timeout)
             .filter(|total| !total.is_zero())
             .and_then(|total| Instant::now().checked_add(total));
         let mut attempt = 1;
@@ -46,7 +46,11 @@ impl Prepared {
                 return outcome;
             };
 
-            if !faked {
+            if faked {
+                // A fake answers at once, so a test doesn't wait for its retries, but the skipped
+                // wait still counts toward the total timeout, as a real one would...
+                deadline = deadline.and_then(|deadline| deadline.checked_sub(wait));
+            } else {
                 tokio::time::sleep(wait).await;
             }
             tracing::Span::current().record("http.request.resend_count", i64::from(attempt));

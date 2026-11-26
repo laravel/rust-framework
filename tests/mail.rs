@@ -1058,6 +1058,51 @@ async fn attachments_over_25_mib_fail_the_send() {
 }
 
 #[tokio::test]
+async fn the_fake_fails_sends_and_queues_whose_attachment_files_are_missing() {
+    let root = views();
+    root.write("resources/terms.pdf", "terms");
+    let app = configure(&root).create();
+    app.scope(async || {
+        let disk = laravel::storage::fake("local").unwrap();
+        disk.put("invoices/42.pdf", "invoice").await.unwrap();
+        let mail = mail::fake();
+        let message = |attachment: Attachment| Message::new().text("Hi").attach(attachment);
+
+        for (attachment, missing) in [
+            (
+                Attachment::from_path("resources/does-not-exist.pdf"),
+                "does-not-exist.pdf",
+            ),
+            (Attachment::from_storage("invoices/43.pdf"), "invoices/43.pdf"),
+        ] {
+            let sent = mail::to("taylor@laravel.com")
+                .send(message(attachment.clone()))
+                .await
+                .unwrap_err();
+            let queued = mail::to("taylor@laravel.com")
+                .queue(message(attachment))
+                .await
+                .unwrap_err();
+            assert!(sent.to_string().contains(missing), "{sent}");
+            assert_eq!(sent.to_string(), queued.to_string());
+        }
+        mail.assert_nothing_sent();
+
+        mail::to("taylor@laravel.com")
+            .send(message(Attachment::from_path("resources/terms.pdf")))
+            .await
+            .unwrap();
+        mail::to("taylor@laravel.com")
+            .queue(message(Attachment::from_storage("invoices/42.pdf")))
+            .await
+            .unwrap();
+        mail.assert_sent_times::<Message>(1);
+        mail.assert_queued_times::<Message>(1);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn downloaded_url_attachments_count_toward_the_25_mib_total() {
     let root = views();
     let app = configure(&root).create();

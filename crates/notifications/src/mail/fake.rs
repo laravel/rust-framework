@@ -25,6 +25,8 @@ use crate::time::ExactDuration;
 ///
 /// The fake records the rendered [`Email`] with the mailable that built it. Views render and
 /// fields are checked as they are for real email, and a test can read the mailable's own fields.
+/// A faked `send` or `queue` reads each storage and local attachment as a real send would, and
+/// fails when a file is missing or the attachments total more than 25 MiB.
 ///
 /// `send` and `send_background` count as sent, and `queue` counts as queued. The fake records a
 /// queued email when the current database transaction commits, and a background email when it

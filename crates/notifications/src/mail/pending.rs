@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::fake::{Built, Delivery};
 use super::message::Envelope;
 use super::transport::Mailer;
-use super::{Email, MailManager, Mailable, Recipients, SentMessage};
+use super::{Attachment, Email, MailManager, Mailable, Recipients, SentMessage};
 use crate::Result;
 use crate::context::{Context, Internals};
 use crate::foundation::shutdown::Background;
@@ -331,6 +331,7 @@ impl Rendered {
     /// Send the email through its mailer now, or record it in the active fake.
     pub(crate) async fn send(self, context: &Context) -> Result<SentMessage> {
         if let Some(recording) = MailManager::of(context).fakes.active() {
+            Attachment::read_files(&self.email.attachments).await?;
             recording.record(self.mailable, self.mailer.name.to_string(), self.email, Delivery::Sent);
             return Ok(SentMessage::default());
         }
@@ -351,6 +352,8 @@ impl Rendered {
         let mailer = self.mailer.name.to_string();
 
         if let Some(recording) = MailManager::of(context).fakes.active() {
+            // No worker runs under the fake, so the caller learns now that the worker's send would fail...
+            Attachment::read_files(&self.email.attachments).await?;
             let delay = placement.delay.map_or(Duration::ZERO, |delay| delay.remaining());
             let record = move || async move {
                 let delivery = Delivery::Queued {

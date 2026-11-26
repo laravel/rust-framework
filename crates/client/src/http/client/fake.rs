@@ -24,7 +24,8 @@ use crate::testing::fake_stack::{FakeGuard, FakeStack};
 /// removes this fake, and any fake that was active before it becomes active again. The
 /// application's HTTP requests, console commands, and application scopes share the fake, but
 /// separate applications never do. Faked requests run through the client's hooks and retries as
-/// real requests do, without waiting between attempts.
+/// real requests do, without waiting between attempts. Each skipped wait still counts toward the
+/// request's [`total_timeout`](super::PendingRequest::total_timeout).
 ///
 /// # Panics
 ///
