@@ -802,8 +802,7 @@ async fn tasks_have_fresh_contexts_and_once_memos() {
                     |records: Inject<Records>, barrier: Inject<tokio::sync::Barrier>| async move {
                         barrier.wait().await;
                         assert!(!laravel::context::has("task-only"));
-                        let task = laravel::context::get::<String>("scheduled_task");
-                        assert_eq!(task.as_deref(), Some("second"));
+                        assert!(!laravel::context::has("scheduled_task"));
                         records.push(number().await.to_string());
                     },
                 )

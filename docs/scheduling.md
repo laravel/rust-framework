@@ -453,14 +453,6 @@ pub async fn log_failed_task(event: Event<ScheduledTaskFailed>) {
 }
 ```
 
-While a task runs, Laravel automatically stores its name or command line in the [application context](context.md) under the `scheduled_task` key. Every log entry written during the task includes that field automatically, and any queued job dispatched from the task inherits it as well. You can also read the current task name anywhere inside the task or its hooks:
-
-```rust
-use laravel::context;
-
-let task: Option<String> = context::get("scheduled_task");
-```
-
 <a name="scheduling-from-packages"></a>
 ## Scheduling from packages
 

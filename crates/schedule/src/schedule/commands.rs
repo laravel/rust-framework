@@ -306,7 +306,6 @@ impl Invocation {
         self.context
             .of_application()
             .scope(async {
-                crate::context::add("scheduled_task", &task.description);
                 let overlap = match panic::catch(self.admit(index)).await {
                     Ok(Admission::Admitted(overlap)) => overlap,
                     Ok(Admission::Skipped) => {
