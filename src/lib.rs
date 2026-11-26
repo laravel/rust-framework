@@ -136,7 +136,8 @@ pub(crate) use laravel_core::*;
 pub use crate::config::config;
 #[doc(inline)]
 pub use laravel_core::{
-    Error, OrAbort, Result, abort, abort_if, abort_unless, abort_with, now, once, once_for, report, resolve,
+    Error, ErrorContext, OrAbort, Result, abort, abort_if, abort_unless, abort_with, now, once, once_for, report,
+    resolve,
 };
 #[cfg(feature = "database")]
 #[doc(hidden)]

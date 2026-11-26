@@ -60,7 +60,9 @@ pub async fn publish(settings: &Reverb, message: &super::Message) -> crate::Resu
 /// The error, with the HTTP client's error as its source, which says why without the signed
 /// query string and lets a queued broadcast tell a refusal from an outage...
 fn failed(error: client::Error, reason: impl std::fmt::Display + Send + Sync + 'static) -> crate::Error {
-    crate::Error::new(500, anyhow::Error::new(error).context(reason))
+    use crate::error::ErrorInternals as _;
+
+    crate::Error::wrap(error, reason)
 }
 
 pub fn signed_query(settings: &Reverb, path: &str, body: &[u8], timestamp: i64) -> Vec<(&'static str, String)> {

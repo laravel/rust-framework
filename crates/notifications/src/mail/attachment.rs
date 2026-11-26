@@ -422,11 +422,9 @@ async fn download(url: &str, name: &str, limit: u64) -> Result<Bytes> {
     Ok(contents.freeze())
 }
 
+#[track_caller]
 fn unreadable(path: &std::path::Path, error: std::io::Error) -> Error {
-    Error::new(
-        500,
-        anyhow::Error::new(error).context(format!("couldn't read the attachment `{}`", path.display())),
-    )
+    Error::new(500, error).context(format!("couldn't read the attachment `{}`", path.display()))
 }
 
 pub(super) fn too_large(name: &str) -> Error {

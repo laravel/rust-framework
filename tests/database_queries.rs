@@ -280,6 +280,7 @@ async fn query_errors_preserve_native_classification_and_binding_privacy() -> la
         error.to_string(),
         "UNIQUE constraint failed: users.id (Connection: on-demand, Driver: SQLite, SQL: INSERT INTO users VALUES (?, ?))"
     );
+    assert_eq!(error.type_name(), std::any::type_name::<laravel::db::sqlx::Error>());
     let info = &error
         .downcast_ref::<QueryError>()
         .expect("query context remains inspectable")

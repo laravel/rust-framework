@@ -449,7 +449,9 @@ impl Group {
             } else {
                 format!("couldn't acquire a connection to database `{}`", entry.name)
             };
-        Err(anyhow::Error::new(last_error).context(context).into())
+        use crate::error::ErrorInternals as _;
+
+        Err(crate::Error::wrap(last_error, context))
     }
 
     fn retire(&self) {

@@ -610,7 +610,7 @@ fn failed_to_start(invocation: &Invocation, error: std::io::Error) -> crate::Err
         invocation.path.display()
     );
 
-    anyhow::Error::new(error).context(message).into()
+    crate::Error::from(error).context(message)
 }
 
 fn limit(limit: impl Into<ZonedDateTimeArithmetic>) -> Option<Duration> {

@@ -172,8 +172,11 @@ async fn post_webhook(url: &str, message: &Message) -> Result<()> {
 
 /// The error, with the HTTP client's error as its source so a queued delivery can tell a
 /// refusal from an outage...
+#[track_caller]
 fn failed(error: client::Error, reason: impl fmt::Display + Send + Sync + 'static) -> Error {
-    Error::new(500, anyhow::Error::new(error).context(reason))
+    use crate::error::ErrorInternals as _;
+
+    Error::wrap(error, reason)
 }
 
 /// Whether Slack's `ok: false` error can go away on its own, so a queued delivery retries it...

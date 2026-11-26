@@ -290,10 +290,7 @@ impl Message {
             .into_iter()
             .map(|(name, value)| {
                 let value = value.map_err(|error| {
-                    Error::new(
-                        500,
-                        anyhow::Error::new(error).context(format!("couldn't serialize the transport option `{name}`")),
-                    )
+                    Error::new(500, error).context(format!("couldn't serialize the transport option `{name}`"))
                 })?;
                 Ok((name.to_owned(), value))
             })

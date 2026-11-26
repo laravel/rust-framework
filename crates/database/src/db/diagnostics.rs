@@ -57,7 +57,7 @@ impl QueryInfo {
             query: self.clone(),
         };
 
-        self.locate(crate::Error::from(anyhow::Error::new(error).context(context)).stating_its_causes())
+        self.locate(crate::Error::wrap(error, context).stating_its_causes())
     }
 
     /// Points `error` at the application's query while keeping its trace for the debug page's application frame.

@@ -57,10 +57,12 @@ impl Serve {
         let host = self.host.unwrap_or_else(|| app.config().server.host.clone());
         let port = self.port.unwrap_or_else(|| app.config().server.port);
 
+        use crate::ErrorContext as _;
+
         app.clone()
             .serve_with_output((host.as_str(), port), console)
             .await
-            .map_err(|error| anyhow::Error::new(error).context(format!("failed to serve on `{host}:{port}`")))?;
+            .with_context(|| format!("failed to serve on `{host}:{port}`"))?;
 
         Ok(0)
     }
@@ -109,9 +111,10 @@ impl KeyGenerate {
             return Ok(0);
         }
 
+        use crate::ErrorContext as _;
+
         let path = Path::new(".env");
-        let contents = read_env_file(path, Path::new(".env.example"))
-            .map_err(|error| anyhow::Error::new(error).context("failed to read `.env`"))?;
+        let contents = read_env_file(path, Path::new(".env.example")).context("failed to read `.env`")?;
         let contents = match with_key(&contents, &key, self.force) {
             Ok(contents) => contents,
             Err(error) => {
@@ -120,7 +123,7 @@ impl KeyGenerate {
             }
         };
 
-        std::fs::write(path, contents).map_err(|error| anyhow::Error::new(error).context("failed to write `.env`"))?;
+        std::fs::write(path, contents).context("failed to write `.env`")?;
         console.success("Application key set.");
 
         Ok(0)

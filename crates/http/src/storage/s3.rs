@@ -18,8 +18,9 @@ pub(crate) struct S3 {
     client: Arc<tokio::sync::OnceCell<Client>>,
 }
 
+#[track_caller]
 fn backend(error: impl std::error::Error + Send + Sync + 'static) -> Error {
-    anyhow::Error::new(error).context("the storage backend failed").into()
+    Error::from(error).context("the storage backend failed")
 }
 
 impl S3 {

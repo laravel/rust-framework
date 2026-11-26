@@ -96,23 +96,29 @@ impl Drivers {
                 app.instance(Backend::Cookie);
             }
             Driver::Database => {
-                return Err(anyhow::anyhow!(
+                return Err(crate::Error::msg(
                     "the `database` session driver needs a database driver feature: `database-sqlite`, \
-                     `database-postgres` or `database-mysql`"
-                )
-                .into());
+                     `database-postgres` or `database-mysql`",
+                ));
             }
             #[cfg(feature = "redis")]
             Driver::Redis => super::redis::register(app),
             #[cfg(not(feature = "redis"))]
-            Driver::Redis => return Err(anyhow::anyhow!("the `redis` session driver needs the `redis` feature").into()),
-            Driver::Custom(name) if name == "array" => {
-                return Err(anyhow::anyhow!(
-                    "the session driver `array` isn't registered: the in-memory driver is `memory`"
-                )
-                .into());
+            Driver::Redis => {
+                return Err(crate::Error::msg(
+                    "the `redis` session driver needs the `redis` feature",
+                ));
             }
-            Driver::Custom(name) => return Err(anyhow::anyhow!("the session driver `{name}` isn't registered").into()),
+            Driver::Custom(name) if name == "array" => {
+                return Err(crate::Error::msg(
+                    "the session driver `array` isn't registered: the in-memory driver is `memory`",
+                ));
+            }
+            Driver::Custom(name) => {
+                return Err(crate::Error::msg(format!(
+                    "the session driver `{name}` isn't registered"
+                )));
+            }
         }
 
         Ok(())

@@ -191,7 +191,7 @@ fn short_name<T>() -> &'static str {
 impl<E: Morph> Decode for MorphType<E> {
     fn decode(row: &AnyRow, index: usize) -> Result<Self> {
         let name = String::decode(row, index)?;
-        Self::parse(&name).ok_or_else(|| anyhow::anyhow!(unknown::<E>(&name)).into())
+        Self::parse(&name).ok_or_else(|| crate::Error::msg(unknown::<E>(&name)))
     }
 }
 

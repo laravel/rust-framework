@@ -165,15 +165,21 @@ return Err(laravel::Error::new(409, BookingConflict));
 <a name="adding-context"></a>
 ### Adding context
 
-Low-level errors such as `"No such file or directory"` rarely explain what your application was doing when they happened. To attach context for your logs, call `context` on `laravel::Error`:
+Low-level errors such as `"No such file or directory"` rarely explain what your application was doing when they happened. To attach context for your logs, call `context` or `with_context` on any `Result`. The `ErrorContext` trait is included in the [prelude](prelude.md):
 
 ```rust
+use laravel::prelude::*;
+
+let license = tokio::fs::read_to_string("license.txt")
+    .await
+    .context("the license can't be read")?;
+
 let post = Post::find_or_fail(id)
     .await
-    .map_err(|error| error.context(format!("the post `{id}` can't be loaded")))?;
+    .with_context(|| format!("the post `{id}` can't be loaded"))?;
 ```
 
-The context becomes the outer message and the original error becomes its cause, so your logs read ``the post `42` can't be loaded: no such table: posts``. The error keeps its original type and status code, so a `404` with context is still a `404`. Context added with `anyhow::Context` behaves identically.
+The context becomes the outer message and the original error becomes its cause, so your logs read ``the post `42` can't be loaded: no such table: posts``. The error keeps its original type, caller location, and status code, so a `404` with context is still a `404` and JSON logs still report the underlying error type rather than `anyhow::Error`.
 
 Context is meant for developers, not end users. Laravel logs and reports it and displays it on the [debug page](#debug-mode), but omits it from normal responses so you can safely include IDs or tenant names. A `404` with context still responds with `"Not Found"`. To customize the message users see, customize your [error pages](#error-pages).
 

@@ -397,11 +397,11 @@ fn whole(value: &Decimal) -> Result<i64> {
     use bigdecimal::ToPrimitive as _;
 
     if !value.is_integer() {
-        return Err(anyhow::anyhow!("the decimal {value} isn't a whole number").into());
+        return Err(crate::Error::msg(format!("the decimal {value} isn't a whole number")));
     }
     value
         .to_i64()
-        .ok_or_else(|| anyhow::anyhow!("the decimal {value} doesn't fit in an i64").into())
+        .ok_or_else(|| crate::Error::msg(format!("the decimal {value} doesn't fit in an i64")))
 }
 
 macro_rules! integer {

@@ -161,10 +161,7 @@ impl Email {
         };
 
         T::deserialize(value).map(Some).map_err(|error| {
-            Error::new(
-                500,
-                anyhow::Error::new(error).context(format!("couldn't read the transport option `{}`", T::NAME)),
-            )
+            Error::new(500, error).context(format!("couldn't read the transport option `{}`", T::NAME))
         })
     }
 

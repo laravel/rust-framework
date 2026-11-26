@@ -37,6 +37,7 @@ The prelude includes the types most handlers and route files use:
 
 It also adds methods to types you already use:
 
+- `context` and `with_context` on results, for [adding error context](errors.md#adding-context)
 - `or_abort` on options
 - `can` and `authorize` for [authorization](authorization.md#checking-abilities)
 - `features` for [feature flags](feature-flags.md#checking-features)

@@ -43,10 +43,9 @@ pub(super) async fn send(settings: &Telnyx, sms: &Sms) -> Result<SentSms> {
         .send()
         .await
         .map_err(|error| {
-            Error::new(
-                500,
-                anyhow::Error::new(error).context("couldn't send the SMS to Telnyx"),
-            )
+            use crate::error::ErrorInternals as _;
+
+            Error::wrap(error, "couldn't send the SMS to Telnyx")
         })?;
     if !response.successful() {
         return Err(rejection(response));
@@ -86,10 +85,9 @@ fn rejection(response: client::Response) -> Error {
         return Error::new(500, Refused(reason));
     }
 
-    Error::new(
-        500,
-        anyhow::Error::new(client::Error::Status(Box::new(response))).context(reason),
-    )
+    use crate::error::ErrorInternals as _;
+
+    Error::wrap(client::Error::Status(Box::new(response)), reason)
 }
 
 /// Whether a 409 from Telnyx says a request with the same idempotency key is still running,

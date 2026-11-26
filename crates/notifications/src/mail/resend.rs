@@ -108,10 +108,9 @@ impl Transport for ResendTransport {
             .send()
             .await
             .map_err(|error| {
-                Error::new(
-                    500,
-                    anyhow::Error::new(error).context("couldn't send the email to Resend"),
-                )
+                use crate::error::ErrorInternals as _;
+
+                Error::wrap(error, "couldn't send the email to Resend")
             })?;
         if !response.successful() {
             return Err(rejection(response));
@@ -211,8 +210,7 @@ fn rejection(response: client::Response) -> Error {
         .unwrap_or_else(|| response.text().into_owned());
     let reason = format!("Resend rejected the email with HTTP {}: {message}", status.as_u16());
 
-    Error::new(
-        500,
-        anyhow::Error::new(client::Error::Status(Box::new(response))).context(reason),
-    )
+    use crate::error::ErrorInternals as _;
+
+    Error::wrap(client::Error::Status(Box::new(response)), reason)
 }

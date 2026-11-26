@@ -337,20 +337,20 @@ impl Drivers {
             }
             #[cfg(not(feature = "database"))]
             StoreKind::Database => {
-                return Err(anyhow::anyhow!(
+                return Err(crate::Error::msg(
                     "the `database` feature store needs a database driver feature: `database-sqlite`, \
-                     `database-postgres` or `database-mysql`"
-                )
-                .into());
+                     `database-postgres` or `database-mysql`",
+                ));
             }
             StoreKind::Custom(name) if name == "array" => {
-                return Err(anyhow::anyhow!(
-                    "the feature store `array` isn't registered: the in-memory store is `memory`"
-                )
-                .into());
+                return Err(crate::Error::msg(
+                    "the feature store `array` isn't registered: the in-memory store is `memory`",
+                ));
             }
             StoreKind::Custom(name) => {
-                return Err(anyhow::anyhow!("the feature store `{name}` isn't registered").into());
+                return Err(crate::Error::msg(format!(
+                    "the feature store `{name}` isn't registered"
+                )));
             }
         }
 

@@ -20,11 +20,11 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// Any error type converts into an `Error` with `?`, including [`anyhow::Error`]. A converted
 /// error responds with a `500 Internal Server Error`, unless the application
 /// [maps its type to a status](crate::exceptions::Exceptions::status) or the type
-/// [derives one](crate::exceptions::Status). Context added with anyhow's `Context` trait shows
-/// on the debug page and in the logs:
+/// [derives one](crate::exceptions::Status). Context added with [`ErrorContext`] shows on the
+/// debug page and in the logs while keeping the original error's type:
 ///
 /// ```no_run
-/// use anyhow::Context;
+/// use laravel::prelude::*;
 ///
 /// async fn license() -> laravel::Result<String> {
 ///     let license = tokio::fs::read_to_string("license.txt")
@@ -343,6 +343,14 @@ pub trait ErrorInternals: Sized {
     #[must_use]
     fn without_location(self) -> Self;
 
+    /// Wraps `error` with `context` as its outer message (and in its cause chain) while keeping
+    /// `E`'s type name.
+    #[track_caller]
+    fn wrap<E, C>(error: E, context: C) -> Self
+    where
+        E: StdError + Send + Sync + 'static,
+        C: fmt::Display + Send + Sync + 'static;
+
     /// An error that was boxed, such as by a prop callback, named by the type it had before it was boxed.
     #[cfg(feature = "inertia")]
     fn from_boxed(error: Box<dyn StdError + Send + Sync>, type_name: &'static str) -> Self;
@@ -390,6 +398,18 @@ impl ErrorInternals for Error {
         inner.trace = None;
 
         self
+    }
+
+    #[track_caller]
+    fn wrap<E, C>(error: E, context: C) -> Self
+    where
+        E: StdError + Send + Sync + 'static,
+        C: fmt::Display + Send + Sync + 'static,
+    {
+        let mut wrapped = Self::from_error(anyhow::Error::new(error).context(context));
+        Arc::make_mut(&mut wrapped.0).type_name = type_name::<E>();
+
+        wrapped
     }
 
     #[cfg(feature = "inertia")]
@@ -696,6 +716,65 @@ fn http_error(status: StatusCode, message: Option<String>) -> Error {
     Error::new(status, HttpError(message))
 }
 
+/// Attaches developer-facing context to a fallible operation while keeping the original error's
+/// type and caller location.
+///
+/// `ErrorContext` is included in [`laravel::prelude`](crate::prelude).
+///
+/// ```no_run
+/// use laravel::prelude::*;
+///
+/// async fn license() -> laravel::Result<String> {
+///     let license = tokio::fs::read_to_string("license.txt")
+///         .await
+///         .context("the license can't be read")?;
+///
+///     Ok(license)
+/// }
+/// ```
+pub trait ErrorContext<T> {
+    /// Converts an error into [`Error`] and attaches `context` as its outer message.
+    ///
+    /// # Errors
+    ///
+    /// Returns the converted error with `context` attached when `self` is `Err`.
+    fn context(self, context: impl fmt::Display) -> Result<T>;
+
+    /// Converts an error into [`Error`] and attaches the context returned by `context`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the converted error with the computed context attached when `self` is `Err`.
+    fn with_context<C>(self, context: impl FnOnce() -> C) -> Result<T>
+    where
+        C: fmt::Display;
+}
+
+impl<T, E> ErrorContext<T> for std::result::Result<T, E>
+where
+    E: Into<Error>,
+{
+    #[track_caller]
+    fn context(self, context: impl fmt::Display) -> Result<T> {
+        // Avoid `map_err` so the error points to the caller rather than a closure...
+        match self {
+            Ok(value) => Ok(value),
+            Err(error) => Err(error.into().context(context)),
+        }
+    }
+
+    #[track_caller]
+    fn with_context<C>(self, context: impl FnOnce() -> C) -> Result<T>
+    where
+        C: fmt::Display,
+    {
+        match self {
+            Ok(value) => Ok(value),
+            Err(error) => Err(error.into().context(context())),
+        }
+    }
+}
+
 /// Converts a missing value into an HTTP error.
 ///
 /// ```
@@ -885,5 +964,59 @@ mod tests {
         assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(error.headers().unwrap()["retry-after"], "30");
         assert_eq!(error.location().unwrap().line(), line);
+    }
+
+    #[test]
+    fn result_context_keeps_the_original_type_and_caller_location() {
+        let line = line!() + 2;
+        let error = std::result::Result::<(), _>::Err(std::io::Error::other("disk full"))
+            .context("the upload can't be saved")
+            .unwrap_err();
+
+        assert_eq!(error.type_name(), std::any::type_name::<std::io::Error>());
+        assert!(error.is::<std::io::Error>());
+        assert_eq!(error.location().unwrap().line(), line);
+        assert_eq!(error.to_string(), "the upload can't be saved: disk full");
+
+        let with_line = line!() + 2;
+        let error = std::result::Result::<(), _>::Err(std::io::Error::other("timed out"))
+            .with_context(|| "couldn't reach gateway")
+            .unwrap_err();
+
+        assert_eq!(error.type_name(), std::any::type_name::<std::io::Error>());
+        assert_eq!(error.location().unwrap().line(), with_line);
+        assert_eq!(error.to_string(), "couldn't reach gateway: timed out");
+
+        let existing_line = line!() + 1;
+        let existing = Error::new(503, std::io::Error::other("busy")).with_header("retry-after", "10");
+        let wrapped = std::result::Result::<(), Error>::Err(existing)
+            .context("the request can't be fulfilled")
+            .unwrap_err();
+
+        assert_eq!(wrapped.type_name(), std::any::type_name::<std::io::Error>());
+        assert_eq!(wrapped.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(wrapped.headers().unwrap()["retry-after"], "10");
+        assert_eq!(wrapped.location().unwrap().line(), existing_line);
+    }
+
+    #[test]
+    fn typed_context_keeps_the_original_type_name_and_downcasts_both_types() {
+        #[derive(Debug)]
+        struct Query(&'static str);
+
+        impl fmt::Display for Query {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+
+        impl StdError for Query {}
+
+        let error = Error::wrap(std::io::Error::other("no such table"), Query("SELECT * FROM posts"));
+
+        assert_eq!(error.type_name(), std::any::type_name::<std::io::Error>());
+        assert!(error.is::<std::io::Error>());
+        assert_eq!(error.downcast_ref::<Query>().unwrap().0, "SELECT * FROM posts");
+        assert_eq!(error.to_string(), "SELECT * FROM posts");
     }
 }

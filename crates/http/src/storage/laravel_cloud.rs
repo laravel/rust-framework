@@ -53,8 +53,9 @@ impl std::fmt::Display for ServiceError {
 
 impl std::error::Error for ServiceError {}
 
+#[track_caller]
 fn backend(error: impl std::error::Error + Send + Sync + 'static) -> Error {
-    anyhow::Error::new(error).context("the storage backend failed").into()
+    Error::from(error).context("the storage backend failed")
 }
 
 fn invalid_response(reason: &str) -> Error {

@@ -23,7 +23,7 @@ impl ServiceProvider for FeatureServiceProvider {
                 .into_iter()
                 .map(|feature| (feature.name, (feature.type_name)())),
         )
-        .map_err(anyhow::Error::msg)?;
+        .map_err(crate::Error::msg)?;
         app.resolve::<Store>().await?;
 
         Ok(())

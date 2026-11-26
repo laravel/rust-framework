@@ -65,7 +65,9 @@ impl Make {
                 .open(&file)?
                 .write_all(stub.contents().as_bytes())
         };
-        write().map_err(|error| anyhow::Error::new(error).context(format!("failed to write `{path}`")))?;
+        use crate::ErrorContext as _;
+
+        write().with_context(|| format!("failed to write `{path}`"))?;
         console.success(format!("Migration created at `{path}`."));
         Ok(())
     }

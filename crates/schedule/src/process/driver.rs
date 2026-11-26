@@ -1,14 +1,13 @@
 use std::future::pending;
 use std::time::Duration;
 
-use anyhow::Context as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until};
 
 use super::{FakeResult, Invocation, OnOutput, Output, OutputKind, ProcessResult, ProcessTimedOut};
-use crate::Result;
+use crate::{ErrorContext as _, Result};
 
 #[cfg(unix)]
 pub(super) use crate::console::Signal;
