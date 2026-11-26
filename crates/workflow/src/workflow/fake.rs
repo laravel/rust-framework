@@ -164,29 +164,6 @@ impl Fakes {
     pub(super) fn of(context: &Context) -> &Self {
         context.part()
     }
-
-    /// Record a start in the active fake, if there is one.
-    pub(super) fn record(
-        &self,
-        workflow: &'static str,
-        input: &Value,
-        rows: ModelRows,
-        connection: &str,
-        queue: &str,
-    ) -> bool {
-        let Some(recording) = self.active() else {
-            return false;
-        };
-        recording.starts().push(Start {
-            workflow,
-            input: input.clone(),
-            rows,
-            connection: connection.to_owned(),
-            queue: queue.to_owned(),
-        });
-
-        true
-    }
 }
 
 #[derive(Debug, Default)]
@@ -202,6 +179,23 @@ struct Start {
 }
 
 impl Recording {
+    pub(super) fn record(
+        &self,
+        workflow: &'static str,
+        input: Value,
+        rows: ModelRows,
+        connection: String,
+        queue: String,
+    ) {
+        self.starts().push(Start {
+            workflow,
+            input,
+            rows,
+            connection,
+            queue,
+        });
+    }
+
     fn starts(&self) -> MutexGuard<'_, Vec<Start>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }

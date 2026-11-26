@@ -853,6 +853,25 @@ async fn a_cancelled_run_doesnt_advance_again() {
 }
 
 #[derive(Queueable)]
+struct PanicsAfterStep;
+
+#[workflow]
+impl PanicsAfterStep {
+    async fn handle(self, run: &Run) -> laravel::Result<()> {
+        run.step("first", async { Ok(()) }).await?;
+        panic!("unexpected workflow state");
+    }
+}
+
+#[tokio::test]
+async fn a_panic_between_steps_fails_the_run() {
+    app()
+        .workflow(PanicsAfterStep)
+        .await
+        .assert_failed_with("unexpected workflow state");
+}
+
+#[derive(Queueable)]
 struct ReadsOutsideAStep;
 
 #[workflow]
@@ -1406,6 +1425,33 @@ mod database {
         assert!(info.purged() && info.status() == workflow::Status::Completed);
         let shown = app.command(&format!("workflow:show {id} --json")).await;
         assert!(!shown.output().contains("DE89"), "{}", shown.output());
+    }
+
+    #[tokio::test]
+    async fn a_workflow_fake_records_only_committed_starts() {
+        let app = application("sqlite::memory:".into()).await;
+        app.scope(async || {
+            let fake = workflow::fake();
+            let rolled_back: laravel::Result<()> = db::transaction(async |_| {
+                Onboard { user_id: 1 }.start().await?;
+                Err(laravel::abort_with(409, "Roll back"))
+            })
+            .await;
+            assert!(rolled_back.is_err());
+            fake.assert_nothing_started();
+
+            db::transaction(async |_| {
+                let started = Onboard { user_id: 2 }.start().unique("onboard.2").await?;
+                assert_eq!(started, workflow::Started::Pending(started.id()));
+                fake.assert_nothing_started();
+                Ok(())
+            })
+            .await
+            .unwrap();
+            fake.assert_started_times::<Onboard>(1)
+                .assert_started_where::<Onboard>(|run| run.user_id == 2);
+        })
+        .await;
     }
 
     #[tokio::test]
