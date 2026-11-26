@@ -934,38 +934,7 @@ pub async fn start(Params(import_id): Params<i64>) -> laravel::Result<Redirect> 
 <a name="the-batches-tables"></a>
 ### The batches tables
 
-Laravel tracks batch progress in two database tables. Create them in a [migration](migrations.md) before dispatching your first batch:
-
-```rust
-// database/migrations/2026_01_01_000000_create_job_batches_tables.rs
-use laravel::db::AnyTransaction;
-
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
-    tx.schema()
-        .create("job_batches", |table| {
-            table.string("id").length(36).primary();
-            table.string("name").nullable();
-            table.integer("total_jobs");
-            table.integer("pending_jobs");
-            table.integer("failed_jobs");
-            table.long_text("options");
-            table.timestamp("created_at");
-            table.timestamp("cancelled_at").nullable();
-            table.timestamp("finished_at").nullable();
-        })
-        .await?;
-
-    tx.schema()
-        .create("job_batch_jobs", |table| {
-            table.string("batch_id").length(36);
-            table.string("job_id").length(36);
-            table.string("status").length(16);
-
-            table.primary(["batch_id", "job_id"]);
-        })
-        .await
-}
-```
+Laravel tracks batch progress in two database tables, `job_batches` and `job_batch_jobs`. Your application's `create_jobs_table` migration creates them alongside the [jobs table](#the-jobs-table), so run your migrations before dispatching your first batch.
 
 Batch records are stored on your default database connection regardless of which queue driver runs the jobs.
 

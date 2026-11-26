@@ -69,29 +69,10 @@ CACHE_STORE=database
 <a name="the-database-store"></a>
 ### The database store
 
-The `database` store keeps cached values in a `cache` table and [atomic locks](#atomic-locks) in a `cache_locks` table. New applications don't include these tables by default, so create both in a [migration](migrations.md) before switching to the `database` store:
+The `database` store keeps cached values in a `cache` table and [atomic locks](#atomic-locks) in a `cache_locks` table. Your application's `create_cache_table` migration creates both tables, so run your migrations before switching to the `database` store:
 
-```rust
-// database/migrations/2026_01_01_000000_create_cache_table.rs
-use laravel::db::AnyTransaction;
-
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
-    tx.schema()
-        .create("cache", |table| {
-            table.string("key").primary();
-            table.medium_text("value");
-            table.timestamp("expiration").index();
-        })
-        .await?;
-
-    tx.schema()
-        .create("cache_locks", |table| {
-            table.string("key").primary();
-            table.string("owner");
-            table.timestamp("expiration").index();
-        })
-        .await
-}
+```shell
+laravel migrate
 ```
 
 By default, the `database` store uses your default database connection. You may point it at another connection or table using `DB_CACHE_CONNECTION` and `DB_CACHE_TABLE`, and customize locks independently with `DB_CACHE_LOCK_CONNECTION` and `DB_CACHE_LOCK_TABLE`.
