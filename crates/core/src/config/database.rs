@@ -2,7 +2,9 @@
 //! pool settings.
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::fmt;
+use std::str::FromStr;
 use std::time::Duration;
 
 use jiff::ZonedDateTimeArithmetic;
@@ -15,7 +17,7 @@ use crate::time::ExactDuration;
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
 /// | `default` | `DB_CONNECTION` | `postgres` |
-/// | `connections` | `DATABASE_URL`, `DB_MAX_CONNECTIONS`, and `DB_TIME_PRECISION` set up the default connection | None |
+/// | `connections` | `DATABASE_URL`, `DB_MAX_CONNECTIONS`, `DB_TIME_PRECISION`, `DB_READ_HOSTS`, `DB_WRITE_URL`, and `DB_STICKY` set up the default connection | None |
 ///
 /// Reading the configuration doesn't open any database connection.
 ///
@@ -64,10 +66,20 @@ impl Database {
 
     /// Applies the environment to the default connection.
     ///
-    /// When they're set, `DATABASE_URL` sets the connection's URL, `DB_MAX_CONNECTIONS` sets its
-    /// pool size, and `DB_TIME_PRECISION` sets its time precision. The connection's other
-    /// settings stay as they are. When no default connection is defined, `DATABASE_URL` defines
-    /// one.
+    /// Each variable that's set replaces one setting, and the connection's other settings stay as
+    /// they are:
+    ///
+    /// | Variable | Setting |
+    /// | --- | --- |
+    /// | `DATABASE_URL` | The URL, in `source` |
+    /// | `DB_MAX_CONNECTIONS` | `max_connections` |
+    /// | `DB_TIME_PRECISION` | `time_precision` |
+    /// | `DB_READ_HOSTS` | `read`, as a comma-separated list of hosts such as `replica-1:5432,replica-2:5432`. An entry that contains `://`, such as `postgres://reader:secret@replica-3/app`, is a URL used as written. Other entries keep `DATABASE_URL`'s credentials, database, and options |
+    /// | `DB_WRITE_URL` | `write`, the URL that writes and transactions use |
+    /// | `DB_STICKY` | `sticky` |
+    ///
+    /// When no default connection is defined, `DATABASE_URL` defines one, and the other variables
+    /// do nothing without it.
     ///
     /// [`from_env`](Self::from_env) calls `apply_env` on the connections it starts with. If you
     /// define the default connection yourself, call `apply_env` again afterward:
@@ -109,6 +121,21 @@ impl Database {
             && let Some(connection) = self.connections.get_mut(&self.default)
         {
             connection.time_precision = time_precision;
+        }
+        if let Some(read) = env.get("DB_READ_HOSTS")
+            && let Some(connection) = self.connections.get_mut(&self.default)
+        {
+            connection.read = Some(read);
+        }
+        if let Some(url) = env.get::<String>("DB_WRITE_URL")
+            && let Some(connection) = self.connections.get_mut(&self.default)
+        {
+            connection.write = Some(Endpoint::new(url));
+        }
+        if let Some(sticky) = env.get("DB_STICKY")
+            && let Some(connection) = self.connections.get_mut(&self.default)
+        {
+            connection.sticky = sticky;
         }
 
         self
@@ -490,52 +517,99 @@ impl fmt::Debug for Source {
     }
 }
 
-/// Where a connection's reads or writes go instead of the connection's source.
+/// Where a connection's reads or writes go instead of the connection's source: one or more hosts,
+/// tried in random order.
 ///
-/// The `url` field replaces the source. The `hosts` field replaces the source's host, and keeps
-/// its credentials, database, and options. You may set either field alone. When you set both, the
-/// hosts replace the URL's host. Reads and writes share the connection's pool settings and
+/// Each [`Host`] is either an address, which replaces the source's host and keeps its
+/// credentials, database, and options, or a URL, which replaces the source. An endpoint without
+/// hosts connects to the source. Reads and writes share the connection's pool settings and
 /// initialization SQL.
 ///
 /// ```
-/// use laravel::config::database::{ConnectionConfig, Endpoint};
+/// use laravel::config::database::{ConnectionConfig, Endpoint, Host};
 ///
 /// let mut connection = ConnectionConfig::new("postgres://app:secret@primary/app");
-/// connection.read = Some(Endpoint::hosts(["replica-1", "replica-2"]));
+/// connection.read = Some(Endpoint::hosts(["replica-1", "replica-2:6432"]));
 /// connection.sticky = true;
+///
+/// let mixed: Endpoint = "replica-1:5432,postgres://reader:secret@replica-2/app".parse().unwrap();
+/// assert!(matches!(mixed.hosts[1], Host::Url(_)));
 /// ```
 #[derive(Clone, Default)]
 pub struct Endpoint {
-    /// A URL to connect to instead of the connection's source.
-    pub url: Option<String>,
-    /// PostgreSQL or MySQL hosts to connect to instead of the source's host, tried in random order.
-    pub hosts: Vec<String>,
+    /// The hosts to connect to, tried in random order.
+    pub hosts: Vec<Host>,
 }
 
 impl Endpoint {
     /// Returns an endpoint that connects to another URL, such as a URL with different credentials.
     pub fn new(url: impl Into<String>) -> Self {
         Self {
-            url: Some(url.into()),
-            hosts: Vec::new(),
+            hosts: vec![Host::Url(url.into())],
         }
     }
 
-    /// Returns an endpoint that connects to other hosts, and keeps the source's credentials,
-    /// database, and options.
-    pub fn hosts(hosts: impl IntoIterator<Item = impl Into<String>>) -> Self {
+    /// Returns an endpoint that connects to other PostgreSQL or MySQL hosts, such as `replica-1`
+    /// or `10.0.0.6:5432`, and keeps the source's credentials, database, and options.
+    pub fn hosts(addresses: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self {
-            url: None,
-            hosts: hosts.into_iter().map(Into::into).collect(),
+            hosts: addresses
+                .into_iter()
+                .map(|address| Host::Address(address.into()))
+                .collect(),
         }
+    }
+}
+
+/// Parses a comma-separated list of hosts, as `DB_READ_HOSTS` holds them. An entry that contains
+/// `://` is a [`Host::Url`], and any other entry is a [`Host::Address`]. Spaces around entries
+/// and empty entries are left out. Parsing never fails, so an invalid entry fails when the
+/// connection first connects to it.
+impl FromStr for Endpoint {
+    type Err = Infallible;
+
+    fn from_str(list: &str) -> Result<Self, Self::Err> {
+        let hosts = list
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                if entry.contains("://") {
+                    Host::Url(entry.to_owned())
+                } else {
+                    Host::Address(entry.to_owned())
+                }
+            })
+            .collect();
+
+        Ok(Self { hosts })
     }
 }
 
 impl fmt::Debug for Endpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Endpoint")
-            .field("url", &self.url.as_ref().map(|_| "[redacted]"))
-            .field("hosts", &self.hosts)
-            .finish()
+        f.debug_struct("Endpoint").field("hosts", &self.hosts).finish()
+    }
+}
+
+/// One host of an [`Endpoint`].
+///
+/// The `Debug` output redacts URLs, which may contain credentials.
+#[derive(Clone)]
+pub enum Host {
+    /// A PostgreSQL or MySQL host, with an optional port, such as `replica-1`, `10.0.0.6:5432`,
+    /// or `[::1]:5432`. It replaces the source's host and keeps the source's credentials,
+    /// database, and options, and its port when the address has none.
+    Address(String),
+    /// A URL to connect to instead of the source, such as a URL with different credentials.
+    Url(String),
+}
+
+impl fmt::Debug for Host {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Address(address) => f.debug_tuple("Address").field(address).finish(),
+            Self::Url(_) => f.write_str("Url([redacted])"),
+        }
     }
 }

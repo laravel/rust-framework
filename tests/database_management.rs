@@ -115,10 +115,7 @@ async fn shutdown_closes_all_generations_without_opening_unused_definitions() ->
     let mut transaction = manager.connection("reporting")?.begin().await?;
     let reporting = manager.connection("reporting")?.typed::<Sqlite>()?;
     let mut split = ConnectionConfig::new("sqlite::memory:");
-    split.read = Some(laravel::config::database::Endpoint {
-        url: Some("sqlite::memory:".into()),
-        ..Default::default()
-    });
+    split.read = Some(laravel::config::database::Endpoint::new("sqlite::memory:"));
     manager.add_connection("split", split);
     let split = manager.connection("split")?.typed::<Sqlite>()?;
     app.scope(async || split.query("SELECT 1").select().await).await?;

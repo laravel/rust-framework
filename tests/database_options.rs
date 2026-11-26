@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use laravel::config::Env;
-use laravel::config::database::{ConnectionConfig, Database, Endpoint, Source};
+use laravel::config::database::{ConnectionConfig, Database, Endpoint, Host, Source};
 use laravel::db::sqlx::{self, Row, Sqlite, sqlite::SqliteConnectOptions};
 use laravel::db::{Backend, DatabaseManager, Driver};
 
@@ -113,6 +113,18 @@ fn postgres_native_options_inherit_everything_except_host() -> laravel::Result<(
     assert_eq!(options.get_port(), 5433);
     assert_eq!(options.get_username(), "user");
     assert_eq!(options.get_database(), Some("app"));
+    let options = sqlx::Postgres::options(&config.source, Path::new("/"), Some("replica:6432"))?;
+    assert_eq!((options.get_host(), options.get_port()), ("replica", 6432));
+    let options = sqlx::Postgres::options(&config.source, Path::new("/"), Some("[::1]:6432"))?;
+    assert_eq!((options.get_host(), options.get_port()), ("::1", 6432));
+    let options = sqlx::Postgres::options(&config.source, Path::new("/"), Some("[::1]"))?;
+    assert_eq!((options.get_host(), options.get_port()), ("::1", 5433));
+    let error = sqlx::Postgres::options(&config.source, Path::new("/"), Some("replica:pg")).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("the database host `replica:pg` has an invalid port")
+    );
     assert!(Sqlite::options(&config.source, Path::new("/"), None).is_err());
     assert!(!format!("{config:?}").contains("secret"));
     Ok(())
@@ -133,6 +145,8 @@ fn mysql_native_options_inherit_everything_except_host() -> laravel::Result<()> 
     let options = sqlx::MySql::options(&config.source, Path::new("/"), Some("replica"))?;
     assert_eq!(options.get_host(), "replica");
     assert_eq!(options.get_port(), 3307);
+    let options = sqlx::MySql::options(&config.source, Path::new("/"), Some("replica:3308"))?;
+    assert_eq!((options.get_host(), options.get_port()), ("replica", 3308));
     assert_eq!(options.get_username(), "user");
     assert_eq!(options.get_database(), Some("app"));
     assert!(Sqlite::options(&config.source, Path::new("/"), None).is_err());
@@ -220,4 +234,166 @@ fn db_max_connections_sizes_only_the_default_connection_s_pool() {
 
     let env = Env::from_iter([("DATABASE_URL", "sqlite::memory:"), ("DB_MAX_CONNECTIONS", "3")]);
     assert_eq!(Database::from_env(&env).connections["postgres"].max_connections, 3);
+}
+
+#[test]
+fn replica_variables_replace_only_the_default_connection_s_settings_they_name() {
+    let env = Env::from_iter([
+        ("DB_CONNECTION", "primary"),
+        (
+            "DB_READ_HOSTS",
+            " replica-1:5432, ,postgres://reader:reader-secret@replica-2/app",
+        ),
+        ("DB_WRITE_URL", "postgres://writer:writer-secret@writer/app"),
+        ("DB_STICKY", "yes"),
+    ]);
+    let code = ConnectionConfig::new("postgres://app@primary/app").read(Endpoint::hosts(["code-replica"]));
+    let mut database = Database::from_env(&env);
+    database
+        .add_connection("primary", code.clone())
+        .add_connection("reporting", code.clone())
+        .apply_env(&env);
+    assert!(env.validate().is_ok());
+
+    let primary = &database.connections["primary"];
+    assert!(matches!(
+        primary.read.as_ref().unwrap().hosts.as_slice(),
+        [Host::Address(address), Host::Url(url)]
+            if address == "replica-1:5432" && url == "postgres://reader:reader-secret@replica-2/app"
+    ));
+    assert!(matches!(
+        primary.write.as_ref().unwrap().hosts.as_slice(),
+        [Host::Url(url)] if url == "postgres://writer:writer-secret@writer/app"
+    ));
+    assert!(primary.sticky);
+    let reporting = &database.connections["reporting"];
+    assert!(matches!(
+        reporting.read.as_ref().unwrap().hosts.as_slice(),
+        [Host::Address(address)] if address == "code-replica"
+    ));
+    assert!(reporting.write.is_none() && !reporting.sticky);
+    let debug = format!("{database:?}");
+    assert!(debug.contains("replica-1:5432"));
+    assert!(!debug.contains("reader-secret") && !debug.contains("writer-secret"));
+
+    let env = Env::from_iter([("DB_CONNECTION", "primary")]);
+    let mut database = Database::from_env(&env);
+    database.add_connection("primary", code.sticky(true)).apply_env(&env);
+    let primary = &database.connections["primary"];
+    assert!(matches!(
+        primary.read.as_ref().unwrap().hosts.as_slice(),
+        [Host::Address(address)] if address == "code-replica"
+    ));
+    assert!(primary.write.is_none() && primary.sticky);
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+async fn endpoints_of_another_driver_or_with_invalid_urls_fail_without_showing_passwords() -> laravel::Result<()> {
+    for (key, value) in [
+        ("DB_WRITE_URL", "mysql://app:hunter2@primary/app"),
+        ("DB_WRITE_URL", "postgres://app:hunter2@primary:port/app"),
+        ("DB_READ_HOSTS", "mysql://app:hunter2@replica/app"),
+        ("DB_READ_HOSTS", "replica:port"),
+    ] {
+        let env = Env::from_iter([("DATABASE_URL", "postgres://app:hunter2@primary/app"), (key, value)]);
+        let config = Database::from_env(&env).connections.remove("postgres").unwrap();
+        let connection = manager().connect(config)?;
+        let error = connection.query("SELECT 1").select().await.unwrap_err();
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains("hunter2"), "{key}={value}: {shown}");
+    }
+    Ok(())
+}
+
+/// Connects through `DB_READ_HOSTS` and `DB_WRITE_URL` to the server at `server_url`, and checks
+/// which database each query reads with `current`. `other` is another database on that server.
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+async fn replicas_and_writer_follow_the_environment(
+    server_url: &str,
+    other: &str,
+    current: &'static str,
+) -> laravel::Result<()> {
+    use laravel::Application;
+    use laravel::db;
+
+    let server = reqwest::Url::parse(server_url)?;
+    let writer_database = server.path().trim_start_matches('/').to_owned();
+    let address = format!("{}:{}", server.host_str().unwrap(), server.port().unwrap());
+    let mut unreachable = server.clone();
+    unreachable.set_port(Some(1)).unwrap();
+    unreachable.set_path(other);
+    let mut replica = server.clone();
+    replica.set_path(other);
+
+    let application = |vars: Vec<(&str, String)>| {
+        let mut env = Env::from_iter([("DB_CONNECTION", "primary".to_owned())]);
+        env.set(vars.into_iter().map(|(key, value)| (key.to_owned(), value)).collect());
+        Application::configure().replace_env(env).create()
+    };
+    let read = async || db::default_connection()?.query(current).scalar::<String>().await;
+    let written = async || {
+        db::default_connection()?
+            .query(current)
+            .use_write_connection()
+            .scalar::<String>()
+            .await
+    };
+
+    // A host-only replica takes the rest of `DATABASE_URL`, which nothing else connects to, and
+    // `DB_WRITE_URL` takes writes, transactions, and sticky reads.
+    let app = application(vec![
+        ("DATABASE_URL", unreachable.to_string()),
+        ("DB_READ_HOSTS", address),
+        ("DB_WRITE_URL", server.to_string()),
+        ("DB_STICKY", "true".into()),
+    ]);
+    app.scope(async || {
+        assert_eq!(read().await?.as_deref(), Some(other));
+        assert_eq!(written().await?.as_deref(), Some(writer_database.as_str()));
+        let in_transaction = db::default_connection()?
+            .transaction(async |tx| tx.query(current).scalar::<String>().await)
+            .await?;
+        assert_eq!(in_transaction.as_deref(), Some(writer_database.as_str()));
+        assert_eq!(
+            read().await?.as_deref(),
+            Some(other),
+            "a transaction alone isn't a write"
+        );
+        db::default_connection()?
+            .query("CREATE TEMPORARY TABLE laravel_sticky_probe (id INT)")
+            .statement()
+            .await?;
+        assert_eq!(read().await?.as_deref(), Some(writer_database.as_str()));
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    // A full URL is used as written, and without `DB_WRITE_URL`, `DATABASE_URL` is the writer.
+    let app = application(vec![
+        ("DATABASE_URL", server.to_string()),
+        ("DB_READ_HOSTS", replica.to_string()),
+    ]);
+    app.scope(async || {
+        assert_eq!(read().await?.as_deref(), Some(other));
+        assert_eq!(written().await?.as_deref(), Some(writer_database.as_str()));
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_replicas_and_writer_follow_the_environment() -> laravel::Result<()> {
+    let url = std::env::var("LARAVEL_TEST_POSTGRES_URL")?;
+    replicas_and_writer_follow_the_environment(&url, "postgres", "SELECT current_database()::text").await
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable database"]
+async fn mysql_replicas_and_writer_follow_the_environment() -> laravel::Result<()> {
+    let url = std::env::var("LARAVEL_TEST_MYSQL_URL")?;
+    replicas_and_writer_follow_the_environment(&url, "information_schema", "SELECT DATABASE()").await
 }

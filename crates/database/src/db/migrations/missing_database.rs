@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::config::database::{ConnectionConfig, Source};
+use crate::config::database::{ConnectionConfig, Host, Source};
 use crate::db::sqlx::{self, AssertSqlSafe};
 use crate::db::{AnyConnection, Backend, DatabaseManager, Driver};
 use crate::{Error, Result};
@@ -40,11 +40,11 @@ impl MissingDatabase {
             return Ok(None);
         }
 
-        // The writer's URL, or a test's own database, replaces the source. The writer's hosts stay.
+        // The writer's URL, or a test's own database, replaces the source. The writer's addresses stay.
         let source = connection.writer_source();
         let mut server = connection.configuration().clone();
         if let Some(write) = server.write.as_mut() {
-            write.url = None;
+            write.hosts.retain(|host| matches!(host, Host::Address(_)));
         }
         server.read = None;
         server.init_sql.clear();

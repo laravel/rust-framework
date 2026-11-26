@@ -287,8 +287,10 @@ enum Database {
 }
 
 impl Database {
+    /// The connection's source, not its writer: a write endpoint, such as `DB_WRITE_URL`, doesn't
+    /// move tests to another server.
     fn of(entry: &Entry) -> Result<Self> {
-        let source = entry.writer_source();
+        let source = &entry.config.source;
         let unnamed = || {
             crate::error::fail(format!(
                 "database connection `{}` doesn't name a database to test with",
@@ -296,20 +298,20 @@ impl Database {
             ))
         };
         #[cfg(feature = "database-postgres")]
-        if sqlx::Postgres::accepts(&source) {
-            let options = sqlx::Postgres::options(&source, &entry.base_path, None)?;
+        if sqlx::Postgres::accepts(source) {
+            let options = sqlx::Postgres::options(source, &entry.base_path, None)?;
             let name = options.get_database().ok_or_else(unnamed)?.to_owned();
             return Ok(Self::Postgres(options, name));
         }
         #[cfg(feature = "database-mysql")]
-        if sqlx::MySql::accepts(&source) {
-            let options = sqlx::MySql::options(&source, &entry.base_path, None)?;
+        if sqlx::MySql::accepts(source) {
+            let options = sqlx::MySql::options(source, &entry.base_path, None)?;
             let name = options.get_database().ok_or_else(unnamed)?.to_owned();
             return Ok(Self::MySql(options, name));
         }
         #[cfg(feature = "database-sqlite")]
-        if sqlx::Sqlite::accepts(&source) {
-            let options = sqlx::Sqlite::options(&source, &entry.base_path, None)?;
+        if sqlx::Sqlite::accepts(source) {
+            let options = sqlx::Sqlite::options(source, &entry.base_path, None)?;
             let path = options.get_filename().to_owned();
             return Ok(Self::Sqlite(options, path));
         }

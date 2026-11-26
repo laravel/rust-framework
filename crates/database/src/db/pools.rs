@@ -11,7 +11,7 @@ use sqlx::{Connection as _, Pool, SqlStr};
 use sqlx_core::transaction::TransactionManager;
 use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 
-use crate::config::database::{ConnectionConfig, Endpoint, Source};
+use crate::config::database::{ConnectionConfig, Endpoint, Host as EndpointHost, Source};
 use crate::{Error, Result};
 
 use super::routing::RoutingState;
@@ -505,12 +505,11 @@ fn lease<DB: Backend>(
 fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mode) -> Result<Vec<Host<DB>>> {
     let config = &entry.config;
     // A test's own database replaces the connection's, on its own host.
-    let (endpoint, source) = match (mode.database(), endpoint.and_then(|endpoint| endpoint.url.as_ref())) {
-        (Some(database), _) => (None, Cow::Borrowed(database)),
-        (None, Some(url)) => (endpoint, Cow::Owned(Source::Url(url.clone()))),
-        (None, None) => (endpoint, Cow::Borrowed(&config.source)),
+    let targets = match mode.database() {
+        Some(database) => vec![(Cow::Borrowed(database), None)],
+        None => shuffled_targets(&config.source, endpoint)?,
     };
-    if !DB::accepts(&source) {
+    if targets.iter().any(|(source, _)| !DB::accepts(source)) {
         return Err(crate::error::fail(format!(
             "database endpoint for `{}` doesn't use {}",
             entry.name,
@@ -529,9 +528,9 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mo
         )));
     }
 
-    shuffled_hosts(endpoint)?
+    targets
         .into_iter()
-        .map(|host| {
+        .map(|(source, host)| {
             let options = DB::options(&source, &entry.base_path, host)?;
             let statements = Arc::new(config.init_sql.clone());
             let pool = match mode {
@@ -642,16 +641,28 @@ fn is_sqlite(source: &Source) -> bool {
     false
 }
 
-fn shuffled_hosts(endpoint: Option<&Endpoint>) -> Result<Vec<Option<&str>>> {
-    let mut hosts: Vec<Option<&str>> = match endpoint {
-        Some(endpoint) if !endpoint.hosts.is_empty() => endpoint.hosts.iter().map(|host| Some(host.as_str())).collect(),
-        _ => vec![None],
+/// Each host of `endpoint` as the source it connects to and the address that replaces the
+/// source's host, in random order. Without hosts, the connection's own source.
+fn shuffled_targets<'a>(
+    source: &'a Source,
+    endpoint: Option<&'a Endpoint>,
+) -> Result<Vec<(Cow<'a, Source>, Option<&'a str>)>> {
+    let mut targets: Vec<_> = match endpoint {
+        Some(endpoint) if !endpoint.hosts.is_empty() => endpoint
+            .hosts
+            .iter()
+            .map(|host| match host {
+                EndpointHost::Address(address) => (Cow::Borrowed(source), Some(address.as_str())),
+                EndpointHost::Url(url) => (Cow::Owned(Source::Url(url.clone())), None),
+            })
+            .collect(),
+        _ => vec![(Cow::Borrowed(source), None)],
     };
-    for last in (1..hosts.len()).rev() {
-        hosts.swap(last, random_index(last + 1)?);
+    for last in (1..targets.len()).rev() {
+        targets.swap(last, random_index(last + 1)?);
     }
 
-    Ok(hosts)
+    Ok(targets)
 }
 
 fn random_index(count: usize) -> Result<usize> {

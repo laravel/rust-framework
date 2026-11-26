@@ -64,6 +64,28 @@ fn has_scheme(url: &str, schemes: &[&str]) -> bool {
     url.split_once(':').is_some_and(|(scheme, _)| schemes.contains(&scheme))
 }
 
+/// Splits an address such as `replica-1:5432` or `[::1]:5432` into its host and port. An address
+/// without a port, including a bare IPv6 address, keeps the source's port.
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+fn host_and_port(address: &str) -> Result<(&str, Option<u16>)> {
+    let (host, port) = match address.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+        Some((host, "")) => (host, None),
+        Some((host, rest)) => (host, Some(rest.strip_prefix(':').unwrap_or(rest))),
+        None => match address.split_once(':') {
+            Some((host, port)) if !port.contains(':') => (host, Some(port)),
+            _ => (address, None),
+        },
+    };
+    let port = port
+        .map(|port| {
+            port.parse()
+                .map_err(|_| crate::error::fail(format!("the database host `{address}` has an invalid port")))
+        })
+        .transpose()?;
+
+    Ok((host, port))
+}
+
 fn connect_options<DB: Backend>(source: &Source) -> Result<<DB::Connection as sqlx::Connection>::Options> {
     match source {
         Source::Url(url) => Ok(url.parse()?),
@@ -105,9 +127,12 @@ impl Backend for sqlx::Postgres {
     }
     fn options(source: &Source, _: &Path, host: Option<&str>) -> Result<sqlx::postgres::PgConnectOptions> {
         let options = connect_options::<Self>(source)?;
-        Ok(match host {
-            Some(host) => options.host(host),
-            None => options,
+        let Some(address) = host else {
+            return Ok(options);
+        };
+        Ok(match host_and_port(address)? {
+            (host, Some(port)) => options.host(host).port(port),
+            (host, None) => options.host(host),
         })
     }
     fn rows_affected(result: &Self::QueryResult) -> u64 {
@@ -145,9 +170,12 @@ impl Backend for sqlx::MySql {
     }
     fn options(source: &Source, _: &Path, host: Option<&str>) -> Result<sqlx::mysql::MySqlConnectOptions> {
         let options = connect_options::<Self>(source)?;
-        Ok(match host {
-            Some(host) => options.host(host),
-            None => options,
+        let Some(address) = host else {
+            return Ok(options);
+        };
+        Ok(match host_and_port(address)? {
+            (host, Some(port)) => options.host(host).port(port),
+            (host, None) => options.host(host),
         })
     }
     fn rows_affected(result: &Self::QueryResult) -> u64 {

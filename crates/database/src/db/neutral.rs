@@ -181,7 +181,7 @@ impl AnyConnection {
         dispatch!(self, AnyConnection, connection => connection.in_transaction())
     }
 
-    /// Where writes go: a test's own database, the writer's URL, or the connection's source.
+    /// Where writes go: a test's own database, the writer's first URL, or the connection's source.
     #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
     pub(crate) fn writer_source(&self) -> crate::config::database::Source {
         dispatch!(self, AnyConnection, connection => connection.entry.writer_source())
