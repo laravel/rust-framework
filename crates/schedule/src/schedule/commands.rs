@@ -1,4 +1,5 @@
 use crate::console::ConsoleInternals as _;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -596,6 +597,9 @@ impl Work {
             console.error("the `schedule:work` command requires the application's binary; use `schedule:run` to test scheduled tasks in-process");
             return Ok(1);
         }
+        // Resolved once, since a rebuild replaces the binary and `current_exe` then names the old,
+        // deleted file on Linux. The path then starts the new binary...
+        let program = std::env::current_exe()?;
         let mut stop = trap_stop(console)?;
         console.info("Running scheduled tasks every minute. Press Ctrl+C to stop.");
         let mut runs = FuturesUnordered::new();
@@ -617,8 +621,13 @@ impl Work {
                 () = &mut timer => {
                     let minute = crate::now().timestamp().as_second().div_euclid(60);
                     if last_minute != Some(minute) {
-                        let mut child = spawn_run(console.is_quiet())?;
-                        runs.push(async move { child.wait().await });
+                        match spawn_run(&program, console.is_quiet()) {
+                            Ok(mut child) => runs.push(async move { child.wait().await }),
+                            Err(error) => console.error(format!(
+                                "failed to start `{} schedule:run`: {error}",
+                                program.display()
+                            )),
+                        }
                         last_minute = Some(minute);
                     }
                     timer.as_mut().reset(tokio::time::Instant::now() + until_next_minute());
@@ -632,8 +641,8 @@ impl Work {
     }
 }
 
-fn spawn_run(quiet: bool) -> std::io::Result<tokio::process::Child> {
-    let mut command = tokio::process::Command::new(std::env::current_exe()?);
+fn spawn_run(program: &Path, quiet: bool) -> std::io::Result<tokio::process::Child> {
+    let mut command = tokio::process::Command::new(program);
     command
         .arg("schedule:run")
         .arg("--no-interaction")

@@ -169,6 +169,8 @@ During local development, you don't need to configure cron. Run `schedule:work` 
 laravel schedule:work
 ```
 
+`schedule:work` starts each minute's `schedule:run` from your application's binary, so you may leave it running while you work. After you rebuild the application, the next minute runs your new code.
+
 <a name="listing-tasks"></a>
 ### Listing tasks
 
