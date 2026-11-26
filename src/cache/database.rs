@@ -235,12 +235,13 @@ impl Store for DatabaseStore {
 
     async fn forget(&self, key: &str) -> Result<bool> {
         let values = self.values()?.filter(col("key").eq(key));
-        let removed = values.clone().filter(col("expiration").gt(now())).delete().await?;
+        let now = now();
+        let removed = values.clone().filter(col("expiration").gt(now)).delete().await?;
         if removed > 0 {
             return Ok(true);
         }
 
-        values.delete().await?;
+        values.filter(col("expiration").le(now)).delete().await?;
 
         Ok(false)
     }
