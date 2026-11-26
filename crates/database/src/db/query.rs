@@ -285,16 +285,21 @@ impl<'c, DB: Backend> Query<'c, DB> {
             otel.status_code = tracing::field::Empty,
             db.system.name = system,
             db.operation.name = tracing::field::Empty,
+            db.collection.name = tracing::field::Empty,
             db.query.text = self.sql.as_str(),
         );
 
-        let operation = self.sql.as_str().split_whitespace().next();
         if !span.is_disabled()
-            && let Some(operation) = operation.filter(|word| word.chars().all(|c| c.is_ascii_alphabetic()))
+            && let Some((operation, collection)) = statement_target(self.sql.as_str())
         {
-            let operation = operation.to_ascii_uppercase();
-            span.record("otel.name", operation.as_str());
             span.record("db.operation.name", operation.as_str());
+            if let Some(collection) = collection {
+                let name = format!("{operation} {collection}");
+                span.record("otel.name", name.as_str());
+                span.record("db.collection.name", collection.as_str());
+            } else {
+                span.record("otel.name", operation.as_str());
+            }
         }
 
         span
@@ -1102,4 +1107,523 @@ async fn collect_sets<DB: Backend>(
         }
     }
     Ok(sets)
+}
+
+/// Extract the SQL operation (such as `SELECT`) and primary target table name (such as `orders`)
+/// from a SQL statement. Returns `None` for the table when the statement has no single table
+/// target (such as `SELECT 1`, `COMMIT`, or a subquery in `FROM`).
+fn statement_target(query: &str) -> Option<(String, Option<String>)> {
+    let mut scanner = SqlScanner::new(query);
+    let mut token = scanner.next();
+    while matches!(token, SqlToken::LParen) {
+        token = scanner.next();
+    }
+    let SqlToken::Word(word) = token else {
+        return None;
+    };
+    if !is_ascii_alpha(word) {
+        return None;
+    }
+
+    let op = word.to_ascii_uppercase();
+    if op == "WITH" {
+        if let Some(target) = parse_cte(&mut scanner) {
+            return Some(target);
+        }
+        return Some((op, None));
+    }
+
+    let collection = parse_table_for_op(&op, &mut scanner);
+    Some((op, collection))
+}
+
+fn parse_cte(scanner: &mut SqlScanner<'_>) -> Option<(String, Option<String>)> {
+    let saved = scanner.pos;
+    let mut token = scanner.next();
+    if token.is_keyword("RECURSIVE") {
+        token = scanner.next();
+    }
+    loop {
+        if !matches!(token, SqlToken::Word(_) | SqlToken::Ident(_)) {
+            scanner.pos = saved;
+            return None;
+        }
+        token = scanner.next();
+        if matches!(token, SqlToken::LParen) {
+            if !scanner.skip_balanced_parens() {
+                scanner.pos = saved;
+                return None;
+            }
+            token = scanner.next();
+        }
+        if !token.is_keyword("AS") {
+            scanner.pos = saved;
+            return None;
+        }
+        token = scanner.next();
+        if token.is_keyword("NOT") {
+            token = scanner.next();
+        }
+        if token.is_keyword("MATERIALIZED") {
+            token = scanner.next();
+        }
+        if !matches!(token, SqlToken::LParen) || !scanner.skip_balanced_parens() {
+            scanner.pos = saved;
+            return None;
+        }
+        token = scanner.next();
+        if matches!(token, SqlToken::Comma) {
+            token = scanner.next();
+            continue;
+        }
+        break;
+    }
+    let SqlToken::Word(word) = token else {
+        scanner.pos = saved;
+        return None;
+    };
+    if !is_ascii_alpha(word) {
+        scanner.pos = saved;
+        return None;
+    }
+
+    let op = word.to_ascii_uppercase();
+    let collection = parse_table_for_op(&op, scanner);
+    Some((op, collection))
+}
+
+fn parse_table_for_op(op: &str, scanner: &mut SqlScanner<'_>) -> Option<String> {
+    match op {
+        "SELECT" | "DELETE" => scanner.find_table_after_from(),
+        "INSERT" | "REPLACE" => loop {
+            let token = scanner.next();
+            if matches!(token, SqlToken::Eof | SqlToken::Semicolon) {
+                return None;
+            }
+            if token.is_keyword("INTO") {
+                let next = scanner.next();
+                return scanner.read_table(next);
+            }
+            if token.is_keyword("OR") {
+                let _ = scanner.next();
+                continue;
+            }
+            if token.is_keyword("IGNORE")
+                || token.is_keyword("LOW_PRIORITY")
+                || token.is_keyword("DELAYED")
+                || token.is_keyword("HIGH_PRIORITY")
+            {
+                continue;
+            }
+            return scanner.read_table(token);
+        },
+        "UPDATE" => loop {
+            let token = scanner.next();
+            if matches!(token, SqlToken::Eof | SqlToken::Semicolon) {
+                return None;
+            }
+            if token.is_keyword("OR") {
+                let _ = scanner.next();
+                continue;
+            }
+            if token.is_keyword("LOW_PRIORITY") || token.is_keyword("IGNORE") || token.is_keyword("ONLY") {
+                continue;
+            }
+            return scanner.read_table(token);
+        },
+        "MERGE" => {
+            let mut token = scanner.next();
+            if token.is_keyword("INTO") {
+                token = scanner.next();
+            }
+            if token.is_keyword("ONLY") {
+                token = scanner.next();
+            }
+            scanner.read_table(token)
+        }
+        "TRUNCATE" => {
+            let mut token = scanner.next();
+            if token.is_keyword("TABLE") {
+                token = scanner.next();
+            }
+            if token.is_keyword("ONLY") {
+                token = scanner.next();
+            }
+            scanner.read_table(token)
+        }
+        "CREATE" | "ALTER" | "DROP" => {
+            let mut token = scanner.next();
+            while op == "CREATE"
+                && (token.is_keyword("TEMP")
+                    || token.is_keyword("TEMPORARY")
+                    || token.is_keyword("UNLOGGED")
+                    || token.is_keyword("GLOBAL")
+                    || token.is_keyword("LOCAL"))
+            {
+                token = scanner.next();
+            }
+            if !token.is_keyword("TABLE") {
+                return None;
+            }
+            token = scanner.next();
+            if token.is_keyword("IF") {
+                token = scanner.next();
+                if token.is_keyword("NOT") {
+                    token = scanner.next();
+                }
+                if !token.is_keyword("EXISTS") {
+                    return None;
+                }
+                token = scanner.next();
+            }
+            if token.is_keyword("ONLY") {
+                token = scanner.next();
+            }
+            scanner.read_table(token)
+        }
+        _ => None,
+    }
+}
+
+enum SqlToken<'a> {
+    Eof,
+    Word(&'a str),
+    Ident(String),
+    LParen,
+    RParen,
+    Dot,
+    Comma,
+    Semicolon,
+    Other,
+}
+
+impl SqlToken<'_> {
+    fn is_keyword(&self, kw: &str) -> bool {
+        matches!(self, Self::Word(word) if word.eq_ignore_ascii_case(kw))
+    }
+}
+
+struct SqlScanner<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> SqlScanner<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn find_table_after_from(&mut self) -> Option<String> {
+        let mut depth = 0usize;
+        loop {
+            match self.next() {
+                SqlToken::Eof => return None,
+                SqlToken::Semicolon if depth == 0 => return None,
+                SqlToken::LParen => depth += 1,
+                SqlToken::RParen => depth = depth.saturating_sub(1),
+                SqlToken::Word(word) if depth == 0 && word.eq_ignore_ascii_case("FROM") => {
+                    let mut next = self.next();
+                    if next.is_keyword("ONLY") {
+                        next = self.next();
+                    }
+                    let table = self.read_table(next)?;
+                    if matches!(self.next(), SqlToken::LParen) {
+                        return None;
+                    }
+                    return Some(table);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn read_table(&mut self, first: SqlToken<'a>) -> Option<String> {
+        let mut name = match first {
+            SqlToken::Word(word) => {
+                if word.is_empty()
+                    || word.eq_ignore_ascii_case("LATERAL")
+                    || word.eq_ignore_ascii_case("SELECT")
+                    || word.eq_ignore_ascii_case("VALUES")
+                    || word.eq_ignore_ascii_case("WHERE")
+                    || word.eq_ignore_ascii_case("SET")
+                {
+                    return None;
+                }
+                word.to_owned()
+            }
+            SqlToken::Ident(ident) if !ident.is_empty() => ident,
+            _ => return None,
+        };
+
+        loop {
+            let saved = self.pos;
+            if !matches!(self.next(), SqlToken::Dot) {
+                self.pos = saved;
+                return Some(name);
+            }
+            match self.next() {
+                SqlToken::Word(part) if !part.is_empty() => {
+                    name.push('.');
+                    name.push_str(part);
+                }
+                SqlToken::Ident(part) if !part.is_empty() => {
+                    name.push('.');
+                    name.push_str(&part);
+                }
+                _ => {
+                    self.pos = saved;
+                    return Some(name);
+                }
+            }
+        }
+    }
+
+    fn skip_balanced_parens(&mut self) -> bool {
+        let mut depth = 1usize;
+        while depth > 0 {
+            match self.next() {
+                SqlToken::Eof => return false,
+                SqlToken::LParen => depth += 1,
+                SqlToken::RParen => depth -= 1,
+                _ => {}
+            }
+        }
+        true
+    }
+
+    fn next(&mut self) -> SqlToken<'a> {
+        while self.pos < self.bytes.len() {
+            let c = self.bytes[self.pos];
+            if matches!(c, b' ' | b'\t' | b'\r' | b'\n') {
+                self.pos += 1;
+                continue;
+            }
+            if c == b'-' && self.bytes.get(self.pos + 1) == Some(&b'-') {
+                self.pos += 2;
+                while self.pos < self.bytes.len() && self.bytes[self.pos] != b'\n' {
+                    self.pos += 1;
+                }
+                continue;
+            }
+            if c == b'/' && self.bytes.get(self.pos + 1) == Some(&b'*') {
+                self.pos += 2;
+                while self.pos + 1 < self.bytes.len()
+                    && !(self.bytes[self.pos] == b'*' && self.bytes[self.pos + 1] == b'/')
+                {
+                    self.pos += 1;
+                }
+                self.pos = if self.pos + 1 < self.bytes.len() {
+                    self.pos + 2
+                } else {
+                    self.bytes.len()
+                };
+                continue;
+            }
+
+            match c {
+                b'(' => {
+                    self.pos += 1;
+                    return SqlToken::LParen;
+                }
+                b')' => {
+                    self.pos += 1;
+                    return SqlToken::RParen;
+                }
+                b'.' => {
+                    self.pos += 1;
+                    return SqlToken::Dot;
+                }
+                b',' => {
+                    self.pos += 1;
+                    return SqlToken::Comma;
+                }
+                b';' => {
+                    self.pos += 1;
+                    return SqlToken::Semicolon;
+                }
+                b'\'' => {
+                    self.skip_quoted(b'\'');
+                    return SqlToken::Other;
+                }
+                b'"' | b'`' => {
+                    return self.read_quoted(c).map_or(SqlToken::Other, SqlToken::Ident);
+                }
+                b'[' => {
+                    return self.read_quoted(b']').map_or(SqlToken::Other, SqlToken::Ident);
+                }
+                _ => {}
+            }
+
+            if is_word_start(c) {
+                let start = self.pos;
+                self.pos += 1;
+                while self.pos < self.bytes.len() && is_word_continue(self.bytes[self.pos]) {
+                    self.pos += 1;
+                }
+                return SqlToken::Word(&self.src[start..self.pos]);
+            }
+
+            self.pos += 1;
+            return SqlToken::Other;
+        }
+
+        SqlToken::Eof
+    }
+
+    fn skip_quoted(&mut self, close: u8) {
+        self.pos += 1;
+        while self.pos < self.bytes.len() {
+            if self.bytes[self.pos] == close {
+                self.pos += 1;
+                if self.bytes.get(self.pos) == Some(&close) {
+                    self.pos += 1;
+                    continue;
+                }
+                return;
+            }
+            self.pos += 1;
+        }
+    }
+
+    fn read_quoted(&mut self, close: u8) -> Option<String> {
+        self.pos += 1;
+        let mut start = self.pos;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            if self.bytes[self.pos] == close {
+                let end = self.pos;
+                self.pos += 1;
+                if self.bytes.get(self.pos) == Some(&close) {
+                    out.push_str(&self.src[start..end]);
+                    out.push(char::from(close));
+                    self.pos += 1;
+                    start = self.pos;
+                    continue;
+                }
+                if out.is_empty() {
+                    return Some(self.src[start..end].to_owned());
+                }
+                out.push_str(&self.src[start..end]);
+                return Some(out);
+            }
+            self.pos += 1;
+        }
+        None
+    }
+}
+
+fn is_ascii_alpha(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic())
+}
+
+fn is_word_start(c: u8) -> bool {
+    c.is_ascii_alphabetic() || c == b'_'
+}
+
+fn is_word_continue(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_' || c == b'$'
+}
+
+#[cfg(test)]
+mod tests {
+    use super::statement_target;
+
+    #[test]
+    fn extracts_operation_and_table_from_sql() {
+        let cases = [
+            (
+                r#"select "orders".* from "orders" where "orders"."id" = $1 limit 1"#,
+                Some(("SELECT", Some("orders"))),
+            ),
+            (
+                "SELECT * FROM `app`.`orders` WHERE `id` = ?",
+                Some(("SELECT", Some("app.orders"))),
+            ),
+            (
+                r#"select * from "public"."orders""#,
+                Some(("SELECT", Some("public.orders"))),
+            ),
+            (
+                r#"SELECT 'from fake', EXTRACT(YEAR FROM created_at), (SELECT count(*) FROM "items") FROM "orders""#,
+                Some(("SELECT", Some("orders"))),
+            ),
+            (r#"SELECT * FROM ONLY "orders""#, Some(("SELECT", Some("orders")))),
+            ("select 1", Some(("SELECT", None))),
+            (
+                r#"select * from (select * from "orders") as sub"#,
+                Some(("SELECT", None)),
+            ),
+            ("select * from generate_series(1, 10)", Some(("SELECT", None))),
+            (
+                r#"insert into "jobs" ("queue", "payload") values ($1, $2)"#,
+                Some(("INSERT", Some("jobs"))),
+            ),
+            (
+                r#"insert or replace into "cache" ("key", "value") values (?, ?)"#,
+                Some(("INSERT", Some("cache"))),
+            ),
+            (
+                "INSERT IGNORE INTO `jobs` (`queue`) VALUES (?)",
+                Some(("INSERT", Some("jobs"))),
+            ),
+            (
+                r#"REPLACE INTO "sessions" ("id") VALUES (?)"#,
+                Some(("REPLACE", Some("sessions"))),
+            ),
+            (
+                r#"update "workflow_runs" set "status" = $1 where "id" = $2"#,
+                Some(("UPDATE", Some("workflow_runs"))),
+            ),
+            (
+                r#"UPDATE ONLY "orders" SET status = $1"#,
+                Some(("UPDATE", Some("orders"))),
+            ),
+            (
+                r#"delete from "workflow_waits" where "run_id" in ($1)"#,
+                Some(("DELETE", Some("workflow_waits"))),
+            ),
+            (r#"TRUNCATE TABLE "sessions""#, Some(("TRUNCATE", Some("sessions")))),
+            (
+                r#"MERGE INTO "orders" USING "staging" ON orders.id = staging.id"#,
+                Some(("MERGE", Some("orders"))),
+            ),
+            (
+                r#"CREATE TABLE IF NOT EXISTS "users" ("id" integer primary key)"#,
+                Some(("CREATE", Some("users"))),
+            ),
+            (
+                r#"CREATE INDEX "orders_tenant_idx" ON "orders" ("tenant")"#,
+                Some(("CREATE", None)),
+            ),
+            (
+                r#"ALTER TABLE "users" ADD COLUMN "bio" text"#,
+                Some(("ALTER", Some("users"))),
+            ),
+            (
+                r#"DROP TABLE IF EXISTS "temp_imports""#,
+                Some(("DROP", Some("temp_imports"))),
+            ),
+            (
+                r#"WITH stale AS (SELECT id FROM "jobs" WHERE attempts > 3) DELETE FROM "jobs" WHERE id IN (SELECT id FROM stale)"#,
+                Some(("DELETE", Some("jobs"))),
+            ),
+            (
+                "/* load orders */\n-- primary lookup\n(SELECT * FROM \"orders\")",
+                Some(("SELECT", Some("orders"))),
+            ),
+            ("COMMIT", Some(("COMMIT", None))),
+            ("   ", None),
+        ];
+
+        for (sql, expected) in cases {
+            let actual = statement_target(sql);
+            let expected = expected.map(|(op, col)| (op.to_owned(), col.map(str::to_owned)));
+            assert_eq!(actual, expected, "sql: {sql}");
+        }
+    }
 }

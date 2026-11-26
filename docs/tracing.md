@@ -90,7 +90,7 @@ Laravel names each span and attaches attributes following OpenTelemetry's semant
 | Each advance of a [workflow run](workflows.md#events) | `workflow` and the workflow's name, such as `workflow users.onboard` |
 | Each attempt of a [workflow step](workflows.md#steps) | `step` and the step's name, such as `step charge card` |
 | Each [outgoing HTTP request](http-client.md) | The HTTP method, such as `GET` |
-| Each [database](database.md) query | The SQL statement type, such as `SELECT` |
+| Each [database](database.md) query | The SQL operation and table, such as `SELECT orders`, or the operation alone when no table applies |
 | Each [cache](cache.md) operation | The operation name, such as `cache.get` |
 | Each [Redis](redis.md) command | The command name, such as `GET` |
 | Each [email](mail.md#tracing-and-logging) rendered and sent | `mail.render` or `mail.send` |

@@ -14,7 +14,7 @@
 //! | Each scheduled task | The task's description | A failed task marks the span as failed |
 //! | Each advance of a workflow run | `workflow` and the workflow's name | `workflow` and `run`. A failed run marks the span as failed |
 //! | Each attempt of a workflow step | `step` and the step's name | `workflow`, `run`, `step`, and `attempt`. A failed attempt marks the span as failed |
-//! | Each database query | The statement, such as `SELECT` | `db.system.name`, `db.operation.name`, and `db.query.text`, with placeholders rather than bound values. A failed query marks the span as failed |
+//! | Each database query | The SQL operation and table, such as `SELECT orders`, or the operation alone when no table applies | `db.system.name`, `db.operation.name`, `db.collection.name` when a table applies, and `db.query.text`, with placeholders rather than bound values. A failed query marks the span as failed |
 //! | Each cache operation | `cache.get`, `cache.put`, `cache.remove`, `cache.increment`, or `cache.flush` | `cache.store`, `cache.key`, and `cache.hit` for a read |
 //! | Each Redis command or pipeline | The command, or `PIPELINE` | `db.system.name` and `db.operation.name`, without the arguments. A failed command marks the span as failed |
 //! | Each mail render and transport call | `mail.render` or `mail.send` | `mail.mailer`, `mail.transport`, `mail.message.id`, `mail.recipients` as a count, and `mail.provider.message_id`, without addresses, subjects, or bodies |

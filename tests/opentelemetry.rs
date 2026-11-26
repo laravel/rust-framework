@@ -141,6 +141,30 @@ async fn charge() -> laravel::Result<String> {
             .connect(ConnectionConfig::new("sqlite::memory:"))?
             .typed::<db::sqlx::Sqlite>()?;
         db::query!(connection, "select 1").select().await?;
+        let id = 1i64;
+        let pending = "pending";
+        let paid = "paid";
+        db::query!(
+            connection,
+            r#"create table "orders" ("id" integer primary key, "status" text)"#
+        )
+        .statement()
+        .await?;
+        db::query!(
+            connection,
+            r#"insert into "orders" ("id", "status") values ({id}, {pending})"#
+        )
+        .insert()
+        .await?;
+        db::query!(connection, r#"select "status" from "orders" where "id" = {id}"#)
+            .select()
+            .await?;
+        db::query!(connection, r#"update "orders" set "status" = {paid} where "id" = {id}"#)
+            .update()
+            .await?;
+        db::query!(connection, r#"delete from "orders" where "id" = {id}"#)
+            .delete()
+            .await?;
         let _ = db::query!(connection, "select * from missing_table").select().await;
     }
     laravel::mail::to("taylor@laravel.com")
@@ -294,15 +318,36 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         assert_eq!(query.status, Status::Unset);
         let attributes = attributes_of(query);
         assert_eq!(attributes["db.system.name"], Value::from("sqlite"));
+        assert_eq!(attributes["db.operation.name"], Value::from("SELECT"));
+        assert!(!attributes.contains_key("db.collection.name"));
         assert_eq!(attributes["db.query.text"], Value::from("select 1"));
+
+        for (span_name, operation, table) in [
+            ("CREATE orders", "CREATE", "orders"),
+            ("INSERT orders", "INSERT", "orders"),
+            ("SELECT orders", "SELECT", "orders"),
+            ("UPDATE orders", "UPDATE", "orders"),
+            ("DELETE orders", "DELETE", "orders"),
+        ] {
+            let span = find(&spans, span_name);
+            assert_eq!(span.span_kind, SpanKind::Client);
+            assert_eq!(span.parent_span_id, request.span_context.span_id());
+            let attributes = attributes_of(span);
+            assert_eq!(attributes["db.operation.name"], Value::from(operation));
+            assert_eq!(attributes["db.collection.name"], Value::from(table));
+        }
 
         let failed_query = spans
             .iter()
             .find(|span| {
-                span.name == "SELECT"
+                span.name == "SELECT missing_table"
                     && attributes_of(span).get("db.query.text") == Some(&Value::from("select * from missing_table"))
             })
             .expect("the failing SELECT span");
+        assert_eq!(
+            attributes_of(failed_query).get("db.collection.name"),
+            Some(&Value::from("missing_table"))
+        );
         assert!(
             matches!(failed_query.status, Status::Error { .. }),
             "the failed query's span failed: {:?}",
