@@ -41,6 +41,20 @@ pub use laravel_cache::cache::{
     put, put_many, remember, restore_lock, store, touch,
 };
 
+/// Define a migration's `migrate` function to create the `database` cache store's tables.
+///
+/// Put the macro alone in a migration file, and it creates the `cache` and `cache_locks` tables. To change the
+/// tables, replace the macro with the migration the
+/// [cache guide](https://github.com/laravel/rust-framework/blob/0.x/docs/cache.md#the-database-store) shows,
+/// then edit it.
+///
+/// ```
+/// // database/migrations/0001_01_01_000001_create_cache_table.rs
+/// laravel::cache::tables!();
+/// ```
+#[cfg(feature = "database")]
+pub use laravel_rust_database_macros::cache_tables as tables;
+
 pub(crate) use self::commands::CacheServiceProvider;
 
 /// The factory for the database store, or `None` without the `database` feature.

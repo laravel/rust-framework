@@ -88,6 +88,14 @@ pub use laravel_database::model::Embed;
 /// }
 /// ```
 ///
+/// A migration may instead define `migrate` with a macro, such as one that creates the tables a
+/// framework driver uses. Its `migrate` runs in a transaction:
+///
+/// ```ignore
+/// // database/migrations/0001_01_01_000001_create_cache_table.rs
+/// laravel::cache::tables!();
+/// ```
+///
 /// Editing a migration rebuilds the crate. Adding or removing one doesn't, because Cargo can't
 /// watch a directory for a macro. Have the crate's `build.rs` print
 /// `cargo::rerun-if-changed=database/migrations`, as the

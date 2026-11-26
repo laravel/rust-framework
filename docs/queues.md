@@ -107,13 +107,79 @@ The `sync` driver is useful during local development when you don't want to run 
 <a name="the-jobs-table"></a>
 ### The jobs table
 
-The `database` driver stores queued jobs in a `jobs` table and moves permanently [failed jobs](#failed-jobs) to a `failed_jobs` table so you can inspect and retry them later. Your application's `create_jobs_table` migration creates both tables, so run your migrations before dispatching jobs:
+The `database` driver stores queued jobs in a `jobs` table and moves permanently [failed jobs](#failed-jobs) to a `failed_jobs` table so you can inspect and retry them later. New applications create both tables, along with the [job batch](#job-batches) tables, in their `create_jobs_table` migration, which holds only the `queue::tables!` macro:
+
+```rust
+// database/migrations/0001_01_01_000002_create_jobs_table.rs
+laravel::queue::tables!();
+```
+
+Run your migrations before dispatching jobs:
 
 ```shell
 laravel migrate
 ```
 
-If you customize `DB_QUEUE_TABLE` or `DB_QUEUE_FAILED_TABLE`, update the table names in that migration to match. Permanently failed jobs are written to `failed_jobs` regardless of which queue driver you use, except on [Laravel Cloud](#laravel-cloud), where managed queues store failed jobs in the Laravel Cloud dashboard so you can inspect, retry, or delete them there instead. If you prefer to discard failed jobs instead of storing them, set `queue.failed` to `FailedJobs::Discard` in [your queue configuration](#defining-your-own-connections):
+If you customize `DB_QUEUE_TABLE` or `DB_QUEUE_FAILED_TABLE`, replace the macro with the migration it stands for and change the table names to match:
+
+```rust
+// database/migrations/0001_01_01_000002_create_jobs_table.rs
+use laravel::db::AnyTransaction;
+
+pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+    tx.schema()
+        .create("jobs", |table| {
+            table.id();
+            table.string("queue").index();
+            table.long_text("payload");
+            table.integer("attempts").default(0);
+            table.timestamp("reserved_at").nullable();
+            table.timestamp("available_at");
+            table.timestamp("created_at");
+        })
+        .await?;
+
+    tx.schema()
+        .create("failed_jobs", |table| {
+            table.id();
+            table.string("job_id").length(36).unique();
+            table.string("connection");
+            table.string("queue");
+            table.long_text("payload");
+            table.long_text("error");
+            table.timestamp("failed_at");
+
+            table.index(["connection", "queue", "failed_at"]);
+        })
+        .await?;
+
+    tx.schema()
+        .create("job_batches", |table| {
+            table.string("id").length(36).primary();
+            table.string("name").nullable();
+            table.integer("total_jobs");
+            table.integer("pending_jobs");
+            table.integer("failed_jobs");
+            table.long_text("options");
+            table.timestamp("created_at");
+            table.timestamp("cancelled_at").nullable();
+            table.timestamp("finished_at").nullable();
+        })
+        .await?;
+
+    tx.schema()
+        .create("job_batch_jobs", |table| {
+            table.string("batch_id").length(36);
+            table.string("job_id").length(36);
+            table.string("status").length(16);
+
+            table.primary(["batch_id", "job_id"]);
+        })
+        .await
+}
+```
+
+Permanently failed jobs are written to `failed_jobs` regardless of which queue driver you use, except on [Laravel Cloud](#laravel-cloud), where managed queues store failed jobs in the Laravel Cloud dashboard so you can inspect, retry, or delete them there instead. If you prefer to discard failed jobs instead of storing them, set `queue.failed` to `FailedJobs::Discard` in [your queue configuration](#defining-your-own-connections):
 
 ```rust
 use laravel::config::queue::FailedJobs;

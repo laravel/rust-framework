@@ -21,6 +21,10 @@ pub fn audits() -> Migrations {
     db::migrations!("tests/fixtures/migrations/audits")
 }
 
+fn framework() -> Migrations {
+    db::migrations!("tests/fixtures/migrations/framework")
+}
+
 fn failing() -> Migrations {
     db::migrations!("tests/fixtures/migrations/failing")
 }
@@ -217,6 +221,53 @@ async fn migrate_runs_pending_migrations_in_name_order_as_one_batch() -> laravel
     status.assert_successful();
     assert_eq!(status_line(status.output(), USERS), format!("{USERS} 1 Ran"));
     assert_eq!(status_line(status.output(), INDEX), format!("{INDEX} 1 Ran"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn framework_table_macros_create_each_drivers_tables_in_a_transaction() -> laravel::Result<()> {
+    let app = application("testing", [framework()]);
+
+    app.command("migrate")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("4 migrations ran.");
+    assert_eq!(
+        recorded(&app, "primary").await?,
+        ran(&[
+            ("2026_01_01_000000_create_sessions_table", 1),
+            ("2026_01_01_000001_create_cache_table", 1),
+            ("2026_01_01_000002_create_jobs_table", 1),
+            ("2026_01_01_000003_create_workflow_tables", 1),
+        ])
+    );
+
+    let connection = app.resolve::<DatabaseManager>().await.connection("primary")?;
+    let tables: Vec<String> = connection
+        .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        .select()
+        .await?
+        .iter()
+        .map(|row| row.try_get("name"))
+        .collect::<laravel::Result<_>>()?;
+    assert_eq!(
+        tables,
+        [
+            "cache",
+            "cache_locks",
+            "failed_jobs",
+            "job_batch_jobs",
+            "job_batches",
+            "jobs",
+            "migrations",
+            "sessions",
+            "workflow_attributes",
+            "workflow_resumes",
+            "workflow_runs",
+            "workflow_steps",
+            "workflow_waits",
+        ]
+    );
     Ok(())
 }
 

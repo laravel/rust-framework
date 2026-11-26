@@ -38,3 +38,17 @@ pub(crate) use laravel_http::session::*;
 pub use laravel_http::session::{
     Drivers, Identity, MemoryStore, Session, SessionStore, StartSession, Write, csrf_field, csrf_token,
 };
+
+/// Define a migration's `migrate` function to create the `database` session driver's table.
+///
+/// Put the macro alone in a migration file, and it creates the `sessions` table. To change the
+/// table, replace the macro with the migration the
+/// [session guide](https://github.com/laravel/rust-framework/blob/0.x/docs/session.md#the-database-session-table) shows,
+/// then edit it.
+///
+/// ```
+/// // database/migrations/0001_01_01_000000_create_sessions_table.rs
+/// laravel::session::table!();
+/// ```
+#[cfg(feature = "database")]
+pub use laravel_rust_database_macros::session_table as table;

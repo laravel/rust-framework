@@ -79,7 +79,14 @@ Workflows require a [queue worker](queues.md#running-the-worker) backed by a con
 <a name="the-workflow-tables"></a>
 ### The workflow tables
 
-The `database` workflow store persists runs across five tables on your default database connection. Because new applications do not include these tables by default, create them in a [migration](migrations.md) before starting a workflow:
+The `database` workflow store persists runs across five tables on your default database connection. Because new applications do not include these tables by default, add a [migration](migrations.md) that holds only the `workflow::tables!` macro before starting a workflow. The macro creates all five tables:
+
+```rust
+// database/migrations/2026_01_01_000000_create_workflow_tables.rs
+laravel::workflow::tables!();
+```
+
+If you'd like to change the tables, such as adding an index, replace the macro with the migration it stands for and edit it:
 
 ```rust
 // database/migrations/2026_01_01_000000_create_workflow_tables.rs

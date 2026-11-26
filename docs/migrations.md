@@ -3,6 +3,7 @@
 - [Introduction](#introduction)
 - [Generating migrations](#generating-migrations)
 - [Migration structure](#migration-structure)
+    - [Framework tables](#framework-tables)
     - [Changing a migration that has run](#changing-a-migration-that-has-run)
     - [Running a migration without a transaction](#running-a-migration-without-a-transaction)
     - [Supporting several databases](#supporting-several-databases)
@@ -66,6 +67,25 @@ To see every column type, index, and constraint available on the table blueprint
 When `migrate` accepts `&mut AnyTransaction<'_>`, Laravel wraps both your migration and its entry in the `migrations` table inside a single transaction. On PostgreSQL and SQLite, a failed migration rolls back cleanly without leaving partial schema changes behind, so you can fix the file and re-run `migrate`. Any query executed on the migration's connection automatically participates in the transaction.
 
 MySQL and MariaDB issue an implicit commit whenever a DDL statement such as `CREATE TABLE` runs, so a failed migration on those engines can leave earlier statements applied. To avoid half-applied migrations on MySQL and MariaDB, keep each table change in its own migration file.
+
+<a name="framework-tables"></a>
+### Framework tables
+
+Some of Laravel's database drivers keep their data in tables you rarely change, such as the `database` cache store's `cache` table or the `database` queue driver's `jobs` table. Rather than copying each driver's schema into your application, you may create these tables with a migration that holds only the driver's macro:
+
+```rust
+// database/migrations/0001_01_01_000001_create_cache_table.rs
+laravel::cache::tables!();
+```
+
+| Macro | Creates |
+| --- | --- |
+| `laravel::cache::tables!()` | The [cache store's](cache.md#the-database-store) `cache` and `cache_locks` tables |
+| `laravel::queue::tables!()` | The [queue's](queues.md#the-jobs-table) `jobs`, `failed_jobs`, `job_batches`, and `job_batch_jobs` tables |
+| `laravel::session::table!()` | The [session driver's](session.md#the-database-session-table) `sessions` table |
+| `laravel::workflow::tables!()` | The [workflow store's](workflows.md#the-workflow-tables) five `workflow_*` tables |
+
+Each macro defines the migration's `migrate` function and runs it in a transaction. If you'd like to change one of these tables later, such as renaming it or adding a column, replace the macro with the migration its guide shows and edit it. A migration that has already run doesn't run again, so make changes to a table that already exists in a new migration.
 
 <a name="changing-a-migration-that-has-run"></a>
 ### Changing a migration that has run

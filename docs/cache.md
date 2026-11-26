@@ -71,13 +71,43 @@ The `memory` store works well when your application runs on a single server and 
 <a name="the-database-store"></a>
 ### The database store
 
-The `database` store keeps cached values in a `cache` table and [atomic locks](#atomic-locks) in a `cache_locks` table. Your application's `create_cache_table` migration creates both tables, so run your migrations before using the `database` store:
+The `database` store keeps cached values in a `cache` table and [atomic locks](#atomic-locks) in a `cache_locks` table. New applications create both tables in their `create_cache_table` migration, which holds only the `cache::tables!` macro:
+
+```rust
+// database/migrations/0001_01_01_000001_create_cache_table.rs
+laravel::cache::tables!();
+```
+
+Run your migrations before using the `database` store:
 
 ```shell
 laravel migrate
 ```
 
-By default, the `database` store uses your default database connection. You may point it at another connection or table using `DB_CACHE_CONNECTION` and `DB_CACHE_TABLE`, and customize locks independently with `DB_CACHE_LOCK_CONNECTION` and `DB_CACHE_LOCK_TABLE`.
+By default, the `database` store uses your default database connection. You may point it at another connection or table using `DB_CACHE_CONNECTION` and `DB_CACHE_TABLE`, and customize locks independently with `DB_CACHE_LOCK_CONNECTION` and `DB_CACHE_LOCK_TABLE`. If you rename a table, replace the macro with the migration it stands for and change the table names to match:
+
+```rust
+// database/migrations/0001_01_01_000001_create_cache_table.rs
+use laravel::db::AnyTransaction;
+
+pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+    tx.schema()
+        .create("cache", |table| {
+            table.string("key").primary();
+            table.medium_text("value");
+            table.timestamp("expiration").index();
+        })
+        .await?;
+
+    tx.schema()
+        .create("cache_locks", |table| {
+            table.string("key").primary();
+            table.string("owner");
+            table.timestamp("expiration").index();
+        })
+        .await
+}
+```
 
 Laravel automatically prunes expired rows roughly once an hour, so no scheduled task is required. To prune expired entries immediately, run `cache:prune` (passing an optional store name to target a specific store):
 

@@ -100,3 +100,18 @@ pub use laravel_queue::queue::{
     QueueManager, QueueSizes, Queueable, Reservation, ReservedJob, Then, batch, bulk, callback, cancel_batch, chain,
     dispatch, dispatch_sync, events, fake, find_batch, job, manager, middleware,
 };
+
+/// Define a migration's `migrate` function to create the `database` queue driver's tables.
+///
+/// Put the macro alone in a migration file, and it creates the `jobs`, `failed_jobs`,
+/// `job_batches`, and `job_batch_jobs` tables. To change the tables, replace the macro with the
+/// migration the
+/// [queues guide](https://github.com/laravel/rust-framework/blob/0.x/docs/queues.md#the-jobs-table) shows,
+/// then edit it.
+///
+/// ```
+/// // database/migrations/0001_01_01_000002_create_jobs_table.rs
+/// laravel::queue::tables!();
+/// ```
+#[cfg(feature = "database")]
+pub use laravel_rust_database_macros::queue_tables as tables;

@@ -58,3 +58,18 @@ pub use laravel_workflow::workflow::{
     cancel, current_step, events, fake, fatal, find, resume, resume_url, retry_after, store, waiting_for, webhook_url,
     workflow,
 };
+
+/// Define a migration's `migrate` function to create the `database` workflow store's tables.
+///
+/// Put the macro alone in a migration file, and it creates the `workflow_runs`, `workflow_steps`,
+/// `workflow_waits`, `workflow_resumes`, and `workflow_attributes` tables. To change the
+/// tables, replace the macro with the migration the
+/// [workflows guide](https://github.com/laravel/rust-framework/blob/0.x/docs/workflows.md#the-workflow-tables) shows,
+/// then edit it.
+///
+/// ```
+/// // database/migrations/0001_01_01_000003_create_workflow_tables.rs
+/// laravel::workflow::tables!();
+/// ```
+#[cfg(feature = "database")]
+pub use laravel_rust_database_macros::workflow_tables as tables;

@@ -30,8 +30,10 @@ pub(crate) fn expand(literal: LitStr) -> syn::Result<TokenStream> {
             continue;
         };
 
-        let migrate = migrate(name, &source.items).map_err(error)?;
-        let (step, wrapper) = step(name, migrate, &module)?;
+        let (step, wrapper) = match migrate(name, &source.items).map_err(error)? {
+            Migrate::Function(function) => step(name, function, &module)?,
+            Migrate::Macro => transaction_step(&module, &format_ident!("migrate")),
+        };
 
         modules.push(quote! {
             mod #module {
@@ -92,8 +94,16 @@ fn files(directory: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     Ok(files)
 }
 
+/// Where a migration's `migrate` function comes from.
+enum Migrate<'a> {
+    Function(&'a ItemFn),
+    /// A macro invoked at the top of the file, such as `laravel::cache::tables!()`, that expands to
+    /// a `migrate` taking `&mut AnyTransaction<'_>`.
+    Macro,
+}
+
 /// The migration's `migrate` function. A file written with `up` and `down` gets the fix in its error.
-fn migrate<'a>(name: &str, items: &'a [Item]) -> Result<&'a ItemFn, String> {
+fn migrate<'a>(name: &str, items: &'a [Item]) -> Result<Migrate<'a>, String> {
     let fix = match (function(items, "up").is_some(), function(items, "down").is_some()) {
         (true, true) => Some("rename `up` to `migrate` and delete `down`"),
         (true, false) => Some("rename `up` to `migrate`"),
@@ -104,7 +114,18 @@ fn migrate<'a>(name: &str, items: &'a [Item]) -> Result<&'a ItemFn, String> {
         return Err(format!("migrations only run forward, so {fix} in migration `{name}`"));
     }
 
-    function(items, "migrate").ok_or_else(|| format!("migration `{name}` has no top-level `pub async fn migrate`"))
+    if let Some(function) = function(items, "migrate") {
+        return Ok(Migrate::Function(function));
+    }
+    // `macro_rules!` definitions have an identifier; invocations don't.
+    if items
+        .iter()
+        .any(|item| matches!(item, Item::Macro(item) if item.ident.is_none()))
+    {
+        return Ok(Migrate::Macro);
+    }
+
+    Err(format!("migration `{name}` has no top-level `pub async fn migrate`"))
 }
 
 fn function<'a>(items: &'a [Item], name: &str) -> Option<&'a ItemFn> {
@@ -134,14 +155,7 @@ fn step(name: &str, function: &ItemFn, module: &Ident) -> syn::Result<(TokenStre
     };
 
     Ok(if transaction {
-        (
-            quote! { ::laravel::db::__Step::Transaction(#module::#ident) },
-            quote! {
-                pub fn #ident<'a>(tx: &'a mut ::laravel::db::AnyTransaction<'_>) -> ::laravel::db::__StepFuture<'a> {
-                    ::std::boxed::Box::pin(source::#ident(tx))
-                }
-            },
-        )
+        transaction_step(module, ident)
     } else {
         (
             quote! { ::laravel::db::__Step::Connection(#module::#ident) },
@@ -152,4 +166,16 @@ fn step(name: &str, function: &ItemFn, module: &Ident) -> syn::Result<(TokenStre
             },
         )
     })
+}
+
+/// The step and wrapper for a `migrate` that takes `&mut AnyTransaction<'_>`.
+fn transaction_step(module: &Ident, ident: &Ident) -> (TokenStream, TokenStream) {
+    (
+        quote! { ::laravel::db::__Step::Transaction(#module::#ident) },
+        quote! {
+            pub fn #ident<'a>(tx: &'a mut ::laravel::db::AnyTransaction<'_>) -> ::laravel::db::__StepFuture<'a> {
+                ::std::boxed::Box::pin(source::#ident(tx))
+            }
+        },
+    )
 }
