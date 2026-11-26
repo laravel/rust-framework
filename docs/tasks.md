@@ -252,7 +252,7 @@ Application::configure()
     })
 ```
 
-`Host::Server` is the HTTP server, and `Host::Worker` is a queue worker, with the connection and queues it processes. Your own long-running commands may run ticks too, by adding the `ticks` option to [`#[command]`](console.md), as in `#[command("feeds:watch", ticks)]`. Laravel gives those ticks `Host::Command` with the command's name.
+`Host::Server` is the HTTP server, and `Host::Worker` is a queue worker, with the connection and queues it processes. Your own long-running commands may run ticks too, by adding the `with_ticks` option to [`#[command]`](console.md), as in `#[command("feeds:watch", with_ticks)]`. Laravel gives those ticks `Host::Command` with the command's name.
 
 You may also check the host anywhere else in your application, such as in a job or a service, with `foundation::host`. It returns `None` in one-off console commands and in tests:
 

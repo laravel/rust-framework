@@ -657,7 +657,7 @@ pub async fn watch_feeds() -> laravel::Result<()> {
 
 For a [command struct](#command-structs), write `#[laravel::console::command(long_running)]` on the `impl` block.
 
-If a long-running command keeps state in memory that needs periodic upkeep, such as counters you flush to the database, you may have it run your application's [ticks](tasks.md#ticks) the way the server and queue workers do. Use `ticks` instead of `long_running`, as in `#[command("feeds:watch", ticks)]`. The command's ticks see `Host::Command("feeds:watch")` as their host, and Laravel runs their shutdown ticks once the command returns.
+If a long-running command keeps state in memory that needs periodic upkeep, such as counters you flush to the database, you may have it run your application's [ticks](tasks.md#ticks) the way the server and queue workers do. Use `with_ticks` instead of `long_running`, as in `#[command("feeds:watch", with_ticks)]`. The command's ticks see `Host::Command("feeds:watch")` as their host, and Laravel runs their shutdown ticks once the command returns.
 
 <a name="background-work"></a>
 ## Background work

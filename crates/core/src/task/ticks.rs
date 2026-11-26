@@ -20,7 +20,7 @@ use crate::time::ExactDuration;
 /// buffered in memory or refreshing feature flags. Define ticks with
 /// [`ApplicationBuilder::with_ticks`](crate::foundation::ApplicationBuilder::with_ticks) or
 /// [`Registrar::ticks`](crate::container::Registrar::ticks). The server, each `queue:work`
-/// worker, and each command with the `ticks` option of [`command`](crate::console::command) run
+/// worker, and each command with the `with_ticks` option of [`command`](crate::console::command) run
 /// them. A tick's [`when`](Tick::when) condition limits it to some of those processes. Other
 /// console commands and tests don't run ticks, but a test may run one tick with
 /// [`Application::tick`](crate::Application::tick).

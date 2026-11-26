@@ -251,7 +251,7 @@ impl Application {
     /// Returns the kind of process that runs the application, as
     /// [`foundation::host`](crate::foundation::host) does inside it.
     ///
-    /// Returns `None` until the server, a queue worker, or a command with the `ticks` option
+    /// Returns `None` until the server, a queue worker, or a command with the `with_ticks` option
     /// starts, and always in tests.
     #[must_use]
     pub fn host(&self) -> Option<Host> {

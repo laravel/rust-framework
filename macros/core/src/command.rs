@@ -15,7 +15,7 @@ pub(crate) fn expand(options: Options, item: FnOrImpl) -> syn::Result<TokenStrea
         }
         FnOrImpl::Impl(implementation) => Err(syn::Error::new_spanned(
             implementation.impl_token,
-            "`command` on an impl takes only `long_running` and `ticks`: name the command with clap's `#[command(name = ..)]` on its struct",
+            "`command` on an impl takes only `long_running` and `with_ticks`: name the command with clap's `#[command(name = ..)]` on its struct",
         )),
     }
 }
@@ -102,7 +102,7 @@ impl Parse for Options {
         for option in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
             match &option {
                 Meta::Path(path) if path.is_ident("long_running") => long_running = true,
-                Meta::Path(path) if path.is_ident("ticks") => ticks = true,
+                Meta::Path(path) if path.is_ident("with_ticks") => ticks = true,
                 _ => rest.push(option),
             }
         }
@@ -400,7 +400,7 @@ mod tests {
         }
 
         expand(syn::parse_str("long_running").unwrap(), handler()).unwrap();
-        expand(syn::parse_str("ticks").unwrap(), handler()).unwrap();
+        expand(syn::parse_str("with_ticks").unwrap(), handler()).unwrap();
     }
 
     #[test]

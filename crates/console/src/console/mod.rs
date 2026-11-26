@@ -110,16 +110,16 @@ pub use clap;
 /// worker does. Laravel runs such a command without a `command` span, so no span stays open for
 /// the life of the process.
 ///
-/// The `ticks` option also runs the application's [ticks](crate::task::Ticks) while the command
+/// The `with_ticks` option also runs the application's [ticks](crate::task::Ticks) while the command
 /// runs, with [`Host::Command`](crate::foundation::Host::Command) and the command's name as their
-/// host, and their shutdown ticks once it returns. A command with `ticks` is long-running too. On
-/// an impl, `long_running` and `ticks` are the only options the attribute takes.
+/// host, and their shutdown ticks once it returns. A command with `with_ticks` is long-running too.
+/// On an impl, `long_running` and `with_ticks` are the only options the attribute takes.
 ///
 /// ```
 /// use laravel::console::command;
 ///
 /// /// Fetch new posts from every feed until stopped.
-/// #[command("feeds:watch", ticks)]
+/// #[command("feeds:watch", with_ticks)]
 /// async fn watch_feeds() {
 ///     std::future::pending::<()>().await;
 /// }
@@ -176,7 +176,7 @@ pub trait Command: clap::Parser + Send + 'static {
     /// Whether the command runs the application's [ticks](crate::task::Ticks) while it runs.
     ///
     /// Tests that run the command don't run its ticks. [`macro@command`] sets this constant from
-    /// its `ticks` option.
+    /// its `with_ticks` option.
     const TICKS: bool = false;
 
     /// Run the command and return its exit status.

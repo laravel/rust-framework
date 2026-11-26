@@ -32,7 +32,7 @@ pub enum Host {
         /// The queues the worker processes, in priority order.
         queues: Vec<String>,
     },
-    /// A command with the `ticks` option of [`command`](crate::console::command), such as
+    /// A command with the `with_ticks` option of [`command`](crate::console::command), such as
     /// `feeds:watch`.
     Command(String),
 }
