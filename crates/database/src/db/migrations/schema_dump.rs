@@ -11,7 +11,7 @@ use std::process::Stdio;
 use tokio::io::AsyncWriteExt as _;
 
 use crate::Result;
-use crate::db::sqlx::{self, AssertSqlSafe, ConnectOptions as _};
+use crate::db::sqlx::{self, ConnectOptions as _};
 use crate::db::{AnyConnection, Backend as _, Driver};
 
 /// The schema dumps compiled into the application, one per connection, built by
@@ -115,6 +115,7 @@ impl SchemaFile {
         &self.contents
     }
 
+    #[cfg(feature = "database-postgres")]
     fn is_sql(&self) -> bool {
         self.path.extension().is_some_and(|extension| extension == "sql")
     }
@@ -279,7 +280,7 @@ pub async fn load(connection: &AnyConnection, dump: &SchemaFile) -> Result<()> {
             let client = Client::sqlite(connection)?;
             if client.in_memory {
                 let sql = String::from_utf8_lossy(dump.contents()).into_owned();
-                connection.query(AssertSqlSafe(sql)).unprepared().await?;
+                connection.query(sqlx::AssertSqlSafe(sql)).unprepared().await?;
             } else {
                 client.run("sqlite3", &[], Some(dump.contents())).await?;
             }

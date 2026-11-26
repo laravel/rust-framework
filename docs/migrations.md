@@ -299,7 +299,12 @@ laravel schema:dump --prune
 
 When you run this command, Laravel writes a schema file to your application's `database/schema` directory, named after the database connection, such as `database/schema/postgres-schema.sql`. The file holds your database's tables, indexes, and other objects, followed by the rows of its `migrations` table. Pass `--without-migration-data` to leave out those rows, or `--path` to write the file somewhere else.
 
-`--prune` deletes the `.rs` files in `database/migrations` but keeps the directory itself. It adds a `.gitkeep` file so Git keeps the empty directory, `migrations!` still compiles, and new migrations have a place to go. It leaves your packages' migrations alone.
+`--prune` deletes the `.rs` files in `database/migrations` but keeps the directory itself. It adds a `.gitkeep` file so Git keeps the empty directory, `migrations!` still compiles, and new migrations have a place to go. It leaves your packages' migrations alone. The command reports where it wrote the dump and how many migrations it deleted:
+
+```text
+◆ Database schema dumped to `database/schema/postgres-schema.sql`.
+◆ 42 migrations pruned.
+```
 
 Now, when you migrate a database and no migration has run on it yet, Laravel first runs the SQL statements in the schema file of the connection you're using. After that, Laravel runs any remaining migrations that weren't part of the schema dump. `migrate:fresh` does the same after it drops your tables. You may pass `--schema-path` to load a different file, or `--schema-only` to load the schema file without running any migrations:
 

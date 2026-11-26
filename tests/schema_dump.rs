@@ -85,7 +85,7 @@ async fn schema_dump_writes_the_sqlite_schema_with_the_migrations_rows() -> lara
     app.command("schema:dump")
         .await
         .assert_successful()
-        .assert_error_output_contains("Database schema dumped successfully.");
+        .assert_error_output_contains("Database schema dumped to `database/schema/primary-schema.sql`.");
     let dump = std::fs::read_to_string(root.join("database/schema/primary-schema.sql"))?;
     assert!(dump.contains("CREATE TABLE users"), "{dump}");
     assert!(dump.contains("CREATE INDEX users_email_index"), "{dump}");
@@ -109,7 +109,8 @@ async fn schema_dump_writes_the_sqlite_schema_with_the_migrations_rows() -> lara
 
     app.command("schema:dump --without-migration-data --path=dumps/schema.sql")
         .await
-        .assert_successful();
+        .assert_successful()
+        .assert_error_output_contains("Database schema dumped to `dumps/schema.sql`.");
     let dump = std::fs::read_to_string(root.join("dumps/schema.sql"))?;
     assert!(dump.contains("CREATE TABLE users"), "{dump}");
     assert!(!dump.contains("INSERT"), "{dump}");
@@ -137,7 +138,8 @@ async fn prune_deletes_the_migration_files_and_keeps_the_directory() -> laravel:
     app.command("schema:dump --prune")
         .await
         .assert_successful()
-        .assert_error_output_contains("Database schema dumped and pruned successfully.");
+        .assert_error_output_contains("Database schema dumped to `database/schema/primary-schema.sql`.")
+        .assert_error_output_contains("3 migrations pruned.");
     let mut left: Vec<_> = std::fs::read_dir(root.join("database/migrations"))?
         .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
         .collect::<Result<_, _>>()?;
@@ -154,15 +156,14 @@ async fn migrate_loads_the_dump_from_disk_into_a_new_database_then_runs_pending_
 
     let migrate = app.command("migrate").await;
     migrate.assert_successful();
-    migrate.assert_error_output_contains("Loading stored database schemas.");
-    migrate.assert_error_output_contains("Loading `database/schema/primary-schema.sql`...");
+    migrate.assert_error_output_contains("Loading schema dump `database/schema/primary-schema.sql`...");
     migrate.assert_error_output_contains("1 migration ran.");
     assert_eq!(recorded(&app).await?, ran(&[(USERS, 1), (INDEX, 1), (AUDITS, 2)]));
     assert!(has_table(&app, "users").await?);
 
     let again = app.command("migrate").await;
     again.assert_successful();
-    assert!(!again.error_output().contains("Loading stored database schemas."));
+    assert!(!again.error_output().contains("Loading schema dump `"));
 
     let status = app.command("migrate:status").await;
     status.assert_successful();
@@ -172,7 +173,7 @@ async fn migrate_loads_the_dump_from_disk_into_a_new_database_then_runs_pending_
 
     let fresh = app.command("migrate:fresh").await;
     fresh.assert_successful();
-    fresh.assert_error_output_contains("Loading stored database schemas.");
+    fresh.assert_error_output_contains("Loading schema dump `");
     assert_eq!(recorded(&app).await?, ran(&[(USERS, 1), (INDEX, 1), (AUDITS, 2)]));
     Ok(())
 }
@@ -184,7 +185,7 @@ async fn an_embedded_dump_loads_into_an_in_memory_database_and_schema_only_skips
 
     let migrate = app.command("migrate --schema-only").await;
     migrate.assert_successful();
-    migrate.assert_error_output_contains("Loading stored database schemas.");
+    migrate.assert_error_output_contains("Loading schema dump `");
     assert_eq!(recorded(&app).await?, ran(&[(USERS, 1), (INDEX, 1)]));
     assert!(has_table(&app, "users").await?);
     assert!(!has_table(&app, "audits").await?);
@@ -231,7 +232,7 @@ async fn schema_path_loads_another_dump_and_a_missing_one_just_migrates() -> lar
 
     let fresh = app.command("migrate:fresh --schema-path=dumps/users.sql").await;
     fresh.assert_successful();
-    fresh.assert_error_output_contains("Loading stored database schemas.");
+    fresh.assert_error_output_contains("Loading schema dump `");
     assert_eq!(recorded(&app).await?, ran(&[(USERS, 1), (INDEX, 1), (AUDITS, 2)]));
     Ok(())
 }
@@ -356,7 +357,9 @@ async fn round_trip(url: &str, connection: &'static str, setup: &str, expected: 
         .command(&format!("schema:dump --database={connection}"))
         .await
         .assert_successful()
-        .assert_error_output_contains("Database schema dumped successfully.");
+        .assert_error_output_contains(&format!(
+            "Database schema dumped to `database/schema/{connection}-schema.sql`."
+        ));
     let path = root.join(format!("database/schema/{connection}-schema.sql"));
     let dump = std::fs::read_to_string(&path)?;
     for fragment in expected {
@@ -385,7 +388,7 @@ async fn round_trip(url: &str, connection: &'static str, setup: &str, expected: 
         .command(&format!("migrate --schema-path={}", replaced.display()))
         .await;
     migrate.assert_successful();
-    migrate.assert_error_output_contains("Loading stored database schemas.");
+    migrate.assert_error_output_contains("Loading schema dump `");
     assert_eq!(recorded(&empty).await?, ran(&[(USERS, 1)]));
     empty.command("migrate:status").await.assert_successful();
     empty
@@ -399,13 +402,13 @@ async fn round_trip(url: &str, connection: &'static str, setup: &str, expected: 
     let loaded = on(&target, audits());
     let migrate = loaded.command("migrate --force").await;
     migrate.assert_successful();
-    migrate.assert_error_output_contains("Loading stored database schemas.");
+    migrate.assert_error_output_contains("Loading schema dump `");
     assert_eq!(recorded(&loaded).await?, ran(&[(USERS, 1), (INDEX, 1), (AUDITS, 2)]));
     assert!(has_table(&loaded, "users").await?);
 
     let fresh = loaded.command("migrate:fresh").await;
     fresh.assert_successful();
-    fresh.assert_error_output_contains("Loading stored database schemas.");
+    fresh.assert_error_output_contains("Loading schema dump `");
     assert_eq!(recorded(&loaded).await?, ran(&[(USERS, 1), (INDEX, 1), (AUDITS, 2)]));
 
     std::fs::write(&path, "CREATE TABLE broken (;\nCREATE TABLE after_error (id INT);\n")?;

@@ -486,6 +486,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "schedule:list",
         "schedule:run",
         "schedule:work",
+        "schema",
+        "schema:dump",
         "workflow",
         "workflow:cancel",
         "workflow:list",

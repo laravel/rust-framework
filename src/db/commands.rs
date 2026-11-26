@@ -349,7 +349,7 @@ impl Status {
     }
 }
 
-/// Dump the given database schema.
+/// Dump the database schema to a file.
 #[derive(clap::Parser)]
 #[command(name = "schema:dump")]
 struct Dump {
@@ -375,28 +375,28 @@ impl Dump {
             None => manager.default_connection()?,
         };
         let base_path = &crate::config().app.base_path;
-        let path = match &self.path {
-            Some(path) => base_path.join(path),
-            None => base_path.join(format!("database/schema/{}-schema.sql", connection.name())),
+        let shown = match &self.path {
+            Some(path) => path.clone(),
+            None => format!("database/schema/{}-schema.sql", connection.name()),
         };
-        schema_dump::dump(&connection, &path, !self.without_migration_data).await?;
+        schema_dump::dump(&connection, &base_path.join(&shown), !self.without_migration_data).await?;
+        console.success(format!("Database schema dumped to `{shown}`."));
 
-        if !self.prune {
-            console.success("Database schema dumped successfully.");
-            return Ok(());
+        if self.prune {
+            let pruned = prune(&base_path.join("database/migrations"))?;
+            console.success(format!("{} pruned.", count(pruned)));
         }
-        prune(&base_path.join("database/migrations"))?;
-        console.success("Database schema dumped and pruned successfully.");
         Ok(())
     }
 }
 
 /// Delete the migrations that `migrations!` compiles from the directory, its top-level `.rs`
-/// files, and keep the directory in Git with a `.gitkeep` file.
-fn prune(directory: &std::path::Path) -> Result<()> {
+/// files, and keep the directory in Git with a `.gitkeep` file. Returns how many it deleted.
+fn prune(directory: &std::path::Path) -> Result<usize> {
     use crate::ErrorContext as _;
 
     let failed = || format!("failed to prune `{}`", directory.display());
+    let mut pruned = 0;
     if directory.is_dir() {
         for entry in fs::read_dir(directory).with_context(failed)? {
             let path = entry.with_context(failed)?.path();
@@ -405,6 +405,7 @@ fn prune(directory: &std::path::Path) -> Result<()> {
                 .is_some_and(|name| name.to_string_lossy().starts_with('.'));
             if path.is_file() && !hidden && path.extension().is_some_and(|extension| extension == "rs") {
                 fs::remove_file(&path).with_context(failed)?;
+                pruned += 1;
             }
         }
     }
@@ -413,7 +414,7 @@ fn prune(directory: &std::path::Path) -> Result<()> {
     if !gitkeep.exists() {
         fs::write(gitkeep, "").with_context(failed)?;
     }
-    Ok(())
+    Ok(pruned)
 }
 
 /// Offer to create the connection's database when it doesn't exist, as on a new machine. `--force`
@@ -473,8 +474,7 @@ async fn migrate(
         && !migrator.has_run().await?
     {
         let path = dump.display_path(&crate::config().app.base_path);
-        console.info("Loading stored database schemas.");
-        console.step(format!("Loading `{path}`..."));
+        console.step(format!("Loading schema dump `{path}`..."));
         migrator.load_schema(&dump).await?;
     }
     if schema.schema_only {
