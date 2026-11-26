@@ -763,3 +763,73 @@ async fn debug_logs_name_the_program_but_not_its_arguments() {
     assert_eq!(line["fields"]["exit_code"], 3);
     assert!(!line.to_string().contains("hunter2"), "{line}");
 }
+
+#[tokio::test]
+async fn errors_point_to_the_call_that_returned_them() {
+    let root = TempDir::new("process-locations");
+    let app = app(&root);
+    let at = |error: &laravel::Error| error.location().map(|location| (location.file(), location.line()));
+
+    app.scope(async || {
+        let line = line!() + 1;
+        let timed_out = Process::new(["sleep", "5"]).timeout(Duration::from_millis(100)).run();
+        let error = timed_out.await.unwrap_err();
+        assert!(error.is::<ProcessTimedOut>());
+        assert_eq!(at(&error), Some((file!(), line)));
+
+        let line = line!() + 1;
+        let error = process::run(["laravel-rust-no-such-program"]).await.unwrap_err();
+        assert_eq!(at(&error), Some((file!(), line)));
+
+        let line = line!() + 1;
+        let error = Process::new(["laravel-rust-no-such-program"]).start().unwrap_err();
+        assert_eq!(at(&error), Some((file!(), line)));
+
+        let started = Process::new(["sleep", "5"])
+            .timeout(Duration::from_millis(100))
+            .start()
+            .unwrap();
+        let line = line!() + 1;
+        let error = started.wait().await.unwrap_err();
+        assert!(error.is::<ProcessTimedOut>());
+        assert_eq!(at(&error), Some((file!(), line)));
+
+        let started = Process::new(["sleep", "5"])
+            .timeout(Duration::from_millis(100))
+            .start()
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let line = line!() + 1;
+        let error = started.stop(5.seconds()).await.unwrap_err();
+        assert!(error.is::<ProcessTimedOut>());
+        assert_eq!(at(&error), Some((file!(), line)));
+
+        let started = Process::new(["sleep", "5"]).start().unwrap();
+        let line = line!() + 1;
+        let error = started.signal(Signal::Unix(9999)).unwrap_err();
+        assert_eq!(at(&error), Some((file!(), line)));
+
+        let _processes = process::fake()
+            .with("ffmpeg *", process::result().timed_out())
+            .with("rsync *", process::sequence([process::result()]))
+            .prevent_stray_processes();
+        let line = line!() + 1;
+        let error = process::run(["ffmpeg", "-i", "in.mp4"]).await.unwrap_err();
+        assert_eq!(at(&error), Some((file!(), line)));
+
+        let started = Process::new(["ffmpeg", "-i", "in.mp4"]).start().unwrap();
+        let line = line!() + 1;
+        let error = started.wait().await.unwrap_err();
+        assert_eq!(at(&error), Some((file!(), line)));
+
+        let line = line!() + 1;
+        let error = process::run(["git", "status"]).await.unwrap_err();
+        assert_eq!(at(&error), Some((file!(), line)));
+
+        process::run(["rsync", "a", "b"]).await.unwrap();
+        let line = line!() + 1;
+        let error = process::run(["rsync", "a", "b"]).await.unwrap_err();
+        assert_eq!(at(&error), Some((file!(), line)));
+    })
+    .await;
+}

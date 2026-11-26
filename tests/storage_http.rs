@@ -39,6 +39,14 @@ fn app(root: &std::path::Path) -> Application {
                     avatar.store_as("avatars", "chosen.png").disk("public").await?;
                     Ok::<_, laravel::Error>(generated)
                 });
+                route.post("/avatar/outside", |request: Request| async move {
+                    let avatar = request.file("avatar").unwrap();
+                    let line = line!() + 1;
+                    let error = avatar.store("../outside").disk("public").await.unwrap_err();
+                    let location = error.location().map(|location| (location.file(), location.line()));
+                    assert_eq!(location, Some((file!(), line)));
+                    "checked"
+                });
                 route.get("/download", || async {
                     storage::disk("local")?
                         .download("invoice.txt")
@@ -423,6 +431,12 @@ async fn uploaded_files_are_persisted_after_request_cleanup() {
         assert_eq!(disk.get("avatars/chosen.png").await.unwrap().as_ref(), png);
     })
     .await;
+
+    app.post("/avatar/outside")
+        .attach("avatar", Attachment::from_data(png.to_vec(), "avatar.png"))
+        .await
+        .assert_ok()
+        .assert_see("checked");
 }
 
 #[tokio::test]

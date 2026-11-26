@@ -185,6 +185,7 @@ impl RunningProcess {
     /// Returns an error if [`Signal::Unix`] holds a number that isn't a signal, or if the process
     /// has already finished.
     #[cfg(unix)]
+    #[track_caller]
     pub fn signal(&self, signal: Signal) -> Result<()> {
         let Outcome::Running(driver) = &self.outcome else {
             return Ok(());
@@ -198,10 +199,14 @@ impl RunningProcess {
             )));
         }
 
-        driver
-            .controls
-            .send(Control::Signal(signal))
-            .map_err(|_| crate::error::fail(format!("the process `{}` has already finished", self.command)))
+        // Avoid `map_err` so the error points to the caller rather than a closure...
+        match driver.controls.send(Control::Signal(signal)) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(crate::error::fail(format!(
+                "the process `{}` has already finished",
+                self.command
+            ))),
+        }
     }
 
     /// Stop the process gracefully, and return its result.
@@ -233,25 +238,28 @@ impl RunningProcess {
     ///
     /// Resumes a panic from the [`on_output`](super::Process::on_output) callback.
     #[cfg_attr(not(unix), expect(unused_variables, reason = "Windows has no termination signal"))]
-    pub async fn stop(self, grace: impl Into<ZonedDateTimeArithmetic>) -> Result<ProcessResult> {
+    #[track_caller]
+    pub fn stop(self, grace: impl Into<ZonedDateTimeArithmetic>) -> impl Future<Output = Result<ProcessResult>> + Send {
         let grace = crate::clock::exact_duration(grace);
         drop(self.chunks);
 
-        let mut driver = match self.outcome {
-            Outcome::Running(driver) => driver,
-            Outcome::Faked(result) => return result,
-        };
+        crate::error::returned_here(async move {
+            let mut driver = match self.outcome {
+                Outcome::Running(driver) => driver,
+                Outcome::Faked(result) => return result,
+            };
 
-        #[cfg(unix)]
-        {
-            let _ = driver.controls.send(Control::Signal(Signal::Terminate));
-            if let Ok(joined) = tokio::time::timeout(grace, &mut driver.task).await {
-                return result(joined);
+            #[cfg(unix)]
+            {
+                let _ = driver.controls.send(Control::Signal(Signal::Terminate));
+                if let Ok(joined) = tokio::time::timeout(grace, &mut driver.task).await {
+                    return result(joined);
+                }
             }
-        }
-        let _ = driver.controls.send(Control::Kill);
+            let _ = driver.controls.send(Control::Kill);
 
-        result((&mut driver.task).await)
+            result((&mut driver.task).await)
+        })
     }
 
     /// Wait for the process to finish and return its result.
@@ -265,13 +273,16 @@ impl RunningProcess {
     /// # Panics
     ///
     /// Resumes a panic from the [`on_output`](super::Process::on_output) callback.
-    pub async fn wait(self) -> Result<ProcessResult> {
+    #[track_caller]
+    pub fn wait(self) -> impl Future<Output = Result<ProcessResult>> + Send {
         drop(self.chunks);
 
-        match self.outcome {
-            Outcome::Running(mut driver) => result((&mut driver.task).await),
-            Outcome::Faked(result) => result,
-        }
+        crate::error::returned_here(async move {
+            match self.outcome {
+                Outcome::Running(mut driver) => result((&mut driver.task).await),
+                Outcome::Faked(result) => result,
+            }
+        })
     }
 }
 

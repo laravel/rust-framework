@@ -26,6 +26,7 @@ use tokio::sync::mpsc;
 
 use crate::Result;
 use crate::context::{Context, Internals};
+use crate::error::ErrorInternals as _;
 use crate::time::ExactDuration;
 use driver::Sink;
 
@@ -308,7 +309,7 @@ impl Process {
     pub fn run(self) -> impl Future<Output = Result<ProcessResult>> + Send {
         let caller = Location::caller();
 
-        async move {
+        crate::error::returned_here(async move {
             let context = Context::expect_for("laravel::process::Process::run()", caller);
             let (invocation, sink) = self.prepare(&context, None);
 
@@ -319,7 +320,7 @@ impl Process {
             let child = spawn(&invocation)?;
 
             driver::drive(child, invocation, sink, None).await
-        }
+        })
     }
 
     /// Start the process and return a [`RunningProcess`] while it runs.
@@ -350,9 +351,15 @@ impl Process {
     /// [`Application::scope`](crate::Application::scope).
     #[track_caller]
     pub fn start(self) -> Result<RunningProcess> {
+        let caller = Location::caller();
         let context = Context::expect("laravel::process::Process::start()");
+
+        self.start_in(&context).map_err(|error| error.returned_at(caller))
+    }
+
+    fn start_in(self, context: &Context) -> Result<RunningProcess> {
         let (chunks, receiver) = mpsc::unbounded_channel();
-        let (invocation, sink) = self.prepare(&context, Some(chunks));
+        let (invocation, sink) = self.prepare(context, Some(chunks));
 
         if let Some(faked) = context.part::<crate::process::Fakes>().intercept(&invocation) {
             let result = sink.replay(&invocation, &faked?);

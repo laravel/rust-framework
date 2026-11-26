@@ -21,12 +21,14 @@ use crate::{
     Result,
     config::filesystems::{DiskConfig, Filesystems},
     container::Inject,
+    error::ErrorInternals as _,
 };
 /// The contents of a file, as [`get`] and [`Disk::get`] return them. `Bytes` is a cheaply cloned,
 /// reference-counted byte buffer that dereferences to `[u8]`.
 pub use bytes::Bytes;
 use std::{
     collections::BTreeMap,
+    panic::Location,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -67,10 +69,13 @@ impl StorageManager {
     /// Fails when no disk has the name, or when the disk's configuration is invalid, such as an
     /// S3 disk without a bucket or without the `s3` feature. Also fails when a read-through disk
     /// reads through itself.
+    #[track_caller]
     pub fn disk(&self, name: &str) -> Result<Disk> {
+        let caller = Location::caller();
         let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
         registry.resolved = true;
         self.resolve(name, &mut registry.disks, &mut Vec::new())
+            .map_err(|error| error.returned_at(caller))
     }
 
     fn resolve(&self, name: &str, disks: &mut BTreeMap<String, Disk>, visiting: &mut Vec<String>) -> Result<Disk> {
@@ -97,6 +102,7 @@ impl StorageManager {
     /// # Errors
     ///
     /// Fails when [`disk`](Self::disk) fails for that name.
+    #[track_caller]
     pub fn default_disk(&self) -> Result<Disk> {
         self.disk(&self.config.default)
     }
@@ -121,8 +127,12 @@ impl StorageManager {
     /// # Errors
     ///
     /// Fails when the configuration is invalid or names a disk that isn't defined.
+    #[track_caller]
     pub fn build(&self, config: impl Into<DiskConfig>) -> Result<Disk> {
+        let caller = Location::caller();
+
         self.open(&config.into(), |name| self.disk(name))
+            .map_err(|error| error.returned_at(caller))
     }
 
     fn open(&self, config: &DiskConfig, mut named: impl FnMut(&str) -> Result<Disk>) -> Result<Disk> {
@@ -276,8 +286,11 @@ macro_rules! default_disk_operation {
         /// # Panics
         ///
         /// Panics outside an application context.
-        pub async fn $name($($arg: $ty),*) -> $output {
-            default_disk()?.$name($($arg),*).await
+        #[track_caller]
+        pub fn $name($($arg: $ty),*) -> impl Future<Output = $output> {
+            let disk = default_disk();
+
+            crate::error::returned_here(async move { disk?.$name($($arg),*).await })
         }
     )* };
 }
@@ -339,12 +352,15 @@ default_disk_operation! {
 /// # Panics
 ///
 /// Panics outside an application context.
-pub async fn write_stream<S, E>(path: &str, stream: S) -> Result<()>
+#[track_caller]
+pub fn write_stream<S, E>(path: &str, stream: S) -> impl Future<Output = Result<()>> + Send
 where
     S: crate::stream::Stream<Item = std::result::Result<Bytes, E>> + Send + 'static,
     E: Into<crate::Error> + 'static,
 {
-    default_disk()?.write_stream(path, stream).await
+    let disk = default_disk();
+
+    crate::error::returned_here(async move { disk?.write_stream(path, stream).await })
 }
 
 macro_rules! default_disk_listing {
@@ -359,6 +375,7 @@ macro_rules! default_disk_listing {
         /// # Panics
         ///
         /// Panics outside an application context.
+        #[track_caller]
         pub fn $name(path: &str) -> Result<EntryStream> {
             Ok(default_disk()?.$name(path))
         }
@@ -387,6 +404,7 @@ default_disk_listing! {
 /// # Panics
 ///
 /// Panics outside an application context.
+#[track_caller]
 pub fn download(path: &str) -> Result<FileResponse> {
     default_disk()?.download(path)
 }
@@ -401,6 +419,7 @@ pub fn download(path: &str) -> Result<FileResponse> {
 /// # Panics
 ///
 /// Panics outside an application context.
+#[track_caller]
 pub fn response(path: &str) -> Result<FileResponse> {
     default_disk()?.response(path)
 }
@@ -415,6 +434,9 @@ pub fn response(path: &str) -> Result<FileResponse> {
 /// # Panics
 ///
 /// Panics outside an application context.
-pub async fn json<T: serde::de::DeserializeOwned>(path: &str) -> Result<T> {
-    default_disk()?.json(path).await
+#[track_caller]
+pub fn json<T: serde::de::DeserializeOwned>(path: &str) -> impl Future<Output = Result<T>> + Send {
+    let disk = default_disk();
+
+    crate::error::returned_here(async move { disk?.json(path).await })
 }

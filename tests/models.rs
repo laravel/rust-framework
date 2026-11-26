@@ -482,7 +482,10 @@ async fn find_uses_the_key_and_find_or_fail_is_a_404() -> laravel::Result<()> {
         );
         assert_eq!(User::query().filter(User::name.eq("Taylor")).sole().await?, taylor);
 
+        let line = line!() + 1;
         let missing = User::find_or_fail(3).await.unwrap_err();
+        let location = missing.location().map(|location| (location.file(), location.line()));
+        assert_eq!(location, Some((file!(), line)));
         assert_eq!(missing.status(), 404);
         assert_eq!(
             missing.to_string(),

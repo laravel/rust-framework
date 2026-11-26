@@ -483,7 +483,7 @@ Inside reporters, responders, and tests, you may inspect a `laravel::Error` with
 | `is::<PaymentError>()` | Whether it's a `PaymentError`. |
 | `downcast_ref::<PaymentError>()` | The underlying `PaymentError`, if it is one. |
 | `chain()` | Its context messages, followed by the error and its causes. |
-| `location()` | Where it was created, such as `src/http/handlers/orders.rs:42:31`. |
+| `location()` | Where your code created it, such as `src/http/handlers/orders.rs:42:31`. For an error from a Laravel call, such as `disk.get(..)` or a process's `run()`, it's the line of that call. |
 
 <a name="testing-errors"></a>
 ## Testing errors

@@ -84,12 +84,14 @@ impl UploadedFile {
     /// # Panics
     ///
     /// Awaiting panics outside an application context.
+    #[track_caller]
     pub fn store(&self, directory: impl Into<String>) -> PendingStore<'_> {
         PendingStore {
             file: self,
             directory: directory.into(),
             name: None,
             disk: None,
+            caller: std::panic::Location::caller(),
         }
     }
 
@@ -103,6 +105,7 @@ impl UploadedFile {
     /// # Panics
     ///
     /// Panics as [`store`](Self::store) does.
+    #[track_caller]
     pub fn store_as(&self, directory: impl Into<String>, name: impl Into<String>) -> PendingStore<'_> {
         PendingStore {
             name: Some(name.into()),
@@ -180,6 +183,7 @@ pub struct PendingStore<'a> {
     pub(crate) directory: String,
     pub(crate) name: Option<String>,
     pub(crate) disk: Option<String>,
+    pub(crate) caller: &'static std::panic::Location<'static>,
 }
 
 impl PendingStore<'_> {

@@ -172,22 +172,25 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn url(&self, path: &str) -> crate::Result<String> {
-        let path = normalize(path, false)?;
-        let store = self.read_store(&path).await?;
-        if let Some(name) = store.fake_without_mount() {
-            return Ok(crate::url::to(&format!("{}/{}", encode_segment(name), encode(&path))));
-        }
-        let base = store
-            .public_url()?
-            .ok_or_else(|| error::unsupported("this disk has no public URL"))?;
-        let base = base.trim_end_matches('/');
-        let url = format!("{base}/{}", encode(&path));
-        if base.starts_with('/') {
-            require_registered_mount(store, &url)?;
-            return Ok(format!("{}{url}", Context::expect("storage::Disk::url()").origin()));
-        }
-        Ok(url)
+    #[track_caller]
+    pub fn url(&self, path: &str) -> impl Future<Output = crate::Result<String>> + Send {
+        crate::error::returned_here(async move {
+            let path = normalize(path, false)?;
+            let store = self.read_store(&path).await?;
+            if let Some(name) = store.fake_without_mount() {
+                return Ok(crate::url::to(&format!("{}/{}", encode_segment(name), encode(&path))));
+            }
+            let base = store
+                .public_url()?
+                .ok_or_else(|| error::unsupported("this disk has no public URL"))?;
+            let base = base.trim_end_matches('/');
+            let url = format!("{base}/{}", encode(&path));
+            if base.starts_with('/') {
+                require_registered_mount(store, &url)?;
+                return Ok(format!("{}{url}", Context::expect("storage::Disk::url()").origin()));
+            }
+            Ok(url)
+        })
     }
 
     /// Returns a URL that downloads a file until `expiration`, which is a time or a span from
@@ -203,10 +206,19 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn temporary_url(&self, path: &str, expiration: impl Into<Moment>) -> crate::Result<String> {
-        let path = normalize(path, false)?;
-        let store = self.read_store(&path).await?;
-        Ok(signed_request(store, &path, expiration.into().time(), false).await?.url)
+    #[track_caller]
+    pub fn temporary_url(
+        &self,
+        path: &str,
+        expiration: impl Into<Moment>,
+    ) -> impl Future<Output = crate::Result<String>> + Send {
+        let expiration = expiration.into().time();
+
+        crate::error::returned_here(async move {
+            let path = normalize(path, false)?;
+            let store = self.read_store(&path).await?;
+            Ok(signed_request(store, &path, expiration, false).await?.url)
+        })
     }
 
     /// Returns a signed request that uploads a file to `path` until `expiration`, which is a time
@@ -221,13 +233,18 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn temporary_upload_url(
+    #[track_caller]
+    pub fn temporary_upload_url(
         &self,
         path: &str,
         expiration: impl Into<Moment>,
-    ) -> crate::Result<SignedRequest> {
-        let path = normalize(path, false)?;
-        signed_request(self.write_store(), &path, expiration.into().time(), true).await
+    ) -> impl Future<Output = crate::Result<SignedRequest>> + Send {
+        let expiration = expiration.into().time();
+
+        crate::error::returned_here(async move {
+            let path = normalize(path, false)?;
+            signed_request(self.write_store(), &path, expiration, true).await
+        })
     }
 
     /// Returns a response that sends a file as a download, named after the last segment of its
@@ -238,6 +255,7 @@ impl Disk {
     ///
     /// Fails with [`InvalidPath`](super::InvalidPath) for an invalid path. A file that can't be
     /// read fails the response instead.
+    #[track_caller]
     pub fn download(&self, path: &str) -> crate::Result<FileResponse> {
         let mut response = self.response(path)?;
         response.attachment = true;
@@ -251,6 +269,7 @@ impl Disk {
     ///
     /// Fails with [`InvalidPath`](super::InvalidPath) for an invalid path. A file that can't be
     /// read fails the response instead.
+    #[track_caller]
     pub fn response(&self, path: &str) -> crate::Result<FileResponse> {
         let path = normalize(path, false)?;
         Ok(FileResponse {

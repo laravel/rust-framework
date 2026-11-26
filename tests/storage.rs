@@ -1021,3 +1021,61 @@ mod bucket_protocol {
         }
     }
 }
+
+#[laravel::test(app = crate::storage::application)]
+async fn errors_point_to_the_call_that_returned_them(_app: laravel::Application) {
+    let (_root, manager) = fixture();
+    let disk = manager.disk("primary").unwrap();
+    let through = manager.disk("through").unwrap();
+    disk.put("hello.txt", "hello").await.unwrap();
+    let at = |error: &laravel::Error| error.location().map(|location| (location.file(), location.line()));
+
+    let line = line!() + 1;
+    let error = disk.get("nope/missing.txt").await.unwrap_err();
+    assert!(error.is::<NotFound>());
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = disk.get("../../.env").await.unwrap_err();
+    assert!(error.is::<InvalidPath>());
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = through.get("nope/missing.txt").await.unwrap_err();
+    assert!(error.is::<NotFound>());
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = disk.get_with_limit("hello.txt", 2).await.unwrap_err();
+    assert!(error.is::<TooLarge>());
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = disk.json::<serde_json::Value>("hello.txt").await.unwrap_err();
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = disk.size("missing.txt").await.unwrap_err();
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = disk.copy("missing.txt", "copy.txt").await.unwrap_err();
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = disk.put("/absolute", "no").await.unwrap_err();
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = disk.download("../outside").unwrap_err();
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = manager.disk("unknown").unwrap_err();
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = laravel::storage::get("nope/missing.txt").await.unwrap_err();
+    assert!(error.is::<NotFound>());
+    assert_eq!(at(&error), Some((file!(), line)));
+}

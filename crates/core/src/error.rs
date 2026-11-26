@@ -281,8 +281,10 @@ impl Error {
     /// Returns where the error originated: the `?` that converted it, or the call to [`abort`] or
     /// [`Error::new`].
     ///
-    /// An error from a view that fails to render points to where the view was created, and an
-    /// error for a missing handler dependency points to the route's registration. Unlike a
+    /// An error that a framework call returns, such as reading a file from a disk or running a
+    /// process, points to that call, even when the call is async. An error from a view that fails
+    /// to render points to where the view was created, and an error for a missing handler
+    /// dependency points to the route's registration. Unlike a
     /// [backtrace](Self::backtrace), the location costs nothing to keep. An error from a
     /// handler's panic has no location, because the panic message already says where it happened.
     #[must_use]
@@ -343,6 +345,11 @@ pub trait ErrorInternals: Sized {
     #[must_use]
     fn without_location(self) -> Self;
 
+    /// Points the error at `location`, the application's call that returned it, and keeps the
+    /// error's backtrace for the debug page's application frame.
+    #[must_use]
+    fn returned_at(self, location: &'static Location<'static>) -> Self;
+
     /// Wraps `error` with `context` as its outer message (and in its cause chain) while keeping
     /// `E`'s type name.
     #[track_caller]
@@ -396,6 +403,12 @@ impl ErrorInternals for Error {
         let inner = Arc::make_mut(&mut self.0);
         inner.location = None;
         inner.trace = None;
+
+        self
+    }
+
+    fn returned_at(mut self, location: &'static Location<'static>) -> Self {
+        Arc::make_mut(&mut self.0).location = Some(location);
 
         self
     }
@@ -696,6 +709,19 @@ pub fn abort_unless(condition: bool, status: impl IntoStatusCode) -> Result<()> 
 #[track_caller]
 pub fn fail(message: impl Into<String>) -> Error {
     Error::msg(message)
+}
+
+/// Runs `future` and points its error at the call that created it.
+///
+/// An async framework API that can fail calls this from a `#[track_caller]` function that returns
+/// `impl Future`, so its error names the application's line rather than the framework code that
+/// built the error while the future ran.
+#[track_caller]
+pub fn returned_here<T>(future: impl Future<Output = Result<T>>) -> impl Future<Output = Result<T>> {
+    let caller = Location::caller();
+
+    // A combinator, not an `async` block, which would store `future` twice in debug builds...
+    futures_util::TryFutureExt::map_err(future, move |error| error.returned_at(caller))
 }
 
 /// Returns the status's reason phrase, as error pages show it, such as `Not Found`.

@@ -134,9 +134,12 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn read_stream(&self, path: &str) -> Result<ReadFile> {
-        let path = normalize(path, false)?;
-        self.read(&path).await
+    #[track_caller]
+    pub fn read_stream(&self, path: &str) -> impl Future<Output = Result<ReadFile>> + Send {
+        crate::error::returned_here(async move {
+            let path = normalize(path, false)?;
+            self.read(&path).await
+        })
     }
 
     fn read<'a>(&'a self, path: &'a str) -> futures_util::future::BoxFuture<'a, Result<ReadFile>> {
@@ -204,12 +207,13 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn write_stream<S, E>(&self, path: &str, stream: S) -> Result<()>
+    #[track_caller]
+    pub fn write_stream<S, E>(&self, path: &str, stream: S) -> impl Future<Output = Result<()>> + Send
     where
         S: Stream<Item = std::result::Result<Bytes, E>> + Send + 'static,
         E: Into<crate::Error> + 'static,
     {
-        self.write_boxed(path, Box::pin(stream.map_err(Into::into))).await
+        crate::error::returned_here(async move { self.write_boxed(path, Box::pin(stream.map_err(Into::into))).await })
     }
 
     /// Writes `contents` to `path`, replacing any file there.
@@ -222,10 +226,14 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn put(&self, path: &str, contents: impl Contents) -> Result<()> {
+    #[track_caller]
+    pub fn put(&self, path: &str, contents: impl Contents) -> impl Future<Output = Result<()>> + Send {
         let contents = contents.into_bytes();
-        self.write_boxed(path, Box::pin(futures_util::stream::once(async { Ok(contents) })))
-            .await
+
+        crate::error::returned_here(async move {
+            self.write_boxed(path, Box::pin(futures_util::stream::once(async { Ok(contents) })))
+                .await
+        })
     }
 
     /// Stores an upload in `directory` under a random 40-character name, and returns its path. The
@@ -246,13 +254,20 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn put_file(&self, directory: &str, file: &crate::http::UploadedFile) -> Result<String> {
-        let mut name = crate::str::random(40);
-        if let Some(extension) = file.extension() {
-            name.push('.');
-            name.push_str(extension);
-        }
-        self.put_file_as(directory, file, &name).await
+    #[track_caller]
+    pub fn put_file(
+        &self,
+        directory: &str,
+        file: &crate::http::UploadedFile,
+    ) -> impl Future<Output = Result<String>> + Send {
+        crate::error::returned_here(async move {
+            let mut name = crate::str::random(40);
+            if let Some(extension) = file.extension() {
+                name.push('.');
+                name.push_str(extension);
+            }
+            self.put_file_as(directory, file, &name).await
+        })
     }
 
     /// Stores an upload as `directory/name`, and returns its path.
@@ -265,18 +280,26 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn put_file_as(&self, directory: &str, file: &crate::http::UploadedFile, name: &str) -> Result<String> {
-        let directory = normalize(directory, true)?;
-        let name = normalize(name, false)?;
-        let path = if directory.is_empty() {
-            name
-        } else {
-            format!("{directory}/{name}")
-        };
-        let source = tokio::fs::File::open(file.path()).await?;
-        self.write_boxed(&path, super::local::stream_file(source.into_std().await))
-            .await?;
-        Ok(path)
+    #[track_caller]
+    pub fn put_file_as(
+        &self,
+        directory: &str,
+        file: &crate::http::UploadedFile,
+        name: &str,
+    ) -> impl Future<Output = Result<String>> + Send {
+        crate::error::returned_here(async move {
+            let directory = normalize(directory, true)?;
+            let name = normalize(name, false)?;
+            let path = if directory.is_empty() {
+                name
+            } else {
+                format!("{directory}/{name}")
+            };
+            let source = tokio::fs::File::open(file.path()).await?;
+            self.write_boxed(&path, super::local::stream_file(source.into_std().await))
+                .await?;
+            Ok(path)
+        })
     }
 
     /// Reads a file of up to 8 MiB into memory. For larger files, use
@@ -291,8 +314,9 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn get(&self, path: &str) -> Result<Bytes> {
-        self.get_with_limit(path, 8 * 1024 * 1024).await
+    #[track_caller]
+    pub fn get(&self, path: &str) -> impl Future<Output = Result<Bytes>> + Send {
+        crate::error::returned_here(async move { self.get_with_limit(path, 8 * 1024 * 1024).await })
     }
 
     /// Reads a file of up to `limit` bytes into memory. The limit also applies to the bytes
@@ -307,20 +331,23 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn get_with_limit(&self, path: &str, limit: u64) -> Result<Bytes> {
-        let mut read = self.read_stream(path).await?;
-        if read.metadata.size > limit {
-            return Err(error::too_large(limit));
-        }
-        let mut bytes = BytesMut::new();
-        while let Some(chunk) = read.stream.next().await {
-            let chunk = chunk?;
-            if (bytes.len() as u64).saturating_add(chunk.len() as u64) > limit {
+    #[track_caller]
+    pub fn get_with_limit(&self, path: &str, limit: u64) -> impl Future<Output = Result<Bytes>> + Send {
+        crate::error::returned_here(async move {
+            let mut read = self.read_stream(path).await?;
+            if read.metadata.size > limit {
                 return Err(error::too_large(limit));
             }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes.freeze())
+            let mut bytes = BytesMut::new();
+            while let Some(chunk) = read.stream.next().await {
+                let chunk = chunk?;
+                if (bytes.len() as u64).saturating_add(chunk.len() as u64) > limit {
+                    return Err(error::too_large(limit));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(bytes.freeze())
+        })
     }
 
     /// Reads a JSON file of up to 8 MiB as a `T`.
@@ -332,8 +359,9 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
-        Ok(serde_json::from_slice(&self.get(path).await?)?)
+    #[track_caller]
+    pub fn json<T: serde::de::DeserializeOwned>(&self, path: &str) -> impl Future<Output = Result<T>> + Send {
+        crate::error::returned_here(async move { Ok(serde_json::from_slice(&self.get(path).await?)?) })
     }
 
     /// Returns a file's size, MIME type, and modification time. A read-through disk reads them
@@ -348,9 +376,12 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn metadata(&self, path: &str) -> Result<Metadata> {
-        let path = normalize(path, false)?;
-        self.read_store(&path).await?.metadata(&path).await
+    #[track_caller]
+    pub fn metadata(&self, path: &str) -> impl Future<Output = Result<Metadata>> + Send {
+        crate::error::returned_here(async move {
+            let path = normalize(path, false)?;
+            self.read_store(&path).await?.metadata(&path).await
+        })
     }
 
     /// Whether a file exists. A read-through disk checks its primary, then its fallback.
@@ -363,12 +394,15 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn exists(&self, path: &str) -> Result<bool> {
-        match self.metadata(path).await {
-            Ok(_) => Ok(true),
-            Err(e) if e.is::<super::NotFound>() => Ok(false),
-            Err(e) => Err(e),
-        }
+    #[track_caller]
+    pub fn exists(&self, path: &str) -> impl Future<Output = Result<bool>> + Send {
+        crate::error::returned_here(async move {
+            match self.metadata(path).await {
+                Ok(_) => Ok(true),
+                Err(e) if e.is::<super::NotFound>() => Ok(false),
+                Err(e) => Err(e),
+            }
+        })
     }
 
     /// Whether a file is missing. See [`exists`](Self::exists).
@@ -380,8 +414,9 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn missing(&self, path: &str) -> Result<bool> {
-        Ok(!self.exists(path).await?)
+    #[track_caller]
+    pub fn missing(&self, path: &str) -> impl Future<Output = Result<bool>> + Send {
+        crate::error::returned_here(async move { Ok(!self.exists(path).await?) })
     }
     /// Returns a file's size in bytes, from [`metadata`](Self::metadata).
     ///
@@ -392,8 +427,9 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn size(&self, path: &str) -> Result<u64> {
-        Ok(self.metadata(path).await?.size)
+    #[track_caller]
+    pub fn size(&self, path: &str) -> impl Future<Output = Result<u64>> + Send {
+        crate::error::returned_here(async move { Ok(self.metadata(path).await?.size) })
     }
     /// Returns a file's modification time, or `None` when the disk doesn't report it, from
     /// [`metadata`](Self::metadata).
@@ -405,8 +441,9 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn last_modified(&self, path: &str) -> Result<Option<SystemTime>> {
-        Ok(self.metadata(path).await?.last_modified)
+    #[track_caller]
+    pub fn last_modified(&self, path: &str) -> impl Future<Output = Result<Option<SystemTime>>> + Send {
+        crate::error::returned_here(async move { Ok(self.metadata(path).await?.last_modified) })
     }
     /// Returns a file's MIME type, or `None` when the disk doesn't know it, from
     /// [`metadata`](Self::metadata).
@@ -418,8 +455,9 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn mime_type(&self, path: &str) -> Result<Option<String>> {
-        Ok(self.metadata(path).await?.content_type)
+    #[track_caller]
+    pub fn mime_type(&self, path: &str) -> impl Future<Output = Result<Option<String>>> + Send {
+        crate::error::returned_here(async move { Ok(self.metadata(path).await?.content_type) })
     }
 
     /// Deletes a file. Deleting a missing file succeeds. A read-through disk deletes the file from
@@ -433,9 +471,12 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn delete(&self, path: &str) -> Result<()> {
-        let path = normalize(path, false)?;
-        self.delete_inner(&path).await
+    #[track_caller]
+    pub fn delete(&self, path: &str) -> impl Future<Output = Result<()>> + Send {
+        crate::error::returned_here(async move {
+            let path = normalize(path, false)?;
+            self.delete_inner(&path).await
+        })
     }
     fn delete_inner<'a>(&'a self, path: &'a str) -> futures_util::future::BoxFuture<'a, Result<()>> {
         Box::pin(async move {
@@ -462,16 +503,19 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn copy(&self, path: &str, destination: &str) -> Result<()> {
-        if let Backend::ReadThrough { primary, fallback, .. } = &*self.0 {
-            if primary.exists(path).await? {
-                Box::pin(primary.copy(path, destination)).await
+    #[track_caller]
+    pub fn copy(&self, path: &str, destination: &str) -> impl Future<Output = Result<()>> + Send {
+        crate::error::returned_here(async move {
+            if let Backend::ReadThrough { primary, fallback, .. } = &*self.0 {
+                if primary.exists(path).await? {
+                    Box::pin(primary.copy(path, destination)).await
+                } else {
+                    fallback.copy_to_disk_as(primary, path, destination).await
+                }
             } else {
-                fallback.copy_to_disk_as(primary, path, destination).await
+                self.copy_to_disk_as(self, path, destination).await
             }
-        } else {
-            self.copy_to_disk_as(self, path, destination).await
-        }
+        })
     }
     /// Moves a file to `destination` on this disk, replacing any file there. A local disk renames
     /// the file. Other disks copy the file and then delete the original.
@@ -484,28 +528,31 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn move_to(&self, path: &str, destination: &str) -> Result<()> {
-        if let Backend::ReadThrough { primary, fallback, .. } = &*self.0 {
-            let path = normalize(path, false)?;
-            let destination = normalize(destination, false)?;
-            if self
-                .deletes_destination(&path, primary.write_store(), &destination)
-                .await?
-            {
-                return Err(error::invalid_path(&destination, "can't move a file onto itself"));
-            }
-            if primary.exists(&path).await? {
-                Box::pin(primary.move_to(&path, &destination)).await?;
+    #[track_caller]
+    pub fn move_to(&self, path: &str, destination: &str) -> impl Future<Output = Result<()>> + Send {
+        crate::error::returned_here(async move {
+            if let Backend::ReadThrough { primary, fallback, .. } = &*self.0 {
+                let path = normalize(path, false)?;
+                let destination = normalize(destination, false)?;
+                if self
+                    .deletes_destination(&path, primary.write_store(), &destination)
+                    .await?
+                {
+                    return Err(error::invalid_path(&destination, "can't move a file onto itself"));
+                }
+                if primary.exists(&path).await? {
+                    Box::pin(primary.move_to(&path, &destination)).await?;
+                } else {
+                    fallback.copy_to_disk_as(primary, &path, &destination).await?;
+                }
+                if fallback.exists(&path).await? {
+                    fallback.delete(&path).await?;
+                }
+                Ok(())
             } else {
-                fallback.copy_to_disk_as(primary, &path, &destination).await?;
+                self.move_to_disk_as(self, path, destination).await
             }
-            if fallback.exists(&path).await? {
-                fallback.delete(&path).await?;
-            }
-            Ok(())
-        } else {
-            self.move_to_disk_as(self, path, destination).await
-        }
+        })
     }
     /// Copies a file to the same path on another disk, such as another S3 bucket. Use
     /// [`copy_to_disk_as`](Self::copy_to_disk_as) to store the file at a different path.
@@ -526,8 +573,9 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn copy_to_disk(&self, destination: &Disk, path: &str) -> Result<()> {
-        self.copy_to_disk_as(destination, path, path).await
+    #[track_caller]
+    pub fn copy_to_disk(&self, destination: &Disk, path: &str) -> impl Future<Output = Result<()>> + Send {
+        crate::error::returned_here(async move { self.copy_to_disk_as(destination, path, path).await })
     }
     /// Copies a file to `destination_path` on another disk. Between S3 disks, S3 copies the object
     /// itself when it can. Other transfers stream the bytes from one disk to the other.
@@ -541,8 +589,14 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn copy_to_disk_as(&self, destination: &Disk, path: &str, destination_path: &str) -> Result<()> {
-        self.transfer(destination, path, destination_path, false).await
+    #[track_caller]
+    pub fn copy_to_disk_as(
+        &self,
+        destination: &Disk,
+        path: &str,
+        destination_path: &str,
+    ) -> impl Future<Output = Result<()>> + Send {
+        crate::error::returned_here(async move { self.transfer(destination, path, destination_path, false).await })
     }
     /// Moves a file to the same path on another disk, then deletes the original. Use
     /// [`move_to_disk_as`](Self::move_to_disk_as) to store the file at a different path. Another
@@ -555,8 +609,9 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn move_to_disk(&self, destination: &Disk, path: &str) -> Result<()> {
-        self.move_to_disk_as(destination, path, path).await
+    #[track_caller]
+    pub fn move_to_disk(&self, destination: &Disk, path: &str) -> impl Future<Output = Result<()>> + Send {
+        crate::error::returned_here(async move { self.move_to_disk_as(destination, path, path).await })
     }
     /// Moves a file to `destination_path` on another disk, then deletes the original. A move
     /// within one local root renames the file. Between S3 disks, S3 copies the object itself when
@@ -571,8 +626,14 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn move_to_disk_as(&self, destination: &Disk, path: &str, destination_path: &str) -> Result<()> {
-        self.transfer(destination, path, destination_path, true).await
+    #[track_caller]
+    pub fn move_to_disk_as(
+        &self,
+        destination: &Disk,
+        path: &str,
+        destination_path: &str,
+    ) -> impl Future<Output = Result<()>> + Send {
+        crate::error::returned_here(async move { self.transfer(destination, path, destination_path, true).await })
     }
     async fn transfer(&self, destination: &Disk, path: &str, destination_path: &str, delete: bool) -> Result<()> {
         let path = normalize(path, false)?;
@@ -628,27 +689,32 @@ impl Disk {
     /// Lists the files directly in the directory at `path`, relative to the disk's root. An empty
     /// `path` lists the root. A read-through disk lists its primary. For an invalid path, the
     /// stream yields an error.
+    #[track_caller]
     pub fn files(&self, path: &str) -> EntryStream {
         self.list(path, false, false)
     }
     /// Lists the files in the directory at `path` and its subdirectories, relative to the disk's
     /// root. An empty `path` lists the root. A read-through disk lists its primary. For an invalid
     /// path, the stream yields an error.
+    #[track_caller]
     pub fn all_files(&self, path: &str) -> EntryStream {
         self.list(path, true, false)
     }
     /// Lists the directories directly in the directory at `path`, relative to the disk's root. An
     /// empty `path` lists the root. A read-through disk lists its primary. For an invalid path,
     /// the stream yields an error.
+    #[track_caller]
     pub fn directories(&self, path: &str) -> EntryStream {
         self.list(path, false, true)
     }
     /// Lists the directories in the directory at `path` and its subdirectories, relative to the
     /// disk's root. An empty `path` lists the root. A read-through disk lists its primary. For an
     /// invalid path, the stream yields an error.
+    #[track_caller]
     pub fn all_directories(&self, path: &str) -> EntryStream {
         self.list(path, true, true)
     }
+    #[track_caller]
     fn list(&self, path: &str, recursive: bool, directories: bool) -> EntryStream {
         let path = match normalize(path, true) {
             Ok(path) => path,
@@ -674,23 +740,26 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn make_directory(&self, path: &str) -> Result<()> {
-        let path = normalize(path, false)?;
-        match self.write_store() {
-            Store::Local(local) => local
-                .make_directory(&path)
-                .await
-                .map_err(|error| local.failed("create", &path, error)),
-            #[cfg(feature = "s3")]
-            Store::S3(s3) => s3
-                .make_directory(&path)
-                .await
-                .map_err(|error| s3.failed("create", &path, error)),
-            Store::LaravelCloud(cloud) => cloud
-                .make_directory(&path)
-                .await
-                .map_err(|error| cloud.failed("create", &path, error)),
-        }
+    #[track_caller]
+    pub fn make_directory(&self, path: &str) -> impl Future<Output = Result<()>> + Send {
+        crate::error::returned_here(async move {
+            let path = normalize(path, false)?;
+            match self.write_store() {
+                Store::Local(local) => local
+                    .make_directory(&path)
+                    .await
+                    .map_err(|error| local.failed("create", &path, error)),
+                #[cfg(feature = "s3")]
+                Store::S3(s3) => s3
+                    .make_directory(&path)
+                    .await
+                    .map_err(|error| s3.failed("create", &path, error)),
+                Store::LaravelCloud(cloud) => cloud
+                    .make_directory(&path)
+                    .await
+                    .map_err(|error| cloud.failed("create", &path, error)),
+            }
+        })
     }
     /// Whether a directory exists. A read-through disk checks its primary, then its fallback.
     ///
@@ -702,18 +771,19 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn directory_exists(&self, path: &str) -> Result<bool> {
-        let path = normalize(path, false)?;
-        match &*self.0 {
-            Backend::Store(Store::Local(local)) => local.directory_exists(&path).await,
-            #[cfg(feature = "s3")]
-            Backend::Store(Store::S3(s3)) => s3.directory_exists(&path).await,
-            Backend::Store(Store::LaravelCloud(cloud)) => cloud.directory_exists(&path).await,
-            Backend::ReadThrough { primary, fallback, .. } => {
-                Ok(Box::pin(primary.directory_exists(&path)).await?
-                    || Box::pin(fallback.directory_exists(&path)).await?)
+    #[track_caller]
+    pub fn directory_exists(&self, path: &str) -> impl Future<Output = Result<bool>> + Send {
+        crate::error::returned_here(async move {
+            let path = normalize(path, false)?;
+            match &*self.0 {
+                Backend::Store(Store::Local(local)) => local.directory_exists(&path).await,
+                #[cfg(feature = "s3")]
+                Backend::Store(Store::S3(s3)) => s3.directory_exists(&path).await,
+                Backend::Store(Store::LaravelCloud(cloud)) => cloud.directory_exists(&path).await,
+                Backend::ReadThrough { primary, fallback, .. } => Ok(Box::pin(primary.directory_exists(&path)).await?
+                    || Box::pin(fallback.directory_exists(&path)).await?),
             }
-        }
+        })
     }
 
     /// Deletes a directory and everything in it. A read-through disk deletes the directory from
@@ -727,29 +797,32 @@ impl Disk {
     /// # Panics
     ///
     /// On a local disk, panics outside an application context.
-    pub async fn delete_directory(&self, path: &str) -> Result<()> {
-        let path = normalize(path, false)?;
-        match &*self.0 {
-            Backend::Store(Store::Local(local)) => local
-                .delete_directory(&path)
-                .await
-                .map_err(|error| local.failed("delete", &path, error)),
-            #[cfg(feature = "s3")]
-            Backend::Store(Store::S3(s3)) => s3
-                .delete_directory(&path)
-                .await
-                .map_err(|error| s3.failed("delete", &path, error)),
-            Backend::Store(Store::LaravelCloud(cloud)) => cloud
-                .delete_directory(&path)
-                .await
-                .map_err(|error| cloud.failed("delete", &path, error)),
-            Backend::ReadThrough { primary, fallback, .. } => {
-                if fallback.directory_exists(&path).await? {
-                    Box::pin(fallback.delete_directory(&path)).await?;
+    #[track_caller]
+    pub fn delete_directory(&self, path: &str) -> impl Future<Output = Result<()>> + Send {
+        crate::error::returned_here(async move {
+            let path = normalize(path, false)?;
+            match &*self.0 {
+                Backend::Store(Store::Local(local)) => local
+                    .delete_directory(&path)
+                    .await
+                    .map_err(|error| local.failed("delete", &path, error)),
+                #[cfg(feature = "s3")]
+                Backend::Store(Store::S3(s3)) => s3
+                    .delete_directory(&path)
+                    .await
+                    .map_err(|error| s3.failed("delete", &path, error)),
+                Backend::Store(Store::LaravelCloud(cloud)) => cloud
+                    .delete_directory(&path)
+                    .await
+                    .map_err(|error| cloud.failed("delete", &path, error)),
+                Backend::ReadThrough { primary, fallback, .. } => {
+                    if fallback.directory_exists(&path).await? {
+                        Box::pin(fallback.delete_directory(&path)).await?;
+                    }
+                    Box::pin(primary.delete_directory(&path)).await
                 }
-                Box::pin(primary.delete_directory(&path)).await
             }
-        }
+        })
     }
 
     pub(crate) fn write_store(&self) -> &Store {
@@ -921,6 +994,7 @@ impl Store {
 /// The name prefix of a local write's temporary file, which paths can't use.
 pub(super) const TEMPORARY_PREFIX: &str = ".laravel-storage-";
 
+#[track_caller]
 pub(crate) fn normalize(path: &str, allow_empty: bool) -> Result<String> {
     if path.starts_with('/') || path.contains('\\') || path.chars().any(char::is_control) {
         return Err(error::invalid_path(
