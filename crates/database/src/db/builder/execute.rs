@@ -1,6 +1,7 @@
 //! The methods that run a query, which read rows, compute aggregates, stream results, and write
 //! rows.
 
+use std::collections::HashSet;
 use std::panic::Location;
 use std::sync::Arc;
 
@@ -10,7 +11,8 @@ use futures_util::stream::BoxStream;
 
 use super::compile::{Conflict, Returning, Sql, Statement, compile};
 use super::expr::{
-    Aggregate, Direction, Expr, ExprKind, IntoColumn, IntoExpr, Order, Selection, Source, SourceKind, Values, col,
+    Aggregate, ColumnName, ColumnRef, Direction, Expr, ExprKind, IntoColumn, IntoExpr, Order, Selection, Source,
+    SourceKind, Values, col,
 };
 use super::{Builder, Select};
 use crate::Result;
@@ -35,13 +37,71 @@ pub struct RecordNotFound;
 pub struct MultipleRecordsFound;
 
 /// A query's connection and the application's call site, captured before the first `.await`.
-struct Execution {
+pub(super) struct Execution {
     connection: AnyConnection,
     location: &'static Location<'static>,
     use_write_connection: bool,
 }
 
 impl Execution {
+    /// Expand stars in place in the select list, keeping the source and order of each column.
+    /// Preparing `source.*` asks the driver for its names without executing the select.
+    pub(super) async fn expanded_columns(&self, select: &Select) -> Result<Vec<Selection>> {
+        let mut probe = Select::new(select.from.clone());
+        probe.joins.clone_from(&select.joins);
+        let mut expanded = Vec::new();
+        let implicit = [Selection::from("*")];
+        let columns = if select.columns.is_empty() {
+            &implicit[..]
+        } else {
+            &select.columns
+        };
+        for item in columns {
+            let ExprKind::Column(ColumnRef {
+                qualifiers,
+                name: ColumnName::Star,
+            }) = &item.expr.0
+            else {
+                expanded.push(item.clone());
+                continue;
+            };
+            let sources = if qualifiers.is_empty() {
+                std::iter::once(&select.from)
+                    .chain(select.joins.iter().map(|join| &join.source))
+                    .map(|source| {
+                        source
+                            .qualifier()
+                            .map(|name| name.split('.').map(str::to_owned).collect())
+                            .ok_or_else(|| {
+                                crate::error::fail(
+                                    "can't expand `*` from a raw source; select its qualified columns instead",
+                                )
+                                .at(self.location)
+                            })
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            } else {
+                vec![qualifiers.clone()]
+            };
+            for qualifiers in sources {
+                let column = |name| {
+                    Expr(ExprKind::Column(ColumnRef {
+                        qualifiers: qualifiers.clone(),
+                        name,
+                    }))
+                };
+                probe.columns = vec![column(ColumnName::Star).into()];
+                let names = self.query(Statement::Select(&probe)).column_names().await?;
+                expanded.extend(
+                    names
+                        .into_iter()
+                        .map(|name| Selection::from(column(ColumnName::Named(name)))),
+                );
+            }
+        }
+        Ok(expanded)
+    }
+
     fn query(&self, statement: Statement<'_>) -> AnyQuery<'static> {
         let sql = match compile(self.connection.driver(), statement) {
             Ok(sql) => sql,
@@ -266,8 +326,8 @@ impl<M> Builder<M> {
     /// Fails when the query's connection can't be resolved or when the query fails.
     #[track_caller]
     pub fn count(&self) -> impl Future<Output = Result<u64>> + use<M> {
-        let query = self.prepare(Statement::Select(&self.aggregate(Aggregate::Count, col("*"))));
-        async move { Ok(query.scalar::<u64>().await?.unwrap_or(0)) }
+        let query = self.aggregate(Aggregate::Count, col("*"));
+        async move { Ok(query.await?.scalar::<u64>().await?.unwrap_or(0)) }
     }
 
     /// Return the smallest value of a column, or `None` when no row matches.
@@ -336,20 +396,16 @@ impl<M> Builder<M> {
         aggregate: Aggregate,
         expr: Expr,
     ) -> BoxFuture<'static, Result<Option<T>>> {
-        let query = if self.select.group_by.is_empty() {
-            self.prepare(Statement::Select(&self.aggregate(aggregate, expr)))
-        } else {
-            self.failed(format!(
+        if !self.select.group_by.is_empty() {
+            let error = crate::error::fail(format!(
                 "`{}` can't aggregate a grouped query; select the aggregate and `get` each group instead",
                 aggregate.name()
             ))
-        };
-        Box::pin(async move { Ok(query.scalar::<Option<T>>().await?.flatten()) })
-    }
-
-    #[track_caller]
-    fn failed(&self, message: String) -> AnyQuery<'static> {
-        AnyQuery::Failed(crate::error::fail(message).at(Location::caller()))
+            .at(self.call_site());
+            return Box::pin(async move { Err(error) });
+        }
+        let query = self.aggregate(aggregate, expr);
+        Box::pin(async move { Ok(query.await?.scalar::<Option<T>>().await?.flatten()) })
     }
 }
 
@@ -971,7 +1027,7 @@ impl<M> Builder<M> {
 
     /// Resolve the connection now, so the default connection and scoped overrides at the call site apply.
     #[track_caller]
-    fn execution(&self) -> Result<Execution> {
+    pub(super) fn execution(&self) -> Result<Execution> {
         Ok(Execution {
             connection: self.on.connection()?,
             location: self.call_site(),
@@ -996,61 +1052,162 @@ impl<M> Builder<M> {
 
     /// Select one aggregate. Distinct rows, groups, `having`, limits, and offsets change
     /// which rows the aggregate sees, so those queries become a derived table.
-    fn aggregate(&self, aggregate: Aggregate, mut expr: Expr) -> Select {
-        let query = &self.select;
-        let derived = query.distinct
-            || !query.group_by.is_empty()
-            || !query.having.is_empty()
-            || query.limit.is_some()
-            || query.offset.is_some();
-        // A union's rows are named after its first query's table, so another query's tables are gone...
-        let union = matches!(query.from.0, SourceKind::Union { .. }) && query.joins.is_empty();
-        if derived || union {
-            unqualify(&mut expr);
-        }
-        let selection = Expr(ExprKind::Aggregate(aggregate, Box::new(expr))).alias("aggregate");
-        if derived {
-            let mut inner = query.clone();
-            // A model query returns its table's columns, so distinct rows are distinct models...
-            if query.distinct
-                && let Some(table) = self.model_table
+    #[track_caller]
+    fn aggregate(
+        &self,
+        aggregate: Aggregate,
+        mut expr: Expr,
+    ) -> impl Future<Output = Result<AnyQuery<'static>>> + 'static + use<M> {
+        let mut query = self.select.clone();
+        let execution = self.execution();
+        let model_table = self.model_table;
+        async move {
+            let execution = execution?;
+            let derived = query.distinct
+                || !query.group_by.is_empty()
+                || !query.having.is_empty()
+                || query.limit.is_some()
+                || query.offset.is_some();
+            if let SourceKind::Union { queries, .. } = &mut query.from.0
+                && let Some((first, rest)) = queries.split_first_mut()
             {
-                inner.columns.insert(0, col(format!("{table}.*")).into());
+                for member in std::iter::once(&mut *first).chain(rest.iter_mut()) {
+                    if has_wildcard(member) && (!member.joins.is_empty() || member.from.qualifier().is_some()) {
+                        Arc::make_mut(member).columns = execution.expanded_columns(member).await?;
+                    }
+                }
+                unique_output_names(&mut Arc::make_mut(first).columns);
+                if query.joins.is_empty() {
+                    let source = super::union_alias(std::slice::from_ref(first));
+                    let resolve = |column: &mut ColumnRef| {
+                        if column.qualifiers.is_empty() {
+                            return;
+                        }
+                        let position = std::iter::once(&*first)
+                            .chain(rest.iter())
+                            .find_map(|member| selected_column(&member.columns, column));
+                        if let Some(name) = position.and_then(|index| first.columns.get(index)?.output_name()) {
+                            column.name = ColumnName::Named(name.to_owned());
+                            column.qualifiers = vec![source.to_owned()];
+                        }
+                    };
+                    map_columns(&mut expr, &resolve);
+                    for item in &mut query.columns {
+                        let name = item.output_name().map(str::to_owned);
+                        map_columns(&mut item.expr, &resolve);
+                        if item.output_name() != name.as_deref() {
+                            item.alias = name;
+                        }
+                    }
+                    for order in &mut query.order_by {
+                        map_columns(&mut order.expr, &resolve);
+                    }
+                }
             }
-            if inner.columns.is_empty() {
-                inner.columns = inner.group_by.iter().cloned().map(Selection::from).collect();
+            if derived {
+                // A model query returns its table's columns, so distinct rows are distinct models...
+                if query.distinct
+                    && query.group_by.is_empty()
+                    && let Some(table) = model_table
+                {
+                    query.columns.insert(0, col(format!("{table}.*")).into());
+                }
+                if query.columns.is_empty() && (!query.distinct || !query.group_by.is_empty()) {
+                    // Each group already contributes one row. Repeating a bound grouping expression
+                    // in the select list would give PostgreSQL two different parameters.
+                    query.distinct = false;
+                    let value = if matches!(aggregate, Aggregate::Count) {
+                        Expr(ExprKind::Null)
+                    } else {
+                        expr.clone()
+                    };
+                    query.columns.push(value.alias("aggregate_value"));
+                    if !matches!(aggregate, Aggregate::Count) {
+                        expr = col("aggregate_value");
+                    }
+                } else {
+                    if has_wildcard(&query) && (!query.joins.is_empty() || query.columns.len() > 1) {
+                        query.columns = execution.expanded_columns(&query).await?;
+                    }
+                    unique_output_names(&mut query.columns);
+                    map_columns(&mut expr, &|column| resolve_output(&query, column));
+                }
+                if query.limit.is_none() && query.offset.is_none() {
+                    query.order_by.clear();
+                }
+                query.lock = None;
+                query = Select::new(Source(SourceKind::Subquery {
+                    query: Arc::new(query),
+                    alias: "aggregate_table".into(),
+                }));
             }
-            if inner.limit.is_none() && inner.offset.is_none() {
-                inner.order_by.clear();
-            }
-            inner.lock = None;
-            let mut outer = Select::new(Source(SourceKind::Subquery {
-                query: Arc::new(inner),
-                alias: "aggregate_table".into(),
-            }));
-            outer.columns = vec![selection];
-            return outer;
+            query.columns = vec![Expr(ExprKind::Aggregate(aggregate, Box::new(expr))).alias("aggregate")];
+            query.order_by.clear();
+            query.lock = None;
+            Ok(execution.query(Statement::Select(&query)))
         }
-        let mut query = query.clone();
-        query.columns = vec![selection];
-        query.order_by.clear();
-        query.lock = None;
-        query
     }
 }
 
-/// Drop the tables from the columns of an aggregated expression, because a derived table's columns
-/// have no table: `scores.points` is `points` there. A subquery keeps its columns, which may name
-/// its own tables.
-fn unqualify(expr: &mut Expr) {
-    match &mut expr.0 {
-        ExprKind::Column(column) => column.qualifiers.clear(),
-        ExprKind::Json(path) => path.column.qualifiers.clear(),
-        ExprKind::Binary(left, _, right) => {
-            unqualify(left);
-            unqualify(right);
+fn has_wildcard(query: &Select) -> bool {
+    query.columns.is_empty()
+        || query
+            .columns
+            .iter()
+            .any(|item| matches!(&item.expr.0, ExprKind::Column(column) if column.named().is_none()))
+}
+
+fn selected_column(columns: &[Selection], column: &ColumnRef) -> Option<usize> {
+    let name = column.named()?;
+    if column.qualifiers.is_empty() {
+        return columns.iter().position(|item| item.output_name() == Some(name));
+    }
+    columns.iter().position(|item| match &item.expr.0 {
+        ExprKind::Column(source) => source == column || (source.qualifiers.is_empty() && source.name == column.name),
+        _ => false,
+    })
+}
+
+fn resolve_output(query: &Select, column: &mut ColumnRef) {
+    if let Some(name) = selected_column(&query.columns, column).and_then(|i| query.columns[i].output_name()) {
+        column.name = ColumnName::Named(name.to_owned());
+        column.qualifiers.clear();
+    } else if has_wildcard(query) {
+        // Multi-source wildcards have already been expanded; this row has only one source.
+        column.qualifiers.clear();
+    }
+}
+
+/// MySQL requires distinct column names on a derived table, even for count(*).
+fn unique_output_names(columns: &mut [Selection]) {
+    let reserved: HashSet<_> = columns
+        .iter()
+        .filter_map(Selection::output_name)
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let mut aliases = (0u64..)
+        .map(|n| format!("laravel_aggregate_{n}"))
+        .filter(|name| !reserved.contains(name));
+    let mut seen = HashSet::new();
+    for item in columns {
+        if let Some(name) = item.output_name()
+            && !seen.insert(name.to_ascii_lowercase())
+        {
+            item.alias = aliases.next();
         }
-        ExprKind::Function(_, inner) | ExprKind::JsonLength(inner) => unqualify(inner),
+    }
+}
+
+/// Resolve columns at this select level; a scalar subquery keeps its own table names.
+fn map_columns(expr: &mut Expr, map: &impl Fn(&mut ColumnRef)) {
+    match &mut expr.0 {
+        ExprKind::Column(column) => map(column),
+        ExprKind::Json(path) => map(&mut path.column),
+        ExprKind::Binary(left, _, right) | ExprKind::CosineDistance(left, right) => {
+            map_columns(left, map);
+            map_columns(right, map);
+        }
+        ExprKind::Function(_, inner) | ExprKind::JsonLength(inner) => map_columns(inner, map),
         _ => {}
     }
 }
