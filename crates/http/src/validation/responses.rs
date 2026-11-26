@@ -12,7 +12,9 @@ impl Redirect {
     /// Flashes validation messages to the session for the next page, where views and Inertia pages
     /// read them as `errors`. Like [`with`](Self::with), it requires a session.
     ///
-    /// The messages are stored under the name of their [form](InvalidInput::for_form). Calling
+    /// The messages are stored under the name of their [form](InvalidInput::for_form). Errors without
+    /// a form name belong to the form of the type the request validated, such as `login` for a
+    /// handler that took a `Valid<Login>` with `#[validate(form = "login")]`. Calling
     /// this for two different forms flashes both sets of errors. Calling it again for the same form
     /// replaces that form's earlier errors.
     pub fn with_errors(mut self, errors: impl Borrow<InvalidInput>) -> Self {
@@ -20,10 +22,10 @@ impl Redirect {
         let messages = serde_json::json!(errors.errors());
 
         if let Some((_, Value::Object(forms))) = self.flash.0.iter_mut().find(|(key, _)| key == "errors") {
-            forms.insert(errors.form().to_owned(), messages);
+            forms.insert(errors.page_form().to_owned(), messages);
             return self;
         }
-        self.with("errors", serde_json::json!({ errors.form(): messages }))
+        self.with("errors", serde_json::json!({ errors.page_form(): messages }))
     }
 }
 
@@ -32,8 +34,8 @@ impl View {
     /// flashed. Every view has an `errors` map, which is empty when there are no messages, so a
     /// template can always look up a field's messages.
     ///
-    /// Messages for a named [form](crate::validation::InvalidInput::for_form) go in `form_errors`
-    /// instead, under the form's name. Templates read them with `error("email", form="login")`.
+    /// Messages for a named [form](crate::validation::InvalidInput::for_form), or for the form of the
+    /// type the request validated, go in `form_errors` instead, under the form's name. Templates read them with `error("email", form="login")`.
     ///
     /// ```no_run
     /// # use laravel::http::StatusCode;
@@ -52,11 +54,12 @@ impl View {
     /// ```
     pub fn with_errors(mut self, errors: impl Borrow<InvalidInput>) -> Self {
         let errors = errors.borrow();
-        if errors.form() == "default" {
+        let form = errors.page_form();
+        if form == "default" {
             self.data.insert("errors", errors.errors());
         }
         self.data
-            .insert("form_errors", serde_json::json!({ errors.form(): errors.errors() }));
+            .insert("form_errors", serde_json::json!({ form: errors.errors() }));
         self
     }
 }

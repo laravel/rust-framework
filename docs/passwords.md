@@ -110,7 +110,7 @@ pub struct ResetPassword {
     token: String,
     #[validate(required, email)]
     email: String,
-    #[validate(required, min_length = 8, confirmed)]
+    #[validate(required, password, confirmed)]
     password: Password,
 }
 

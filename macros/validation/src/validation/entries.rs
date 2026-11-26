@@ -282,6 +282,14 @@ pub(super) const DECODING_MESSAGES: [&str; 10] = [
     "max_bytes",
 ];
 
+/// The messages of each requirement that the `password` rule checks.
+const PASSWORD_MESSAGES: [&str; 4] = [
+    "password_letters",
+    "password_mixed_case",
+    "password_numbers",
+    "password_symbols",
+];
+
 impl Parse for MessageEntry {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let rule = input.call(syn::Ident::parse_any)?.unraw();
@@ -375,6 +383,7 @@ impl ParsedRules {
                 .map(|rule| rule.name)
                 .filter(|name| *name != "bail")
                 .chain(DECODING_MESSAGES)
+                .chain(PASSWORD_MESSAGES)
                 .chain(self.custom_names.iter().map(String::as_str));
             if !rules.clone().any(|known| known == name) {
                 let help = closest(&name, rules).map_or_else(String::new, |known| format!("; did you mean `{known}`?"));

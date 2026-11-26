@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::fmt;
+use std::sync::{Mutex, PoisonError};
 
 use axum::response::{IntoResponse, Response};
 use http::StatusCode;
@@ -38,33 +39,21 @@ const MAX_FAILED_FIELDS: usize = 1_000;
 /// assert_eq!(errors.errors()["email"], ["This email address is already taken."]);
 /// ```
 ///
-/// The errors belong to the page's `default` form unless you name another form with
-/// [`for_form`](Self::for_form). A page with several forms uses this to show each form's errors
-/// next to that form.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Status)]
+/// A page with several forms uses [`for_form`](Self::for_form) to show each form's errors next to
+/// that form. Errors without a form name belong to the `default` form. When a handler returns them
+/// after validating a type with `#[validate(form = "..")]`, such as with [`invalid!`], they belong
+/// to that type's form instead, like the rule errors from the same request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Status)]
 #[serde(transparent)]
 #[status(422)]
 pub struct InvalidInput {
     errors: IndexMap<String, Vec<String>>,
-    #[serde(skip, default = "default_form")]
-    form: String,
-}
-
-impl Default for InvalidInput {
-    fn default() -> Self {
-        Self {
-            errors: IndexMap::new(),
-            form: default_form(),
-        }
-    }
-}
-
-fn default_form() -> String {
-    "default".to_owned()
+    #[serde(skip)]
+    form: Option<String>,
 }
 
 impl InvalidInput {
-    /// Returns an empty set of errors for the `default` form.
+    /// Returns an empty set of errors without a form name.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -117,7 +106,7 @@ impl InvalidInput {
     /// ```
     #[must_use]
     pub fn for_form(mut self, form: impl Into<String>) -> Self {
-        self.form = form.into();
+        self.form = Some(form.into());
         self
     }
 
@@ -125,7 +114,13 @@ impl InvalidInput {
     /// [`for_form`](Self::for_form) named another form.
     #[must_use]
     pub fn form(&self) -> &str {
-        &self.form
+        self.form.as_deref().unwrap_or("default")
+    }
+
+    /// The form the errors belong to on the current request's page: the form they name, or else the
+    /// form of the type the request validated.
+    pub(crate) fn page_form(&self) -> &str {
+        self.form.as_deref().or_else(|| validated_form()).unwrap_or("default")
     }
 }
 
@@ -177,10 +172,32 @@ pub(crate) fn render(error: &Error, request: &Request, status: StatusCode) -> Op
     Some(crate::http::IntoResponse::into_response(redirect).into_http())
 }
 
+/// The form of the type that the current request validated last, such as `plan` for a handler that
+/// took a `Valid<UpdatePlan>` with `#[validate(form = "plan")]`.
+#[derive(Default)]
+pub(crate) struct ValidatedForm(Mutex<Option<&'static str>>);
+
+impl ValidatedForm {
+    pub(crate) fn set(form: &'static str) {
+        let Some(context) = crate::context::Context::current() else {
+            return;
+        };
+        if let Some(request) = context.request() {
+            *request.local::<Self>().0.lock().unwrap_or_else(PoisonError::into_inner) = Some(form);
+        }
+    }
+}
+
+fn validated_form() -> Option<&'static str> {
+    let form = crate::context::Context::current()?.request()?.local::<ValidatedForm>();
+    *form.0.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Returns an [`InvalidInput`] error from the current function, built from `field => message` pairs.
 ///
 /// The macro expands to `return Err(errors.into())`, so the function's error type must convert
-/// from `InvalidInput`, as [`laravel::Error`](crate::Error) does.
+/// from `InvalidInput`, as [`laravel::Error`](crate::Error) does. When the handler validated a type
+/// that names its form, such as with `#[validate(form = "plan")]`, the errors belong to that form.
 ///
 /// Write each field as a name, or as a quoted path such as `"items.0.quantity"`. To give a field
 /// several messages, pass a list of messages or repeat the field. The messages keep their order.

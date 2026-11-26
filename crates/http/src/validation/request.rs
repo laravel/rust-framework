@@ -172,6 +172,7 @@ impl Request {
                 },
             )
             .map_err(|errors| ValidationError::Invalid(errors.for_form(T::form())))?;
+            super::invalid_input::ValidatedForm::set(T::form());
 
             Ok(decoded
                 .into_inner()

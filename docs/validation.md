@@ -24,6 +24,7 @@
     - [Formats](#formats)
     - [Presence and acceptance](#presence-and-acceptance)
     - [Database records](#database-records)
+    - [Passwords](#passwords)
     - [Current password](#current-password)
     - [Files](#files)
 - [Conditional rules](#conditional-rules)
@@ -272,6 +273,19 @@ In your template, pass the form's name to `error` to read that form's messages. 
 ```
 
 Every named form's errors are also in `form_errors`, as in `{% for message in form_errors.login.email %}`. Inertia pages receive a named form's errors under its name, as in `errors.login.email`. JSON responses don't name the form.
+
+Errors that your handler returns after validation, such as with [`invalid!`](#adding-errors-after-validation), go to the same form as the rule errors. For example, this handler takes a `Valid<Login>`, so when `attempt` rejects the user's password, "These credentials do not match our records." appears under `error("email", form="login")`, and an Inertia page receives it as `errors.login.email`:
+
+```rust
+use laravel::auth::Auth;
+use laravel::prelude::*;
+
+pub async fn login(auth: Auth<User>, Valid(form): Valid<Login>) -> laravel::Result<Redirect> {
+    auth.attempt(&form.email, &form.password).await?;
+
+    Ok(Redirect::intended(dashboard::show, ()))
+}
+```
 
 When several forms on a page submit the same input type, such as a reply form under each comment, name each form with a hidden `_form` field instead, as in `<input type="hidden" name="_form" value="reply-7">`. If a request sends a `_form` field for a type that also has a name, Laravel uses the `_form` field's name.
 
@@ -616,7 +630,7 @@ To send the user somewhere other than back to the form, such as to their cart, r
 return Ok(Redirect::route(cart::show, ()).with_errors(errors));
 ```
 
-If the page has [several forms](#pages-with-several-forms), pass the form's name to `errors.for_form("login")`.
+If the input type names its form, as `#[validate(form = "login")]` does on a page with [several forms](#pages-with-several-forms), the errors you add go to that form, whether you return them or redirect with them. To show them under a different form, pass its name to `errors.for_form("register")`.
 
 <a name="lenient-input"></a>
 ## Filters that ignore bad values
@@ -950,7 +964,7 @@ use laravel::hash::Password;
 pub struct Register {
     #[validate(required, email)]
     email: String,
-    #[validate(required, min_length = 8, confirmed)]
+    #[validate(required, password, confirmed)]
     password: Password,
     #[validate(accepted)]
     terms: bool,
@@ -1111,6 +1125,52 @@ pub async fn store(Params(team): Params<i64>, request: Request) -> laravel::Resu
 }
 ```
 
+<a name="passwords"></a>
+### Passwords
+
+When users choose a password, such as on your registration and password reset forms, you'll want every form to ask for the same strength. The `password` rule checks a new password against your application's password requirements:
+
+```rust
+use laravel::hash::Password;
+
+#[laravel::input]
+pub struct ResetPassword {
+    #[validate(required, email)]
+    email: String,
+    #[validate(required, password, confirmed)]
+    password: Password,
+}
+```
+
+By default, a password needs at least 8 characters. To ask for more, register a `PasswordRule` in the `with_services` call in `src/app.rs`. Every `password` rule in your application then checks these requirements:
+
+```rust
+use laravel::validation::PasswordRule;
+
+Application::configure()
+    .with_services(|app| {
+        app.instance(PasswordRule::min(8).letters().mixed_case().numbers().symbols());
+    })
+```
+
+| Method | Requires |
+| --- | --- |
+| `PasswordRule::min(8)` | At least 8 characters |
+| `max(64)` | At most 64 characters |
+| `letters()` | At least one letter |
+| `mixed_case()` | At least one uppercase and one lowercase letter |
+| `numbers()` | At least one number |
+| `symbols()` | At least one symbol, such as punctuation or a space |
+
+When a password misses several requirements, the user sees a message for each one, such as "The password field must contain at least one number." To override these messages, use the `password_letters`, `password_mixed_case`, `password_numbers`, and `password_symbols` keys of [`messages`](#custom-messages-and-labels), and `min_length` or `max_length` for the length.
+
+If one field needs other requirements than the rest of your application, such as an admin password that needs 12 characters and a symbol, list them on the rule. A rule with its own requirements doesn't use your application's `PasswordRule`, and its length defaults to 8:
+
+```rust
+#[validate(required, password(min = 12, symbols), confirmed)]
+password: Password,
+```
+
 <a name="current-password"></a>
 ### Current password
 
@@ -1123,7 +1183,7 @@ use laravel::hash::Password;
 pub struct UpdatePassword {
     #[validate(required, current_password)]
     current_password: Password,
-    #[validate(required, min_length = 8, confirmed)]
+    #[validate(required, password, confirmed)]
     password: Password,
 }
 ```

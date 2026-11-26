@@ -25,6 +25,7 @@ pub use addresses::valid_email;
 mod collections;
 mod passwords;
 pub use laravel_core::validation::Sometimes;
+pub use passwords::PasswordRule;
 mod dates;
 mod files;
 #[doc(hidden)]
@@ -138,7 +139,8 @@ pub trait Validate {
     fn declared_rules() -> Rules;
 
     /// Returns the name of the form the input's errors belong to: `default`, unless the derive names
-    /// another with `#[validate(form = "login")]`.
+    /// another with `#[validate(form = "login")]`. Errors without a form name that a handler returns
+    /// after validating the input, such as with [`invalid!`], belong to this form too.
     #[must_use]
     fn form() -> &'static str {
         "default"
@@ -1186,16 +1188,16 @@ async fn validate_rules(
         if rule.queries_database() && validation.errors.errors().contains_key(field.name) {
             continue;
         }
-        match rule.validate(field).await {
-            Ok(()) => {}
-            Err(RuleError::Invalid(message)) => {
-                add_error(&mut validation.errors, field.name, message);
-                if bail || rule.stops_on_failure() {
-                    validation.stopped.push(field.name.to_owned());
-                    return Ok(false);
-                }
-            }
-            Err(RuleError::Failed(error)) => return Err(error),
+        let messages = rule.failures(field).await?;
+        if messages.is_empty() {
+            continue;
+        }
+        for message in messages {
+            add_error(&mut validation.errors, field.name, message);
+        }
+        if bail || rule.stops_on_failure() {
+            validation.stopped.push(field.name.to_owned());
+            return Ok(false);
         }
     }
     Ok(true)

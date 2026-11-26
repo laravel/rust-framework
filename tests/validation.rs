@@ -572,6 +572,11 @@ struct Login {
     email: String,
 }
 
+#[cfg(any(feature = "minijinja", feature = "inertia"))]
+async fn unknown_login(Valid(_): Valid<Login>) -> laravel::Result<Redirect> {
+    invalid!(email => "These credentials do not match our records.");
+}
+
 #[cfg(feature = "minijinja")]
 #[tokio::test]
 async fn named_forms_keep_each_form_on_a_page_to_its_own_errors() {
@@ -595,6 +600,13 @@ async fn named_forms_keep_each_form_on_a_page_to_its_own_errors() {
             routing.web(|route: &mut Router| {
                 route.get("/account", || async { laravel::view("account", ()) });
                 route.post("/login", |Valid(login): Valid<Login>| async move { login.email });
+                route.post("/check", unknown_login);
+                route.post("/check-redirect", |Valid(_): Valid<Login>| async {
+                    Redirect::back().with_errors(InvalidInput::new().with("email", "Unknown."))
+                });
+                route.post("/check-default", |Valid(_): Valid<Login>| async move {
+                    Err::<(), laravel::Error>(InvalidInput::new().with("email", "Taken.").for_form("default").into())
+                });
                 route.post("/sign-in", login);
                 route.post("/both", || async {
                     Redirect::back()
@@ -637,6 +649,23 @@ async fn named_forms_keep_each_form_on_a_page_to_its_own_errors() {
         .assert_invalid_in("sign_in", &["email", "password"])
         .assert_valid(&[]);
 
+    app.post("/check")
+        .header("referer", "/account")
+        .form([("email", "taylor@laravel.com")])
+        .await
+        .assert_invalid_in("login", &["email"])
+        .assert_valid(&[]);
+    app.post("/check-redirect")
+        .header("referer", "/account")
+        .form([("email", "taylor@laravel.com")])
+        .await
+        .assert_invalid_in("login", &["email"]);
+    app.post("/check-default")
+        .header("referer", "/account")
+        .form([("email", "taylor@laravel.com")])
+        .await
+        .assert_invalid(&["email"]);
+
     let both = app.post("/both").header("referer", "/account").await;
     assert_eq!(
         both.session("errors"),
@@ -671,6 +700,7 @@ async fn inertia_pages_receive_a_forms_errors_under_its_name() {
                     inertia.render("Account", inertia::props! {})
                 });
                 route.post("/login", |Valid(login): Valid<Login>| async move { login.email });
+                route.post("/check", unknown_login);
             });
         })
         .with_middleware(|middleware, _| {
@@ -693,6 +723,22 @@ async fn inertia_pages_receive_a_forms_errors_under_its_name() {
         .equals(
             "errors",
             json!({ "login": { "email": "The email field is required." } }),
+        );
+
+    let checked = app
+        .post("/check")
+        .header("x-inertia", "true")
+        .header("referer", "/account")
+        .form([("email", "taylor@laravel.com")])
+        .await;
+    app.get("/account")
+        .header("x-inertia", "true")
+        .with_cookies_from(&checked)
+        .await
+        .assert_inertia()
+        .equals(
+            "errors",
+            json!({ "login": { "email": "These credentials do not match our records." } }),
         );
 }
 
@@ -1208,4 +1254,79 @@ fn app_with_tickets() -> Application {
             });
         })
         .create()
+}
+
+#[derive(Debug, Deserialize, Validate)]
+#[validate(anyone)]
+#[expect(dead_code, reason = "only validated")]
+struct Register {
+    #[validate(required, password, confirmed)]
+    password: laravel::hash::Password,
+    #[validate(
+        password(min = 4, numbers),
+        messages(password_numbers = "The :attribute needs a digit.")
+    )]
+    pin: Option<String>,
+}
+
+#[tokio::test]
+async fn passwords_meet_the_applications_defaults_or_the_fields_own_requirements() {
+    use laravel::validation::PasswordRule;
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services(|app| {
+            app.instance(PasswordRule::min(10).letters().mixed_case().numbers().symbols());
+        })
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/register", |Valid(_): Valid<Register>| async { "ok" });
+            });
+        })
+        .create();
+
+    app.post("/api/register")
+        .json(json!({ "password": "abc", "password_confirmation": "abc", "pin": "abcd" }))
+        .await
+        .assert_status(422)
+        .assert_json_path(
+            "errors",
+            json!({
+                "password": [
+                    "The password field must be at least 10 characters.",
+                    "The password field must contain at least one uppercase and one lowercase letter.",
+                    "The password field must contain at least one symbol.",
+                    "The password field must contain at least one number.",
+                ],
+                "pin": ["The pin needs a digit."],
+            }),
+        );
+    app.post("/api/register")
+        .json(json!({ "password": "١٢٣٤٥٦٧٨٩٠", "password_confirmation": "١٢٣٤٥٦٧٨٩٠", "pin": "ab1" }))
+        .await
+        .assert_status(422)
+        .assert_json_path(
+            "errors",
+            json!({
+                "password": [
+                    "The password field must contain at least one uppercase and one lowercase letter.",
+                    "The password field must contain at least one letter.",
+                    "The password field must contain at least one symbol.",
+                ],
+                "pin": ["The pin field must be at least 4 characters."],
+            }),
+        );
+    app.post("/api/register")
+        .json(json!({ "password": "Correct horse 9", "password_confirmation": "Correct horse 9", "pin": "1234" }))
+        .await
+        .assert_ok();
+
+    let rules = Rules::new().field("password", [Rule::password()]);
+    let input = serde_json::from_value(json!({ "password": "Short1!" })).unwrap();
+    let Err(ValidationError::Invalid(errors)) = rules.validate(&input).await else {
+        panic!("expected the default minimum of 8 characters");
+    };
+    assert_eq!(
+        errors.errors()["password"],
+        ["The password field must be at least 8 characters."]
+    );
 }

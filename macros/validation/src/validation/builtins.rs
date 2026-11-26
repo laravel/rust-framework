@@ -73,6 +73,7 @@ pub(super) const BUILTINS: &[Builtin] = {
         rule("distinct", Bare),
         rule("confirmed", Bare),
         rule("current_password", Bare),
+        rule("password", PasswordOptions),
         rule("unique", UniqueLookup),
         rule("exists", Lookup),
         implicit("required_if", Conditional),
@@ -164,6 +165,7 @@ pub(super) enum Arguments {
     Places,
     Lookup,
     UniqueLookup,
+    PasswordOptions,
 }
 
 impl Arguments {
@@ -183,6 +185,9 @@ impl Arguments {
             Self::Schemes => format!("expected `{name}` or `{name}(\"https\", ...)`"),
             Self::Bounds => format!("expected `{name}(1, 10)`"),
             Self::Places => format!("expected `{name}(2)` or `{name}(2, 4)`"),
+            Self::PasswordOptions => {
+                format!("expected `{name}` or `{name}(min = 8, max = 64, letters, mixed_case, numbers, symbols)`")
+            }
             Self::Lookup => format!(
                 "expected `{name}(Model::column)`, `{name}(\"table\")`, or `{name}(\"table\", \"column\")`, and optionally `filter = col(\"active\").eq(true)`"
             ),
@@ -370,6 +375,42 @@ impl Arguments {
                     (None, None) => unreachable!("the rule names a table or a column"),
                 };
                 quote!(#rule::from(#lookup #ignore #filter))
+            }
+            (Self::PasswordOptions, Shape::Bare) => quote!(#rule::password()),
+            (Self::PasswordOptions, Shape::Listed(content)) => {
+                let mut min = None;
+                let mut calls = Vec::new();
+                let mut seen = Vec::new();
+                while !content.is_empty() {
+                    let option: syn::Ident = content.parse().map_err(fix)?;
+                    let name = option.to_string();
+                    if seen.contains(&name) {
+                        return Err(syn::Error::new(option.span(), format!("`{name}` is set twice")));
+                    }
+                    match name.as_str() {
+                        "min" | "max" => {
+                            content.parse::<Token![=]>().map_err(fix)?;
+                            let count: LitInt = content.parse().map_err(fix)?;
+                            let count: usize = count.base10_parse().map_err(fix)?;
+                            if name == "min" {
+                                min = Some(count);
+                            } else {
+                                calls.push(quote!(.max(#count)));
+                            }
+                        }
+                        "letters" | "mixed_case" | "numbers" | "symbols" => calls.push(quote!(.#option())),
+                        _ => return Err(usage(option.span())),
+                    }
+                    seen.push(name);
+                    if content.parse::<Option<Token![,]>>()?.is_none() {
+                        break;
+                    }
+                }
+                if !content.is_empty() || seen.is_empty() {
+                    return Err(usage(span));
+                }
+                let min = min.unwrap_or(8);
+                quote!(#rule::from(::laravel::validation::PasswordRule::min(#min) #(#calls)*))
             }
             (Self::Bounds, Shape::Listed(content)) => {
                 let bounds: Vec<Expr> = content

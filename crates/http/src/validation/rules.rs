@@ -217,6 +217,8 @@ enum Kind {
     Different(String),
     Confirmed,
     CurrentPassword,
+    /// `None` checks the application's [`PasswordRule`](super::PasswordRule).
+    StrongPassword(Option<super::PasswordRule>),
     Database(Arc<dyn DatabaseRule>),
 
     MinValue(Number),
@@ -970,6 +972,22 @@ impl Rule {
         Self(Kind::CurrentPassword)
     }
 
+    /// Requires a password that meets the application's [`PasswordRule`](super::PasswordRule), such
+    /// as at least 8 characters with a number. A value that misses several requirements gets a
+    /// message for each one.
+    ///
+    /// For other requirements on one field, convert a `PasswordRule` instead, as in
+    /// `Rule::from(PasswordRule::min(12).symbols())`.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("password", [Rule::required(), Rule::password(), Rule::confirmed()]);
+    /// ```
+    #[must_use]
+    pub const fn password() -> Self {
+        Self(Kind::StrongPassword(None))
+    }
+
     /// Requires an uploaded file.
     ///
     /// The file rules check the files that the request uploaded under the field's name. For a list
@@ -1403,7 +1421,21 @@ impl Rule {
     /// Whether this is the check the derive gives a [`Password`](crate::hash::Password) field,
     /// which marks the field's input as a password.
     pub(super) const fn is_password(&self) -> bool {
-        matches!(self.0, Kind::Password)
+        matches!(self.0, Kind::Password | Kind::StrongPassword(_))
+    }
+
+    /// The messages of the field's failures: one for most rules, and one per missed requirement for
+    /// a password's strength.
+    pub(super) async fn failures(&self, field: &Field<'_>) -> crate::Result<Vec<String>> {
+        if let Kind::StrongPassword(rule) = &self.0 {
+            let failures = super::passwords::strength(field, *rule).boxed().await?;
+            return Ok(failures.iter().map(|failure| field.message(failure)).collect());
+        }
+        match self.0.validate(field).await {
+            Ok(()) => Ok(Vec::new()),
+            Err(RuleError::Invalid(message)) => Ok(vec![message]),
+            Err(RuleError::Failed(error)) => Err(error),
+        }
     }
 
     pub(super) const fn queries_database(&self) -> bool {
@@ -1449,6 +1481,20 @@ pub trait DatabaseRule: fmt::Debug + Send + Sync + 'static {
 /// ```
 ///
 /// [`Regex`]: regex::Regex
+/// Converts password requirements into a rule for one field, in place of the application's
+/// defaults that [`Rule::password`] checks.
+///
+/// ```
+/// use laravel::validation::{PasswordRule, Rule, Rules};
+///
+/// let rules = Rules::new().field("password", [Rule::required(), Rule::from(PasswordRule::min(12).symbols())]);
+/// ```
+impl From<super::PasswordRule> for Rule {
+    fn from(rule: super::PasswordRule) -> Self {
+        Self(Kind::StrongPassword(Some(rule)))
+    }
+}
+
 impl From<regex::Regex> for Rule {
     fn from(pattern: regex::Regex) -> Self {
         Self(Kind::Regex(pattern))
@@ -1581,6 +1627,11 @@ impl Kind {
             Self::Confirmed => text::confirmed(field),
             // Erase auth and database futures so callers don't inherit their type depth...
             Self::CurrentPassword => super::passwords::current_password(field).boxed().await?,
+            Self::StrongPassword(rule) => super::passwords::strength(field, *rule)
+                .boxed()
+                .await?
+                .into_iter()
+                .next(),
             Self::Database(rule) => rule.check(field).await?,
 
             Self::MinValue(min) => numeric::min_value(field, min),
@@ -1664,6 +1715,7 @@ impl Kind {
             | Self::Prohibits(_)
             | Self::Confirmed
             | Self::CurrentPassword
+            | Self::StrongPassword(_)
             | Self::String
             | Self::StringType
             | Self::Password
