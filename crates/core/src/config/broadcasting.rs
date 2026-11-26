@@ -136,6 +136,10 @@ pub struct Reverb {
     /// How long each request to the server may take. The default is ten seconds, and the timeout
     /// must be nonzero.
     pub timeout: ExactDuration,
+    /// The largest HTTP request the server accepts, in bytes, counting the request line and
+    /// headers. Match the server's own `max_request_size`, which defaults to 10,000 bytes. Laravel
+    /// refuses a broadcast that would exceed it, including while broadcasts are faked.
+    pub max_request_size: usize,
 }
 
 impl Default for Reverb {
@@ -152,13 +156,14 @@ impl fmt::Debug for Reverb {
             .field("secret", &"[redacted]")
             .field("endpoint", &"[redacted]")
             .field("timeout", &self.timeout)
+            .field("max_request_size", &self.max_request_size)
             .finish()
     }
 }
 
 impl Reverb {
-    /// Returns a connection with the given credentials, the endpoint `http://localhost:8080`, and
-    /// a ten-second timeout.
+    /// Returns a connection with the given credentials, the endpoint `http://localhost:8080`, a
+    /// ten-second timeout, and Reverb's default 10,000-byte request limit.
     pub fn new(app_id: impl Into<String>, key: impl Into<String>, secret: impl Into<String>) -> Self {
         Self {
             app_id: app_id.into(),
@@ -166,12 +171,14 @@ impl Reverb {
             secret: secret.into(),
             endpoint: "http://localhost:8080".into(),
             timeout: Duration::from_secs(10).into(),
+            max_request_size: 10_000,
         }
     }
 
     /// Reads the connection from `REVERB_APP_ID`, `REVERB_APP_KEY`, `REVERB_APP_SECRET`,
-    /// `REVERB_HOST`, `REVERB_PORT`, and `REVERB_SCHEME`. The host defaults to `localhost`, the
-    /// port to `8080`, and the scheme to `http`. You may write an IPv6 host without brackets,
+    /// `REVERB_HOST`, `REVERB_PORT`, `REVERB_SCHEME`, and `REVERB_MAX_REQUEST_SIZE`. The host
+    /// defaults to `localhost`, the port to `8080`, the scheme to `http`, and the request limit to
+    /// 10,000 bytes. You may write an IPv6 host without brackets,
     /// such as `REVERB_HOST=::1`.
     pub fn from_env(env: &Env) -> Self {
         let host = env.get::<String>("REVERB_HOST").unwrap_or_else(|| "localhost".into());
@@ -189,12 +196,22 @@ impl Reverb {
             env.get::<String>("REVERB_APP_SECRET").unwrap_or_default(),
         )
         .endpoint(format!("{scheme}://{host}:{port}"))
+        .max_request_size(env.get::<usize>("REVERB_MAX_REQUEST_SIZE").unwrap_or(10_000))
     }
 
     /// Sets the HTTP or HTTPS origin that events are published to.
     #[must_use]
     pub fn endpoint(mut self, endpoint: impl Into<String>) -> Self {
         self.endpoint = endpoint.into();
+
+        self
+    }
+
+    /// Sets the largest HTTP request the server accepts, in bytes. Match the server's
+    /// `max_request_size`.
+    #[must_use]
+    pub fn max_request_size(mut self, bytes: usize) -> Self {
+        self.max_request_size = bytes;
 
         self
     }
@@ -253,6 +270,7 @@ mod tests {
             ("REVERB_HOST", "::1"),
             ("REVERB_PORT", "8443"),
             ("REVERB_SCHEME", "https"),
+            ("REVERB_MAX_REQUEST_SIZE", "64000"),
         ]);
         let broadcasting = Broadcasting::from_env(&env);
         let ConnectionConfig::Reverb(settings) = &broadcasting.connections["reverb"] else {
@@ -266,6 +284,7 @@ mod tests {
         assert_eq!(settings.key, "key");
         assert_eq!(settings.secret, "secret");
         assert_eq!(settings.endpoint, "https://[::1]:8443");
+        assert_eq!(settings.max_request_size, 64_000);
         assert!(validate(settings).is_ok());
     }
 

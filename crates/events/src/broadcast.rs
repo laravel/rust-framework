@@ -357,6 +357,10 @@ fn deliver(
         let config = &context.config().broadcasting;
         let name = options.connection.unwrap_or_else(|| config.default.clone());
         let connection = config.connection(&name).map_err(|error| crate::error::fail(error))?;
+        // Checked before the fake records, so a test refuses what the server would.
+        if let ConnectionConfig::Reverb(settings) = connection {
+            reverb::check(&name, settings, &message)?;
+        }
         let queue = (!now)
             .then(|| {
                 let placement = &options.placement;

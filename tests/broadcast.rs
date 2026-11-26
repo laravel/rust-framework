@@ -1279,3 +1279,70 @@ async fn broadcast_props_are_sent_under_the_inertia_key_beside_the_payload() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn reverb_connections_refuse_requests_over_the_servers_size_limit_and_the_fake_does_too() {
+    let app = publishing().create();
+    app.scope(async || {
+        let broadcasts = broadcast::fake();
+        let send =
+            |bytes: usize| broadcast::public("posts").send_now("post.created", json!({ "body": "x".repeat(bytes) }));
+
+        send(9_000).await.unwrap();
+        let refused = send(10_000).await.unwrap_err();
+        let queued = broadcast::public("posts")
+            .send("post.created", json!({ "body": "x".repeat(50_000) }))
+            .await
+            .unwrap_err();
+        let logged = broadcast::public("posts")
+            .send_now("post.created", json!({ "body": "x".repeat(50_000) }))
+            .via("log")
+            .await;
+
+        assert!(
+            refused
+                .to_string()
+                .contains("over the `reverb` broadcast connection's 10000-byte request limit"),
+            "{refused}"
+        );
+        assert!(queued.to_string().contains("10000-byte request limit"), "{queued}");
+        assert!(logged.is_ok(), "{logged:?}");
+        assert_eq!(broadcasts.broadcast_named("post.created").len(), 2);
+    })
+    .await;
+
+    let app = publishing()
+        .with_config(|config, _| {
+            config
+                .broadcasting
+                .add_connection("reverb", Reverb::new("app", "key", "secret").max_request_size(64_000));
+        })
+        .create();
+    app.scope(async || {
+        let http = client::fake().with("*", 200).prevent_stray_requests();
+        broadcast::public("posts")
+            .send_now("post.created", json!({ "body": "x".repeat(50_000) }))
+            .await
+            .unwrap();
+        http.assert_sent_count(1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_413_from_reverb_says_the_broadcast_was_too_large() {
+    let app = publishing().create();
+    app.scope(async || {
+        let _http = client::fake().with("*", 413);
+        let refused = broadcast::public("posts")
+            .send_now("post.created", json!({ "body": "short" }))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            refused.to_string(),
+            "Reverb refused the broadcast as too large (HTTP 413); raise the server's `max_request_size` or broadcast less data"
+        );
+    })
+    .await;
+}
