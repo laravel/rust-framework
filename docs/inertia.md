@@ -714,6 +714,8 @@ createInertiaApp({
 
 Inertia subscribes and unsubscribes automatically as users navigate between pages. Private and presence channels require channel authorization; to learn more, check out the broadcasting guide's section on [authorizing subscriptions](broadcasting.md#authorizing-subscriptions).
 
+To test live props locally, configure [broadcasting](broadcasting.md#configuration) to use Reverb and run `laravel reverb:start` alongside your application and queue worker. To learn more about running the local server, check out the [Reverb guide](reverb.md).
+
 <a name="listen-on-one-channel"></a>
 ### Listen on one channel
 

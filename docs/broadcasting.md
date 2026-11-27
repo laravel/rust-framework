@@ -38,7 +38,14 @@ The `BROADCAST_CONNECTION` environment variable controls how Laravel publishes b
 | `log` | Writes each broadcast's event name, channels, and payload to the log instead of publishing. New applications use this for local development. |
 | `discard` | Drops all broadcasts without logging. Selected when `BROADCAST_CONNECTION` is unset or empty. |
 
-To publish to Reverb, you need a running Reverb server. [Reverb's documentation](https://laravel.com/docs/reverb) walks through running one, or you may use managed WebSockets on [Laravel Cloud](https://laravel.com/cloud). Once Reverb is running, configure the matching credentials in your `.env` file:
+To broadcast events to a browser on your machine, you need a running Reverb server. For local development, Laravel includes one behind the `reverb` feature, so add `reverb` to `laravel-rust` in your `Cargo.toml`:
+
+```toml
+[dependencies]
+laravel-rust = { version = "1", features = ["database-postgres", "reverb"] }
+```
+
+Next, switch `BROADCAST_CONNECTION` to `reverb` and choose credentials in your `.env` file. The local Reverb server reads the same `REVERB_APP_ID`, `REVERB_APP_KEY`, and `REVERB_APP_SECRET` variables as the `reverb` broadcast connection, so values such as these work for local development without extra setup:
 
 ```ini
 BROADCAST_CONNECTION=reverb
@@ -52,7 +59,15 @@ REVERB_SCHEME=http
 
 Keep `REVERB_APP_SECRET` on the server. The browser only needs the application key.
 
-Laravel delivers broadcasts through your [queue](queues.md), so make sure a [queue worker](queues.md#running-the-worker) is running whenever you expect broadcasts to reach the browser, including in local development. You may choose a dedicated queue connection or queue name using `BROADCAST_QUEUE_CONNECTION` and `BROADCAST_QUEUE`, which default to your application's default queue connection and queue. If a broadcast needs to reach browsers without waiting for a worker, you may [publish it immediately](#delivery-and-transactions).
+Start the local Reverb server with the `reverb:start` command:
+
+```shell
+laravel reverb:start
+```
+
+To learn more about configuring and running the local server, check out the [Reverb guide](reverb.md). In production, use Laravel Cloud's managed [Reverb server](https://laravel.com/cloud/docs/resources/websockets) instead of running `reverb:start`.
+
+Laravel delivers broadcasts through your [queue](queues.md). For events to reach the browser locally, your application, a [queue worker](queues.md#running-the-worker), and `laravel reverb:start` all need to be running. Because `laravel dev` starts your application, queue worker, and Vite, run `laravel reverb:start` in a separate terminal alongside `laravel dev`. You may choose a dedicated queue connection or queue name using `BROADCAST_QUEUE_CONNECTION` and `BROADCAST_QUEUE`, which default to your application's default queue connection and queue. If a broadcast needs to reach browsers without waiting for a worker, you may [publish it immediately](#delivery-and-transactions).
 
 <a name="broadcasting-events"></a>
 ## Broadcasting events
