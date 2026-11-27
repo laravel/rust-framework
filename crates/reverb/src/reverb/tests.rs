@@ -469,3 +469,57 @@ async fn members_churning_on_a_channel_keep_one_consistent_member_list() {
         assert_eq!(browser.receive().await["event"], "Ping");
     }
 }
+
+#[tokio::test]
+async fn serves_secure_websockets_with_the_configured_certificate() {
+    use rustls::pki_types::pem::PemObject as _;
+    use rustls::pki_types::{CertificateDer, ServerName};
+
+    let tls = crate::config::reverb::Tls {
+        certificate: "src/reverb/testdata/localhost.pem".into(),
+        key: Some("src/reverb/testdata/localhost-key.pem".into()),
+    };
+    let tls = super::tls::config(&tls, std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let settings = Reverb {
+        apps: vec![Settings::new("app", "key", SECRET)],
+        ..Reverb::default()
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(
+        async move { super::serve(listener, &settings, Some(tls), Log::default(), std::future::pending()).await },
+    );
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from_pem_slice(include_bytes!("testdata/ca.pem")).unwrap())
+        .unwrap();
+    let client = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let stream = tokio_rustls::TlsConnector::from(Arc::new(client))
+        .connect(
+            ServerName::try_from("localhost").unwrap(),
+            TcpStream::connect(address).await.unwrap(),
+        )
+        .await
+        .unwrap();
+    let url = format!("wss://localhost:{}/app/key?protocol=7", address.port());
+    let (mut socket, _) = tokio_tungstenite::client_async(url, stream).await.unwrap();
+    let established = socket.next().await.unwrap().unwrap();
+    assert!(
+        established
+            .to_text()
+            .unwrap()
+            .starts_with(r#"{"event":"pusher:connection_established""#),
+        "{established}"
+    );
+
+    // The port speaks only TLS...
+    let url = format!("ws://localhost:{}/app/key?protocol=7", address.port());
+    assert!(
+        tokio_tungstenite::client_async(url, TcpStream::connect(address).await.unwrap())
+            .await
+            .is_err()
+    );
+}

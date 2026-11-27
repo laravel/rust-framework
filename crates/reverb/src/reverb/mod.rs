@@ -15,6 +15,7 @@ mod message;
 mod shards;
 #[cfg(test)]
 mod tests;
+mod tls;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -56,11 +57,12 @@ impl Shared {
     }
 }
 
-/// Serves `settings`' applications on `listener` until `stop` completes, then closes every
-/// connection.
+/// Serves `settings`' applications on `listener`, over TLS when `tls` is set, until `stop`
+/// completes, then closes every connection.
 async fn serve(
     listener: TcpListener,
     settings: &Reverb,
+    tls: Option<Arc<rustls::ServerConfig>>,
     log: Log,
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
@@ -73,17 +75,25 @@ async fn serve(
         shutdown: watch::Sender::new(false),
     });
     let closing = Arc::clone(&shared);
+    let router = router(Arc::clone(&shared), settings);
+    let stopped = async move {
+        stop.await;
+        closing.shutdown.send_replace(true);
+    };
 
-    // Send each message as soon as it's written, rather than wait to fill a packet...
-    let listener = listener.tap_io(|stream| {
-        let _ = stream.set_nodelay(true);
-    });
-    axum::serve(listener, router(Arc::clone(&shared), settings))
-        .with_graceful_shutdown(async move {
-            stop.await;
-            closing.shutdown.send_replace(true);
-        })
-        .await?;
+    match tls {
+        None => {
+            // Send each message as soon as it's written, rather than wait to fill a packet...
+            let listener = listener.tap_io(|stream| {
+                let _ = stream.set_nodelay(true);
+            });
+            axum::serve(listener, router).with_graceful_shutdown(stopped).await?;
+        }
+        Some(config) => {
+            let listener = tls::TlsListener::new(listener, config)?;
+            axum::serve(listener, router).with_graceful_shutdown(stopped).await?;
+        }
+    }
 
     // Upgraded connections outlive the HTTP server, so wait for them to send their close frames...
     let _ = tokio::time::timeout(CLOSE_TIMEOUT, shared.shutdown.closed()).await;

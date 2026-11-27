@@ -2,6 +2,7 @@
 //! and the applications it accepts connections for.
 
 use std::fmt;
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -32,10 +33,32 @@ pub struct Reverb {
     /// `REVERB_MAX_REQUEST_SIZE`. A larger request fails with a `413` response.
     #[env("REVERB_MAX_REQUEST_SIZE", default = 10_000)]
     pub max_request_size: usize,
+    /// The certificate to serve `wss://` and `https://` with, read from `REVERB_SERVER_TLS_CERT`
+    /// and `REVERB_SERVER_TLS_KEY`. `None`, the default, serves plain `ws://` and `http://`.
+    #[env(with = tls_from_env)]
+    pub tls: Option<Tls>,
     /// The applications the server accepts connections and events for. `from_env` reads one
     /// application when `REVERB_APP_ID` is set, and none otherwise.
     #[env(with = apps_from_env)]
     pub apps: Vec<App>,
+}
+
+fn tls_from_env(env: &Env) -> Option<Tls> {
+    Some(Tls {
+        certificate: env.get("REVERB_SERVER_TLS_CERT")?,
+        key: env.get("REVERB_SERVER_TLS_KEY"),
+    })
+}
+
+/// The certificate the Reverb server proves its identity with. A relative path resolves against
+/// the application's [base path](super::app::App::base_path).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tls {
+    /// The PEM file holding the certificate, followed by any intermediate certificates.
+    pub certificate: PathBuf,
+    /// The PEM file holding the certificate's private key. `None` reads the key from the
+    /// certificate's file.
+    pub key: Option<PathBuf>,
 }
 
 fn apps_from_env(env: &Env) -> Option<Vec<App>> {
@@ -259,6 +282,32 @@ mod tests {
                 max_attempts: 5,
                 decay: Duration::from_secs(60).into(),
                 terminate: false
+            })
+        );
+    }
+
+    #[test]
+    fn reads_the_certificate_and_its_key_from_the_environment() {
+        assert_eq!(
+            Reverb::from_env(&Env::from_iter([("REVERB_SERVER_TLS_KEY", "key.pem")])).tls,
+            None
+        );
+        assert_eq!(
+            Reverb::from_env(&Env::from_iter([("REVERB_SERVER_TLS_CERT", "localhost.pem")])).tls,
+            Some(Tls {
+                certificate: "localhost.pem".into(),
+                key: None,
+            })
+        );
+        assert_eq!(
+            Reverb::from_env(&Env::from_iter([
+                ("REVERB_SERVER_TLS_CERT", "certs/localhost.pem"),
+                ("REVERB_SERVER_TLS_KEY", "certs/localhost-key.pem"),
+            ]))
+            .tls,
+            Some(Tls {
+                certificate: "certs/localhost.pem".into(),
+                key: Some("certs/localhost-key.pem".into()),
             })
         );
     }

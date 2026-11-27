@@ -54,6 +54,11 @@ impl Start {
             return Ok(1);
         }
 
+        let tls = settings
+            .tls
+            .as_ref()
+            .map(|tls| super::tls::config(tls, &crate::config().app.base_path))
+            .transpose()?;
         #[cfg(unix)]
         raise_open_file_limit();
         let mut stop = trap_stop(console)?;
@@ -73,9 +78,12 @@ impl Start {
             path => format!("/{path}"),
         };
 
-        console.info(format!("Reverb running at `ws://{local}{path}`. Press Ctrl+C to stop."));
+        let scheme = if tls.is_some() { "wss" } else { "ws" };
+        console.info(format!(
+            "Reverb running at `{scheme}://{local}{path}`. Press Ctrl+C to stop."
+        ));
 
-        let server = serve(listener, &settings, log, async move {
+        let server = serve(listener, &settings, tls, log, async move {
             let _ = stop.wait_for(|stopped| *stopped).await;
         });
         let mut server = std::pin::pin!(server);
