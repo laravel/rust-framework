@@ -205,6 +205,62 @@ async fn signatures_and_expiries_are_reserved_parameters() {
 }
 
 #[tokio::test]
+async fn temporary_signed_routes_keep_expires_in_the_query_even_when_a_route_parameter_is_named_expires() {
+    use laravel::time::ToSpan;
+
+    async fn optional_param() -> &'static str {
+        "optional"
+    }
+
+    async fn required_param(laravel::routing::Params(value): laravel::routing::Params<String>) -> String {
+        value
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route
+                    .get("/links/{expires?}", optional_param)
+                    .middleware(ValidateSignature::new());
+                route
+                    .get("/tokens/{expires}", required_param)
+                    .middleware(ValidateSignature::new());
+            });
+        })
+        .create();
+
+    app.travel_to("2026-10-05T09:00:00Z".parse::<laravel::time::Timestamp>().unwrap());
+
+    let (optional_url, required_url) = app
+        .scope(async || {
+            (
+                laravel::url::temporary_signed_route(optional_param, 1.hour(), ()).unwrap(),
+                laravel::url::temporary_signed_route(required_param, 1.hour(), "soon").unwrap(),
+            )
+        })
+        .await;
+
+    assert!(
+        optional_url.starts_with("http://localhost/links?expires="),
+        "{optional_url}"
+    );
+    assert!(
+        required_url.starts_with("http://localhost/tokens/soon?expires="),
+        "{required_url}"
+    );
+    app.get(path(&optional_url)).await.assert_ok().assert_see("optional");
+    app.get(path(&required_url)).await.assert_ok().assert_see("soon");
+
+    app.travel(2.hours());
+    app.get(path(&optional_url)).await.assert_forbidden();
+    app.get(path(&required_url)).await.assert_forbidden();
+}
+
+#[tokio::test]
 async fn urls_cant_be_signed_without_a_key() {
     let error = app_with_key(None)
         .scope(async || laravel::url::signed_route(unsubscribe, 1))

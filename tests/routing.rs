@@ -1261,3 +1261,128 @@ async fn generated_urls_keep_dot_segment_parameters_on_their_route() {
         .await
         .assert_see("a/../../admin");
 }
+
+#[cfg(feature = "database-sqlite")]
+mod scoped_custom_key_ancestors {
+    use std::sync::{Arc, Mutex};
+
+    use laravel::Application;
+    use laravel::config::Env;
+    use laravel::config::database::ConnectionConfig;
+    use laravel::db;
+    use laravel::model::{BelongsTo, HasMany, create, model};
+    use laravel::testing::MakesHttpRequests;
+
+    #[model]
+    pub struct Org {
+        pub id: i64,
+        pub name: String,
+        #[has_many]
+        pub members: HasMany<Member>,
+    }
+
+    #[model]
+    pub struct Member {
+        pub id: i64,
+        pub org_id: i64,
+        pub name: String,
+        #[belongs_to]
+        pub org: BelongsTo<Org>,
+        #[has_many]
+        pub notes: HasMany<Note>,
+    }
+
+    #[model]
+    pub struct Note {
+        pub id: i64,
+        pub member_id: i64,
+        pub slug: String,
+        #[belongs_to]
+        pub member: BelongsTo<Member>,
+    }
+
+    #[tokio::test]
+    async fn custom_key_scoping_does_not_scope_unscoped_ancestors_or_requery_them() -> laravel::Result<()> {
+        let selects = Arc::new(Mutex::new(Vec::new()));
+        let app = Application::configure()
+            .replace_env(Env::from_iter([("APP_ENV", "testing")]))
+            .with_config(|config, _| {
+                let mut connection = ConnectionConfig::new("sqlite::memory:");
+                connection.max_connections = 1;
+                config.database.default = "sqlite".to_owned();
+                config.database.add_connection("sqlite", connection);
+            })
+            .with_routing(|routing, _| {
+                routing.routes(|route| {
+                    route.get(
+                        "/orgs/{org}/members/{member}/notes/{note:slug}",
+                        |org: Org, member: Member, note: Note| async move {
+                            format!("{}:{}:{}", org.name, member.name, note.slug)
+                        },
+                    );
+                });
+            })
+            .create();
+
+        app.scope(async || -> laravel::Result<()> {
+            db::query!("CREATE TABLE orgs (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+                .statement()
+                .await?;
+            db::query!("CREATE TABLE members (id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL, name TEXT NOT NULL)")
+                .statement()
+                .await?;
+            db::query!("CREATE TABLE notes (id INTEGER PRIMARY KEY, member_id INTEGER NOT NULL, slug TEXT NOT NULL)")
+                .statement()
+                .await?;
+
+            let acme = create!(Org { name: "Acme" }).await?;
+            let beta = create!(Org { name: "Beta" }).await?;
+            let alice = create!(Member {
+                org_id: acme.id,
+                name: "Alice"
+            })
+            .await?;
+            let bob = create!(Member {
+                org_id: beta.id,
+                name: "Bob"
+            })
+            .await?;
+            let _ = create!(Note {
+                member_id: alice.id,
+                slug: "intro"
+            })
+            .await?;
+            let _ = create!(Note {
+                member_id: bob.id,
+                slug: "hello"
+            })
+            .await?;
+
+            let recorded = Arc::clone(&selects);
+            db::listen(move |query| {
+                if query.sql.starts_with("select") {
+                    recorded.lock().unwrap().push(query.sql.clone());
+                }
+            });
+
+            Ok(())
+        })
+        .await?;
+
+        // `{member}` binds by primary key (not scoped to `{org}`), while `{note:slug}` scopes to `{member}`...
+        app.get("/orgs/1/members/2/notes/hello")
+            .await
+            .assert_ok()
+            .assert_see("Acme:Bob:hello");
+        assert_eq!(
+            selects.lock().unwrap().len(),
+            3,
+            "each model should be queried once: org, member, and note"
+        );
+
+        // `{note:slug}` still belongs to `{member}`: Bob doesn't own Alice's note...
+        app.get("/orgs/1/members/2/notes/intro").await.assert_not_found();
+
+        Ok(())
+    }
+}

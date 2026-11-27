@@ -164,6 +164,9 @@ fn located(parts: &Parts, name: &str, model: &str) -> Result<(__Parameter, Vec<_
         .unwrap_or_else(|| unreachable!("the parameter is at `index`"));
     if !route.scopes_binding(&param) {
         params.clear();
+    } else if let Some(unscoped) = params.iter().rposition(|parent| !route.scopes_binding(parent)) {
+        // Stop the ancestor chain at the nearest parent that binds independently...
+        params.drain(..unscoped);
     }
 
     Ok((param, params))
