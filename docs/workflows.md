@@ -949,7 +949,7 @@ Each time a run advances, Laravel creates a [tracing](tracing.md) span named aft
 <a name="writing-a-store"></a>
 ## Writing a store
 
-To persist workflow runs in another backend, such as DynamoDB, implement `laravel::workflow::store::Store`. Laravel handles replay orchestration, step retries, serialization, and job dispatching, so a custom store only handles persistence and atomic coordination. Four operations must be atomic: claiming a run lease with a fresh `Lease` token, assigning token ownership to a single active run, numbering values appended to a token owner's queue, and matching a wait against a pending resume. Each in-advance write (`record`, `wait`, `stop_waiting`, `set_attributes`, `renew`, and `release`) receives the `Lease` returned by `claim` and must reject the write without mutating state when that lease is no longer active. When no active run owns a token, `resume` must discard the value rather than storing it:
+To persist workflow runs in another backend, such as DynamoDB, implement `laravel::workflow::store::Store`. Laravel handles replay orchestration, step retries, serialization, and job dispatching, so a custom store only handles persistence and atomic coordination. Four operations must be atomic: claiming a run lease with a fresh `Lease` token, assigning token ownership to a single active run, numbering values appended to a token owner's queue, and matching a wait against a pending resume. Each write during an advance (`record`, `wait`, `stop_waiting`, `set_attributes`, `renew`, and `release`) receives that `Lease` and must reject the write without mutating state if the lease is no longer active. When no active run owns a token, `resume` must discard the value rather than storing it:
 
 ```rust
 use std::collections::BTreeMap;
@@ -984,11 +984,16 @@ impl Store for DynamoStore {
     }
 
     async fn claim(&self, id: RunId, lease: Duration) -> laravel::Result<Claim> {
-        // Acquire the lease if unheld or expired, issue a fresh `Lease`, and return the run...
+        // Acquire the lease with a fresh `Lease` token and return the run...
         Ok(Claim::Ended)
     }
 
-    async fn record(&self, id: RunId, lease: &Lease, entry: Entry) -> laravel::Result<bool> {
+    async fn record(
+        &self,
+        id: RunId,
+        lease: &Lease,
+        entry: Entry,
+    ) -> laravel::Result<bool> {
         // Upsert the step, sleep, or wait entry while `lease` is active...
         Ok(true)
     }
@@ -1000,12 +1005,17 @@ impl Store for DynamoStore {
         token: &str,
         number: u32,
     ) -> laravel::Result<Waited> {
-        // While `lease` is active, claim `token`, register the wait, or return an existing value...
+        // Claim `token`, register the wait, or return a value while `lease` is active...
         Ok(Waited::Waiting)
     }
 
-    async fn stop_waiting(&self, id: RunId, lease: &Lease, token: &str) -> laravel::Result<bool> {
-        // Clear the run's active wait on `token` after a timeout while `lease` is active...
+    async fn stop_waiting(
+        &self,
+        id: RunId,
+        lease: &Lease,
+        token: &str,
+    ) -> laravel::Result<bool> {
+        // Clear the run's wait on `token` after a timeout while `lease` is active...
         Ok(true)
     }
 
@@ -1029,7 +1039,12 @@ impl Store for DynamoStore {
         Ok(true)
     }
 
-    async fn renew(&self, id: RunId, lease: &Lease, duration: Duration) -> laravel::Result<bool> {
+    async fn renew(
+        &self,
+        id: RunId,
+        lease: &Lease,
+        duration: Duration,
+    ) -> laravel::Result<bool> {
         // Extend the run's lease while `lease` is active...
         Ok(true)
     }
@@ -1041,7 +1056,7 @@ impl Store for DynamoStore {
         outcome: Outcome,
         now: Timestamp,
     ) -> laravel::Result<bool> {
-        // While `lease` is active, apply `outcome`, clear the lease, and free tokens when finished...
+        // Apply `outcome`, clear the lease, and free tokens while `lease` is active...
         Ok(true)
     }
 
