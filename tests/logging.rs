@@ -169,6 +169,134 @@ async fn every_request_is_logged_with_its_status() {
 }
 
 #[tokio::test]
+async fn requests_are_logged_once_their_response_is_sent_or_the_client_leaves() {
+    use std::time::Duration;
+
+    use laravel::http::sse::EventStream;
+    use laravel::http::{Download, Streamed};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (lines, _guard) = Lines::capture();
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "local")]))
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/report", || async {
+                    Streamed::channel(async |sender| {
+                        for part in ["one\n", "two\n", "three\n"] {
+                            sender.send(part).await?;
+                            laravel::task::sleep(Duration::from_millis(100)).await;
+                        }
+                        Ok(())
+                    })
+                });
+                route.get("/stream", || async {
+                    Streamed::channel(async |sender| {
+                        loop {
+                            sender.send("line\n").await?;
+                            laravel::task::sleep(Duration::from_millis(10)).await;
+                        }
+                    })
+                });
+                route.get("/events", || async {
+                    EventStream::new(laravel::stream::stream! {
+                        loop {
+                            yield "tick".to_owned();
+                            laravel::task::sleep(Duration::from_millis(10)).await;
+                        }
+                    })
+                });
+                route.get("/download", || async {
+                    Download::stream(
+                        "export.csv",
+                        laravel::stream::iter(std::iter::repeat(vec![b'x'; 64 * 1024])),
+                    )
+                });
+                route.get("/cached", || async {
+                    (laravel::http::StatusCode::NOT_MODIFIED, "unchanged")
+                });
+                route.get("/slow", || async {
+                    std::future::pending::<()>().await;
+                    ""
+                });
+            });
+        })
+        .create();
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let server = tokio::spawn(app.serve(address));
+
+    let line = async |path: &str| {
+        let prefix = format!("GET {path} ");
+        for _ in 0..500 {
+            if let Some(line) = lines.json().into_iter().find(|line| {
+                line["fields"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.starts_with(&prefix))
+            }) {
+                return line;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no line for {path}: {:#?}", lines.json());
+    };
+    // Read the response's first bytes, if any, and leave.
+    let leave = async |path: &str| {
+        let mut client = loop {
+            match tokio::net::TcpStream::connect(address).await {
+                Ok(client) => break client,
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        };
+        let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut buffer = [0; 1024];
+        let _ = tokio::time::timeout(Duration::from_millis(200), client.read(&mut buffer)).await;
+    };
+
+    let started = std::time::Instant::now();
+    let body = get_over_tcp(address, "/report").await;
+    assert_eq!(body, "one\ntwo\nthree\n");
+    let report = line("/report").await;
+    assert_eq!(report["fields"]["status"], 200);
+    let logged = report["fields"]["duration_ms"].as_f64().unwrap();
+    assert!(
+        (200.0..=started.elapsed().as_secs_f64() * 1000.0).contains(&logged),
+        "the line should time the whole stream: {report}"
+    );
+
+    get_over_tcp(address, "/cached").await;
+    assert_eq!(line("/cached").await["fields"]["status"], 304);
+
+    for path in ["/stream", "/events", "/download", "/slow"] {
+        leave(path).await;
+        assert_eq!(line(path).await["fields"]["status"], 499, "{path}");
+    }
+    server.abort();
+}
+
+/// The body of a `GET` to `path` over HTTP/1.0, which ends the response by closing the connection.
+async fn get_over_tcp(address: std::net::SocketAddr, path: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut client = loop {
+        match tokio::net::TcpStream::connect(address).await {
+            Ok(client) => break client,
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+        }
+    };
+    client
+        .write_all(format!("GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut response = String::new();
+    client.read_to_string(&mut response).await.unwrap();
+    response.split_once("\r\n\r\n").unwrap().1.to_owned()
+}
+
+#[tokio::test]
 async fn requests_are_logged_quietly_outside_local_development() {
     for environment in ["staging", "production"] {
         let (lines, _guard) = Lines::capture();

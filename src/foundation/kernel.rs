@@ -1,12 +1,16 @@
+use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
+use std::task::{self, Poll};
 use std::time::Instant;
 
+use axum::body::{Body, Bytes};
 use axum::extract::DefaultBodyLimit;
 use axum::middleware::Next;
 use axum::response::Html;
 use axum::response::{IntoResponse, Response};
 use http::{HeaderValue, Method, StatusCode, header};
-use tracing::Instrument;
+use http_body::{Body as HttpBody, Frame, SizeHint};
+use tracing::{Instrument, Span};
 
 use super::telemetry::REQUEST_TARGET;
 use crate::context::{App, Context, InContext, Internals, RequestState};
@@ -95,6 +99,17 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
 
     let is_reload_stream = kernel.app.config.app.debug && method == Method::GET && path == crate::view::reload::PATH;
 
+    // Outside local development, the platform's access logs already record each request...
+    let mut line = RequestLine {
+        context: context.clone(),
+        span: span.clone(),
+        method,
+        path,
+        started,
+        quiet: is_health_check || is_reload_stream || !kernel.app.config.app.env.is_local(),
+        status: CLIENT_CLOSED_REQUEST,
+    };
+
     let response = if is_health_check {
         Some(health(&kernel.app).instrument(span.clone()).await)
     } else if is_reload_stream {
@@ -139,23 +154,87 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
         span.record("otel.status_code", "error");
     }
 
-    let elapsed = started.elapsed();
-    let duration_ms = crate::foundation::telemetry::duration_ms(elapsed);
-    let elapsed = crate::console::theme::elapsed(elapsed);
+    // The server drops the body of a response that can't have one unread...
+    if matches!(status, 100..=199 | 204 | 304) {
+        line.status = status;
+    }
+    response.map(|body| Body::new(Logged { body, line, status }))
+}
 
-    // Outside local development, the platform's access logs already record each request...
-    let is_quiet = is_health_check || is_reload_stream || !kernel.app.config.app.env.is_local();
+/// `499`, nginx's status for a client that closed the connection before the response was sent.
+const CLIENT_CLOSED_REQUEST: u16 = 499;
 
-    // In the request's context, so the line carries its values and Laravel Cloud's request ID...
-    context.clone().sync_scope(|| {
-        if is_quiet {
-            tracing::debug!(target: REQUEST_TARGET, status, duration_ms, "{method} {path} {status} {elapsed}");
-        } else {
-            tracing::info!(target: REQUEST_TARGET, status, duration_ms, "{method} {path} {status} {elapsed}");
+/// A request's summary line, written when the request ends: once its response's body has been
+/// sent, or when the client disconnects first, which drops the handler or the body. Until the body
+/// ends, the line records a client that left.
+struct RequestLine {
+    context: Context,
+    span: Span,
+    method: Method,
+    path: String,
+    started: Instant,
+    quiet: bool,
+    status: u16,
+}
+
+impl Drop for RequestLine {
+    fn drop(&mut self) {
+        let Self {
+            method, path, status, ..
+        } = self;
+        let elapsed = self.started.elapsed();
+        let duration_ms = crate::foundation::telemetry::duration_ms(elapsed);
+        let elapsed = crate::console::theme::elapsed(elapsed);
+        let _entered = self.span.enter();
+        // In the request's context, so the line carries its values and Laravel Cloud's request ID...
+        self.context.clone().sync_scope(|| {
+            if self.quiet {
+                tracing::debug!(target: REQUEST_TARGET, status, duration_ms, "{method} {path} {status} {elapsed}");
+            } else {
+                tracing::info!(target: REQUEST_TARGET, status, duration_ms, "{method} {path} {status} {elapsed}");
+            }
+        });
+    }
+}
+
+/// A response's body that writes the request's line once the body ends. A body that fails ends the
+/// response on the server's side, so its line keeps the response's status.
+struct Logged {
+    body: Body,
+    line: RequestLine,
+    status: u16,
+}
+
+impl HttpBody for Logged {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        let this = self.get_mut();
+        let polled = Pin::new(&mut this.body).poll_frame(cx);
+        if matches!(polled, Poll::Ready(None | Some(Err(_)))) {
+            this.line.status = this.status;
         }
-    });
+        polled
+    }
 
-    response
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+impl Drop for Logged {
+    fn drop(&mut self) {
+        // The server stops polling a body that reports its end, such as an empty one or the last
+        // frame of one with a known length.
+        if self.body.is_end_stream() {
+            self.line.status = self.status;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
