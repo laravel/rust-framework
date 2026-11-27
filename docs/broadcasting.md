@@ -38,11 +38,11 @@ The `BROADCAST_CONNECTION` environment variable controls how Laravel publishes b
 | `log` | Writes each broadcast's event name, channels, and payload to the log instead of publishing. New applications use this for local development. |
 | `discard` | Drops all broadcasts without logging. Selected when `BROADCAST_CONNECTION` is unset or empty. |
 
-To broadcast events to a browser on your machine, you need a running Reverb server. For local development, Laravel includes one behind the `reverb` feature, so add `reverb` to `laravel-rust` in your `Cargo.toml`:
+To broadcast events to a browser on your machine, you need a running Reverb server. For local development, Laravel includes one behind the `reverb` feature. Add `reverb` to the features your application already enables for `laravel-rust` in `Cargo.toml`:
 
 ```toml
 [dependencies]
-laravel-rust = { version = "1", features = ["database-postgres", "reverb"] }
+laravel-rust = { version = "1", features = ["database-postgres", "redis", "sqs", "reverb"] }
 ```
 
 Next, switch `BROADCAST_CONNECTION` to `reverb` and choose credentials in your `.env` file. The local Reverb server reads the same `REVERB_APP_ID`, `REVERB_APP_KEY`, and `REVERB_APP_SECRET` variables as the `reverb` broadcast connection, so values such as these work for local development without extra setup:
