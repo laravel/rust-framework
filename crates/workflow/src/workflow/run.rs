@@ -680,6 +680,10 @@ where
         workflow = run.workflow,
         step = %name,
         attempt = i64::from(tries),
+        workflow.run = %run.id,
+        workflow.name = run.workflow,
+        workflow.step = %name,
+        workflow.attempt = i64::from(tries),
         otel.name = %format_args!("step {name}"),
         otel.status_code = tracing::field::Empty,
     );

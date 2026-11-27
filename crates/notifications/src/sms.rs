@@ -65,6 +65,7 @@ async fn deliver(name: &str, sender: &SenderConfig, sms: &Sms) -> Result<SentSms
         target: SMS_TARGET,
         "sms",
         otel.name = "sms.send",
+        otel.kind = "client",
         otel.status_code = tracing::field::Empty,
         sms.sender = name,
         sms.driver = driver,
@@ -82,13 +83,15 @@ async fn deliver(name: &str, sender: &SenderConfig, sms: &Sms) -> Result<SentSms
             if let Some(id) = sent.id() {
                 span.record("sms.provider.message_id", id);
             }
-            tracing::debug!(
-                target: SMS_TARGET,
-                sender = name,
-                id = sms.id(),
-                provider_id = sent.id(),
-                "SMS sent",
-            );
+            span.in_scope(|| {
+                tracing::debug!(
+                    target: SMS_TARGET,
+                    sender = name,
+                    id = sms.id(),
+                    provider_id = sent.id(),
+                    "SMS sent",
+                );
+            });
         }
         Err(error) => crate::foundation::telemetry::fail(&span, error),
     }

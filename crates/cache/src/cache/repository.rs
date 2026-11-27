@@ -212,12 +212,10 @@ impl Repository {
 
         let started = Instant::now();
         let prefixed = self.key(key);
-        self.store
-            .put(&prefixed, value, ttl)
-            .instrument(self.span("cache.put", Some(key)))
-            .await?;
+        let span = self.span("cache.put", Some(key));
+        self.trace(&span, self.store.put(&prefixed, value, ttl)).await?;
         self.forget_memoized(&context, [prefixed.as_str()]);
-        self.written(key, ttl, started.elapsed());
+        span.in_scope(|| self.written(key, ttl, started.elapsed()));
 
         Ok(())
     }
@@ -268,16 +266,16 @@ impl Repository {
         let prefixed_keys: Vec<String> = prefixed.iter().map(|(key, _)| key.clone()).collect();
 
         let started = Instant::now();
-        self.store
-            .put_many(prefixed, ttl)
-            .instrument(self.span("cache.put", None))
-            .await?;
+        let span = self.span("cache.put", None);
+        self.trace(&span, self.store.put_many(prefixed, ttl)).await?;
         self.forget_memoized(&context, prefixed_keys.iter().map(String::as_str));
 
         let duration = started.elapsed();
-        for key in &keys {
-            self.written(key, ttl, duration);
-        }
+        span.in_scope(|| {
+            for key in &keys {
+                self.written(key, ttl, duration);
+            }
+        });
 
         Ok(())
     }
@@ -304,14 +302,11 @@ impl Repository {
 
         let started = Instant::now();
         let prefixed = self.key(key);
-        let added = self
-            .store
-            .add(&prefixed, value, ttl)
-            .instrument(self.span("cache.put", Some(key)))
-            .await?;
+        let span = self.span("cache.put", Some(key));
+        let added = self.trace(&span, self.store.add(&prefixed, value, ttl)).await?;
         self.forget_memoized(&context, [prefixed.as_str()]);
         if added {
-            self.written(key, ttl, started.elapsed());
+            span.in_scope(|| self.written(key, ttl, started.elapsed()));
         }
 
         Ok(added)
@@ -341,11 +336,8 @@ impl Repository {
     pub async fn increment(&self, key: &str, by: i64) -> Result<Option<i64>> {
         let context = context();
         let prefixed = self.key(key);
-        let value = self
-            .store
-            .increment(&prefixed, by)
-            .instrument(self.span("cache.increment", Some(key)))
-            .await;
+        let span = self.span("cache.increment", Some(key));
+        let value = self.trace(&span, self.store.increment(&prefixed, by)).await;
         self.forget_memoized(&context, [prefixed.as_str()]);
 
         value
@@ -381,11 +373,8 @@ impl Repository {
         }
 
         let prefixed = self.key(key);
-        let value = self
-            .store
-            .increment_or_add(&prefixed, by, ttl)
-            .instrument(self.span("cache.increment", Some(key)))
-            .await;
+        let span = self.span("cache.increment", Some(key));
+        let value = self.trace(&span, self.store.increment_or_add(&prefixed, by, ttl)).await;
         self.forget_memoized(&context, [prefixed.as_str()]);
 
         value
@@ -402,10 +391,9 @@ impl Repository {
     ) -> Result<bool> {
         let context = context();
         let prefixed = self.key(key);
+        let span = self.span("cache.put", Some(key));
         let swapped = self
-            .store
-            .compare_and_swap(&prefixed, current, new, ttl)
-            .instrument(self.span("cache.put", Some(key)))
+            .trace(&span, self.store.compare_and_swap(&prefixed, current, new, ttl))
             .await;
         self.forget_memoized(&context, [prefixed.as_str()]);
 
@@ -442,20 +430,19 @@ impl Repository {
         let context = context();
         let started = Instant::now();
         let prefixed = self.key(key);
-        let removed = self
-            .store
-            .forget(&prefixed)
-            .instrument(self.span("cache.remove", Some(key)))
-            .await?;
+        let span = self.span("cache.remove", Some(key));
+        let removed = self.trace(&span, self.store.forget(&prefixed)).await?;
         self.forget_memoized(&context, [prefixed.as_str()]);
 
-        tracing::debug!(
-            target: TARGET,
-            store = %self.name,
-            key,
-            duration_ms = duration_ms(started.elapsed()),
-            "Cache key forgotten",
-        );
+        span.in_scope(|| {
+            tracing::debug!(
+                target: TARGET,
+                store = %self.name,
+                key,
+                duration_ms = duration_ms(started.elapsed()),
+                "Cache key forgotten",
+            );
+        });
 
         Ok(removed)
     }
@@ -635,15 +622,18 @@ impl Repository {
     pub async fn flush(&self) -> Result<()> {
         let context = context();
         let started = Instant::now();
-        self.store.flush().instrument(self.span("cache.flush", None)).await?;
+        let span = self.span("cache.flush", None);
+        self.trace(&span, self.store.flush()).await?;
         context.local::<crate::cache::Memos>().clear(self.id);
 
-        tracing::debug!(
-            target: TARGET,
-            store = %self.name,
-            duration_ms = duration_ms(started.elapsed()),
-            "Cache flushed",
-        );
+        span.in_scope(|| {
+            tracing::debug!(
+                target: TARGET,
+                store = %self.name,
+                duration_ms = duration_ms(started.elapsed()),
+                "Cache flushed",
+            );
+        });
 
         Ok(())
     }
@@ -722,9 +712,9 @@ impl Repository {
 
         let started = Instant::now();
         let span = self.span("cache.get", Some(key));
-        let value = self.store.get(&prefixed).instrument(span.clone()).await?;
+        let value = self.trace(&span, self.store.get(&prefixed)).await?;
         span.record("cache.hit", value.is_some());
-        self.retrieved(key, value.is_some(), started.elapsed());
+        span.in_scope(|| self.retrieved(key, value.is_some(), started.elapsed()));
 
         if let Some(context) = memos {
             context
@@ -751,16 +741,13 @@ impl Repository {
         if !missing.is_empty() {
             let unread: Vec<String> = missing.iter().map(|&index| prefixed[index].clone()).collect();
             let started = Instant::now();
-            let read = self
-                .store
-                .many(&unread)
-                .instrument(self.span("cache.get", None))
-                .await?;
+            let span = self.span("cache.get", None);
+            let read = self.trace(&span, self.store.many(&unread)).await?;
             let duration = started.elapsed();
 
             for (&index, value) in missing.iter().zip(read) {
                 if logged(&keys[index]) {
-                    self.retrieved(&keys[index], value.is_some(), duration);
+                    span.in_scope(|| self.retrieved(&keys[index], value.is_some(), duration));
                 }
                 if let Some(context) = &memos {
                     context
@@ -787,10 +774,21 @@ impl Repository {
             target: TARGET,
             "cache",
             otel.name = operation,
+            otel.kind = "client",
+            otel.status_code = tracing::field::Empty,
             cache.store = %self.name,
             cache.key = key,
             cache.hit = tracing::field::Empty,
         )
+    }
+
+    async fn trace<T>(&self, span: &tracing::Span, work: impl Future<Output = Result<T>>) -> Result<T> {
+        let outcome = work.instrument(span.clone()).await;
+        if let Err(error) = &outcome {
+            crate::foundation::telemetry::fail(span, error);
+        }
+
+        outcome
     }
 
     fn retrieved(&self, key: &str, hit: bool, duration: Duration) {
@@ -830,12 +828,10 @@ impl Repository {
         ];
 
         let started = Instant::now();
-        self.store
-            .put_many(values, stale)
-            .instrument(self.span("cache.put", Some(key)))
-            .await?;
+        let span = self.span("cache.put", Some(key));
+        self.trace(&span, self.store.put_many(values, stale)).await?;
         self.forget_memoized(&context, [value_key.as_str(), created_key.as_str()]);
-        self.written(key, stale, started.elapsed());
+        span.in_scope(|| self.written(key, stale, started.elapsed()));
 
         Ok(())
     }

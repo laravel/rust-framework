@@ -239,6 +239,7 @@ pub fn run_background(
     #[cfg(feature = "database")]
     let context = context.without_database_transaction();
     let cut_off = context.cutting_off();
+    let span = tracing::info_span!("background", otel.status_code = tracing::field::Empty);
     runtime.spawn(
         context
             .clone()
@@ -251,9 +252,10 @@ pub fn run_background(
                 };
 
                 if let Err(error) = result {
+                    crate::foundation::telemetry::fail(&tracing::Span::current(), &error);
                     context.report(error);
                 }
             })
-            .instrument(tracing::Span::current()),
+            .instrument(span),
     );
 }

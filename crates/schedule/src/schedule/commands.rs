@@ -189,7 +189,9 @@ impl Run {
                 biased;
                 Ok(()) = stop.changed() => {}
                 // The first tick reads the signal before any task starts.
-                _ = polls.tick(), if has_repeats && !finished => interrupt.check().await,
+                _ = polls.tick(), if has_repeats && !finished => {
+                    interrupt.check().instrument(crate::foundation::telemetry::untraced()).await;
+                }
                 Some(completion) = running.next(), if !running.is_empty() => {
                     let (index, result): (usize, Result<(Option<Progress>, bool)>) = completion;
                     active[index] = false;
@@ -302,27 +304,30 @@ impl Invocation {
     /// Run one task, returning its progress line and whether the task or a listener failed.
     async fn attempt(self, index: usize) -> Result<(Option<Progress>, bool)> {
         let task = &self.schedule.tasks[index];
-        let span = tracing::info_span!(
-            target: crate::foundation::telemetry::SCHEDULE_TARGET,
-            "scheduled_task",
-            task = %task.description,
-            otel.name = %task.description,
-            otel.status_code = tracing::field::Empty,
-        );
-        let described = AtomicBool::new(false);
+        let task_span = || {
+            tracing::info_span!(
+                target: crate::foundation::telemetry::SCHEDULE_TARGET,
+                "scheduled_task",
+                task = %task.description,
+                otel.name = %task.description,
+                otel.status_code = tracing::field::Empty,
+            )
+        };
 
-        let outcome = self
-            .context
+        self.context
             .of_application()
             .scope(async {
-                let overlap = match panic::catch(self.admit(index)).await {
+                let overlap = match panic::catch(self.admit(index))
+                    .instrument(crate::foundation::telemetry::untraced())
+                    .await
+                {
                     Ok(Admission::Admitted(overlap)) => overlap,
                     Ok(Admission::Skipped) => {
                         return Ok((None, emit(ScheduledTaskSkipped { task: task.info() }).await));
                     }
                     Err(error) => {
-                        crate::foundation::telemetry::fail(&tracing::Span::current(), &error);
-                        described.store(true, Ordering::Relaxed);
+                        let span = task_span();
+                        crate::foundation::telemetry::fail(&span, &error);
                         let result = TaskResult {
                             task: task.info(),
                             exit_code: None,
@@ -330,47 +335,58 @@ impl Invocation {
                             duration: crate::time::ExactDuration::default(),
                             output: None,
                         };
-                        Context::expect("scheduled filter failure").report_rendered(&error);
-                        return Ok((Some(fail(result).await), true));
+                        return async {
+                            Context::expect("scheduled filter failure").report_rendered(&error);
+                            Ok((Some(fail(result).await), true))
+                        }
+                        .instrument(span)
+                        .await;
                     }
                 };
-                let outcome = panic::catch(async {
-                    let failed = emit(ScheduledTaskStarting { task: task.info() }).await;
-                    Ok((failed, task.execute(&self.invoke, self.captured).await))
-                })
-                .await;
-                let released = release(overlap).await;
-                let (mut failed, mut result) = outcome?;
-                if let Err(error) = released {
-                    result.error.get_or_insert(error);
-                }
-                failed |= emit(ScheduledTaskFinished { result: result.clone() }).await;
-                if let Some(error) = &result.error {
-                    crate::foundation::telemetry::fail(&tracing::Span::current(), error);
-                    described.store(true, Ordering::Relaxed);
-                }
-                if result.succeeded() {
-                    let progress = Progress::Finished {
-                        name: result.task.name.clone(),
-                        duration: result.duration.into(),
-                    };
-                    Ok((Some(progress), failed))
-                } else {
-                    Ok((Some(fail(result).await), true))
-                }
-            })
-            .instrument(span.clone())
-            .await;
-        match &outcome {
-            Err(error) => crate::foundation::telemetry::fail(&span, error),
-            // A failed task already gave its reason, and a failed listener has none of its own...
-            Ok((_, true)) if !described.load(Ordering::Relaxed) => {
-                span.record("otel.status_code", "error");
-            }
-            _ => {}
-        }
 
-        outcome
+                let span = task_span();
+                let described = AtomicBool::new(false);
+                let outcome = async {
+                    let outcome = panic::catch(async {
+                        let failed = emit(ScheduledTaskStarting { task: task.info() }).await;
+                        Ok((failed, task.execute(&self.invoke, self.captured).await))
+                    })
+                    .await;
+                    let released = release(overlap).await;
+                    let (mut failed, mut result) = outcome?;
+                    if let Err(error) = released {
+                        result.error.get_or_insert(error);
+                    }
+                    failed |= emit(ScheduledTaskFinished { result: result.clone() }).await;
+                    if let Some(error) = &result.error {
+                        crate::foundation::telemetry::fail(&tracing::Span::current(), error);
+                        described.store(true, Ordering::Relaxed);
+                    }
+                    if result.succeeded() {
+                        let progress = Progress::Finished {
+                            name: result.task.name.clone(),
+                            duration: result.duration.into(),
+                        };
+                        Ok((Some(progress), failed))
+                    } else {
+                        Ok((Some(fail(result).await), true))
+                    }
+                }
+                .instrument(span.clone())
+                .await;
+
+                match &outcome {
+                    Err(error) => crate::foundation::telemetry::fail(&span, error),
+                    // A failed task already gave its reason, and a failed listener has none of its own...
+                    Ok((_, true)) if !described.load(Ordering::Relaxed) => {
+                        span.record("otel.status_code", "error");
+                    }
+                    _ => {}
+                }
+
+                outcome
+            })
+            .await
     }
 
     async fn admit(&self, index: usize) -> Result<Admission> {

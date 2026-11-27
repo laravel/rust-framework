@@ -416,8 +416,8 @@ impl Connection {
 
 fn command_name(cmd: &Cmd) -> String {
     match cmd.args_iter().next() {
-        Some(Arg::Simple(name)) => String::from_utf8_lossy(name).to_ascii_uppercase(),
-        _ => String::new(),
+        Some(Arg::Simple(name)) if !name.is_empty() => String::from_utf8_lossy(name).to_ascii_uppercase(),
+        _ => "REDIS".to_owned(),
     }
 }
 

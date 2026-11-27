@@ -1,5 +1,38 @@
 //! The tracing targets of the framework's own spans, and trace propagation between services.
 
+/// Carries the active HTTP request's span in request extensions so route matching updates the
+/// request span directly even when global middleware enters spans of its own.
+#[derive(Clone, Debug)]
+pub struct RequestSpan(pub tracing::Span);
+
+/// Normalize an HTTP method for OpenTelemetry's `http.request.method` attribute and span name.
+///
+/// Standard HTTP methods return `(method, None)`. Unknown or custom methods return
+/// `("_OTHER", Some(raw))` so callers can also record `http.request.method_original`.
+pub fn http_method(raw: &str) -> (&'static str, Option<&str>) {
+    match raw {
+        "GET" => ("GET", None),
+        "HEAD" => ("HEAD", None),
+        "POST" => ("POST", None),
+        "PUT" => ("PUT", None),
+        "PATCH" => ("PATCH", None),
+        "DELETE" => ("DELETE", None),
+        "OPTIONS" => ("OPTIONS", None),
+        "CONNECT" => ("CONNECT", None),
+        "TRACE" => ("TRACE", None),
+        other => ("_OTHER", (!other.is_empty()).then_some(other)),
+    }
+}
+
+/// End `span`'s OpenTelemetry span immediately, so cloned handles held by detached background
+/// tasks don't extend its duration. No-op when `opentelemetry` is disabled.
+pub fn end_now(span: &tracing::Span) {
+    #[cfg(feature = "opentelemetry")]
+    propagation::end_now(span);
+    #[cfg(not(feature = "opentelemetry"))]
+    let _ = span;
+}
+
 pub fn untraced() -> tracing::Span {
     let span = tracing::debug_span!(target: UNTRACED_TARGET, "untraced");
     #[cfg(feature = "opentelemetry")]
@@ -96,6 +129,14 @@ mod propagation {
 
     pub fn rename(span: &Span, name: String) {
         span.context().span().update_name(name);
+    }
+
+    pub fn end_now(span: &Span) {
+        let context = span.context();
+        let otel_span = context.span();
+        if otel_span.is_recording() {
+            otel_span.end();
+        }
     }
 
     pub fn continue_trace(span: &Span, headers: &HeaderMap) {

@@ -280,16 +280,18 @@ impl Client {
         )]
         let mut request = self.prepare(pending, &context.config().app.base_path, streaming)?;
         let (method, url) = (&request.head.method, &request.head.url);
+        let (normalized_method, original_method) = crate::foundation::telemetry::http_method(method.as_str());
         let span = tracing::info_span!(
             target: "laravel::http::client",
             "http_client",
             method = %method,
             url = %redact(url),
             status = tracing::field::Empty,
-            otel.name = %method,
+            otel.name = normalized_method,
             otel.kind = "client",
             otel.status_code = tracing::field::Empty,
-            http.request.method = %method,
+            http.request.method = normalized_method,
+            http.request.method_original = original_method,
             http.response.status_code = tracing::field::Empty,
             http.request.resend_count = tracing::field::Empty,
             url.full = %redact(url),
@@ -299,17 +301,32 @@ impl Client {
         #[cfg(feature = "opentelemetry")]
         crate::foundation::telemetry::propagate(&span, &mut request.head.headers);
 
-        let outcome = request
+        let mut outcome = request
             .send(self, context.part::<crate::http::client::Fakes>())
             .instrument(span.clone())
             .await;
-        // A failed status is the reason, so only an error without a response describes one...
-        match &outcome {
-            Err(error) => crate::foundation::telemetry::fail(&span, error),
-            Ok(response) if response.failed() => {
-                span.record("otel.status_code", "error");
+        // Record the final attempt's status once so an earlier retried status isn't left stale
+        // when the final attempt fails without a response.
+        match &mut outcome {
+            Err(error) => {
+                if let Some(response) = error.response() {
+                    let status = response.status().as_u16();
+                    span.record("status", status);
+                    span.record("http.response.status_code", i64::from(status));
+                }
+                crate::foundation::telemetry::fail(&span, error);
             }
-            Ok(_) => {}
+            Ok(response) => {
+                let status = response.status().as_u16();
+                span.record("status", status);
+                span.record("http.response.status_code", i64::from(status));
+                if response.failed() {
+                    span.record("otel.status_code", "error");
+                }
+                if streaming {
+                    response.attach_span(span);
+                }
+            }
         }
 
         outcome

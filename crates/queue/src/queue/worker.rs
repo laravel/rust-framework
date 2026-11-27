@@ -215,7 +215,10 @@ struct Run<'a> {
 
 impl Run<'_> {
     async fn attempt(&self) -> (Outcome, Option<ContextValues>) {
-        if let Some(error) = exhausted(self.job, self.payload, &self.options, self.errors.as_ref()).await {
+        if let Some(error) = exhausted(self.job, self.payload, &self.options, self.errors.as_ref())
+            .instrument(crate::foundation::telemetry::untraced())
+            .await
+        {
             return (Outcome::Failed { error, retry: false }, None);
         }
         let renewals = heartbeat(Arc::clone(self.job)).instrument(crate::foundation::telemetry::untraced());
@@ -249,7 +252,10 @@ impl Run<'_> {
         };
         drop(heartbeat);
         if let Some(errors) = &self.errors {
-            errors.finished().await;
+            errors
+                .finished()
+                .instrument(crate::foundation::telemetry::untraced())
+                .await;
         }
 
         ran
@@ -263,7 +269,12 @@ impl Run<'_> {
             Outcome::Debounced => self.delete(JobOutcome::Debounced).await?,
             Outcome::Settled(_) => self.delete(JobOutcome::Failed).await?,
             Outcome::Released(delay) => {
-                self.worker.finish(self.job.release(delay).await?);
+                self.worker.finish(
+                    self.job
+                        .release(delay)
+                        .instrument(crate::foundation::telemetry::untraced())
+                        .await?,
+                );
                 return Ok(JobOutcome::Released);
             }
             Outcome::Failed { error, retry: true } if error.is::<TooManyAttempts>() => {
@@ -273,12 +284,22 @@ impl Run<'_> {
                 if expires_within(self.payload, &self.options, delay) {
                     self.fail(error, context).await?
                 } else {
-                    self.worker.finish(self.job.release(delay).await?);
+                    self.worker.finish(
+                        self.job
+                            .release(delay)
+                            .instrument(crate::foundation::telemetry::untraced())
+                            .await?,
+                    );
                     return Ok(JobOutcome::Released);
                 }
             }
             Outcome::Failed { error, retry } => {
-                if !retry || self.out_of_retries().await {
+                if !retry
+                    || self
+                        .out_of_retries()
+                        .instrument(crate::foundation::telemetry::untraced())
+                        .await
+                {
                     self.fail(error, context).await?
                 } else {
                     self.payload
@@ -287,20 +308,33 @@ impl Run<'_> {
                         })
                         .await;
                     let delay = backoff(&self.options.backoff, self.job.attempts());
-                    self.worker.finish(self.job.release(delay).await?);
+                    self.worker.finish(
+                        self.job
+                            .release(delay)
+                            .instrument(crate::foundation::telemetry::untraced())
+                            .await?,
+                    );
                     return Ok(JobOutcome::Retrying);
                 }
             }
         };
         if let Some(errors) = &self.errors {
-            errors.forget().await;
+            errors
+                .forget()
+                .instrument(crate::foundation::telemetry::untraced())
+                .await;
         }
 
         Ok(outcome)
     }
 
     async fn delete(&self, outcome: JobOutcome) -> Result<JobOutcome> {
-        self.worker.finish(self.job.delete().await?);
+        self.worker.finish(
+            self.job
+                .delete()
+                .instrument(crate::foundation::telemetry::untraced())
+                .await?,
+        );
 
         Ok(outcome)
     }
@@ -322,12 +356,21 @@ impl Run<'_> {
 
     async fn fail(&self, error: Error, context: Option<&ContextValues>) -> Result<JobOutcome> {
         let (job, payload, place) = (self.job, self.payload, self.place);
-        match job.fail(&error).await? {
+        match job
+            .fail(&error)
+            .instrument(crate::foundation::telemetry::untraced())
+            .await?
+        {
             Failed::Lost => {
                 self.worker.finish(Reservation::Lost);
                 return Ok(JobOutcome::Failed);
             }
-            Failed::Removed => self.worker.record(job, payload.id, &error).await,
+            Failed::Removed => {
+                self.worker
+                    .record(job, payload.id, &error)
+                    .instrument(crate::foundation::telemetry::untraced())
+                    .await;
+            }
             Failed::Kept => {}
         }
         if tokio::time::timeout(self.timeout, payload.run_failed_hook(place, &error, context))

@@ -47,10 +47,15 @@ pub struct StreamedResponse {
 
 pub(super) enum Body {
     Read(Bytes),
-    Network(reqwest::Response, Duration),
+    Network(reqwest::Response, Duration, Option<tracing::Span>),
 }
 
 impl StreamedResponse {
+    pub(super) fn attach_span(&mut self, span: tracing::Span) {
+        if let Body::Network(_, _, slot) = &mut self.body {
+            *slot = Some(span);
+        }
+    }
     /// The response's status, which compares with numbers, as in `response.status() == 404`.
     pub fn status(&self) -> StatusCode {
         self.status
@@ -105,11 +110,20 @@ impl StreamedResponse {
     pub fn chunks(self) -> impl Stream<Item = Result<Bytes, Error>> + Send + Unpin + 'static {
         match self.body {
             Body::Read(body) => stream::iter(lines(&body).into_iter().map(Ok)).boxed(),
-            Body::Network(response, idle) => stream::try_unfold(response, move |mut response| {
+            Body::Network(response, idle, span) => stream::try_unfold((response, span), move |(mut response, span)| {
                 let url = self.url.clone();
                 async move {
-                    let chunk = within(idle, &url, response.chunk()).await?;
-                    Ok(chunk.map(|chunk| (chunk, response)))
+                    let chunk = within(idle, &url, response.chunk()).await;
+                    match chunk {
+                        Ok(Some(chunk)) => Ok(Some((chunk, (response, span)))),
+                        Ok(None) => Ok(None),
+                        Err(error) => {
+                            if let Some(span) = &span {
+                                crate::foundation::telemetry::fail(span, &error);
+                            }
+                            Err(error)
+                        }
+                    }
                 }
             })
             .boxed(),
@@ -170,10 +184,19 @@ impl StreamedResponse {
     pub async fn into_response(self) -> Result<Response, Error> {
         let body = match self.body {
             Body::Read(body) => body,
-            Body::Network(mut response, idle) => {
+            Body::Network(mut response, idle, span) => {
                 let mut body = BytesMut::new();
-                while let Some(chunk) = within(idle, &self.url, response.chunk()).await? {
-                    body.extend_from_slice(&chunk);
+                loop {
+                    match within(idle, &self.url, response.chunk()).await {
+                        Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                        Ok(None) => break,
+                        Err(error) => {
+                            if let Some(span) = &span {
+                                crate::foundation::telemetry::fail(span, &error);
+                            }
+                            return Err(error);
+                        }
+                    }
                 }
                 body.freeze()
             }

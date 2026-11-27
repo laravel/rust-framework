@@ -170,8 +170,13 @@ async fn charge() -> laravel::Result<String> {
     laravel::mail::to("taylor@laravel.com")
         .send(laravel::mail::Message::new().subject("Receipt").text("Paid"))
         .await?;
+    laravel::sms::to("+15555550199").send("Order paid").await?;
     let http = client::fake();
     client::post("https://payments.test/charges?token=secret").await?;
+    let _ = client::get("https://flaky.test/charge")
+        .retry(2, Duration::from_millis(1))
+        .await;
+    laravel::task::background(async { Ok(()) })?;
 
     let sent = &http.sent()[0];
     Ok(format!(
@@ -215,7 +220,7 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
             });
         })
         .with_routing(|routing, _| {
-            routing.routes(|route: &mut Router| {
+            routing.health("/up").routes(|route: &mut Router| {
                 route.post("/orders/{order}/charge", charge);
             });
         })
@@ -226,6 +231,17 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
             schedule
                 .call(|| async { Err::<(), _>(laravel::Error::msg("cleanup failed")) })
                 .name("cleanup");
+            schedule
+                .call(|| async { Ok(()) })
+                .name("skipped-task")
+                .when(|| async { false });
+        })
+        .with_ticks(|ticks, _| {
+            ticks
+                .every(Duration::from_secs(60), || async {
+                    Err(laravel::Error::msg("metrics store unavailable"))
+                })
+                .name("flush-metrics");
         })
         .with_logging(move |logging, _| {
             logging.tracer_provider(provider);
@@ -239,6 +255,8 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         .header("tracestate", "vendor=value")
         .await;
     response.assert_ok();
+    app.get("/up").await.assert_ok();
+    let _ = app.tick("flush-metrics").await;
     app.command("report").await.assert_successful();
     app.command("schedule:run").await.assert_exit_code(1);
     app.command("queue:work --stop-when-empty").await.assert_successful();
@@ -261,11 +279,13 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     assert_eq!(request.status, Status::Unset);
 
     let cache = find(&spans, "cache.put");
+    assert_eq!(cache.span_kind, SpanKind::Client);
     assert_eq!(cache.parent_span_id, request.span_context.span_id());
     assert_eq!(attributes_of(cache)["cache.key"], Value::from("order:7"));
 
     let render = find(&spans, "mail.render");
     let send = find(&spans, "mail.send");
+    assert_eq!(send.span_kind, SpanKind::Client);
     assert_eq!(render.parent_span_id, request.span_context.span_id());
     assert_eq!(send.parent_span_id, request.span_context.span_id());
     let (rendered, sent) = (attributes_of(render), attributes_of(send));
@@ -274,6 +294,18 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     assert_eq!(sent["mail.transport"], Value::from("log"));
     assert_eq!(sent["mail.recipients"], Value::I64(1));
     assert_eq!(send.status, Status::Unset);
+
+    let sms = find(&spans, "sms.send");
+    assert_eq!(sms.span_kind, SpanKind::Client);
+    assert_eq!(sms.parent_span_id, request.span_context.span_id());
+    assert_eq!(sms.status, Status::Unset);
+
+    let background = find(&spans, "background");
+    assert_eq!(background.parent_span_id, request.span_context.span_id());
+
+    let health = find(&spans, "GET /up");
+    assert_eq!(health.span_kind, SpanKind::Server);
+    assert_eq!(attributes_of(health)["http.route"], Value::from("/up"));
 
     let in_process = find(&spans, <RecordCharge as Job>::NAME);
     assert_eq!(in_process.parent_span_id, request.span_context.span_id());
@@ -288,6 +320,8 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     let workflow = find(&spans, "workflow orders.fulfil");
     assert_eq!(workflow.parent_span_id, advance.span_context.span_id());
     assert_eq!(attributes_of(workflow)["workflow"], Value::from("orders.fulfil"));
+    assert_eq!(attributes_of(workflow)["workflow.name"], Value::from("orders.fulfil"));
+    assert_eq!(attributes_of(workflow)["workflow.run"], attributes_of(workflow)["run"]);
     assert_eq!(
         workflow.status,
         Status::error("the step `notify warehouse` failed: The warehouse is down"),
@@ -298,8 +332,12 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     assert_eq!(reserved.status, Status::Unset);
     let attributes = attributes_of(reserved);
     assert_eq!(attributes["step"], Value::from("reserve stock"));
+    assert_eq!(attributes["workflow.step"], Value::from("reserve stock"));
     assert_eq!(attributes["attempt"], Value::I64(1));
+    assert_eq!(attributes["workflow.attempt"], Value::I64(1));
     assert_eq!(attributes["run"], attributes_of(workflow)["run"]);
+    assert_eq!(attributes["workflow.run"], attributes_of(workflow)["run"]);
+    assert_eq!(attributes["workflow.name"], Value::from("orders.fulfil"));
     assert_eq!(
         find(&spans, "step notify warehouse").status,
         Status::error("The warehouse is down")
@@ -395,7 +433,10 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         .iter()
         .filter(|span| {
             span.span_context.trace_id() != request.span_context.trace_id()
-                && !matches!(span.name.as_ref(), "report" | "schedule:run" | "cleanup")
+                && !matches!(
+                    span.name.as_ref(),
+                    "report" | "schedule:run" | "cleanup" | "GET /up" | "flush-metrics"
+                )
         })
         .map(|span| &span.name)
         .collect();
@@ -409,6 +450,17 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         scheduled.status,
         Status::error("cleanup failed"),
         "the failed scheduled task's span says why it failed"
+    );
+    assert!(
+        !spans.iter().any(|span| span.name == "skipped-task"),
+        "skipped scheduled tasks must not emit spans"
+    );
+
+    let tick = find(&spans, "flush-metrics");
+    assert_eq!(
+        tick.status,
+        Status::error("metrics store unavailable"),
+        "the failed tick's span says why it failed"
     );
 
     let command = find(&spans, "report");

@@ -69,35 +69,51 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
 
     let origin = origin(request.headers(), request.uri());
 
-    let span = tracing::info_span!(
-        target: REQUEST_TARGET,
-        "request",
-        id = %id,
-        method = %method,
-        path = %path,
-        route = tracing::field::Empty,
-        otel.name = %method,
-        otel.kind = "server",
-        otel.status_code = tracing::field::Empty,
-        http.request.method = %method,
-        http.route = tracing::field::Empty,
-        http.response.status_code = tracing::field::Empty,
-        url.path = %path,
-        url.scheme = origin.split_once("://").map(|(scheme, _)| scheme),
-    );
-    #[cfg(feature = "opentelemetry")]
-    super::telemetry::continue_trace(&span, request.headers());
+    let is_health_check =
+        (method == Method::GET || method == Method::HEAD) && kernel.health.as_deref() == Some(path.as_str());
+
+    let is_reload_stream = kernel.app.config.app.debug && method == Method::GET && path == crate::view::reload::PATH;
+
+    let (normalized_method, original_method) = super::telemetry::http_method(method.as_str());
+    let span = if is_reload_stream {
+        tracing::Span::none()
+    } else {
+        let span = tracing::info_span!(
+            target: REQUEST_TARGET,
+            "request",
+            id = %id,
+            method = %method,
+            path = %path,
+            route = tracing::field::Empty,
+            otel.name = normalized_method,
+            otel.kind = "server",
+            otel.status_code = tracing::field::Empty,
+            http.request.method = normalized_method,
+            http.request.method_original = original_method,
+            http.route = tracing::field::Empty,
+            http.response.status_code = tracing::field::Empty,
+            url.path = %path,
+            url.scheme = origin.split_once("://").map(|(scheme, _)| scheme),
+        );
+        #[cfg(feature = "opentelemetry")]
+        super::telemetry::continue_trace(&span, request.headers());
+        if is_health_check {
+            span.record("route", path.as_str());
+            span.record("http.route", path.as_str());
+            #[cfg(feature = "opentelemetry")]
+            super::telemetry::rename(&span, format!("{normalized_method} {path}"));
+        }
+        request
+            .extensions_mut()
+            .insert(super::telemetry::RequestSpan(span.clone()));
+        span
+    };
 
     if let Some(RecordRoot(recorded)) = request.extensions().get::<RecordRoot>() {
         let _ = recorded.set(origin.clone());
     }
 
     let context = Context::new(Arc::clone(&kernel.app), Some(RequestState::new(&request, origin)));
-
-    let is_health_check =
-        (method == Method::GET || method == Method::HEAD) && kernel.health.as_deref() == Some(path.as_str());
-
-    let is_reload_stream = kernel.app.config.app.debug && method == Method::GET && path == crate::view::reload::PATH;
 
     // Outside local development, the platform's access logs already record each request...
     let mut line = RequestLine {
@@ -194,6 +210,10 @@ impl Drop for RequestLine {
                 tracing::info!(target: REQUEST_TARGET, status, duration_ms, "{method} {path} {status} {elapsed}");
             }
         });
+        drop(_entered);
+        // End the OpenTelemetry span now so detached `task::background` work holding a parent
+        // handle doesn't inflate the HTTP request span's duration.
+        super::telemetry::end_now(&self.span);
     }
 }
 

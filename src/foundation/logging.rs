@@ -905,6 +905,7 @@ fn is_telemetry_field(name: &str) -> bool {
             | "otel.kind"
             | "otel.status_code"
             | "http.request.method"
+            | "http.request.method_original"
             | "http.route"
             | "http.response.status_code"
             | "http.request.resend_count"
@@ -918,6 +919,10 @@ fn is_telemetry_field(name: &str) -> bool {
             | "messaging.operation.type"
             | "messaging.destination.name"
             | "messaging.message.id"
+            | "workflow.run"
+            | "workflow.name"
+            | "workflow.step"
+            | "workflow.attempt"
     )
 }
 

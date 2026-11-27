@@ -114,6 +114,7 @@ impl Mailer {
             target: MAIL_TARGET,
             "mail",
             otel.name = "mail.send",
+            otel.kind = "client",
             otel.status_code = tracing::field::Empty,
             mail.mailer = %self.name,
             mail.transport = %self.driver,

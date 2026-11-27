@@ -406,12 +406,23 @@ async fn the_logger_writes_to_every_channel_and_layer() {
 
     layer.find("an info line");
     layer.find("a warning");
-    for message in ["async task log", "blocking task log", "background task log"] {
+    for message in ["async task log", "blocking task log"] {
         assert_eq!(layer.find(message)["span"]["name"], "task_parent");
         let line = file.lines().find(|line| line.contains(message)).unwrap();
         assert!(line.contains("task_tenant"));
         assert!(line.contains("acme"));
     }
+    let background = layer.find("background task log");
+    assert_eq!(background["span"]["name"], "background");
+    assert!(
+        background["spans"]
+            .as_array()
+            .is_some_and(|spans| spans.iter().any(|span| span["name"] == "task_parent")),
+        "{background}",
+    );
+    let bg_line = file.lines().find(|line| line.contains("background task log")).unwrap();
+    assert!(bg_line.contains("task_tenant"));
+    assert!(bg_line.contains("acme"));
 }
 
 #[tokio::test]
@@ -462,7 +473,13 @@ async fn commands_run_in_a_span_that_holds_their_lines_and_failures() {
 
     let spans = |line: &Value| line["spans"].clone();
     let command = serde_json::json!([{ "name": "command", "command": "cache:clear", "otel.name": "cache:clear" }]);
-    assert_eq!(spans(&lines.find("Cache flushed")), command);
+    assert_eq!(
+        spans(&lines.find("Cache flushed")),
+        serde_json::json!([
+            { "name": "command", "command": "cache:clear", "otel.name": "cache:clear" },
+            { "name": "cache", "cache.store": "memory", "otel.kind": "client", "otel.name": "cache.flush" },
+        ]),
+    );
     assert_eq!(spans(&lines.find("cache store `missing-store` isn't defined")), command);
 
     let finished: Vec<_> = lines
