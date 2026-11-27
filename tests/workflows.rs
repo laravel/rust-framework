@@ -1275,7 +1275,11 @@ mod database {
     use crate::queue::Records;
     use crate::queue::database::{create_failed_table, create_table};
 
-    /// The migration the Workflows guide shows.
+    mod schema {
+        laravel::workflow::tables!();
+    }
+
+    /// Create the workflow tables using the framework's migration macro.
     pub(crate) async fn migrate(connection: &AnyConnection) -> laravel::Result<()> {
         for table in [
             "workflow_attributes",
@@ -1286,82 +1290,7 @@ mod database {
         ] {
             connection.schema().drop_if_exists(table).await?;
         }
-        connection
-            .schema()
-            .create("workflow_runs", |table| {
-                table.string("id").length(36).primary();
-                table.string("workflow");
-                table.long_text("input");
-                table.long_text("context");
-                table.string("connection");
-                table.string("queue");
-                table.string("status").length(16);
-                table.long_text("output").nullable();
-                table.text("error").nullable();
-                table.timestamp("wake_at").nullable();
-                table.timestamp("leased_until").nullable();
-                table.timestamp("created_at");
-                table.timestamp("finished_at").nullable();
-                table.string("unique_key").nullable().unique();
-                table.boolean("purge_data").default(false);
-
-                table.index(["status", "wake_at"]);
-                table.index(["workflow", "id"]);
-                table.index("finished_at");
-            })
-            .await?;
-        connection
-            .schema()
-            .create("workflow_steps", |table| {
-                table.id();
-                table.string("run_id").length(36);
-                table.string("kind").length(8);
-                table.string("name");
-                table.string("status").length(16);
-                table.integer("tries");
-                table.long_text("output").nullable();
-                table.text("error").nullable();
-                table.timestamp("wake_at").nullable();
-                table.timestamp("started_at");
-                table.timestamp("finished_at").nullable();
-
-                table.unique(["run_id", "kind", "name"]);
-            })
-            .await?;
-        connection
-            .schema()
-            .create("workflow_waits", |table| {
-                table.string("token").primary();
-                table.string("run_id").length(36);
-                table.integer("number").nullable();
-                table.timestamp("resumed_at").nullable();
-
-                table.index("run_id");
-            })
-            .await?;
-        connection
-            .schema()
-            .create("workflow_resumes", |table| {
-                table.string("run_id").length(36);
-                table.string("token");
-                table.big_integer("number");
-                table.long_text("value");
-                table.timestamp("created_at");
-
-                table.primary(["run_id", "token", "number"]);
-            })
-            .await?;
-        connection
-            .schema()
-            .create("workflow_attributes", |table| {
-                table.string("run_id").length(36);
-                table.string("name");
-                table.string("value");
-
-                table.primary(["run_id", "name"]);
-                table.index(["name", "value"]);
-            })
-            .await
+        connection.transaction(schema::migrate).await
     }
 
     async fn application(url: String) -> Application {

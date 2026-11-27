@@ -143,24 +143,24 @@ pub(crate) fn workflow() -> TokenStream {
 
         tx.schema()
             .create("workflow_waits", |table| {
-                table.string("token");
+                table.string("token").primary();
                 table.string("run_id").length(36);
                 table.integer("number").nullable();
                 table.timestamp("resumed_at").nullable();
 
-                table.primary(["token", "run_id"]);
                 table.index("run_id");
             })
             .await?;
 
         tx.schema()
             .create("workflow_resumes", |table| {
+                table.string("run_id").length(36);
                 table.string("token");
                 table.big_integer("number");
                 table.long_text("value");
                 table.timestamp("created_at");
 
-                table.primary(["token", "number"]);
+                table.primary(["run_id", "token", "number"]);
             })
             .await?;
 
