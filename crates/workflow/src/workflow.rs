@@ -177,17 +177,17 @@ impl fmt::Display for Status {
     }
 }
 
-/// Give `value` to the runs that wait for `token`, and report whether a run took it.
+/// Give `value` to the run that owns `token`, and report whether one did.
 ///
-/// Runs wait for a token with [`Run::wait_for`] or an [`Inbox`](Run::inbox_for). The token is a
-/// string, or a [`Token<T>`] whose `T` must be the value's type.
+/// A run owns a token from when it first waits for the token with [`Run::wait_for`] or an
+/// [`Inbox`](Run::inbox_for), or from its start when the start
+/// [claims](PendingStart::claim) the token, until it completes, fails, or is cancelled. The token
+/// is a string, or a [`Token<T>`] whose `T` must be the value's type.
 ///
-/// The store adds the value to the token's list. When no run waits for the token yet, the value
-/// stays in the list for the runs that wait later, and `resume` returns [`Resumed::Kept`]. This
-/// way, a webhook that arrives before its run reaches the wait isn't lost. A wait takes the
-/// token's first value, and an inbox reads all of the values in order. A run that has already
-/// taken its value, ended, or been cancelled no longer waits, so the store also keeps a resume
-/// for that run until the run is pruned or `workflow:prune --resumes` deletes the resume.
+/// The run keeps the values it's given in the order they arrived: a wait takes the first, and an
+/// inbox reads them all. When no unfinished run owns the token, such as after the run moved on and
+/// finished, `resume` keeps nothing and returns [`Resumed::NotFound`], so a value never reaches a
+/// run it wasn't sent to.
 ///
 /// Inside a database transaction, the resume happens when the transaction commits. If the
 /// transaction rolls back, the resume doesn't happen.
@@ -204,8 +204,8 @@ impl fmt::Display for Status {
 /// let token = format!("users.{user_id}.subscribed");
 /// let resumed = workflow::resume(token, Subscribed { plan: "pro".into() }).await?;
 ///
-/// if resumed == workflow::Resumed::Kept {
-///     tracing::info!("no run is waiting yet");
+/// if resumed == workflow::Resumed::NotFound {
+///     tracing::info!("no run is waiting for the subscription");
 /// }
 /// # Ok(()) }
 /// ```
@@ -231,18 +231,17 @@ pub fn resume<T: Serialize>(
         let manager = Manager::of(context.services());
         let resume = move || async move {
             let store = manager.store()?;
-            let resumed = store.resume(&token, value).await?;
-            for id in &resumed {
-                if let Some(run) = store.find(*id).await? {
-                    advance::schedule(*id, &run.workflow, &run.connection, &run.queue, None).await?;
+            match store.resume(&token, value).await? {
+                store::Delivery::NotFound => Ok(Resumed::NotFound),
+                store::Delivery::Queued(_) => Ok(Resumed::Delivered),
+                store::Delivery::Due(id) => {
+                    if let Some(run) = store.find(id).await? {
+                        advance::schedule(id, &run.workflow, &run.connection, &run.queue, None).await?;
+                    }
+
+                    Ok(Resumed::Delivered)
                 }
             }
-
-            Ok(if resumed.is_empty() {
-                Resumed::Kept
-            } else {
-                Resumed::Delivered
-            })
         };
 
         #[cfg(feature = "database")]
@@ -259,10 +258,11 @@ pub fn resume<T: Serialize>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Resumed {
-    /// A run waiting for the token took the value, and the run's next advance is queued.
+    /// The run that owns the token keeps the value, and the run's next advance is queued if it
+    /// was waiting for it.
     Delivered,
-    /// No run waits for the token, so the store keeps the value for the first run that waits.
-    Kept,
+    /// No unfinished run owns the token, so the value went nowhere.
+    NotFound,
     /// The resume waits for the current database transaction to commit.
     Pending,
 }
@@ -305,19 +305,20 @@ pub fn find(id: RunId) -> impl std::future::Future<Output = Result<Option<RunInf
     }
 }
 
-/// List the runs that are waiting for a value of `token` now, oldest first.
+/// Find the run that's waiting for a value of `token` now.
 ///
-/// The list includes runs that wait with [`Run::wait_for`] or an [`Inbox`](Run::inbox_for), but
-/// not runs that haven't reached their wait yet. A route may check these runs before it resumes
-/// the token, such as to confirm that the signed-in user may decide on the expense a run is for.
+/// The run waits with [`Run::wait_for`] or an [`Inbox`](Run::inbox_for). A run that owns the token
+/// but hasn't reached its wait yet isn't returned. A route may check the run before it resumes the
+/// token, such as to confirm that the signed-in user may decide on the expense the run is for.
 ///
 /// ```no_run
 /// use laravel::prelude::*;
 /// use laravel::workflow;
 ///
 /// pub async fn decision(Params(expense_id): Params<i64>) -> laravel::Result<Json<workflow::RunInfo>> {
-///     let runs = workflow::waiting_for(format!("expenses.{expense_id}.decision")).await?;
-///     let run = runs.into_iter().next().or_abort(404)?;
+///     let run = workflow::waiting_for(format!("expenses.{expense_id}.decision"))
+///         .await?
+///         .or_abort(404)?;
 ///
 ///     Ok(Json(run))
 /// }
@@ -331,20 +332,22 @@ pub fn find(id: RunId) -> impl std::future::Future<Output = Result<Option<RunInf
 ///
 /// Panics if called outside an application context.
 #[track_caller]
-pub fn waiting_for(token: impl AsRef<str>) -> impl std::future::Future<Output = Result<Vec<RunInfo>>> + Send + 'static {
+pub fn waiting_for(
+    token: impl AsRef<str>,
+) -> impl std::future::Future<Output = Result<Option<RunInfo>>> + Send + 'static {
     let context = Context::expect("laravel::workflow::waiting_for()");
     let token = token.as_ref().to_owned();
 
     async move {
         let store = Manager::of(context.services()).store()?;
-        let mut runs = Vec::new();
-        for id in store.waiting(&token).await? {
-            if let Some(run) = store.find(id).await? {
-                runs.push(RunInfo::new(run, store.entries(id).await?));
-            }
-        }
+        let Some(id) = store.waiting(&token).await? else {
+            return Ok(None);
+        };
+        let Some(run) = store.find(id).await? else {
+            return Ok(None);
+        };
 
-        Ok(runs)
+        Ok(Some(RunInfo::new(run, store.entries(id).await?)))
     }
 }
 

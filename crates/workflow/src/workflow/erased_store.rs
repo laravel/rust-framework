@@ -7,18 +7,18 @@ use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 
 use super::RunId;
-use super::store::{Claim, Entry, Filter, NewRun, Outcome, RunRecord, Store};
+use super::store::{Claim, Created, Delivery, Entry, Filter, NewRun, Outcome, RunRecord, Store, Waited};
 use crate::Result;
 
 /// A [`Store`] behind `dyn`, as the framework holds the application's store.
 pub trait ErasedStore: Send + Sync + 'static {
-    fn create(&self, run: NewRun) -> BoxFuture<'_, Result<Option<RunId>>>;
+    fn create(&self, run: NewRun) -> BoxFuture<'_, Result<Created>>;
     fn claim(&self, id: RunId, lease: Duration) -> BoxFuture<'_, Result<Claim>>;
     fn record(&self, id: RunId, entry: Entry) -> BoxFuture<'_, Result<bool>>;
-    fn wait<'a>(&'a self, id: RunId, token: &'a str, number: u32) -> BoxFuture<'a, Result<Option<String>>>;
+    fn wait<'a>(&'a self, id: RunId, token: &'a str, number: u32) -> BoxFuture<'a, Result<Waited>>;
     fn stop_waiting<'a>(&'a self, id: RunId, token: &'a str) -> BoxFuture<'a, Result<()>>;
-    fn resume<'a>(&'a self, token: &'a str, value: String) -> BoxFuture<'a, Result<Vec<RunId>>>;
-    fn waiting<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Result<Vec<RunId>>>;
+    fn resume<'a>(&'a self, token: &'a str, value: String) -> BoxFuture<'a, Result<Delivery>>;
+    fn waiting<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Result<Option<RunId>>>;
     fn set_attributes(&self, id: RunId, attributes: BTreeMap<String, String>) -> BoxFuture<'_, Result<()>>;
     fn renew(&self, id: RunId, lease: Duration) -> BoxFuture<'_, Result<bool>>;
     fn release(&self, id: RunId, outcome: Outcome, now: Timestamp) -> BoxFuture<'_, Result<bool>>;
@@ -29,11 +29,10 @@ pub trait ErasedStore: Send + Sync + 'static {
     fn retry(&self, id: RunId, now: Timestamp) -> BoxFuture<'_, Result<bool>>;
     fn overdue(&self, now: Timestamp) -> BoxFuture<'_, Result<Vec<RunRecord>>>;
     fn prune(&self, before: Timestamp) -> BoxFuture<'_, Result<u64>>;
-    fn prune_resumes(&self, before: Timestamp) -> BoxFuture<'_, Result<u64>>;
 }
 
 impl<S: Store> ErasedStore for S {
-    fn create(&self, run: NewRun) -> BoxFuture<'_, Result<Option<RunId>>> {
+    fn create(&self, run: NewRun) -> BoxFuture<'_, Result<Created>> {
         Box::pin(Store::create(self, run))
     }
 
@@ -45,7 +44,7 @@ impl<S: Store> ErasedStore for S {
         Box::pin(Store::record(self, id, entry))
     }
 
-    fn wait<'a>(&'a self, id: RunId, token: &'a str, number: u32) -> BoxFuture<'a, Result<Option<String>>> {
+    fn wait<'a>(&'a self, id: RunId, token: &'a str, number: u32) -> BoxFuture<'a, Result<Waited>> {
         Box::pin(Store::wait(self, id, token, number))
     }
 
@@ -53,11 +52,11 @@ impl<S: Store> ErasedStore for S {
         Box::pin(Store::stop_waiting(self, id, token))
     }
 
-    fn resume<'a>(&'a self, token: &'a str, value: String) -> BoxFuture<'a, Result<Vec<RunId>>> {
+    fn resume<'a>(&'a self, token: &'a str, value: String) -> BoxFuture<'a, Result<Delivery>> {
         Box::pin(Store::resume(self, token, value))
     }
 
-    fn waiting<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Result<Vec<RunId>>> {
+    fn waiting<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Result<Option<RunId>>> {
         Box::pin(Store::waiting(self, token))
     }
 
@@ -99,9 +98,5 @@ impl<S: Store> ErasedStore for S {
 
     fn prune(&self, before: Timestamp) -> BoxFuture<'_, Result<u64>> {
         Box::pin(Store::prune(self, before))
-    }
-
-    fn prune_resumes(&self, before: Timestamp) -> BoxFuture<'_, Result<u64>> {
-        Box::pin(Store::prune_resumes(self, before))
     }
 }

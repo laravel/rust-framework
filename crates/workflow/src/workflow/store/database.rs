@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 
-use super::{Claim, Entry, EntryStatus, Filter, Kind, NewRun, Outcome, RunRecord, Store};
+use super::{Claim, Created, Delivery, Entry, EntryStatus, Filter, Kind, NewRun, Outcome, RunRecord, Store, Waited};
 use crate::Result;
 use crate::config::workflow::DatabaseStore as DatabaseStoreConfig;
 use crate::db::{AnyConnection, Builder, DatabaseManager, col, values};
@@ -14,7 +14,7 @@ use crate::workflow::{RunId, Status};
 const CHUNK: usize = 200;
 
 /// How many times a resume tries to number its value while other resumes for the token take
-/// the number it read.
+/// the number it read, and how many times a claim tries to take a token that changes hands.
 const RESUME_TRIES: usize = 10;
 
 const RUN_COLUMNS: [&str; 13] = [
@@ -66,10 +66,15 @@ type EntryRow = (
 /// A run's `unique_key` is set while it's unfinished, and a unique index on it keeps two
 /// unfinished runs from holding one key. The attributes table holds one row per run and name.
 ///
-/// A row of the waits table means the run remembers the token. Its `number` is the value the run
-/// waits for now, or NULL when it doesn't wait, and `resumed_at` is set once a resume has given
-/// that value. The resumes table numbers each token's values, and the primary key on the token
-/// and number keeps two resumes from taking one number.
+/// A row of the waits table means the run owns the token, and the primary key on the token keeps
+/// two runs from owning it. Its `number` is the value the run waits for now, or NULL when it
+/// doesn't wait, and `resumed_at` is set once a resume has given that value. The resumes table
+/// numbers the values each run keeps for each token, and the primary key on the run, token, and
+/// number keeps two resumes from taking one number.
+///
+/// A run gives up its tokens in the statement after the one that finishes it. If the process
+/// stops in between, the next run that claims one of those tokens finds its owner finished and
+/// takes the token over.
 ///
 /// Every statement commits by itself. `wait` and `resume` depend on that: each writes its own row
 /// and then reads the other's, so at least one of them sees the other.
@@ -164,32 +169,74 @@ impl DatabaseStore {
         Ok(())
     }
 
-    fn values(&self, token: &str) -> Result<Builder> {
-        Ok(self.resumes()?.filter(col("token").eq(token)))
+    fn kept(&self, run: &str, token: &str) -> Result<Builder> {
+        Ok(self.resumes()?.filter(col("run_id").eq(run) & col("token").eq(token)))
     }
 
-    /// The tokens some run remembers, as a subquery.
-    fn remembered(&self) -> Result<Builder> {
-        Ok(self.waits()?.select(["token"]))
-    }
-
-    /// Forget the tokens the runs waited for, with the values of those no other run remembers.
-    async fn forget(&self, ids: &[String]) -> Result<()> {
-        let tokens: Vec<String> = self
-            .waits()?
-            .filter(col("run_id").is_in(ids))
-            .use_write_connection()
-            .pluck("token")
-            .await?;
+    /// Give up the runs' tokens.
+    async fn release_tokens(&self, ids: &[String]) -> Result<()> {
         self.waits()?.filter(col("run_id").is_in(ids)).delete().await?;
-        for tokens in tokens.chunks(CHUNK) {
-            self.resumes()?
-                .filter(col("token").is_in(tokens) & !col("token").is_in(self.remembered()?))
-                .delete()
-                .await?;
-        }
 
         Ok(())
+    }
+
+    /// Delete the values the runs keep.
+    async fn forget_values(&self, ids: &[String]) -> Result<()> {
+        self.resumes()?.filter(col("run_id").is_in(ids)).delete().await?;
+
+        Ok(())
+    }
+
+    /// The unfinished run that owns the token, taking the token from an owner that finished
+    /// without giving it up.
+    async fn owner(&self, token: &str) -> Result<Option<String>> {
+        let owner: Option<String> = self
+            .waits()?
+            .filter(col("token").eq(token))
+            .use_write_connection()
+            .value("run_id")
+            .await?;
+        let Some(owner) = owner else {
+            return Ok(None);
+        };
+        if self
+            .run(&owner)?
+            .filter(col("status").is_in(unfinished()))
+            .use_write_connection()
+            .exists()
+            .await?
+        {
+            return Ok(Some(owner));
+        }
+        self.wait_row(token, &owner)?.delete().await?;
+
+        Ok(None)
+    }
+
+    /// Make the run own the token, waiting for `number`, unless another unfinished run owns it.
+    async fn take(&self, token: &str, run: &str, number: Option<u32>) -> Result<Option<RunId>> {
+        let number = number.map(i64::from);
+        for _ in 0..RESUME_TRIES {
+            let row = values! { token: token, run_id: run, number: number, resumed_at: None::<Timestamp> };
+            if self.waits()?.insert_or_ignore(row).await? == 1 {
+                return Ok(None);
+            }
+            match self.owner(token).await? {
+                Some(owner) if owner == run => {
+                    self.wait_row(token, run)?
+                        .update(values! { number: number, resumed_at: None::<Timestamp> })
+                        .await?;
+                    return Ok(None);
+                }
+                Some(owner) => return run_id(&owner).map(Some),
+                // The owner finished, so try to take the token again...
+                None => {}
+            }
+        }
+
+        Err(crate::error::fail(format!(
+            "the workflow token `{token}` changed hands too often to claim"
+        )))
     }
 
     async fn select(&self, runs: Builder) -> Result<Vec<RunRecord>> {
@@ -245,13 +292,10 @@ impl DatabaseStore {
                 .update(values! { output: None::<String>, error: None::<String> })
                 .await?;
         }
-        if record.status == Status::Failed && !record.purge {
-            self.waits()?
-                .filter(col("run_id").eq(key))
-                .update(values! { number: None::<i64>, resumed_at: None::<Timestamp> })
-                .await?;
-        } else {
-            self.forget(&[key]).await?;
+        let ids = [key];
+        self.release_tokens(&ids).await?;
+        if record.status != Status::Failed || record.purge {
+            self.forget_values(&ids).await?;
         }
 
         Ok(true)
@@ -259,8 +303,9 @@ impl DatabaseStore {
 }
 
 impl Store for DatabaseStore {
-    async fn create(&self, run: NewRun) -> Result<Option<RunId>> {
+    async fn create(&self, run: NewRun) -> Result<Created> {
         let unique = run.unique.clone();
+        let tokens = run.tokens.clone();
         let run = RunRecord::new(run);
         let key = run.id.to_string();
         let row = || {
@@ -297,7 +342,7 @@ impl Store for DatabaseStore {
                         .value("id")
                         .await?;
                     if let Some(holder) = holder {
-                        return Ok(Some(run_id(&holder)?));
+                        return Ok(Created::Existing(run_id(&holder)?));
                     }
                 }
                 if !created {
@@ -307,18 +352,30 @@ impl Store for DatabaseStore {
                 }
             }
         }
+        for token in &tokens {
+            if let Some(owner) = self.take(token, &key, None).await? {
+                let ids = [key];
+                self.release_tokens(&ids).await?;
+                self.forget_values(&ids).await?;
+                self.runs()?.filter(col("id").is_in(&ids)).delete().await?;
+
+                return Ok(Created::Taken {
+                    token: token.clone(),
+                    owner,
+                });
+            }
+        }
         self.write_attributes(&key, &run.attributes).await?;
 
-        Ok(None)
+        Ok(Created::Saved)
     }
 
     async fn claim(&self, id: RunId, lease: Duration) -> Result<Claim> {
         let key = id.to_string();
         let now = system_now();
-        let unfinished = [Status::Pending, Status::Waiting, Status::Running].map(Status::as_str);
         let claimed = self
             .run(&key)?
-            .filter(col("status").is_in(unfinished) & (col("leased_until").is_null() | col("leased_until").le(now)))
+            .filter(col("status").is_in(unfinished()) & (col("leased_until").is_null() | col("leased_until").le(now)))
             .update(values! { status: Status::Running.as_str(), leased_until: after(now, lease) })
             .await?;
         if claimed == 0 {
@@ -366,33 +423,24 @@ impl Store for DatabaseStore {
         Ok(true)
     }
 
-    async fn wait(&self, id: RunId, token: &str, number: u32) -> Result<Option<String>> {
+    async fn wait(&self, id: RunId, token: &str, number: u32) -> Result<Waited> {
         let key = id.to_string();
-        self.waits()?
-            .upsert(
-                values! {
-                    token: token,
-                    run_id: key.as_str(),
-                    number: i64::from(number),
-                    resumed_at: None::<Timestamp>,
-                },
-                ["token", "run_id"],
-                ["number", "resumed_at"],
-            )
-            .await?;
+        if let Some(owner) = self.take(token, &key, Some(number)).await? {
+            return Ok(Waited::Taken(owner));
+        }
 
         let value: Option<String> = self
-            .values(token)?
-            .order_by("number")
-            .offset(u64::from(number.saturating_sub(1)))
+            .kept(&key, token)?
+            .filter(col("number").eq(i64::from(number)))
             .use_write_connection()
             .value("value")
             .await?;
-        if value.is_some() {
-            self.stop_waiting(id, token).await?;
-        }
+        let Some(value) = value else {
+            return Ok(Waited::Waiting);
+        };
+        self.stop_waiting(id, token).await?;
 
-        Ok(value)
+        Ok(Waited::Value(value))
     }
 
     async fn stop_waiting(&self, id: RunId, token: &str) -> Result<()> {
@@ -403,11 +451,15 @@ impl Store for DatabaseStore {
         Ok(())
     }
 
-    async fn resume(&self, token: &str, value: String) -> Result<Vec<RunId>> {
+    async fn resume(&self, token: &str, value: String) -> Result<Delivery> {
+        let Some(owner) = self.owner(token).await? else {
+            return Ok(Delivery::NotFound);
+        };
         let mut numbered = false;
         for _ in 0..RESUME_TRIES {
-            let last: Option<i64> = self.values(token)?.use_write_connection().max("number").await?;
+            let last: Option<i64> = self.kept(&owner, token)?.use_write_connection().max("number").await?;
             let row = values! {
+                run_id: owner.as_str(),
                 token: token,
                 number: last.unwrap_or(0) + 1,
                 value: value.as_str(),
@@ -424,32 +476,35 @@ impl Store for DatabaseStore {
             )));
         }
 
-        let arrived = i64::try_from(self.values(token)?.use_write_connection().count().await?).unwrap_or(i64::MAX);
-        let answered = col("token").eq(token) & !col("number").is_null() & col("number").le(arrived);
+        let arrived =
+            i64::try_from(self.kept(&owner, token)?.use_write_connection().count().await?).unwrap_or(i64::MAX);
+        let answered = col("token").eq(token)
+            & col("run_id").eq(owner.as_str())
+            & !col("number").is_null()
+            & col("number").le(arrived);
         self.waits()?
             .filter(answered.clone())
             .update(values! { resumed_at: system_now() })
             .await?;
-        let runs: Vec<String> = self
-            .waits()?
-            .filter(answered)
-            .use_write_connection()
-            .pluck("run_id")
-            .await?;
+        let due = self.waits()?.filter(answered).use_write_connection().exists().await?;
+        let owner = run_id(&owner)?;
 
-        runs.iter().map(|run| run_id(run)).collect()
+        Ok(if due {
+            Delivery::Due(owner)
+        } else {
+            Delivery::Queued(owner)
+        })
     }
 
-    async fn waiting(&self, token: &str) -> Result<Vec<RunId>> {
-        let runs: Vec<String> = self
+    async fn waiting(&self, token: &str) -> Result<Option<RunId>> {
+        let run: Option<String> = self
             .waits()?
             .filter(col("token").eq(token) & !col("number").is_null())
-            .order_by("run_id")
             .use_write_connection()
-            .pluck("run_id")
+            .value("run_id")
             .await?;
 
-        runs.iter().map(|run| run_id(run)).collect()
+        run.as_deref().map(run_id).transpose()
     }
 
     async fn set_attributes(&self, id: RunId, attributes: BTreeMap<String, String>) -> Result<()> {
@@ -610,17 +665,16 @@ impl Store for DatabaseStore {
 
             self.steps()?.filter(col("run_id").is_in(&ids)).delete().await?;
             self.attributes()?.filter(col("run_id").is_in(&ids)).delete().await?;
-            self.forget(&ids).await?;
+            self.release_tokens(&ids).await?;
+            self.forget_values(&ids).await?;
             deleted += self.runs()?.filter(col("id").is_in(&ids)).delete().await?;
         }
     }
+}
 
-    async fn prune_resumes(&self, before: Timestamp) -> Result<u64> {
-        self.resumes()?
-            .filter(col("created_at").lt(before) & !col("token").is_in(self.remembered()?))
-            .delete()
-            .await
-    }
+/// The statuses of a run that hasn't finished.
+fn unfinished() -> [&'static str; 3] {
+    [Status::Pending, Status::Waiting, Status::Running].map(Status::as_str)
 }
 
 /// The time on the system's clock, which leases use.

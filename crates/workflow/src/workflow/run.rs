@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use tracing::Instrument;
 
 use super::ErasedStore;
-use super::store::{Entry, EntryStatus, Kind};
+use super::store::{Entry, EntryStatus, Kind, Waited};
 use super::{RunId, Token};
 use crate::errors::panic;
 use crate::time::Moment;
@@ -218,6 +218,12 @@ impl Run {
     ///
     /// The token identifies the wait, so a run waits for each token once. The token is a string,
     /// or a [`Token<T>`](super::Token) that names the value's type for the code that resumes it.
+    ///
+    /// Reaching the wait claims the token, so the run owns it until the run completes, fails, or
+    /// is cancelled, and [`workflow::resume`](super::resume) gives its values only to this run.
+    /// If another unfinished run owns the token, the run fails with an error that names the
+    /// owner. To keep the values resumed before the run reaches the wait, claim the token when the
+    /// run starts with [`PendingStart::claim`](super::PendingStart::claim).
     /// To stop waiting after a while, add [`Wait::timeout`], which returns `None` when the time
     /// passes.
     pub fn wait_for<T>(&self, token: impl Into<Token<T>>) -> Wait<'_, T> {
@@ -298,9 +304,10 @@ impl Run {
     /// # }
     /// ```
     ///
-    /// [`workflow::resume`](super::resume) adds a value to the token's inbox. The inbox also
-    /// returns values that arrived before the run reached it, and every run that reads a token
-    /// reads all of the token's values. A run may read one inbox at most 1,000 times.
+    /// [`workflow::resume`](super::resume) adds a value to the token's inbox. The first read
+    /// claims the token for the run, as [`wait_for`](Self::wait_for) does, and the inbox returns
+    /// every value that arrived after the run claimed it, including values that arrived while the
+    /// run wasn't reading. A run may read one inbox at most 1,000 times.
     pub fn inbox_for<T>(&self, token: impl Into<Token<T>>) -> Inbox<'_, T> {
         Inbox {
             run: self,
@@ -984,7 +991,16 @@ async fn wait<T>(wait: &Wait<'_, T>, timeout: Option<Duration>) -> Result<Option
     };
     let token = token.as_str();
     let value = match run.store.wait(run.id, token, *number).await {
-        Ok(value) => value,
+        Ok(Waited::Value(value)) => Some(value),
+        Ok(Waited::Waiting) => None,
+        Ok(Waited::Taken(owner)) => {
+            let error = crate::error::fail(format!(
+                "the workflow `{}` waits for the token `{token}`, which the unfinished run `{owner}` owns: \
+                     give each run its own token, such as one with the record's ID",
+                run.workflow
+            ));
+            return Err(run.end(Ending::Broken(error)));
+        }
         Err(error) => return Err(run.end(Ending::Store(error))),
     };
     if value.is_none() {

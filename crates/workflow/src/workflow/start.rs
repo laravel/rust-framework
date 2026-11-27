@@ -6,7 +6,7 @@ use std::panic::Location;
 use futures_util::future::BoxFuture;
 
 use super::advance::{self, encode_context};
-use super::store::NewRun;
+use super::store::{Created, NewRun};
 use super::{Fakes, Manager, RunId, Workflow};
 use crate::Result;
 use crate::context::{Context, Internals};
@@ -49,6 +49,7 @@ pub struct PendingStart<W, S = RunId> {
     attributes: BTreeMap<String, String>,
     unique: Option<String>,
     purge: bool,
+    tokens: Vec<String>,
     caller: &'static Location<'static>,
     started: PhantomData<fn() -> S>,
 }
@@ -89,6 +90,7 @@ impl<W: Workflow> PendingStart<W> {
             attributes: BTreeMap::new(),
             unique: None,
             purge: false,
+            tokens: Vec::new(),
             caller: Location::caller(),
             started: PhantomData,
         }
@@ -127,6 +129,7 @@ impl<W: Workflow> PendingStart<W> {
             attributes: self.attributes,
             unique: Some(key.into()),
             purge: self.purge,
+            tokens: self.tokens,
             caller: self.caller,
             started: PhantomData,
         }
@@ -158,6 +161,34 @@ impl<W: Workflow, S> PendingStart<W, S> {
     /// The workflow may change its labels with [`Run::set_attribute`](super::Run::set_attribute).
     pub fn attribute(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.attributes.insert(name.into(), value.into());
+        self
+    }
+
+    /// Make the run own `token` from its start, so the values that
+    /// [`workflow::resume`](super::resume) gives the token before the run reaches its wait are
+    /// kept for the run.
+    ///
+    /// For example, a step might ask a payment gateway to charge a card, and the gateway's webhook
+    /// might arrive before the step returns. Without the claim, no run owns the token until the
+    /// run reaches [`wait_for`](super::Run::wait_for), so the webhook's resume finds no run:
+    ///
+    /// ```no_run
+    /// # #[derive(laravel::queue::Queueable)]
+    /// # pub struct ChargeOrder { pub order_id: i64 }
+    /// # #[laravel::workflow::workflow]
+    /// # impl ChargeOrder { async fn handle(self, run: &laravel::workflow::Run) -> laravel::Result<()> { Ok(()) } }
+    /// # async fn example(order_id: i64) -> laravel::Result<()> {
+    /// let run_id = ChargeOrder { order_id }
+    ///     .start()
+    ///     .claim(format!("orders.{order_id}.charged"))
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// Awaiting the start fails if an unfinished run already owns the token, with an error that
+    /// names that run. You may call `claim` once for each token.
+    pub fn claim(mut self, token: impl AsRef<str>) -> Self {
+        self.tokens.push(token.as_ref().to_owned());
         self
     }
 
@@ -204,12 +235,20 @@ impl<W: Workflow, S> PendingStart<W, S> {
             attributes: self.attributes,
             unique: self.unique,
             purge: self.purge,
+            tokens: self.tokens,
         };
         let store = Manager::of(context.services()).store()?;
         start_after_commit(id, async move {
             let (connection, queue) = (run.connection.clone(), run.queue.clone());
-            if let Some(existing) = store.create(run).await? {
-                return Ok(Some(existing));
+            match store.create(run).await? {
+                Created::Saved => {}
+                Created::Existing(existing) => return Ok(Some(existing)),
+                Created::Taken { token, owner } => {
+                    return Err(crate::error::fail(format!(
+                        "the workflow `{}` can't claim the token `{token}`, which the unfinished run `{owner}` owns",
+                        W::NAME
+                    )));
+                }
             }
             advance::schedule(id, W::NAME, &connection, &queue, Some(wake_at)).await?;
 

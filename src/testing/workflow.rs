@@ -11,7 +11,7 @@ use crate::Application;
 use crate::context::{Context, Internals};
 use crate::queue::__queueable::ModelRows;
 use crate::queue::{QueueManager, QueueManagerInternals as _};
-use crate::workflow::store::{EntryStatus, Kind, NewRun};
+use crate::workflow::store::{Created, Delivery, EntryStatus, Kind, NewRun};
 use crate::workflow::{Manager, RunId, RunInfo, Status, Token, Workflow};
 
 /// Runs a workflow in the test's process, without a queue or a worker.
@@ -59,6 +59,7 @@ impl RunsWorkflows for Application {
             application: self.clone(),
             workflow,
             replacements: HashMap::new(),
+            tokens: Vec::new(),
         }
     }
 }
@@ -72,6 +73,7 @@ pub struct TestWorkflow<W> {
     application: Application,
     workflow: W,
     replacements: HashMap<String, String>,
+    tokens: Vec<String>,
 }
 
 impl<W> fmt::Debug for TestWorkflow<W> {
@@ -96,11 +98,20 @@ impl<W: Workflow> TestWorkflow<W> {
         self
     }
 
+    /// Make the run own `token` from its start, as
+    /// [`PendingStart::claim`](crate::workflow::PendingStart::claim) does, so the test can resume
+    /// the token before the run reaches its wait.
+    pub fn claim(mut self, token: impl AsRef<str>) -> Self {
+        self.tokens.push(token.as_ref().to_owned());
+        self
+    }
+
     async fn start(self) -> TestRun {
         let Self {
             application,
             workflow,
             replacements,
+            tokens,
         } = self;
 
         let id = application
@@ -113,7 +124,7 @@ impl<W: Workflow> TestWorkflow<W> {
                     .unwrap_or_else(|error| panic!("the workflow doesn't encode: {error}"));
                 let id = RunId::generate();
                 let now = crate::workflow::now();
-                let run = NewRun::__starting(
+                let mut run = NewRun::__starting(
                     id,
                     W::NAME.to_owned(),
                     input.to_string(),
@@ -121,10 +132,15 @@ impl<W: Workflow> TestWorkflow<W> {
                     (connection, queue),
                     now,
                 );
-                store(&context)
-                    .create(run)
-                    .await
-                    .unwrap_or_else(|error| panic!("the run couldn't be saved: {error}"));
+                run.tokens = tokens;
+                match store(&context).create(run).await {
+                    Ok(Created::Saved) => {}
+                    Ok(Created::Taken { token, owner }) => {
+                        panic!("the token `{token}` is owned by the unfinished run {owner}")
+                    }
+                    Ok(other) => panic!("the run couldn't be saved: {other:?}"),
+                    Err(error) => panic!("the run couldn't be saved: {error}"),
+                }
 
                 id
             })
@@ -246,18 +262,30 @@ impl TestRun {
     ///
     /// # Panics
     ///
-    /// Panics when the value doesn't serialize, or the store fails.
+    /// Panics when the value doesn't serialize, when this run doesn't own the token, or when the
+    /// store fails.
     pub async fn resume<T: Serialize>(&self, token: impl Into<Token<T>>, value: T) -> &Self {
         let token = String::from(token.into());
         let value =
             serde_json::to_string(&value).unwrap_or_else(|error| panic!("the value doesn't serialize: {error}"));
+        let id = self.id;
         self.application
             .scope(async move || {
                 let context = Context::expect("laravel::testing::TestRun::resume()");
-                store(&context)
+                let delivery = store(&context)
                     .resume(&token, value)
                     .await
                     .unwrap_or_else(|error| panic!("the token couldn't be resumed: {error:#}"));
+                match delivery {
+                    Delivery::Due(owner) | Delivery::Queued(owner) if owner == id => {}
+                    Delivery::Due(owner) | Delivery::Queued(owner) => {
+                        panic!("the token `{token}` is owned by run {owner}, not run {id}")
+                    }
+                    _ => panic!(
+                        "run {id} doesn't own the token `{token}`: it hasn't reached a wait for the token, \
+                         so claim the token at the start with `app.workflow(..).claim(..)`"
+                    ),
+                }
             })
             .await;
 

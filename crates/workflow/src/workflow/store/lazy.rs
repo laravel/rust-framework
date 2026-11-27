@@ -5,7 +5,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 
-use super::{Claim, Entry, Filter, NewRun, Outcome, RunRecord};
+use super::{Claim, Created, Delivery, Entry, Filter, NewRun, Outcome, RunRecord, Waited};
 use crate::Result;
 use crate::container::LazyDriver;
 use crate::workflow::ErasedStore;
@@ -14,7 +14,7 @@ use crate::workflow::{RunId, StoreDefinition};
 pub(crate) type LazyStore = LazyDriver<StoreDefinition, Arc<dyn ErasedStore>>;
 
 impl ErasedStore for LazyStore {
-    fn create(&self, run: NewRun) -> BoxFuture<'_, Result<Option<RunId>>> {
+    fn create(&self, run: NewRun) -> BoxFuture<'_, Result<Created>> {
         Box::pin(async move { self.get().await?.create(run).await })
     }
 
@@ -26,7 +26,7 @@ impl ErasedStore for LazyStore {
         Box::pin(async move { self.get().await?.record(id, entry).await })
     }
 
-    fn wait<'a>(&'a self, id: RunId, token: &'a str, number: u32) -> BoxFuture<'a, Result<Option<String>>> {
+    fn wait<'a>(&'a self, id: RunId, token: &'a str, number: u32) -> BoxFuture<'a, Result<Waited>> {
         Box::pin(async move { self.get().await?.wait(id, token, number).await })
     }
 
@@ -34,11 +34,11 @@ impl ErasedStore for LazyStore {
         Box::pin(async move { self.get().await?.stop_waiting(id, token).await })
     }
 
-    fn resume<'a>(&'a self, token: &'a str, value: String) -> BoxFuture<'a, Result<Vec<RunId>>> {
+    fn resume<'a>(&'a self, token: &'a str, value: String) -> BoxFuture<'a, Result<Delivery>> {
         Box::pin(async move { self.get().await?.resume(token, value).await })
     }
 
-    fn waiting<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Result<Vec<RunId>>> {
+    fn waiting<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Result<Option<RunId>>> {
         Box::pin(async move { self.get().await?.waiting(token).await })
     }
 
@@ -80,9 +80,5 @@ impl ErasedStore for LazyStore {
 
     fn prune(&self, before: Timestamp) -> BoxFuture<'_, Result<u64>> {
         Box::pin(async move { self.get().await?.prune(before).await })
-    }
-
-    fn prune_resumes(&self, before: Timestamp) -> BoxFuture<'_, Result<u64>> {
-        Box::pin(async move { self.get().await?.prune_resumes(before).await })
     }
 }

@@ -23,7 +23,7 @@ const PATH: &str = "/_workflow/resume";
 const TOKEN: &str = "workflow_token";
 const VALUE: &str = "workflow_value";
 
-/// Build a signed URL that resumes the runs waiting for `token` with `value`.
+/// Build a signed URL that resumes the run that owns `token` with `value`.
 ///
 /// When anyone requests the URL with `GET` or `POST`, Laravel resumes the runs as
 /// [`resume`](super::resume) does. Put the URL in an email, such as an "Approve" link for a
@@ -47,7 +47,8 @@ const VALUE: &str = "workflow_value";
 ///
 /// Laravel signs the URL with the application's key, so a caller can't change its token or value.
 /// Building the URL reads nothing and records nothing, so a run that builds it again on a replay
-/// changes nothing. Laravel's resume route responds with `202 Accepted`. To respond with a page or
+/// changes nothing. Laravel's resume route responds with `202 Accepted`, or with `404 Not Found`
+/// when no unfinished run owns the token, so a webhook sender retries. To respond with a page or
 /// another response, send the URL to one of your routes with [`respond`](ResumeUrl::respond).
 ///
 /// # Errors
@@ -69,7 +70,7 @@ pub fn resume_url<T: Serialize>(token: impl Into<Token<T>>, value: T) -> Result<
     Ok(url)
 }
 
-/// Build a signed URL that resumes the runs waiting for `token` with a request's JSON body.
+/// Build a signed URL that resumes the run that owns `token` with a request's JSON body.
 ///
 /// Use it for a service that calls back when it finishes, such as a payment provider. A request
 /// without a body resumes the runs with `null`, and a request whose body isn't JSON gets a `400`
@@ -151,7 +152,7 @@ impl ResumeUrl {
     /// # #[derive(serde::Serialize, serde::Deserialize)] enum Decision { Approved }
     /// pub async fn decided(resume: Resume<Decision>) -> &'static str {
     ///     match resume.outcome {
-    ///         Resumed::Kept => "This expense was already decided.",
+    ///         Resumed::NotFound => "This expense was already decided.",
     ///         _ => "Thanks, the expense is approved.",
     ///     }
     /// }
@@ -239,7 +240,7 @@ impl Serialize for ResumeUrl {
 
 /// The last argument of a handler that a [`ResumeUrl`] responds with.
 ///
-/// Extracting a `Resume<T>` checks the URL's signature, resumes the runs waiting for its token,
+/// Extracting a `Resume<T>` checks the URL's signature, resumes the run that owns its token,
 /// and gives the handler the value. Extraction fails with a `403` when the signature is wrong or
 /// has expired, and with a `405` for a `HEAD` request, so a link checker resumes nothing. When the
 /// body sent to a [webhook URL](webhook_url) isn't JSON or doesn't decode as `T`, extraction fails
@@ -249,9 +250,9 @@ impl Serialize for ResumeUrl {
 pub struct Resume<T> {
     /// The value that resumed the runs.
     pub value: T,
-    /// Whether a waiting run took the value.
+    /// Whether a run took the value.
     ///
-    /// When someone clicks a link a second time, the outcome is [`Resumed::Kept`].
+    /// When someone clicks a link after the run finished, the outcome is [`Resumed::NotFound`].
     pub outcome: Resumed,
 }
 
@@ -353,6 +354,9 @@ pub fn routes(route: &mut Router) {
     route.on(&[Method::GET, Method::POST], PATH, accept);
 }
 
-async fn accept(_: Resume<Value>) -> StatusCode {
-    StatusCode::ACCEPTED
+async fn accept(resume: Resume<Value>) -> StatusCode {
+    match resume.outcome {
+        Resumed::NotFound => StatusCode::NOT_FOUND,
+        Resumed::Delivered | Resumed::Pending => StatusCode::ACCEPTED,
+    }
 }

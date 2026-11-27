@@ -35,9 +35,10 @@ async fn the_database_store_keeps_the_contract() {
              tries INTEGER NOT NULL, output TEXT, error TEXT, wake_at TIMESTAMP(6), started_at TIMESTAMP(6) NOT NULL, \
              finished_at TIMESTAMP(6), UNIQUE (run_id, kind, name))",
             "CREATE TABLE workflow_waits (token VARCHAR(255) NOT NULL, run_id VARCHAR(36) NOT NULL, \
-             number INTEGER, resumed_at TIMESTAMP(6), PRIMARY KEY (token, run_id))",
-            "CREATE TABLE workflow_resumes (token VARCHAR(255) NOT NULL, number BIGINT NOT NULL, \
-             value TEXT NOT NULL, created_at TIMESTAMP(6) NOT NULL, PRIMARY KEY (token, number))",
+             number INTEGER, resumed_at TIMESTAMP(6), PRIMARY KEY (token))",
+            "CREATE TABLE workflow_resumes (run_id VARCHAR(36) NOT NULL, token VARCHAR(255) NOT NULL, \
+             number BIGINT NOT NULL, value TEXT NOT NULL, created_at TIMESTAMP(6) NOT NULL, \
+             PRIMARY KEY (run_id, token, number))",
             "CREATE TABLE workflow_attributes (run_id VARCHAR(36) NOT NULL, name VARCHAR(255) NOT NULL, \
              value VARCHAR(255) NOT NULL, PRIMARY KEY (run_id, name))",
         ] {

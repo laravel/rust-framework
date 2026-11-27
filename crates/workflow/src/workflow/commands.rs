@@ -423,9 +423,6 @@ struct Prune {
     /// Delete runs that finished more than this many hours ago.
     #[arg(long, default_value_t = 24, value_name = "HOURS")]
     hours: u32,
-    /// Also delete resumed values that no run has taken in this many hours.
-    #[arg(long, value_name = "HOURS")]
-    resumes: Option<u32>,
 }
 
 fn hours_ago(hours: u32) -> Timestamp {
@@ -442,14 +439,6 @@ impl Prune {
             0 => console.info("No finished workflow runs found."),
             1 => console.success("1 workflow run deleted."),
             deleted => console.success(format!("{deleted} workflow runs deleted.")),
-        }
-        let Some(hours) = self.resumes else {
-            return Ok(());
-        };
-        match store.prune_resumes(hours_ago(hours)).await? {
-            0 => console.info("No unclaimed resumes found."),
-            1 => console.success("1 unclaimed resume deleted."),
-            deleted => console.success(format!("{deleted} unclaimed resumes deleted.")),
         }
         Ok(())
     }

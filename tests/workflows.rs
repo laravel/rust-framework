@@ -151,8 +151,8 @@ async fn a_resume_gives_the_wait_its_value() {
         .unwrap();
     assert_eq!(
         resumed,
-        workflow::Resumed::Kept,
-        "a run that took its value doesn't take another"
+        workflow::Resumed::NotFound,
+        "a run that finished gives up its token"
     );
 
     run.assert_completed_with("pro").assert_step_not_ran("end trial");
@@ -224,14 +224,24 @@ async fn a_started_run_advances_on_the_queue_and_keeps_its_context() {
 }
 
 #[tokio::test]
-async fn a_resume_before_the_wait_is_kept_for_the_run() {
+async fn a_resume_before_the_wait_finds_no_run_unless_the_start_claims_the_token() {
     let app = app();
-    let run = app.workflow(Onboard { user_id: 10 }).await;
+    let unclaimed = app.workflow(Onboard { user_id: 10 }).await;
     let resumed = app
         .scope(async || workflow::resume("users.10.subscribed", Subscribed { plan: "early".into() }).await)
         .await
         .unwrap();
-    assert_eq!(resumed, workflow::Resumed::Kept);
+    assert_eq!(resumed, workflow::Resumed::NotFound);
+    app.scope(async || workflow::cancel(unclaimed.id()).await)
+        .await
+        .unwrap();
+
+    let run = app.workflow(Onboard { user_id: 10 }).claim("users.10.subscribed").await;
+    let resumed = app
+        .scope(async || workflow::resume("users.10.subscribed", Subscribed { plan: "early".into() }).await)
+        .await
+        .unwrap();
+    assert_eq!(resumed, workflow::Resumed::Delivered);
 
     // A daily prune keeps the value for the run that will wait for it...
     app.travel(25.hours());
@@ -241,6 +251,103 @@ async fn a_resume_before_the_wait_is_kept_for_the_run() {
     run.advance().await;
 
     run.assert_completed_with("early");
+}
+
+#[tokio::test]
+async fn a_stale_decision_never_decides_a_later_run_of_the_same_record() {
+    let app = app();
+    let token = "expenses.5.decision";
+    let resume = |value: &'static str| app.scope(async move || workflow::resume(token, value).await);
+
+    // A double click, before a worker advances the run, queues both values on that run...
+    let first = app.workflow(AwaitCallback { token: token.into() }).await;
+    let clicks = app
+        .scope(async || {
+            let _queue = laravel::queue::fake();
+            Ok::<_, laravel::Error>((
+                workflow::resume(token, "approved").await?,
+                workflow::resume(token, "approved twice").await?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(clicks, (workflow::Resumed::Delivered, workflow::Resumed::Delivered));
+    first.advance().await.assert_completed_with("approved");
+
+    // ...and one after the run finished finds no run...
+    assert_eq!(resume("approved again").await.unwrap(), workflow::Resumed::NotFound);
+
+    // ...so a later run of the same record waits for a decision of its own...
+    let second = app.workflow(AwaitCallback { token: token.into() }).await;
+    second.assert_waiting_for(token);
+    second.resume(token, "rejected").await.assert_completed_with("rejected");
+}
+
+#[tokio::test]
+async fn one_unfinished_run_owns_a_token() {
+    let app = app();
+    let token = "expenses.6.decision";
+    let owner = app.workflow(AwaitCallback { token: token.into() }).await;
+
+    let rival = app.workflow(AwaitCallback { token: token.into() }).await;
+    rival.assert_failed_with(&format!("which the unfinished run `{}` owns", owner.id()));
+
+    let started = app
+        .scope(async || AwaitCallback { token: token.into() }.start().claim(token).await)
+        .await;
+    let error = started.unwrap_err().to_string();
+    assert!(
+        error.contains(&format!("the unfinished run `{}` owns", owner.id())),
+        "{error}"
+    );
+
+    owner.resume(token, "approved").await.assert_completed_with("approved");
+}
+
+#[tokio::test]
+async fn concurrent_resumes_all_reach_the_run() {
+    let app = app();
+    concurrent_resumes_reach_the_inbox(&app, "expenses.8.votes").await;
+}
+
+async fn concurrent_resumes_reach_the_inbox(app: &Application, token: &'static str) {
+    let run = app
+        .workflow(CollectAll {
+            token: token.into(),
+            count: 8,
+        })
+        .await;
+    run.assert_waiting_for(token);
+
+    let resumed = app
+        .scope(async || futures_util::future::try_join_all((1..=8).map(|vote| workflow::resume(token, vote))).await)
+        .await
+        .unwrap();
+    assert!(resumed.iter().all(|resumed| *resumed == workflow::Resumed::Delivered));
+
+    run.advance().await.assert_completed();
+    let mut votes: Vec<i64> = run.info().unwrap().output().unwrap().unwrap();
+    votes.sort_unstable();
+    assert_eq!(votes, (1..=8).collect::<Vec<_>>(), "no value is lost or read twice");
+}
+
+#[derive(Queueable)]
+struct CollectAll {
+    token: String,
+    count: usize,
+}
+
+#[workflow(name = "votes.collect")]
+impl CollectAll {
+    async fn handle(self, run: &Run) -> laravel::Result<Vec<i64>> {
+        let mut inbox = run.inbox_for::<i64>(self.token);
+        let mut values = Vec::new();
+        while values.len() < self.count {
+            values.push(inbox.next().await?);
+        }
+
+        Ok(values)
+    }
 }
 
 #[tokio::test]
@@ -335,7 +442,8 @@ async fn a_resume_url_resumes_the_wait_with_its_value_on_any_request() {
     app.get(path(&url)).await.assert_status(202);
     assert_eq!(output(&app, run.id()).await, Some("approved".into()));
 
-    app.post(path(&expiring)).await.assert_status(202);
+    // The run has finished, so a resume finds no run, and a webhook sender would retry...
+    app.post(path(&expiring)).await.assert_not_found();
     app.travel(2.hours());
     app.get(path(&expiring)).await.assert_forbidden();
 }
@@ -376,7 +484,7 @@ async fn a_resume_url_answers_with_the_response_of_the_handler_it_names() {
     app.get(path(&url))
         .await
         .assert_ok()
-        .assert_see("expense 7 approved: Kept");
+        .assert_see("expense 7 approved: NotFound");
 }
 
 #[tokio::test]
@@ -522,12 +630,12 @@ async fn an_inbox_reads_every_value_in_the_order_it_arrived() {
     let app = app();
     let token = "expenses.7.votes";
 
-    // A vote sent before the run reaches its inbox is read first...
+    // A vote sent before any run owns the token finds no run...
     let early = app
-        .scope(async || workflow::resume(token, vote(1)).await)
+        .scope(async || workflow::resume(token, vote(2)).await)
         .await
         .unwrap();
-    assert_eq!(early, workflow::Resumed::Kept);
+    assert_eq!(early, workflow::Resumed::NotFound);
     let run = app
         .workflow(CollectVotes {
             token: Some(token.into()),
@@ -535,8 +643,9 @@ async fn an_inbox_reads_every_value_in_the_order_it_arrived() {
         .await;
     run.assert_waiting_for(token);
 
-    // The emailed link sends approver 1 again, which the loop counts once...
+    // The emailed link sends approver 1 twice, which the loop counts once...
     let emailed = records(&app).await.remove(0);
+    app.get(path(&emailed)).await.assert_status(202);
     app.get(path(&emailed)).await.assert_status(202);
     run.advance().await.assert_waiting_for(token);
 
@@ -823,13 +932,11 @@ async fn commands_list_show_retry_and_prune_runs() {
     app.command("workflow:prune")
         .await
         .assert_error_output_contains("1 workflow run deleted.");
-    app.scope(async || workflow::resume("trips.3.stale", true).await)
+    let stale = app
+        .scope(async || workflow::resume("trips.3.stale", true).await)
         .await
         .unwrap();
-    app.command("workflow:prune --resumes=0")
-        .await
-        .assert_error_output_contains("No finished workflow runs found.")
-        .assert_error_output_contains("1 unclaimed resume deleted.");
+    assert_eq!(stale, workflow::Resumed::NotFound);
     assert!(app.scope(async || workflow::find(id).await).await.unwrap().is_none());
 }
 
@@ -1020,10 +1127,11 @@ async fn a_unique_start_starts_one_run_per_key_until_it_finishes() {
     let waiting = app
         .scope(async || workflow::waiting_for(shipped(1)).await)
         .await
+        .unwrap()
         .unwrap();
-    assert_eq!(waiting.iter().map(|run| run.id()).collect::<Vec<_>>(), [first]);
+    assert_eq!(waiting.id(), first);
     assert_eq!(
-        waiting[0].attributes().iter().collect::<Vec<_>>(),
+        waiting.attributes().iter().collect::<Vec<_>>(),
         [
             (&"phase".to_owned(), &"shipping".to_owned()),
             (&"tenant".to_owned(), &"acme".to_owned())
@@ -1040,7 +1148,7 @@ async fn a_unique_start_starts_one_run_per_key_until_it_finishes() {
         app.scope(async || workflow::waiting_for(shipped(1)).await)
             .await
             .unwrap()
-            .is_empty()
+            .is_none()
     );
     assert!(
         matches!(start_charge(&app, 1).await, workflow::Started::New(id) if id != first),
@@ -1163,7 +1271,7 @@ mod database {
     use laravel::time::ToSpan;
     use laravel::workflow;
 
-    use super::{BookTrip, CollectVotes, Onboard, ReadBankDetails, Subscribed, Vote, start_charge};
+    use super::{AwaitCallback, BookTrip, CollectVotes, Onboard, ReadBankDetails, Subscribed, Vote, start_charge};
     use crate::queue::Records;
     use crate::queue::database::{create_failed_table, create_table};
 
@@ -1223,24 +1331,24 @@ mod database {
         connection
             .schema()
             .create("workflow_waits", |table| {
-                table.string("token");
+                table.string("token").primary();
                 table.string("run_id").length(36);
                 table.integer("number").nullable();
                 table.timestamp("resumed_at").nullable();
 
-                table.primary(["token", "run_id"]);
                 table.index("run_id");
             })
             .await?;
         connection
             .schema()
             .create("workflow_resumes", |table| {
+                table.string("run_id").length(36);
                 table.string("token");
                 table.big_integer("number");
                 table.long_text("value");
                 table.timestamp("created_at");
 
-                table.primary(["token", "number"]);
+                table.primary(["run_id", "token", "number"]);
             })
             .await?;
         connection
@@ -1349,8 +1457,9 @@ mod database {
             .await;
         run.assert_completed_with("pro");
 
-        // A resume that arrives first is kept, and a rolled-back one is never made...
-        let early = app.workflow(Onboard { user_id: 2 }).await;
+        // A resume that arrives first is kept when the start claims the token, and a rolled-back
+        // one is never made...
+        let early = app.workflow(Onboard { user_id: 2 }).claim("users.2.subscribed").await;
         app.scope(async || {
             let rolled_back: laravel::Result<()> = db::transaction(async |_| {
                 workflow::resume(
@@ -1380,6 +1489,34 @@ mod database {
         app.travel(3.days());
         early.advance().await;
         early.assert_completed_with("committed");
+
+        // A stale decision finds no run, and a later run of the same record waits for its own...
+        let token = "expenses.2.decision";
+        let resume = |value: &'static str| app.scope(async move || workflow::resume(token, value).await);
+        let first = app.workflow(AwaitCallback { token: token.into() }).await;
+        let clicks = app
+            .scope(async || {
+                let _queue = laravel::queue::fake();
+                Ok::<_, laravel::Error>((
+                    workflow::resume(token, "approved").await?,
+                    workflow::resume(token, "approved twice").await?,
+                ))
+            })
+            .await
+            .unwrap();
+        assert_eq!(clicks, (workflow::Resumed::Delivered, workflow::Resumed::Delivered));
+        first.advance().await.assert_completed_with("approved");
+        assert_eq!(resume("approved again").await.unwrap(), workflow::Resumed::NotFound);
+        let second = app.workflow(AwaitCallback { token: token.into() }).await;
+        second.assert_waiting_for(token);
+
+        // ...and owns the token, so another run that waits for it fails...
+        let rival = app.workflow(AwaitCallback { token: token.into() }).await;
+        rival.assert_failed_with(&format!("which the unfinished run `{}` owns", second.id()));
+        second.resume(token, "rejected").await.assert_completed_with("rejected");
+
+        // Resumes that arrive at once all queue on the run...
+        super::concurrent_resumes_reach_the_inbox(&app, "expenses.3.votes").await;
 
         let listed = app
             .scope(async || laravel::workflow::find(run.id()).await)
