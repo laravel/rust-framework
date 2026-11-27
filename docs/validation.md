@@ -1353,12 +1353,18 @@ If the shipping address is missing its city, Laravel reports the error under `sh
 
 Only `StoreOrder` needs to say who may submit the form, such as with `#[validate(anyone)]`. The `Address` struct doesn't, because Laravel only checks it as part of an order.
 
-When you accept an object as a map instead of a struct, use `allowed_keys` to reject unexpected keys, or `required_keys` to require particular keys. For example, you might allow a contact's name and email but require only the email:
+When you accept a nested object as a map instead of a struct, you may restrict its keys with `allowed_keys` and `required_keys`. For example, you might allow a contact's `name` and `email` while rejecting any other keys, and require that the `email` key is always present (even if its value is `null`):
 
-| Attribute | Passes when the object |
-| --- | --- |
-| `allowed_keys("name", "email")` | Has no keys other than `name` and `email` |
-| `required_keys("email")` | Has the `email` key, even if its value is `null` |
+```rust
+use std::collections::HashMap;
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct UpdateContact {
+    #[validate(allowed_keys("name", "email"), required_keys("email"))]
+    contact: HashMap<String, Option<String>>,
+}
+```
 
 <a name="validating-lists"></a>
 ## Validating lists
