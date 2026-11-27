@@ -569,7 +569,7 @@ impl ApproveExpense {
 }
 ```
 
-When the run reaches `wait_for`, it claims the token: from then until the run completes, fails, or is cancelled, that run owns `expenses.42.decision`, and every value sent to the token goes to it. In this example, the approval email would link to a route whose handler resumes the run:
+When the run reaches `wait_for`, it claims ownership of `expenses.42.decision` until the run completes, fails, or is cancelled. In this example, the approval email links to a route whose handler resumes the waiting run:
 
 ```rust
 use laravel::prelude::*;
@@ -580,18 +580,21 @@ pub async fn approve(Params(expense_id): Params<i64>) -> laravel::Result<Redirec
         workflow::resume(format!("expenses.{expense_id}.decision"), Decision::Approved).await?;
 
     if resumed == Resumed::NotFound {
-        return Ok(Redirect::to("/expenses").with("status", "This expense was already decided."));
+        return Ok(
+            Redirect::to("/expenses")
+                .with("status", "This expense was already decided."),
+        );
     }
 
     Ok(Redirect::to("/expenses"))
 }
 ```
 
-`workflow::resume` returns `Resumed::Delivered` when the run that owns the token receives the value. When no unfinished run owns the token, it stores nothing and returns `Resumed::NotFound`. For example, if the manager clicks "Approve" a second time after the run has paid out the expense, the second click finds no run, and the run that starts when the employee submits another expense waits for a decision of its own. Inside `db::transaction`, `workflow::resume` defers delivery until commit and returns `Resumed::Pending`.
+`workflow::resume` returns `Resumed::Delivered` when an active run owns the token and receives the value, or `Resumed::NotFound` when no active run owns it (storing nothing, so a duplicate click on an already-decided expense won't accidentally resume a future run). Inside `db::transaction`, `workflow::resume` defers delivery until commit and returns `Resumed::Pending`.
 
-A wait token is an identifier, not a secret. Anyone who can reach the route can resume the run, so authorize the route using a [policy](authorization.md) or a [signed URL](urls.md#signed-urls), such as one that checks the signed-in user manages the expense.
+A wait token is an identifier, not a secret. Anyone who can reach the route can resume the run, so protect it with an authorization [policy](authorization.md) (for example, checking that the signed-in user manages the expense) or a [signed URL](urls.md#signed-urls).
 
-Because a per-record token like `expenses.42.decision` belongs to whichever run for that expense is waiting now, a page left open in an old tab still decides the current run. If a page should only decide the run that rendered it, give each wait its own token by adding the run's ID, and carry that token in the page's form or link rather than rebuilding it from the expense:
+Because a per-record token like `expenses.42.decision` always routes to whichever run for that expense is currently active, an approval page left open in an old tab could still decide a newer run. If a page should only resume the specific run that rendered it, include `run.id()` in the token and pass that token in the form or link (or use a [resume URL](#resume-urls), which embeds the token for you):
 
 ```rust
 let token = format!("expenses.{}.decision.{}", self.expense_id, run.id());
@@ -599,9 +602,7 @@ let token = format!("expenses.{}.decision.{}", self.expense_id, run.id());
 let decision = run.wait_for::<Decision>(token).await?;
 ```
 
-A [resume URL](#resume-urls) carries its token for you.
-
-Only one unfinished run may own a token at a time. If a second run reaches `wait_for` for a token another unfinished run owns, the second run fails with an error that names the owner. Use a token that includes the record's ID, and a [unique start](#starting-a-run-once) when one record should only have one run at a time.
+Only one active run may own a given token at a time; if a second run calls `wait_for` on a token already owned by another active run, the second run fails with an error naming the owner. Include the record's ID in your tokens, and use a [unique start](#starting-a-run-once) when a record should only have one active run at a time.
 
 Chaining `.timeout(span)` changes the wait's return type to `Option<T>`, yielding `None` if the duration elapses before a resume arrives:
 
@@ -612,7 +613,7 @@ let decision = run
     .await?;
 ```
 
-To inspect the waiting run before resuming it, such as verifying that the signed-in user manages that expense, call `workflow::waiting_for(token)`. It returns the `RunInfo`, including its attributes, of the run waiting on that token, or `None` when no run is waiting:
+To inspect the waiting run before resuming it (for example, to check its attributes), call `workflow::waiting_for(token)`. It returns `Some(RunInfo)` for the run currently suspended on that token, or `None` if no run is waiting (including a run that has [claimed](#early-resumes) the token but hasn't reached `wait_for` yet):
 
 ```rust
 let waiting = workflow::waiting_for(format!("expenses.{expense_id}.decision")).await?;
@@ -622,14 +623,12 @@ if let Some(run) = waiting {
 }
 ```
 
-A run that owns the token but hasn't reached its wait yet isn't returned.
-
 <a name="early-resumes"></a>
 ### Early resumes
 
-Sometimes a resume arrives before the workflow reaches `wait_for`. For example, a step might ask a payment gateway to charge a card, and the gateway's webhook might hit your application before that step finishes and the workflow advances to `run.wait_for`. No run owns the token yet, so the webhook's `workflow::resume` returns `Resumed::NotFound`.
+Sometimes a resume arrives before the workflow reaches `wait_for`. For example, a step might ask a payment gateway to charge a card, and the gateway's webhook might hit your application before the step finishes and the workflow advances to `run.wait_for`. Because no run owns the token yet, `workflow::resume` returns `Resumed::NotFound`.
 
-To keep those values, claim the token when you start the run. The run then owns the token from its start, and the values sent before it reaches `wait_for` are kept for it and delivered in the order they arrived:
+To buffer early resumes for a run, claim the token when you start it. The run owns the token immediately, and any values sent before it reaches `wait_for` are queued and delivered in order:
 
 ```rust
 let run_id = ChargeOrder { order_id }
@@ -638,15 +637,18 @@ let run_id = ChargeOrder { order_id }
     .await?;
 ```
 
-Awaiting the start fails if an unfinished run already owns the token. You may call `claim` once for each token the run waits for.
+Starting the run fails if another active run already owns the token. You may chain `claim` for each token the run will wait on.
 
-If you can't claim the token at the start, answer an early webhook with an error status, so the provider retries it once the run is waiting. [Webhook URLs](#resume-urls) do this for you by responding with `404 Not Found`. In a route of your own, check the outcome:
+If you don't know the token at start time, return a non-2xx status from your webhook handler when `workflow::resume` returns `Resumed::NotFound` so the provider retries once the run is waiting. [Webhook URLs](#resume-urls) do this automatically by responding with `404 Not Found`. In a custom route handler, match on the result:
 
 ```rust
 use laravel::prelude::*;
 use laravel::workflow::{self, Resumed};
 
-pub async fn charged(Params(order_id): Params<i64>, Json(charge): Json<Charge>) -> StatusCode {
+pub async fn charged(
+    Params(order_id): Params<i64>,
+    Json(charge): Json<Charge>,
+) -> StatusCode {
     match workflow::resume(format!("orders.{order_id}.charged"), charge).await {
         Ok(Resumed::NotFound) => StatusCode::NOT_FOUND,
         Ok(_) => StatusCode::ACCEPTED,
@@ -745,7 +747,7 @@ Webhook requests whose body is not valid JSON receive a `400` response while the
 <a name="customizing-the-resume-response"></a>
 #### Customizing the response
 
-By default, Laravel serves these URLs automatically and responds with `202 Accepted`, or with `404 Not Found` when no unfinished run owns the token. To return a custom view, JSON payload, or redirect instead, chain `respond` with one of your route handlers and its parameters, and accept `workflow::Resume<T>` as the handler's final parameter:
+By default, Laravel serves these URLs automatically and responds with `202 Accepted` (or `404 Not Found` when no active run owns the token). To return a custom view, JSON payload, or redirect instead, chain `respond` with one of your route handlers and its parameters, and accept `workflow::Resume<T>` as the handler's final parameter:
 
 ```rust
 use laravel::prelude::*;
@@ -946,7 +948,7 @@ Each time a run advances, Laravel creates a [tracing](tracing.md) span named aft
 <a name="writing-a-store"></a>
 ## Writing a store
 
-To persist workflow runs in another backend, such as DynamoDB, implement `laravel::workflow::store::Store`. Laravel handles replay orchestration, step retries, serialization, and job dispatching, so a custom store only handles persistence and atomic coordination. Four operations must be atomic: claiming a run lease, giving a token to one unfinished run, numbering the values a resume adds to the token owner's list, and matching a wait against a resume for a token. When no unfinished run owns a token, `resume` must keep nothing:
+To persist workflow runs in another backend, such as DynamoDB, implement `laravel::workflow::store::Store`. Laravel handles replay orchestration, step retries, serialization, and job dispatching, so a custom store only handles persistence and atomic coordination. Four operations must be atomic: claiming a run lease, assigning token ownership to a single active run, numbering values appended to a token owner's queue, and matching a wait against a pending resume. When no active run owns a token, `resume` must discard the value rather than storing it:
 
 ```rust
 use std::collections::BTreeMap;
@@ -954,7 +956,9 @@ use std::time::Duration;
 
 use laravel::time::Timestamp;
 use laravel::workflow::RunId;
-use laravel::workflow::store::{Claim, Created, Delivery, Entry, Filter, NewRun, Outcome, RunRecord, Store, Waited};
+use laravel::workflow::store::{
+    Claim, Created, Delivery, Entry, Filter, NewRun, Outcome, RunRecord, Store, Waited,
+};
 
 #[derive(Debug)]
 pub struct DynamoSettings {
@@ -1241,7 +1245,7 @@ run.resume(token, Vote { approver_id: 2, approve: true })
     .assert_completed_with(Outcome::Approved);
 ```
 
-To resume a token before the run reaches its wait, claim the token at the start, as [`claim`](#early-resumes) does for `start()`:
+To test an [early resume](#early-resumes) arriving before the run reaches `wait_for`, claim the token when starting the test run:
 
 ```rust
 let run = app
