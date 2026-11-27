@@ -5,7 +5,7 @@ use std::io;
 
 use futures_util::future::BoxFuture;
 
-use super::{Answer, ExpectedKind, Input, Options, Prompt, PromptError};
+use super::{Answer, ExpectedKind, Input, PromptError, PromptState, Validation};
 use crate::console::Console;
 
 /// A menu option for [`Console::choice`](super::Console::choice) and
@@ -95,7 +95,10 @@ impl<S: AsRef<str>> From<S> for Choice {
 /// # }
 /// ```
 #[must_use = "a prompt does nothing unless awaited"]
-pub struct ChoicePrompt<'a, T>(Prompt<'a, T>);
+pub struct ChoicePrompt<'a, T> {
+    state: PromptState<'a, T>,
+    input: Single<T>,
+}
 
 /// A menu that returns the values of any number of options in menu order, from
 /// [`Console::multiselect`](super::Console::multiselect).
@@ -116,23 +119,32 @@ pub struct ChoicePrompt<'a, T>(Prompt<'a, T>);
 /// # Ok(()) }
 /// ```
 #[must_use = "a prompt does nothing unless awaited"]
-pub struct MultiselectPrompt<'a, T>(Prompt<'a, Vec<T>>);
+pub struct MultiselectPrompt<'a, T> {
+    state: PromptState<'a, Vec<T>>,
+    input: Multiple<T>,
+}
 
 impl<T> fmt::Debug for ChoicePrompt<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        self.state.fmt_debug(f, "ChoicePrompt", ExpectedKind::Choice)
     }
 }
 
 impl<T> fmt::Debug for MultiselectPrompt<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        self.state.fmt_debug(f, "MultiselectPrompt", ExpectedKind::Multiselect)
     }
 }
 
 impl<'a, T: Clone + Eq + Send + 'static> ChoicePrompt<'a, T> {
     pub(crate) fn new(console: &'a mut Console, question: String, choices: Vec<Choice<T>>) -> Self {
-        Self(Prompt::new(console, question, Single(Menu { choices })))
+        Self {
+            state: PromptState::new(console, question),
+            input: Single {
+                menu: Menu::new(choices),
+                is_blank: None,
+            },
+        }
     }
 
     /// Highlight the option with this value first, and return the value when there's no
@@ -142,14 +154,14 @@ impl<'a, T: Clone + Eq + Send + 'static> ChoicePrompt<'a, T> {
     /// [`PromptError::InvalidChoice`](super::PromptError::InvalidChoice).
     #[must_use = "use the returned builder"]
     pub fn default(mut self, value: impl Into<T>) -> Self {
-        self.0.default = Some(value.into());
+        self.state.default = Some(value.into());
         self
     }
 
     /// Let the user filter the options by typing part of a label.
     #[must_use = "use the returned builder"]
     pub const fn searchable(mut self) -> Self {
-        self.0.options.searchable = true;
+        self.input.menu.searchable = true;
         self
     }
 
@@ -164,9 +176,13 @@ impl<'a, T: Clone + Eq + Send + 'static> ChoicePrompt<'a, T> {
         F: Fn(&T) -> Result<(), E> + Send + Sync + 'static,
         E: ToString,
     {
-        self.0 = self.0.validate(validator);
+        self.state.set_validator(validator);
         self
     }
+}
+
+fn is_blank_str<T: AsRef<str>>(value: &T) -> bool {
+    value.as_ref().trim().is_empty()
 }
 
 impl<T: AsRef<str>> ChoicePrompt<'_, T> {
@@ -182,14 +198,18 @@ impl<T: AsRef<str>> ChoicePrompt<'_, T> {
     /// ```
     #[must_use = "use the returned builder"]
     pub const fn required(mut self, required: bool) -> Self {
-        self.0.options.required = required;
+        self.state.validation.required = required;
+        self.input.is_blank = if required { Some(is_blank_str::<T>) } else { None };
         self
     }
 }
 
 impl<'a, T: Clone + Eq + Send + 'static> MultiselectPrompt<'a, T> {
     pub(crate) fn new(console: &'a mut Console, question: String, choices: Vec<Choice<T>>) -> Self {
-        Self(Prompt::new(console, question, Multiple(Menu { choices })))
+        Self {
+            state: PromptState::new(console, question),
+            input: Multiple(Menu::new(choices)),
+        }
     }
 
     /// Select the options with these values first, and return the values when there's no
@@ -203,21 +223,21 @@ impl<'a, T: Clone + Eq + Send + 'static> MultiselectPrompt<'a, T> {
         I: IntoIterator<Item = S>,
         S: Into<T>,
     {
-        self.0.default = Some(values.into_iter().map(Into::into).collect());
+        self.state.default = Some(values.into_iter().map(Into::into).collect());
         self
     }
 
     /// Let the user filter the options by typing part of a label.
     #[must_use = "use the returned builder"]
     pub const fn searchable(mut self) -> Self {
-        self.0.options.searchable = true;
+        self.input.0.searchable = true;
         self
     }
 
     /// Require at least one selection. Off by default.
     #[must_use = "use the returned builder"]
     pub const fn required(mut self, required: bool) -> Self {
-        self.0.options.required = required;
+        self.state.validation.required = required;
         self
     }
 
@@ -233,7 +253,7 @@ impl<'a, T: Clone + Eq + Send + 'static> MultiselectPrompt<'a, T> {
         F: Fn(&[T]) -> Result<(), E> + Send + Sync + 'static,
         E: ToString,
     {
-        self.0 = self.0.validate(move |values: &Vec<T>| validator(values));
+        self.state.set_validator(move |values: &Vec<T>| validator(values));
         self
     }
 }
@@ -243,7 +263,7 @@ impl<'a, T: Clone + Eq + Send + 'static> IntoFuture for ChoicePrompt<'a, T> {
     type IntoFuture = BoxFuture<'a, Self::Output>;
 
     fn into_future(self) -> Self::IntoFuture {
-        self.0.into_future()
+        self.state.run(self.input)
     }
 }
 
@@ -252,7 +272,7 @@ impl<'a, T: Clone + Eq + Send + 'static> IntoFuture for MultiselectPrompt<'a, T>
     type IntoFuture = BoxFuture<'a, Self::Output>;
 
     fn into_future(self) -> Self::IntoFuture {
-        self.0.into_future()
+        self.state.run(self.input)
     }
 }
 
@@ -293,9 +313,22 @@ fn is_string_type<T: 'static>() -> bool {
 
 struct Menu<T> {
     choices: Vec<Choice<T>>,
+    searchable: bool,
 }
 
-struct Single<T>(Menu<T>);
+impl<T> Menu<T> {
+    const fn new(choices: Vec<Choice<T>>) -> Self {
+        Self {
+            choices,
+            searchable: false,
+        }
+    }
+}
+
+struct Single<T> {
+    menu: Menu<T>,
+    is_blank: Option<fn(&T) -> bool>,
+}
 
 struct Multiple<T>(Menu<T>);
 
@@ -370,17 +403,17 @@ impl<T: Clone + Eq + Send + 'static> Input<T> for Single<T> {
 
     fn decode(&self, question: &str, answer: Answer) -> Result<T, PromptError> {
         match answer {
-            Answer::Choice(answer) => self.0.decode(question, &answer),
+            Answer::Choice(answer) => self.menu.decode(question, &answer),
             _ => unreachable!("the prompt checks answer types"),
         }
     }
 
     fn validate(&self, question: &str, value: Option<&T>) -> Result<(), PromptError> {
-        self.0.validate(question, value.map_or(&[], std::slice::from_ref))
+        self.menu.validate(question, value.map_or(&[], std::slice::from_ref))
     }
 
     fn normalize(&self, value: T) -> T {
-        self.0
+        self.menu
             .choices
             .iter()
             .find(|choice| choice.value == value)
@@ -389,15 +422,15 @@ impl<T: Clone + Eq + Send + 'static> Input<T> for Single<T> {
     }
 
     fn is_missing(&self, value: &T) -> bool {
-        string_value(value).is_some_and(|value| value.trim().is_empty())
+        self.is_blank.is_some_and(|is_blank| is_blank(value))
     }
 
-    fn interact(&self, question: &str, default: Option<&T>, options: &Options<T>) -> io::Result<T> {
+    fn interact(&self, question: &str, default: Option<&T>, _validation: &Validation<T>) -> io::Result<T> {
         let mut prompt = cliclack::select(question).max_rows(menu_height());
-        if options.searchable {
+        if self.menu.searchable {
             prompt = prompt.filter_mode();
         }
-        for choice in &self.0.choices {
+        for choice in &self.menu.choices {
             prompt = prompt.item(choice.value.clone(), &choice.label, &choice.hint);
         }
         if let Some(default) = default {
@@ -456,11 +489,16 @@ impl<T: Clone + Eq + Send + 'static> Input<Vec<T>> for Multiple<T> {
         value.is_empty()
     }
 
-    fn interact(&self, question: &str, default: Option<&Vec<T>>, options: &Options<Vec<T>>) -> io::Result<Vec<T>> {
+    fn interact(
+        &self,
+        question: &str,
+        default: Option<&Vec<T>>,
+        validation: &Validation<Vec<T>>,
+    ) -> io::Result<Vec<T>> {
         let mut prompt = cliclack::multiselect(question)
             .max_rows(menu_height())
-            .required(options.required);
-        if options.searchable {
+            .required(validation.required);
+        if self.0.searchable {
             prompt = prompt.filter_mode();
         }
         for choice in &self.0.choices {

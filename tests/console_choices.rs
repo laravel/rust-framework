@@ -472,3 +472,58 @@ async fn caught_typed_errors_fail_expectations_and_optional_empty_answers_keep_t
         .contains("didn't ask")
     );
 }
+
+#[tokio::test]
+async fn required_choice_rejects_blank_values_for_any_as_ref_str_type() {
+    use std::borrow::Cow;
+
+    #[derive(clap::Parser)]
+    #[command(name = "cow-choice")]
+    struct CowChoice {
+        #[arg(long)]
+        optional: bool,
+    }
+
+    #[laravel::console::command]
+    impl CowChoice {
+        async fn handle(self, console: &mut Console) -> laravel::Result<()> {
+            let value = console
+                .choice(
+                    "Tag?",
+                    [
+                        Choice::new(Cow::Borrowed("   "), "Blank"),
+                        Choice::new(Cow::Borrowed("rust"), "Rust"),
+                    ],
+                )
+                .default(Cow::Borrowed("   "))
+                .required(true)
+                .required(!self.optional)
+                .await?;
+            console.line(value);
+            Ok(())
+        }
+    }
+
+    let application = Application::configure()
+        .replace_env(Env::default())
+        .with_commands(|commands, _| {
+            commands.add::<CowChoice>();
+        })
+        .create();
+
+    application
+        .command("cow-choice -n")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("input required");
+    application
+        .command("cow-choice")
+        .expects_choice("Tag?", Cow::Borrowed("rust"))
+        .await
+        .assert_successful()
+        .assert_output_contains("rust");
+    application
+        .command("cow-choice --optional -n")
+        .await
+        .assert_successful();
+}
