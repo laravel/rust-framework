@@ -12,6 +12,7 @@ mod commands;
 mod connection;
 mod frame;
 mod message;
+mod shards;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +23,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
+use axum::serve::ListenerExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 
@@ -72,6 +74,10 @@ async fn serve(
     });
     let closing = Arc::clone(&shared);
 
+    // Send each message as soon as it's written, rather than wait to fill a packet...
+    let listener = listener.tap_io(|stream| {
+        let _ = stream.set_nodelay(true);
+    });
     axum::serve(listener, router(Arc::clone(&shared), settings))
         .with_graceful_shutdown(async move {
             stop.await;

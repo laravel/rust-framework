@@ -54,6 +54,8 @@ impl Start {
             return Ok(1);
         }
 
+        #[cfg(unix)]
+        raise_open_file_limit();
         let mut stop = trap_stop(console)?;
         let address = (settings.host.as_str(), settings.port);
         let listener = tokio::net::TcpListener::bind(address)
@@ -94,5 +96,28 @@ impl Start {
         }
 
         Ok(0)
+    }
+}
+
+/// Raises the process's limit on open files as far as the system allows, since every connection
+/// holds one. Systems often start processes with a limit of 1024 or fewer.
+#[cfg(unix)]
+fn raise_open_file_limit() {
+    // SAFETY: both calls only read and write the limit on this stack...
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) != 0 {
+            return;
+        }
+        // macOS refuses a limit above `OPEN_MAX`, whatever the hard limit...
+        let most = if cfg!(target_os = "macos") {
+            limit.rlim_max.min(10_240)
+        } else {
+            limit.rlim_max
+        };
+        if limit.rlim_cur < most {
+            limit.rlim_cur = most;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit);
+        }
     }
 }

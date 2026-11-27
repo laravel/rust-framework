@@ -1,14 +1,22 @@
 //! One application's open connections and channels.
+//!
+//! Each channel has its own lock, held only to change its subscribers and queue its messages,
+//! so connections on different channels never wait for each other. Holding a channel's lock
+//! while queueing its messages keeps each change atomic: a new presence member either appears in
+//! a subscriber's member list or reaches it as `member_added`, never both, and the subscribers of
+//! a channel receive its messages in the order the server handled them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Map, Value};
-use tokio::sync::{Notify, mpsc};
 
-use super::channel::{Channel, Info, Kind, SocketId, Subscriber, user_key, vacant_info};
+use super::channel::{Channel, Info, Kind, SocketId, Subscriber, vacant_info};
+use super::connection::Outbox;
 use super::frame::{self, Frame, PusherError};
 use super::message::{ClientEvent, Subscription};
+use super::shards::Shards;
 use super::{Activity, Log};
 use crate::config::reverb::{App as Settings, ClientEvents};
 use crate::crypt::hmac;
@@ -16,178 +24,118 @@ use crate::crypt::hmac;
 /// The longest channel name a connection may subscribe to.
 const MAX_CHANNEL_NAME: usize = 164;
 
-/// An application's connections and channels. Every change happens under one lock that is held
-/// only to update the maps and queue messages, so each change is atomic, and the subscribers of
-/// a channel receive its messages in the order the server handled them.
+/// A channel that connections share, behind its own lock.
+type SharedChannel = Arc<Mutex<Channel>>;
+
+fn lock(channel: &Mutex<Channel>) -> MutexGuard<'_, Channel> {
+    channel.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// An application's connections and channels.
 pub(super) struct App {
     pub(super) settings: Settings,
-    registry: Mutex<Registry>,
+    /// The channels with subscribers, by name. A channel's lock is only ever taken after its
+    /// shard's, or with no shard locked.
+    channels: Shards<String, SharedChannel>,
+    /// How many connections are open.
+    connections: AtomicUsize,
+    /// How many connections are subscribed to at least one channel.
+    subscribed: AtomicUsize,
     pub(super) log: Log,
-}
-
-#[derive(Default)]
-struct Registry {
-    connections: HashMap<SocketId, Peer>,
-    channels: HashMap<String, Channel>,
-}
-
-/// The server's handle on an open connection.
-struct Peer {
-    outbox: mpsc::Sender<Frame>,
-    closer: Arc<Notify>,
-    channels: HashSet<String>,
-}
-
-impl Peer {
-    /// Queues `frame` for the connection. A connection whose queue is full isn't reading its
-    /// messages, so the server closes it rather than buffer without limit...
-    fn send(&self, frame: Frame) {
-        if let Err(mpsc::error::TrySendError::Full(_)) = self.outbox.try_send(frame) {
-            self.closer.notify_one();
-        }
-    }
-}
-
-/// Sends `frame` to the subscribers of `channel` other than `except`, and returns how many it
-/// reached.
-fn broadcast(connections: &HashMap<SocketId, Peer>, channel: &Channel, frame: &Frame, except: Option<&str>) -> usize {
-    let mut recipients = 0;
-    for socket in channel.subscribers.keys() {
-        if except == Some(socket.as_str()) {
-            continue;
-        }
-        if let Some(peer) = connections.get(socket) {
-            peer.send(frame.clone());
-            recipients += 1;
-        }
-    }
-
-    recipients
 }
 
 impl App {
     pub(super) fn new(settings: Settings, log: Log) -> Self {
         Self {
             settings,
-            registry: Mutex::default(),
+            channels: Shards::new(),
+            connections: AtomicUsize::new(0),
+            subscribed: AtomicUsize::new(0),
             log,
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Registry> {
-        self.registry.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Registers a new connection and queues its `pusher:connection_established` message.
-    pub(super) fn open(&self, outbox: mpsc::Sender<Frame>, closer: Arc<Notify>) -> Result<SocketId, PusherError> {
-        let activity_timeout = self.settings.activity_timeout.as_secs();
-        let mut registry = self.lock();
-        if self
-            .settings
-            .max_connections
-            .is_some_and(|max| registry.connections.len() >= max)
-        {
+    /// Admits a new connection, whose messages go to `outbox`, and queues its
+    /// `pusher:connection_established` message.
+    pub(super) fn open(self: &Arc<Self>, outbox: Outbox) -> Result<Session, PusherError> {
+        let admitted = match self.settings.max_connections {
+            Some(max) => self
+                .connections
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |open| {
+                    (open < max).then_some(open + 1)
+                })
+                .is_ok(),
+            None => {
+                self.connections.fetch_add(1, Ordering::Relaxed);
+                true
+            }
+        };
+        if !admitted {
             return Err(PusherError::OverConnectionQuota);
         }
 
-        let socket = std::iter::repeat_with(SocketId::random)
-            .find(|socket| !registry.connections.contains_key(socket))
-            .expect("random socket IDs are unbounded");
-        let peer = Peer {
+        let id = SocketId::unique();
+        outbox.send(frame::connection_established(
+            id.as_str(),
+            self.settings.activity_timeout.as_secs(),
+        ));
+        self.log.record(|| Activity::Opened { socket: id.clone() });
+
+        Ok(Session {
+            app: Arc::clone(self),
+            id,
             outbox,
-            closer,
-            channels: HashSet::new(),
+            channels: HashMap::new(),
+        })
+    }
+
+    /// Runs `f` on the channel named `name`, which it creates if it doesn't exist, and returns
+    /// the channel.
+    fn enter(&self, name: &str, f: impl FnOnce(&mut Channel)) -> SharedChannel {
+        let mut shard = self.channels.lock(name);
+        let channel = match shard.get(name) {
+            Some(channel) => Arc::clone(channel),
+            None => {
+                let channel = Arc::new(Mutex::new(Channel::new(name)));
+                shard.insert(name.to_owned(), Arc::clone(&channel));
+                channel
+            }
         };
-        peer.send(frame::connection_established(&socket.to_string(), activity_timeout));
-        registry.connections.insert(socket.clone(), peer);
-        drop(registry);
+        // Lock the channel before the shard lets go of it, so it can't be forgotten first...
+        let mut locked = lock(&channel);
+        drop(shard);
+        f(&mut locked);
+        drop(locked);
 
-        self.log.record(|| Activity::Opened { socket: socket.clone() });
-
-        Ok(socket)
+        channel
     }
 
-    /// Queues `frame` for one connection.
-    pub(super) fn send(&self, socket: &SocketId, frame: Frame) {
-        if let Some(peer) = self.lock().connections.get(socket) {
-            peer.send(frame);
+    /// Runs `f` on the channel named `name`, if it has subscribers.
+    fn with<R>(&self, name: &str, f: impl FnOnce(&mut Channel) -> R) -> Option<R> {
+        let channel = Arc::clone(self.channels.lock(name).get(name)?);
+        let mut channel = lock(&channel);
+
+        (!channel.is_empty()).then(|| f(&mut channel))
+    }
+
+    /// Removes `socket` from `channel`, telling the channel's other members when a presence
+    /// member's last connection leaves, and forgets the channel once it's empty.
+    fn leave(&self, socket: &SocketId, name: &str, channel: &SharedChannel) {
+        let mut locked = lock(channel);
+        if let Some(Some(user_id)) = locked.unsubscribe(socket) {
+            locked.broadcast(&frame::member_removed(name, &user_id), None);
         }
-    }
-
-    /// Unsubscribes a closed connection from its channels and forgets it.
-    pub(super) fn close(&self, socket: &SocketId) {
-        let mut registry = self.lock();
-        let Some(peer) = registry.connections.remove(socket) else {
+        if !locked.is_empty() {
             return;
-        };
-        for channel in &peer.channels {
-            registry.leave(socket, channel);
         }
-        drop(registry);
+        drop(locked);
 
-        self.log.record(|| Activity::Closed { socket: socket.clone() });
-    }
-
-    pub(super) fn subscribe(&self, socket: &SocketId, subscription: Subscription) -> Result<(), PusherError> {
-        let Subscription {
-            channel: name,
-            auth,
-            channel_data,
-        } = subscription;
-        if name.chars().count() > MAX_CHANNEL_NAME {
-            self.send(
-                socket,
-                frame::subscription_error(&name, "InvalidChannelName", "Channel name is too long"),
-            );
-            return Ok(());
+        // Lock the shard first, as everything else does, then check the channel is still empty
+        // and wasn't already forgotten and replaced...
+        let mut shard = self.channels.lock(name);
+        if shard.get(name).is_some_and(|current| Arc::ptr_eq(current, channel)) && lock(channel).is_empty() {
+            shard.remove(name);
         }
-        if Channel::kind_of(&name) != Kind::Public {
-            self.authorize(socket, &name, auth.as_deref(), channel_data.as_deref())?;
-        }
-        let data = match channel_data.as_deref().map(serde_json::from_str) {
-            Some(Ok(Value::Object(data))) => data,
-            Some(_) => return Err(PusherError::InvalidMessage),
-            None => Map::new(),
-        };
-
-        let mut registry = self.lock();
-        let Registry { connections, channels } = &mut *registry;
-        let Some(peer) = connections.get_mut(socket) else {
-            return Ok(());
-        };
-        if !peer.channels.contains(&name) && peer.channels.len() >= self.settings.max_channels_per_connection {
-            peer.send(frame::subscription_error(
-                &name,
-                "LimitReached",
-                "Connection is over channel quota",
-            ));
-            return Ok(());
-        }
-
-        peer.channels.insert(name.clone());
-        let channel = channels.entry(name.clone()).or_insert_with(|| Channel::new(&name));
-        let subscriber = Subscriber { data };
-        let joins =
-            channel.kind == Kind::Presence && !subscriber.user_id().is_some_and(|id| channel.has_user(&user_key(id)));
-        let member = joins.then(|| frame::member_added(&name, &subscriber.data));
-        channel.subscribers.insert(socket.clone(), subscriber);
-
-        let peer = &connections[socket];
-        peer.send(frame::subscription_succeeded(&name, &channel.subscription_data()));
-        if let Some(replay) = channel.replay(&name) {
-            peer.send(replay);
-        }
-        if let Some(member) = member {
-            broadcast(connections, channel, &member, Some(socket.as_str()));
-        }
-        drop(registry);
-
-        self.log.record(|| Activity::Subscribed {
-            socket: socket.clone(),
-            channel: name,
-        });
-
-        Ok(())
     }
 
     /// Checks a private or presence subscription's signature, which the application's channel
@@ -210,91 +158,25 @@ impl App {
             .ok_or(PusherError::Unauthorized)
     }
 
-    pub(super) fn unsubscribe(&self, socket: &SocketId, channel: &str) {
-        let mut registry = self.lock();
-        if let Some(peer) = registry.connections.get_mut(socket) {
-            peer.channels.remove(channel);
-        }
-        let left = registry.leave(socket, channel);
-        drop(registry);
-
-        if left {
-            self.log.record(|| Activity::Unsubscribed {
-                socket: socket.clone(),
-                channel: channel.to_owned(),
-            });
-        }
-    }
-
-    /// Relays a client event, such as a whisper, to the channel's other subscribers.
-    pub(super) fn whisper(&self, socket: &SocketId, event: ClientEvent) -> Result<(), PusherError> {
-        let mut registry = self.lock();
-        let Registry { connections, channels } = &mut *registry;
-        let message = match self.settings.client_events {
-            ClientEvents::None => return Err(PusherError::ClientEventsDisabled),
-            ClientEvents::All => event.message,
-            ClientEvents::Members => {
-                let subscriber = channels
-                    .get(&event.channel)
-                    .and_then(|channel| channel.subscribers.get(socket))
-                    .ok_or(PusherError::NotAMember)?;
-                // Rebuild the event so a member can't claim another member's user ID...
-                let mut message = Map::new();
-                message.insert("event".into(), event.event.clone().into());
-                message.insert("channel".into(), event.channel.clone().into());
-                message.insert("data".into(), event.data);
-                if let Some(id) = subscriber.user_id() {
-                    message.insert("user_id".into(), id.clone());
-                }
-
-                message
-            }
-        };
-        let Some(channel) = channels.get_mut(&event.channel) else {
-            return Ok(());
-        };
-
-        let frame = frame::client_event(&message);
-        channel.remember(&frame);
-        let recipients = broadcast(connections, channel, &frame, Some(socket.as_str()));
-        drop(registry);
-
-        self.log.record(|| Activity::Whispered {
-            socket: socket.clone(),
-            event: event.event,
-            channel: event.channel,
-            recipients,
-        });
-
-        Ok(())
-    }
-
     /// Sends an event the application published to the subscribers of each channel, except the
     /// connection with the socket ID `except`.
     pub(super) fn publish(&self, event: &str, data: &str, channels: &[String], except: Option<&str>) {
-        let mut published = Vec::new();
-        let mut registry = self.lock();
-        let Registry {
-            connections,
-            channels: open,
-        } = &mut *registry;
+        // Cache channels replay the application's events, not the server's own...
+        let remembered = !event.starts_with("pusher_internal:");
         for name in channels {
-            let Some(channel) = open.get_mut(name) else {
+            let frame = frame::event(event, data, name);
+            let Some(recipients) = self.with(name, |channel| {
+                if remembered {
+                    channel.remember(&frame);
+                }
+                channel.broadcast(&frame, except)
+            }) else {
                 continue;
             };
-            let frame = frame::event(event, data, name);
-            // Cache channels replay the application's events, not the server's own...
-            if !event.starts_with("pusher_internal:") {
-                channel.remember(&frame);
-            }
-            published.push((name, broadcast(connections, channel, &frame, except)));
-        }
-        drop(registry);
 
-        for (channel, recipients) in published {
             self.log.record(|| Activity::Published {
                 event: event.to_owned(),
-                channel: channel.clone(),
+                channel: name.clone(),
                 recipients,
             });
         }
@@ -302,15 +184,12 @@ impl App {
 
     /// The details of each named channel.
     pub(super) fn info(&self, channels: &[String], info: &Info) -> Map<String, Value> {
-        let registry = self.lock();
-
         channels
             .iter()
             .map(|name| {
-                let details = registry
-                    .channels
-                    .get(name)
-                    .map_or_else(|| vacant_info(info), |channel| channel.info(info));
+                let details = self
+                    .with(name, |channel| channel.info(info))
+                    .unwrap_or_else(|| vacant_info(info));
 
                 (name.clone(), Value::Object(details))
             })
@@ -319,55 +198,35 @@ impl App {
 
     /// The details of each channel with subscribers whose name starts with `prefix`.
     pub(super) fn channels(&self, prefix: &str, info: &Info) -> Map<String, Value> {
-        let registry = self.lock();
-        let mut names: Vec<&String> = registry
-            .channels
-            .keys()
-            .filter(|name| name.starts_with(prefix))
-            .collect();
-        names.sort();
+        let mut channels = Vec::new();
+        self.channels.for_each(|name, channel| {
+            let channel = lock(channel);
+            if name.starts_with(prefix) && !channel.is_empty() {
+                channels.push((name.clone(), Value::Object(channel.info(info))));
+            }
+        });
+        channels.sort_by(|(a, _), (b, _)| a.cmp(b));
 
-        names
-            .into_iter()
-            .map(|name| (name.clone(), Value::Object(registry.channels[name].info(info))))
-            .collect()
+        channels.into_iter().collect()
     }
 
     /// The user IDs subscribed to a presence channel.
     pub(super) fn users(&self, channel: &str) -> Result<Vec<Value>, UsersError> {
-        let registry = self.lock();
-        let channel = registry.channels.get(channel).ok_or(UsersError::NotFound)?;
-        if channel.kind != Kind::Presence {
-            return Err(UsersError::NotPresence);
-        }
-
-        Ok(channel.user_ids())
+        self.with(channel, |channel| match channel.kind {
+            Kind::Presence => Ok(channel.user_ids()),
+            Kind::Public | Kind::Private => Err(UsersError::NotPresence),
+        })
+        .unwrap_or(Err(UsersError::NotFound))
     }
 
     /// How many connections are subscribed to at least one channel.
     pub(super) fn subscribed_connections(&self) -> usize {
-        self.lock()
-            .connections
-            .values()
-            .filter(|peer| !peer.channels.is_empty())
-            .count()
+        self.subscribed.load(Ordering::Relaxed)
     }
 
-    /// Closes every connection subscribed as the presence member `user_id`.
+    /// Closes every connection subscribed as the user `user_id`.
     pub(super) fn terminate_user(&self, user_id: &str) {
-        let registry = self.lock();
-        let sockets: HashSet<&SocketId> = registry
-            .channels
-            .values()
-            .flat_map(|channel| &channel.subscribers)
-            .filter(|(_, subscriber)| subscriber.user_id().is_some_and(|id| user_key(id) == user_id))
-            .map(|(socket, _)| socket)
-            .collect();
-        for socket in sockets {
-            if let Some(peer) = registry.connections.get(socket) {
-                peer.closer.notify_one();
-            }
-        }
+        self.channels.for_each(|_, channel| lock(channel).close_user(user_id));
     }
 }
 
@@ -378,29 +237,205 @@ pub(super) enum UsersError {
     NotPresence,
 }
 
-impl Registry {
-    /// Removes `socket` from `channel`, telling the channel's other members when a presence
-    /// member's last connection leaves, and removes the channel once it's empty. Returns whether
-    /// the connection was subscribed.
-    fn leave(&mut self, socket: &SocketId, name: &str) -> bool {
-        let Self { connections, channels } = self;
-        let Some(channel) = channels.get_mut(name) else {
-            return false;
+/// An open connection's place in its application: its socket ID and its subscriptions. Dropping
+/// the session unsubscribes the connection from its channels.
+pub(super) struct Session {
+    app: Arc<App>,
+    id: SocketId,
+    outbox: Outbox,
+    channels: HashMap<String, Membership>,
+}
+
+/// A connection's subscription to a channel, which keeps the channel open.
+struct Membership {
+    channel: SharedChannel,
+    /// The user ID the subscription's `channel_data` names.
+    user_id: Option<Value>,
+}
+
+impl Session {
+    pub(super) fn id(&self) -> &SocketId {
+        &self.id
+    }
+
+    pub(super) fn app(&self) -> &App {
+        &self.app
+    }
+
+    /// Queues `frame` for this connection, behind the messages already waiting for it.
+    pub(super) fn send(&self, frame: Frame) {
+        self.outbox.send(frame);
+    }
+
+    pub(super) fn subscribe(&mut self, subscription: Subscription) -> Result<(), PusherError> {
+        let Subscription {
+            channel: name,
+            auth,
+            channel_data,
+            data,
+        } = subscription;
+        if name.chars().count() > MAX_CHANNEL_NAME {
+            self.send(frame::subscription_error(
+                &name,
+                "InvalidChannelName",
+                "Channel name is too long",
+            ));
+            return Ok(());
+        }
+        let kind = Channel::kind_of(&name);
+        if kind != Kind::Public {
+            self.app
+                .authorize(&self.id, &name, auth.as_deref(), channel_data.as_deref())?;
+        }
+        if !self.channels.contains_key(&name) && self.channels.len() >= self.app.settings.max_channels_per_connection {
+            self.send(frame::subscription_error(
+                &name,
+                "LimitReached",
+                "Connection is over channel quota",
+            ));
+            return Ok(());
+        }
+
+        // Encode what the other members receive before taking the channel's lock...
+        let member = (kind == Kind::Presence).then(|| frame::member_added(&name, &data));
+        let subscriber = Subscriber::new(self.outbox.clone(), data);
+        let user_id = subscriber.user_id().cloned();
+        let channel = self.app.enter(&name, |channel| {
+            let joins = channel.subscribe(self.id.clone(), subscriber);
+            self.outbox
+                .send(frame::subscription_succeeded(&name, &channel.subscription_data()));
+            if let Some(replay) = channel.replay(&name) {
+                self.outbox.send(replay);
+            }
+            if joins && let Some(member) = &member {
+                channel.broadcast(member, Some(self.id.as_str()));
+            }
+        });
+
+        if self.channels.is_empty() {
+            self.app.subscribed.fetch_add(1, Ordering::Relaxed);
+        }
+        self.channels.insert(name.clone(), Membership { channel, user_id });
+        self.app.log.record(|| Activity::Subscribed {
+            socket: self.id.clone(),
+            channel: name,
+        });
+
+        Ok(())
+    }
+
+    pub(super) fn unsubscribe(&mut self, name: &str) {
+        let Some(membership) = self.channels.remove(name) else {
+            return;
         };
-        let Some(subscriber) = channel.subscribers.shift_remove(socket) else {
-            return false;
+        self.app.leave(&self.id, name, &membership.channel);
+        if self.channels.is_empty() {
+            self.app.subscribed.fetch_sub(1, Ordering::Relaxed);
+        }
+
+        self.app.log.record(|| Activity::Unsubscribed {
+            socket: self.id.clone(),
+            channel: name.to_owned(),
+        });
+    }
+
+    /// Relays a client event, such as a whisper, to the channel's other subscribers.
+    pub(super) fn whisper(&self, event: ClientEvent) -> Result<(), PusherError> {
+        let ClientEvent {
+            event,
+            channel: name,
+            mut message,
+        } = event;
+        let membership = self.channels.get(&name);
+        let message = match self.app.settings.client_events {
+            ClientEvents::None => return Err(PusherError::ClientEventsDisabled),
+            ClientEvents::All => message,
+            ClientEvents::Members => {
+                let membership = membership.ok_or(PusherError::NotAMember)?;
+                // Rebuild the event so a member can't claim another member's user ID...
+                let mut rebuilt = Map::new();
+                rebuilt.insert("event".into(), event.clone().into());
+                rebuilt.insert("channel".into(), name.clone().into());
+                rebuilt.insert("data".into(), message.remove("data").unwrap_or(Value::Null));
+                if let Some(id) = &membership.user_id {
+                    rebuilt.insert("user_id".into(), id.clone());
+                }
+
+                rebuilt
+            }
         };
 
-        if channel.kind == Kind::Presence
-            && let Some(id) = subscriber.user_id()
-            && !channel.has_user(&user_key(id))
-        {
-            broadcast(connections, channel, &frame::member_removed(name, id), None);
-        }
-        if channel.subscribers.is_empty() {
-            channels.remove(name);
-        }
+        let frame = frame::client_event(&message);
+        let relay = |channel: &mut Channel| {
+            channel.remember(&frame);
+            channel.broadcast(&frame, Some(self.id.as_str()))
+        };
+        let recipients = match membership {
+            Some(membership) => relay(&mut lock(&membership.channel)),
+            None => match self.app.with(&name, relay) {
+                Some(recipients) => recipients,
+                None => return Ok(()),
+            },
+        };
 
-        true
+        self.app.log.record(|| Activity::Whispered {
+            socket: self.id.clone(),
+            event,
+            channel: name,
+            recipients,
+        });
+
+        Ok(())
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if !self.channels.is_empty() {
+            self.app.subscribed.fetch_sub(1, Ordering::Relaxed);
+        }
+        for (name, membership) in self.channels.drain() {
+            self.app.leave(&self.id, &name, &membership.channel);
+        }
+        self.app.connections.fetch_sub(1, Ordering::Relaxed);
+
+        self.app.log.record(|| Activity::Closed {
+            socket: self.id.clone(),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn subscription(channel: &str) -> Subscription {
+        Subscription {
+            channel: channel.to_owned(),
+            auth: None,
+            channel_data: None,
+            data: Map::new(),
+        }
+    }
+
+    #[test]
+    fn a_late_leave_from_an_emptied_channel_keeps_its_replacement() {
+        let app = Arc::new(App::new(Settings::new("app", "key", "secret"), Log::default()));
+        let (outbox, _first_inbox) = Outbox::new();
+        let mut first = app.open(outbox).unwrap();
+        first.subscribe(subscription("orders")).unwrap();
+        let emptied = Arc::clone(&first.channels["orders"].channel);
+        first.unsubscribe("orders");
+
+        let (outbox, mut inbox) = Outbox::new();
+        let mut second = app.open(outbox).unwrap();
+        second.subscribe(subscription("orders")).unwrap();
+        // The first connection's leave finishes only now, after the channel came back...
+        app.leave(first.id(), "orders", &emptied);
+
+        app.publish("OrderShipped", "{}", &["orders".to_owned()], None);
+        let received: Vec<Frame> = std::iter::from_fn(|| inbox.try_recv().ok()).collect();
+        assert_eq!(received.len(), 3, "{received:?}");
+        assert!(received[2].as_str().contains("OrderShipped"));
     }
 }

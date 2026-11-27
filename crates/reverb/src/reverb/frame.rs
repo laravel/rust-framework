@@ -15,27 +15,25 @@ pub(super) type Frame = Utf8Bytes;
 struct Envelope<'a> {
     event: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    data: Option<String>,
+    data: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     channel: Option<&'a str>,
 }
 
-fn encode(event: &str, data: Option<&Value>, channel: Option<&str>) -> Frame {
-    let envelope = Envelope {
-        event,
-        data: data.map(Value::to_string),
-        channel,
-    };
+/// Encodes a message whose `data`, if it has one, is already encoded as JSON.
+fn encode(event: &str, data: Option<&str>, channel: Option<&str>) -> Frame {
+    json(&Envelope { event, data, channel }).into()
+}
 
-    serde_json::to_string(&envelope)
-        .expect("an envelope of strings always serializes")
-        .into()
+/// Encodes `value` as JSON.
+pub(super) fn json(value: &impl Serialize) -> String {
+    serde_json::to_string(value).expect("the server's messages always serialize")
 }
 
 pub(super) fn connection_established(socket_id: &str, activity_timeout: u64) -> Frame {
     let data = json!({ "socket_id": socket_id, "activity_timeout": activity_timeout });
 
-    encode("pusher:connection_established", Some(&data), None)
+    encode("pusher:connection_established", Some(&json(&data)), None)
 }
 
 pub(super) fn ping() -> Frame {
@@ -46,7 +44,8 @@ pub(super) fn pong() -> Frame {
     encode("pusher:pong", None, None)
 }
 
-pub(super) fn subscription_succeeded(channel: &str, data: &Value) -> Frame {
+/// The answer to a subscription, with the channel's `data` already encoded.
+pub(super) fn subscription_succeeded(channel: &str, data: &str) -> Frame {
     encode("pusher_internal:subscription_succeeded", Some(data), Some(channel))
 }
 
@@ -55,7 +54,7 @@ pub(super) fn subscription_succeeded(channel: &str, data: &Value) -> Frame {
 pub(super) fn subscription_error(channel: &str, kind: &str, error: &str) -> Frame {
     let data = json!({ "type": kind, "error": error, "status": 4300 });
 
-    encode("pusher:subscription_error", Some(&data), Some(channel))
+    encode("pusher:subscription_error", Some(&json(&data)), Some(channel))
 }
 
 /// The answer to a subscription to a cache channel that has no event to replay yet.
@@ -64,17 +63,13 @@ pub(super) fn cache_miss(channel: &str) -> Frame {
 }
 
 pub(super) fn member_added(channel: &str, member: &Map<String, Value>) -> Frame {
-    encode(
-        "pusher_internal:member_added",
-        Some(&Value::Object(member.clone())),
-        Some(channel),
-    )
+    encode("pusher_internal:member_added", Some(&json(member)), Some(channel))
 }
 
 pub(super) fn member_removed(channel: &str, user_id: &Value) -> Frame {
     encode(
         "pusher_internal:member_removed",
-        Some(&json!({ "user_id": user_id })),
+        Some(&json(&json!({ "user_id": user_id }))),
         Some(channel),
     )
 }
@@ -88,18 +83,17 @@ pub(super) fn event(name: &str, data: &str, channel: &str) -> Frame {
         channel: &'a str,
     }
 
-    serde_json::to_string(&Event {
+    json(&Event {
         event: name,
         data,
         channel,
     })
-    .expect("an event of strings always serializes")
     .into()
 }
 
 /// A client event, which carries its `data` as JSON rather than as an encoded string.
 pub(super) fn client_event(event: &Map<String, Value>) -> Frame {
-    Value::Object(event.clone()).to_string().into()
+    json(event).into()
 }
 
 /// An error the server reports to a connection with a `pusher:error` message. Codes from 4000 to
@@ -156,7 +150,7 @@ impl PusherError {
     pub(super) fn frame(self) -> Frame {
         let data = json!({ "code": self.code(), "message": self.message() });
 
-        encode("pusher:error", Some(&data), None)
+        encode("pusher:error", Some(&json(&data)), None)
     }
 }
 

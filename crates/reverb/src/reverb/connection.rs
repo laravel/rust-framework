@@ -7,11 +7,11 @@ use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
+use futures_util::SinkExt as _;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
-use super::app::App;
-use super::channel::SocketId;
+use super::app::{App, Session};
 use super::frame::{self, Frame, PusherError};
 use super::message::Message;
 use super::{Activity, Shared};
@@ -19,6 +19,13 @@ use crate::config::reverb::RateLimit;
 
 /// How many messages may wait for a connection before the server closes it as too slow.
 const OUTBOX_CAPACITY: usize = 1024;
+
+/// How many waiting messages the server writes to a connection before flushing them.
+const WRITE_BATCH: usize = 64;
+
+/// How many bytes the server reads from a connection at a time, and buffers for it before
+/// writing. Pusher messages are small, and every idle connection holds its read buffer.
+const BUFFER_SIZE: usize = 4 * 1024;
 
 /// How long one write to a connection may take before the server closes it.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -44,6 +51,8 @@ pub(super) async fn upgrade(
         .map_or(UNKNOWN_APP_MESSAGE_SIZE, |app| app.settings.max_message_size);
 
     upgrade
+        .read_buffer_size(BUFFER_SIZE)
+        .write_buffer_size(BUFFER_SIZE)
         .max_message_size(size)
         .max_frame_size(size)
         .on_upgrade(move |socket| async move {
@@ -60,10 +69,41 @@ async fn refuse(mut socket: WebSocket, error: PusherError) {
     let _ = timeout(WRITE_TIMEOUT, socket.send(WsMessage::Close(None))).await;
 }
 
+/// Where the server queues messages for one connection, which writes them in order.
+#[derive(Clone, Debug)]
+pub(super) struct Outbox {
+    sender: mpsc::Sender<Frame>,
+    closer: Arc<Notify>,
+}
+
+impl Outbox {
+    pub(super) fn new() -> (Self, mpsc::Receiver<Frame>) {
+        let (sender, receiver) = mpsc::channel(OUTBOX_CAPACITY);
+        let outbox = Self {
+            sender,
+            closer: Arc::new(Notify::new()),
+        };
+
+        (outbox, receiver)
+    }
+
+    /// Queues `frame`. A connection whose queue is full isn't reading its messages, so the
+    /// server closes it rather than buffer without limit...
+    pub(super) fn send(&self, frame: Frame) {
+        if let Err(mpsc::error::TrySendError::Full(_)) = self.sender.try_send(frame) {
+            self.close();
+        }
+    }
+
+    /// Asks the connection to close, after writing the messages already queued.
+    pub(super) fn close(&self) {
+        self.closer.notify_one();
+    }
+}
+
 struct Connection {
     socket: WebSocket,
-    app: Arc<App>,
-    id: SocketId,
+    session: Session,
     liveness: Liveness,
     rate: Option<Window>,
 }
@@ -78,16 +118,16 @@ enum Closing {
 
 impl Connection {
     async fn open(socket: WebSocket, app: Arc<App>, origin: Option<&str>, shared: &Shared) {
-        let mut shutdown = shared.shutdown.subscribe();
+        let shutdown = shared.shutdown.subscribe();
         if !allows(&app.settings.allowed_origins, origin) {
             refuse(socket, PusherError::OriginNotAllowed).await;
             return;
         }
 
-        let (outbox, inbox) = mpsc::channel(OUTBOX_CAPACITY);
-        let closer = Arc::new(Notify::new());
-        let id = match app.open(outbox, Arc::clone(&closer)) {
-            Ok(id) => id,
+        let (outbox, inbox) = Outbox::new();
+        let closer = Arc::clone(&outbox.closer);
+        let session = match app.open(outbox) {
+            Ok(session) => session,
             Err(error) => {
                 refuse(socket, error).await;
                 return;
@@ -97,25 +137,27 @@ impl Connection {
             socket,
             liveness: Liveness::new(*app.settings.ping_interval),
             rate: app.settings.rate_limit.clone().map(Window::new),
-            app,
-            id,
+            session,
         };
 
-        connection.run(inbox, &closer, &mut shutdown).await;
-        connection.app.close(&connection.id);
+        connection.run(inbox, &closer, shutdown).await;
     }
 
-    async fn run(&mut self, mut inbox: mpsc::Receiver<Frame>, closer: &Notify, shutdown: &mut watch::Receiver<bool>) {
-        let closing = loop {
-            if *shutdown.borrow_and_update() {
-                break Closing::Server;
-            }
+    async fn run(&mut self, mut inbox: mpsc::Receiver<Frame>, closer: &Notify, mut shutdown: watch::Receiver<bool>) {
+        // Each wait outlives the loop's iterations, so a message doesn't register new ones...
+        let stopped = async move {
+            let _ = shutdown.wait_for(|stopped| *stopped).await;
+        };
+        let closed = closer.notified();
+        let check = sleep_until(self.liveness.deadline);
+        tokio::pin!(stopped, closed, check);
 
+        let closing = loop {
             tokio::select! {
-                Ok(()) = shutdown.changed() => {}
-                () = closer.notified() => break Closing::Server,
+                () = &mut stopped => break Closing::Server,
+                () = &mut closed => break Closing::Server,
                 Some(frame) = inbox.recv() => {
-                    if !self.write(WsMessage::Text(frame)).await {
+                    if !self.deliver(frame, &mut inbox).await {
                         break Closing::Gone;
                     }
                 }
@@ -127,10 +169,14 @@ impl Connection {
                     }
                     Some(Err(_)) | None => break Closing::Gone,
                 },
-                () = sleep_until(self.liveness.deadline) => {
-                    if let Some(closing) = self.check_liveness().await {
+                () = &mut check => {
+                    // Activity since the timer started moved the deadline...
+                    if Instant::now() >= self.liveness.deadline
+                        && let Some(closing) = self.check_liveness().await
+                    {
                         break closing;
                     }
+                    check.as_mut().reset(self.liveness.deadline);
                 }
             }
         };
@@ -138,12 +184,31 @@ impl Connection {
         if let Closing::Server = closing {
             // Send what's already queued, such as an error that explains the close...
             while let Ok(frame) = inbox.try_recv() {
-                if !self.write(WsMessage::Text(frame)).await {
+                if !self.deliver(frame, &mut inbox).await {
                     return;
                 }
             }
             self.write(WsMessage::Close(None)).await;
         }
+    }
+
+    /// Writes `frame` and the messages queued behind it, up to a batch, then flushes them
+    /// together.
+    async fn deliver(&mut self, frame: Frame, inbox: &mut mpsc::Receiver<Frame>) -> bool {
+        let socket = &mut self.socket;
+        let write = async {
+            socket.feed(WsMessage::Text(frame)).await?;
+            for _ in 1..WRITE_BATCH {
+                let Ok(frame) = inbox.try_recv() else {
+                    break;
+                };
+                socket.feed(WsMessage::Text(frame)).await?;
+            }
+
+            socket.flush().await
+        };
+
+        matches!(timeout(WRITE_TIMEOUT, write).await, Ok(Ok(())))
     }
 
     async fn write(&mut self, message: WsMessage) -> bool {
@@ -152,63 +217,59 @@ impl Connection {
 
     /// Handles one message from the browser. Returns why the connection must close, if it must.
     fn receive(&mut self, message: WsMessage) -> Option<Closing> {
+        let now = Instant::now();
         match message {
-            WsMessage::Text(text) => self.receive_text(text.as_bytes()),
-            WsMessage::Binary(bytes) => self.receive_text(&bytes),
+            WsMessage::Text(text) => self.receive_text(text.as_bytes(), now),
+            WsMessage::Binary(bytes) => self.receive_text(&bytes, now),
             WsMessage::Ping(_) | WsMessage::Pong(_) => {
-                self.liveness.touch(true);
+                self.liveness.touch(now, true);
                 None
             }
             WsMessage::Close(_) => Some(Closing::Gone),
         }
     }
 
-    fn receive_text(&mut self, text: &[u8]) -> Option<Closing> {
-        self.liveness.touch(false);
+    fn receive_text(&mut self, text: &[u8], now: Instant) -> Option<Closing> {
+        self.liveness.touch(now, false);
         if let Some(window) = &mut self.rate
-            && !window.allows(Instant::now())
+            && !window.allows(now)
         {
             let terminate = window.limit.terminate;
-            self.reply(PusherError::RateLimited.frame());
+            self.session.send(PusherError::RateLimited.frame());
             return terminate.then_some(Closing::Server);
         }
         if let Err(error) = Message::parse(text).and_then(|message| self.handle(message)) {
-            self.app.log.record(|| Activity::Failed {
-                socket: self.id.clone(),
+            self.session.app().log.record(|| Activity::Failed {
+                socket: self.session.id().clone(),
                 error,
             });
-            self.reply(error.frame());
+            self.session.send(error.frame());
         }
 
         None
     }
 
-    fn handle(&self, message: Message) -> Result<(), PusherError> {
+    fn handle(&mut self, message: Message) -> Result<(), PusherError> {
         match message {
-            Message::Ping => self.reply(frame::pong()),
+            Message::Ping => self.session.send(frame::pong()),
             Message::Pong | Message::Ignored => {}
-            Message::ConnectionEstablished => self.reply(frame::connection_established(
-                self.id.as_str(),
-                self.app.settings.activity_timeout.as_secs(),
+            Message::ConnectionEstablished => self.session.send(frame::connection_established(
+                self.session.id().as_str(),
+                self.session.app().settings.activity_timeout.as_secs(),
             )),
-            Message::Subscribe(subscription) => self.app.subscribe(&self.id, subscription)?,
-            Message::Unsubscribe { channel } => self.app.unsubscribe(&self.id, &channel),
-            Message::ClientEvent(event) => self.app.whisper(&self.id, event)?,
+            Message::Subscribe(subscription) => self.session.subscribe(subscription)?,
+            Message::Unsubscribe { channel } => self.session.unsubscribe(&channel),
+            Message::ClientEvent(event) => self.session.whisper(event)?,
         }
 
         Ok(())
-    }
-
-    /// Queues an answer behind the messages already waiting for this connection.
-    fn reply(&self, frame: Frame) {
-        self.app.send(&self.id, frame);
     }
 
     /// Pings a connection that has been silent for the ping interval, and closes one that stays
     /// silent for as long again.
     async fn check_liveness(&mut self) -> Option<Closing> {
         if self.liveness.pinged {
-            self.reply(PusherError::PongNotReceived.frame());
+            self.session.send(PusherError::PongNotReceived.frame());
             return Some(Closing::Server);
         }
 
@@ -216,7 +277,7 @@ impl Connection {
         if self.liveness.control_frames {
             return (!self.write(WsMessage::Ping(Default::default())).await).then_some(Closing::Gone);
         }
-        self.reply(frame::ping());
+        self.session.send(frame::ping());
 
         None
     }
@@ -241,10 +302,10 @@ impl Liveness {
         }
     }
 
-    fn touch(&mut self, control_frame: bool) {
+    fn touch(&mut self, now: Instant, control_frame: bool) {
         self.control_frames |= control_frame;
         self.pinged = false;
-        self.deadline = Instant::now() + self.interval;
+        self.deadline = now + self.interval;
     }
 
     fn pinged(&mut self) {

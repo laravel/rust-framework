@@ -30,13 +30,14 @@ pub(super) struct Subscription {
     pub(super) auth: Option<String>,
     /// The presence member, as the JSON the signature covers.
     pub(super) channel_data: Option<String>,
+    /// `channel_data`, decoded.
+    pub(super) data: Map<String, Value>,
 }
 
 #[derive(Debug, PartialEq)]
 pub(super) struct ClientEvent {
     pub(super) event: String,
     pub(super) channel: String,
-    pub(super) data: Value,
     /// The whole message as the connection sent it, with `data` decoded.
     pub(super) message: Map<String, Value>,
 }
@@ -47,10 +48,11 @@ impl Message {
         let Ok(Value::Object(mut message)) = serde_json::from_slice::<Value>(text) else {
             return Err(PusherError::InvalidMessage);
         };
-        if let Some(Value::String(encoded)) = message.get("data")
+        if let Some(data) = message.get_mut("data")
+            && let Value::String(encoded) = data
             && let Ok(decoded) = serde_json::from_str::<Value>(encoded)
         {
-            message.insert("data".into(), decoded);
+            *data = decoded;
         }
         let Some(Value::String(event)) = message.get("event") else {
             return Err(PusherError::InvalidMessage);
@@ -74,16 +76,23 @@ impl Message {
             "ping" => Ok(Self::Ping),
             "pong" => Ok(Self::Pong),
             "connection_established" => Ok(Self::ConnectionEstablished),
-            "subscribe" => Ok(Self::Subscribe(Subscription {
-                channel: string(data, "channel")?.ok_or(PusherError::InvalidMessage)?,
-                auth: string(data, "auth")?,
-                channel_data: string(data, "channel_data")?
-                    .map(|member| match serde_json::from_str::<Value>(&member) {
-                        Ok(Value::Object(_)) => Ok(member),
-                        _ => Err(PusherError::InvalidMessage),
-                    })
-                    .transpose()?,
-            })),
+            "subscribe" => {
+                let channel = string(data, "channel")?.ok_or(PusherError::InvalidMessage)?;
+                let auth = string(data, "auth")?;
+                let channel_data = string(data, "channel_data")?;
+                let member = match channel_data.as_deref().map(serde_json::from_str) {
+                    None => Map::new(),
+                    Some(Ok(Value::Object(member))) => member,
+                    Some(_) => return Err(PusherError::InvalidMessage),
+                };
+
+                Ok(Self::Subscribe(Subscription {
+                    channel,
+                    auth,
+                    channel_data,
+                    data: member,
+                }))
+            }
             "unsubscribe" => Ok(Self::Unsubscribe {
                 channel: string(data, "channel")?.ok_or(PusherError::InvalidMessage)?,
             }),
@@ -95,8 +104,10 @@ impl Message {
         let Some(Value::String(channel)) = message.get("channel") else {
             return Err(PusherError::InvalidMessage);
         };
-        let data = message.get("data").cloned().unwrap_or(Value::Null);
-        if !matches!(data, Value::Null | Value::Object(_) | Value::Array(_)) {
+        if !matches!(
+            message.get("data"),
+            None | Some(Value::Null | Value::Object(_) | Value::Array(_))
+        ) {
             return Err(PusherError::InvalidMessage);
         }
         let event = message["event"].as_str().unwrap_or_default();
@@ -107,7 +118,6 @@ impl Message {
         Ok(Self::ClientEvent(ClientEvent {
             event: event.to_owned(),
             channel: channel.clone(),
-            data,
             message,
         }))
     }
@@ -143,6 +153,7 @@ mod tests {
                 channel: "presence-team.1".into(),
                 auth: Some("key:abc".into()),
                 channel_data: Some("{\"user_id\":1}".into()),
+                data: Map::from_iter([("user_id".to_owned(), json!(1))]),
             }))
         );
     }
@@ -157,7 +168,6 @@ mod tests {
             panic!("expected a client event");
         };
 
-        assert_eq!(event.data, json!({ "name": "Taylor" }));
         assert_eq!(event.message["data"], json!({ "name": "Taylor" }));
     }
 

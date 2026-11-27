@@ -381,3 +381,91 @@ async fn the_api_rejects_bad_signatures_and_invalid_events() {
     let (status, _) = server.request("GET", "/apps/other/connections", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn members_churning_on_a_channel_keep_one_consistent_member_list() {
+    const MEMBERS: u64 = 8;
+    const ROUNDS: usize = 200;
+    let server = Server::start(|_| {}).await;
+    let mut tasks = Vec::new();
+    let barrier = Arc::new(tokio::sync::Barrier::new(usize::try_from(MEMBERS).unwrap()));
+    for user in 0..MEMBERS {
+        let mut browser = server.browser().await;
+        let barrier = Arc::clone(&barrier);
+        tasks.push(tokio::spawn(async move {
+            let data = json!({ "user_id": user }).to_string();
+            let subscribe = json!({
+                "event": "pusher:subscribe",
+                "data": {
+                    "channel": "presence-churn",
+                    "auth": browser.auth("presence-churn", Some(&data)),
+                    "channel_data": data,
+                },
+            });
+            // Empty and refill the channel while the other members do the same...
+            for _ in 0..ROUNDS {
+                browser.send(subscribe.clone()).await;
+                browser
+                    .send(json!({ "event": "pusher:unsubscribe", "data": { "channel": "presence-churn" } }))
+                    .await;
+            }
+            browser.send(subscribe).await;
+
+            // The member list this subscription received, then each join and leave after it, must
+            // add up without a member arriving twice or leaving without having arrived...
+            let mut subscriptions = 0;
+            let mut members: std::collections::BTreeSet<u64> = loop {
+                let message = browser.receive().await;
+                if message["event"] == "pusher_internal:subscription_succeeded" {
+                    subscriptions += 1;
+                    if subscriptions == ROUNDS + 1 {
+                        break message["data"]["presence"]["ids"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|id| id.as_u64().unwrap())
+                            .collect();
+                    }
+                }
+            };
+            barrier.wait().await;
+            while let Ok(Some(Ok(message))) =
+                tokio::time::timeout(Duration::from_millis(500), browser.socket.next()).await
+            {
+                let message: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                let data: Value = serde_json::from_str(message["data"].as_str().unwrap_or("null")).unwrap();
+                match message["event"].as_str().unwrap() {
+                    "pusher_internal:member_added" => {
+                        assert!(members.insert(data["user_id"].as_u64().unwrap()), "{message}");
+                    }
+                    "pusher_internal:member_removed" => {
+                        assert!(members.remove(&data["user_id"].as_u64().unwrap()), "{message}");
+                    }
+                    event => panic!("unexpected {event}"),
+                }
+            }
+            assert_eq!(members, (0..MEMBERS).collect(), "user {user}'s member list");
+
+            browser
+        }));
+    }
+    let mut browsers = Vec::new();
+    for task in tasks {
+        browsers.push(task.await.unwrap());
+    }
+
+    let (_, users) = server
+        .request("GET", "/apps/app/channels/presence-churn/users", None)
+        .await;
+    assert_eq!(users["users"].as_array().unwrap().len(), 8);
+
+    // Every member is subscribed to the channel the application publishes to, rather than to one
+    // the server forgot as it emptied...
+    let (status, _) = server
+        .publish(json!({ "name": "Ping", "channel": "presence-churn", "data": "{}" }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    for browser in &mut browsers {
+        assert_eq!(browser.receive().await["event"], "Ping");
+    }
+}
