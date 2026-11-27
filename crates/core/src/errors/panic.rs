@@ -36,7 +36,7 @@ pub fn capture_locations() {
             if let Some(location) = info.location() {
                 let panicked = Panicked {
                     location: PanicLocation {
-                        file: crate::error::source_path(location.file()).to_owned(),
+                        file: location.file().to_owned(),
                         line: location.line(),
                         column: location.column(),
                     },
@@ -158,7 +158,13 @@ pub struct PanicLocation {
 
 impl fmt::Display for PanicLocation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}:{}", self.file, self.line, self.column)
+        write!(
+            f,
+            "{}:{}:{}",
+            crate::error::source_path(&self.file),
+            self.line,
+            self.column
+        )
     }
 }
 

@@ -80,7 +80,7 @@ impl State {
 fn describe(error: &Error) -> String {
     let message = format!("{error:#}");
     match error.location() {
-        Some(location) => format!("at {location} failed: {message}"),
+        Some(location) => format!("at {} failed: {message}", crate::error::display_location(location)),
         None => format!("failed: {message}"),
     }
 }

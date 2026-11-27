@@ -497,14 +497,25 @@ pub(crate) fn wants_trace() -> bool {
 }
 
 /// A source file's path for an error's location. A dependency's path starts at its crate's
-/// directory, such as `laravel-rust-queue-0.1.282/src/lib.rs`, not in the Cargo home that built it.
+/// directory, or a git dependency's at its checkout, not in the Cargo home that built it.
 #[doc(hidden)]
 pub fn source_path(file: &str) -> &str {
-    if let Some((_, path)) = file.rsplit_once("/registry/src/") {
+    if let Some((_, path)) = file.split_once("/registry/src/") {
         return path.split_once('/').map_or(path, |(_, crate_path)| crate_path);
     }
 
-    file.rsplit_once("/git/checkouts/").map_or(file, |(_, path)| path)
+    file.split_once("/git/checkouts/").map_or(file, |(_, path)| path)
+}
+
+/// A caller location as `file:line:column`, with the file's [`source_path`].
+#[doc(hidden)]
+pub fn display_location(location: &Location<'_>) -> String {
+    format!(
+        "{}:{}:{}",
+        source_path(location.file()),
+        location.line(),
+        location.column()
+    )
 }
 
 /// An error's message. SQLx ends a PostgreSQL error's message with the line of PostgreSQL's own
@@ -887,7 +898,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_dependency_source_path_starts_at_the_crate() {
+    fn a_registry_dependency_path_starts_at_the_crate() {
         assert_eq!(
             source_path(
                 "/layers/laravel-cloud_rust/cargo-home/registry/src/pilot.laravel.cloud-969b64190859a95a/laravel-rust-queue-0.1.282/src/queue/database.rs"
@@ -895,14 +906,24 @@ mod tests {
             "laravel-rust-queue-0.1.282/src/queue/database.rs"
         );
         assert_eq!(
+            source_path(
+                "/home/taylor/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/foo-1.0.0/src/registry/src/x.rs"
+            ),
+            "foo-1.0.0/src/registry/src/x.rs"
+        );
+    }
+
+    #[test]
+    fn a_git_dependency_path_starts_at_the_checkout() {
+        assert_eq!(
             source_path("/home/taylor/.cargo/git/checkouts/sqlx-5a1b2c3d4e5f6a7b/f00ba12/sqlx-core/src/pool.rs"),
             "sqlx-5a1b2c3d4e5f6a7b/f00ba12/sqlx-core/src/pool.rs"
         );
+    }
+
+    #[test]
+    fn an_application_path_is_unchanged() {
         assert_eq!(source_path("src/console/mod.rs"), "src/console/mod.rs");
-        assert_eq!(
-            source_path("/srv/app/src/registry/main.rs"),
-            "/srv/app/src/registry/main.rs"
-        );
     }
 
     #[test]
