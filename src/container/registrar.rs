@@ -72,6 +72,7 @@ pub struct Registrar {
     pub(crate) mail: crate::mail::Drivers,
     pub(crate) queue: crate::queue::Drivers,
     pub(crate) workflow: crate::workflow::Drivers,
+    pub(crate) social: crate::auth::social::Drivers,
     pub(crate) routing: Routing,
     pub(crate) middleware: MiddlewareConfig,
     pub(crate) views: ViewConfig,
@@ -104,6 +105,7 @@ impl Registrar {
             mail: crate::mail::Drivers::default(),
             queue: crate::queue::Drivers::default(),
             workflow: crate::workflow::Drivers::default(),
+            social: crate::auth::social::Drivers::default(),
             routing: Routing::default(),
             middleware: MiddlewareConfig::default(),
             logging: LogLayers::default(),
@@ -254,6 +256,38 @@ impl Registrar {
     /// ```
     pub const fn mail(&mut self) -> &mut crate::mail::Drivers {
         &mut self.mail
+    }
+
+    /// Returns the social login providers, to register a provider under a name, such as `gitlab`.
+    /// Each provider's factory runs once, while the application starts. See
+    /// [`Driver`](crate::auth::social::Driver) for writing a provider.
+    ///
+    /// ```
+    /// use laravel::auth::social::{self, Driver, Profile, Tokens};
+    /// use laravel::{container::Registrar, foundation::ServiceProvider};
+    ///
+    /// struct GitLab;
+    ///
+    /// impl Driver for GitLab {
+    ///     fn authorize_url(&self) -> String { "https://gitlab.com/oauth/authorize".into() }
+    ///     fn token_url(&self) -> String { "https://gitlab.com/oauth/token".into() }
+    ///     fn scopes(&self) -> &[&str] { &["openid", "profile", "email"] }
+    ///
+    ///     async fn user(&self, tokens: &Tokens<'_>) -> Result<Profile, social::Error> {
+    ///         tokens.user_info("https://gitlab.com/oauth/userinfo").await
+    ///     }
+    /// }
+    ///
+    /// struct GitLabProvider;
+    ///
+    /// impl ServiceProvider for GitLabProvider {
+    ///     fn register(&self, app: &mut Registrar) {
+    ///         app.social().extend("gitlab", |_config| GitLab);
+    ///     }
+    /// }
+    /// ```
+    pub const fn social(&mut self) -> &mut crate::auth::social::Drivers {
+        &mut self.social
     }
 
     /// Returns the queue drivers, to register a named driver. The driver's factory creates the

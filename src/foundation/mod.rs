@@ -1044,6 +1044,8 @@ fn register(
         .register(config)
         .map_err(StartupError::Mail)?;
     crate::sms::validate(config).map_err(StartupError::Sms)?;
+    let social = std::mem::take(&mut registrar.social).build(config);
+    registrar.part(social);
     crate::hash::valid_rounds(config.hashing.rounds).map_err(StartupError::Hashing)?;
 
     registrar.commands.validate().map_err(StartupError::Commands)?;

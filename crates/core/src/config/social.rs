@@ -1,21 +1,25 @@
-//! The `social` configuration section, which holds the OAuth credentials that
+//! The `social` configuration section, which holds the OAuth clients that
 //! [social login](crate::auth::social) uses for each provider.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use super::Env;
 
-/// Each social login provider's OAuth client, and the Microsoft tenant that users log in through.
+/// Each social login provider's OAuth client, and the settings of the built-in providers.
+///
+/// A provider reads its client from variables named after it: the `gitlab` provider reads
+/// `GITLAB_CLIENT_ID`, `GITLAB_CLIENT_SECRET`, and `GITLAB_REDIRECT_URI`. A `-` in the name reads
+/// as `_`, so `github-enterprise` reads `GITHUB_ENTERPRISE_CLIENT_ID`. A provider is configured
+/// only when both its client ID and its client secret are set.
 ///
 /// | Field | Variables | Default |
 /// | --- | --- | --- |
-/// | `google` | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | None |
-/// | `github` | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URI` | None |
-/// | `microsoft` | `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET`, `MICROSOFT_REDIRECT_URI` | None |
+/// | `clients` | `{PROVIDER}_CLIENT_ID`, `{PROVIDER}_CLIENT_SECRET`, `{PROVIDER}_REDIRECT_URI` | None |
+/// | `github_url` | `GITHUB_URL` | `https://github.com` |
 /// | `microsoft_tenant` | `MICROSOFT_TENANT` | `common` |
 ///
-/// A provider is configured only when both its client ID and its client secret are set. The
-/// `Debug` output never includes a secret.
+/// The `Debug` output never includes a secret.
 ///
 /// ```
 /// use laravel::config::Env;
@@ -24,20 +28,24 @@ use super::Env;
 /// let social = Social::from_env(&Env::from_iter([
 ///     ("GITHUB_CLIENT_ID", "Iv1.8a61f9b3a7aba766"),
 ///     ("GITHUB_CLIENT_SECRET", "secret"),
+///     ("GITLAB_CLIENT_ID", "4f2c"),
+///     ("GITLAB_CLIENT_SECRET", "secret"),
 /// ]));
 ///
-/// assert_eq!(social.github.unwrap().client_id, "Iv1.8a61f9b3a7aba766");
-/// assert!(social.google.is_none());
+/// assert_eq!(social.client("github").unwrap().client_id, "Iv1.8a61f9b3a7aba766");
+/// assert_eq!(social.client("gitlab").unwrap().client_id, "4f2c");
+/// assert!(social.client("google").is_none());
 /// assert_eq!(social.microsoft_tenant, "common");
 /// ```
 #[derive(Debug, Clone)]
 pub struct Social {
-    /// Google's OAuth client.
-    pub google: Option<Credentials>,
-    /// GitHub's OAuth app client.
-    pub github: Option<Credentials>,
-    /// Microsoft's app registration client.
-    pub microsoft: Option<Credentials>,
+    /// The OAuth clients, by provider name with each `-` written as `_`, such as `github` or
+    /// `github_enterprise`. [`client`](Self::client) looks one up by the provider's name.
+    pub clients: BTreeMap<String, Credentials>,
+    /// The GitHub server that the `github` provider logs users in with. Set it to a GitHub
+    /// Enterprise Server's address, or to a mock's in browser tests. The provider then reads
+    /// profiles from the server's API at `/api/v3`.
+    pub github_url: String,
     /// The Microsoft tenant that users log in through. Use `common` for work and personal
     /// accounts, `organizations` for work accounts, `consumers` for personal accounts, or a
     /// tenant's ID or domain.
@@ -47,24 +55,46 @@ pub struct Social {
 impl Default for Social {
     fn default() -> Self {
         Self {
-            google: None,
-            github: None,
-            microsoft: None,
+            clients: BTreeMap::new(),
+            github_url: "https://github.com".to_owned(),
             microsoft_tenant: "common".to_owned(),
         }
     }
 }
 
 impl Social {
-    /// Reads the section from the environment, starting from its defaults.
+    /// Reads the section from the environment, starting from its defaults. Every pair of
+    /// `{PROVIDER}_CLIENT_ID` and `{PROVIDER}_CLIENT_SECRET` variables becomes a client.
     pub fn from_env(env: &Env) -> Self {
+        let clients = env
+            .keys()
+            .filter_map(|key| key.strip_suffix("_CLIENT_ID"))
+            .filter(|prefix| !prefix.is_empty())
+            .filter_map(|prefix| Some((prefix.to_ascii_lowercase(), Credentials::from_env(env, prefix)?)))
+            .collect();
+
         Self {
-            google: Credentials::from_env(env, "GOOGLE"),
-            github: Credentials::from_env(env, "GITHUB"),
-            microsoft: Credentials::from_env(env, "MICROSOFT"),
+            clients,
+            github_url: env.get("GITHUB_URL").unwrap_or_else(|| "https://github.com".to_owned()),
             microsoft_tenant: env.get("MICROSOFT_TENANT").unwrap_or_else(|| "common".to_owned()),
         }
     }
+
+    /// Returns the provider's OAuth client, or `None` when its client ID or secret isn't set.
+    #[must_use]
+    pub fn client(&self, provider: &str) -> Option<&Credentials> {
+        self.clients.get(&key(provider))
+    }
+
+    /// The prefix of the variables that the provider reads its client from, such as `GITLAB`.
+    #[must_use]
+    pub fn env_prefix(provider: &str) -> String {
+        key(provider).to_ascii_uppercase()
+    }
+}
+
+fn key(provider: &str) -> String {
+    provider.to_ascii_lowercase().replace('-', "_")
 }
 
 /// One provider's OAuth client.
@@ -82,7 +112,9 @@ pub struct Credentials {
 }
 
 impl Credentials {
-    fn from_env(env: &Env, prefix: &str) -> Option<Self> {
+    /// Reads the client from `{prefix}_CLIENT_ID`, `{prefix}_CLIENT_SECRET`, and
+    /// `{prefix}_REDIRECT_URI`, or returns `None` when the ID or secret isn't set.
+    pub fn from_env(env: &Env, prefix: &str) -> Option<Self> {
         Some(Self {
             client_id: env.get(&format!("{prefix}_CLIENT_ID"))?,
             client_secret: env.get(&format!("{prefix}_CLIENT_SECRET"))?,

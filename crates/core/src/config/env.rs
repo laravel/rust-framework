@@ -191,6 +191,11 @@ impl Env {
         }
     }
 
+    /// The names of the variables that are set.
+    pub(super) fn keys(&self) -> impl Iterator<Item = &str> {
+        self.vars.keys().map(String::as_str)
+    }
+
     fn value(&self, key: &str) -> Option<&str> {
         Some(unquote(self.vars.get(key)?)).filter(|value| !is_blank(value))
     }
