@@ -445,9 +445,9 @@ broadcast::event(OrderShipped {
 .await?;
 ```
 
-`to_others` reads the socket ID from the request's `X-Socket-ID` header and excludes only that browser tab, leaving the user's other open tabs subscribed. If the request carries no socket ID, `to_others` doesn't exclude anyone.
+`to_others` reads the socket ID from the request's `X-Socket-ID` header and excludes only that browser tab, leaving the user's other open tabs subscribed. If the request does not include a socket ID, `to_others` broadcasts to everyone.
 
-Inertia's `live: echo()` transport only sends the socket ID from pages that show a [live prop](inertia.md#live-props). For example, a chat page that listens with `useEcho` and posts messages with `useForm` sends no header, so the sender's tab receives its own message. To send the socket ID on every Inertia request, tell Inertia to read it from Echo in `resources/js/app.tsx`:
+To send the `X-Socket-ID` header automatically on every Inertia request (including pages without a [live prop](inertia.md#live-props)), register a socket ID resolver alongside `configureEcho` in `resources/js/app.tsx`:
 
 ```js
 import { socketId } from '@inertiajs/react';

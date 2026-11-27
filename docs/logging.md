@@ -194,7 +194,7 @@ Because your application handles many requests concurrently, log lines from diff
 INFO request{id=4bf92f3577b34da6a3ce929d0e0e4736 method=GET path=/users/1 route=/users/{user}}: app::users: Looking up the user
 ```
 
-When the request finishes, Laravel also writes a summary line recording its [status and duration](#framework-log-lines). For a [streamed response](responses.md#streamed-responses), a download, or an [event stream](responses.md#event-streams), the line is written once the last chunk is sent, so its duration covers the whole response. If the visitor leaves before then, such as by closing the tab, the line records the status `499`.
+When the request finishes, Laravel also writes a summary line recording its [status and duration](#framework-log-lines). For a [streamed response](responses.md#streamed-responses), download, or [event stream](responses.md#event-streams), Laravel writes that line after the last chunk is sent so the duration covers the entire response. If the client disconnects before the response finishes, Laravel logs the status as `499`.
 
 <a name="request-ids"></a>
 ### Request IDs
