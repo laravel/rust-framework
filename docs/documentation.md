@@ -30,6 +30,7 @@
     - [Head Metadata](head.md)
 - ## Digging Deeper
     - [Broadcasting](broadcasting.md)
+    - [Reverb](reverb.md)
     - [Cache](cache.md)
     - [Concurrency and Tasks](tasks.md)
     - [Console](console.md)
