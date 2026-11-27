@@ -45,12 +45,12 @@ impl Start {
             );
             return Ok(1);
         }
-        if let Some(app) = settings
+        if settings
             .apps
             .iter()
-            .find(|app| app.key.is_empty() || app.secret.is_empty())
+            .any(|app| app.id.is_empty() || app.key.is_empty() || app.secret.is_empty())
         {
-            console.error(format!("Reverb application `{}` needs a key and a secret", app.id));
+            console.error("each Reverb application needs an ID, a key, and a secret");
             return Ok(1);
         }
 
