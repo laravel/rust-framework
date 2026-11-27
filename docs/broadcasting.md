@@ -445,7 +445,23 @@ broadcast::event(OrderShipped {
 .await?;
 ```
 
-`to_others` reads the socket ID from the request's `X-Socket-ID` header and excludes only that browser tab, leaving the user's other open tabs subscribed. Inertia sends this header automatically on its requests once you configure [live props](inertia.md#live-props) with `live: echo()`. When making requests with `fetch`, read the socket ID from Echo's `useSocketId` hook and pass it in the `X-Socket-ID` header. Outside a request, such as inside a queued job, you may exclude a specific socket directly with `except_socket("123.456")`.
+`to_others` reads the socket ID from the request's `X-Socket-ID` header and excludes only that browser tab, leaving the user's other open tabs subscribed. If the request carries no socket ID, `to_others` doesn't exclude anyone.
+
+Inertia's `live: echo()` transport only sends the socket ID from pages that show a [live prop](inertia.md#live-props). For example, a chat page that listens with `useEcho` and posts messages with `useForm` sends no header, so the sender's tab receives its own message. To send the socket ID on every Inertia request, tell Inertia to read it from Echo in `resources/js/app.tsx`:
+
+```js
+import { socketId } from '@inertiajs/react';
+import { configureEcho, echo } from '@laravel/echo-react';
+
+configureEcho({
+    broadcaster: 'reverb',
+    namespace: false,
+});
+
+socketId.resolveUsing(() => echo().socketId());
+```
+
+When making requests with `fetch`, read the socket ID from Echo's `useSocketId` hook and pass it in the `X-Socket-ID` header. Outside a request, such as inside a queued job, you may exclude a specific socket directly with `except_socket("123.456")`.
 
 `broadcast::event` dispatches the event and runs its listeners like `dispatch`, with these additional options:
 
