@@ -103,10 +103,18 @@ impl<DB: Backend> Parking<DB> {
     }
 
     fn park(&self, parked: Parked<DB>) {
-        if self.permits.is_closed() {
-            return;
+        let rejected = {
+            let mut guard = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.permits.is_closed() {
+                Some(parked)
+            } else {
+                guard.push(parked);
+                None
+            }
+        };
+        if let Some(parked) = rejected {
+            drop(parked.connection.detach());
         }
-        self.parked.lock().unwrap_or_else(PoisonError::into_inner).push(parked);
     }
 
     /// Fail every wait for a permit and drop the parked connections. Detaching closes each one
@@ -705,6 +713,54 @@ mod tests {
 
         assert_eq!(connection.native_pool().await?.size(), 0);
         assert_eq!(connection.native_read_pool().await?.size(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn park_racing_with_close_never_leaks_connection_or_deadlocks_pool_close() -> crate::Result<()> {
+        use std::sync::{Arc, Barrier};
+        use std::time::{Duration, Instant};
+
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        use super::{Parked, Parking};
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        let connection = pool.acquire().await?;
+        let parking = Parking::<Sqlite>::new(1);
+
+        let guard = parking.parked.lock().unwrap();
+        let started = Arc::new(Barrier::new(2));
+        let worker = {
+            let parking = Arc::clone(&parking);
+            let started = Arc::clone(&started);
+            std::thread::spawn(move || {
+                started.wait();
+                parking.park(Parked {
+                    connection,
+                    parked_at: Instant::now(),
+                    leased_at: Instant::now(),
+                });
+            })
+        };
+
+        started.wait();
+        std::thread::sleep(Duration::from_millis(10));
+        // Emulate `Parking::close`: closes permits before draining `parked` under the mutex.
+        parking.permits.close();
+        drop(guard);
+        worker.join().expect("parking thread panicked");
+
+        assert!(
+            parking.parked.lock().unwrap().is_empty(),
+            "connection was parked after close"
+        );
+        tokio::time::timeout(Duration::from_secs(1), pool.close())
+            .await
+            .expect("pool.close() deadlocked on a connection parked during close");
         Ok(())
     }
 }
