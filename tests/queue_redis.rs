@@ -504,6 +504,39 @@ async fn a_waiting_worker_takes_a_job_once_it_is_pushed_and_stopping_it_loses_no
     assert_eq!((after.available.len(), after.notify), (1, 1), "{after:?}");
 }
 
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
+async fn a_waiting_worker_whose_job_was_taken_leaves_no_stale_notify_token() {
+    let (app, queue) = application(Some(Duration::from_secs(10)));
+    let mut redis = app.resolve::<RedisManager>().await.default_connection().unwrap();
+
+    // Wake a blocked worker on an empty queue, as when another worker stole the job...
+    let worker = app.command("queue:work --stop-when-empty");
+    let wake = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let () = client::cmd("RPUSH")
+            .arg(format!("queues:{{{queue}}}:notify"))
+            .arg(1)
+            .query_async(&mut redis)
+            .await
+            .unwrap();
+    };
+    let (result, ()) = tokio::join!(worker, wake);
+    result.assert_successful();
+    assert_eq!(state(&app, &queue).await, empty());
+
+    // A stale token already on `notify` is cleared on the next reserve, so waiting still blocks...
+    let () = client::cmd("RPUSH")
+        .arg(format!("queues:{{{queue}}}:notify"))
+        .arg(1)
+        .query_async(&mut redis)
+        .await
+        .unwrap();
+    let waiting = tokio::time::timeout(Duration::from_millis(500), app.command("queue:work --stop-when-empty")).await;
+    assert!(waiting.is_err(), "the worker should keep blocking in BLPOP");
+    assert_eq!(state(&app, &queue).await, empty());
+}
+
 async fn sizes(app: &Application, queue: &str) -> QueueSizes {
     app.scope(async || {
         let manager = laravel::queue::manager();

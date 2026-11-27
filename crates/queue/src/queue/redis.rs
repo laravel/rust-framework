@@ -88,12 +88,19 @@ static RESERVE: LazyLock<Script> = LazyLock::new(|| {
         end
 
         local id = redis.call('zrangebyscore', reserved, '-inf', ARGV[1], 'limit', 0, 1)[1]
-        if not id then
+        if id then
+            if ARGV[3] == '0' and redis.call('llen', available) > redis.call('llen', notify) then
+                redis.call('rpush', notify, 1)
+            end
+        else
             id = redis.call('lpop', available)
             if not id then
+                redis.call('del', notify)
                 return false
             end
-            redis.call('lpop', notify)
+            if ARGV[3] ~= '0' then
+                redis.call('lpop', notify)
+            end
         end
 
         redis.call('zadd', reserved, ARGV[2], id)
@@ -187,13 +194,15 @@ impl RedisDriver {
         self.redis.connection(&self.connection)
     }
 
-    async fn take(&self, connection: &Connection, queues: &[String]) -> Result<Option<RedisJob>> {
+    async fn take(&self, connection: &Connection, queues: &[String], woken: Option<&str>) -> Result<Option<RedisJob>> {
         for queue in queues {
             let now = unix_millis();
+            let pop_notify = u8::from(woken != Some(key(queue, ":notify").as_str()));
             let reserved: Option<(String, u32, String)> = RESERVE
                 .key(&keys(queue))
                 .arg(now)
                 .arg(now.saturating_add(millis(LEASE)))
+                .arg(pop_notify)
                 .invoke_async(&mut connection.clone())
                 .await?;
 
@@ -249,8 +258,11 @@ impl Driver for RedisDriver {
     }
 
     async fn reserve(&self, queues: &[String]) -> Result<Option<RedisJob>> {
+        if queues.is_empty() {
+            return Ok(None);
+        }
         let connection = self.connection()?;
-        if let Some(job) = self.take(&connection, queues).await? {
+        if let Some(job) = self.take(&connection, queues, None).await? {
             return Ok(Some(job));
         }
 
@@ -261,13 +273,17 @@ impl Driver for RedisDriver {
             return Ok(None);
         };
 
-        // Reserving takes a token for the job it takes, so the wait's token goes back...
-        let () = crate::redis::client::cmd("RPUSH")
-            .arg(notify)
-            .arg(1)
-            .query_async(&mut connection.clone())
-            .await?;
-        self.take(&connection, queues).await
+        let job = self.take(&connection, queues, Some(&notify)).await?;
+        // A higher-priority queue won, so put the waited queue's token back...
+        if job.as_ref().is_some_and(|job| key(&job.queue, ":notify") != notify) {
+            let () = crate::redis::client::cmd("RPUSH")
+                .arg(notify)
+                .arg(1)
+                .query_async(&mut connection.clone())
+                .await?;
+        }
+
+        Ok(job)
     }
 
     async fn clear(&self, queue: &str) -> Result<u64> {
