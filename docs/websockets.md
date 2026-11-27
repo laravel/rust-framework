@@ -47,7 +47,7 @@ The local Reverb server is enabled through the optional `reverb` Cargo feature, 
 
 ```toml
 [dependencies]
-laravel-rust = { version = "1", features = ["database-postgres", "redis", "sqs", "reverb"] }
+laravel-rust = { version = "0.1", features = ["database-postgres", "redis", "sqs", "reverb"] }
 ```
 
 Enabling the `reverb` feature registers the `reverb:start` console command in your application. You need this feature only to run `reverb:start` locally. Publishing broadcasts to managed Reverb on [Laravel Cloud](https://laravel.com/cloud) works without it.
