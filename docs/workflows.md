@@ -978,18 +978,17 @@ impl DynamoStore {
 
 impl Store for DynamoStore {
     async fn create(&self, run: NewRun) -> laravel::Result<Created> {
-        // Save `RunRecord::new(run)` owning `run.tokens`, unless an active run
-        // already holds `run.unique` or owns one of the tokens...
+        // Save the run and claim `run.tokens` unless unique or token conflicts...
         Ok(Created::Saved)
     }
 
     async fn claim(&self, id: RunId, lease: Duration) -> laravel::Result<Claim> {
-        // Atomically acquire the lease if unheld or expired, returning the run and its entries...
+        // Acquire the lease if unheld or expired and return the run...
         Ok(Claim::Ended)
     }
 
     async fn record(&self, id: RunId, entry: Entry) -> laravel::Result<bool> {
-        // Upsert the step, sleep, or wait entry if the run is still running...
+        // Upsert the step, sleep, or wait entry while the run is active...
         Ok(true)
     }
 
@@ -999,8 +998,7 @@ impl Store for DynamoStore {
         token: &str,
         number: u32,
     ) -> laravel::Result<Waited> {
-        // Claim `token` for the run unless another active run owns it, register
-        // the wait at sequence `number`, and return the value if already present...
+        // Claim `token`, register the wait, or return an existing value...
         Ok(Waited::Waiting)
     }
 
@@ -1010,13 +1008,12 @@ impl Store for DynamoStore {
     }
 
     async fn resume(&self, token: &str, value: String) -> laravel::Result<Delivery> {
-        // Append `value` to the token owner's list with the next sequence number,
-        // or keep nothing when no active run owns `token`...
+        // Append `value` to the token owner's queue, or discard if unowned...
         Ok(Delivery::NotFound)
     }
 
     async fn waiting(&self, token: &str) -> laravel::Result<Option<RunId>> {
-        // Return the ID of the run that owns `token` and waits on it now...
+        // Return the ID of the run currently waiting on `token`...
         Ok(None)
     }
 
@@ -1030,7 +1027,7 @@ impl Store for DynamoStore {
     }
 
     async fn renew(&self, id: RunId, lease: Duration) -> laravel::Result<bool> {
-        // Extend the run's lease while the advance is still running...
+        // Extend the run's lease while the advance is running...
         Ok(true)
     }
 
@@ -1040,8 +1037,7 @@ impl Store for DynamoStore {
         outcome: Outcome,
         now: Timestamp,
     ) -> laravel::Result<bool> {
-        // Apply `outcome` via `RunRecord::end` and release the lease, and the
-        // run's tokens once it has finished...
+        // Apply `outcome`, release the lease, and free tokens when finished...
         Ok(true)
     }
 
@@ -1051,7 +1047,7 @@ impl Store for DynamoStore {
     }
 
     async fn entries(&self, id: RunId) -> laravel::Result<Vec<Entry>> {
-        // Load all recorded entries for the run in execution order...
+        // Load all recorded entries for the run in order...
         Ok(Vec::new())
     }
 
@@ -1066,23 +1062,22 @@ impl Store for DynamoStore {
         reason: Option<String>,
         now: Timestamp,
     ) -> laravel::Result<bool> {
-        // Mark an unfinished run cancelled via `RunRecord::cancel` and release its
-        // unique key and tokens...
+        // Cancel the run via `RunRecord::cancel` and release its keys...
         Ok(false)
     }
 
     async fn retry(&self, id: RunId, now: Timestamp) -> laravel::Result<bool> {
-        // Reset a failed run to pending at `now` and remove its failed entries...
+        // Reset a failed run to pending at `now` and clear failed entries...
         Ok(false)
     }
 
     async fn overdue(&self, now: Timestamp) -> laravel::Result<Vec<RunRecord>> {
-        // Return runs whose `wake_at` or lease has expired, or whose wait has been answered...
+        // Return runs with an expired `wake_at`, lease, or ready wait...
         Ok(Vec::new())
     }
 
     async fn prune(&self, before: Timestamp) -> laravel::Result<u64> {
-        // Delete runs finished before `before` along with their entries and values...
+        // Delete runs finished before `before` with their entries and values...
         Ok(0)
     }
 }
