@@ -18,7 +18,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Laravel includes a local Reverb WebSocket server so you can develop realtime features with [broadcasting](broadcasting.md) and Laravel Echo on your machine without running an external service.
+Laravel ships with Reverb, a local WebSocket server so you can develop realtime features with [broadcasting](broadcasting.md) and Laravel Echo on your machine without running an external service.
 
 For example, while building an order tracking page, you can start Reverb alongside your application, dispatch an `OrderShipped` event from a handler, and watch the update arrive in your browser over a local WebSocket connection. Reverb speaks the Pusher protocol and supports public, private, presence, and cache channels as well as client events.
 
