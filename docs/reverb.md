@@ -1,4 +1,4 @@
-# Reverb
+# WebSockets / Reverb
 
 - [Introduction](#introduction)
 - [Installation](#installation)
