@@ -41,6 +41,7 @@
     - [Processes](processes.md)
     - [Queues](queues.md)
     - [Rate Limiting](rate-limiting.md)
+    - [Search](search.md)
     - [Task Scheduling](scheduling.md)
     - [WebSockets](websockets.md)
     - [Workflows](workflows.md)
