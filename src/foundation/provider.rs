@@ -175,6 +175,8 @@ pub(super) fn framework() -> Providers {
     providers.add(RedisServiceProvider);
     providers.add(crate::cache::CacheServiceProvider);
     providers.add(crate::feature::FeatureServiceProvider);
+    #[cfg(feature = "search")]
+    providers.add(crate::search::SearchServiceProvider);
     providers.add(super::providers::StorageServiceProvider);
     providers.add(super::providers::ClientServiceProvider);
     providers.add(super::providers::AuthServiceProvider);

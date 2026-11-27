@@ -2464,6 +2464,7 @@ dependencies = [
  "laravel-rust-redis",
  "laravel-rust-reverb",
  "laravel-rust-schedule",
+ "laravel-rust-search",
  "laravel-rust-validation-macros",
  "laravel-rust-workflow",
  "laravel-vite-rust",
@@ -3021,6 +3022,27 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "laravel-rust-search"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "inventory",
+ "jiff 1.0.0",
+ "laravel-rust",
+ "laravel-rust-cache",
+ "laravel-rust-console",
+ "laravel-rust-core",
+ "laravel-rust-database",
+ "laravel-rust-events",
+ "laravel-rust-queue",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ulid",
  "uuid",
 ]
 

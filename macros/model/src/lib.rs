@@ -11,6 +11,7 @@ mod join_row;
 mod model;
 mod morph;
 mod relation;
+mod search;
 mod write;
 
 use laravel_rust_macro_support::{self as syntax, NoArguments, attribute, expand};

@@ -169,6 +169,17 @@ const GRAPH: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "laravel-rust-search",
+        &[
+            "laravel-rust-cache",
+            "laravel-rust-console",
+            "laravel-rust-core",
+            "laravel-rust-database",
+            "laravel-rust-events",
+            "laravel-rust-queue",
+        ],
+    ),
+    (
         "laravel-rust-schedule",
         &[
             "laravel-rust-cache",
@@ -211,6 +222,7 @@ const GRAPH: &[(&str, &[&str])] = &[
             "laravel-rust-redis",
             "laravel-rust-reverb",
             "laravel-rust-schedule",
+            "laravel-rust-search",
             "laravel-rust-validation-macros",
             "laravel-rust-workflow",
         ],
@@ -277,6 +289,7 @@ const FRAMEWORK_ONLY_MEMBERS: &[(&str, usize)] = &[
     ("queue", 16),
     ("redis", 0),
     ("schedule", 1),
+    ("search", 0),
     ("workflow", 3),
 ];
 

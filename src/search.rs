@@ -1,0 +1,118 @@
+//! Full-text search over models, with the index kept in step with model writes.
+//!
+//! Declare a model with `#[model(searchable)]`, mark the fields a search reads with `#[search]`,
+//! and implement [`Searchable`]. `Post::search(terms)` then returns a [`Query`], which takes the
+//! same `filter`, `order_by`, `latest`, and `oldest` as a model query and returns models and
+//! paginators:
+//!
+//! ```no_run
+//! use laravel::model::model;
+//! use laravel::search::Searchable;
+//! use laravel::time::Timestamp;
+//!
+//! #[model(searchable)]
+//! pub struct Post {
+//!     pub id: i64,
+//!     #[search(weight = 3)]
+//!     pub title: String,
+//!     #[search(full_text)]
+//!     pub body: String,
+//!     #[search(filter)]
+//!     pub published: bool,
+//!     #[search(filter, sort)]
+//!     pub created_at: Timestamp,
+//!     pub updated_at: Timestamp,
+//! }
+//!
+//! impl Searchable for Post {}
+//!
+//! # async fn example() -> laravel::Result<()> {
+//! let posts = Post::search("rust").filter(Post::published.eq(true)).paginate(15).await?;
+//! # Ok(()) }
+//! ```
+//!
+//! | Mark | The field is |
+//! | --- | --- |
+//! | `#[search]` | Text that contains the terms |
+//! | `#[search(prefix)]` | Text that starts with the terms, such as an email |
+//! | `#[search(full_text)]` | Long text with a full-text index, ranked by relevance on PostgreSQL, MySQL, and MariaDB |
+//! | `#[search(weight = 3)]` | Text whose matches rank higher than other text's |
+//! | `#[search(filter)]` | A value that a search may filter on |
+//! | `#[search(sort)]` | A value that a search may order by |
+//!
+//! `SEARCH_ENGINE` chooses the engine, and `database`, the default, searches the model's table.
+//! Laravel syncs a searchable model's index after each `create!`, `update!`, `delete`, and
+//! `destroy` commits, inline or from a queued job with `SEARCH_QUEUE=true`. [`sync`] syncs the rows
+//! of writes through a query, and [`without_syncing`] skips syncing. The `search:import` and
+//! `search:flush` commands fill and empty a model's index, and [`fake()`] keeps the index in
+//! memory in tests.
+//!
+//! The [search guide](https://github.com/laravel/rust-framework/blob/0.x/docs/search.md) covers
+//! each part.
+//!
+//! A bare `#[search]` matches text, so a field of another type is a compile error that suggests
+//! `filter` or `sort`:
+//!
+//! ```compile_fail,E0277
+//! # use laravel::model::model;
+//! # use laravel::search::Searchable;
+//! #[model(searchable)]
+//! pub struct Post {
+//!     pub id: i64,
+//!     #[search]
+//!     pub published: bool,
+//! }
+//! # impl Searchable for Post {}
+//! ```
+//!
+//! So is a mark on a model that isn't `searchable`, or a mark the macro doesn't know:
+//!
+//! ```compile_fail
+//! # use laravel::model::model;
+//! #[model]
+//! pub struct Post {
+//!     pub id: i64,
+//!     #[search(filter)]
+//!     pub published: bool,
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! # use laravel::model::model;
+//! # use laravel::search::Searchable;
+//! #[model(searchable)]
+//! pub struct Post {
+//!     pub id: i64,
+//!     #[search(rank)]
+//!     pub title: String,
+//! }
+//! # impl Searchable for Post {}
+//! ```
+
+use crate::container::{Container, Registrar};
+use crate::foundation::ServiceProvider;
+
+#[doc(hidden)]
+pub use laravel_search::search::{__Declared, __FieldType, __Registration, __Text, __text};
+#[doc(inline)]
+pub use laravel_search::search::{
+    Field, Index, IntoSync, Kind, Query, SearchFake, Searchable, Text, fake, sync, without_syncing,
+};
+
+pub(crate) struct SearchServiceProvider;
+
+impl ServiceProvider for SearchServiceProvider {
+    fn config(&self, config: &mut crate::config::Config, env: &crate::config::Env) {
+        config.set(crate::config::search::Search::from_env(env));
+    }
+
+    fn register(&self, app: &mut Registrar) {
+        laravel_search::search::register_commands(app.commands());
+        laravel_search::search::listen(app.events());
+        app.part(laravel_search::search::Fakes::default());
+    }
+
+    async fn boot(&self, _app: &Container) -> crate::Result<()> {
+        laravel_search::search::check_registrations()
+    }
+}

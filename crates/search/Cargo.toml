@@ -1,0 +1,41 @@
+[package]
+name = "laravel-rust-search"
+description = "Internal crate of Laravel for Rust: full-text search over models. Depend on `laravel-rust` instead"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Every crate of the framework is the `laravel` library, so type names, log targets, and the paths in compiler errors
+# read `laravel::…` wherever the code lives.
+[lib]
+name = "laravel"
+doc = false
+
+[features]
+
+[dependencies]
+laravel_core = { workspace = true, features = ["database"] }
+laravel_cache.workspace = true
+laravel_console.workspace = true
+laravel_database = { workspace = true, features = ["database"] }
+laravel_events = { workspace = true, features = ["database"] }
+laravel_queue = { workspace = true, features = ["database"] }
+futures-util.workspace = true
+inventory.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+ulid.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+# The examples in this crate's docs use the whole framework, as an application does. `scripts/rustdoc` compiles them
+# against the facade.
+laravel_facade = { package = "laravel-rust", path = "../..", features = ["database-sqlite", "database-postgres", "database-mysql", "redis", "s3", "sqs", "ses", "opentelemetry", "search"] }
+
+[lints]
+workspace = true

@@ -73,6 +73,8 @@ reverb = ["dep:laravel_reverb"]
 sqs = ["dep:aws-sdk-sqs", "dep:aws-smithy-http-client", "laravel_queue/sqs", "laravel_notifications/sqs"]
 ## Sending email through Amazon SES: the `ses` mail transport.
 ses = ["laravel_queue/ses", "laravel_notifications/ses"]
+## Full-text search over models: `laravel::search`, with the `database` engine. Enable a database driver feature too.
+search = ["dep:laravel_search", "database", "laravel-rust-model-macros/search"]
 ## Export traces to OpenTelemetry over OTLP, configured by the standard `OTEL_*` variables.
 opentelemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "laravel_core/opentelemetry", "laravel_client/opentelemetry", "laravel_http/opentelemetry", "laravel_queue/opentelemetry"]
 
@@ -88,6 +90,7 @@ laravel_client.workspace = true
 laravel_cache.workspace = true
 laravel_redis.workspace = true
 laravel_reverb = { workspace = true, optional = true }
+laravel_search = { workspace = true, optional = true }
 laravel_database.workspace = true
 laravel_console.workspace = true
 laravel_core.workspace = true
@@ -194,6 +197,7 @@ laravel_queue = { package = "laravel-rust-queue", path = "crates/queue", version
 laravel_http = { package = "laravel-rust-http", path = "crates/http", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_client = { package = "laravel-rust-client", path = "crates/client", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_cache = { package = "laravel-rust-cache", path = "crates/cache", version = "0.1.0", registry = "pilot", default-features = false }
+laravel_search = { package = "laravel-rust-search", path = "crates/search", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_reverb = { package = "laravel-rust-reverb", path = "crates/reverb", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_redis = { package = "laravel-rust-redis", path = "crates/redis", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_database = { package = "laravel-rust-database", path = "crates/database", version = "0.1.0", registry = "pilot", default-features = false }

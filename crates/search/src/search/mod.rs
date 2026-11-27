@@ -1,0 +1,126 @@
+//! `laravel::search`, which the `laravel-rust` package documents.
+
+mod commands;
+pub mod config;
+mod engine;
+mod fake;
+mod index;
+mod query;
+mod sync;
+
+pub use self::commands::register as register_commands;
+pub use self::fake::{Fakes, SearchFake, fake};
+#[doc(hidden)]
+pub use self::index::{__Declared, __FieldType, __Text, __text};
+pub use self::index::{Field, Index, Kind, Text};
+pub use self::query::Query;
+#[doc(hidden)]
+pub use self::sync::__Registration;
+pub use self::sync::{IntoSync, check_registrations, listen, sync, without_syncing};
+
+use crate::db::{
+    Builder, BuilderInternals as _, ConditionInternals as _, ConditionView, ExprInternals as _, ExprView, ListView,
+};
+use crate::model::{Changes, Model};
+
+/// A model whose rows a search can find, declared with `#[model(searchable)]`.
+///
+/// Every method has a default, so the implementation may be empty:
+///
+/// ```no_run
+/// use laravel::model::model;
+/// use laravel::search::Searchable;
+///
+/// #[model(searchable)]
+/// pub struct Post {
+///     pub id: i64,
+///     #[search]
+///     pub title: String,
+///     #[search(filter)]
+///     pub published: bool,
+/// }
+///
+/// impl Searchable for Post {}
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is declared `#[model(searchable)]` but doesn't implement `Searchable`",
+    label = "expected `impl Searchable for {Self}`",
+    note = "add `impl laravel::search::Searchable for {Self} {{}}`, or remove `searchable` from `#[model(..)]`"
+)]
+pub trait Searchable: Model + __Declared {
+    /// Narrow the query that decides which rows the index holds.
+    ///
+    /// Syncing and importing read rows through this query, and a search on the `database` engine
+    /// starts from it. The index holds exactly the rows it returns, so a row that stops matching,
+    /// such as a post that's unpublished, leaves the index when it syncs. The default returns the
+    /// query unchanged, so the index holds every row.
+    ///
+    /// The query may also eager-load relations with `with`, which every search's results then
+    /// hold.
+    fn indexed(query: Builder<Self>) -> Builder<Self> {
+        query
+    }
+
+    /// Whether an update with `changes` should sync the model.
+    ///
+    /// The default syncs when the update changes the key, a field marked `#[search(..)]`, or a
+    /// column that [`indexed`](Self::indexed) filters on. When `indexed` filters with a condition
+    /// whose columns Laravel can't read, such as `db::raw!` or a relation's `has`, every update
+    /// syncs.
+    #[must_use]
+    fn needs_reindex(changes: &Changes<Self>) -> bool {
+        let query = Self::indexed(crate::model::__query::<Self>());
+        let Some(filtered) = filtered_columns(query.filters()) else {
+            return true;
+        };
+
+        changes.columns().any(|column| {
+            column == Self::META.key.name()
+                || Self::__FIELDS.iter().any(|field| field.name == column)
+                || filtered.contains(&column)
+        })
+    }
+}
+
+/// The names of the columns that `conditions` read, or `None` when one of them reads columns that
+/// its view doesn't show, such as raw SQL.
+fn filtered_columns(conditions: &[crate::db::Condition]) -> Option<Vec<&str>> {
+    fn expr<'a>(view: ExprView<'a>, columns: &mut Vec<&'a str>) -> Option<()> {
+        match view {
+            ExprView::Column(column) => columns.push(column.name),
+            ExprView::Value(_) => {}
+            ExprView::Sql(_) => return None,
+        }
+        Some(())
+    }
+    fn condition<'a>(view: ConditionView<'a>, columns: &mut Vec<&'a str>) -> Option<()> {
+        match view {
+            ConditionView::All(conditions) | ConditionView::Any(conditions) => {
+                conditions.iter().try_for_each(|inner| condition(inner.view(), columns))
+            }
+            ConditionView::Not(inner) => condition(inner.view(), columns),
+            ConditionView::Compare(left, _, right) => {
+                expr(left, columns)?;
+                expr(right, columns)
+            }
+            ConditionView::In(left, ListView::Items(items)) => {
+                expr(left, columns)?;
+                items.iter().try_for_each(|item| expr(item.view(), columns))
+            }
+            ConditionView::Null(inner) => expr(inner, columns),
+            ConditionView::Between(inner, low, high) => {
+                expr(inner, columns)?;
+                expr(low, columns)?;
+                expr(high, columns)
+            }
+            ConditionView::In(_, ListView::Subquery) | ConditionView::Sql(_) => None,
+        }
+    }
+
+    let mut columns = Vec::new();
+    for filter in conditions {
+        condition(filter.view(), &mut columns)?;
+    }
+
+    Some(columns)
+}

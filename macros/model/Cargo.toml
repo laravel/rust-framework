@@ -11,6 +11,10 @@ publish.workspace = true
 [lib]
 proc-macro = true
 
+[features]
+## `#[model(searchable)]` and the `#[search]` marks.
+search = []
+
 [dependencies]
 pluralizer.workspace = true
 laravel-rust-macro-support.workspace = true

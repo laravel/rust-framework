@@ -19,6 +19,8 @@ pub(crate) struct Options {
     morph: Option<LitStr>,
     /// The application implements `Hooks` for the model.
     hooks: bool,
+    /// The model is searchable, and the application implements `Searchable` for it.
+    searchable: Option<crate::search::Searchable>,
 }
 
 impl Parse for Options {
@@ -27,6 +29,13 @@ impl Parse for Options {
         for option in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
             let option = match option {
                 Meta::NameValue(option) => option,
+                option if option.path().is_ident("searchable") => {
+                    if options.searchable.is_some() {
+                        return Err(syn::Error::new_spanned(option, "`searchable` is given twice"));
+                    }
+                    options.searchable = Some(crate::search::Searchable::parse(&option)?);
+                    continue;
+                }
                 Meta::Path(path) if path.is_ident("hooks") => {
                     if options.hooks {
                         return Err(syn::Error::new_spanned(path, "`hooks` is given twice"));
@@ -37,7 +46,7 @@ impl Parse for Options {
                 option => {
                     return Err(syn::Error::new_spanned(
                         option,
-                        "expected an option such as `table = \"people\"`: `table`, `connection`, `route_key`, `morph` or `hooks`",
+                        "expected an option such as `table = \"people\"`: `table`, `connection`, `route_key`, `morph`, `hooks` or `searchable`",
                     ));
                 }
             };
@@ -50,7 +59,7 @@ impl Parse for Options {
                 _ => {
                     return Err(syn::Error::new_spanned(
                         &option.path,
-                        "`#[model]` takes `table`, `connection`, `route_key`, `morph` and `hooks`",
+                        "`#[model]` takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
                     ));
                 }
             };
@@ -137,16 +146,47 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     let mut relations = Vec::new();
     // The model's columns in field order, as each column field's or `#[embed]` field's index...
     let mut order = Vec::new();
+    let mut marks = Vec::new();
     for field in &mut fields.named {
         check_name(field)?;
+        let mark = crate::search::Mark::take(field)?;
+        if let Some(mark) = &mark {
+            if options.searchable.is_none() {
+                return Err(syn::Error::new(
+                    mark.span(),
+                    "`#[search(..)]` marks a field of a searchable model: add `searchable` to `#[model(..)]`",
+                ));
+            }
+            if field.ident.as_ref().is_some_and(|ident| ident == "search") {
+                return Err(syn::Error::new_spanned(
+                    &field.ident,
+                    "`search` is the name of the method that `#[model(searchable)]` generates; rename the field and \
+                     keep its column with `#[column(\"search\")]`",
+                ));
+            }
+        }
+        let not_a_column = |mark: Option<crate::search::Mark>| match mark {
+            Some(mark) => Err(syn::Error::new(
+                mark.span(),
+                "`#[search(..)]` marks a column, not an embed or a relation",
+            )),
+            None => Ok(()),
+        };
         if let Some(embed) = Embed::of(field, embeds.len())? {
+            not_a_column(mark)?;
             order.push(Part::Embed(embeds.len()));
             embeds.push(embed);
             continue;
         }
         match Relation::of(field, &item.ident, serde)? {
-            Some(relation) => relations.push(relation),
+            Some(relation) => {
+                not_a_column(mark)?;
+                relations.push(relation);
+            }
             None => {
+                if let Some(mark) = mark {
+                    marks.push((columns.len(), mark));
+                }
                 order.push(Part::Column(columns.len()));
                 columns.push(Column::of(field)?);
             }
@@ -180,6 +220,14 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     };
     let parameter = LitStr::new(&snake, name.span());
     let hooks = (!options.hooks).then(|| quote!(impl ::laravel::model::Hooks for #name {}));
+    let search = match &options.searchable {
+        None => None,
+        Some(_) if !cfg!(feature = "search") => Some(crate::search::disabled(name.span())),
+        Some(searchable) => {
+            let marked: Vec<_> = marks.into_iter().map(|(index, mark)| (&columns[index], mark)).collect();
+            Some(crate::search::expand(name, vis, &table, searchable, &marked, key)?)
+        }
+    };
 
     let key_ident = &key.ident;
     let key_ty = &key.ty;
@@ -502,6 +550,8 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         }
 
         #hooks
+
+        #search
 
         #(#markers)*
 

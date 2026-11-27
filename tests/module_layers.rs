@@ -84,6 +84,7 @@ const LAYERS: &[(&str, &[&[&str]])] = &[
     ("feature", &[&["feature"]]),
     ("notifications", &[&["mail"], &["sms"], &["slack"], &["notification"]]),
     ("schedule", &[&["process"], &["schedule"]]),
+    ("search", &[&["search"]]),
     ("workflow", &[&["workflow"]]),
 ];
 

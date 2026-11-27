@@ -1,0 +1,220 @@
+//! What a searchable model declares: its index and the role of each marked field.
+
+use serde_json::{Map, Number, Value as Json};
+
+use super::Searchable;
+use super::config::Search as Settings;
+use crate::Result;
+use crate::db::Value;
+use crate::model::Model;
+
+/// A searchable model's index: its name, its key, and its marked fields, which every engine reads
+/// to build its settings.
+#[derive(Debug, Clone)]
+pub struct Index {
+    /// The index's name, with the configured prefix, such as `posts`.
+    pub name: String,
+    /// The model's key column, which every document holds.
+    pub key: &'static str,
+    /// The model's fields marked `#[search(..)]`, in field order.
+    pub fields: &'static [Field],
+}
+
+impl Index {
+    /// The index of `M`, named with the current application's prefix.
+    #[must_use]
+    pub fn of<M: Searchable>() -> Self {
+        Self {
+            name: format!("{}{}", Settings::current().prefix, M::__INDEX),
+            key: M::META.key.name(),
+            fields: M::__FIELDS,
+        }
+    }
+
+    /// The marked field named `name`.
+    #[must_use]
+    pub fn field(&self, name: &str) -> Option<&Field> {
+        self.fields.iter().find(|field| field.name == name)
+    }
+}
+
+/// A field marked `#[search(..)]`, with the roles its marks give it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Field {
+    /// The column's name.
+    pub name: &'static str,
+    /// The type of the field's values, from the field's Rust type.
+    pub kind: Kind,
+    /// Whether the field's type is an `Option`.
+    pub optional: bool,
+    /// How a search matches the field as text, or `None` when it doesn't.
+    pub text: Option<Text>,
+    /// How much a match in this field counts against matches in other text fields. The default is 1.
+    pub weight: u32,
+    /// Whether a search may filter on the field.
+    pub filter: bool,
+    /// Whether a search may order by the field.
+    pub sort: bool,
+}
+
+/// How a search matches a text field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Text {
+    /// `#[search]`: the field contains the terms.
+    Contains,
+    /// `#[search(prefix)]`: the field starts with the terms.
+    Prefix,
+    /// `#[search(full_text)]`: the field has the terms' words, through a full-text index.
+    FullText,
+}
+
+/// The type of a field's values in the index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A `String`.
+    Text,
+    /// A signed or unsigned integer.
+    Integer,
+    /// An `f32` or `f64`.
+    Float,
+    /// A `bool`.
+    Bool,
+    /// A `Timestamp`, stored as Unix seconds.
+    Timestamp,
+    /// A `Date`, stored as the Unix seconds of its midnight in UTC.
+    Date,
+    /// A `Uuid` or `Ulid`, stored as text.
+    Id,
+}
+
+/// What `#[model(searchable)]` declares about a model.
+#[doc(hidden)]
+pub trait __Declared {
+    const __INDEX: &'static str;
+    const __FIELDS: &'static [Field];
+}
+
+/// A type that a `#[search(..)]` field may have.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`#[search]` can't index a field of type `{Self}`",
+    label = "a field marked `#[search(..)]`",
+    note = "a searchable field is a `String`, an integer, a float, a `bool`, a `Timestamp`, a `Date`, a `Uuid`, a `Ulid`, or an `Option` of one; remove the mark from other fields"
+)]
+pub trait __FieldType {
+    const KIND: Kind;
+    const OPTIONAL: bool = false;
+}
+
+macro_rules! kinds {
+    ($($kind:ident: $($ty:ty),*;)*) => { $($(
+        impl __FieldType for $ty {
+            const KIND: Kind = Kind::$kind;
+        }
+    )*)* };
+}
+
+kinds! {
+    Text: String;
+    Integer: i8, i16, i32, i64, u8, u16, u32, u64;
+    Float: f32, f64;
+    Bool: bool;
+    Timestamp: jiff::Timestamp;
+    Date: jiff::civil::Date;
+    Id: uuid::Uuid, ulid::Ulid;
+}
+
+impl<T: __FieldType> __FieldType for Option<T> {
+    const KIND: Kind = T::KIND;
+    const OPTIONAL: bool = true;
+}
+
+/// A type that `#[search]`, `#[search(prefix)]`, and `#[search(full_text)]` match as text.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`#[search]` matches text, and `{Self}` isn't text",
+    label = "a field marked to match as text",
+    note = "match a `String` field as text, or mark a field of another type `#[search(filter)]` or `#[search(sort)]`"
+)]
+pub trait __Text {}
+
+impl __Text for String {}
+
+impl<T: __Text> __Text for Option<T> {}
+
+/// Fails to compile unless `T` is text, for a field that a search matches as text.
+#[doc(hidden)]
+pub const fn __text<T: __Text>() {}
+
+/// A model's row as the index stores it: the key, and each marked field's value.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Document {
+    pub(crate) key: Json,
+    pub(crate) fields: Map<String, Json>,
+}
+
+impl Document {
+    pub(crate) fn of<M: Searchable>(model: &M) -> Result<Self> {
+        let mut fields = Map::new();
+        for field in M::__FIELDS {
+            let column = M::META
+                .columns
+                .iter()
+                .find(|column| column.name == field.name)
+                .expect("`#[model(searchable)]` marks only the model's columns");
+            fields.insert(field.name.to_owned(), json(&(column.value)(model)));
+        }
+
+        Ok(Self {
+            key: key_json::<M>(M::META.key.get(model))?,
+            fields,
+        })
+    }
+
+    /// The value of the column `name`, which may be the key.
+    pub(crate) fn get(&self, key: &str, name: &str) -> Option<&Json> {
+        if name == key {
+            Some(&self.key)
+        } else {
+            self.fields.get(name)
+        }
+    }
+}
+
+pub(crate) fn key_json<M: Model>(key: &M::Key) -> Result<Json> {
+    Ok(serde_json::to_value(key)?)
+}
+
+/// A database value of a marked field as an index stores it. Times are Unix seconds, and IDs are
+/// text.
+pub(crate) fn json(value: &Value<'_>) -> Json {
+    fn number<T: Into<Number>>(value: Option<T>) -> Json {
+        value.map_or(Json::Null, |value| Json::Number(value.into()))
+    }
+    fn text(value: Option<impl ToString>) -> Json {
+        value.map_or(Json::Null, |value| Json::String(value.to_string()))
+    }
+
+    match value {
+        Value::Boolean(value) => value.map_or(Json::Null, Json::Bool),
+        Value::SmallInteger(value) => number(*value),
+        Value::Integer(value) => number(*value),
+        Value::BigInteger(value) => number(*value),
+        Value::UnsignedInteger(value) => number(*value),
+        Value::Real(value) => value
+            .and_then(|value| Number::from_f64(f64::from(value)))
+            .map_or(Json::Null, Json::Number),
+        Value::Double(value) => value.and_then(Number::from_f64).map_or(Json::Null, Json::Number),
+        Value::Text(value) => text(value.as_deref()),
+        Value::Timestamp(value) => number(value.map(|time| time.as_second())),
+        Value::Date(value) => number(value.and_then(|date| {
+            date.to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .ok()
+                .map(|midnight| midnight.timestamp().as_second())
+        })),
+        Value::Uuid(value) => text(*value),
+        Value::Ulid(value) => text(*value),
+        // `__FieldType` admits only the types above...
+        _ => Json::Null,
+    }
+}
