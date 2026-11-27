@@ -591,4 +591,83 @@ mod models {
 
         Ok(())
     }
+
+    #[tokio::test]
+    async fn convenience_channels_scope_nested_models_without_calling_the_callback() -> laravel::Result<()> {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = configure()
+            .with_config(|config, _| {
+                let mut connection = ConnectionConfig::new("sqlite::memory:");
+                connection.max_connections = 1;
+                config.database.default = "app".into();
+                config.database.add_connection("app", connection);
+            })
+            .with_routing({
+                let calls = Arc::clone(&calls);
+                move |routing, _| {
+                    routing.channels(move |channels| {
+                        channels.private("teams.{team}.orders.{order}", move |_team: Team, _order: Order| {
+                            let calls = Arc::clone(&calls);
+                            async move {
+                                calls.fetch_add(1, Ordering::SeqCst);
+                                Ok(true)
+                            }
+                        });
+                    });
+                }
+            })
+            .create();
+
+        app.scope(async || {
+            db::default_connection()?
+                .schema()
+                .create("teams", |table| {
+                    table.id();
+                    table.string("slug");
+                })
+                .await?;
+            db::default_connection()?
+                .schema()
+                .create("orders", |table| {
+                    table.id();
+                    table.big_integer("team_id");
+                    table.big_integer("total");
+                })
+                .await?;
+            let laravel = create!(Team { id: 7, slug: "laravel" }).await?;
+            let other = create!(Team { id: 8, slug: "other" }).await?;
+            create!(Order {
+                id: 42,
+                team: &laravel,
+                total: 10
+            })
+            .await?;
+            create!(Order {
+                id: 43,
+                team: &other,
+                total: 10
+            })
+            .await?;
+            Ok::<_, laravel::Error>(())
+        })
+        .await?;
+
+        app.post("/broadcasting/auth")
+            .json(json!({"socket_id": "3.97", "channel_name": "private-teams.laravel.orders.42"}))
+            .await
+            .assert_ok();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Order 43 belongs to `other`, so scoped binding must reject it before the callback runs...
+        app.post("/broadcasting/auth")
+            .json(json!({"socket_id": "3.97", "channel_name": "private-teams.laravel.orders.43"}))
+            .await
+            .assert_forbidden();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        Ok(())
+    }
 }

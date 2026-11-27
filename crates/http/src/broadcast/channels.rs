@@ -77,10 +77,11 @@ struct Route {
 /// The handlers that decide who may subscribe to private and presence channels.
 ///
 /// Register them with [`Routing::channels`](crate::routing::Routing::channels), which adds
-/// `POST /broadcasting/auth` to the `web` group, where sessions and CSRF protection apply. Your
-/// handlers check the user and decide whether they may subscribe. To use another path, other
-/// middleware, or another broadcast connection, route a `Channels` as an ordinary `POST` handler
-/// instead.
+/// `POST /broadcasting/auth` to the `web` group with scoped model bindings, where sessions and CSRF
+/// protection apply. Your handlers check the user and decide whether they may subscribe. To use
+/// another path, other middleware, or another broadcast connection, route a `Channels` as an
+/// ordinary `POST` handler instead (chain [`scope_bindings`](crate::routing::Route::scope_bindings)
+/// on that route if your channels use nested model bindings).
 ///
 /// Patterns leave out the `private-` or `presence-` prefix. A pattern must match the whole channel
 /// name, and matching is case-sensitive. A `{parameter}` matches one nonempty segment between
@@ -449,16 +450,18 @@ channel_handler!(A1:a1, A2:a2, A3:a3, A4:a4, A5:a5, A6:a6, A7:a7, A8:a8, A9:a9, 
 channel_handler!(A1:a1, A2:a2, A3:a3, A4:a4, A5:a5, A6:a6, A7:a7, A8:a8, A9:a9, A10:a10, A11:a11, A12:a12, A13:a13, A14:a14, A15:a15, ; A16:a16);
 
 impl crate::routing::Routing {
-    /// Registers broadcast channel authorization at `POST /broadcasting/auth`, in the `web` group.
+    /// Registers broadcast channel authorization at `POST /broadcasting/auth`, in the `web` group
+    /// with scoped model bindings.
     ///
-    /// Each channel's handler decides who may join the channel. The endpoint denies a channel that
-    /// no handler's pattern matches with a `403`. To use a custom path, middleware, or connection,
-    /// register [`Channels`] as an ordinary `POST` handler instead.
+    /// Each channel's handler decides who may join the channel. Nested model captures such as
+    /// `teams.{team}.orders.{order}` scope the child model to its parent. The endpoint denies a
+    /// channel that no handler's pattern matches with a `403`. To use a custom path, middleware, or
+    /// connection, register [`Channels`] as an ordinary `POST` handler instead.
     pub fn channels(&mut self, register: impl FnOnce(&mut Channels) + 'static) -> &mut Self {
         self.web(move |routes| {
             let mut channels = Channels::default();
             register(&mut channels);
-            routes.post("/broadcasting/auth", channels);
+            routes.post("/broadcasting/auth", channels).scope_bindings();
         })
     }
 }
