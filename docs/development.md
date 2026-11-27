@@ -39,6 +39,15 @@ npm run dev:queue
 npm run dev:vite
 ```
 
+Run your application's [console commands](console.md) through the `laravel` CLI from any directory inside your project, such as `laravel migrate` or `laravel route:list`. In environments where the `laravel` CLI isn't installed, run commands through Cargo instead:
+
+```shell
+cargo run -- route:list
+```
+
+<a name="websockets"></a>
+#### WebSockets
+
 If your application broadcasts events over WebSockets, run the local Reverb server in another terminal alongside `laravel dev` after enabling Laravel's `reverb` feature:
 
 ```shell
@@ -46,12 +55,6 @@ laravel reverb:start
 ```
 
 To learn more about configuring the local server, check out the [Reverb guide](reverb.md).
-
-Run your application's [console commands](console.md) through the `laravel` CLI from any directory inside your project, such as `laravel migrate` or `laravel route:list`. In environments where the `laravel` CLI isn't installed, run commands through Cargo instead:
-
-```shell
-cargo run -- route:list
-```
 
 <a name="verification-commands"></a>
 ### Verification commands
