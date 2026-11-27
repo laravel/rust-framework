@@ -5,6 +5,7 @@
 - [Configuration](#configuration)
     - [Application credentials](#application-credentials)
     - [Server address](#server-address)
+    - [TLS](#tls)
     - [Allowed origins](#allowed-origins)
     - [Connection timeouts and limits](#connection-timeouts-and-limits)
     - [Client events](#client-events)
@@ -76,6 +77,32 @@ You may also configure two optional server settings in `.env` when your local se
 | --- | --- | --- |
 | `REVERB_SERVER_PATH` | Empty | Prefixes every Reverb route with a path, such as `/reverb`, when a reverse proxy forwards a subpath to Reverb. |
 | `REVERB_MAX_REQUEST_SIZE` | `10000` | Sets the largest HTTP API request body Reverb accepts, in bytes. Larger requests receive a `413` response. |
+
+<a name="tls"></a>
+### TLS
+
+When your local application serves pages over HTTPS, browsers block insecure `ws://` connections from those pages. You may have `reverb:start` serve `wss://` and `https://` directly by pointing `REVERB_SERVER_TLS_CERT` at a PEM certificate file in your `.env` file.
+
+Your application's `reverb` broadcaster trusts your operating system's certificate store, so a certificate signed by a locally trusted certificate authority works for both browsers and your application. For example, you may install a local certificate authority and generate a `localhost` certificate in your application's root directory with [mkcert](https://github.com/FiloSottile/mkcert):
+
+```shell
+mkcert -install
+mkcert localhost
+```
+
+`mkcert localhost` creates `localhost.pem` and `localhost-key.pem`. Point `REVERB_SERVER_TLS_CERT` and `REVERB_SERVER_TLS_KEY` at those files in `.env`, set `REVERB_HOST` to a hostname the certificate covers, and set `REVERB_SCHEME` to `https`:
+
+```ini
+REVERB_SERVER_TLS_CERT=localhost.pem
+REVERB_SERVER_TLS_KEY=localhost-key.pem
+
+REVERB_HOST=localhost
+REVERB_SCHEME=https
+```
+
+With `REVERB_SCHEME=https`, Echo connects over `wss://` and your application publishes broadcasts over `https://`. When `REVERB_SERVER_TLS_CERT` is set, `reverb:start` accepts only TLS connections on its port and prints `Reverb running at wss://…` when it starts.
+
+Relative paths resolve against your application's base path, and the certificate file may hold intermediate certificates after the server's certificate. You need `REVERB_SERVER_TLS_KEY` only when the private key is in a separate file. When `REVERB_SERVER_TLS_KEY` is unset, `reverb:start` reads the key from the certificate file. If the certificate file holds no key, `reverb:start` exits with an error that tells you to set `REVERB_SERVER_TLS_KEY`.
 
 <a name="allowed-origins"></a>
 ### Allowed origins
@@ -202,6 +229,6 @@ With `--debug` enabled, Reverb prints connections opening and closing, channel s
 <a name="production"></a>
 ## Production
 
-The `reverb:start` server is for local development. It runs in a single process, keeps all connections and channel state in memory, and does not terminate TLS or scale across multiple servers.
+The `reverb:start` server is for local development. It runs in a single process, keeps all connections and channel state in memory, and does not scale across multiple servers.
 
 In production, use managed Reverb on [Laravel Cloud](https://laravel.com/cloud), which handles TLS and scaling for you. Point your production `REVERB_APP_ID`, `REVERB_APP_KEY`, `REVERB_APP_SECRET`, `REVERB_HOST`, `REVERB_PORT`, and `REVERB_SCHEME` variables at your Laravel Cloud Reverb cluster, and your application will publish to it without running `reverb:start`.
