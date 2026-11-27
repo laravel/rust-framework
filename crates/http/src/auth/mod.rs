@@ -18,10 +18,10 @@ use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use self::guard::ErasedRequestUser;
-pub use self::guard::{Auth, Authenticated, PendingAttempt, PendingLogin};
 #[doc(hidden)]
-pub use self::guard::{AuthCache, RequestUser};
+pub use self::guard::AuthCache;
+use self::guard::ErasedRequestUser;
+pub use self::guard::{Auth, Authenticated, PendingAttempt, PendingLogin, RequestUser};
 pub(crate) use self::middleware::redirect_guest;
 #[doc(hidden)]
 pub use self::middleware::unauthenticated;
@@ -497,6 +497,100 @@ pub trait RequestGuard: Send + Sync + 'static {
     ///
     /// Fails when the user can't be looked up, such as when the database is down.
     fn user(&self, request: &Request) -> impl Future<Output = Result<Option<Self::User>>> + Send;
+
+    /// Authenticates the request for [`Authenticate::via`], which calls this method instead of
+    /// [`user`](Self::user). By default, it returns what `user` returns.
+    ///
+    /// Implement it when the guard learns more about the request than its user, such as an access
+    /// token's scopes, and handlers need that too. Add the values to the request extensions, and
+    /// handlers read them with [`Request::extension`] or an extractor of your own:
+    ///
+    /// ```no_run
+    /// # use laravel::auth::{Authenticatable, RequestGuard};
+    /// # #[derive(Clone)] struct User;
+    /// # impl Authenticatable for User {
+    /// #     type Id = u64;
+    /// #     fn auth_id(&self) -> u64 { 1 }
+    /// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+    /// #     fn remember_token(&self) -> Option<&str> { None }
+    /// # }
+    /// # struct AccessTokens;
+    /// # impl AccessTokens {
+    /// #     async fn verify(&self, _: &Request) -> laravel::Result<Option<(User, Scopes)>> { Ok(None) }
+    /// # }
+    /// use laravel::http::Request;
+    ///
+    /// #[derive(Clone)]
+    /// pub struct Scopes(pub Vec<String>);
+    ///
+    /// impl RequestGuard for AccessTokens {
+    ///     type User = User;
+    ///
+    ///     async fn user(&self, request: &Request) -> laravel::Result<Option<User>> {
+    ///         Ok(self.verify(request).await?.map(|(user, _)| user))
+    ///     }
+    ///
+    ///     async fn authenticate(&self, request: &mut Request) -> laravel::Result<Option<User>> {
+    ///         let Some((user, scopes)) = self.verify(request).await? else {
+    ///             return Ok(None);
+    ///         };
+    ///         request.extensions_mut().insert(scopes);
+    ///
+    ///         Ok(Some(user))
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`user`](Self::user) does.
+    fn authenticate(&self, request: &mut Request) -> impl Future<Output = Result<Option<Self::User>>> + Send {
+        self.user(request)
+    }
+
+    /// The error that rejects a request this guard doesn't authenticate. By default, it's the
+    /// error that [`Authenticate`] rejects a guest with, so a browser goes to the login page and a
+    /// request that expects JSON gets a `401`.
+    ///
+    /// Return another error to choose the response yourself. Only the default error leads to the
+    /// login page, so any other error renders with its own status and headers, such as a `401`
+    /// with a `WWW-Authenticate` challenge that tells an OAuth client where to get a token:
+    ///
+    /// ```no_run
+    /// # use laravel::auth::{Authenticatable, RequestGuard};
+    /// # #[derive(Clone)] struct User;
+    /// # impl Authenticatable for User {
+    /// #     type Id = u64;
+    /// #     fn auth_id(&self) -> u64 { 1 }
+    /// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+    /// #     fn remember_token(&self) -> Option<&str> { None }
+    /// # }
+    /// # struct AccessTokens;
+    /// use laravel::http::{Request, header};
+    ///
+    /// impl RequestGuard for AccessTokens {
+    ///     type User = User;
+    ///
+    ///     async fn user(&self, request: &Request) -> laravel::Result<Option<User>> {
+    ///         // ...
+    /// #       Ok(None)
+    ///     }
+    ///
+    ///     fn unauthenticated(&self, _request: &Request) -> laravel::Error {
+    ///         laravel::abort(401).with_header(
+    ///             header::WWW_AUTHENTICATE,
+    ///             r#"Bearer resource_metadata="https://example.com/.well-known/oauth-protected-resource""#,
+    ///         )
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// To give the response a body of your own, return an error of your own type and
+    /// [render](crate::errors::Errors::render) it.
+    fn unauthenticated(&self, request: &Request) -> crate::error::Error {
+        let _ = request;
+        unauthenticated()
+    }
 }
 
 /// The application's session guard and its pages, which

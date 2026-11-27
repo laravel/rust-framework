@@ -18,6 +18,9 @@
     - [Logging out other devices](#logging-out-other-devices)
 - [Changing a password](#changing-a-password)
 - [Stateless authentication](#request-guards)
+    - [Sharing what the guard learns](#sharing-what-the-guard-learns)
+    - [Rejecting requests](#rejecting-requests)
+    - [Authenticating in middleware](#authenticating-in-middleware)
 - [Testing](#testing)
 
 <a name="introduction"></a>
@@ -494,6 +497,91 @@ pub async fn me(Authenticated(user): Authenticated<User>) -> Json<User> {
 ```
 
 A request guard needs no session, so it works on routes in the `api` group. Because there's no session there, `login`, `attempt`, `logout`, and `update_password` return a server error on those routes.
+
+<a name="sharing-what-the-guard-learns"></a>
+### Sharing what the guard learns
+
+A guard often learns more than the user, such as the scopes of an access token. To give handlers those values without a second lookup, implement the guard's `authenticate` method. `Authenticate::via` calls it instead of `user`, with the request mutable, so the guard can add values to the request extensions:
+
+```rust
+#[derive(Clone)]
+pub struct Scopes(pub Vec<String>);
+
+impl RequestGuard for ApiTokens {
+    // ...
+
+    async fn authenticate(&self, request: &mut Request) -> laravel::Result<Option<User>> {
+        let Some(token) = self.find_token(request).await? else {
+            return Ok(None);
+        };
+        request.extensions_mut().insert(Scopes(token.scopes));
+
+        Ok(Some(token.user))
+    }
+}
+```
+
+Handlers read the values with `request.extension::<Scopes>()`, Axum's `Extension<Scopes>` extractor, or an extractor of your own:
+
+```rust
+use laravel::axum::Extension;
+
+pub async fn orders(user: Authenticated<User>, Extension(scopes): Extension<Scopes>) -> String {
+    // ...
+}
+```
+
+By default, `authenticate` returns what `user` returns.
+
+<a name="rejecting-requests"></a>
+### Rejecting requests
+
+To choose the response a guard gives a request it doesn't authenticate, implement the guard's `unauthenticated` method and return an [error](errors.md). Only the default error sends a browser to the login page, so a guard that returns another error never redirects. An OAuth resource server, for example, tells clients where to get a token with a `WWW-Authenticate` challenge, and API clients may not send `Accept: application/json`:
+
+```rust
+use laravel::http::header;
+
+impl RequestGuard for ApiTokens {
+    // ...
+
+    fn unauthenticated(&self, _request: &Request) -> laravel::Error {
+        laravel::abort(401).with_header(
+            header::WWW_AUTHENTICATE,
+            r#"Bearer resource_metadata="https://example.com/.well-known/oauth-protected-resource""#,
+        )
+    }
+}
+```
+
+The guard's `user` method can also reject a request it recognizes but won't let through, by returning an error. Return a `403` for a token that lacks a scope the route needs:
+
+```rust
+return Err(laravel::abort(403).with_header(
+    header::WWW_AUTHENTICATE,
+    r#"Bearer error="insufficient_scope", scope="orders:read""#,
+));
+```
+
+To give either response a body of your own, return an error of your own type and [render it](errors.md).
+
+<a name="authenticating-in-middleware"></a>
+### Authenticating in middleware
+
+A request guard suits most applications. When a [middleware](middleware.md) authenticates requests itself, such as one from a package, it marks the request authenticated with `RequestUser::insert`. `Authenticated<User>`, `Auth<User>`, and `request.user()` then resolve to that user, and `Authenticate::via` doesn't run its guard for that user type:
+
+```rust
+use laravel::auth::RequestUser;
+
+impl Middleware for VerifyTokens {
+    async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
+        if let Some(user) = self.verify(&request).await? {
+            RequestUser::insert(request.extensions_mut(), user);
+        }
+
+        Ok(next.run(request).await)
+    }
+}
+```
 
 <a name="testing"></a>
 ## Testing

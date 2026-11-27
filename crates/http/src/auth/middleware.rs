@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use http::{Method, StatusCode};
 
-use super::{AuthCache, INTENDED, Registry, RequestGuard, RequestUser};
+use super::{INTENDED, Registry, RequestGuard, RequestUser};
 use crate::error::{Error, Result};
 use crate::http::{Middleware, Next};
 use crate::http::{Redirect, Request, Response};
@@ -88,7 +88,8 @@ fn remember_intended(request: &Request) {
 
 impl Authenticate {
     /// Lets through only requests that a [`RequestGuard`] authenticates, such as by an API key.
-    /// Other requests get the response that [`Authenticate`] gives a guest. The middleware
+    /// Other requests get the guard's [`unauthenticated`](RequestGuard::unauthenticated) error,
+    /// which by default is the response that [`Authenticate`] gives a guest. The middleware
     /// resolves the guard from the container, so register the guard as a service, such as with
     /// `#[singleton]`. On these routes, [`Auth`](super::Auth) returns the user that the guard
     /// found.
@@ -136,13 +137,10 @@ impl<G: RequestGuard> Middleware for AuthenticateVia<G> {
     async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
         if request.extension::<RequestUser<G::User>>().is_none() {
             let guard = super::services(&request.parts().extensions)?.resolve::<G>().await?;
-            let Some(user) = guard.user(&request).await? else {
-                return Err(unauthenticated());
+            let Some(user) = guard.authenticate(&mut request).await? else {
+                return Err(guard.unauthenticated(&request));
             };
 
-            if let Some(cache) = request.extension::<AuthCache>() {
-                cache.forget::<G::User>();
-            }
             RequestUser::insert(request.extensions_mut(), user);
         }
 

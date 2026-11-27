@@ -100,9 +100,41 @@ impl<U: Authenticatable> ErasedGuard for Definition<U> {
     }
 }
 
-/// A user that a source other than the session authenticated for this request. The source is
-/// either a [`RequestGuard`](super::RequestGuard) that [`Authenticate::via`](super::Authenticate::via)
-/// ran, or [`TestRequest::acting_as`](crate::testing::TestRequest::acting_as).
+/// A user that a source other than the session authenticated for this request, such as a
+/// [`RequestGuard`](super::RequestGuard) that [`Authenticate::via`](super::Authenticate::via) ran,
+/// [`TestRequest::acting_as`](crate::testing::TestRequest::acting_as), or a middleware of your own.
+///
+/// Most applications authenticate requests with a request guard. A middleware that authenticates
+/// requests some other way, such as one from a package, marks the request authenticated with
+/// [`insert`](Self::insert). [`Auth`], [`Authenticated`], and [`Request::user`] then return the
+/// user, and [`Authenticate::via`](super::Authenticate::via) doesn't run its guard for the user's
+/// type:
+///
+/// ```no_run
+/// # use laravel::auth::Authenticatable;
+/// # #[derive(Clone)] struct User;
+/// # impl Authenticatable for User {
+/// #     type Id = u64;
+/// #     fn auth_id(&self) -> u64 { 1 }
+/// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+/// #     fn remember_token(&self) -> Option<&str> { None }
+/// # }
+/// # async fn verify(_: &Request) -> laravel::Result<Option<User>> { Ok(None) }
+/// use laravel::auth::RequestUser;
+/// use laravel::http::{Middleware, Next, Request, Response};
+///
+/// struct VerifyTokens;
+///
+/// impl Middleware for VerifyTokens {
+///     async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
+///         if let Some(user) = verify(&request).await? {
+///             RequestUser::insert(request.extensions_mut(), user);
+///         }
+///
+///         Ok(next.run(request).await)
+///     }
+/// }
+/// ```
 #[derive(Clone)]
 pub struct RequestUser<U>(pub(crate) U);
 
@@ -122,7 +154,12 @@ pub(crate) struct ErasedRequestUser {
 }
 
 impl<U: Authenticatable> RequestUser<U> {
+    /// Marks the request whose extensions these are as authenticated as `user`. It replaces a
+    /// user of the same type that the request found earlier, including a guest.
     pub fn insert(extensions: &mut http::Extensions, user: U) {
+        if let Some(cache) = extensions.get::<AuthCache>() {
+            cache.forget::<U>();
+        }
         if let Ok(id) = serde_json::to_value(user.auth_id()) {
             extensions.insert(ErasedRequestUser {
                 user_type: std::any::type_name::<U>(),
