@@ -147,7 +147,7 @@ impl Local {
             let file = dir.open_with(&temporary, &options)?;
             Ok(Temporary {
                 dir,
-                path: temporary,
+                path: Some(temporary),
                 destination,
                 file: Some(file),
                 context: crate::context::Context::expect("local storage write"),
@@ -190,9 +190,9 @@ impl Local {
                 .expect("the file stays open until the write commits")
                 .sync_all()?;
             drop(temporary.file.take());
-            temporary
-                .dir
-                .rename(&temporary.path, &temporary.dir, &temporary.destination)?;
+            let path = temporary.path.as_deref().expect("unpublished temporary file");
+            temporary.dir.rename(path, &temporary.dir, &temporary.destination)?;
+            temporary.path.take();
             Ok(())
         })
         .await?
@@ -362,7 +362,7 @@ impl Local {
 
 struct Temporary {
     dir: Arc<Dir>,
-    path: String,
+    path: Option<String>,
     destination: std::ffi::OsString,
     file: Option<cap_std::fs::File>,
     context: crate::context::Context,
@@ -370,18 +370,25 @@ struct Temporary {
 }
 impl Drop for Temporary {
     fn drop(&mut self) {
+        let Some(path) = self.path.take() else {
+            return;
+        };
         let dir = self.dir.clone();
-        let path = self.path.clone();
         let file = self.file.take();
         let lifetime = self.lifetime.take();
-        // An abandoned blocking result can be dropped after its task's context scope has exited...
-        self.context.clone().sync_scope(|| {
-            crate::task::spawn_blocking(move || {
-                drop(file);
-                let _ = dir.remove_file(path);
-                drop(lifetime);
+        let cleanup = move || {
+            drop(file);
+            let _ = dir.remove_file(path);
+            drop(lifetime);
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            // An abandoned blocking result can be dropped after its task's context scope has exited...
+            self.context.clone().sync_scope(|| {
+                crate::task::spawn_blocking(cleanup);
             });
-        });
+        } else {
+            cleanup();
+        }
     }
 }
 

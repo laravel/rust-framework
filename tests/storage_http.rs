@@ -395,6 +395,13 @@ async fn read_through_ranges_still_promote_the_complete_file() {
             .unwrap();
     })
     .await;
+    let head = app.request(laravel::http::Method::HEAD, "/file").await;
+    head.assert_ok().assert_header("content-length", "10");
+    assert_eq!(head.text(), "");
+    app.scope(async || {
+        assert!(storage::disk("primary").unwrap().missing("file.txt").await.unwrap());
+    })
+    .await;
     for _ in 0..2 {
         let response = app.get("/file").header("range", "bytes=4-6").await;
         response

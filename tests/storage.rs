@@ -930,6 +930,41 @@ mod bucket_protocol {
                 .await;
             full.assert_ok();
             assert_eq!(full.text(), "payload");
+
+            server.recording.lock().unwrap().requests.clear();
+            let head = app.request(Method::HEAD, "/file").await;
+            head.assert_ok().assert_header("content-length", "7");
+            assert_eq!(head.text(), "");
+            let requests = server.recording.lock().unwrap();
+            assert_eq!(requests.requests.len(), 1, "{:?}", requests.requests);
+            assert_eq!(requests.requests[0].0, Method::HEAD);
+        }
+    }
+
+    #[laravel::test(app = crate::storage::application)]
+    async fn read_through_primary_hits_use_a_single_request(_app: laravel::Application) {
+        for &driver in DRIVERS {
+            let root = tempfile::tempdir().unwrap();
+            let server = Server::start().await;
+            let mut config = Filesystems::default();
+            config.add_disk("primary", driver.config(&server.url, "primary"));
+            config.add_disk("fallback", LocalDisk::new("fallback"));
+            config.add_disk("through", ReadThroughDisk::new("primary", "fallback"));
+            let manager = StorageManager::new(&config, root.path());
+            let through = manager.disk("through").unwrap();
+
+            assert_eq!(through.metadata("file").await.unwrap().size, 7);
+            {
+                let mut recording = server.recording.lock().unwrap();
+                assert_eq!(recording.requests.len(), 1, "{:?}", recording.requests);
+                assert_eq!(recording.requests[0].0, Method::HEAD);
+                recording.requests.clear();
+            }
+
+            assert_eq!(through.get("file").await.unwrap(), "payload");
+            let recording = server.recording.lock().unwrap();
+            assert_eq!(recording.requests.len(), 1, "{:?}", recording.requests);
+            assert_eq!(recording.requests[0].0, Method::GET);
         }
     }
 

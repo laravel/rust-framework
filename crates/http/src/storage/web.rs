@@ -67,30 +67,40 @@ impl FileResponse {
     }
 
     pub(crate) async fn serve(&self, method: &Method, headers: &HeaderMap) -> crate::Result<Response> {
+        // A file response names what the client asked for, so a missing file is the client's 404...
+        let map_not_found = |error: crate::Error| {
+            if error.is::<super::NotFound>() {
+                crate::abort(404)
+            } else {
+                error
+            }
+        };
         // If-Range requests get the complete representation until a strong validator is available...
         let range = if *method == Method::GET && !headers.contains_key(header::IF_RANGE) {
             headers.get(header::RANGE).and_then(|value| value.to_str().ok())
         } else {
             None
         };
-        let (file, positioned) = match &*self.disk.0 {
-            Backend::Store(store) => (store.read_range(&self.path, range).await, true),
-            Backend::ReadThrough { .. } => (self.disk.read_stream(&self.path).await, false),
+        let (metadata, stream, positioned) = if *method == Method::HEAD {
+            (
+                self.disk.metadata(&self.path).await.map_err(map_not_found)?,
+                None,
+                false,
+            )
+        } else {
+            let (file, positioned) = match &*self.disk.0 {
+                Backend::Store(store) => (store.read_range(&self.path, range).await, true),
+                Backend::ReadThrough { .. } => (self.disk.read_stream(&self.path).await, false),
+            };
+            let file = file.map_err(map_not_found)?;
+            (file.metadata, Some(file.stream), positioned)
         };
-        // A file response names what the client asked for, so a missing file is the client's 404...
-        let file = file.map_err(|error| {
-            if error.is::<super::NotFound>() {
-                crate::abort(404)
-            } else {
-                error
-            }
-        })?;
-        let size = file.metadata.size;
+        let size = metadata.size;
         let mut response = Response::new(Body::empty());
         let content_type = self
             .content_type
             .as_deref()
-            .or(file.metadata.content_type.as_deref())
+            .or(metadata.content_type.as_deref())
             .unwrap_or("application/octet-stream");
         response
             .headers_mut()
@@ -133,8 +143,8 @@ impl FileResponse {
         response
             .headers_mut()
             .insert(header::CONTENT_LENGTH, HeaderValue::from(length));
-        if *method != Method::HEAD {
-            *response.body_mut() = Body::from_stream(slice(file.stream, if positioned { 0 } else { start }, length));
+        if let Some(stream) = stream {
+            *response.body_mut() = Body::from_stream(slice(stream, if positioned { 0 } else { start }, length));
         }
         Ok(response)
     }

@@ -151,8 +151,9 @@ impl Disk {
                     fallback,
                     promotion,
                 } => {
-                    if primary.exists(path).await? {
-                        return primary.read(path).await;
+                    match primary.read(path).await {
+                        Err(error) if error.is::<super::NotFound>() => {}
+                        result => return result,
                     }
                     let mut read = fallback.read(path).await?;
                     if *promotion == Promotion::Disabled {
@@ -165,8 +166,9 @@ impl Disk {
                     }
                     spool.flush().await?;
                     spool.rewind().await?;
-                    if primary.exists(path).await? {
-                        return primary.read(path).await;
+                    match primary.read(path).await {
+                        Err(error) if error.is::<super::NotFound>() => {}
+                        result => return result,
                     }
                     let file = spool.into_std().await;
                     let (file, upload) = crate::task::spawn_blocking(move || -> std::io::Result<_> {
@@ -380,7 +382,19 @@ impl Disk {
     pub fn metadata(&self, path: &str) -> impl Future<Output = Result<Metadata>> + Send {
         crate::error::returned_here(async move {
             let path = normalize(path, false)?;
-            self.read_store(&path).await?.metadata(&path).await
+            self.metadata_inner(&path).await
+        })
+    }
+
+    fn metadata_inner<'a>(&'a self, path: &'a str) -> futures_util::future::BoxFuture<'a, Result<Metadata>> {
+        Box::pin(async move {
+            match &*self.0 {
+                Backend::Store(store) => store.metadata(path).await,
+                Backend::ReadThrough { primary, fallback, .. } => match primary.metadata_inner(path).await {
+                    Err(error) if error.is::<super::NotFound>() => fallback.metadata_inner(path).await,
+                    result => result,
+                },
+            }
         })
     }
 
