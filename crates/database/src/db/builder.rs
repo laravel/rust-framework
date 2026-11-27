@@ -4,6 +4,7 @@
 mod compile;
 mod execute;
 mod expr;
+mod inspect;
 mod model;
 
 use std::fmt;
@@ -20,6 +21,10 @@ pub use self::expr::{
     Condition, Direction, Expr, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoSelections, Order,
     OrderColumn, Raw, Search, Selection, Source, Values, Vector, all, any, col, excluded, exists, expr, random, search,
     vector,
+};
+pub use self::inspect::{
+    BuilderInternals, ColumnView, ConditionInternals, ConditionView, ExprInternals, ExprView, ListView, Operator,
+    OrderInternals,
 };
 pub(crate) use self::model::{Creates, Entries, Loader, Timestamps};
 

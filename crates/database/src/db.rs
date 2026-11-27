@@ -44,6 +44,12 @@ pub use self::builder::{
     Source, Sql, Values, Vector, all, any, col, excluded, exists, expr, random, search, sub, table, union, union_all,
     vector,
 };
+/// Read-only views of conditions, orders, and queries for the framework's other crates. `laravel`
+/// doesn't export them.
+pub use self::builder::{
+    BuilderInternals, ColumnView, ConditionInternals, ConditionView, ExprInternals, ExprView, ListView, Operator,
+    OrderInternals,
+};
 pub(crate) use self::builder::{ColumnName, ExprKind, On, Requalify, SourceKind, row_number};
 pub(crate) use self::builder::{Creates, Entries, Loader, Timestamps};
 pub use self::callbacks::{AfterCommitError, after_commit};

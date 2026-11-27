@@ -796,6 +796,50 @@ where
     })
 }
 
+/// A page of items that `fetch` returns with the total, given the offset and the limit of the
+/// page, for framework crates whose pages don't come from a query, such as a search's. The page
+/// links keep the request's whole query string. `laravel` doesn't export it.
+#[cfg(feature = "database")]
+pub fn paginate_with<T, F>(per_page: u64, fetch: F) -> Paginate<Paginator<T>>
+where
+    T: Send + 'static,
+    F: FnOnce(u64, u64) -> BoxFuture<'static, crate::Result<(Vec<T>, u64)>> + Send + 'static,
+{
+    pending("page", move |mut urls, requested| {
+        urls.with_query_string();
+        let pages = Pages::new(urls, requested.as_deref(), per_page);
+        Box::pin(async move {
+            let offset = pages.offset().min(MAX_ROWS);
+            let (items, total) = fetch(offset, pages.per_page.min(MAX_ROWS)).await?;
+
+            Ok(Paginator::of(items, total, pages))
+        })
+    })
+}
+
+/// A page of items that `fetch` returns, given the offset and the limit of the page, as
+/// [`paginate_with`] does. `fetch` gets one more than the page holds, to learn whether another
+/// page follows. `laravel` doesn't export it.
+#[cfg(feature = "database")]
+pub fn simple_paginate_with<T, F>(per_page: u64, fetch: F) -> Paginate<SimplePaginator<T>>
+where
+    T: Send + 'static,
+    F: FnOnce(u64, u64) -> BoxFuture<'static, crate::Result<Vec<T>>> + Send + 'static,
+{
+    pending("page", move |mut urls, requested| {
+        urls.with_query_string();
+        let pages = Pages::new(urls, requested.as_deref(), per_page);
+        Box::pin(async move {
+            let offset = pages.offset().min(MAX_ROWS);
+            let mut items = fetch(offset, pages.per_page.saturating_add(1).min(MAX_ROWS)).await?;
+            let has_more = items.len() as u64 > pages.per_page;
+            items.truncate(usize::try_from(pages.per_page).unwrap_or(usize::MAX));
+
+            Ok(SimplePaginator { items, has_more, pages })
+        })
+    })
+}
+
 #[cfg(feature = "database")]
 fn pending<P>(
     name: &str,
