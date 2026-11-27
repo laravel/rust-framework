@@ -849,6 +849,108 @@ async fn debug_output_of_a_validated_request_redacts_password_typed_fields() {
     assert!(debug.contains("Home"), "the debug output hides other input: {debug}");
 }
 
+#[derive(Clone)]
+struct Guest;
+
+impl laravel::auth::Authenticatable for Guest {
+    type Id = i64;
+
+    fn auth_id(&self) -> i64 {
+        0
+    }
+
+    fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> {
+        None
+    }
+
+    fn remember_token(&self) -> Option<&str> {
+        None
+    }
+}
+
+struct NoUsers;
+
+impl laravel::auth::UserProvider for NoUsers {
+    type User = Guest;
+
+    async fn find(&self, _: &i64) -> laravel::Result<Option<Guest>> {
+        Ok(None)
+    }
+
+    async fn find_for_login(&self, _: &str) -> laravel::Result<Option<Guest>> {
+        Ok(None)
+    }
+
+    async fn update_password(&self, _: &Guest, _: &laravel::hash::PasswordHash) -> laravel::Result<()> {
+        Ok(())
+    }
+
+    async fn update_remember_token(&self, _: &Guest, _: &str) -> laravel::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize, Validate)]
+#[validate(anyone)]
+#[expect(dead_code, reason = "only validated")]
+struct ConfirmSecret {
+    #[validate(required, max_length = 5)]
+    name: String,
+    #[validate(required, current_password)]
+    existing_secret: String,
+    #[serde(alias = "pass")]
+    #[validate(required, confirmed)]
+    new_secret: laravel::hash::Password,
+}
+
+#[tokio::test]
+async fn current_password_alias_and_orphaned_confirmation_fields_are_never_flashed() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_services(|app| {
+            app.instance(NoUsers);
+        })
+        .with_auth(|auth, _| {
+            auth.session::<NoUsers>();
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.post("/confirm", |Valid(_): Valid<ConfirmSecret>| async {
+                    Redirect::to("/done")
+                });
+            });
+        })
+        .create();
+
+    app.post("/confirm")
+        .header("referer", "/form")
+        .form([
+            ("name", "longer"),
+            ("existing_secret", "current-hunter2"),
+            ("new_secret_confirmation", "orphan-hunter2"),
+        ])
+        .await
+        .assert_invalid(&["name", "existing_secret", "new_secret"])
+        .assert_session_has("_old_input", json!({ "name": "longer" }));
+
+    app.post("/confirm")
+        .header("referer", "/form")
+        .form([
+            ("name", "longer"),
+            ("existing_secret", "current-hunter2"),
+            ("new_secret", "new-hunter2"),
+            ("pass", "alias-hunter2"),
+            ("new_secret_confirmation", "new-hunter2"),
+        ])
+        .await
+        .assert_invalid(&["name", "existing_secret"])
+        .assert_session_has("_old_input", json!({ "name": "longer" }));
+}
+
 #[derive(Debug, Deserialize, Validate)]
 #[validate(anyone)]
 #[expect(dead_code, reason = "only validated")]

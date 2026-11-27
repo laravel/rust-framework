@@ -139,7 +139,8 @@ impl Unique {
     /// ```
     #[must_use]
     pub fn ignore<'a>(mut self, id: impl Into<db::Value<'a>>) -> Self {
-        self.ignore = Some(Ignore::Id(id.into().into_owned()));
+        let id = id.into().into_owned();
+        self.ignore = (!is_null(&id)).then_some(Ignore::Id(id));
         self
     }
 
@@ -332,8 +333,8 @@ impl Lookup {
     }
 
     /// Whether a row that meets the filters, and `route_filters`, has the value, other than the one
-    /// whose `column` holds the ignored ID. The comparison is null-safe, so a null ID skips no row and
-    /// rows with a null key still count.
+    /// whose `column` holds the ignored ID. The comparison is null-safe, so rows with a null key
+    /// still count.
     async fn find(
         &self,
         value: db::Value<'static>,
@@ -403,6 +404,29 @@ fn holds(driver: Driver, value: &db::Value<'_>) -> bool {
         (db::Value::Text(Some(text)), Driver::Postgres) => !text.contains('\0'),
         _ => true,
     }
+}
+
+fn is_null(value: &db::Value<'_>) -> bool {
+    matches!(
+        value,
+        db::Value::Boolean(None)
+            | db::Value::SmallInteger(None)
+            | db::Value::Integer(None)
+            | db::Value::BigInteger(None)
+            | db::Value::UnsignedInteger(None)
+            | db::Value::Real(None)
+            | db::Value::Double(None)
+            | db::Value::Text(None)
+            | db::Value::Binary(None)
+            | db::Value::Date(None)
+            | db::Value::Time(None)
+            | db::Value::DateTime(None)
+            | db::Value::Timestamp(None)
+            | db::Value::Decimal(None)
+            | db::Value::Json(None)
+            | db::Value::Uuid(None)
+            | db::Value::Ulid(None)
+    )
 }
 
 fn id_text(id: &Value) -> crate::Result<String> {

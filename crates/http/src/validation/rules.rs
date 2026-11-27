@@ -1418,10 +1418,10 @@ impl Rule {
         matches!(self.0, Kind::Bail)
     }
 
-    /// Whether this is the check the derive gives a [`Password`](crate::hash::Password) field,
-    /// which marks the field's input as a password.
+    /// Whether this rule marks the field's input as a password, so `Debug` redacts it and a
+    /// redirect doesn't flash it as old input.
     pub(super) const fn is_password(&self) -> bool {
-        matches!(self.0, Kind::Password | Kind::StrongPassword(_))
+        matches!(self.0, Kind::Password | Kind::StrongPassword(_) | Kind::CurrentPassword)
     }
 
     /// The messages of the field's failures: one for most rules, and one per missed requirement for

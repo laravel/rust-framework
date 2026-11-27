@@ -955,13 +955,19 @@ impl Rules {
 
     fn collect_password_paths(&self, object: &Map<String, Value>, prefix: &str, paths: &mut Vec<String>) {
         for (declared_name, definition) in &self.0 {
+            if definition.rules.iter().any(Rule::is_password) {
+                for name in definition.names(declared_name) {
+                    if crate::http::input::get(object, name).is_some()
+                        || crate::http::input::get(object, &format!("{name}_confirmation")).is_some()
+                    {
+                        paths.push(child_path(prefix, name));
+                    }
+                }
+            }
             let Some((name, value)) = definition.submitted(declared_name, object) else {
                 continue;
             };
             let path = child_path(prefix, name);
-            if definition.rules.iter().any(Rule::is_password) {
-                paths.push(path.clone());
-            }
 
             let each = match &definition.children {
                 None => continue,

@@ -438,20 +438,29 @@ async fn database_rules_look_up_submitted_values_as_the_fields_type() -> laravel
     check_database_rules(app.clone()).await?;
 
     let input = serde_json::from_value(json!({ "name": "Laravel" }))?;
-    let rules = Rules::new().field(
-        "name",
-        (
-            Rule::required(),
-            Rule::unique_in::<String>("teams", "name").ignore(None::<i64>),
+    for rules in [
+        Rules::new().field(
+            "name",
+            (
+                Rule::required(),
+                Rule::unique_in::<String>("teams", "name").ignore(None::<i64>),
+            ),
         ),
-    );
-    assert!(
-        matches!(
-            app.scope(async || rules.validate(&input).await).await,
-            Err(ValidationError::Invalid(_))
+        Rules::new().field(
+            "name",
+            [Rule::unique_in::<String>("teams", "name")
+                .ignore(None::<String>)
+                .ignore_column("archived_at")],
         ),
-        "a null ID skips no row"
-    );
+    ] {
+        assert!(
+            matches!(
+                app.scope(async || rules.validate(&input).await).await,
+                Err(ValidationError::Invalid(_))
+            ),
+            "a null ID skips no row, including rows whose ignored column is null"
+        );
+    }
 
     let rules = {
         let slug = "laravel".to_owned();
