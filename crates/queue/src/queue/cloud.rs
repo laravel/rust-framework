@@ -540,7 +540,7 @@ fn preview(error: &Error) -> String {
         Some(location) => format!(
             "{}: {error} in {}:{}",
             error.type_name(),
-            location.file(),
+            crate::error::source_path(location.file()),
             location.line()
         ),
         None => format!("{}: {error}", error.type_name()),

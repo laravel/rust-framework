@@ -496,6 +496,17 @@ pub(crate) fn wants_trace() -> bool {
     crate::context::Context::current().is_some_and(|context| context.config().app.debug)
 }
 
+/// A source file's path for an error's location. A dependency's path starts at its crate's
+/// directory, such as `laravel-rust-queue-0.1.282/src/lib.rs`, not in the Cargo home that built it.
+#[doc(hidden)]
+pub fn source_path(file: &str) -> &str {
+    if let Some((_, path)) = file.rsplit_once("/registry/src/") {
+        return path.split_once('/').map_or(path, |(_, crate_path)| crate_path);
+    }
+
+    file.rsplit_once("/git/checkouts/").map_or(file, |(_, path)| path)
+}
+
 /// An error's message. SQLx ends a PostgreSQL error's message with the line of PostgreSQL's own
 /// source that raised it, which reads as a line of the query, so it's left out.
 pub fn message(error: &(dyn StdError + 'static)) -> String {
@@ -874,6 +885,25 @@ pub fn report(error: impl Into<Error>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dependency_source_path_starts_at_the_crate() {
+        assert_eq!(
+            source_path(
+                "/layers/laravel-cloud_rust/cargo-home/registry/src/pilot.laravel.cloud-969b64190859a95a/laravel-rust-queue-0.1.282/src/queue/database.rs"
+            ),
+            "laravel-rust-queue-0.1.282/src/queue/database.rs"
+        );
+        assert_eq!(
+            source_path("/home/taylor/.cargo/git/checkouts/sqlx-5a1b2c3d4e5f6a7b/f00ba12/sqlx-core/src/pool.rs"),
+            "sqlx-5a1b2c3d4e5f6a7b/f00ba12/sqlx-core/src/pool.rs"
+        );
+        assert_eq!(source_path("src/console/mod.rs"), "src/console/mod.rs");
+        assert_eq!(
+            source_path("/srv/app/src/registry/main.rs"),
+            "/srv/app/src/registry/main.rs"
+        );
+    }
 
     #[test]
     fn any_error_converts_into_a_server_error_that_keeps_its_message_and_type() {

@@ -36,7 +36,7 @@ pub fn capture_locations() {
             if let Some(location) = info.location() {
                 let panicked = Panicked {
                     location: PanicLocation {
-                        file: location.file().to_owned(),
+                        file: crate::error::source_path(location.file()).to_owned(),
                         line: location.line(),
                         column: location.column(),
                     },
