@@ -427,7 +427,7 @@ impl Task {
                 .ok_or_else(|| format!("application command `{name}` isn't registered"))?;
             if matches!(
                 command.get_name(),
-                "schedule:run" | "schedule:work" | "schedule:list" | "schedule:clear-cache"
+                "schedule:run" | "schedule:work" | "schedule:list" | "schedule:clear-cache" | "schedule:interrupt"
             ) {
                 return Err("scheduler commands can't schedule themselves".to_owned());
             }

@@ -1862,7 +1862,7 @@ fn invalid_cron_definitions_fail_startup_with_the_task_name(#[case] expression: 
 
 #[test]
 fn invalid_times_and_process_options_fail_at_startup() {
-    let schedules: [fn(&mut laravel::schedule::Schedule); 8] = [
+    let schedules: [fn(&mut laravel::schedule::Schedule); 9] = [
         |schedule| {
             schedule.call(|| async {}).daily_at("25:00");
         },
@@ -1889,6 +1889,9 @@ fn invalid_times_and_process_options_fail_at_startup() {
         },
         |schedule| {
             schedule.command("schedule:clear-cache");
+        },
+        |schedule| {
+            schedule.command("schedule:interrupt");
         },
     ];
     for schedule in schedules {
