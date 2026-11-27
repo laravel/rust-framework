@@ -585,7 +585,7 @@ async fn named_forms_keep_each_form_on_a_page_to_its_own_errors() {
         "forms",
         &[(
             "resources/views/account.html",
-            r#"login:{{ error('email', form='login') }}|register:{{ error('email') }}|count:{{ errors | length }}"#,
+            r#"login:{{ error('email', form='login') }}|register:{{ error('email') }}|count:{{ errors | length }}|reply:{{ error('email', form='reply-7') }}"#,
         )],
     );
     let base = root.to_path_buf();
@@ -680,6 +680,28 @@ async fn named_forms_keep_each_form_on_a_page_to_its_own_errors() {
         .form([("email", "")])
         .await
         .assert_see("login:The email field is required.|register:|count:0");
+
+    for (path, email, form, message) in [
+        ("/login", "", "reply-7", "The email field is required."),
+        (
+            "/check",
+            "taylor@example.com",
+            "reply-7",
+            "These credentials do not match our records.",
+        ),
+        ("/check-redirect", "taylor@example.com", "reply-7", "Unknown."),
+        ("/check-default", "taylor@example.com", "default", "Taken."),
+    ] {
+        app.post(path)
+            .from("/account")
+            .form([("email", email), ("_form", "reply-7")])
+            .await
+            .assert_session_has("errors", json!({ form: { "email": [message] } }));
+    }
+    app.post("/fragment")
+        .form([("email", ""), ("_form", "reply-7")])
+        .await
+        .assert_see("login:|register:|count:0|reply:The email field is required.");
 }
 
 #[cfg(feature = "inertia")]

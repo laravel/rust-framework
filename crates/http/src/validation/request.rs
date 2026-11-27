@@ -2,6 +2,7 @@ use http::StatusCode;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
+use super::invalid_input::submitted_form;
 use super::messages::Message;
 use super::{InvalidInput, Rules, ValidatesRequest, Validation, ValidationError, typed};
 use crate::error::{Error, Result};
@@ -171,7 +172,7 @@ impl Request {
                     Ok(())
                 },
             )
-            .map_err(|errors| ValidationError::Invalid(errors.for_form(T::form())))?;
+            .map_err(|errors| ValidationError::Invalid(errors.for_form(submitted_form(input).unwrap_or(T::form()))))?;
             super::invalid_input::ValidatedForm::set(T::form());
 
             Ok(decoded

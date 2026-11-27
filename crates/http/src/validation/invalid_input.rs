@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::fmt;
 use std::sync::{Mutex, PoisonError};
 
@@ -6,7 +5,7 @@ use axum::response::{IntoResponse, Response};
 use http::StatusCode;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::context::Internals;
 use crate::error::Error;
@@ -92,8 +91,9 @@ impl InvalidInput {
 
     /// Names the form the errors belong to, for a page with several forms.
     ///
-    /// Views read a named form's errors with `error("email", form="login")`. JSON responses don't
-    /// include the form's name.
+    /// Views read a named form's errors with `error("email", form="login")`. An explicit name
+    /// takes precedence over the request's `_form` field and the validated type's name. JSON
+    /// responses don't include the form's name.
     ///
     /// ```
     /// use laravel::validation::InvalidInput;
@@ -117,10 +117,18 @@ impl InvalidInput {
         self.form.as_deref().unwrap_or("default")
     }
 
-    /// The form the errors belong to on the current request's page: the form they name, or else the
-    /// form of the type the request validated.
-    pub(crate) fn page_form(&self) -> &str {
-        self.form.as_deref().or_else(|| validated_form()).unwrap_or("default")
+    /// The explicit form, the form submitted with the request, or the validated type's form.
+    pub(crate) fn page_form(&self) -> String {
+        if let Some(form) = &self.form {
+            return form.clone();
+        }
+
+        let input = crate::context::Context::current().and_then(|context| context.request()?.form_input());
+        input
+            .as_deref()
+            .and_then(submitted_form)
+            .unwrap_or_else(|| validated_form().unwrap_or("default"))
+            .to_owned()
     }
 }
 
@@ -163,13 +171,15 @@ pub(crate) fn render(error: &Error, request: &Request, status: StatusCode) -> Op
 
     let input = crate::context::Context::current().and_then(|context| context.request()?.form_input());
     let input = input.as_deref().unwrap_or_else(|| request.all());
-    let errors = match input.get("_form").and_then(Value::as_str) {
-        Some(form) if !form.is_empty() => Cow::Owned(invalid.clone().for_form(form)),
-        _ => Cow::Borrowed(invalid),
-    };
-
-    let redirect = Redirect::back().with_errors(errors).with_input(input);
+    let redirect = Redirect::back().with_errors(invalid).with_input(input);
     Some(crate::http::IntoResponse::into_response(redirect).into_http())
+}
+
+pub(super) fn submitted_form(input: &Map<String, Value>) -> Option<&str> {
+    input
+        .get("_form")
+        .and_then(Value::as_str)
+        .filter(|form| !form.is_empty())
 }
 
 /// The form of the type that the current request validated last, such as `plan` for a handler that

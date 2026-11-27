@@ -140,7 +140,7 @@ pub struct StorePost {
 }
 ```
 
-Ordinary rules, such as `max_length` and `date`, skip a field that's missing, blank, or `null`. Add `required` when an empty value should fail.
+Ordinary rules, such as `max_length` and `date`, skip missing fields and blank strings. They skip `null` only on nullable fields, such as an `Option`. Add `required` when an empty value should fail.
 
 <a name="fields-a-request-may-leave-out"></a>
 ### Fields a request may leave out
@@ -633,7 +633,7 @@ To send the user somewhere other than back to the form, such as to their cart, r
 return Ok(Redirect::route(cart::show, ()).with_errors(errors));
 ```
 
-When the validated input type specifies a form name (such as `#[validate(form = "login")]` on a page with [several forms](#pages-with-several-forms)), any errors you add are automatically scoped to that form whether you return them directly or attach them to a redirect. To target a different form instead, call `errors.for_form("register")`.
+On a page with [several forms](#pages-with-several-forms), errors you add follow the same form name as validation errors. Laravel uses the submitted `_form` name if present, or the validated type's name, such as `login`. This applies whether you return the errors directly or attach them to a redirect or view. To override either name, call `errors.for_form("register")`.
 
 <a name="lenient-input"></a>
 ## Filters that ignore bad values
@@ -699,7 +699,7 @@ rules
     .field("status", [Rule::required(), Rule::one_of(["draft", "published"])])
 ```
 
-Most rules skip a field that's missing, blank, or `null`, so add `required` to a field that must have a value.
+Most rules skip missing fields and blank strings. Add `required` to a field that must have a value.
 
 <a name="text-and-choices"></a>
 ### Text and choices
@@ -1274,7 +1274,7 @@ pub struct StoreShipment {
 | `accepted_if("delivery", "ship")` | Accepted when `delivery` is `ship` |
 | `declined_if("delivery", "ship")` | Declined when `delivery` is `ship` |
 
-Each `required` and `prohibited` rule has `present` and `missing` forms too, which ask whether a field was submitted at all, rather than whether it's empty: `present_if`, `present_unless`, `present_with`, `present_with_all`, `missing_if`, `missing_unless`, `missing_with`, and `missing_with_all`.
+To check whether a field was submitted regardless of its value, use `present_if`, `present_unless`, `present_with`, `present_with_all`, `missing_if`, `missing_unless`, `missing_with`, or `missing_with_all`.
 
 The field a conditional rule names belongs to the same struct as the rule. So when a form sends a list of addresses, each address checks its own country. In this example, an address in the US must have a state, while an address in Canada doesn't need one:
 
@@ -1352,6 +1352,13 @@ pub struct Address {
 If the shipping address is missing its city, Laravel reports the error under `shipping.city`, so your form can show it next to the right input. The `billing` field is an `Option`, so a customer may leave out the billing address, such as to be billed at the shipping address. When the request does include a billing address, Laravel checks it with the same `Address` rules.
 
 Only `StoreOrder` needs to say who may submit the form, such as with `#[validate(anyone)]`. The `Address` struct doesn't, because Laravel only checks it as part of an order.
+
+When you accept an object as a map instead of a struct, use `allowed_keys` to reject unexpected keys, or `required_keys` to require particular keys. For example, you might allow a contact's name and email but require only the email:
+
+| Attribute | Passes when the object |
+| --- | --- |
+| `allowed_keys("name", "email")` | Has no keys other than `name` and `email` |
+| `required_keys("email")` | Has the `email` key, even if its value is `null` |
 
 <a name="validating-lists"></a>
 ## Validating lists
@@ -1545,7 +1552,7 @@ To let users replace your rule's message, give the rule a name. Then `messages(.
 slug: String,
 ```
 
-Like the built-in rules, a custom rule skips a field that's missing, blank, or `null`. To check those values too, return `true` from the rule's `implicit` method.
+Like most built-in rules, a custom rule skips missing fields, blank strings, and `null` on nullable fields. To check those values too, return `true` from the rule's `implicit` method.
 
 <a name="async-rules"></a>
 ### Asynchronous checks
