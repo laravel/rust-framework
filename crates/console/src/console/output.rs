@@ -149,6 +149,10 @@ pub trait ConsoleInternals: Sized {
     /// `text` in the muted tone when stderr shows colors, such as a duration after a message.
     fn muted(&self, text: &str) -> String;
 
+    /// Write a blank line to stderr, which `-q` suppresses as it does a message, such as to set a
+    /// message apart from a listing above it.
+    fn blank_stderr_line(&mut self);
+
     /// Render a borderless, padded listing table to stdout.
     fn listing(&mut self, headers: Vec<&str>, rows: impl IntoIterator<Item = Vec<Cell>>);
 
@@ -227,6 +231,10 @@ impl ConsoleInternals for Console {
 
     fn muted(&self, text: &str) -> String {
         Tone::Muted.paint(text, self.stderr_colors())
+    }
+
+    fn blank_stderr_line(&mut self) {
+        self.write_line(Stream::Stderr, "", Verbosity::Normal);
     }
 
     fn listing(&mut self, headers: Vec<&str>, rows: impl IntoIterator<Item = Vec<Cell>>) {

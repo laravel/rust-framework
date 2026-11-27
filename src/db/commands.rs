@@ -343,6 +343,9 @@ impl Status {
             }),
         );
         if let Some(squashed) = squashed {
+            // A blank line sets the count apart from the listing, which is a deliberate exception
+            // to keeping messages without blank lines around them.
+            console.blank_stderr_line();
             console.info(squashed);
         }
         Ok(())

@@ -169,7 +169,14 @@ async fn migrate_loads_the_dump_from_disk_into_a_new_database_then_runs_pending_
     status.assert_successful();
     assert_eq!(status_line(status.output(), AUDITS), format!("{AUDITS} 2 ran"));
     assert!(!status.output().contains(USERS));
-    status.assert_error_output_contains("2 migrations are squashed into the schema dump.");
+    // A blank line sets the count apart from the listing above it, and `-q` drops both.
+    assert_eq!(
+        status.error_output(),
+        "\n2 migrations are squashed into the schema dump.\n"
+    );
+    let quiet = app.command("migrate:status -q").await;
+    quiet.assert_successful();
+    assert_eq!((quiet.output(), quiet.error_output()), ("", ""));
 
     let fresh = app.command("migrate:fresh").await;
     fresh.assert_successful();
@@ -195,7 +202,10 @@ async fn an_embedded_dump_loads_into_an_in_memory_database_and_schema_only_skips
         status_line(status.output(), AUDITS),
         format!("{AUDITS} pending, out of order")
     );
-    status.assert_error_output_contains("2 migrations are squashed into the schema dump.");
+    assert_eq!(
+        status.error_output(),
+        "\n2 migrations are squashed into the schema dump.\n"
+    );
     Ok(())
 }
 
@@ -211,11 +221,8 @@ async fn status_with_only_squashed_migrations_says_how_many() -> laravel::Result
 
     let status = app.command("migrate:status").await;
     status.assert_successful();
-    assert_eq!(
-        status.error_output().trim(),
-        "1 migration is squashed into the schema dump."
-    );
-    assert!(!status.error_output().contains("No migrations found."));
+    // Without a listing, the count replaces `No migrations found.` with no blank line before it.
+    assert_eq!(status.error_output(), "1 migration is squashed into the schema dump.\n");
     Ok(())
 }
 
