@@ -12,9 +12,11 @@
 //! A wait reads value 1, and an inbox reads values 1, 2, 3, and so on. Reading doesn't remove a
 //! value, so a run that crashed after reading a value reads it again.
 //!
-//! A store must make four operations atomic. Every other operation is a plain write:
+//! A store must make four operations atomic, and fence every in-advance write with the [`Lease`]
+//! token that [`claim`](Store::claim) returned:
 //!
-//! - Of two [`claim`](Store::claim) calls for one run, only one gets the lease.
+//! - Of two [`claim`](Store::claim) calls for one run, only one gets the lease, with a distinct
+//!   [`Lease`] token.
 //! - Of two unfinished runs that claim one token, with [`create`](Store::create) or
 //!   [`wait`](Store::wait), only one owns it. The other gets the owner's ID.
 //! - Two [`resume`](Store::resume) calls for one token give their values different numbers.
@@ -24,6 +26,7 @@
 //! Register a store by name with [`Drivers::extend`](super::Drivers::extend).
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 
@@ -129,6 +132,8 @@ pub enum Waited {
     Waiting,
     /// Another unfinished run owns the token. The ID is that run's.
     Taken(RunId),
+    /// The caller no longer holds the run's lease, so the store changed nothing.
+    Lost,
 }
 
 /// What [`Store::resume`] did with a value.
@@ -367,12 +372,64 @@ pub struct Entry {
     pub finished_at: Option<Timestamp>,
 }
 
+/// Identifies one advance's lease on a workflow run.
+///
+/// [`Store::claim`] returns a `Lease` when a caller claims a run, and the store's in-advance write
+/// methods ([`record`](Store::record), [`wait`](Store::wait), [`stop_waiting`](Store::stop_waiting),
+/// [`set_attributes`](Store::set_attributes), [`renew`](Store::renew), and
+/// [`release`](Store::release)) carry it back so a stalled advance whose lease expired can't
+/// overwrite a newer advance's work.
+///
+/// Each [`claim`](Store::claim) must return a distinct token, such as a generated UUID via
+/// [`Lease::generate`] or an incrementing counter wrapped with [`Lease::new`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Lease(String);
+
+impl Lease {
+    /// Wrap a store-defined fencing token, such as a version counter or random ID.
+    #[must_use]
+    pub fn new(token: impl Into<String>) -> Self {
+        Self(token.into())
+    }
+
+    /// Generate a unique time-ordered UUID token for a new lease.
+    #[must_use]
+    pub fn generate() -> Self {
+        Self(crate::str::uuid7().to_string())
+    }
+
+    /// The token's text, as a store saves and compares it.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Lease {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<str> for Lease {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
 /// What [`Store::claim`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Claim {
     /// The caller holds the run's lease. The run's status is now [`Status::Running`].
-    Claimed(Box<RunRecord>, Vec<Entry>),
+    Claimed {
+        /// The claimed run record.
+        run: Box<RunRecord>,
+        /// The run's journal entries, in the order the run first reached them.
+        entries: Vec<Entry>,
+        /// The fencing token identifying this lease.
+        lease: Lease,
+    },
     /// Another caller holds the run's lease.
     Held,
     /// The run doesn't exist or has completed, failed, or been cancelled.
@@ -439,7 +496,9 @@ impl Filter {
 ///
 /// use laravel::time::Timestamp;
 /// use laravel::workflow::RunId;
-/// use laravel::workflow::store::{Claim, Created, Delivery, Entry, Filter, NewRun, Outcome, RunRecord, Store, Waited};
+/// use laravel::workflow::store::{
+///     Claim, Created, Delivery, Entry, Filter, Lease, NewRun, Outcome, RunRecord, Store, Waited,
+/// };
 ///
 /// pub struct DynamoStore {
 ///     pub table: String,
@@ -454,27 +513,30 @@ impl Filter {
 ///     }
 ///
 ///     async fn claim(&self, id: RunId, lease: Duration) -> laravel::Result<Claim> {
-///         // Take the run's lease if no one holds it, and return the run with its entries...
+///         // Take the run's lease with a fresh `Lease` token if no one holds it, and return the
+///         // run with its entries...
 ///         # let _ = (id, lease);
 ///         Ok(Claim::Ended)
 ///     }
 ///
-///     async fn record(&self, id: RunId, entry: Entry) -> laravel::Result<bool> {
-///         // Save the entry, in place of the run's entry of the same kind and name...
-///         # let _ = (id, entry);
+///     async fn record(&self, id: RunId, lease: &Lease, entry: Entry) -> laravel::Result<bool> {
+///         // Save the entry, in place of the run's entry of the same kind and name, while `lease`
+///         // is still held...
+///         # let _ = (id, lease, entry);
 ///         Ok(true)
 ///     }
 ///
-///     async fn wait(&self, id: RunId, token: &str, number: u32) -> laravel::Result<Waited> {
-///         // Claim the token unless another unfinished run owns it, note that the run waits for
-///         // its value with this number, and return the value if it has arrived...
-///         # let _ = (id, token, number);
+///     async fn wait(&self, id: RunId, lease: &Lease, token: &str, number: u32) -> laravel::Result<Waited> {
+///         // Claim the token while `lease` is held unless another unfinished run owns it, note
+///         // that the run waits for its value with this number, and return the value if it has
+///         // arrived...
+///         # let _ = (id, lease, token, number);
 ///         Ok(Waited::Waiting)
 ///     }
 ///
-///     async fn stop_waiting(&self, id: RunId, token: &str) -> laravel::Result<()> {
-///         # let _ = (id, token);
-///         Ok(())
+///     async fn stop_waiting(&self, id: RunId, lease: &Lease, token: &str) -> laravel::Result<bool> {
+///         # let _ = (id, lease, token);
+///         Ok(true)
 ///     }
 ///
 ///     async fn resume(&self, token: &str, value: String) -> laravel::Result<Delivery> {
@@ -488,20 +550,31 @@ impl Filter {
 ///         Ok(None)
 ///     }
 ///
-///     async fn set_attributes(&self, id: RunId, attributes: BTreeMap<String, String>) -> laravel::Result<()> {
-///         # let _ = (id, attributes);
-///         Ok(())
-///     }
-///
-///     async fn renew(&self, id: RunId, lease: Duration) -> laravel::Result<bool> {
-///         // Extend the lease...
-///         # let _ = (id, lease);
+///     async fn set_attributes(
+///         &self,
+///         id: RunId,
+///         lease: &Lease,
+///         attributes: BTreeMap<String, String>,
+///     ) -> laravel::Result<bool> {
+///         # let _ = (id, lease, attributes);
 ///         Ok(true)
 ///     }
 ///
-///     async fn release(&self, id: RunId, outcome: Outcome, now: Timestamp) -> laravel::Result<bool> {
-///         // Save how the advance ended, and give up the lease...
-///         # let _ = (id, outcome, now);
+///     async fn renew(&self, id: RunId, lease: &Lease, duration: Duration) -> laravel::Result<bool> {
+///         // Extend the lease while `lease` is still held...
+///         # let _ = (id, lease, duration);
+///         Ok(true)
+///     }
+///
+///     async fn release(
+///         &self,
+///         id: RunId,
+///         lease: &Lease,
+///         outcome: Outcome,
+///         now: Timestamp,
+///     ) -> laravel::Result<bool> {
+///         // Save how the advance ended and give up the lease while `lease` is still held...
+///         # let _ = (id, lease, outcome, now);
 ///         Ok(true)
 ///     }
 ///
@@ -552,8 +625,8 @@ pub trait Store: Send + Sync + 'static {
     /// [`Created::Taken`].
     fn create(&self, run: NewRun) -> impl Future<Output = Result<Created>> + Send;
 
-    /// Take the run's lease for `lease`, mark the run [`Status::Running`], and return it with its
-    /// entries.
+    /// Take the run's lease for `lease`, mark the run [`Status::Running`], mint a distinct
+    /// [`Lease`] fencing token, and return the run with its entries and lease.
     ///
     /// A lease that has run out counts as given up.
     ///
@@ -562,22 +635,28 @@ pub trait Store: Send + Sync + 'static {
 
     /// Save an entry, in place of the run's entry of the same kind and name.
     ///
-    /// Returns `false` if the run isn't [`Status::Running`], such as after a
-    /// [`cancel`](Self::cancel). The run then stops before its next step.
-    fn record(&self, id: RunId, entry: Entry) -> impl Future<Output = Result<bool>> + Send;
+    /// Returns `false`, and saves nothing, if the run isn't [`Status::Running`] or `lease` is no
+    /// longer the run's current lease, such as after a [`cancel`](Self::cancel) or another worker
+    /// claiming the run after the lease ran out. The advance then stops before its next step.
+    fn record(&self, id: RunId, lease: &Lease, entry: Entry) -> impl Future<Output = Result<bool>> + Send;
 
     /// Claim the token for the run, note that the run waits for its value numbered `number`, and
     /// return that value if it has arrived.
     ///
-    /// When another unfinished run owns the token, the store changes nothing and returns
-    /// [`Waited::Taken`]. Values are numbered from 1 in the order they arrived. A run that gets its
-    /// value no longer waits for the token, but still owns it. A run waits for one value of a
-    /// token at a time, so a later `wait` for the same token replaces the number it waits for.
-    fn wait(&self, id: RunId, token: &str, number: u32) -> impl Future<Output = Result<Waited>> + Send;
+    /// Returns [`Waited::Lost`], and changes nothing, if the run isn't [`Status::Running`] or
+    /// `lease` is no longer the run's current lease. When another unfinished run owns the token,
+    /// the store changes nothing and returns [`Waited::Taken`]. Values are numbered from 1 in the
+    /// order they arrived. A run that gets its value no longer waits for the token, but still owns
+    /// it. A run waits for one value of a token at a time, so a later `wait` for the same token
+    /// replaces the number it waits for.
+    fn wait(&self, id: RunId, lease: &Lease, token: &str, number: u32) -> impl Future<Output = Result<Waited>> + Send;
 
     /// Note that the run no longer waits for `token`, because its wait timed out. The run still
     /// owns the token.
-    fn stop_waiting(&self, id: RunId, token: &str) -> impl Future<Output = Result<()>> + Send;
+    ///
+    /// Returns `false`, and changes nothing, if the run isn't [`Status::Running`] or `lease` is no
+    /// longer the run's current lease.
+    fn stop_waiting(&self, id: RunId, lease: &Lease, token: &str) -> impl Future<Output = Result<bool>> + Send;
 
     /// Add `value` to the end of the list that the token's owner keeps for the token, numbered
     /// one past the last.
@@ -593,16 +672,21 @@ pub trait Store: Send + Sync + 'static {
     fn waiting(&self, token: &str) -> impl Future<Output = Result<Option<RunId>>> + Send;
 
     /// Replace the run's attributes.
+    ///
+    /// Returns `false`, and saves nothing, if the run isn't [`Status::Running`] or `lease` is no
+    /// longer the run's current lease.
     fn set_attributes(
         &self,
         id: RunId,
+        lease: &Lease,
         attributes: BTreeMap<String, String>,
-    ) -> impl Future<Output = Result<()>> + Send;
+    ) -> impl Future<Output = Result<bool>> + Send;
 
-    /// Extend the run's lease to `lease` from now, while an advance is still running.
+    /// Extend the run's lease to `duration` from now, while an advance is still running.
     ///
-    /// Returns `false` if the run isn't [`Status::Running`].
-    fn renew(&self, id: RunId, lease: Duration) -> impl Future<Output = Result<bool>> + Send;
+    /// Returns `false`, and changes nothing, if the run isn't [`Status::Running`] or `lease` is no
+    /// longer the run's current lease.
+    fn renew(&self, id: RunId, lease: &Lease, duration: Duration) -> impl Future<Output = Result<bool>> + Send;
 
     /// Save how an advance ended at `now` and give up the lease. [`RunRecord::end`] applies the
     /// outcome.
@@ -615,8 +699,15 @@ pub trait Store: Send + Sync + 'static {
     /// [`RunRecord::end`] applies it, and its entries lose their outputs and errors. The run
     /// loses its values even when it failed, because it can't be retried.
     ///
-    /// Returns `false`, and saves nothing, if the run isn't [`Status::Running`].
-    fn release(&self, id: RunId, outcome: Outcome, now: Timestamp) -> impl Future<Output = Result<bool>> + Send;
+    /// Returns `false`, and saves nothing, if the run isn't [`Status::Running`] or `lease` is no
+    /// longer the run's current lease.
+    fn release(
+        &self,
+        id: RunId,
+        lease: &Lease,
+        outcome: Outcome,
+        now: Timestamp,
+    ) -> impl Future<Output = Result<bool>> + Send;
 
     /// Return the run with this ID, or `None` if no run has it.
     fn find(&self, id: RunId) -> impl Future<Output = Result<Option<RunRecord>>> + Send;

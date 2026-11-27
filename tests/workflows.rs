@@ -1537,6 +1537,148 @@ mod database {
         the_database_store_keeps_runs(application(url).await).await;
     }
 
+    #[derive(Default)]
+    struct TakeoverGate {
+        attempts: std::sync::atomic::AtomicU32,
+        first_entered: tokio::sync::Notify,
+        first_continue: tokio::sync::Notify,
+        second_entered: tokio::sync::Notify,
+        second_continue: tokio::sync::Notify,
+    }
+
+    #[derive(laravel::queue::Queueable)]
+    struct FencedRun;
+
+    #[laravel::workflow::workflow(name = "fenced.run")]
+    impl FencedRun {
+        async fn handle(
+            self,
+            run: &laravel::workflow::Run,
+            gate: laravel::container::Inject<TakeoverGate>,
+        ) -> laravel::Result<String> {
+            let label = run
+                .step("work", async {
+                    let attempt = gate.attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    if attempt == 1 {
+                        gate.first_entered.notify_one();
+                        gate.first_continue.notified().await;
+                        Ok("stale".to_owned())
+                    } else {
+                        gate.second_entered.notify_one();
+                        gate.second_continue.notified().await;
+                        Ok("current".to_owned())
+                    }
+                })
+                .await?;
+            run.set_attribute("writer", label.clone());
+
+            Ok(label)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stale_advance_whose_lease_was_taken_over_cannot_overwrite_the_run() {
+        let directory = crate::support::TempDir::new("workflows-fenced");
+        let url = format!("sqlite://{}?mode=rwc", directory.join("workflows.sqlite").display());
+        let app = Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_env("WORKFLOW_STORE", "database")
+            .with_config(move |config, _| {
+                config.database.default = "primary".into();
+                config
+                    .database
+                    .connections
+                    .insert("primary".into(), DatabaseConnection::new(url));
+                config.queue.add_connection("database", DatabaseQueue::new());
+                config.queue.default = "database".into();
+            })
+            .with_services(|services| {
+                services.instance(TakeoverGate::default());
+            })
+            .create();
+        let gate = app.resolve::<TakeoverGate>().await;
+
+        let id = app
+            .scope(async || {
+                let connection = db::default_connection()?;
+                migrate(&connection).await?;
+                connection.query(create_table(connection.driver())).statement().await?;
+                connection
+                    .query(create_failed_table(connection.driver()))
+                    .statement()
+                    .await?;
+
+                FencedRun.start().await
+            })
+            .await
+            .unwrap();
+        let events = app.scope(async || laravel::event::fake()).await;
+
+        let first_worker = {
+            let app = app.clone();
+            tokio::spawn(async move {
+                app.command("queue:work --max-jobs=1 --stop-when-empty")
+                    .await
+                    .assert_successful();
+            })
+        };
+        gate.first_entered.notified().await;
+
+        // Simulate the first worker stalling past its lease, so recovery queues another advance...
+        app.scope(async || {
+            let expired = laravel::time::Timestamp::from_second(1_000_000_000).unwrap();
+            db::table("workflow_runs")
+                .filter(db::col("id").eq(id.to_string()))
+                .update(db::values! { leased_until: expired })
+                .await
+        })
+        .await
+        .unwrap();
+        app.command("workflow:recover").await.assert_successful();
+
+        let second_worker = {
+            let app = app.clone();
+            tokio::spawn(async move {
+                app.command("queue:work --max-jobs=1 --stop-when-empty")
+                    .await
+                    .assert_successful();
+            })
+        };
+        gate.second_entered.notified().await;
+
+        // Release the stale worker while the second worker still holds the run as Running...
+        gate.first_continue.notify_one();
+        first_worker.await.unwrap();
+
+        let during = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        assert_eq!(during.status(), workflow::Status::Running);
+        assert!(during.steps().is_empty(), "the stale worker must not record a step");
+        assert!(
+            during.attributes().is_empty(),
+            "the stale worker must not write attributes"
+        );
+
+        gate.second_continue.notify_one();
+        second_worker.await.unwrap();
+
+        let finished = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        assert_eq!(finished.status(), workflow::Status::Completed);
+        assert_eq!(finished.output::<String>().unwrap().as_deref(), Some("current"));
+        assert_eq!(finished.attributes().get("writer").map(String::as_str), Some("current"));
+        assert_eq!(finished.steps().len(), 1);
+        let step_output: Option<String> = app
+            .scope(async || {
+                db::table("workflow_steps")
+                    .filter(db::col("run_id").eq(id.to_string()) & db::col("name").eq("work"))
+                    .value("output")
+                    .await
+            })
+            .await
+            .unwrap();
+        assert_eq!(step_output.as_deref(), Some("\"current\""));
+        events.assert_dispatched_times::<super::RunCompleted>(1);
+    }
+
     #[tokio::test]
     #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
     async fn postgres_keeps_runs() {

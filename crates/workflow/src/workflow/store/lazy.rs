@@ -5,7 +5,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 
-use super::{Claim, Created, Delivery, Entry, Filter, NewRun, Outcome, RunRecord, Waited};
+use super::{Claim, Created, Delivery, Entry, Filter, Lease, NewRun, Outcome, RunRecord, Waited};
 use crate::Result;
 use crate::container::LazyDriver;
 use crate::workflow::ErasedStore;
@@ -22,16 +22,16 @@ impl ErasedStore for LazyStore {
         Box::pin(async move { self.get().await?.claim(id, lease).await })
     }
 
-    fn record(&self, id: RunId, entry: Entry) -> BoxFuture<'_, Result<bool>> {
-        Box::pin(async move { self.get().await?.record(id, entry).await })
+    fn record<'a>(&'a self, id: RunId, lease: &'a Lease, entry: Entry) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move { self.get().await?.record(id, lease, entry).await })
     }
 
-    fn wait<'a>(&'a self, id: RunId, token: &'a str, number: u32) -> BoxFuture<'a, Result<Waited>> {
-        Box::pin(async move { self.get().await?.wait(id, token, number).await })
+    fn wait<'a>(&'a self, id: RunId, lease: &'a Lease, token: &'a str, number: u32) -> BoxFuture<'a, Result<Waited>> {
+        Box::pin(async move { self.get().await?.wait(id, lease, token, number).await })
     }
 
-    fn stop_waiting<'a>(&'a self, id: RunId, token: &'a str) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move { self.get().await?.stop_waiting(id, token).await })
+    fn stop_waiting<'a>(&'a self, id: RunId, lease: &'a Lease, token: &'a str) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move { self.get().await?.stop_waiting(id, lease, token).await })
     }
 
     fn resume<'a>(&'a self, token: &'a str, value: String) -> BoxFuture<'a, Result<Delivery>> {
@@ -42,16 +42,27 @@ impl ErasedStore for LazyStore {
         Box::pin(async move { self.get().await?.waiting(token).await })
     }
 
-    fn set_attributes(&self, id: RunId, attributes: BTreeMap<String, String>) -> BoxFuture<'_, Result<()>> {
-        Box::pin(async move { self.get().await?.set_attributes(id, attributes).await })
+    fn set_attributes<'a>(
+        &'a self,
+        id: RunId,
+        lease: &'a Lease,
+        attributes: BTreeMap<String, String>,
+    ) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move { self.get().await?.set_attributes(id, lease, attributes).await })
     }
 
-    fn renew(&self, id: RunId, lease: Duration) -> BoxFuture<'_, Result<bool>> {
-        Box::pin(async move { self.get().await?.renew(id, lease).await })
+    fn renew<'a>(&'a self, id: RunId, lease: &'a Lease, duration: Duration) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move { self.get().await?.renew(id, lease, duration).await })
     }
 
-    fn release(&self, id: RunId, outcome: Outcome, now: Timestamp) -> BoxFuture<'_, Result<bool>> {
-        Box::pin(async move { self.get().await?.release(id, outcome, now).await })
+    fn release<'a>(
+        &'a self,
+        id: RunId,
+        lease: &'a Lease,
+        outcome: Outcome,
+        now: Timestamp,
+    ) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move { self.get().await?.release(id, lease, outcome, now).await })
     }
 
     fn find(&self, id: RunId) -> BoxFuture<'_, Result<Option<RunRecord>>> {

@@ -7,21 +7,32 @@ use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 
 use super::RunId;
-use super::store::{Claim, Created, Delivery, Entry, Filter, NewRun, Outcome, RunRecord, Store, Waited};
+use super::store::{Claim, Created, Delivery, Entry, Filter, Lease, NewRun, Outcome, RunRecord, Store, Waited};
 use crate::Result;
 
 /// A [`Store`] behind `dyn`, as the framework holds the application's store.
 pub trait ErasedStore: Send + Sync + 'static {
     fn create(&self, run: NewRun) -> BoxFuture<'_, Result<Created>>;
     fn claim(&self, id: RunId, lease: Duration) -> BoxFuture<'_, Result<Claim>>;
-    fn record(&self, id: RunId, entry: Entry) -> BoxFuture<'_, Result<bool>>;
-    fn wait<'a>(&'a self, id: RunId, token: &'a str, number: u32) -> BoxFuture<'a, Result<Waited>>;
-    fn stop_waiting<'a>(&'a self, id: RunId, token: &'a str) -> BoxFuture<'a, Result<()>>;
+    fn record<'a>(&'a self, id: RunId, lease: &'a Lease, entry: Entry) -> BoxFuture<'a, Result<bool>>;
+    fn wait<'a>(&'a self, id: RunId, lease: &'a Lease, token: &'a str, number: u32) -> BoxFuture<'a, Result<Waited>>;
+    fn stop_waiting<'a>(&'a self, id: RunId, lease: &'a Lease, token: &'a str) -> BoxFuture<'a, Result<bool>>;
     fn resume<'a>(&'a self, token: &'a str, value: String) -> BoxFuture<'a, Result<Delivery>>;
     fn waiting<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Result<Option<RunId>>>;
-    fn set_attributes(&self, id: RunId, attributes: BTreeMap<String, String>) -> BoxFuture<'_, Result<()>>;
-    fn renew(&self, id: RunId, lease: Duration) -> BoxFuture<'_, Result<bool>>;
-    fn release(&self, id: RunId, outcome: Outcome, now: Timestamp) -> BoxFuture<'_, Result<bool>>;
+    fn set_attributes<'a>(
+        &'a self,
+        id: RunId,
+        lease: &'a Lease,
+        attributes: BTreeMap<String, String>,
+    ) -> BoxFuture<'a, Result<bool>>;
+    fn renew<'a>(&'a self, id: RunId, lease: &'a Lease, duration: Duration) -> BoxFuture<'a, Result<bool>>;
+    fn release<'a>(
+        &'a self,
+        id: RunId,
+        lease: &'a Lease,
+        outcome: Outcome,
+        now: Timestamp,
+    ) -> BoxFuture<'a, Result<bool>>;
     fn find(&self, id: RunId) -> BoxFuture<'_, Result<Option<RunRecord>>>;
     fn entries(&self, id: RunId) -> BoxFuture<'_, Result<Vec<Entry>>>;
     fn list(&self, filter: Filter) -> BoxFuture<'_, Result<Vec<RunRecord>>>;
@@ -40,16 +51,16 @@ impl<S: Store> ErasedStore for S {
         Box::pin(Store::claim(self, id, lease))
     }
 
-    fn record(&self, id: RunId, entry: Entry) -> BoxFuture<'_, Result<bool>> {
-        Box::pin(Store::record(self, id, entry))
+    fn record<'a>(&'a self, id: RunId, lease: &'a Lease, entry: Entry) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(Store::record(self, id, lease, entry))
     }
 
-    fn wait<'a>(&'a self, id: RunId, token: &'a str, number: u32) -> BoxFuture<'a, Result<Waited>> {
-        Box::pin(Store::wait(self, id, token, number))
+    fn wait<'a>(&'a self, id: RunId, lease: &'a Lease, token: &'a str, number: u32) -> BoxFuture<'a, Result<Waited>> {
+        Box::pin(Store::wait(self, id, lease, token, number))
     }
 
-    fn stop_waiting<'a>(&'a self, id: RunId, token: &'a str) -> BoxFuture<'a, Result<()>> {
-        Box::pin(Store::stop_waiting(self, id, token))
+    fn stop_waiting<'a>(&'a self, id: RunId, lease: &'a Lease, token: &'a str) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(Store::stop_waiting(self, id, lease, token))
     }
 
     fn resume<'a>(&'a self, token: &'a str, value: String) -> BoxFuture<'a, Result<Delivery>> {
@@ -60,16 +71,27 @@ impl<S: Store> ErasedStore for S {
         Box::pin(Store::waiting(self, token))
     }
 
-    fn set_attributes(&self, id: RunId, attributes: BTreeMap<String, String>) -> BoxFuture<'_, Result<()>> {
-        Box::pin(Store::set_attributes(self, id, attributes))
+    fn set_attributes<'a>(
+        &'a self,
+        id: RunId,
+        lease: &'a Lease,
+        attributes: BTreeMap<String, String>,
+    ) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(Store::set_attributes(self, id, lease, attributes))
     }
 
-    fn renew(&self, id: RunId, lease: Duration) -> BoxFuture<'_, Result<bool>> {
-        Box::pin(Store::renew(self, id, lease))
+    fn renew<'a>(&'a self, id: RunId, lease: &'a Lease, duration: Duration) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(Store::renew(self, id, lease, duration))
     }
 
-    fn release(&self, id: RunId, outcome: Outcome, now: Timestamp) -> BoxFuture<'_, Result<bool>> {
-        Box::pin(Store::release(self, id, outcome, now))
+    fn release<'a>(
+        &'a self,
+        id: RunId,
+        lease: &'a Lease,
+        outcome: Outcome,
+        now: Timestamp,
+    ) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(Store::release(self, id, lease, outcome, now))
     }
 
     fn find(&self, id: RunId) -> BoxFuture<'_, Result<Option<RunRecord>>> {

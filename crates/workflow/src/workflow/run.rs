@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use tracing::Instrument;
 
 use super::ErasedStore;
-use super::store::{Entry, EntryStatus, Kind, Waited};
+use super::store::{Entry, EntryStatus, Kind, Lease, Waited};
 use super::{RunId, Token};
 use crate::errors::panic;
 use crate::time::Moment;
@@ -39,6 +39,7 @@ const INBOX_READS: u32 = 1000;
 /// ends, and a later advance continues from there.
 pub struct Run {
     id: RunId,
+    lease: Lease,
     started_at: Timestamp,
     store: Arc<dyn ErasedStore>,
     workflow: &'static str,
@@ -77,13 +78,15 @@ pub(super) enum Ending {
     Broken(Error),
     /// The store couldn't be read or written: the advance fails, and the queue retries it.
     Store(Error),
-    /// The run was cancelled while it was advancing.
-    Cancelled,
+    /// The advance lost its lease, because the run was cancelled or another worker claimed it.
+    Lost,
 }
 
 impl Run {
+    #[expect(clippy::too_many_arguments, reason = "internal constructor for one claimed advance")]
     pub(super) fn new(
         id: RunId,
+        lease: Lease,
         workflow: &'static str,
         started_at: Timestamp,
         store: Arc<dyn ErasedStore>,
@@ -98,6 +101,7 @@ impl Run {
 
         Self {
             id,
+            lease,
             started_at,
             store,
             workflow,
@@ -397,15 +401,15 @@ impl Run {
         Ok(state.journal.get(&(kind, name.to_owned())).cloned())
     }
 
-    /// Save an entry. Ends the advance when the store fails or the run was cancelled.
+    /// Save an entry. Ends the advance when the store fails or the advance lost its lease.
     async fn record(&self, entry: Entry) -> Result<()> {
         let key = (entry.kind, entry.name.clone());
-        match self.store.record(self.id, entry.clone()).await {
+        match self.store.record(self.id, &self.lease, entry.clone()).await {
             Ok(true) => {
                 self.state().journal.insert(key, entry);
                 Ok(())
             }
-            Ok(false) => Err(self.end(Ending::Cancelled)),
+            Ok(false) => Err(self.end(Ending::Lost)),
             Err(error) => Err(self.end(Ending::Store(error))),
         }
     }
@@ -423,7 +427,7 @@ impl Run {
     fn end(&self, ending: Ending) -> Error {
         let error = match &ending {
             Ending::Broken(error) | Ending::Store(error) => error.clone(),
-            Ending::Cancelled => crate::error::fail("the workflow run was cancelled"),
+            Ending::Lost => crate::error::fail("the workflow advance lost its lease"),
         };
         self.state().ending.get_or_insert(ending);
 
@@ -990,9 +994,10 @@ async fn wait<T>(wait: &Wait<'_, T>, timeout: Option<Duration>) -> Result<Option
         }
     };
     let token = token.as_str();
-    let value = match run.store.wait(run.id, token, *number).await {
+    let value = match run.store.wait(run.id, &run.lease, token, *number).await {
         Ok(Waited::Value(value)) => Some(value),
         Ok(Waited::Waiting) => None,
+        Ok(Waited::Lost) => return Err(run.end(Ending::Lost)),
         Ok(Waited::Taken(owner)) => {
             let error = crate::error::fail(format!(
                 "the workflow `{}` waits for the token `{token}`, which the unfinished run `{owner}` owns: \
@@ -1008,8 +1013,10 @@ async fn wait<T>(wait: &Wait<'_, T>, timeout: Option<Duration>) -> Result<Option
             drop(active);
             return run.suspend(wake_at, false).await;
         }
-        if let Err(error) = run.store.stop_waiting(run.id, token).await {
-            return Err(run.end(Ending::Store(error)));
+        match run.store.stop_waiting(run.id, &run.lease, token).await {
+            Ok(true) => {}
+            Ok(false) => return Err(run.end(Ending::Lost)),
+            Err(error) => return Err(run.end(Ending::Store(error))),
         }
     }
 

@@ -28,7 +28,8 @@ async fn the_database_store_keeps_the_contract() {
             "CREATE TABLE workflow_runs (id VARCHAR(36) PRIMARY KEY, workflow VARCHAR(255) NOT NULL, \
              input TEXT NOT NULL, context TEXT NOT NULL, connection VARCHAR(255) NOT NULL, \
              queue VARCHAR(255) NOT NULL, status VARCHAR(16) NOT NULL, output TEXT, error TEXT, \
-             wake_at TIMESTAMP(6), leased_until TIMESTAMP(6), created_at TIMESTAMP(6) NOT NULL, finished_at TIMESTAMP(6), \
+             wake_at TIMESTAMP(6), leased_until TIMESTAMP(6), lease_token VARCHAR(36), \
+             created_at TIMESTAMP(6) NOT NULL, finished_at TIMESTAMP(6), \
              unique_key VARCHAR(255) UNIQUE, purge_data BOOLEAN NOT NULL DEFAULT FALSE)",
             "CREATE TABLE workflow_steps (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id VARCHAR(36) NOT NULL, \
              kind VARCHAR(8) NOT NULL, name VARCHAR(255) NOT NULL, status VARCHAR(16) NOT NULL, \

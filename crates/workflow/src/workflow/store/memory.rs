@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 
-use super::{Claim, Created, Delivery, Entry, EntryStatus, Filter, NewRun, Outcome, RunRecord, Store, Waited};
+use super::{Claim, Created, Delivery, Entry, EntryStatus, Filter, Lease, NewRun, Outcome, RunRecord, Store, Waited};
 use crate::Result;
 use crate::workflow::{RunId, Status};
 
@@ -30,6 +30,8 @@ struct Kept {
     run: RunRecord,
     entries: Vec<Entry>,
     leased_until: Option<Instant>,
+    lease: Option<Lease>,
+    next_lease: u64,
     unique: Option<String>,
 }
 
@@ -40,8 +42,10 @@ impl Kept {
 }
 
 impl State {
-    fn running(&mut self, id: RunId) -> Option<&mut Kept> {
-        self.runs.get_mut(&id).filter(|kept| kept.run.status == Status::Running)
+    fn holding(&mut self, id: RunId, lease: &Lease) -> Option<&mut Kept> {
+        self.runs
+            .get_mut(&id)
+            .filter(|kept| kept.run.status == Status::Running && kept.lease.as_ref() == Some(lease))
     }
 
     /// The unfinished run that owns the token, other than `id`.
@@ -120,6 +124,8 @@ impl Store for MemoryStore {
             run: RunRecord::new(run),
             entries: Vec::new(),
             leased_until: None,
+            lease: None,
+            next_lease: 0,
         };
         state.runs.insert(kept.run.id, kept);
 
@@ -137,13 +143,20 @@ impl Store for MemoryStore {
 
         kept.run.status = Status::Running;
         kept.leased_until = Some(Instant::now() + lease);
+        kept.next_lease += 1;
+        let token = Lease::new(kept.next_lease.to_string());
+        kept.lease = Some(token.clone());
 
-        Ok(Claim::Claimed(Box::new(kept.run.clone()), kept.entries.clone()))
+        Ok(Claim::Claimed {
+            run: Box::new(kept.run.clone()),
+            entries: kept.entries.clone(),
+            lease: token,
+        })
     }
 
-    async fn record(&self, id: RunId, entry: Entry) -> Result<bool> {
+    async fn record(&self, id: RunId, lease: &Lease, entry: Entry) -> Result<bool> {
         let mut state = self.state();
-        let Some(kept) = state.running(id) else {
+        let Some(kept) = state.holding(id, lease) else {
             return Ok(false);
         };
 
@@ -159,8 +172,11 @@ impl Store for MemoryStore {
         Ok(true)
     }
 
-    async fn wait(&self, id: RunId, token: &str, number: u32) -> Result<Waited> {
+    async fn wait(&self, id: RunId, lease: &Lease, token: &str, number: u32) -> Result<Waited> {
         let mut state = self.state();
+        if state.holding(id, lease).is_none() {
+            return Ok(Waited::Lost);
+        }
         if let Some(owner) = state.other_owner(token, id) {
             return Ok(Waited::Taken(owner));
         }
@@ -176,12 +192,16 @@ impl Store for MemoryStore {
         Ok(value.map_or(Waited::Waiting, Waited::Value))
     }
 
-    async fn stop_waiting(&self, id: RunId, token: &str) -> Result<()> {
-        if let Some((_, waiting)) = self.state().owners.get_mut(token).filter(|(owner, _)| *owner == id) {
+    async fn stop_waiting(&self, id: RunId, lease: &Lease, token: &str) -> Result<bool> {
+        let mut state = self.state();
+        if state.holding(id, lease).is_none() {
+            return Ok(false);
+        }
+        if let Some((_, waiting)) = state.owners.get_mut(token).filter(|(owner, _)| *owner == id) {
             *waiting = None;
         }
 
-        Ok(())
+        Ok(true)
     }
 
     async fn resume(&self, token: &str, value: String) -> Result<Delivery> {
@@ -209,31 +229,34 @@ impl Store for MemoryStore {
             .map(|(owner, _)| *owner))
     }
 
-    async fn set_attributes(&self, id: RunId, attributes: BTreeMap<String, String>) -> Result<()> {
-        if let Some(kept) = self.state().runs.get_mut(&id) {
-            kept.run.attributes = attributes;
-        }
-
-        Ok(())
-    }
-
-    async fn renew(&self, id: RunId, lease: Duration) -> Result<bool> {
+    async fn set_attributes(&self, id: RunId, lease: &Lease, attributes: BTreeMap<String, String>) -> Result<bool> {
         let mut state = self.state();
-        let Some(kept) = state.running(id) else {
+        let Some(kept) = state.holding(id, lease) else {
             return Ok(false);
         };
-        kept.leased_until = Some(Instant::now() + lease);
+        kept.run.attributes = attributes;
 
         Ok(true)
     }
 
-    async fn release(&self, id: RunId, outcome: Outcome, now: Timestamp) -> Result<bool> {
+    async fn renew(&self, id: RunId, lease: &Lease, duration: Duration) -> Result<bool> {
         let mut state = self.state();
-        let Some(kept) = state.running(id) else {
+        let Some(kept) = state.holding(id, lease) else {
+            return Ok(false);
+        };
+        kept.leased_until = Some(Instant::now() + duration);
+
+        Ok(true)
+    }
+
+    async fn release(&self, id: RunId, lease: &Lease, outcome: Outcome, now: Timestamp) -> Result<bool> {
+        let mut state = self.state();
+        let Some(kept) = state.holding(id, lease) else {
             return Ok(false);
         };
         kept.run.end(outcome, now);
         kept.leased_until = None;
+        kept.lease = None;
         if kept.run.status.has_ended() {
             state.finish(id);
         }
@@ -274,6 +297,7 @@ impl Store for MemoryStore {
         };
         kept.run.cancel(reason, now);
         kept.leased_until = None;
+        kept.lease = None;
         state.finish(id);
 
         Ok(true)

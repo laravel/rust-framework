@@ -112,6 +112,7 @@ pub(crate) fn workflow() -> TokenStream {
                 table.text("error").nullable();
                 table.timestamp("wake_at").nullable();
                 table.timestamp("leased_until").nullable();
+                table.string("lease_token").length(36).nullable();
                 table.timestamp("created_at");
                 table.timestamp("finished_at").nullable();
                 table.string("unique_key").nullable().unique();

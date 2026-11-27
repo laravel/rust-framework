@@ -19,7 +19,7 @@ use super::ErasedStore;
 use super::events::{RunCancelled, RunCompleted, RunFailed};
 use super::registration::__Registration;
 use super::run::{Ending, Run};
-use super::store::{Claim, Outcome, RunRecord};
+use super::store::{Claim, Lease, Outcome, RunRecord};
 use super::{Manager, RunId};
 use crate::context::{Context, Internals};
 use crate::errors::panic;
@@ -53,8 +53,9 @@ pub enum Advanced {
     Completed,
     /// The run failed for good, with this error.
     Failed(Error),
-    /// The run was cancelled while it advanced.
-    Cancelled,
+    /// The advance lost its lease while advancing, because the run was cancelled or another
+    /// worker claimed it.
+    Lost,
 }
 
 /// Advance a run once.
@@ -67,8 +68,8 @@ pub enum Advanced {
 pub async fn advance(id: RunId, replacements: HashMap<String, String>) -> Result<Advanced> {
     let context = Context::expect("a workflow advance");
     let store = Manager::of(context.services()).store()?;
-    let (record, entries) = match store.claim(id, LEASE).await? {
-        Claim::Claimed(record, entries) => (*record, entries),
+    let (record, entries, lease) = match store.claim(id, LEASE).await? {
+        Claim::Claimed { run, entries, lease } => (*run, entries, lease),
         Claim::Held => return Ok(Advanced::Held),
         Claim::Ended => return Ok(Advanced::Ended),
     };
@@ -87,7 +88,7 @@ pub async fn advance(id: RunId, replacements: HashMap<String, String>) -> Result
         otel.status_code = tracing::field::Empty,
     );
     let advanced = advancing
-        .scope(advance_claimed(store, record, entries, replacements))
+        .scope(advance_claimed(store, record, entries, lease, replacements))
         .instrument(span.clone())
         .await;
     if let Err(error) | Ok(Advanced::Failed(error)) = &advanced {
@@ -101,23 +102,25 @@ async fn advance_claimed(
     store: Arc<dyn ErasedStore>,
     record: RunRecord,
     entries: Vec<super::store::Entry>,
+    lease: Lease,
     replacements: HashMap<String, String>,
 ) -> Result<Advanced> {
     let id = record.id;
     let registration = match __Registration::find(&record.workflow) {
         Ok(registration) => registration,
-        Err(error) => return fail(&*store, &record, None, error).await,
+        Err(error) => return fail(&*store, &record, &lease, None, error).await,
     };
     let input: Value = match serde_json::from_str(&record.input) {
         Ok(input) => input,
         Err(error) => {
             let error = crate::error::fail(format!("the run's input isn't JSON: {error}"));
-            return fail(&*store, &record, Some(registration), error).await;
+            return fail(&*store, &record, &lease, Some(registration), error).await;
         }
     };
 
     let run = Arc::new(Run::new(
         id,
+        lease.clone(),
         registration.name(),
         record.created_at,
         Arc::clone(&store),
@@ -127,35 +130,44 @@ async fn advance_claimed(
     ));
     let handle = match registration.advance(input, Arc::clone(&run)).await {
         Ok(handle) => handle,
-        Err(error) => return fail(&*store, &record, Some(registration), error).await,
+        Err(error) => return fail(&*store, &record, &lease, Some(registration), error).await,
     };
 
-    let driven = renewing(&*store, id, drive(&run, handle)).await;
+    let Some(driven) = renewing(&*store, id, &lease, drive(&run, handle)).await else {
+        return Ok(Advanced::Lost);
+    };
     let ending = run.state().ending.take();
     let now = now();
     let attributes = run.attributes();
-    if attributes != record.attributes
-        && !matches!(ending, Some(Ending::Store(_) | Ending::Cancelled))
-        && let Err(error) = store.set_attributes(id, attributes).await
-    {
-        let _ = store.release(id, Outcome::Waiting { wake_at: Some(now) }, now).await;
+    if attributes != record.attributes && !matches!(ending, Some(Ending::Store(_) | Ending::Lost)) {
+        match store.set_attributes(id, &lease, attributes).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(Advanced::Lost),
+            Err(error) => {
+                let _ = store
+                    .release(id, &lease, Outcome::Waiting { wake_at: Some(now) }, now)
+                    .await;
 
-        return Err(error);
+                return Err(error);
+            }
+        }
     }
     match (ending, driven) {
         (Some(Ending::Store(error)), _) => {
             // Give up the lease, so the queue's retry of this advance can take the run...
-            let _ = store.release(id, Outcome::Waiting { wake_at: Some(now) }, now).await;
+            let _ = store
+                .release(id, &lease, Outcome::Waiting { wake_at: Some(now) }, now)
+                .await;
 
             Err(error)
         }
-        (Some(Ending::Cancelled), _) => Ok(Advanced::Cancelled),
+        (Some(Ending::Lost), _) => Ok(Advanced::Lost),
         (Some(Ending::Broken(error)), _) | (None, Driven::Returned(Err(error))) => {
-            fail(&*store, &record, Some(registration), error).await
+            fail(&*store, &record, &lease, Some(registration), error).await
         }
         (None, Driven::Returned(Ok(output))) => {
-            if !store.release(id, Outcome::Completed { output }, now).await? {
-                return Ok(Advanced::Cancelled);
+            if !store.release(id, &lease, Outcome::Completed { output }, now).await? {
+                return Ok(Advanced::Lost);
             }
             emit(RunCompleted {
                 run_id: id,
@@ -166,8 +178,8 @@ async fn advance_claimed(
             Ok(Advanced::Completed)
         }
         (None, Driven::Suspended(wake_at)) => {
-            if !store.release(id, Outcome::Waiting { wake_at }, now).await? {
-                return Ok(Advanced::Cancelled);
+            if !store.release(id, &lease, Outcome::Waiting { wake_at }, now).await? {
+                return Ok(Advanced::Lost);
             }
             // A wake-up is already queued when an earlier advance suspended until the same time...
             let queued = record.wake_at == wake_at && record.wake_at.is_some_and(|previous| previous > now);
@@ -190,7 +202,7 @@ async fn advance_claimed(
                 record.workflow
             ));
 
-            fail(&*store, &record, Some(registration), error).await
+            fail(&*store, &record, &lease, Some(registration), error).await
         }
     }
 }
@@ -199,15 +211,16 @@ async fn advance_claimed(
 async fn fail(
     store: &dyn ErasedStore,
     record: &RunRecord,
+    lease: &Lease,
     registration: Option<&__Registration>,
     error: Error,
 ) -> Result<Advanced> {
     let message = format!("{error:#}");
     if !store
-        .release(record.id, Outcome::Failed { error: message }, now())
+        .release(record.id, lease, Outcome::Failed { error: message }, now())
         .await?
     {
-        return Ok(Advanced::Cancelled);
+        return Ok(Advanced::Lost);
     }
 
     let context = Context::expect("a workflow advance");
@@ -251,17 +264,19 @@ async fn emit<E: Send + Sync + 'static>(event: E) {
     }
 }
 
-/// Run `future`, renewing the run's lease until it finishes.
-async fn renewing<F: Future>(store: &dyn ErasedStore, id: RunId, future: F) -> F::Output {
+/// Run `future`, renewing the run's lease until it finishes or the lease is lost.
+async fn renewing<F: Future>(store: &dyn ErasedStore, id: RunId, lease: &Lease, future: F) -> Option<F::Output> {
     let mut future = pin!(future);
     let period = LEASE / 3;
     let mut renewals = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
     loop {
         tokio::select! {
-            output = &mut future => return output,
+            output = &mut future => return Some(output),
             _ = renewals.tick() => {
-                if let Err(error) = store.renew(id, LEASE).await {
-                    Context::expect("a workflow advance").report(error);
+                match store.renew(id, lease, LEASE).await {
+                    Ok(true) => {}
+                    Ok(false) => return None,
+                    Err(error) => Context::expect("a workflow advance").report(error),
                 }
             }
         }
