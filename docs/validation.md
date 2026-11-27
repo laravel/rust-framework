@@ -633,7 +633,7 @@ To send the user somewhere other than back to the form, such as to their cart, r
 return Ok(Redirect::route(cart::show, ()).with_errors(errors));
 ```
 
-On a page with [several forms](#pages-with-several-forms), errors you add follow the same form name as validation errors. Laravel uses the submitted `_form` name if present, or the validated type's name, such as `login`. This applies whether you return the errors directly or attach them to a redirect or view. To override either name, call `errors.for_form("register")`.
+On a page with [several forms](#pages-with-several-forms), errors you add are automatically scoped to the same form as validation errors. Laravel uses the submitted `_form` name when present, or falls back to the type's `#[validate(form = "...")]` name. This applies whether you return the errors directly or attach them to a redirect or view. To target a different form instead, call `errors.for_form("register")`.
 
 <a name="lenient-input"></a>
 ## Filters that ignore bad values
