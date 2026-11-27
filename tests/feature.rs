@@ -598,6 +598,52 @@ async fn loading_fills_the_memo_so_later_checks_skip_the_store() -> laravel::Res
 }
 
 #[tokio::test]
+async fn loading_respects_fakes_before_hooks_and_duplicate_scopes() -> laravel::Result<()> {
+    let store = SharedStore::default();
+    let registered = store.clone();
+    let app = configure()
+        .with_env("FEATURE_STORE", "shared")
+        .with_services(move |app| {
+            app.features().extend("shared", move |_app| {
+                let store = registered.clone();
+                async move { Ok(store) }
+            });
+        })
+        .create();
+    let members = [Member { id: 1 }, Member { id: 1 }, Member { id: 2 }];
+
+    // Duplicate scopes resolve once each, whether unstored or already stored...
+    app.scope(async || feature::load(new_api, &members).await).await?;
+    assert_eq!(resolutions(&app).await, 2, "duplicate scopes resolve once");
+    app.scope(async || feature::load(new_api, &members).await).await?;
+    assert_eq!(resolutions(&app).await, 2, "stored duplicate scopes don't re-resolve");
+
+    // `before` hooks that decide the value skip the store...
+    app.scope(async || {
+        laravel::context::add("checkout-paused", true);
+        feature::load(new_checkout, &members).await
+    })
+    .await?;
+    assert_eq!(store.value("new_checkout", 1), None, "before hook skipped the store");
+    assert_eq!(store.value("new_checkout", 2), None, "before hook skipped the store");
+
+    // Fakes skip both the store and the feature's resolver...
+    let fresh = [Member { id: 10 }, Member { id: 11 }];
+    app.scope(async || {
+        feature::fake(purchase_button, Some(ButtonColor::TartOrange));
+        feature::load(purchase_button, &fresh).await?;
+        feature::fake_using(purchase_button, |_| None);
+        feature::load(purchase_button, &fresh).await
+    })
+    .await?;
+    assert_eq!(resolutions(&app).await, 2, "fakes don't run the resolver");
+    assert_eq!(store.value("purchase-button", 10), None, "fakes don't write the store");
+    assert_eq!(store.value("purchase-button", 11), None, "fakes don't write the store");
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn all_lists_the_features_of_one_scope_type_by_stored_name() -> laravel::Result<()> {
     let app = app();
 
@@ -836,6 +882,48 @@ async fn closure_fakes_give_scopes_their_own_values() -> laravel::Result<()> {
     assert_eq!(resolutions(&app).await, 0);
 
     Ok(())
+}
+
+#[test]
+fn replacing_a_fake_closure_drops_the_earlier_one_outside_the_lock() {
+    struct ReentrantDrop;
+
+    impl Drop for ReentrantDrop {
+        fn drop(&mut self) {
+            // Re-entering `Fakes` from `Drop` deadlocks if `insert` still holds its lock...
+            feature::fake(maintenance_banner, false);
+        }
+    }
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let app = app();
+            app.scope(async || {
+                let guard = ReentrantDrop;
+                feature::fake_using(new_api, move |member| {
+                    let _ = &guard;
+                    member.id == 1
+                });
+                feature::fake(new_api, true);
+            })
+            .await;
+            assert!(
+                !app.scope(async || feature::active(maintenance_banner).await)
+                    .await
+                    .unwrap()
+            );
+        });
+        let _ = done_tx.send(());
+    });
+
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("replacing a fake closure must not deadlock when dropping the earlier closure");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

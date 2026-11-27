@@ -2,8 +2,8 @@
 
 use std::any::Any;
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -28,12 +28,6 @@ impl Memos {
 
     fn get(&self, feature: &str, scope: &ScopeKey) -> Option<Json> {
         self.values().get(feature)?.get(scope).cloned()
-    }
-
-    fn has(&self, feature: &str, scope: &ScopeKey) -> bool {
-        self.values()
-            .get(feature)
-            .is_some_and(|scopes| scopes.contains_key(scope))
     }
 
     /// Keep the value unless the context already has one, and return the one it had.
@@ -88,10 +82,12 @@ impl fmt::Debug for Fake {
 
 impl Fakes {
     pub(super) fn insert(&self, feature: &'static str, fake: Fake) {
-        self.0
+        let earlier = self
+            .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(feature, fake);
+        drop(earlier);
     }
 
     fn get(&self, feature: &'static str) -> Option<Fake> {
@@ -202,11 +198,15 @@ pub(super) async fn values<'s>(
 /// Store and resolve the feature's values for every scope this context hasn't checked yet.
 pub(super) async fn load<'s, F: Feature>(scopes: impl IntoIterator<Item = &'s F::Scope>) -> Result<()> {
     let context = Context::expect("laravel::feature::load()");
-    let missing: Vec<(&F::Scope, ScopeKey)> = scopes
-        .into_iter()
-        .map(|scope| (scope, scope.feature_key()))
-        .filter(|(_, key)| !context.local::<crate::feature::Memos>().has(F::NAME, key))
-        .collect();
+    let mut seen = HashSet::new();
+    let mut missing = Vec::new();
+    for scope in scopes {
+        if let Lookup::Missing(key) = lookup::<F>(&context, Some(scope))
+            && seen.insert(key.clone())
+        {
+            missing.push((scope, key));
+        }
+    }
     if missing.is_empty() {
         return Ok(());
     }
