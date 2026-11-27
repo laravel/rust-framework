@@ -74,7 +74,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
 
     let is_reload_stream = kernel.app.config.app.debug && method == Method::GET && path == crate::view::reload::PATH;
 
-    let (normalized_method, original_method) = super::telemetry::http_method(method.as_str());
+    let otel_method = super::telemetry::http_method(method.as_str());
     let span = if is_reload_stream {
         tracing::Span::none()
     } else {
@@ -85,11 +85,11 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
             method = %method,
             path = %path,
             route = tracing::field::Empty,
-            otel.name = normalized_method,
+            otel.name = otel_method.name,
             otel.kind = "server",
             otel.status_code = tracing::field::Empty,
-            http.request.method = normalized_method,
-            http.request.method_original = original_method,
+            http.request.method = otel_method.attribute,
+            http.request.method_original = otel_method.original,
             http.route = tracing::field::Empty,
             http.response.status_code = tracing::field::Empty,
             url.path = %path,
@@ -101,7 +101,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
             span.record("route", path.as_str());
             span.record("http.route", path.as_str());
             #[cfg(feature = "opentelemetry")]
-            super::telemetry::rename(&span, format!("{normalized_method} {path}"));
+            super::telemetry::rename(&span, format!("{} {path}", otel_method.name));
         }
         request
             .extensions_mut()

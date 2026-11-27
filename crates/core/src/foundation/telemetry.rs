@@ -5,22 +5,41 @@
 #[derive(Clone, Debug)]
 pub struct RequestSpan(pub tracing::Span);
 
-/// Normalize an HTTP method for OpenTelemetry's `http.request.method` attribute and span name.
-///
-/// Standard HTTP methods return `(method, None)`. Unknown or custom methods return
-/// `("_OTHER", Some(raw))` so callers can also record `http.request.method_original`.
-pub fn http_method(raw: &str) -> (&'static str, Option<&str>) {
-    match raw {
-        "GET" => ("GET", None),
-        "HEAD" => ("HEAD", None),
-        "POST" => ("POST", None),
-        "PUT" => ("PUT", None),
-        "PATCH" => ("PATCH", None),
-        "DELETE" => ("DELETE", None),
-        "OPTIONS" => ("OPTIONS", None),
-        "CONNECT" => ("CONNECT", None),
-        "TRACE" => ("TRACE", None),
-        other => ("_OTHER", (!other.is_empty()).then_some(other)),
+/// An HTTP method as OpenTelemetry's semantic conventions record it.
+#[derive(Debug)]
+pub struct HttpMethod<'a> {
+    /// `http.request.method`: the method, or `_OTHER` for a non-standard one.
+    pub attribute: &'static str,
+    /// `http.request.method_original`: a non-standard method as the request sent it.
+    pub original: Option<&'a str>,
+    /// The method in the span's name: the method, or `HTTP` for a non-standard one.
+    pub name: &'static str,
+}
+
+pub fn http_method(raw: &str) -> HttpMethod<'_> {
+    let standard = match raw {
+        "GET" => "GET",
+        "HEAD" => "HEAD",
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "PATCH" => "PATCH",
+        "DELETE" => "DELETE",
+        "OPTIONS" => "OPTIONS",
+        "CONNECT" => "CONNECT",
+        "TRACE" => "TRACE",
+        other => {
+            return HttpMethod {
+                attribute: "_OTHER",
+                original: Some(other),
+                name: "HTTP",
+            };
+        }
+    };
+
+    HttpMethod {
+        attribute: standard,
+        original: None,
+        name: standard,
     }
 }
 

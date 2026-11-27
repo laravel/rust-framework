@@ -13,6 +13,7 @@ use laravel::http::client;
 use laravel::queue::Queueable;
 use laravel::queue::{Driver, Job, Reservation, ReservedJob};
 use laravel::routing::Router;
+use laravel::stream::StreamExt;
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 use opentelemetry::trace::{SpanId, SpanKind, TraceId};
 use opentelemetry::{Value, trace::Status};
@@ -171,11 +172,21 @@ async fn charge() -> laravel::Result<String> {
         .send(laravel::mail::Message::new().subject("Receipt").text("Paid"))
         .await?;
     laravel::sms::to("+15555550199").send("Order paid").await?;
-    let http = client::fake();
+    let feed = slow_feed();
+    let mut chunks = client::get(format!("http://{feed}/feed")).stream().await?.chunks();
+    while let Some(chunk) = chunks.next().await {
+        chunk?;
+    }
+    let http = client::fake().with("flaky.test/*", client::sequence().push(503).push(503).push(200));
     client::post("https://payments.test/charges?token=secret").await?;
-    let _ = client::get("https://flaky.test/charge")
-        .retry(2, Duration::from_millis(1))
-        .await;
+    client::get("https://flaky.test/charge")
+        .retry(3, Duration::from_millis(1))
+        .await?;
+    client::request(
+        laravel::http::Method::from_bytes(b"PURGE").unwrap(),
+        "https://cdn.test/orders/7",
+    )
+    .await?;
     laravel::task::background(async { Ok(()) })?;
 
     let sent = &http.sent()[0];
@@ -185,6 +196,32 @@ async fn charge() -> laravel::Result<String> {
         sent.header("tracestate").unwrap_or_default()
     ))
 }
+
+/// A server whose response body arrives `FEED_DELAY` after its headers, to read as a stream.
+fn slow_feed() -> std::net::SocketAddr {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut byte = [0];
+        while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() == 1 {
+            request.push(byte[0]);
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n")
+            .unwrap();
+        stream.flush().unwrap();
+        std::thread::sleep(FEED_DELAY);
+        stream.write_all(b"5\r\nhello\r\n0\r\n\r\n").unwrap();
+    });
+
+    address
+}
+
+const FEED_DELAY: Duration = Duration::from_millis(300);
 
 const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const CALLER: &str = "00f067aa0ba902b7";
@@ -256,6 +293,9 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         .await;
     response.assert_ok();
     app.get("/up").await.assert_ok();
+    app.request(laravel::http::Method::from_bytes(b"PURGE").unwrap(), "/orders/7/charge")
+        .await
+        .assert_status(405);
     let _ = app.tick("flush-metrics").await;
     app.command("report").await.assert_successful();
     app.command("schedule:run").await.assert_exit_code(1);
@@ -393,6 +433,52 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         );
     }
 
+    let streamed = spans
+        .iter()
+        .find(|span| {
+            attributes_of(span)
+                .get("url.full")
+                .is_some_and(|url| url.as_str().ends_with("/feed"))
+        })
+        .expect("the streamed request's span");
+    let open = streamed.end_time.duration_since(streamed.start_time).unwrap();
+    assert!(
+        open >= FEED_DELAY,
+        "a streamed request's span lasts until its body is read, not {open:?}"
+    );
+
+    let retried = spans
+        .iter()
+        .find(|span| attributes_of(span).get("url.full") == Some(&Value::from("https://flaky.test/charge")))
+        .expect("the retried request's span");
+    let resends: Vec<_> = retried
+        .attributes
+        .iter()
+        .filter(|attribute| attribute.key.as_str() == "http.request.resend_count")
+        .map(|attribute| attribute.value.clone())
+        .collect();
+    assert_eq!(
+        resends,
+        [Value::I64(2)],
+        "a retried request records its resend count once"
+    );
+
+    let purge = find(&spans, "HTTP");
+    assert_eq!(purge.span_kind, SpanKind::Client);
+    assert_eq!(attributes_of(purge)["http.request.method"], Value::from("_OTHER"));
+    assert_eq!(
+        attributes_of(purge)["http.request.method_original"],
+        Value::from("PURGE")
+    );
+    let unknown = spans
+        .iter()
+        .find(|span| span.name == "HTTP" && span.span_kind == SpanKind::Server)
+        .expect("the PURGE request's span is named `HTTP`");
+    assert_eq!(
+        attributes_of(unknown)["http.request.method_original"],
+        Value::from("PURGE")
+    );
+
     let outgoing = find(&spans, "POST");
     assert_eq!(outgoing.span_kind, SpanKind::Client);
     assert_eq!(outgoing.parent_span_id, request.span_context.span_id());
@@ -435,7 +521,7 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
             span.span_context.trace_id() != request.span_context.trace_id()
                 && !matches!(
                     span.name.as_ref(),
-                    "report" | "schedule:run" | "cleanup" | "GET /up" | "flush-metrics"
+                    "report" | "schedule:run" | "cleanup" | "GET /up" | "flush-metrics" | "HTTP"
                 )
         })
         .map(|span| &span.name)

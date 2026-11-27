@@ -280,18 +280,18 @@ impl Client {
         )]
         let mut request = self.prepare(pending, &context.config().app.base_path, streaming)?;
         let (method, url) = (&request.head.method, &request.head.url);
-        let (normalized_method, original_method) = crate::foundation::telemetry::http_method(method.as_str());
+        let otel_method = crate::foundation::telemetry::http_method(method.as_str());
         let span = tracing::info_span!(
             target: "laravel::http::client",
             "http_client",
             method = %method,
             url = %redact(url),
             status = tracing::field::Empty,
-            otel.name = normalized_method,
+            otel.name = otel_method.name,
             otel.kind = "client",
             otel.status_code = tracing::field::Empty,
-            http.request.method = normalized_method,
-            http.request.method_original = original_method,
+            http.request.method = otel_method.attribute,
+            http.request.method_original = otel_method.original,
             http.response.status_code = tracing::field::Empty,
             http.request.resend_count = tracing::field::Empty,
             url.full = %redact(url),

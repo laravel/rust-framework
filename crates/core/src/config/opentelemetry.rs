@@ -7,8 +7,8 @@
 //!
 //! | Span | Name | Attributes |
 //! | --- | --- | --- |
-//! | Each request | The method and route, or the method alone when no route matches | `http.request.method`, `http.request.method_original` for non-standard methods, `http.route`, `url.path`, `url.scheme`, and `http.response.status_code`. A `5xx` response marks the span as failed |
-//! | Each outgoing request, including its retries | The method | `http.request.method`, `http.request.method_original` for non-standard methods, `http.request.resend_count` on retries, `url.full` without its query or credentials, `server.address`, `server.port`, and `http.response.status_code`. A `4xx` or `5xx` response, or no response, marks the span as failed |
+//! | Each request | The method and route, or the method alone when no route matches. A non-standard method, such as `PURGE`, is named `HTTP` | `http.request.method`, `http.request.method_original` for non-standard methods, `http.route`, `url.path`, `url.scheme`, and `http.response.status_code`. A `5xx` response marks the span as failed |
+//! | Each outgoing request, including its retries | The method, or `HTTP` for a non-standard method | `http.request.method`, `http.request.method_original` for non-standard methods, `http.request.resend_count` on retries, `url.full` without its query or credentials, `server.address`, `server.port`, and `http.response.status_code`. A `4xx` or `5xx` response, or no response, marks the span as failed |
 //! | Each console command, except long-running ones such as `serve`, `schedule:work`, and `queue:work` | The command's name | `process.exit.code`. A nonzero exit code marks the span as failed |
 //! | Each attempt of a queued job | The job's name | `messaging.system`, `messaging.operation.type`, `messaging.destination.name` for the queue, and `messaging.message.id` for the job's ID. `messaging.system` is `aws_sqs` on SQS and Laravel Cloud, and the connection's driver otherwise. A failed attempt marks the span as failed |
 //! | Each scheduled task | The task's description | A failed task marks the span as failed |

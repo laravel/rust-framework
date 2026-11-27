@@ -83,7 +83,7 @@ Laravel names each span and attaches attributes following OpenTelemetry's semant
 
 | Span | Name |
 | --- | --- |
-| Each HTTP request | The method and route, such as `GET /users/{user}` |
+| Each HTTP request | The method and route, such as `GET /users/{user}`, with `HTTP` in place of a non-standard method such as `PURGE` |
 | Each [console command](console.md), except [long-running commands](console.md#long-running-commands) | The command's name, such as `reports:generate` |
 | Each attempt of a [queued job](queues.md) | The job's name |
 | Each [scheduled task](scheduling.md) | The task's description |
@@ -91,7 +91,7 @@ Laravel names each span and attaches attributes following OpenTelemetry's semant
 | Each [background task](tasks.md#background-work) started with `task::background` | `background` |
 | Each advance of a [workflow run](workflows.md#events) | `workflow` and the workflow's name, such as `workflow users.onboard` |
 | Each attempt of a [workflow step](workflows.md#steps) | `step` and the step's name, such as `step charge card` |
-| Each [outgoing HTTP request](http-client.md) | The HTTP method, such as `GET` |
+| Each [outgoing HTTP request](http-client.md) | The HTTP method, such as `GET`, or `HTTP` for a non-standard method |
 | Each [database](database.md) query | The SQL operation and table, such as `SELECT orders`, or the operation alone when no table applies |
 | Each [cache](cache.md) operation | The operation name, such as `cache.get` |
 | Each [Redis](redis.md) command or pipeline | The command name, such as `GET`, or `PIPELINE` |

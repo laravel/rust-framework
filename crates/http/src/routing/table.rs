@@ -766,7 +766,7 @@ async fn with_current_route(
     span.record("http.route", route.uri.as_str());
     #[cfg(feature = "opentelemetry")]
     {
-        let (method, _) = crate::foundation::telemetry::http_method(parts.method.as_str());
+        let method = crate::foundation::telemetry::http_method(parts.method.as_str()).name;
         crate::foundation::telemetry::rename(&span, format!("{method} {}", route.uri));
     }
     // Before the route's middleware run, so pages and errors they render see the route's metadata...
