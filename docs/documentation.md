@@ -30,7 +30,6 @@
     - [Head Metadata](head.md)
 - ## Digging Deeper
     - [Broadcasting](broadcasting.md)
-    - [Reverb](reverb.md)
     - [Cache](cache.md)
     - [Concurrency and Tasks](tasks.md)
     - [Console](console.md)
@@ -43,6 +42,7 @@
     - [Queues](queues.md)
     - [Rate Limiting](rate-limiting.md)
     - [Task Scheduling](scheduling.md)
+    - [WebSockets](websockets.md)
     - [Workflows](workflows.md)
 - ## Database
     - [Getting Started](database.md)
