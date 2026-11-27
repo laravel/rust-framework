@@ -332,7 +332,9 @@ pub async fn update() -> Redirect {
 }
 ```
 
-The flashed value is available only for the next request. A view may read it with [`session("status")`](templates.md#session-data), and an Inertia page receives it in its [flash data](inertia.md#flash-data). Because flash data is stored in the session, `with` only works on routes in the `web` middleware group.
+The flashed value is available only for the next request. A view may read it with [`session("status")`](templates.md#session-data). Because `with` stores the value in the session, it only works on routes in the `web` middleware group.
+
+When redirecting from an Inertia handler, use [`inertia::flash`](inertia.md#flash-data) so the destination page receives the message in its `flash` field. An Inertia page can read a value from `Redirect::with` only if you pass it as a prop, for example by [sharing a session key](inertia.md#expired-pages).
 
 <a name="redirecting-to-the-intended-page"></a>
 ### Redirecting to the intended page

@@ -596,17 +596,18 @@ pub async fn update(inertia: Inertia) -> HttpResponse {
 }
 ```
 
-On the frontend, read flashed values from `usePage().flash`:
+In your React layout, read flashed values from `usePage().flash`. Inertia types flash values as `unknown` by default, so check that `toast` is a string before rendering it:
 
 ```tsx
-import { usePage } from "@inertiajs/react";
+import { usePage } from '@inertiajs/react';
+import type { ReactNode } from 'react';
 
-export default function Layout({ children }: { children: React.ReactNode }) {
-    const { flash } = usePage();
+export default function Layout({ children }: { children: ReactNode }) {
+    const { toast } = usePage().flash;
 
     return (
         <main>
-            {flash.toast && <div className="toast">{flash.toast}</div>}
+            {typeof toast === 'string' && <div role="status">{toast}</div>}
             {children}
         </main>
     );
@@ -867,7 +868,7 @@ Keep both the `X-Inertia` header check and the `303` status code:
 - Checking `X-Inertia` limits the redirect to Inertia visits so JSON clients still receive a `419` JSON response and cross-site form submissions still receive an error page.
 - Returning `303` instructs the browser to follow the redirect with a `GET` request. Because `HandleInertiaRequests` hasn't run yet, Laravel hasn't converted `302` to `303` for `PUT`, `PATCH`, or `DELETE` requests, and a `302` would repeat the original request method.
 
-Notice that the redirect uses [session flash data](session.md#flash-data) (`with`) rather than `inertia::flash`, because `HandleInertiaRequests` hasn't run yet. Share that key from `HandleInertiaRequests::share` so your frontend can display it:
+Because `HandleInertiaRequests` hasn't run yet, use `Redirect::with` to store the notice as [session flash data](session.md#flash-data). To display the notice, read `status` from the session in `HandleInertiaRequests::share`. The destination page receives the notice as `props.status`, not in its `flash` field:
 
 ```rust
 async fn share(&self, request: &Request) -> laravel::Result<Props> {
@@ -966,7 +967,7 @@ Prop paths support "dot" notation, such as `user.name` or `users.0.name`. Callin
 | `has_any(&[..])` | That at least one of the listed props exists. |
 | `equals(path, value)` | A prop's value (objects match regardless of key order). |
 | `satisfies(path, \|value: T\| ..)` | That a prop deserializes as `T` and satisfies the closure, such as `\|views: u64\| views > 10`. |
-| `contains(path, item)` | That a list or object prop contains a matching item. |
+| `contains(path, item)` | That a list item or object value equals `item` in full. For partial checks, use `satisfies`. |
 | `has_count(path, count)`, `has_count_in(path, 1..=3)` | How many items a list or object prop contains. |
 | `deferred(group, &[..])` | The props deferred in a group. |
 | `flash(path, value)`, `has_flash(path)`, `missing_flash(path)` | The page's flash data. |

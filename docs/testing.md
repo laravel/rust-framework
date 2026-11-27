@@ -660,7 +660,7 @@ app.get("/api/users").await.assert_json_matches(|json| {
 | `has(path)`, `has_any(&[..])`, `missing(path)` | That a path has a value, that one of the paths does, or that it has none |
 | `equals(path, value)` | The value at a path |
 | `satisfies(path, check)` | That the value at a path passes your check, read as the closure's argument type |
-| `contains(path, item)` | That a list or object has an item |
+| `contains(path, item)` | That a list item or object value equals `item` in full |
 | `has_count(path, n)`, `has_count_in(path, range)` | How many items a list or object has |
 | `scope(path, ..)`, `first(path, ..)`, `each(path, ..)` | The value at a path, a list's first item, or each item, in a closure |
 | `etc()` | Nothing: it allows the keys the closure doesn't assert on |
