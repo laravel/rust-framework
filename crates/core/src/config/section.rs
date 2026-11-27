@@ -192,6 +192,7 @@ builtin! {
     opentelemetry: super::opentelemetry::OpenTelemetry,
     queue: super::queue::Queue,
     redis: super::redis::Redis,
+    reverb: super::reverb::Reverb,
     server: super::server::Server,
     slack: super::slack::Slack,
     sms: super::sms::Sms,
@@ -297,6 +298,7 @@ mod tests {
             opentelemetry,
             queue,
             redis,
+            reverb,
             server,
             slack,
             sms,
@@ -326,6 +328,7 @@ mod tests {
         opentelemetry.__assign(&mut config);
         queue.__assign(&mut config);
         redis.__assign(&mut config);
+        reverb.__assign(&mut config);
         server.__assign(&mut config);
         slack.__assign(&mut config);
         sms.__assign(&mut config);

@@ -67,6 +67,8 @@ database-postgres = ["database", "sqlx/postgres", "laravel_core/database-postgre
 database-mysql = ["database", "sqlx/mysql", "laravel_core/database-mysql", "laravel_database/database-mysql", "laravel_cache/database-mysql", "laravel_http/database-mysql", "laravel_queue/database-mysql", "laravel_events/database-mysql", "laravel_notifications/database-mysql", "laravel_workflow/database-mysql", "laravel_schedule/database-mysql", "laravel_feature/database-mysql"]
 ## Named, lazy Redis connections: `laravel::redis`, and the `redis` cache store, session driver and queue driver.
 redis = ["laravel_redis/redis", "laravel_cache/redis", "laravel_http/redis", "laravel_queue/redis"]
+## A local Reverb WebSocket server, which the `reverb:start` command runs.
+reverb = ["dep:laravel_reverb"]
 ## Queue connections on Amazon SQS and Laravel Cloud's managed queues: the `sqs` and `cloud` queue drivers.
 sqs = ["dep:aws-sdk-sqs", "dep:aws-smithy-http-client", "laravel_queue/sqs", "laravel_notifications/sqs"]
 ## Sending email through Amazon SES: the `ses` mail transport.
@@ -85,6 +87,7 @@ laravel_http.workspace = true
 laravel_client.workspace = true
 laravel_cache.workspace = true
 laravel_redis.workspace = true
+laravel_reverb = { workspace = true, optional = true }
 laravel_database.workspace = true
 laravel_console.workspace = true
 laravel_core.workspace = true
@@ -191,6 +194,7 @@ laravel_queue = { package = "laravel-rust-queue", path = "crates/queue", version
 laravel_http = { package = "laravel-rust-http", path = "crates/http", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_client = { package = "laravel-rust-client", path = "crates/client", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_cache = { package = "laravel-rust-cache", path = "crates/cache", version = "0.1.0", registry = "pilot", default-features = false }
+laravel_reverb = { package = "laravel-rust-reverb", path = "crates/reverb", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_redis = { package = "laravel-rust-redis", path = "crates/redis", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_database = { package = "laravel-rust-database", path = "crates/database", version = "0.1.0", registry = "pilot", default-features = false }
 laravel_console = { package = "laravel-rust-console", path = "crates/console", version = "0.1.0", registry = "pilot", default-features = false }
@@ -285,6 +289,7 @@ sync_wrapper = "1"
 tempfile = "3"
 thiserror = "2"
 time = { version = "0.3", default-features = false }
+tokio-tungstenite = "0.29"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["cors", "fs"] }

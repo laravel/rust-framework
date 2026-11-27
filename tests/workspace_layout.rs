@@ -111,6 +111,7 @@ const GRAPH: &[(&str, &[&str])] = &[
     ("laravel-rust-redis", &["laravel-rust-core"]),
     ("laravel-rust-cache", &["laravel-rust-core", "laravel-rust-redis"]),
     ("laravel-rust-client", &["laravel-rust-core"]),
+    ("laravel-rust-reverb", &["laravel-rust-console", "laravel-rust-core"]),
     ("laravel-rust-console", &["laravel-rust-core", "laravel-rust-macros"]),
     (
         "laravel-rust-database",
@@ -208,6 +209,7 @@ const GRAPH: &[(&str, &[&str])] = &[
             "laravel-rust-queue",
             "laravel-rust-queue-macros",
             "laravel-rust-redis",
+            "laravel-rust-reverb",
             "laravel-rust-schedule",
             "laravel-rust-validation-macros",
             "laravel-rust-workflow",

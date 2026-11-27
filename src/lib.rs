@@ -57,6 +57,7 @@
 //! | `sqs` | The `sqs` and `cloud` queue drivers |
 //! | `ses` | The `ses` mail transport |
 //! | `opentelemetry` | Trace export over OTLP, configured by the `OTEL_*` variables |
+//! | `reverb` | The `reverb:start` command, which runs a Reverb server for local development |
 //!
 //! Enabling `database` without a driver feature is a compile error, so enable a driver feature
 //! instead.

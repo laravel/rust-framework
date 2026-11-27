@@ -26,6 +26,7 @@ pub mod mail;
 pub mod opentelemetry;
 pub mod queue;
 pub mod redis;
+pub mod reverb;
 mod section;
 pub mod server;
 pub mod session;
@@ -207,6 +208,8 @@ pub struct Config {
     pub queue: queue::Queue,
     /// The named Redis connections.
     pub redis: redis::Redis,
+    /// The address the `reverb:start` server listens on, and the applications it serves.
+    pub reverb: reverb::Reverb,
     /// The address the server listens on, its request limits, and how it shuts down.
     pub server: server::Server,
     /// The Slack bot token and signing secret.
@@ -251,6 +254,7 @@ impl Config {
             opentelemetry: opentelemetry::OpenTelemetry::from_env(env),
             queue: queue::Queue::from_env(env),
             redis: redis::Redis::from_env(env),
+            reverb: reverb::Reverb::from_env(env),
             server: server::Server::from_env(env),
             slack: slack::Slack::from_env(env),
             sms: sms::Sms::from_env(env),

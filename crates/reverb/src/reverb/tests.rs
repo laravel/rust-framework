@@ -1,0 +1,383 @@
+//! The server end to end: browsers on real WebSocket connections, and the application through
+//! the signed HTTP API.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use futures_util::{SinkExt, StreamExt};
+use md5::{Digest, Md5};
+use serde_json::{Value, json};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use tower::ServiceExt;
+
+use super::app::App;
+use super::{Log, Shared, router};
+use crate::config::reverb::{App as Settings, Reverb};
+use crate::crypt::hmac;
+
+const SECRET: &str = "secret";
+
+/// The `auth_*` query of a signed API request, as the application's broadcaster sends it.
+pub(super) fn signed_query(
+    secret: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    timestamp: i64,
+) -> BTreeMap<String, String> {
+    let mut query = BTreeMap::from([
+        ("auth_key".to_owned(), "key".to_owned()),
+        ("auth_timestamp".to_owned(), timestamp.to_string()),
+        ("auth_version".to_owned(), "1.0".to_owned()),
+    ]);
+    if !body.is_empty() {
+        query.insert("body_md5".into(), hex::encode(Md5::digest(body)));
+    }
+    let canonical = query
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    query.insert(
+        "auth_signature".into(),
+        hmac::sign(secret.as_bytes(), [format!("{method}\n{path}\n{canonical}")]),
+    );
+
+    query
+}
+
+struct Server {
+    address: std::net::SocketAddr,
+    router: Router,
+}
+
+impl Server {
+    async fn start(configure: impl FnOnce(&mut Settings)) -> Self {
+        let mut settings = Settings::new("app", "key", SECRET);
+        configure(&mut settings);
+        let reverb = Reverb {
+            apps: vec![settings.clone()],
+            ..Reverb::default()
+        };
+        let shared = Arc::new(Shared {
+            apps: vec![Arc::new(App::new(settings, Log::default()))],
+            shutdown: tokio::sync::watch::Sender::new(false),
+        });
+        let router = router(shared, &reverb);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, router.clone()).into_future());
+
+        Self { address, router }
+    }
+
+    async fn connect(&self, key: &str) -> Browser {
+        let (socket, _) = tokio_tungstenite::connect_async(format!("ws://{}/app/{key}?protocol=7", self.address))
+            .await
+            .unwrap();
+
+        Browser {
+            socket,
+            id: String::new(),
+        }
+    }
+
+    /// A browser whose connection is established, with its socket ID.
+    async fn browser(&self) -> Browser {
+        let mut browser = self.connect("key").await;
+        let established = browser.receive().await;
+        assert_eq!(established["event"], "pusher:connection_established");
+        browser.id = established["data"]["socket_id"].as_str().unwrap().to_owned();
+
+        browser
+    }
+
+    async fn request(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let body = body.map(|body| body.to_string().into_bytes()).unwrap_or_default();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let query = signed_query(SECRET, method, path, &body, now.try_into().unwrap());
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(&query)
+            .finish();
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("{path}?{query}"))
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    async fn publish(&self, event: Value) -> (StatusCode, Value) {
+        self.request("POST", "/apps/app/events", Some(event)).await
+    }
+}
+
+struct Browser {
+    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    id: String,
+}
+
+impl Browser {
+    /// The next message, with its `data` decoded when it's a JSON string, as `pusher-js` reads it.
+    async fn receive(&mut self) -> Value {
+        let message = tokio::time::timeout(Duration::from_secs(5), self.socket.next())
+            .await
+            .expect("a message within five seconds")
+            .expect("an open connection")
+            .unwrap();
+        let mut message: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+        if let Some(Value::String(data)) = message.get("data")
+            && let Ok(data) = serde_json::from_str::<Value>(data)
+        {
+            message["data"] = data;
+        }
+
+        message
+    }
+
+    async fn receives_nothing(&mut self) {
+        let next = tokio::time::timeout(Duration::from_millis(200), self.socket.next()).await;
+
+        assert!(next.is_err(), "expected no message, got {next:?}");
+    }
+
+    async fn send(&mut self, message: Value) {
+        self.socket.send(WsMessage::text(message.to_string())).await.unwrap();
+    }
+
+    fn auth(&self, channel: &str, channel_data: Option<&str>) -> String {
+        let mut message = format!("{}:{channel}", self.id);
+        if let Some(data) = channel_data {
+            message = format!("{message}:{data}");
+        }
+
+        format!("key:{}", hmac::sign(SECRET.as_bytes(), [message]))
+    }
+
+    async fn subscribe(&mut self, channel: &str, member: Option<Value>) -> Value {
+        let channel_data = member.map(|member| member.to_string());
+        let auth = (!channel.starts_with("cache") && channel.contains('-'))
+            .then(|| self.auth(channel, channel_data.as_deref()));
+        self.send(json!({
+            "event": "pusher:subscribe",
+            "data": { "channel": channel, "auth": auth, "channel_data": channel_data },
+        }))
+        .await;
+
+        self.receive().await
+    }
+}
+
+#[tokio::test]
+async fn publishes_events_to_subscribers_except_the_sender() {
+    let server = Server::start(|_| {}).await;
+    let mut sender = server.browser().await;
+    let mut other = server.browser().await;
+    for browser in [&mut sender, &mut other] {
+        let succeeded = browser.subscribe("orders", None).await;
+        assert_eq!(succeeded["event"], "pusher_internal:subscription_succeeded");
+        assert_eq!(succeeded["channel"], "orders");
+    }
+
+    let (status, body) = server
+        .publish(json!({
+            "name": "OrderShipped",
+            "channels": ["orders", "nobody-listens"],
+            "data": "{\"order_id\":42}",
+            "socket_id": sender.id,
+            "info": "subscription_count",
+        }))
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({ "channels": { "orders": { "subscription_count": 2 }, "nobody-listens": {} } })
+    );
+    assert_eq!(
+        other.receive().await,
+        json!({ "event": "OrderShipped", "channel": "orders", "data": { "order_id": 42 } })
+    );
+    sender.receives_nothing().await;
+
+    let (status, body) = server.request("GET", "/apps/app/connections", None).await;
+    assert_eq!((status, body), (StatusCode::OK, json!({ "connections": 2 })));
+}
+
+#[tokio::test]
+async fn private_channels_need_a_signature_for_this_socket() {
+    let server = Server::start(|_| {}).await;
+    let mut browser = server.browser().await;
+    let mut thief = server.browser().await;
+
+    let stolen = browser.auth("private-orders.1", None);
+    thief
+        .send(json!({ "event": "pusher:subscribe", "data": { "channel": "private-orders.1", "auth": stolen } }))
+        .await;
+    let refused = thief.receive().await;
+    assert_eq!(refused["event"], "pusher:error");
+    assert_eq!(
+        refused["data"],
+        json!({ "code": 4009, "message": "Connection is unauthorized" })
+    );
+
+    let succeeded = browser.subscribe("private-orders.1", None).await;
+    assert_eq!(succeeded["event"], "pusher_internal:subscription_succeeded");
+
+    let (_, body) = server.request("GET", "/apps/app/channels", None).await;
+    assert_eq!(body, json!({ "channels": { "private-orders.1": {} } }));
+}
+
+#[tokio::test]
+async fn presence_channels_track_members_across_their_tabs() {
+    let server = Server::start(|_| {}).await;
+    let taylor = json!({ "user_id": 1, "user_info": { "name": "Taylor" } });
+    let mut first = server.browser().await;
+    let mut second_tab = server.browser().await;
+    let mut jess = server.browser().await;
+
+    first.subscribe("presence-team.1", Some(taylor.clone())).await;
+    let here = second_tab.subscribe("presence-team.1", Some(taylor.clone())).await;
+    assert_eq!(
+        here["data"],
+        json!({ "presence": { "count": 1, "ids": [1], "hash": { "1": { "name": "Taylor" } } } })
+    );
+    first.receives_nothing().await;
+
+    let here = jess
+        .subscribe(
+            "presence-team.1",
+            Some(json!({ "user_id": "2", "user_info": { "name": "Jess" } })),
+        )
+        .await;
+    assert_eq!(here["data"]["presence"]["ids"], json!([1, "2"]));
+    for browser in [&mut first, &mut second_tab] {
+        let added = browser.receive().await;
+        assert_eq!(added["event"], "pusher_internal:member_added");
+        assert_eq!(
+            added["data"],
+            json!({ "user_id": "2", "user_info": { "name": "Jess" } })
+        );
+    }
+
+    let (_, users) = server
+        .request("GET", "/apps/app/channels/presence-team.1/users", None)
+        .await;
+    assert_eq!(users, json!({ "users": [{ "id": 1 }, { "id": "2" }] }));
+
+    // Taylor's first tab leaving doesn't remove her while her second tab stays...
+    first.socket.close(None).await.unwrap();
+    jess.receives_nothing().await;
+    second_tab.socket.close(None).await.unwrap();
+    let removed = jess.receive().await;
+    assert_eq!(removed["event"], "pusher_internal:member_removed");
+    assert_eq!(removed["data"], json!({ "user_id": 1 }));
+}
+
+#[tokio::test]
+async fn whispers_reach_other_members_with_the_senders_user_id() {
+    let server = Server::start(|_| {}).await;
+    let mut taylor = server.browser().await;
+    let mut jess = server.browser().await;
+    let mut outsider = server.browser().await;
+    taylor.subscribe("presence-chat", Some(json!({ "user_id": 1 }))).await;
+    jess.subscribe("presence-chat", Some(json!({ "user_id": 2 }))).await;
+    taylor.receive().await;
+
+    taylor
+        .send(json!({
+            "event": "client-typing",
+            "channel": "presence-chat",
+            "data": { "name": "Taylor" },
+            "user_id": 2,
+        }))
+        .await;
+    assert_eq!(
+        jess.receive().await,
+        json!({ "event": "client-typing", "channel": "presence-chat", "data": { "name": "Taylor" }, "user_id": 1 })
+    );
+    taylor.receives_nothing().await;
+
+    outsider
+        .send(json!({ "event": "client-typing", "channel": "presence-chat", "data": {} }))
+        .await;
+    assert_eq!(outsider.receive().await["data"]["code"], 4009);
+    jess.receives_nothing().await;
+}
+
+#[tokio::test]
+async fn cache_channels_replay_their_latest_event() {
+    let server = Server::start(|_| {}).await;
+    let mut early = server.browser().await;
+    early.subscribe("cache-prices", None).await;
+    assert_eq!(
+        early.receive().await,
+        json!({ "event": "pusher:cache_miss", "channel": "cache-prices" })
+    );
+
+    server
+        .publish(json!({ "name": "PriceChanged", "channel": "cache-prices", "data": "{\"price\":10}" }))
+        .await;
+    early.receive().await;
+
+    let mut late = server.browser().await;
+    late.subscribe("cache-prices", None).await;
+    assert_eq!(
+        late.receive().await,
+        json!({ "event": "PriceChanged", "channel": "cache-prices", "data": { "price": 10 } })
+    );
+}
+
+#[tokio::test]
+async fn refuses_unknown_keys_and_connections_over_the_limit() {
+    let server = Server::start(|app| app.max_connections = Some(1)).await;
+
+    let mut unknown = server.connect("wrong").await;
+    assert_eq!(unknown.receive().await["data"]["code"], 4001);
+
+    let _first = server.browser().await;
+    let mut second = server.connect("key").await;
+    assert_eq!(
+        second.receive().await["data"],
+        json!({ "code": 4004, "message": "Application is over connection quota" })
+    );
+}
+
+#[tokio::test]
+async fn the_api_rejects_bad_signatures_and_invalid_events() {
+    let server = Server::start(|_| {}).await;
+
+    let request = Request::post("/apps/app/events?auth_key=key&auth_timestamp=1&auth_signature=nope")
+        .body(Body::from("{}"))
+        .unwrap();
+    let response = server.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let (status, errors) = server.publish(json!({ "name": "OrderShipped", "data": 5 })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        errors,
+        json!({
+            "data": ["The data field must be a string."],
+            "channels": ["The channels field is required when channel is not present."],
+            "channel": ["The channel field is required when channels is not present."],
+        })
+    );
+
+    let (status, _) = server.request("GET", "/apps/other/connections", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
