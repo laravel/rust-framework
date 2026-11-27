@@ -139,12 +139,6 @@ impl Backend {
                 let origin = if payload.is_some() { Write::Existing } else { Write::New };
                 let attributes = payload.map_or_else(Map::new, |payload| decode(&payload, encrypter));
 
-                if config.lottery.draw()
-                    && let Err(error) = store.collect_garbage(*config.lifetime).await
-                {
-                    tracing::warn!(%error, "cleaning up expired sessions failed");
-                }
-
                 Session::start(id, attributes, origin)
             }
             Self::Cookie => {
@@ -187,6 +181,13 @@ impl Backend {
                     && let Err(error) = store.destroy_others(user_id, &saved.id).await
                 {
                     tracing::warn!(%error, "destroying the user's other sessions failed");
+                }
+
+                // Prune after the route runs so deleting expired sessions doesn't affect its read routing...
+                if config.session.lottery.draw()
+                    && let Err(error) = store.collect_garbage(lifetime).await
+                {
+                    tracing::warn!(%error, "cleaning up expired sessions failed");
                 }
 
                 Ok(saved.id)

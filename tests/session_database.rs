@@ -3,14 +3,16 @@ use std::time::Duration;
 use laravel::Application;
 use laravel::auth::{Auth, Authenticatable, Passwords, UserProvider};
 use laravel::config::Env;
-use laravel::config::database::ConnectionConfig;
+use laravel::config::database::{ConnectionConfig, Endpoint};
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::db::{self, AnyConnection, DatabaseManager};
 use laravel::hash::PasswordHash;
 use laravel::http::Request;
+use laravel::http::middleware::PreventStaleDatabaseReads;
 use laravel::lottery::Lottery;
 use laravel::testing::MakesHttpRequests;
+use laravel::time::ToSpan;
 use serde_json::json;
 use tokio::sync::Notify;
 
@@ -382,6 +384,106 @@ async fn sqlite_keeps_sessions_in_the_table() -> laravel::Result<()> {
     let app = application(sqlite(&directory), NEVER).await?;
 
     session_contract(&app).await
+}
+
+#[rstest::rstest]
+#[case(PreventStaleDatabaseReads::default(), 2)]
+#[case(PreventStaleDatabaseReads::new(5.seconds()), 5)]
+#[tokio::test]
+async fn recent_writes_send_only_the_same_sessions_reads_to_the_writer(
+    #[case] middleware: PreventStaleDatabaseReads,
+    #[case] seconds: u64,
+) -> laravel::Result<()> {
+    let directory = TempDir::new("session-sqlite-replica");
+    let writer = sqlite(&directory);
+    let replica = format!("sqlite://{}?mode=rwc", directory.join("replica.sqlite").display());
+    let mut primary = writer.clone();
+    primary.read = Some(Endpoint::new(&replica));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(move |config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.database.default = "primary".into();
+            config.database.add_connection("primary", primary);
+            config.session.driver = Driver::Database;
+            config.session.table = TABLE.into();
+            config.session.lottery = ALWAYS;
+        })
+        .with_middleware(move |config, _| {
+            config.web(|web| {
+                web.append(middleware);
+            });
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/post", || async {
+                    let title = db::query!("SELECT title FROM posts WHERE id = 1")
+                        .scalar::<String>()
+                        .await?;
+                    Ok::<_, laravel::Error>(title.unwrap())
+                });
+                route.post("/post", || async {
+                    db::query!("UPDATE posts SET title = 'New title' WHERE id = 1")
+                        .update()
+                        .await?;
+                    Ok::<_, laravel::Error>("Saved")
+                });
+            });
+        })
+        .create();
+
+    let database = app.resolve::<DatabaseManager>().await;
+    for (connection, title) in [(writer, "Writer title"), (ConnectionConfig::new(replica), "Old title")] {
+        let connection = database.connect(connection)?;
+        connection
+            .query(db::sqlx::AssertSqlSafe(create_table(&connection)))
+            .statement()
+            .await?;
+        connection
+            .query("CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT NOT NULL)")
+            .statement()
+            .await?;
+        connection
+            .query("INSERT INTO posts VALUES (1, ?)")
+            .bind(title)
+            .statement()
+            .await?;
+    }
+
+    app.freeze_time();
+    assert_eq!(app.get("/post").await.text(), "Old title");
+    app.travel(3.hours());
+    let first = app.get("/post").await;
+    assert_eq!(first.text(), "Old title");
+    assert_eq!(
+        app.get("/post").with_cookies_from(&first).await.text(),
+        "Old title",
+        "pruning an expired session must not make a read-only request sticky"
+    );
+
+    let saved = app.post("/post").with_cookies_from(&first).await;
+    assert_eq!(saved.text(), "Saved");
+    assert_eq!(
+        app.get("/post").await.text(),
+        "Old title",
+        "another session uses the replica"
+    );
+
+    app.travel(Duration::from_secs(seconds) - Duration::from_millis(1));
+    let recent = app.get("/post").with_cookies_from(&saved).await;
+    assert_eq!(
+        recent.text(),
+        "New title",
+        "the session and post both come from the writer"
+    );
+
+    app.travel(Duration::from_millis(1));
+    assert_eq!(
+        app.get("/post").with_cookies_from(&recent).await.text(),
+        "Old title",
+        "reads and session saves must not extend the window"
+    );
+    Ok(())
 }
 
 #[tokio::test]

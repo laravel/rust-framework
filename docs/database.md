@@ -27,6 +27,7 @@
     - [Scoped default connections](#scoped-default-connections)
     - [Adding connections at runtime](#laziness-and-dynamic-connections)
 - [Read and write connections](#read-and-write-connections)
+    - [Preventing stale reads across requests](#preventing-stale-database-reads)
 - [Listening for queries](#query-diagnostics)
 - [Native SQLx access](#native-sqlx-access)
 - [Testing](#testing)
@@ -1003,6 +1004,31 @@ let order = db::query!("SELECT * FROM orders WHERE id = {id}")
 ```
 
 To send every read to the writer for the rest of the request, call `use_write_connection_when_reading(true)` on the connection.
+
+<a name="preventing-stale-database-reads"></a>
+### Preventing stale reads across requests
+
+If a user updates a post and then reloads the page, a read replica may still show the old title. The `sticky` option ends when the update request ends. To send the user's next requests to the writer while replicas catch up, append `PreventStaleDatabaseReads` to the `web` middleware group in `src/app.rs`:
+
+```rust
+use laravel::http::middleware::PreventStaleDatabaseReads;
+
+.with_middleware(|middleware, _| {
+    middleware.web(|web| {
+        web.append(PreventStaleDatabaseReads::default());
+    });
+})
+```
+
+For two seconds after a write to the default connection, the middleware sends reads on that connection to the writer for requests in the same session. If your replicas need more time, pass a duration instead:
+
+```rust
+use laravel::time::ToSpan;
+
+web.append(PreventStaleDatabaseReads::new(5.seconds()));
+```
+
+The middleware must run after `StartSession`. When you use the database session driver, Laravel loads the session from the writer even before the middleware runs. Reads from other sessions and on other connections keep their usual routing.
 
 <a name="query-diagnostics"></a>
 ## Listening for queries
