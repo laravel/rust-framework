@@ -16,6 +16,8 @@ pub struct Index {
     pub name: String,
     /// The model's key column, which every document holds.
     pub key: &'static str,
+    /// The type of the model's key.
+    pub key_kind: Kind,
     /// The model's fields marked `#[search(..)]`, in field order.
     pub fields: &'static [Field],
 }
@@ -27,6 +29,7 @@ impl Index {
         Self {
             name: format!("{}{}", Settings::current().prefix, M::__INDEX),
             key: M::META.key.name(),
+            key_kind: M::__KEY,
             fields: M::__FIELDS,
         }
     }
@@ -87,11 +90,30 @@ pub enum Kind {
     Id,
 }
 
+/// A document's field values by name, which the macros build.
+#[doc(hidden)]
+pub type __Values = Map<String, Json>;
+
 /// What `#[model(searchable)]` declares about a model.
 #[doc(hidden)]
 pub trait __Declared {
     const __INDEX: &'static str;
+    const __KEY: Kind;
     const __FIELDS: &'static [Field];
+    /// Whether a document struct builds the model's documents, so any column may feed them.
+    const __DOCUMENT: bool;
+
+    /// The values of the marked fields, by column name.
+    fn __fields(&self) -> Map<String, Json>;
+}
+
+/// What `#[derive(search::Document)]` declares about a document struct.
+#[doc(hidden)]
+pub trait __Document {
+    const __FIELDS: &'static [Field];
+
+    /// The values of the marked fields, by field name.
+    fn __fields(&self) -> Map<String, Json>;
 }
 
 /// A type that a `#[search(..)]` field may have.
@@ -104,29 +126,43 @@ pub trait __Declared {
 pub trait __FieldType {
     const KIND: Kind;
     const OPTIONAL: bool = false;
+
+    /// The value as the index stores it.
+    fn __json(&self) -> Json;
 }
 
 macro_rules! kinds {
-    ($($kind:ident: $($ty:ty),*;)*) => { $($(
+    ($($kind:ident: $($ty:ty),* => $json:expr;)*) => { $($(
         impl __FieldType for $ty {
             const KIND: Kind = Kind::$kind;
+
+            fn __json(&self) -> Json {
+                let json: fn(&$ty) -> Json = $json;
+                json(self)
+            }
         }
     )*)* };
 }
 
 kinds! {
-    Text: String;
-    Integer: i8, i16, i32, i64, u8, u16, u32, u64;
-    Float: f32, f64;
-    Bool: bool;
-    Timestamp: jiff::Timestamp;
-    Date: jiff::civil::Date;
-    Id: uuid::Uuid, ulid::Ulid;
+    Text: String => |text| Json::String(text.clone());
+    Integer: i8, i16, i32, i64, u8, u16, u32, u64 => |number| Json::Number((*number).into());
+    Float: f32 => |number| Number::from_f64(f64::from(*number)).map_or(Json::Null, Json::Number);
+    Float: f64 => |number| Number::from_f64(*number).map_or(Json::Null, Json::Number);
+    Bool: bool => |value| Json::Bool(*value);
+    Timestamp: jiff::Timestamp => |time| json(&Value::Timestamp(Some(*time)));
+    Date: jiff::civil::Date => |date| json(&Value::Date(Some(*date)));
+    Id: uuid::Uuid => |id| Json::String(id.to_string());
+    Id: ulid::Ulid => |id| Json::String(id.to_string());
 }
 
 impl<T: __FieldType> __FieldType for Option<T> {
     const KIND: Kind = T::KIND;
     const OPTIONAL: bool = true;
+
+    fn __json(&self) -> Json {
+        self.as_ref().map_or(Json::Null, T::__json)
+    }
 }
 
 /// A type that `#[search]`, `#[search(prefix)]`, and `#[search(full_text)]` match as text.
@@ -146,28 +182,23 @@ impl<T: __Text> __Text for Option<T> {}
 #[doc(hidden)]
 pub const fn __text<T: __Text>() {}
 
-/// A model's row as the index stores it: the key, and each marked field's value.
+/// A model's row as an index stores it: the key, and each marked field's value by its column
+/// name. Times are Unix seconds, and UUIDs and ULIDs are text.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Document {
-    pub(crate) key: Json,
-    pub(crate) fields: Map<String, Json>,
+#[non_exhaustive]
+pub struct Document {
+    /// The model's key, such as `5` or a UUID's text.
+    pub key: Json,
+    /// The marked fields' values, by column name. It holds the key's column too when the key is
+    /// marked.
+    pub fields: Map<String, Json>,
 }
 
 impl Document {
     pub(crate) fn of<M: Searchable>(model: &M) -> Result<Self> {
-        let mut fields = Map::new();
-        for field in M::__FIELDS {
-            let column = M::META
-                .columns
-                .iter()
-                .find(|column| column.name == field.name)
-                .expect("`#[model(searchable)]` marks only the model's columns");
-            fields.insert(field.name.to_owned(), json(&(column.value)(model)));
-        }
-
         Ok(Self {
             key: key_json::<M>(M::META.key.get(model))?,
-            fields,
+            fields: model.__fields(),
         })
     }
 

@@ -73,6 +73,8 @@ pub struct Registrar {
     pub(crate) queue: crate::queue::Drivers,
     pub(crate) workflow: crate::workflow::Drivers,
     pub(crate) social: crate::auth::social::Drivers,
+    #[cfg(feature = "search")]
+    pub(crate) search: crate::search::Drivers,
     pub(crate) routing: Routing,
     pub(crate) middleware: MiddlewareConfig,
     pub(crate) views: ViewConfig,
@@ -106,6 +108,8 @@ impl Registrar {
             queue: crate::queue::Drivers::default(),
             workflow: crate::workflow::Drivers::default(),
             social: crate::auth::social::Drivers::default(),
+            #[cfg(feature = "search")]
+            search: crate::search::Drivers::default(),
             routing: Routing::default(),
             middleware: MiddlewareConfig::default(),
             logging: LogLayers::default(),
@@ -183,6 +187,35 @@ impl Registrar {
     /// ```
     pub const fn cache(&mut self) -> &mut crate::cache::Drivers {
         &mut self.cache
+    }
+
+    /// Returns the search engine drivers, to register a named engine. `SEARCH_ENGINE` set to the
+    /// driver's name chooses it, and its factory creates the engine on the first search or sync.
+    ///
+    /// ```
+    /// use laravel::{container::Registrar, foundation::ServiceProvider};
+    /// # use laravel::search::{Document, Engine, Hits, Index, Search};
+    /// # struct Algolia;
+    /// # impl Engine for Algolia {
+    /// #   async fn upsert(&self, _: &Index, _: &[Document]) -> laravel::Result<()> { Ok(()) }
+    /// #   async fn delete(&self, _: &Index, _: &[serde_json::Value]) -> laravel::Result<()> { Ok(()) }
+    /// #   async fn search(&self, _: &Index, _: &Search) -> laravel::Result<Hits> { Ok(Hits::new(Vec::new(), 0)) }
+    /// #   async fn flush(&self, _: &Index) -> laravel::Result<()> { Ok(()) }
+    /// #   async fn sync_index(&self, _: &Index) -> laravel::Result<()> { Ok(()) }
+    /// #   async fn delete_index(&self, _: &str) -> laravel::Result<()> { Ok(()) }
+    /// # }
+    ///
+    /// struct Package;
+    ///
+    /// impl ServiceProvider for Package {
+    ///     fn register(&self, app: &mut Registrar) {
+    ///         app.search().extend("algolia", |_app, _definition| async { Ok(Algolia) });
+    ///     }
+    /// }
+    /// ```
+    #[cfg(feature = "search")]
+    pub const fn search(&mut self) -> &mut crate::search::Drivers {
+        &mut self.search
     }
 
     /// Returns the workflow store drivers, to register a named store that keeps workflow runs. The

@@ -9,13 +9,11 @@ use serde_json::Value as Json;
 
 use super::Searchable;
 use super::config::Search as Settings;
-use super::engine::{Hits, Request};
-use super::index::{Document, Index, Kind, json, key_json};
+use super::engine::{Engine, Hits, Search};
+use super::filter::{Filter, Operator};
+use super::index::{Document, Index, Kind, Text, key_json};
+use crate::Result;
 use crate::context::{Context, Internals as _};
-use crate::db::{
-    Condition, ConditionInternals as _, ConditionView, Direction, ExprInternals as _, ExprView, ListView, Operator,
-    OrderInternals as _,
-};
 use crate::testing::fake_stack::{FakeGuard, FakeStack};
 
 /// The application's active search fakes, most recent last.
@@ -165,50 +163,50 @@ impl Recording {
     fn lock(&self) -> MutexGuard<'_, HashMap<String, BTreeMap<String, Document>>> {
         self.indexes.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
 
-    pub(crate) fn upsert(&self, index: &Index, documents: Vec<Document>) {
+impl Engine for Recording {
+    async fn upsert(&self, index: &Index, documents: &[Document]) -> Result<()> {
         let mut indexes = self.lock();
         let stored = indexes.entry(index.name.clone()).or_default();
         for document in documents {
-            stored.insert(document.key.to_string(), document);
+            stored.insert(document.key.to_string(), document.clone());
         }
+        Ok(())
     }
 
-    pub(crate) fn delete(&self, index: &Index, keys: &[Json]) {
+    async fn delete(&self, index: &Index, keys: &[Json]) -> Result<()> {
         if let Some(stored) = self.lock().get_mut(&index.name) {
             for key in keys {
                 stored.remove(&key.to_string());
             }
         }
+        Ok(())
     }
 
-    pub(crate) fn flush(&self, index: &Index) {
-        self.lock().remove(&index.name);
-    }
-
-    /// The documents that match `request`, in its order, with the newest keys first otherwise.
-    pub(crate) fn search(&self, index: &Index, request: &Request) -> Hits {
-        let terms = request.terms.trim().to_lowercase();
+    /// The documents that match `search`, in its order, with the newest keys first otherwise.
+    async fn search(&self, index: &Index, search: &Search) -> Result<Hits> {
+        let terms = search.terms.trim().to_lowercase();
         let indexes = self.lock();
         let mut found: Vec<&Document> = indexes
             .get(&index.name)
             .into_iter()
             .flat_map(BTreeMap::values)
             .filter(|document| matches_terms(index, document, &terms))
-            .filter(|document| request.filters.iter().all(|filter| holds(index, document, filter)))
+            .filter(|document| {
+                search
+                    .filter
+                    .as_ref()
+                    .is_none_or(|filter| holds(index, document, filter))
+            })
             .collect();
         found.sort_by(|a, b| {
-            request
-                .orders
+            search
+                .sort
                 .iter()
-                .map(|order| {
-                    let (expr, direction) = order.view();
-                    let ordering = compare(&value(index, a, &expr), &value(index, b, &expr));
-                    if direction == Direction::Desc {
-                        ordering.reverse()
-                    } else {
-                        ordering
-                    }
+                .map(|sort| {
+                    let ordering = compare(&value(index, a, &sort.field), &value(index, b, &sort.field));
+                    if sort.descending { ordering.reverse() } else { ordering }
                 })
                 .chain([compare(&b.key, &a.key)])
                 .find(|ordering| ordering.is_ne())
@@ -216,8 +214,8 @@ impl Recording {
         });
 
         let total = found.len() as u64;
-        let offset = usize::try_from(request.offset).unwrap_or(usize::MAX);
-        let limit = request
+        let offset = usize::try_from(search.offset).unwrap_or(usize::MAX);
+        let limit = search
             .limit
             .map_or(usize::MAX, |limit| usize::try_from(limit).unwrap_or(usize::MAX));
         let keys = found
@@ -227,7 +225,21 @@ impl Recording {
             .map(|document| document.key.clone())
             .collect();
 
-        Hits { keys, total }
+        Ok(Hits::new(keys, total))
+    }
+
+    async fn flush(&self, index: &Index) -> Result<()> {
+        self.lock().remove(&index.name);
+        Ok(())
+    }
+
+    async fn sync_index(&self, _index: &Index) -> Result<()> {
+        Ok(())
+    }
+
+    async fn delete_index(&self, name: &str) -> Result<()> {
+        self.lock().remove(name);
+        Ok(())
     }
 }
 
@@ -253,25 +265,24 @@ fn matches_terms(index: &Index, document: &Document, terms: &str) -> bool {
         };
         let value = value.to_lowercase();
         match text {
-            super::index::Text::Prefix => value.starts_with(terms),
-            super::index::Text::Contains | super::index::Text::FullText => value.contains(terms),
+            Text::Prefix => value.starts_with(terms),
+            Text::Contains | Text::FullText => value.contains(terms),
         }
     })
 }
 
-/// Whether the document meets `condition`, which the search's rules already checked. A comparison
-/// with NULL doesn't hold, as in SQL.
-fn holds(index: &Index, document: &Document, condition: &Condition) -> bool {
-    match condition.view() {
-        ConditionView::All(conditions) => conditions.iter().all(|inner| holds(index, document, inner)),
-        ConditionView::Any(conditions) => conditions.iter().any(|inner| holds(index, document, inner)),
-        ConditionView::Not(inner) => !holds(index, document, inner),
-        ConditionView::Compare(left, operator, right) => {
-            let (left, right) = (value(index, document, &left), value(index, document, &right));
+/// Whether the document meets `filter`. A comparison with a missing value doesn't hold, as in SQL.
+fn holds(index: &Index, document: &Document, filter: &Filter) -> bool {
+    match filter {
+        Filter::All(filters) => filters.iter().all(|inner| holds(index, document, inner)),
+        Filter::Any(filters) => filters.iter().any(|inner| holds(index, document, inner)),
+        Filter::Not(inner) => !holds(index, document, inner),
+        Filter::Compare(field, operator, right) => {
+            let left = value(index, document, field);
             if left.is_null() || right.is_null() {
                 return false;
             }
-            let ordering = compare(&left, &right);
+            let ordering = compare(&left, right);
             match operator {
                 Operator::Eq => ordering.is_eq(),
                 Operator::Ne => ordering.is_ne(),
@@ -281,32 +292,21 @@ fn holds(index: &Index, document: &Document, condition: &Condition) -> bool {
                 Operator::Ge => ordering.is_ge(),
             }
         }
-        ConditionView::In(expr, ListView::Items(items)) => {
-            let value = value(index, document, &expr);
-            !value.is_null()
-                && items
-                    .iter()
-                    .any(|item| compare(&value, &self::value(index, document, &item.view())).is_eq())
+        Filter::In(field, values) => {
+            let value = value(index, document, field);
+            !value.is_null() && values.iter().any(|item| compare(&value, item).is_eq())
         }
-        ConditionView::Null(expr) => value(index, document, &expr).is_null(),
-        ConditionView::Between(expr, low, high) => {
-            let value = value(index, document, &expr);
-            !value.is_null()
-                && compare(&value, &self::value(index, document, &low)).is_ge()
-                && compare(&value, &self::value(index, document, &high)).is_le()
+        Filter::Null(field) => value(index, document, field).is_null(),
+        Filter::Between(field, low, high) => {
+            let value = value(index, document, field);
+            !value.is_null() && compare(&value, low).is_ge() && compare(&value, high).is_le()
         }
-        ConditionView::In(_, ListView::Subquery) | ConditionView::Sql(_) => false,
     }
 }
 
-fn value(index: &Index, document: &Document, expr: &ExprView<'_>) -> Json {
-    match expr {
-        ExprView::Column(column) => document.get(index.key, column.name).cloned().unwrap_or(Json::Null),
-        ExprView::Value(value) => json(value),
-        ExprView::Sql(_) => Json::Null,
-    }
+fn value(index: &Index, document: &Document, field: &str) -> Json {
+    document.get(index.key, field).cloned().unwrap_or(Json::Null)
 }
-
 /// Order JSON values as an index does: NULL first, then booleans, numbers, and text.
 fn compare(a: &Json, b: &Json) -> Ordering {
     fn rank(value: &Json) -> u8 {

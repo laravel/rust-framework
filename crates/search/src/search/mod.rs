@@ -3,16 +3,20 @@
 mod commands;
 pub mod config;
 mod engine;
+mod engines;
 mod fake;
+mod filter;
 mod index;
 mod query;
 mod sync;
 
 pub use self::commands::register as register_commands;
+pub use self::engine::{Drivers, Engine, EngineDefinition, Engines, Hits, Search, engines};
 pub use self::fake::{Fakes, SearchFake, fake};
+pub use self::filter::{Filter, Operator, Sort};
 #[doc(hidden)]
-pub use self::index::{__Declared, __FieldType, __Text, __text};
-pub use self::index::{Field, Index, Kind, Text};
+pub use self::index::{__Declared, __Document, __FieldType, __Text, __Values, __text};
+pub use self::index::{Document, Field, Index, Kind, Text};
 pub use self::query::Query;
 #[doc(hidden)]
 pub use self::sync::__Registration;
@@ -66,9 +70,13 @@ pub trait Searchable: Model + __Declared {
     /// The default syncs when the update changes the key, a field marked `#[search(..)]`, or a
     /// column that [`indexed`](Self::indexed) filters on. When `indexed` filters with a condition
     /// whose columns Laravel can't read, such as `db::raw!` or a relation's `has`, every update
-    /// syncs.
+    /// syncs. So does every update of a model with a search document, whose `From` may read any
+    /// column.
     #[must_use]
     fn needs_reindex(changes: &Changes<Self>) -> bool {
+        if Self::__DOCUMENT {
+            return true;
+        }
         let query = Self::indexed(crate::model::__query::<Self>());
         let Some(filtered) = filtered_columns(query.filters()) else {
             return true;

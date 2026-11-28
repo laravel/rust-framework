@@ -1,93 +1,401 @@
-//! What answers searches and holds documents.
+//! The contract between a search and the engine that answers it, and the application's engine.
 //!
-//! The `database` engine has no index of its own: a search is a model query, and there's nothing
-//! to sync. The fake keeps documents in memory. An engine that stores documents, such as
-//! Meilisearch, becomes another [`Target`] and another way to answer a [`Request`].
+//! An engine stores documents and answers searches with keys. It never sees a model or a model
+//! query: the framework turns a search into a [`Search`], and turns the engine's [`Hits`] into
+//! models. The `database` engine is the exception. It has no index of its own, so a search on it
+//! is a model query, and there's nothing to sync.
 
+use std::collections::HashMap;
+use std::fmt;
+use std::future::Future;
 use std::sync::Arc;
 
-use serde_json::Value as Json;
+use futures_util::future::BoxFuture;
+use serde_json::{Map, Value as Json};
 
-use super::fake::Recording;
+use super::config::Search as Settings;
+use super::config::{CustomEngine, EngineConfig};
+use super::filter::{Filter, Sort};
 use super::index::{Document, Index};
-use crate::db::{Condition, Order};
+use crate::Result;
+use crate::config::DriverSettings;
+use crate::container::Container;
+use crate::context::{Context, Internals as _};
 
-/// What a search asks an engine: the terms, the filters, the orders, and a window of results.
-#[derive(Debug, Clone)]
-pub(crate) struct Request {
-    pub(crate) terms: String,
-    pub(crate) filters: Vec<Condition>,
-    pub(crate) orders: Vec<Order>,
-    pub(crate) offset: u64,
-    pub(crate) limit: Option<u64>,
+/// A search engine, which stores each index's documents and answers searches with their keys.
+///
+/// Implement it to add an engine, and register it by name with `app.search().extend(..)`. Every
+/// method receives the [`Index`], which names the index and lists its fields with their roles, so
+/// an engine builds its settings and its requests from the marks.
+///
+/// The framework checks each search's filters and orders before the engine sees them, so a
+/// [`Filter`] names only the key and fields marked `#[search(filter)]`, and a [`Sort`] only fields
+/// marked `#[search(sort)]`. An engine that can't run one fails with an error that says why.
+pub trait Engine: Send + Sync + 'static {
+    /// Add `documents` to the index, replacing the documents with the same keys. An engine that
+    /// creates its indexes on demand creates the index first.
+    fn upsert(&self, index: &Index, documents: &[Document]) -> impl Future<Output = Result<()>> + Send;
+
+    /// Remove the documents with `keys` from the index. Keys that the index doesn't hold, and an
+    /// index that doesn't exist, aren't errors.
+    fn delete(&self, index: &Index, keys: &[Json]) -> impl Future<Output = Result<()>> + Send;
+
+    /// Return the keys of the documents that match `search`, in the engine's order.
+    fn search(&self, index: &Index, search: &Search) -> impl Future<Output = Result<Hits>> + Send;
+
+    /// Remove every document from the index.
+    fn flush(&self, index: &Index) -> impl Future<Output = Result<()>> + Send;
+
+    /// Create the index when it's missing, and bring its settings up to date with its fields.
+    /// Running it again changes nothing, so a deploy may run it every time.
+    fn sync_index(&self, index: &Index) -> impl Future<Output = Result<()>> + Send;
+
+    /// Delete the index named `name` with its documents and settings. A missing index isn't an
+    /// error.
+    fn delete_index(&self, name: &str) -> impl Future<Output = Result<()>> + Send;
 }
 
-impl Request {
-    pub(crate) fn window(&self, offset: u64, limit: u64) -> Self {
+/// What a search asks an engine: the terms, the filters, the orders, a window of results, and
+/// the engine's own options.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Search {
+    /// The terms to match, which are never blank.
+    pub terms: String,
+    /// Every filter the search must meet, or `None` without filters.
+    pub filter: Option<Filter>,
+    /// The orders, first to last. Without them, the engine ranks by relevance.
+    pub sort: Vec<Sort>,
+    /// How many results to skip.
+    pub offset: u64,
+    /// How many results to return, or `None` for the first 1,000.
+    pub limit: Option<u64>,
+    /// Whether the caller reads [`Hits::total`], as `paginate` does. An engine that counts with a
+    /// second request, such as Turbopuffer, skips it otherwise and reports how many keys it found.
+    pub count: bool,
+    /// The options that `options(..)` gave, which an engine merges into its request.
+    pub options: Map<String, Json>,
+}
+
+impl Search {
+    /// The same search for `limit` results after `offset`, as a page asks for, counting every
+    /// match when `count`.
+    pub(crate) fn window(&self, offset: u64, limit: u64, count: bool) -> Self {
         Self {
             offset,
             limit: Some(limit),
+            count,
             ..self.clone()
         }
     }
 }
 
-/// The keys an engine found, in its order, and how many documents match in all.
+/// What an engine found: the keys in its order, how many documents match in all, and its whole
+/// response.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Hits {
-    pub(crate) keys: Vec<Json>,
-    pub(crate) total: u64,
+#[non_exhaustive]
+pub struct Hits {
+    /// The keys of the documents found, in the engine's order. A key may be the text of an
+    /// integer key, such as `"5"`, as some engines store keys.
+    pub keys: Vec<Json>,
+    /// How many documents match in all, of which `keys` is one window.
+    pub total: u64,
+    /// The engine's response, which `raw()` returns.
+    pub raw: Json,
 }
 
-/// Where syncing writes documents, or nothing when the engine searches the table itself.
-pub(crate) enum Target {
-    Fake(Arc<Recording>),
+impl Hits {
+    /// Hits with `keys` and the `total` that match, and no response.
+    #[must_use]
+    pub const fn new(keys: Vec<Json>, total: u64) -> Self {
+        Self {
+            keys,
+            total,
+            raw: Json::Null,
+        }
+    }
+
+    /// The same hits with the engine's response, which `raw()` returns.
+    #[must_use]
+    pub fn raw(mut self, raw: Json) -> Self {
+        self.raw = raw;
+        self
+    }
 }
 
-impl Target {
-    /// The current application's target, or `None` on the `database` engine without a fake.
-    pub(crate) fn current() -> Option<Self> {
-        super::fake::active().map(Self::Fake)
+/// [`Engine`] with boxed futures, so the application holds any engine behind one type.
+pub(crate) trait ErasedEngine: Send + Sync {
+    fn upsert<'a>(&'a self, index: &'a Index, documents: &'a [Document]) -> BoxFuture<'a, Result<()>>;
+    fn delete<'a>(&'a self, index: &'a Index, keys: &'a [Json]) -> BoxFuture<'a, Result<()>>;
+    fn search<'a>(&'a self, index: &'a Index, search: &'a Search) -> BoxFuture<'a, Result<Hits>>;
+    fn flush<'a>(&'a self, index: &'a Index) -> BoxFuture<'a, Result<()>>;
+    fn sync_index<'a>(&'a self, index: &'a Index) -> BoxFuture<'a, Result<()>>;
+    fn delete_index<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>>;
+}
+
+impl<E: Engine> ErasedEngine for E {
+    fn upsert<'a>(&'a self, index: &'a Index, documents: &'a [Document]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(Engine::upsert(self, index, documents))
     }
 
-    pub(crate) fn upsert(&self, index: &Index, documents: Vec<Document>) {
-        match self {
-            Self::Fake(recording) => recording.upsert(index, documents),
-        }
+    fn delete<'a>(&'a self, index: &'a Index, keys: &'a [Json]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(Engine::delete(self, index, keys))
     }
 
-    pub(crate) fn delete(&self, index: &Index, keys: &[Json]) {
-        match self {
-            Self::Fake(recording) => recording.delete(index, keys),
-        }
+    fn search<'a>(&'a self, index: &'a Index, search: &'a Search) -> BoxFuture<'a, Result<Hits>> {
+        Box::pin(Engine::search(self, index, search))
     }
 
-    pub(crate) fn flush(&self, index: &Index) {
-        match self {
-            Self::Fake(recording) => recording.flush(index),
-        }
+    fn flush<'a>(&'a self, index: &'a Index) -> BoxFuture<'a, Result<()>> {
+        Box::pin(Engine::flush(self, index))
+    }
+
+    fn sync_index<'a>(&'a self, index: &'a Index) -> BoxFuture<'a, Result<()>> {
+        Box::pin(Engine::sync_index(self, index))
+    }
+
+    fn delete_index<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(Engine::delete_index(self, name))
+    }
+}
+
+/// The engine that holds the current application's indexes: the active fake, or the configured
+/// engine. `None` means the `database` engine, which has no index.
+pub(crate) async fn current() -> Result<Option<Arc<dyn ErasedEngine>>> {
+    if let Some(recording) = super::fake::active() {
+        return Ok(Some(recording));
+    }
+    let Some(context) = Context::current() else {
+        return Ok(None);
+    };
+
+    context.part::<Engines>().get(&context).await
+}
+
+type Factory =
+    Arc<dyn Fn(Container, EngineDefinition) -> BoxFuture<'static, Result<Arc<dyn ErasedEngine>>> + Send + Sync>;
+
+/// Search engine drivers, which `app.search()` returns while the application registers its
+/// services.
+///
+/// `SEARCH_ENGINE` set to another name than a built-in engine's, or
+/// [`EngineConfig::custom`](crate::config::search::EngineConfig::custom), chooses the driver of
+/// that name, and its factory creates the engine on the first search or sync:
+///
+/// ```
+/// use laravel::Application;
+/// use laravel::search::{Document, Engine, Hits, Index, Search};
+///
+/// #[derive(Debug)]
+/// struct AlgoliaSettings {
+///     app_id: String,
+/// }
+///
+/// struct Algolia {
+///     app_id: String,
+/// }
+///
+/// impl Engine for Algolia {
+///     async fn upsert(&self, index: &Index, documents: &[Document]) -> laravel::Result<()> {
+///         // Send the documents to Algolia...
+/// #       Ok(())
+///     }
+/// #   async fn delete(&self, _: &Index, _: &[serde_json::Value]) -> laravel::Result<()> { Ok(()) }
+/// #   async fn search(&self, _: &Index, _: &Search) -> laravel::Result<Hits> { Ok(Hits::new(Vec::new(), 0)) }
+/// #   async fn flush(&self, _: &Index) -> laravel::Result<()> { Ok(()) }
+/// #   async fn sync_index(&self, _: &Index) -> laravel::Result<()> { Ok(()) }
+/// #   async fn delete_index(&self, _: &str) -> laravel::Result<()> { Ok(()) }
+///     // The other methods...
+/// }
+///
+/// Application::configure().with_services(|app| {
+///     app.search().extend("algolia", |_app, definition| async move {
+///         let settings = definition.settings::<AlgoliaSettings>()?;
+///         Ok(Algolia { app_id: settings.app_id.clone() })
+///     });
+/// });
+/// ```
+#[derive(Default)]
+pub struct Drivers {
+    factories: HashMap<String, Factory>,
+}
+
+impl fmt::Debug for Drivers {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut names: Vec<_> = self.factories.keys().collect();
+        names.sort();
+        formatter.debug_struct("Drivers").field("drivers", &names).finish()
+    }
+}
+
+impl Drivers {
+    /// Register an engine factory under a case-insensitive driver name. A later registration of
+    /// the same name replaces the earlier one.
+    ///
+    /// The factory receives the container, which has the final configuration, and the
+    /// [`EngineDefinition`] with the engine's settings. It runs once, on the application's first
+    /// search or sync. If it fails, that search or sync fails, and the next one calls it again.
+    pub fn extend<E, F, Fut>(&mut self, name: &str, factory: F) -> &mut Self
+    where
+        E: Engine,
+        F: Fn(Container, EngineDefinition) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<E>> + Send + 'static,
+    {
+        self.factories.insert(
+            name.to_ascii_lowercase(),
+            Arc::new(move |app, definition| {
+                let engine = factory(app, definition);
+                Box::pin(async move { Ok(Arc::new(engine.await?) as Arc<dyn ErasedEngine>) })
+            }),
+        );
+        self
+    }
+}
+
+/// Check that a custom engine's driver is registered, and hold the drivers until the first search
+/// or sync creates the engine.
+///
+/// # Errors
+///
+/// Fails when the configured engine names a driver that isn't registered.
+pub fn engines(drivers: Drivers, settings: &Settings) -> Result<Engines> {
+    if let EngineConfig::Custom(engine) = &settings.engine
+        && !drivers.factories.contains_key(&engine.driver.to_ascii_lowercase())
+    {
+        return Err(crate::error::fail(format!(
+            "`SEARCH_ENGINE` is set to `{driver}`, which isn't a search engine: use `database`, `discard`, \
+             `meilisearch`, `turbopuffer`, `typesense`, or an engine registered with \
+             `app.search().extend(\"{driver}\", ..)`",
+            driver = engine.driver
+        )));
+    }
+
+    Ok(Engines {
+        factories: drivers.factories,
+        engine: tokio::sync::OnceCell::new(),
+    })
+}
+
+/// The application's engine, created on first use.
+pub struct Engines {
+    factories: HashMap<String, Factory>,
+    engine: tokio::sync::OnceCell<Option<Arc<dyn ErasedEngine>>>,
+}
+
+impl fmt::Debug for Engines {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Engines").finish_non_exhaustive()
+    }
+}
+
+impl Engines {
+    async fn get(&self, context: &Context) -> Result<Option<Arc<dyn ErasedEngine>>> {
+        let engine =
+            self.engine
+                .get_or_try_init(|| async {
+                    let config = context.config().get::<Settings>().cloned().unwrap_or_default().engine;
+                    Ok::<_, crate::Error>(match &config {
+                        EngineConfig::Database => None,
+                        EngineConfig::Meilisearch(settings) => {
+                            Some(Arc::new(super::engines::Meilisearch::new(settings.clone())) as Arc<dyn ErasedEngine>)
+                        }
+                        EngineConfig::Typesense(settings) => {
+                            Some(Arc::new(super::engines::Typesense::new(settings.clone())?) as _)
+                        }
+                        EngineConfig::Turbopuffer(settings) => {
+                            Some(Arc::new(super::engines::Turbopuffer::new(settings.clone())?) as _)
+                        }
+                        EngineConfig::Discard => Some(Arc::new(super::engines::Discard) as _),
+                        EngineConfig::Custom(CustomEngine { driver, .. }) => {
+                            let factory = self.factories.get(&driver.to_ascii_lowercase()).ok_or_else(|| {
+                                crate::error::fail(format!("search engine `{driver}` isn't registered"))
+                            })?;
+                            let definition = EngineDefinition { config: config.clone() };
+                            Some(factory(context.services().container(), definition).await?)
+                        }
+                    })
+                })
+                .await?;
+
+        Ok(engine.clone())
+    }
+}
+
+/// The configuration of the engine that a driver's factory creates.
+#[derive(Debug, Clone)]
+pub struct EngineDefinition {
+    config: EngineConfig,
+}
+
+impl EngineDefinition {
+    /// The engine's configuration, such as a built-in engine's settings.
+    #[must_use]
+    pub const fn config(&self) -> &EngineConfig {
+        &self.config
+    }
+
+    /// The engine's own settings, given with
+    /// [`CustomEngine::settings`](crate::config::search::CustomEngine::settings), as the driver's
+    /// own type.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the engine wasn't given settings, or when they have another type.
+    pub fn settings<T: 'static>(&self) -> Result<&T> {
+        let settings = match &self.config {
+            EngineConfig::Custom(CustomEngine { settings, .. }) => settings.as_ref(),
+            _ => None,
+        };
+
+        DriverSettings::downcast(settings, format_args!("search engine `{}`", self.config.driver()))
     }
 }
 
 /// The `database` engine, which runs a search as a query of the model's table.
 pub(crate) mod database {
     use crate::Result;
-    use crate::db::{self, Builder, BuilderInternals as _, Condition, Driver, ExprInternals as _, col};
+    use crate::db::{self, Builder, BuilderInternals as _, Condition, Driver, ExprInternals as _, Order, col};
 
     use super::super::Searchable;
+    use super::super::filter::Filter;
     use super::super::index::{Index, Kind, Text};
-    use super::Request;
+    use super::Search;
 
-    /// The query that answers `request`: `base` with the text conditions, the filters, and the
-    /// orders. Without an order, the rows whose full-text fields match best come first on
-    /// PostgreSQL, MySQL, and MariaDB, then the newest keys.
-    pub(crate) fn query<M: Searchable>(base: Builder<M>, index: &Index, request: &Request) -> Result<Builder<M>> {
+    /// The query that answers `search`: `base` with the text conditions, the filters, and the
+    /// orders, which the database runs as they are. Without an order, the rows whose full-text
+    /// fields match best come first on PostgreSQL, MySQL, and MariaDB, then the newest keys.
+    ///
+    /// A document struct's fields that aren't model columns aren't matched as text, and a filter
+    /// or an order on one fails.
+    pub(crate) fn query<M: Searchable>(
+        base: Builder<M>,
+        index: &Index,
+        filters: &[Condition],
+        orders: &[Order],
+        search: &Search,
+    ) -> Result<Builder<M>> {
+        let is_column = |name: &str| name == index.key || M::META.columns.iter().any(|column| column.name == name);
+        let mut fields = Vec::new();
+        if let Some(filter) = &search.filter {
+            filter.fields(&mut fields);
+        }
+        fields.extend(search.sort.iter().map(|sort| sort.field.as_str()));
+        if let Some(field) = fields.into_iter().find(|field| !is_column(field)) {
+            return Err(crate::error::fail(format!(
+                "the `database` engine can't filter or order a search of `{}` by `{field}`, because `{field}` is a \
+                 field of the search document and not a column of `{}`; set `SEARCH_ENGINE` to an engine with an \
+                 index, or use a column",
+                M::META.name,
+                M::META.table
+            )));
+        }
+
         let driver = base.driver()?;
         let column = |name: &str| col(format!("{}.{name}", M::META.table));
-        let terms = request.terms.trim();
+        let terms = search.terms.trim();
         let mut matches: Vec<Condition> = Vec::new();
         let mut full_text = Vec::new();
-        for field in index.fields {
+        for field in index.fields.iter().filter(|field| is_column(field.name)) {
             let Some(text) = field.text else {
                 continue;
             };
@@ -107,28 +415,28 @@ pub(crate) mod database {
         matches.extend(relevance.clone().map(Condition::from));
         if matches.is_empty() {
             return Err(crate::error::fail(format!(
-                "`{}` has no field that a search matches as text; mark one with `#[search]`, \
+                "`{}` has no column that a search matches as text; mark one with `#[search]`, \
                  `#[search(prefix)]`, or `#[search(full_text)]`",
                 M::META.name
             )));
         }
 
         let mut query = base.filter(db::any(matches));
-        for filter in &request.filters {
+        for filter in filters {
             query = query.filter(filter.clone());
         }
-        for order in &request.orders {
+        for order in orders {
             query = query.order_by(order.clone());
         }
         // SQLite has no full-text fields here, so `relevance` is `None` there.
-        if request.orders.is_empty()
+        if orders.is_empty()
             && let Some(relevance) = relevance
         {
             query = query.order_by(relevance);
         }
         query = query.order_by(M::META.key.expr().desc());
-        if let Some(limit) = request.limit {
-            query = query.offset(request.offset).limit(limit);
+        if let Some(limit) = search.limit {
+            query = query.offset(search.offset).limit(limit);
         }
 
         Ok(query)
@@ -146,5 +454,18 @@ pub(crate) mod database {
         };
 
         serde_json::from_value(value).ok()
+    }
+
+    impl Filter {
+        /// The names of the fields the filter reads.
+        fn fields<'a>(&'a self, fields: &mut Vec<&'a str>) {
+            match self {
+                Self::All(filters) | Self::Any(filters) => filters.iter().for_each(|filter| filter.fields(fields)),
+                Self::Not(filter) => filter.fields(fields),
+                Self::Compare(field, ..) | Self::In(field, _) | Self::Null(field) | Self::Between(field, ..) => {
+                    fields.push(field);
+                }
+            }
+        }
     }
 }

@@ -16,7 +16,9 @@ use serde_json::Value as Json;
 
 use super::Searchable;
 use super::config::Search as Settings;
-use super::engine::Target;
+use std::sync::Arc;
+
+use super::engine::{self, ErasedEngine};
 use super::index::{Document, Index, key_json};
 use crate::Result;
 use crate::db::Builder;
@@ -82,7 +84,7 @@ fn muted() -> bool {
 /// Fails when the query fails, when the engine fails, or when a job can't be dispatched.
 pub async fn sync<M: Searchable>(rows: impl IntoSync<M>) -> Result<()> {
     let keys = rows.__keys().await?;
-    let Some(target) = Target::current() else {
+    let Some(target) = engine::current().await? else {
         return Ok(());
     };
     let queued = Settings::current().queue;
@@ -168,7 +170,8 @@ pub struct __Registration {
     sync_row: fn(Json, Wait) -> BoxFuture<'static, Result<bool>>,
     sync_chunk: fn(Vec<Json>) -> BoxFuture<'static, Result<()>>,
     import: fn(bool) -> BoxFuture<'static, Result<Option<u64>>>,
-    flush: fn() -> bool,
+    flush: fn() -> BoxFuture<'static, Result<bool>>,
+    index_of: fn() -> Index,
 }
 
 inventory::collect!(__Registration);
@@ -184,6 +187,7 @@ impl __Registration {
             sync_chunk: sync_chunk::<M>,
             import: import::<M>,
             flush: flush::<M>,
+            index_of: Index::of::<M>,
         }
     }
 
@@ -209,10 +213,6 @@ impl __Registration {
         (self.model)()
     }
 
-    pub(crate) const fn index(&self) -> &'static str {
-        self.index
-    }
-
     /// Index every row that `indexed` returns, after flushing the index when `fresh`. Returns how
     /// many rows it indexed, or `None` when the engine has no index to fill.
     pub(crate) fn import(&self, fresh: bool) -> BoxFuture<'static, Result<Option<u64>>> {
@@ -220,8 +220,18 @@ impl __Registration {
     }
 
     /// Remove every document from the index. Returns `false` when the engine has no index.
-    pub(crate) fn flush(&self) -> bool {
+    pub(crate) fn flush(&self) -> BoxFuture<'static, Result<bool>> {
         (self.flush)()
+    }
+
+    /// The model's index, with the current application's prefix.
+    pub(crate) fn index_of(&self) -> Index {
+        (self.index_of)()
+    }
+
+    /// Every searchable model.
+    pub(crate) fn all() -> impl Iterator<Item = &'static Self> {
+        inventory::iter::<Self>.into_iter()
     }
 }
 
@@ -274,7 +284,7 @@ async fn deleted<M: Searchable>(event: Event<Deleted<M>>) -> Result<()> {
 
 /// Sync one written row: inline under its lock, or from a job debounced by its index and key.
 async fn changed<M: Searchable>(model: &M) -> Result<()> {
-    if muted() || Target::current().is_none() {
+    if muted() || engine::current().await?.is_none() {
         return Ok(());
     }
     let key = key_json::<M>(M::META.key.get(model))?;
@@ -303,7 +313,7 @@ enum Wait {
 /// one. Returns `false` when the lock is held and `wait` is `Skip`.
 fn sync_row<M: Searchable>(key: Json, wait: Wait) -> BoxFuture<'static, Result<bool>> {
     Box::pin(async move {
-        let Some(target) = Target::current() else {
+        let Some(target) = engine::current().await? else {
             return Ok(true);
         };
         let lock = crate::cache::lock(&format!("laravel:search:{}:{key}", Index::of::<M>().name), LOCK_TTL)?;
@@ -317,7 +327,7 @@ fn sync_row<M: Searchable>(key: Json, wait: Wait) -> BoxFuture<'static, Result<b
 
 fn sync_chunk<M: Searchable>(keys: Vec<Json>) -> BoxFuture<'static, Result<()>> {
     Box::pin(async move {
-        match Target::current() {
+        match engine::current().await? {
             Some(target) => write::<M>(&target, keys).await,
             None => Ok(()),
         }
@@ -325,7 +335,7 @@ fn sync_chunk<M: Searchable>(keys: Vec<Json>) -> BoxFuture<'static, Result<()>> 
 }
 
 /// Read `keys` through `indexed`, upsert the rows it returns, and delete the keys it doesn't.
-async fn write<M: Searchable>(target: &Target, keys: Vec<Json>) -> Result<()> {
+async fn write<M: Searchable>(target: &Arc<dyn ErasedEngine>, keys: Vec<Json>) -> Result<()> {
     let typed = keys
         .iter()
         .map(|key| Ok(serde_json::from_value::<M::Key>(key.clone())?))
@@ -342,20 +352,24 @@ async fn write<M: Searchable>(target: &Target, keys: Vec<Json>) -> Result<()> {
         .collect();
 
     let index = Index::of::<M>();
-    target.upsert(&index, documents);
-    target.delete(&index, &missing);
+    if !documents.is_empty() {
+        target.upsert(&index, &documents).await?;
+    }
+    if !missing.is_empty() {
+        target.delete(&index, &missing).await?;
+    }
 
     Ok(())
 }
 
 fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Option<u64>>> {
     Box::pin(async move {
-        let Some(target) = Target::current() else {
+        let Some(target) = engine::current().await? else {
             return Ok(None);
         };
         let index = Index::of::<M>();
         if fresh {
-            target.flush(&index);
+            target.flush(&index).await?;
         }
         let query = M::indexed(crate::model::__query::<M>());
         let mut chunks = if matches!(M::Key::source(), KeySource::Database) {
@@ -378,7 +392,8 @@ fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Option<u64>>>
                 })
                 .await?;
             } else {
-                target.upsert(&index, models.iter().map(Document::of).collect::<Result<Vec<_>>>()?);
+                let documents = models.iter().map(Document::of).collect::<Result<Vec<_>>>()?;
+                target.upsert(&index, &documents).await?;
             }
         }
 
@@ -386,12 +401,14 @@ fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Option<u64>>>
     })
 }
 
-fn flush<M: Searchable>() -> bool {
-    let Some(target) = Target::current() else {
-        return false;
-    };
-    target.flush(&Index::of::<M>());
-    true
+fn flush<M: Searchable>() -> BoxFuture<'static, Result<bool>> {
+    Box::pin(async move {
+        let Some(target) = engine::current().await? else {
+            return Ok(false);
+        };
+        target.flush(&Index::of::<M>()).await?;
+        Ok(true)
+    })
 }
 
 /// The queued sync of one written row, debounced by its index and key.

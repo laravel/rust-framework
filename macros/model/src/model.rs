@@ -224,7 +224,18 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         None => None,
         Some(_) if !cfg!(feature = "search") => Some(crate::search::disabled(name.span())),
         Some(searchable) => {
-            let marked: Vec<_> = marks.into_iter().map(|(index, mark)| (&columns[index], mark)).collect();
+            let marked: Vec<_> = marks
+                .into_iter()
+                .map(|(index, mark)| {
+                    let column = &columns[index];
+                    crate::search::Marked {
+                        ident: &column.ident,
+                        ty: &column.ty,
+                        name: &column.name,
+                        mark,
+                    }
+                })
+                .collect();
             Some(crate::search::expand(name, vis, &table, searchable, &marked, key)?)
         }
     };

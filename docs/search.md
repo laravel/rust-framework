@@ -3,19 +3,26 @@
 - [Introduction](#introduction)
 - [Installation](#installation)
     - [Configuration](#configuration)
+    - [Meilisearch](#meilisearch)
+    - [Typesense](#typesense)
+    - [Turbopuffer](#turbopuffer)
+    - [Creating indexes](#creating-indexes)
 - [Making models searchable](#making-models-searchable)
     - [Marking fields](#marking-fields)
     - [Choosing which rows are searchable](#choosing-which-rows-are-searchable)
+    - [Documents with other fields](#documents-with-other-fields)
 - [Searching](#searching)
     - [Filtering and ordering](#filtering-and-ordering)
     - [Loading relationships](#loading-relationships)
     - [Pagination](#pagination)
     - [Empty searches](#empty-searches)
+    - [Engine options](#engine-options)
 - [Keeping the index in sync](#keeping-the-index-in-sync)
     - [Queueing syncs](#queueing-syncs)
     - [Writes that skip model events](#writes-that-skip-model-events)
     - [Pausing syncing](#pausing-syncing)
     - [Importing and flushing](#importing-and-flushing)
+- [Custom engines](#custom-engines)
 - [Testing](#testing)
 
 <a name="introduction"></a>
@@ -58,6 +65,8 @@ let posts = Post::search(terms)
 
 Laravel searches with the `database` engine, which runs each search as a query of the model's own table using `LIKE` conditions and your database's full-text indexes. It needs no other service and no copy of your data to keep up to date, so it's the right choice for most applications.
 
+When your application outgrows it, such as when users expect typo tolerance or the table holds millions of rows, you may switch to [Meilisearch](#meilisearch), [Typesense](#typesense), or [Turbopuffer](#turbopuffer). These engines keep their own index of your searchable rows, and Laravel keeps that index [in sync](#keeping-the-index-in-sync) with your models. Your models and searches stay the same.
+
 <a name="installation"></a>
 ## Installation
 
@@ -84,9 +93,69 @@ Laravel reads the search settings from these environment variables:
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `SEARCH_ENGINE` | `database` | The engine that answers searches |
+| `SEARCH_ENGINE` | `database` | The engine that answers searches: `database`, `meilisearch`, `typesense`, `turbopuffer`, or `discard` |
 | `SEARCH_QUEUE` | `false` | Whether model writes sync the index from a [queued job](#queueing-syncs) |
 | `SEARCH_PREFIX` | No prefix | Text before each index's name, such as `staging_`, so applications that share a search service or a cache don't collide |
+
+The `discard` engine keeps nothing and finds nothing. You may use it in an environment that shouldn't reach a search service, such as a staging server that shares a database with production.
+
+<a name="meilisearch"></a>
+### Meilisearch
+
+[Meilisearch](https://www.meilisearch.com) is an open-source search engine that you may run yourself or use as Meilisearch Cloud. To use it, set `SEARCH_ENGINE` and point Laravel at your server:
+
+```ini
+SEARCH_ENGINE=meilisearch
+MEILISEARCH_HOST=http://127.0.0.1:7700
+MEILISEARCH_KEY=masterKey
+```
+
+`MEILISEARCH_HOST` defaults to `http://localhost:7700`, and you may leave `MEILISEARCH_KEY` out for a local server started without a master key. Meilisearch applies each write in the background, so a row may take a moment to appear in searches after it syncs.
+
+<a name="typesense"></a>
+### Typesense
+
+[Typesense](https://typesense.org) is an open-source search engine that you may run yourself or use as Typesense Cloud. Set `SEARCH_ENGINE` and your server's address and API key:
+
+```ini
+SEARCH_ENGINE=typesense
+TYPESENSE_HOST=localhost
+TYPESENSE_PORT=8108
+TYPESENSE_PROTOCOL=http
+TYPESENSE_API_KEY=xyz
+```
+
+Typesense stores each row's key as the text of the document's `id`, so a search may filter the key only with `eq`, `ne`, `is_in`, and `is_not_in`, and it can't order by the key. Mark another field `sort`, such as `created_at`, and order by that field instead.
+
+<a name="turbopuffer"></a>
+### Turbopuffer
+
+[Turbopuffer](https://turbopuffer.com) is a hosted search engine built on object storage. Set `SEARCH_ENGINE` and your API key, and the region your namespaces live in if it isn't `gcp-us-central1`:
+
+```ini
+SEARCH_ENGINE=turbopuffer
+TURBOPUFFER_API_KEY=your-api-key
+TURBOPUFFER_REGION=gcp-us-central1
+```
+
+Turbopuffer ranks a search either by how well its text matches or by one field, not both, and every search has terms. So a search on Turbopuffer can't use `order_by`, `latest`, or `oldest`, and fails with an error that says so. Let Turbopuffer rank the results by relevance, or list the rows with a model query when you need them in order. Turbopuffer also returns at most the first 10,000 results of a search, so `paginate` stops there.
+
+<a name="creating-indexes"></a>
+### Creating indexes
+
+Meilisearch, Typesense, and Turbopuffer each need an index for every searchable model, with settings that say which fields to search, filter, and sort. Laravel derives those settings from your [marks](#marking-fields). The `search:index` command creates each model's index when it's missing and brings its settings up to date:
+
+```shell
+cargo run -- search:index
+```
+
+Running the command again changes nothing, so you may run it on every deploy, before `search:import`. To create or update one model's index, pass the model's struct name or its index's name, such as `search:index Post`. Typesense and Turbopuffer also create a missing index on the first write, but Meilisearch can only filter and sort once `search:index` has pushed its settings.
+
+To delete a model's index with all of its rows and settings, such as after you remove a model's `searchable` option, run `search:delete-index`:
+
+```shell
+cargo run -- search:delete-index Post
+```
 
 <a name="making-models-searchable"></a>
 ## Making models searchable
@@ -174,6 +243,57 @@ impl Searchable for Post {
 
 The query in `indexed` is an ordinary model query, so it may use any condition, including relationship conditions such as `has`.
 
+<a name="documents-with-other-fields"></a>
+### Documents with other fields
+
+Sometimes a search needs a value the model's table doesn't hold, such as the name of a post's author, so that searching for `taylor` finds the posts Taylor wrote. Describe the index's rows with a document struct instead of marking the model's fields. The struct derives `search::Document`, carries the same `#[search]` marks, and is built from the model with `From<&Post>`. Name it in the model's `searchable` option, and load the relationship in `indexed`, so every sync reads the author along with the post:
+
+```rust
+use laravel::db::Builder;
+use laravel::model::{BelongsTo, model};
+use laravel::search::{self, Searchable};
+
+#[model(searchable(document = PostDocument))]
+pub struct Post {
+    pub id: i64,
+    pub user_id: i64,
+    pub title: String,
+    pub body: String,
+    #[belongs_to]
+    pub user: BelongsTo<User>,
+}
+
+#[derive(search::Document)]
+pub struct PostDocument {
+    #[search(weight = 3)]
+    title: String,
+    #[search]
+    body: String,
+    #[search(filter)]
+    author: String,
+}
+
+impl From<&Post> for PostDocument {
+    fn from(post: &Post) -> Self {
+        PostDocument {
+            title: post.title.clone(),
+            body: post.body.clone(),
+            author: post.user.name.clone(),
+        }
+    }
+}
+
+impl Searchable for Post {
+    fn indexed(query: Builder<Self>) -> Builder<Self> {
+        query.with(Post::user)
+    }
+}
+```
+
+A document field isn't a column of the model, so filter on it with `db::col`, such as `.filter(db::col("author").eq("Taylor"))`. Because the document may read any of the model's columns, every update of the post syncs it.
+
+The `database` engine searches the model's table, so it only matches the document's text fields that are also columns of the table, such as `title` and `body` here. A filter or order on another document field fails on the `database` engine with an error that names the field.
+
 <a name="searching"></a>
 ## Searching
 
@@ -202,7 +322,7 @@ let posts = Post::search("rust").limit(5).get().await?;
 let ids = Post::search("rust").keys().await?;
 ```
 
-`first` returns an `Option`, which is `None` when no row matches.
+`first` returns an `Option`, which is `None` when no row matches. On Meilisearch, Typesense, and Turbopuffer, `get` without `limit` returns at most the first 1,000 results. To show more, [paginate](#pagination) the search.
 
 <a name="filtering-and-ordering"></a>
 ### Filtering and ordering
@@ -292,6 +412,29 @@ pub async fn index(request: Request) -> laravel::Result<Json<Paginator<Post>>> {
     Ok(Json(posts))
 }
 ```
+
+<a name="engine-options"></a>
+### Engine options
+
+Each engine has search settings of its own that Laravel doesn't wrap, such as Meilisearch's `matchingStrategy` or Typesense's `num_typos`. To use one, pass it to `options` as JSON. Laravel merges the options into the request it sends, and an option replaces any value Laravel sets with the same name:
+
+```rust
+let posts = Post::search(terms)
+    .options(json!({ "matchingStrategy": "all" }))
+    .get()
+    .await?;
+```
+
+When you need more of the engine's answer than the models, such as Meilisearch's highlighted matches, call `raw` instead of `get`. It returns the engine's whole response as a `serde_json::Value`:
+
+```rust
+let response = Post::search(terms)
+    .options(json!({ "attributesToHighlight": ["title"] }))
+    .raw()
+    .await?;
+```
+
+The `database` engine sends no request, so it ignores `options`, and `raw` fails on it.
 
 <a name="keeping-the-index-in-sync"></a>
 ## Keeping the index in sync
@@ -401,7 +544,95 @@ cargo run -- search:import Post --fresh
 cargo run -- search:flush Post
 ```
 
-On the `database` engine both commands report that there's nothing to do.
+Meilisearch and Turbopuffer flush an index by removing its rows, and Typesense deletes the collection, which the next write or `search:index` creates again. On the `database` engine both commands report that there's nothing to do.
+
+<a name="custom-engines"></a>
+## Custom engines
+
+If you'd like to search with a service Laravel doesn't include, such as Algolia, implement `search::Engine` for a type of your own. An engine stores the documents Laravel sends it and answers each search with the keys of the matching rows. Laravel checks each search's filters and orders against the marks first, and then loads the models for the keys the engine returns:
+
+```rust
+use laravel::search::{Document, Engine, Hits, Index, Search};
+use serde_json::Value;
+
+pub struct Algolia {
+    pub app_id: String,
+}
+
+impl Engine for Algolia {
+    async fn upsert(&self, index: &Index, documents: &[Document]) -> laravel::Result<()> {
+        // Send the documents to `index.name`...
+        todo!()
+    }
+
+    async fn delete(&self, index: &Index, keys: &[Value]) -> laravel::Result<()> {
+        // Remove the documents with these keys...
+        todo!()
+    }
+
+    async fn search(&self, index: &Index, search: &Search) -> laravel::Result<Hits> {
+        // Translate `search.terms`, `search.filter`, and `search.sort`, then return the keys...
+        todo!()
+    }
+
+    async fn flush(&self, index: &Index) -> laravel::Result<()> {
+        // Remove every document...
+        todo!()
+    }
+
+    async fn sync_index(&self, index: &Index) -> laravel::Result<()> {
+        // Create the index and push its settings from `index.fields`...
+        todo!()
+    }
+
+    async fn delete_index(&self, name: &str) -> laravel::Result<()> {
+        // Delete the index...
+        todo!()
+    }
+}
+```
+
+Next, choose the engine in your search [configuration file](configuration.md#config-files) and give it the settings it needs. `EngineConfig::custom` names the engine, and `settings` takes a type of your own:
+
+```rust
+// src/config/search.rs
+use laravel::config::search::{EngineConfig, Search};
+use laravel::config::{self, Env};
+
+#[derive(Debug)]
+pub struct AlgoliaSettings {
+    pub app_id: String,
+}
+
+#[config::section]
+fn search(env: &Env) -> Search {
+    let settings = AlgoliaSettings {
+        app_id: env.get("ALGOLIA_APP_ID").unwrap_or_default(),
+    };
+
+    Search {
+        engine: EngineConfig::custom("algolia").settings(settings).into(),
+        ..Search::from_env(env)
+    }
+}
+```
+
+Then register the engine under the same name in `src/app.rs`. The factory runs on the application's first search or sync, and reads the settings with `definition.settings`:
+
+```rust
+Application::configure()
+    .with_services(|app| {
+        app.search().extend("algolia", async |_app, definition| {
+            let settings = definition.settings::<AlgoliaSettings>()?;
+
+            Ok(Algolia {
+                app_id: settings.app_id.clone(),
+            })
+        });
+    })
+```
+
+A package may register its engine in its [service provider's](packages.md#service-providers) `register` method instead. If no engine is registered under the configured name, the application fails to start with an error that names it.
 
 <a name="testing"></a>
 ## Testing

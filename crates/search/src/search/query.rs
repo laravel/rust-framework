@@ -3,19 +3,17 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
-use serde_json::Value as Json;
+use serde_json::{Map, Value as Json};
 
 use super::Searchable;
-use super::engine::{self, Request};
-use super::fake::Recording;
+use super::engine::{self, ErasedEngine, Hits, Search};
+use super::filter::{Filter, Rules};
 use super::index::{Index, key_json};
 use crate::Result;
-use crate::db::{
-    Builder, Condition, ConditionInternals as _, ConditionView, Direction, ExprView, IntoCondition, ListView, Order,
-    OrderColumn, OrderInternals as _,
-};
+use crate::db::{Builder, Condition, Direction, IntoCondition, Order, OrderColumn};
 use crate::model::{IntoEager, Model};
 use crate::pagination::{Paginate, Paginator, SimplePaginator, paginate_with, simple_paginate_with};
 
@@ -67,6 +65,7 @@ pub struct Query<M: Model> {
     filters: Vec<Condition>,
     orders: Vec<Order>,
     limit: Option<u64>,
+    options: Map<String, Json>,
 }
 
 impl<M: Model> Clone for Query<M> {
@@ -77,6 +76,7 @@ impl<M: Model> Clone for Query<M> {
             filters: self.filters.clone(),
             orders: self.orders.clone(),
             limit: self.limit,
+            options: self.options.clone(),
         }
     }
 }
@@ -90,6 +90,7 @@ impl<M: Model> fmt::Debug for Query<M> {
             .field("filters", &self.filters)
             .field("orders", &self.orders)
             .field("limit", &self.limit)
+            .field("options", &self.options)
             .finish_non_exhaustive()
     }
 }
@@ -103,6 +104,7 @@ impl<M: Searchable> Query<M> {
             filters: Vec::new(),
             orders: Vec::new(),
             limit: None,
+            options: Map::new(),
         }
     }
 
@@ -146,6 +148,43 @@ impl<M: Searchable> Query<M> {
         self
     }
 
+    /// Merge `options` into the request that the engine sends, such as
+    /// `json!({ "matchingStrategy": "all" })` for Meilisearch or `json!({ "num_typos": 0 })` for
+    /// Typesense. An option replaces Laravel's value of the same name, and each call adds to the
+    /// earlier options. The `database` engine has no request, so it ignores them.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `options` isn't a JSON object.
+    #[track_caller]
+    pub fn options(mut self, options: Json) -> Self {
+        let Json::Object(options) = options else {
+            panic!("`Query::options` takes a JSON object, such as `json!({{ \"matchingStrategy\": \"all\" }})`");
+        };
+        self.options.extend(options);
+        self
+    }
+
+    /// Return the engine's whole response to the search, as JSON, without loading models.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`get`](Self::get) does, and on the `database` engine, which runs a query rather
+    /// than sending a request.
+    pub fn raw(&self) -> BoxFuture<'static, Result<Json>> {
+        let search = self.clone();
+        Box::pin(async move {
+            match search.prepare().await? {
+                Prepared::Database(_) => Err(crate::error::fail(format!(
+                    "the `database` engine runs a search of `{}` as a query, so it has no response for `raw`; use \
+                     `get` or `keys`",
+                    M::META.name
+                ))),
+                Prepared::Engine(engine, request) => Ok(engine.search(&Index::of::<M>(), &request).await?.raw),
+            }
+        })
+    }
+
     /// Return the results, in the engine's order.
     ///
     /// # Errors
@@ -155,10 +194,10 @@ impl<M: Searchable> Query<M> {
     pub fn get(&self) -> BoxFuture<'static, Result<Vec<M>>> {
         let search = self.clone();
         Box::pin(async move {
-            match search.prepare()? {
+            match search.prepare().await? {
                 Prepared::Database(query) => query.get().await,
-                Prepared::Fake(recording, request) => {
-                    let hits = recording.search(&Index::of::<M>(), &request);
+                Prepared::Engine(engine, request) => {
+                    let hits = engine.search(&Index::of::<M>(), &request).await?;
                     load(&search.base, hits.keys).await
                 }
             }
@@ -183,9 +222,11 @@ impl<M: Searchable> Query<M> {
     pub fn keys(&self) -> BoxFuture<'static, Result<Vec<M::Key>>> {
         let search = self.clone();
         Box::pin(async move {
-            match search.prepare()? {
+            match search.prepare().await? {
                 Prepared::Database(query) => query.pluck(M::META.key).await,
-                Prepared::Fake(recording, request) => decode::<M>(recording.search(&Index::of::<M>(), &request).keys),
+                Prepared::Engine(engine, request) => {
+                    decode::<M>(&engine.search(&Index::of::<M>(), &request).await?.keys)
+                }
             }
         })
     }
@@ -203,7 +244,7 @@ impl<M: Searchable> Query<M> {
         let search = self.clone();
         paginate_with(per_page, move |offset, limit| {
             Box::pin(async move {
-                match search.unlimited().prepare()? {
+                match search.unlimited().prepare().await? {
                     Prepared::Database(query) => {
                         let total = query.count().await?;
                         let items = if offset < total {
@@ -213,8 +254,10 @@ impl<M: Searchable> Query<M> {
                         };
                         Ok((items, total))
                     }
-                    Prepared::Fake(recording, request) => {
-                        let hits = recording.search(&Index::of::<M>(), &request.window(offset, limit));
+                    Prepared::Engine(engine, request) => {
+                        let hits = engine
+                            .search(&Index::of::<M>(), &request.window(offset, limit, true))
+                            .await?;
                         Ok((load(&search.base, hits.keys).await?, hits.total))
                     }
                 }
@@ -232,11 +275,13 @@ impl<M: Searchable> Query<M> {
         let search = self.clone();
         simple_paginate_with(per_page, move |offset, limit| {
             Box::pin(async move {
-                match search.unlimited().prepare()? {
+                match search.unlimited().prepare().await? {
                     Prepared::Database(query) => query.offset(offset).limit(limit).get().await,
-                    Prepared::Fake(recording, request) => {
-                        let hits = recording.search(&Index::of::<M>(), &request.window(offset, limit));
-                        load(&search.base, hits.keys).await
+                    Prepared::Engine(engine, request) => {
+                        let Hits { keys, .. } = engine
+                            .search(&Index::of::<M>(), &request.window(offset, limit, false))
+                            .await?;
+                        load(&search.base, keys).await
                     }
                 }
             })
@@ -251,7 +296,7 @@ impl<M: Searchable> Query<M> {
     }
 
     /// Check the search against the rules every engine follows, then choose what answers it.
-    fn prepare(&self) -> Result<Prepared<M>> {
+    async fn prepare(&self) -> Result<Prepared<M>> {
         if self.terms.trim().is_empty() {
             return Err(crate::error::fail(format!(
                 "`{}::search` needs search terms, and they're empty; handle an empty query before calling \
@@ -262,36 +307,47 @@ impl<M: Searchable> Query<M> {
         }
         let index = Index::of::<M>();
         let rules = Rules::<M>::new(&index);
-        for filter in &self.filters {
-            rules.filter(filter)?;
-        }
-        for order in &self.orders {
-            rules.order(order)?;
-        }
-
-        let request = Request {
+        let mut filters = self
+            .filters
+            .iter()
+            .map(|filter| rules.filter(filter))
+            .collect::<Result<Vec<Filter>>>()?;
+        let sort = self
+            .orders
+            .iter()
+            .map(|order| rules.order(order))
+            .collect::<Result<_>>()?;
+        let request = Search {
             terms: self.terms.clone(),
-            filters: self.filters.clone(),
-            orders: self.orders.clone(),
+            filter: match filters.len() {
+                0 => None,
+                1 => filters.pop(),
+                _ => Some(Filter::All(filters)),
+            },
+            sort,
             offset: 0,
             limit: self.limit,
+            count: false,
+            options: self.options.clone(),
         };
-        if let Some(recording) = super::fake::active() {
-            return Ok(Prepared::Fake(recording, request));
-        }
 
-        Ok(Prepared::Database(Box::new(engine::database::query(
-            self.base.clone(),
-            &index,
-            &request,
-        )?)))
+        match engine::current().await? {
+            Some(engine) => Ok(Prepared::Engine(engine, Box::new(request))),
+            None => Ok(Prepared::Database(Box::new(engine::database::query(
+                self.base.clone(),
+                &index,
+                &self.filters,
+                &self.orders,
+                &request,
+            )?))),
+        }
     }
 }
 
-/// What answers a search: the model query that the `database` engine runs, or the fake's index.
+/// What answers a search: the model query that the `database` engine runs, or an engine.
 enum Prepared<M> {
     Database(Box<Builder<M>>),
-    Fake(std::sync::Arc<Recording>, Request),
+    Engine(Arc<dyn ErasedEngine>, Box<Search>),
 }
 
 /// Load the models that `keys` name through `base`, in the order of `keys`. A key whose row is
@@ -300,156 +356,34 @@ async fn load<M: Searchable>(base: &Builder<M>, keys: Vec<Json>) -> Result<Vec<M
     if keys.is_empty() {
         return Ok(Vec::new());
     }
-    let models = base.find_many(decode::<M>(keys.clone())?).await?;
+    let keys = decode::<M>(&keys)?;
+    let order = keys
+        .iter()
+        .map(|key| Ok(key_json::<M>(key)?.to_string()))
+        .collect::<Result<Vec<_>>>()?;
+    let models = base.find_many(keys).await?;
     let mut by_key = HashMap::with_capacity(models.len());
     for model in models {
         by_key.insert(key_json::<M>(M::META.key.get(&model))?.to_string(), model);
     }
 
-    Ok(keys.iter().filter_map(|key| by_key.remove(&key.to_string())).collect())
+    Ok(order.iter().filter_map(|key| by_key.remove(key)).collect())
 }
 
-fn decode<M: Model>(keys: Vec<Json>) -> Result<Vec<M::Key>> {
-    keys.into_iter().map(|key| Ok(serde_json::from_value(key)?)).collect()
+/// The model keys that an engine returned. An engine that stores keys as text, such as Typesense, returns `"5"` for the integer key 5.
+fn decode<M: Model>(keys: &[Json]) -> Result<Vec<M::Key>> {
+    keys.iter().map(decode_key::<M>).collect()
 }
 
-/// The filters and orders that every engine can run: comparisons of marked fields with values,
-/// and orders by fields marked `sort`.
-struct Rules<'a, M> {
-    index: &'a Index,
-    model: std::marker::PhantomData<M>,
-}
-
-impl<'a, M: Searchable> Rules<'a, M> {
-    const fn new(index: &'a Index) -> Self {
-        Self {
-            index,
-            model: std::marker::PhantomData,
-        }
-    }
-
-    fn filter(&self, condition: &Condition) -> Result<()> {
-        match condition.view() {
-            ConditionView::All(conditions) | ConditionView::Any(conditions) => {
-                conditions.iter().try_for_each(|condition| self.filter(condition))
-            }
-            ConditionView::Not(condition) => self.filter(condition),
-            ConditionView::Compare(left, _, right) => match (left, right) {
-                (ExprView::Column(_), ExprView::Value(_)) | (ExprView::Value(_), ExprView::Column(_)) => {
-                    self.filtered(left_or_right(condition))
-                }
-                (left, right) => Err(self.compare_values(&left, &right)),
+fn decode_key<M: Model>(key: &Json) -> Result<M::Key> {
+    match serde_json::from_value(key.clone()) {
+        Ok(key) => Ok(key),
+        Err(error) => match key {
+            Json::String(text) => match serde_json::from_str::<Json>(text) {
+                Ok(number @ Json::Number(_)) => Ok(serde_json::from_value(number)?),
+                _ => Err(error.into()),
             },
-            ConditionView::In(column, ListView::Items(items)) => {
-                self.filtered(column)?;
-                for item in items {
-                    let item = crate::db::ExprInternals::view(item);
-                    if !matches!(item, ExprView::Value(_)) {
-                        return Err(sql(&describe(&item)));
-                    }
-                }
-                Ok(())
-            }
-            ConditionView::In(_, ListView::Subquery) => Err(sql("`is_in` with a subquery")),
-            ConditionView::Null(column) => self.filtered(column),
-            ConditionView::Between(column, low, high) => {
-                for bound in [&low, &high] {
-                    if !matches!(bound, ExprView::Value(_)) {
-                        return Err(sql(&describe(bound)));
-                    }
-                }
-                self.filtered(column)
-            }
-            ConditionView::Sql(name) => Err(sql(name)),
-        }
+            _ => Err(error.into()),
+        },
     }
-
-    fn order(&self, order: &Order) -> Result<()> {
-        let (expr, _) = order.view();
-        let ExprView::Column(column) = expr else {
-            return Err(crate::error::fail(format!(
-                "a search of `{}` can't order by {}; order by a field marked `#[search(sort)]`",
-                M::META.name,
-                describe(&expr)
-            )));
-        };
-        let name = self.own(column.qualifiers, column.name)?;
-        if self.index.field(name).is_some_and(|field| field.sort) {
-            return Ok(());
-        }
-
-        Err(crate::error::fail(format!(
-            "a search of `{model}` can't order by `{name}`, which isn't marked `#[search(sort)]`; add `sort` to \
-             the `#[search(..)]` of `{model}`'s `{name}` field",
-            model = M::META.name,
-        )))
-    }
-
-    /// Check that `expr` names the key or a field marked `filter`.
-    fn filtered(&self, expr: ExprView<'_>) -> Result<()> {
-        let ExprView::Column(column) = expr else {
-            return Err(sql(&describe(&expr)));
-        };
-        let name = self.own(column.qualifiers, column.name)?;
-        if name == self.index.key || self.index.field(name).is_some_and(|field| field.filter) {
-            return Ok(());
-        }
-
-        Err(crate::error::fail(format!(
-            "a search of `{model}` can't filter on `{name}`, which isn't marked `#[search(filter)]`; add `filter` to \
-             the `#[search(..)]` of `{model}`'s `{name}` field",
-            model = M::META.name,
-        )))
-    }
-
-    /// The name of a column of the model's own table.
-    fn own<'n>(&self, qualifiers: &[String], name: &'n str) -> Result<&'n str> {
-        match qualifiers {
-            [] => Ok(name),
-            [table] if table == M::META.table => Ok(name),
-            _ => Err(crate::error::fail(format!(
-                "a search of `{}` can only use the columns of `{}`, not `{}.{name}`",
-                M::META.name,
-                M::META.table,
-                qualifiers.join(".")
-            ))),
-        }
-    }
-
-    fn compare_values(&self, left: &ExprView<'_>, right: &ExprView<'_>) -> crate::Error {
-        match (left, right) {
-            (ExprView::Sql(name), _) | (_, ExprView::Sql(name)) => sql(name),
-            _ => crate::error::fail(format!(
-                "a search of `{}` compares a field with a value, not two fields or two values",
-                M::META.name
-            )),
-        }
-    }
-}
-
-/// The column side of a comparison that the rules already checked has one column and one value.
-fn left_or_right(condition: &Condition) -> ExprView<'_> {
-    let ConditionView::Compare(left, _, right) = condition.view() else {
-        unreachable!("the rules check comparisons only")
-    };
-    if matches!(left, ExprView::Column(_)) {
-        left
-    } else {
-        right
-    }
-}
-
-fn describe(expr: &ExprView<'_>) -> String {
-    match expr {
-        ExprView::Column(column) => format!("`{}`", column.name),
-        ExprView::Value(_) => "a value".to_owned(),
-        ExprView::Sql(name) => (*name).to_owned(),
-    }
-}
-
-fn sql(name: &str) -> crate::Error {
-    crate::error::fail(format!(
-        "a search can't run {name}, which only a database can; filter on fields marked `#[search(filter)]` with \
-         `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `is_in`, `between`, or `is_null`, or run a model query instead"
-    ))
 }

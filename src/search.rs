@@ -92,11 +92,15 @@
 use crate::container::{Container, Registrar};
 use crate::foundation::ServiceProvider;
 
+/// Derive a search document's fields from its `#[search(..)]` marks, for
+/// `#[model(searchable(document = PostDocument))]`.
+pub use laravel_rust_model_macros::Document;
 #[doc(hidden)]
-pub use laravel_search::search::{__Declared, __FieldType, __Registration, __Text, __text};
+pub use laravel_search::search::{__Declared, __Document, __FieldType, __Registration, __Text, __Values, __text};
 #[doc(inline)]
 pub use laravel_search::search::{
-    Field, Index, IntoSync, Kind, Query, SearchFake, Searchable, Text, fake, sync, without_syncing,
+    Document, Drivers, Engine, EngineDefinition, Field, Filter, Hits, Index, IntoSync, Kind, Operator, Query, Search,
+    SearchFake, Searchable, Sort, Text, fake, sync, without_syncing,
 };
 
 pub(crate) struct SearchServiceProvider;

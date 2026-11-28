@@ -28,6 +28,12 @@ trait Settings: Any + fmt::Debug + Send + Sync {}
 
 impl<T: Any + fmt::Debug + Send + Sync> Settings for T {}
 
+/// Settings of a type that a driver defines, for the framework crates whose configuration lives
+/// outside this crate, such as the search engines'. `laravel` doesn't export it.
+pub fn driver_settings<T: fmt::Debug + Send + Sync + 'static>(settings: T) -> DriverSettings {
+    DriverSettings::new(settings)
+}
+
 impl DriverSettings {
     pub(crate) fn new<T: fmt::Debug + Send + Sync + 'static>(settings: T) -> Self {
         Self {

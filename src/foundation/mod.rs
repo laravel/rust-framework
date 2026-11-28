@@ -1072,6 +1072,16 @@ fn register(
     let cache_drivers = std::mem::take(&mut registrar.cache)
         .register(&registrar.services)
         .map_err(|error| StartupError::Cache(error.to_string()))?;
+    #[cfg(feature = "search")]
+    {
+        let settings = config
+            .get::<crate::config::search::Search>()
+            .cloned()
+            .unwrap_or_default();
+        let engines = laravel_search::search::engines(std::mem::take(&mut registrar.search), &settings)
+            .map_err(|error| StartupError::Search(error.to_string()))?;
+        registrar.part(engines);
+    }
     let queue_drivers = std::mem::take(&mut registrar.queue)
         .register(&registrar.services)
         .map_err(StartupError::Queue)?;
@@ -1300,6 +1310,9 @@ pub enum StartupError {
     /// A cache store uses a driver that isn't registered.
     #[error("the application's cache stores are invalid: {0}")]
     Cache(String),
+    /// The configured search engine names a driver that isn't registered.
+    #[error("the application's search engine is invalid: {0}")]
+    Search(String),
     /// The default queue connection isn't defined, a connection is invalid, or two jobs share a name.
     #[error("the application's queue is invalid: {0}")]
     Queue(String),

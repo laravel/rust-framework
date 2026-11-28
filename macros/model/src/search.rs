@@ -1,16 +1,20 @@
 //! `#[model(searchable)]` and the `#[search(..)]` marks on a model's fields.
 
 use proc_macro2::{Span, TokenStream};
+use quote::ToTokens as _;
 use quote::{quote, quote_spanned};
+use syn::ext::IdentExt as _;
 use syn::spanned::Spanned;
 use syn::{Field, Ident, LitInt, LitStr, Meta};
 
 use crate::model::Column;
 
-/// `searchable` or `searchable(index = "..")` in `#[model(..)]`.
+/// `searchable`, `searchable(index = "..")`, or `searchable(document = PostDocument)` in
+/// `#[model(..)]`.
 #[derive(Default)]
 pub(crate) struct Searchable {
     index: Option<LitStr>,
+    document: Option<syn::Path>,
 }
 
 impl Searchable {
@@ -18,13 +22,22 @@ impl Searchable {
         let mut searchable = Self::default();
         if let Meta::List(list) = meta {
             list.parse_nested_meta(|option| {
-                if !option.path.is_ident("index") {
-                    return Err(option.error("`searchable` takes `index`, as in `searchable(index = \"articles\")`"));
+                if option.path.is_ident("index") {
+                    if searchable.index.is_some() {
+                        return Err(option.error("`index` is given twice"));
+                    }
+                    searchable.index = Some(option.value()?.parse()?);
+                } else if option.path.is_ident("document") {
+                    if searchable.document.is_some() {
+                        return Err(option.error("`document` is given twice"));
+                    }
+                    searchable.document = Some(option.value()?.parse()?);
+                } else {
+                    return Err(option.error(
+                        "`searchable` takes `index` and `document`, as in `searchable(index = \"articles\")` or \
+                         `searchable(document = PostDocument)`",
+                    ));
                 }
-                if searchable.index.is_some() {
-                    return Err(option.error("`index` is given twice"));
-                }
-                searchable.index = Some(option.value()?.parse()?);
                 Ok(())
             })?;
         }
@@ -42,6 +55,7 @@ enum Matching {
 }
 
 /// A field's `#[search(..)]` mark.
+#[derive(Clone)]
 pub(crate) struct Mark {
     span: Span,
     text: Option<Matching>,
@@ -65,6 +79,12 @@ impl Mark {
                 "a field takes one `#[search(..)]`; combine the marks",
             ));
         }
+
+        Self::parse(&attr).map(Some)
+    }
+
+    /// Read a field's `#[search(..)]` attribute.
+    pub(crate) fn parse(attr: &syn::Attribute) -> syn::Result<Self> {
         let mut mark = Self {
             span: attr.span(),
             text: None,
@@ -121,12 +141,80 @@ impl Mark {
             ));
         }
 
-        Ok(Some(mark))
+        Ok(mark)
     }
 
     pub(crate) const fn span(&self) -> Span {
         self.span
     }
+}
+
+/// A marked field: its Rust name, type, column name, and mark.
+pub(crate) struct Marked<'a> {
+    pub(crate) ident: &'a Ident,
+    pub(crate) ty: &'a TokenStream,
+    pub(crate) name: &'a LitStr,
+    pub(crate) mark: Mark,
+}
+
+/// The `Field` declarations of the marked fields, checks that the text fields hold text, and the
+/// body of `__fields`, which reads each marked field's value.
+fn declare(marked: &[Marked<'_>], key: Option<&Ident>) -> (Vec<TokenStream>, Vec<TokenStream>, TokenStream) {
+    let fields = marked
+        .iter()
+        .map(|Marked { ty, name, mark, .. }| {
+            let text = match mark.text {
+                None => quote!(::core::option::Option::None),
+                Some(Matching::Contains) => quote!(::core::option::Option::Some(::laravel::search::Text::Contains)),
+                Some(Matching::Prefix) => quote!(::core::option::Option::Some(::laravel::search::Text::Prefix)),
+                Some(Matching::FullText) => quote!(::core::option::Option::Some(::laravel::search::Text::FullText)),
+            };
+            let weight = mark.weight.as_ref().map_or_else(|| quote!(1), |weight| quote!(#weight));
+            let (filter, sort) = (mark.filter, mark.sort);
+            quote_spanned! {ty.span()=>
+                ::laravel::search::Field {
+                    name: #name,
+                    kind: <#ty as ::laravel::search::__FieldType>::KIND,
+                    optional: <#ty as ::laravel::search::__FieldType>::OPTIONAL,
+                    text: #text,
+                    weight: #weight,
+                    filter: #filter,
+                    sort: #sort,
+                }
+            }
+        })
+        .collect();
+    // A search matches the key by equality, so only other text fields must hold text...
+    let texts = marked
+        .iter()
+        .filter(|marked| marked.mark.text.is_some() && Some(marked.ident) != key)
+        .map(|Marked { ty, .. }| quote_spanned!(ty.span()=> ::laravel::search::__text::<#ty>();))
+        .collect();
+    let values = marked.iter().map(|Marked { ident, ty, name, .. }| {
+        quote! {
+            values.insert(
+                ::std::string::String::from(#name),
+                <#ty as ::laravel::search::__FieldType>::__json(&self.#ident),
+            );
+        }
+    });
+    let body = quote! {
+        let mut values = ::laravel::search::__Values::new();
+        #(#values)*
+        values
+    };
+
+    (fields, texts, body)
+}
+
+fn needs_text(span: &impl quote::ToTokens, what: &str) -> syn::Error {
+    syn::Error::new_spanned(
+        span,
+        format!(
+            "{what} needs a field that a search matches as text: mark one with `#[search]`, `#[search(prefix)]`, \
+             or `#[search(full_text)]`"
+        ),
+    )
 }
 
 /// The searchable model's declaration, its `search` method, and its registration.
@@ -135,47 +223,52 @@ pub(crate) fn expand(
     vis: &syn::Visibility,
     table: &LitStr,
     searchable: &Searchable,
-    marked: &[(&Column, Mark)],
+    marked: &[Marked<'_>],
     key: &Column,
 ) -> syn::Result<TokenStream> {
-    if !marked.iter().any(|(_, mark)| mark.text.is_some()) {
-        return Err(syn::Error::new_spanned(
-            name,
-            "`#[model(searchable)]` needs a field that a search matches as text: mark one with `#[search]`, \
-             `#[search(prefix)]`, or `#[search(full_text)]`",
-        ));
-    }
     let index = searchable.index.clone().unwrap_or_else(|| table.clone());
-    let fields = marked.iter().map(|(column, mark)| {
-        let Column { ty, name, .. } = column;
-        let text = match mark.text {
-            None => quote!(::core::option::Option::None),
-            Some(Matching::Contains) => quote!(::core::option::Option::Some(::laravel::search::Text::Contains)),
-            Some(Matching::Prefix) => quote!(::core::option::Option::Some(::laravel::search::Text::Prefix)),
-            Some(Matching::FullText) => quote!(::core::option::Option::Some(::laravel::search::Text::FullText)),
-        };
-        let weight = mark.weight.as_ref().map_or_else(|| quote!(1), |weight| quote!(#weight));
-        let (filter, sort) = (mark.filter, mark.sort);
-        quote_spanned! {ty.span()=>
-            ::laravel::search::Field {
-                name: #name,
-                kind: <#ty as ::laravel::search::__FieldType>::KIND,
-                optional: <#ty as ::laravel::search::__FieldType>::OPTIONAL,
-                text: #text,
-                weight: #weight,
-                filter: #filter,
-                sort: #sort,
+    let key_ty = &key.ty;
+    let declared = if let Some(document) = &searchable.document {
+        if let Some(marked) = marked.first() {
+            return Err(syn::Error::new(
+                marked.mark.span,
+                "a model with a search document carries no `#[search(..)]` marks: move the mark to the document's \
+                 field",
+            ));
+        }
+        quote! {
+            impl ::laravel::search::__Declared for #name {
+                const __INDEX: &'static str = #index;
+                const __KEY: ::laravel::search::Kind = <#key_ty as ::laravel::search::__FieldType>::KIND;
+                const __FIELDS: &'static [::laravel::search::Field] =
+                    <#document as ::laravel::search::__Document>::__FIELDS;
+                const __DOCUMENT: bool = true;
+
+                fn __fields(&self) -> ::laravel::search::__Values {
+                    ::laravel::search::__Document::__fields(&<#document as ::core::convert::From<&Self>>::from(self))
+                }
             }
         }
-    });
-    // A search matches the key by equality, so only other text fields must hold text...
-    let texts = marked
-        .iter()
-        .filter(|(column, mark)| mark.text.is_some() && column.ident != key.ident)
-        .map(|(column, _)| {
-            let ty = &column.ty;
-            quote_spanned!(ty.span()=> ::laravel::search::__text::<#ty>();)
-        });
+    } else {
+        if !marked.iter().any(|marked| marked.mark.text.is_some()) {
+            return Err(needs_text(name, "`#[model(searchable)]`"));
+        }
+        let (fields, texts, body) = declare(marked, Some(&key.ident));
+        quote! {
+            impl ::laravel::search::__Declared for #name {
+                const __INDEX: &'static str = #index;
+                const __KEY: ::laravel::search::Kind = <#key_ty as ::laravel::search::__FieldType>::KIND;
+                const __FIELDS: &'static [::laravel::search::Field] = &[#(#fields),*];
+                const __DOCUMENT: bool = false;
+
+                fn __fields(&self) -> ::laravel::search::__Values {
+                    #body
+                }
+            }
+
+            const _: () = { #(#texts)* };
+        }
+    };
     let doc = format!(
         "Start a search of the `{}` index for `terms`.\n\nNarrow the search with `filter`, then run it with `get`, \
          `first`, `keys`, `paginate`, or `simple_paginate`.",
@@ -183,12 +276,7 @@ pub(crate) fn expand(
     );
 
     Ok(quote! {
-        impl ::laravel::search::__Declared for #name {
-            const __INDEX: &'static str = #index;
-            const __FIELDS: &'static [::laravel::search::Field] = &[#(#fields),*];
-        }
-
-        const _: () = { #(#texts)* };
+        #declared
 
         impl #name {
             #[doc = #doc]
@@ -200,6 +288,69 @@ pub(crate) fn expand(
         ::laravel::__inventory::submit! {
             ::laravel::search::__Registration::new::<#name>()
         }
+    })
+}
+
+/// `#[derive(search::Document)]`: a search document's marked fields, under their field names.
+pub(crate) fn derive_document(item: syn::DeriveInput) -> syn::Result<TokenStream> {
+    let syn::Data::Struct(syn::DataStruct {
+        fields: syn::Fields::Named(named),
+        ..
+    }) = &item.data
+    else {
+        return Err(syn::Error::new_spanned(
+            &item.ident,
+            "`#[derive(search::Document)]` goes on a struct with named fields",
+        ));
+    };
+    if !item.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &item.generics,
+            "`#[derive(search::Document)]` requires a struct without generic parameters",
+        ));
+    }
+    let mut parsed = Vec::new();
+    for field in &named.named {
+        let mut marks = field.attrs.iter().filter(|attr| attr.path().is_ident("search"));
+        let Some(attr) = marks.next() else {
+            continue;
+        };
+        if let Some(again) = marks.next() {
+            return Err(syn::Error::new_spanned(
+                again,
+                "a field takes one `#[search(..)]`; combine the marks",
+            ));
+        }
+        let ident = field.ident.as_ref().expect("named fields have names");
+        let name = LitStr::new(&ident.unraw().to_string(), ident.span());
+        let ty = field.ty.to_token_stream();
+        parsed.push((ident, ty, name, Mark::parse(attr)?));
+    }
+    let marked: Vec<Marked<'_>> = parsed
+        .iter()
+        .map(|(ident, ty, name, mark)| Marked {
+            ident,
+            ty,
+            name,
+            mark: mark.clone(),
+        })
+        .collect();
+    if !marked.iter().any(|marked| marked.mark.text.is_some()) {
+        return Err(needs_text(&item.ident, "a search document"));
+    }
+    let (fields, texts, body) = declare(&marked, None);
+    let name = &item.ident;
+
+    Ok(quote! {
+        impl ::laravel::search::__Document for #name {
+            const __FIELDS: &'static [::laravel::search::Field] = &[#(#fields),*];
+
+            fn __fields(&self) -> ::laravel::search::__Values {
+                #body
+            }
+        }
+
+        const _: () = { #(#texts)* };
     })
 }
 

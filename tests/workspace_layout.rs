@@ -172,6 +172,7 @@ const GRAPH: &[(&str, &[&str])] = &[
         "laravel-rust-search",
         &[
             "laravel-rust-cache",
+            "laravel-rust-client",
             "laravel-rust-console",
             "laravel-rust-core",
             "laravel-rust-database",

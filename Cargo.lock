@@ -3034,6 +3034,7 @@ dependencies = [
  "jiff 1.0.0",
  "laravel-rust",
  "laravel-rust-cache",
+ "laravel-rust-client",
  "laravel-rust-console",
  "laravel-rust-core",
  "laravel-rust-database",

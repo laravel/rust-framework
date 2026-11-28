@@ -137,6 +137,8 @@ mod schedule;
 mod schema_dump;
 #[cfg(all(feature = "search", feature = "database-sqlite"))]
 mod search;
+#[cfg(all(feature = "search", feature = "database-sqlite"))]
+mod search_engines;
 #[cfg(feature = "database-sqlite")]
 mod seeders;
 mod server;

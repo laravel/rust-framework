@@ -1,11 +1,16 @@
-//! The `search:import` and `search:flush` commands.
+//! The `search:import`, `search:flush`, `search:index`, and `search:delete-index` commands.
 
+use super::engine;
 use super::sync::__Registration;
 use crate::Result;
 use crate::console::{Commands, Console, clap};
 
 pub fn register(commands: &mut Commands) {
-    commands.add::<Import>().add::<Flush>();
+    commands
+        .add::<Import>()
+        .add::<Flush>()
+        .add::<SyncIndex>()
+        .add::<DeleteIndex>();
 }
 
 /// Index every row of a searchable model that its `indexed` query returns.
@@ -32,12 +37,12 @@ impl Import {
             Some(1) => console.success(format!(
                 "1 `{}` row imported into index `{}`.",
                 registration.model(),
-                registration.index()
+                registration.index_of().name
             )),
             Some(count) => console.success(format!(
                 "{count} `{}` rows imported into index `{}`.",
                 registration.model(),
-                registration.index()
+                registration.index_of().name
             )),
         }
 
@@ -58,14 +63,77 @@ struct Flush {
 impl Flush {
     async fn handle(self, console: &mut Console) -> Result<()> {
         let registration = find(&self.model)?;
-        if registration.flush() {
-            console.success(format!("Index `{}` flushed.", registration.index()));
+        if registration.flush().await? {
+            console.success(format!("Index `{}` flushed.", registration.index_of().name));
         } else {
             console.info(format!(
                 "The `database` engine searches `{}`'s table, so there's no index to flush.",
                 registration.model()
             ));
         }
+
+        Ok(())
+    }
+}
+
+/// Create each searchable model's index when it's missing, and bring its settings up to date
+/// with the model's `#[search]` marks. Run it on every deploy.
+#[derive(clap::Parser)]
+#[command(name = "search:index")]
+struct SyncIndex {
+    /// One model's struct name, such as `Post`, or its index's name. Without it, every searchable
+    /// model's index.
+    #[arg(value_name = "MODEL")]
+    model: Option<String>,
+}
+
+#[crate::console::command]
+impl SyncIndex {
+    async fn handle(self, console: &mut Console) -> Result<()> {
+        let registrations = match &self.model {
+            Some(model) => vec![find(model)?],
+            None => __Registration::all().collect(),
+        };
+        let Some(engine) = engine::current().await? else {
+            console.info("The `database` engine searches each model's table, so there's no index to create.");
+            return Ok(());
+        };
+        if registrations.is_empty() {
+            console.info("No model is declared `#[model(searchable)]`, so there's no index to create.");
+        }
+        for registration in registrations {
+            let index = registration.index_of();
+            engine.sync_index(&index).await?;
+            console.success(format!("Index `{}` is up to date.", index.name));
+        }
+
+        Ok(())
+    }
+}
+
+/// Delete a searchable model's index, with its documents and settings.
+#[derive(clap::Parser)]
+#[command(name = "search:delete-index")]
+struct DeleteIndex {
+    /// The model's struct name, such as `Post`, or its index's name.
+    #[arg(value_name = "MODEL")]
+    model: String,
+}
+
+#[crate::console::command]
+impl DeleteIndex {
+    async fn handle(self, console: &mut Console) -> Result<()> {
+        let registration = find(&self.model)?;
+        let Some(engine) = engine::current().await? else {
+            console.info(format!(
+                "The `database` engine searches `{}`'s table, so there's no index to delete.",
+                registration.model()
+            ));
+            return Ok(());
+        };
+        let index = registration.index_of();
+        engine.delete_index(&index.name).await?;
+        console.success(format!("Index `{}` deleted.", index.name));
 
         Ok(())
     }

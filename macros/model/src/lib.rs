@@ -62,6 +62,17 @@ pub fn fill(input: TokenStream) -> TokenStream {
     expand(input, fill::expand)
 }
 
+#[proc_macro_derive(Document, attributes(search))]
+pub fn document(input: TokenStream) -> TokenStream {
+    if !cfg!(feature = "search") {
+        return quote::quote! {
+            ::core::compile_error!("`#[derive(search::Document)]` needs the `search` feature: enable it on `laravel-rust`");
+        }
+        .into();
+    }
+    expand(input, search::derive_document)
+}
+
 #[proc_macro]
 pub fn create(input: TokenStream) -> TokenStream {
     expand(input, write::expand_create)

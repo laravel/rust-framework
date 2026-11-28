@@ -19,6 +19,7 @@ doc = false
 [dependencies]
 laravel_core = { workspace = true, features = ["database"] }
 laravel_cache.workspace = true
+laravel_client.workspace = true
 laravel_console.workspace = true
 laravel_database = { workspace = true, features = ["database"] }
 laravel_events = { workspace = true, features = ["database"] }
