@@ -488,6 +488,11 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "schedule:work",
         "schema",
         "schema:dump",
+        "search",
+        "search:delete-index",
+        "search:flush",
+        "search:import",
+        "search:index",
         "workflow",
         "workflow:cancel",
         "workflow:list",
@@ -515,6 +520,7 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
             ]
             .contains(name)
     });
+    expected.retain(|name| cfg!(feature = "search") || !name.starts_with("search"));
 
     for invocation in ["list", "help", "--help", "-h"] {
         let result = app.command(invocation).await;

@@ -87,8 +87,10 @@ impl Flush {
     }
 }
 
-/// Create each searchable model's index when it's missing, and bring its settings up to date
-/// with the model's `#[search]` marks. Run it on every deploy.
+/// Create each searchable model's index and update its settings.
+///
+/// Creates an index that's missing, and brings each index's settings up to date with the model's
+/// `#[search]` marks. Run it on every deploy.
 #[derive(clap::Parser)]
 #[command(name = "search:index")]
 struct SyncIndex {
