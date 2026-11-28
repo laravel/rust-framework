@@ -143,7 +143,7 @@ use crate::foundation::ServiceProvider;
 pub use laravel_rust_model_macros::Document;
 #[doc(hidden)]
 pub use laravel_search::search::{
-    __Declared, __Document, __Embedding, __FieldType, __Registration, __Text, __Values, __text,
+    __Declared, __Document, __Embedding, __FieldType, __Registration, __Text, __Values, __text, __with_embedding,
 };
 #[doc(inline)]
 pub use laravel_search::search::{

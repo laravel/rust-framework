@@ -207,11 +207,12 @@ impl __Registration {
             })
     }
 
-    /// The searchable model whose struct or index is named `name`.
+    /// The searchable model whose struct or index is named `name`. The index's name may include
+    /// the configured prefix, as the commands print it, or leave it out.
     pub(crate) fn named(name: &str) -> Option<&'static Self> {
-        inventory::iter::<Self>
-            .into_iter()
-            .find(|registration| (registration.model)() == name || registration.index == name)
+        inventory::iter::<Self>.into_iter().find(|registration| {
+            (registration.model)() == name || registration.index == name || registration.index_of().name == name
+        })
     }
 
     pub(crate) fn model(&self) -> &'static str {

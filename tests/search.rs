@@ -384,7 +384,7 @@ async fn search_pages_keep_the_query_string(app: Application) -> laravel::Result
     let past = app.get("/posts?q=rust&page=9").await.assert_ok().json();
     assert_eq!((past["total"].clone(), past["data"].clone()), (json!(4), json!([])));
 
-    app.get("/posts?q=").await.assert_server_error();
+    app.get("/posts?q=").await.assert_status(422);
 
     Ok(())
 }

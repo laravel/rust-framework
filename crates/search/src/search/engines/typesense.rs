@@ -14,7 +14,9 @@ use crate::search::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
 use crate::search::filter::{Filter, Operator};
 use crate::search::index::{Document, Field, Index, Kind};
 
-/// Typesense pages a search with `offset` and `limit` or with `page` and `per_page`, not both.
+/// Typesense pages a search with `offset` and `limit` or with `page` and `per_page`. Beside `page`
+/// and `per_page`, it ignores `offset` and `limit`, and beside `offset` and `limit`, `page` and
+/// `per_page` replace them, so an option of the other kind than Laravel's page fails.
 const PAGING: &super::Conflicts = &[
     ("offset", &["page", "per_page"]),
     ("limit", &["page", "per_page"]),
@@ -166,22 +168,30 @@ impl Engine for Typesense {
         }
         parameters.insert("include_fields".into(), json!("id"));
         let vector = self.semantic(index, search, &mut parameters)?;
-        // Each page below sets `offset` and `limit`...
-        check_options("Typesense", search, PAGING, |name| {
-            matches!(name, "offset" | "limit") || parameters.contains_key(name)
-        })?;
-        parameters.extend(search.options.clone());
 
-        // Typesense returns at most 250 results a request, so a longer window takes several.
+        // Typesense returns at most 250 results a request, so a longer window takes several. A
+        // request that starts at a multiple of its size pages by `page` and `per_page`, and any
+        // other by `offset` and `limit`.
         let (offset, limit) = window(search);
         let mut keys = Vec::new();
         let mut first: Option<Json> = None;
         let mut total = 0;
-        while (keys.len() as u64) < limit {
-            let wanted = (limit - keys.len() as u64).min(MAX_PER_PAGE);
+        let mut start = offset;
+        while start < offset + limit {
+            let wanted = (offset + limit - start).min(MAX_PER_PAGE);
             let mut page = parameters.clone();
-            page.insert("offset".into(), json!(offset + keys.len() as u64));
-            page.insert("limit".into(), json!(wanted));
+            if start % wanted == 0 {
+                page.insert("page".into(), json!(start / wanted + 1));
+                page.insert("per_page".into(), json!(wanted));
+            } else {
+                page.insert("offset".into(), json!(start));
+                page.insert("limit".into(), json!(wanted));
+            }
+            // An option that pages the other way would be ignored or would replace Laravel's
+            // page, so it fails instead.
+            check_options("Typesense", search, PAGING, |name| page.contains_key(name))?;
+            page.extend(search.options.clone());
+            start += wanted;
             let query: Vec<(String, String)> = page
                 .into_iter()
                 .map(|(name, value)| match value {

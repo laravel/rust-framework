@@ -16,7 +16,7 @@ pub use self::engine::{Drivers, Engine, EngineDefinition, Engines, Hits, Ranking
 pub use self::fake::{Fakes, SearchFake, fake};
 pub use self::filter::{Filter, Operator, Sort};
 #[doc(hidden)]
-pub use self::index::{__Declared, __Document, __Embedding, __FieldType, __Text, __Values, __text};
+pub use self::index::{__Declared, __Document, __Embedding, __FieldType, __Text, __Values, __text, __with_embedding};
 pub use self::index::{Document, Field, Index, Kind, Text};
 pub use self::query::{HybridSearch, Query, SearchMode, SemanticSearch, TextSearch};
 #[doc(hidden)]

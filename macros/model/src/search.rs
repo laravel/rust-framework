@@ -66,7 +66,7 @@ pub(crate) struct Mark {
     embedding: Option<LitInt>,
 }
 
-const MARKS: &str = "`prefix`, `full_text`, `weight = 3`, `filter`, `sort`, or `embedding, dimensions = 1536`";
+const MARKS: &str = "`text`, `prefix`, `full_text`, `weight = 3`, `filter`, `sort`, or `embedding, dimensions = 1536`";
 
 impl Mark {
     /// Read and remove the field's `#[search(..)]` attribute.
@@ -98,11 +98,17 @@ impl Mark {
         let mut embedding = None;
         let mut dimensions = None;
         let mut matches_text = matches!(attr.meta, Meta::Path(_));
+        let mut text_mark = false;
         if let Meta::List(list) = &attr.meta {
             list.parse_nested_meta(|option| {
                 let name = option.path.get_ident().map(ToString::to_string).unwrap_or_default();
                 let repeated = || option.error(format!("`{name}` is given twice"));
                 match name.as_str() {
+                    "text" if text_mark => return Err(repeated()),
+                    "text" => {
+                        text_mark = true;
+                        matches_text = true;
+                    }
                     "prefix" | "full_text" => {
                         if mark.text.is_some() {
                             return Err(option.error("a field takes one of `prefix` and `full_text`"));
@@ -290,40 +296,62 @@ pub(crate) fn expand(
 ) -> syn::Result<TokenStream> {
     let index = searchable.index.clone().unwrap_or_else(|| table.clone());
     let key_ty = &key.ty;
+    let mut embeddings = marked.iter().filter(|marked| marked.mark.embedding.is_some());
+    if let (Some(first), Some(second)) = (embeddings.next(), embeddings.next()) {
+        return Err(syn::Error::new(
+            second.mark.span,
+            format!(
+                "a model has one embedding field, and `{}` is already marked `embedding`; remove this mark",
+                first.ident
+            ),
+        ));
+    }
     let declared = if let Some(document) = &searchable.document {
-        if let Some(marked) = marked.first() {
+        if let Some(marked) = marked.iter().find(|marked| marked.mark.embedding.is_none()) {
             return Err(syn::Error::new(
                 marked.mark.span,
-                "a model with a search document carries no `#[search(..)]` marks: move the mark to the document's \
+                "a model with a search document carries only an `embedding` mark: move this mark to the document's \
                  field",
             ));
         }
+        let document_fields = quote!(<#document as ::laravel::search::__Document>::__FIELDS);
+        let document_values = quote! {
+            ::laravel::search::__Document::__fields(&<#document as ::core::convert::From<&Self>>::from(self))
+        };
+        // The embedding stays on the model's vector column, after the document's fields.
+        let (fields, body) = if marked.is_empty() {
+            (document_fields, document_values)
+        } else {
+            let (embedding, _, values) = declare(marked, None);
+            (
+                quote! {{
+                    const DOCUMENT: &[::laravel::search::Field] = #document_fields;
+                    const FIELDS: [::laravel::search::Field; DOCUMENT.len() + 1] =
+                        ::laravel::search::__with_embedding(DOCUMENT, #(#embedding)*);
+                    &FIELDS
+                }},
+                quote! {
+                    let mut document = #document_values;
+                    document.extend({ #values });
+                    document
+                },
+            )
+        };
         quote! {
             impl ::laravel::search::__Declared for #name {
                 const __INDEX: &'static str = #index;
                 const __KEY: ::laravel::search::Kind = <#key_ty as ::laravel::search::__FieldType>::KIND;
-                const __FIELDS: &'static [::laravel::search::Field] =
-                    <#document as ::laravel::search::__Document>::__FIELDS;
+                const __FIELDS: &'static [::laravel::search::Field] = #fields;
                 const __DOCUMENT: bool = true;
 
                 fn __fields(&self) -> ::laravel::search::__Values {
-                    ::laravel::search::__Document::__fields(&<#document as ::core::convert::From<&Self>>::from(self))
+                    #body
                 }
             }
         }
     } else {
         if !marked.iter().any(|marked| marked.mark.text.is_some()) {
             return Err(needs_text(name, "`#[model(searchable)]`"));
-        }
-        let mut embeddings = marked.iter().filter(|marked| marked.mark.embedding.is_some());
-        if let (Some(first), Some(second)) = (embeddings.next(), embeddings.next()) {
-            return Err(syn::Error::new(
-                second.mark.span,
-                format!(
-                    "a model has one embedding field, and `{}` is already marked `embedding`; remove this mark",
-                    first.ident
-                ),
-            ));
         }
         let (fields, texts, body) = declare(marked, Some(&key.ident));
         quote! {
@@ -400,9 +428,8 @@ pub(crate) fn derive_document(item: syn::DeriveInput) -> syn::Result<TokenStream
         if mark.embedding.is_some() {
             return Err(syn::Error::new(
                 mark.span,
-                "a search document can't hold an embedding: a semantic search reads the model's own \
-                 `Option<db::Vector>` column, so mark it `#[search(embedding, dimensions = N)]` on a model \
-                 without a document",
+                "a search document can't hold an embedding: a sync stores it in the model's own \
+                 `Option<db::Vector>` column, so mark that field `#[search(embedding, dimensions = N)]` on the model",
             ));
         }
         parsed.push((ident, ty, name, mark));

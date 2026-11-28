@@ -155,7 +155,7 @@ Meilisearch, Typesense, and Turbopuffer each need an index for every searchable 
 cargo run -- search:index
 ```
 
-The command prints `Index \`posts\` created.` for an index it creates and `Index \`posts\` is up to date.` for one that already existed. It waits until the engine has applied the settings, so searches after a deploy use them. Running the command again changes nothing, so you may run it on every deploy, before `search:import`. To create or update one model's index, pass the model's struct name or its index's name, such as `search:index Post`. Typesense and Turbopuffer also create a missing index on the first write, but Meilisearch can only filter and sort once `search:index` has pushed its settings.
+The command prints `Index \`posts\` created.` for an index it creates and `Index \`posts\` is up to date.` for one that already existed. It waits until the engine has applied the settings, so searches after a deploy use them. Running the command again changes nothing, so you may run it on every deploy, before `search:import`. To create or update one model's index, pass the model's struct name or its index's name, such as `search:index Post`. The index's name may include the `SEARCH_PREFIX` or leave it out, so with a prefix of `staging_`, `search:index staging_posts` and `search:index posts` both work. Typesense and Turbopuffer also create a missing index on the first write, but Meilisearch can only filter and sort once `search:index` has pushed its settings.
 
 To delete a model's index with all of its rows and settings, such as after you remove a model's `searchable` option, run `search:delete-index`:
 
@@ -211,18 +211,25 @@ pub struct User {
 }
 ```
 
-Filtering and ordering a search need marks too, because a search can only filter and order on the fields its index holds. Mark a field `filter` to filter on it and `sort` to order by it. A field may be both, and it may also match as text:
+Filtering and ordering a search need marks too, because a search can only filter and order on the fields its index holds. Mark a field `filter` to filter on it and `sort` to order by it. A field may be both:
 
 ```rust
 #[search(filter, sort)]
 pub created_at: Timestamp,
 ```
 
+A text field may also be filtered or ordered on. Write `text` beside `filter` or `sort` for a field that matches when it contains the terms, such as a category that readers both search for and pick from a list:
+
+```rust
+#[search(text, filter)]
+pub category: String,
+```
+
 These are the marks a field may take:
 
 | Mark | The field is |
 | --- | --- |
-| `#[search]` | Text that matches when it contains the terms |
+| `#[search]` or `#[search(text)]` | Text that matches when it contains the terms |
 | `#[search(prefix)]` | Text that matches when it starts with the terms, such as an email address |
 | `#[search(full_text)]` | Long text that matches by its words, through a full-text index |
 | `#[search(weight = 3)]` | Text whose matches count for more when an engine ranks the results |
@@ -276,7 +283,7 @@ pub struct PostDocument {
     title: String,
     #[search]
     body: String,
-    #[search(filter)]
+    #[search(text, filter)]
     author: String,
 }
 
@@ -394,7 +401,7 @@ pub async fn index(request: Request) -> laravel::Result<Json<Paginator<Post>>> {
 <a name="empty-searches"></a>
 ### Empty searches
 
-A search needs terms. Running a search whose terms are empty or only spaces fails with an error, because there's nothing to search for. When a search box may be empty, such as on the first visit to the page, decide what to show before you call `search`. For example, this handler lists the newest posts until the user types something:
+A search needs terms. Running a search whose terms are empty or only spaces fails with an error, because there's nothing to search for. A handler that returns the error responds with a `422` status, as it would for other invalid input, and a JSON response carries the error's message. When a search box may be empty, such as on the first visit to the page, decide what to show before you call `search`. For example, this handler lists the newest posts until the user types something:
 
 ```rust
 use laravel::pagination::Paginator;
@@ -493,6 +500,24 @@ pub struct Post {
     pub body: String,
     #[search(embedding, dimensions = 1536)]
     pub embedding: Option<Vector>,
+}
+```
+
+A model with a [document struct](#documents-with-other-fields) keeps its embedding field on the model too, because Laravel stores each embedding in the model's column. The embedding field is the only field such a model marks, and the document's fields keep their own marks:
+
+```rust
+use laravel::model::BelongsTo;
+
+#[model(searchable(document = PostDocument))]
+pub struct Post {
+    pub id: i64,
+    pub user_id: i64,
+    pub title: String,
+    pub body: String,
+    #[search(embedding, dimensions = 1536)]
+    pub embedding: Option<Vector>,
+    #[belongs_to]
+    pub user: BelongsTo<User>,
 }
 ```
 
@@ -743,7 +768,7 @@ Other listeners of the model's events still run. `search::sync` still syncs insi
 <a name="importing-and-flushing"></a>
 ### Importing and flushing
 
-When you make an existing model searchable, its rows aren't in the index yet. The `search:import` command adds every row that `indexed` returns, 500 at a time. Pass it the model's struct name or its index's name:
+When you make an existing model searchable, its rows aren't in the index yet. The `search:import` command adds every row that `indexed` returns, 500 at a time. Pass it the model's struct name or its index's name, with or without the `SEARCH_PREFIX`:
 
 ```shell
 cargo run -- search:import Post

@@ -243,6 +243,48 @@ impl<T: __Text> __Text for Option<T> {}
 #[doc(hidden)]
 pub const fn __text<T: __Text>() {}
 
+/// A search document's `fields` followed by the model's `embedding` field, for a model with both.
+///
+/// # Panics
+///
+/// Panics, at compile time, when `N` isn't one more than the number of `fields`, or when the
+/// document has a field with the embedding's name.
+#[doc(hidden)]
+#[must_use]
+pub const fn __with_embedding<const N: usize>(fields: &[Field], embedding: Field) -> [Field; N] {
+    assert!(
+        N == fields.len() + 1,
+        "one slot for each document field and the embedding"
+    );
+    let mut all = [embedding; N];
+    let mut position = 0;
+    while position < fields.len() {
+        assert!(
+            !same(fields[position].name.as_bytes(), embedding.name.as_bytes()),
+            "the search document has a field with the name of the model's embedding field; rename one of them"
+        );
+        all[position] = fields[position];
+        position += 1;
+    }
+
+    all
+}
+
+const fn same(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut position = 0;
+    while position < left.len() {
+        if left[position] != right[position] {
+            return false;
+        }
+        position += 1;
+    }
+
+    true
+}
+
 /// A model's row as an index stores it: the key, and each marked field's value by its column
 /// name. Times are Unix seconds, and UUIDs and ULIDs are text.
 #[derive(Debug, Clone, PartialEq)]

@@ -68,6 +68,42 @@ impl Searchable for Note {
     }
 }
 
+/// A model with both a search document and an embedding: the document holds the author's name,
+/// and the model holds the embedding of the document's text.
+#[model(searchable(document = DishDocument))]
+pub struct Dish {
+    pub id: i64,
+    pub author_id: i64,
+    pub title: String,
+    #[search(embedding, dimensions = 4)]
+    pub embedding: Option<db::Vector>,
+    #[belongs_to]
+    pub author: BelongsTo<Author>,
+}
+
+#[derive(search::Document)]
+pub struct DishDocument {
+    #[search]
+    title: String,
+    #[search(text, filter)]
+    author: String,
+}
+
+impl From<&Dish> for DishDocument {
+    fn from(dish: &Dish) -> Self {
+        Self {
+            title: dish.title.clone(),
+            author: dish.author.name.clone(),
+        }
+    }
+}
+
+impl Searchable for Dish {
+    fn indexed(query: db::Builder<Self>) -> db::Builder<Self> {
+        query.with(Dish::author)
+    }
+}
+
 async fn app(directory: &crate::support::TempDir, engine: EngineConfig) -> Application {
     app_with(
         directory,
@@ -139,6 +175,20 @@ async fn app_on(connection: ConnectionConfig, search: SearchConfig) -> Applicati
                 table.id();
                 table.big_integer("author_id");
                 table.string("title");
+            })
+            .await?;
+        let vectors = matches!(connection.driver(), db::Driver::Postgres | db::Driver::MariaDb);
+        connection
+            .schema()
+            .create("dishes", |table| {
+                table.id();
+                table.big_integer("author_id");
+                table.string("title");
+                if vectors {
+                    table.vector("embedding", 4).nullable();
+                } else {
+                    table.text("embedding").nullable();
+                }
             })
             .await?;
         search::without_syncing(async {
@@ -464,9 +514,22 @@ async fn typesense_creates_the_collection_on_the_first_write_and_reads_text_keys
                 ("filter_by".into(), "(published:=true) && (rank:>=10) && (id:!=[`3`])".into()),
                 ("sort_by".into(), "rank:desc".into()),
                 ("include_fields".into(), "id".into()),
-                ("offset".into(), "0".into()),
-                ("limit".into(), "250".into()),
+                ("page".into(), "1".into()),
+                ("per_page".into(), "250".into()),
             ])
+        );
+
+        // Typesense ignores `limit` beside `page` and `per_page`, so the option fails instead of
+        // returning every match.
+        let error = Article::search("rust")
+            .options(json!({ "limit": 1 }))
+            .get()
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "a search's `options` sets `limit`, which Typesense can't take beside `page`, which Laravel sets for \
+             the search's page; size the page with the search's `limit` or `paginate` instead"
         );
         Ok::<_, laravel::Error>(())
     })
@@ -613,6 +676,58 @@ mod meaning {
 
     fn memo_titles(memos: &[Memo]) -> Vec<&str> {
         memos.iter().map(|memo| memo.title.as_str()).collect()
+    }
+
+    /// Two dishes whose titles mean nothing to the keywords embedder, so only their authors'
+    /// names place them: "Pasta Grannies" embeds as `[1, 0, 0, 1]`, and "Sweet Tooth Bakery" as
+    /// `[0, 1, 0, 1]`, which is 0.5 similar to it.
+    pub(super) async fn seed_dishes() -> laravel::Result<Vec<Dish>> {
+        let grannies = create!(Author { name: "Pasta Grannies" }).await?;
+        let bakery = create!(Author {
+            name: "Sweet Tooth Bakery"
+        })
+        .await?;
+        let lunch = create!(Dish {
+            author_id: grannies.id,
+            title: "Sunday lunch",
+            embedding: None
+        })
+        .await?;
+        let baking = create!(Dish {
+            author_id: bakery.id,
+            title: "Sunday baking",
+            embedding: None
+        })
+        .await?;
+
+        Ok(vec![lunch, baking])
+    }
+
+    pub(super) async fn dish_titles<S: search::SearchMode>(
+        query: search::Query<Dish, S>,
+    ) -> laravel::Result<Vec<String>> {
+        Ok(query.get().await?.into_iter().map(|dish| dish.title).collect())
+    }
+
+    /// The embedding of a model with a search document embeds the document's text, which
+    /// includes the author's name, and a semantic search reads it from the model's column.
+    #[tokio::test]
+    #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database with the pgvector extension available"]
+    async fn a_model_with_a_document_embeds_the_documents_text() {
+        let app = app("search_document_meaning", EngineConfig::Database).await;
+        app.scope(async || {
+            let dishes = seed_dishes().await?;
+            let stored = Dish::find(dishes[0].id).await?.expect("the lunch").embedding;
+            assert_eq!(stored, Some(vec![1.0, 0.0, 0.0, 1.0].into()));
+            assert_eq!(
+                dish_titles(Dish::search("pasta grannies").semantic()).await?,
+                ["Sunday lunch"]
+            );
+            assert_eq!(dish_titles(Dish::search("sweet").semantic()).await?, ["Sunday baking"]);
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
     }
 
     /// The requests to `route`, such as `POST /multi-search`, in order.
@@ -879,8 +994,8 @@ mod meaning {
                         "include_fields": "id",
                         "vector_query": "embedding:([1,0,0,1], k: 1000, distance_threshold: 0.4)",
                         "exclude_fields": "embedding",
-                        "offset": "0",
-                        "limit": "10",
+                        "page": "1",
+                        "per_page": "10",
                     }),
                     json!({
                         "collection": "memos",
@@ -889,8 +1004,8 @@ mod meaning {
                         "include_fields": "id",
                         "vector_query": "embedding:([1,0,0,1], k: 1000, distance_threshold: 0.5, alpha: 0.75)",
                         "exclude_fields": "embedding",
-                        "offset": "0",
-                        "limit": "10",
+                        "page": "1",
+                        "per_page": "10",
                     }),
                     json!({
                         "collection": "articles",
@@ -900,8 +1015,8 @@ mod meaning {
                         "include_fields": "id",
                         "vector_query": "embedding:([], k: 1000, distance_threshold: 0.4)",
                         "exclude_fields": "embedding",
-                        "offset": "0",
-                        "limit": "10",
+                        "page": "1",
+                        "per_page": "10",
                     }),
                     json!({
                         "collection": "articles",
@@ -912,8 +1027,8 @@ mod meaning {
                         "include_fields": "id",
                         "vector_query": "embedding:([], k: 1000, distance_threshold: 0.4, alpha: 0.5)",
                         "exclude_fields": "embedding",
-                        "offset": "0",
-                        "limit": "10",
+                        "page": "1",
+                        "per_page": "10",
                     }),
                 ]
             );
@@ -1272,6 +1387,21 @@ async fn the_database_engine_rejects_a_document_field_that_isnt_a_column() {
     .unwrap();
 }
 
+/// The terms come from the reader, so an empty search answers 422 with the error's message, as
+/// invalid input does, rather than a server error.
+#[tokio::test]
+async fn an_empty_search_answers_422_with_its_message() {
+    let directory = crate::support::TempDir::new("search-empty");
+    let app = app(&directory, EngineConfig::Database).await;
+    let response = app.get("/api/articles?q=%20").await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["message"],
+        "`Article::search` needs search terms, and they're empty; handle an empty query before calling `search`, \
+         such as by listing the rows with `Article::query()`"
+    );
+}
+
 #[tokio::test]
 async fn the_discard_engine_keeps_and_finds_nothing() {
     let directory = crate::support::TempDir::new("search-discard");
@@ -1334,25 +1464,32 @@ mod custom {
             ))
         }
 
-        async fn flush(&self, _index: &Index) -> laravel::Result<()> {
+        async fn flush(&self, index: &Index) -> laravel::Result<()> {
+            self.written.lock().unwrap().push(format!("flush {}", index.name));
             Ok(())
         }
 
-        async fn sync_index(&self, _index: &Index) -> laravel::Result<SyncedIndex> {
+        async fn sync_index(&self, index: &Index) -> laravel::Result<SyncedIndex> {
+            self.written.lock().unwrap().push(format!("index {}", index.name));
             Ok(SyncedIndex::Existing)
         }
 
-        async fn delete_index(&self, _name: &str) -> laravel::Result<()> {
+        async fn delete_index(&self, name: &str) -> laravel::Result<()> {
+            self.written.lock().unwrap().push(format!("delete {name}"));
             Ok(())
         }
     }
 
-    #[tokio::test]
-    async fn a_registered_engine_reads_its_settings_and_answers_searches() {
-        let directory = crate::support::TempDir::new("search-custom");
+    /// An application on the `fixed` engine, whose writes and index operations `written`
+    /// records, with the `articles` table.
+    async fn fixed_app(
+        directory: &crate::support::TempDir,
+        prefix: &str,
+        written: &Arc<Mutex<Vec<String>>>,
+    ) -> Application {
         let url = format!("sqlite://{}?mode=rwc", directory.join("search.sqlite").display());
-        let written = Arc::new(Mutex::new(Vec::new()));
-        let shared = Arc::clone(&written);
+        let shared = Arc::clone(written);
+        let prefix = prefix.to_owned();
         let app = Application::configure()
             .replace_env(Env::default())
             .with_config(move |config, _| {
@@ -1362,6 +1499,7 @@ mod custom {
                     engine: EngineConfig::custom("fixed")
                         .settings(Settings { keys: vec![2, 1] })
                         .into(),
+                    prefix,
                     ..SearchConfig::default()
                 });
             })
@@ -1384,7 +1522,20 @@ mod custom {
                     table.boolean("published");
                     table.big_integer("rank");
                 })
-                .await?;
+                .await
+        })
+        .await
+        .unwrap();
+
+        app
+    }
+
+    #[tokio::test]
+    async fn a_registered_engine_reads_its_settings_and_answers_searches() {
+        let directory = crate::support::TempDir::new("search-custom");
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let app = fixed_app(&directory, "", &written).await;
+        app.scope(async || {
             for title in ["First", "Second"] {
                 create!(Article {
                     title,
@@ -1400,6 +1551,63 @@ mod custom {
         .await
         .unwrap();
         assert_eq!(*written.lock().unwrap(), ["articles 1", "articles 2"]);
+    }
+
+    /// Each command takes the model's struct name, its index's name without the prefix, or the
+    /// name with the prefix that the commands print.
+    #[tokio::test]
+    async fn the_commands_take_the_index_name_with_or_without_the_prefix() {
+        let directory = crate::support::TempDir::new("search-custom-prefix");
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let app = fixed_app(&directory, "demo_", &written).await;
+        app.scope(async || {
+            search::without_syncing(async {
+                create!(Article {
+                    title: "First",
+                    body: "",
+                    published: true,
+                    rank: 1
+                })
+                .await
+            })
+            .await?;
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+
+        for name in ["Article", "articles", "demo_articles"] {
+            app.command(&format!("search:index {name}"))
+                .await
+                .assert_successful()
+                .assert_error_output_contains("Index `demo_articles` is up to date.");
+            app.command(&format!("search:import {name}"))
+                .await
+                .assert_successful()
+                .assert_error_output_contains("1 `Article` row imported into index `demo_articles`.");
+            app.command(&format!("search:flush {name}"))
+                .await
+                .assert_successful()
+                .assert_error_output_contains("Index `demo_articles` flushed.");
+            app.command(&format!("search:delete-index {name}"))
+                .await
+                .assert_successful()
+                .assert_error_output_contains("Index `demo_articles` deleted.");
+            assert_eq!(
+                std::mem::take(&mut *written.lock().unwrap()),
+                [
+                    "index demo_articles",
+                    "demo_articles 1",
+                    "flush demo_articles",
+                    "delete demo_articles"
+                ],
+                "{name}"
+            );
+        }
+        app.command("search:index demo_")
+            .await
+            .assert_failed()
+            .assert_error_output_contains("no searchable model is named `demo_`");
     }
 
     #[tokio::test]
@@ -1707,6 +1915,42 @@ mod live {
         .await;
     }
 
+    /// Search dishes, whose document holds the author's name and whose model holds the
+    /// embedding of the document's text, by their authors on `engine`.
+    #[cfg(feature = "database-postgres")]
+    async fn search_dishes_by_their_authors(engine: EngineConfig, database: &str, prefix: &str) {
+        use super::meaning::{dish_titles, seed_dishes};
+
+        let connection = crate::support::fresh_database(&var("LARAVEL_TEST_POSTGRES_URL"), database)
+            .await
+            .unwrap();
+        let search = SearchConfig {
+            engine,
+            prefix: prefix.to_owned(),
+            ..SearchConfig::default()
+        };
+        let app = app_on(connection, search).await;
+        cleaning(&app, &["Dish"], async {
+            app.command("search:index Dish").await.assert_successful();
+            seed_dishes().await?;
+
+            eventually(names(["Sunday lunch"]), async || {
+                dish_titles(Dish::search("pasta grannies").semantic()).await
+            })
+            .await?;
+            eventually(names(["Sunday baking"]), async || {
+                dish_titles(Dish::search("sunday").filter(col("author").eq("Sweet Tooth Bakery"))).await
+            })
+            .await?;
+            eventually(names(["Sunday lunch"]), async || {
+                dish_titles(Dish::search("grannies")).await
+            })
+            .await?;
+            Ok(())
+        })
+        .await;
+    }
+
     /// Search articles by meaning with the engine's own embedding model, after `prepare` sets
     /// up anything the engine needs beyond `search:index`. None of the articles says pasta, and
     /// the two about cooking carbonara mean it.
@@ -1783,6 +2027,29 @@ mod live {
         let prefix = prefix();
         let _logged = Deleted::created(format!("{prefix}memos"));
         search_memos_by_meaning(turbopuffer_engine(None), "search_live_turbopuffer_meaning", &prefix).await;
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "database-postgres")]
+    #[ignore = "requires LARAVEL_TEST_POSTGRES_URL with pgvector, and LARAVEL_TEST_MEILISEARCH_URL and LARAVEL_TEST_MEILISEARCH_KEY pointing to a Meilisearch server"]
+    async fn meilisearch_searches_a_document_with_an_embedding() {
+        search_dishes_by_their_authors(meilisearch_engine(None), "search_live_meilisearch_dishes", &prefix()).await;
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "database-postgres")]
+    #[ignore = "requires LARAVEL_TEST_POSTGRES_URL with pgvector, and LARAVEL_TEST_TYPESENSE_URL and LARAVEL_TEST_TYPESENSE_KEY pointing to a Typesense server"]
+    async fn typesense_searches_a_document_with_an_embedding() {
+        search_dishes_by_their_authors(typesense_engine(None), "search_live_typesense_dishes", &prefix()).await;
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "database-postgres")]
+    #[ignore = "requires LARAVEL_TEST_POSTGRES_URL with pgvector, and LARAVEL_TEST_TURBOPUFFER_KEY for a Turbopuffer account in gcp-us-central1; run with --nocapture to log the namespace"]
+    async fn turbopuffer_searches_a_document_with_an_embedding() {
+        let prefix = prefix();
+        let _logged = Deleted::created(format!("{prefix}dishes"));
+        search_dishes_by_their_authors(turbopuffer_engine(None), "search_live_turbopuffer_dishes", &prefix).await;
     }
 
     /// Meilisearch embeds with a Hugging Face model in its own process, from the embedder the
