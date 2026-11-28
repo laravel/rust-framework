@@ -152,10 +152,12 @@ laravel search:index Post
 
 You may pass the index name with or without `SEARCH_PREFIX`. With a prefix of `staging_`, both `laravel search:index staging_posts` and `laravel search:index posts` match `Post`. Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. The `database` and `discard` engines keep no indexes, so on them `search:index` reports that there is no index to create.
 
+A search of an index that doesn't exist finds nothing rather than failing, so a page keeps working before its first import. If searches on a new server find nothing at all, check that its `SEARCH_PREFIX` matches the prefix you created the indexes with.
+
 Some changes can't be made to an index that already holds documents. For example, Typesense refuses to turn a text field into a number when you change a field's type. When the engine refuses a change, `search:index` fails with the engine's reason and the commands that rebuild the index:
 
 ```text
-Typesense can't change index `posts` in place: Existing data for field `rank` cannot be coerced into an int64; run `search:delete-index posts`, then `search:index` and `search:import Post`
+Typesense can't change index `posts` in place: the type of `rank` changes from `string` to `int64`; run `search:delete-index posts`, then `search:index` and `search:import Post`
 ```
 
 To delete an index along with all of its documents and settings, such as after renaming an index with `searchable(index = "..")`, run `search:delete-index` with the model's name or the index's name. `SEARCH_PREFIX` is added automatically unless the name already starts with it:
@@ -264,7 +266,7 @@ tx.schema()
     .await?;
 ```
 
-Text marks apply to `String` fields. Putting `#[search]` on another type, such as a `bool`, produces a compile error suggesting `filter` or `sort` instead. The one exception is the primary key: marking an integer, UUID, or ULID key with `#[search]` lets a search for `42` find the row whose ID is 42, on every engine. Only the whole key matches, so `4` doesn't find row 42, and the first characters of a UUID don't find its row. The key is always stored in the index, and a search may filter on it without a `filter` mark.
+Text marks apply to `String` fields. Putting `#[search]` on another type, such as a `bool`, produces a compile error suggesting `filter` or `sort` instead. The one exception is the primary key: marking an integer, UUID, or ULID key with `#[search]` lets a search for `42` find the row whose ID is 42, on every engine. The key matches only when the whole search is the key, so `4` doesn't find row 42, the first characters of a UUID don't find its row, and `42 compiler` doesn't find row 42 by its key. The key matches in any spelling its type accepts, such as a UUID in upper case or without its hyphens. The key is always stored in the index, and a search may filter on it without a `filter` mark.
 
 <a name="naming-the-index"></a>
 ### Naming the index
@@ -449,6 +451,18 @@ let ids = Post::search("rust").keys().await?;
 
 `first` returns `Option<Post>`, which is `None` when no row matches. On Meilisearch, Typesense, and Turbopuffer, calling `get` without `limit` returns at most the first 1,000 results, while the `database` engine returns every match. To browse more than 1,000 results, [paginate](#pagination) the search.
 
+`Post::search` returns a `laravel::search::Query<Post>`. If several handlers add the same filters to their searches, such as a public search page and an admin page that both search only published posts, you may write a function that takes and returns that type:
+
+```rust
+use laravel::search::Query;
+
+use crate::models::Post;
+
+fn published(search: Query<Post>) -> Query<Post> {
+    search.filter(Post::published.eq(true))
+}
+```
+
 <a name="filtering-and-ordering"></a>
 ### Filtering and ordering
 
@@ -502,6 +516,8 @@ Two engines have their own limits on filtering and ordering:
 - Typesense compares only numbers, timestamps, and dates with `lt`, `le`, `gt`, `ge`, and `between`. A range of a text field, such as `Post::category.lt("m")`, fails there, while the `database` engine and Meilisearch compare the text.
 - Turbopuffer ranks a query either by text relevance or by one field, never both, and every search has terms. Calling `order_by`, `latest`, or `oldest` on Turbopuffer fails with an error explaining why. Let Turbopuffer rank results by relevance, or use a model query when you need rows in a fixed order.
 
+Rows without a value in the field you order by come in a different place on each engine. PostgreSQL puts them last in an ascending order and first in a descending one. MySQL, MariaDB, and SQLite do the reverse, and Meilisearch and Typesense put them last in both. If the order of those rows matters, such as posts that were never published in a list ordered by `published_at`, order by a field that always has a value.
+
 <a name="loading-relationships"></a>
 ### Loading relationships
 
@@ -548,7 +564,7 @@ Meilisearch and Turbopuffer return at most the first 10,000 results of a text se
 
 Every search requires terms. Running a search whose terms are empty or contain only whitespace fails with an error. When a handler returns that error, Laravel responds with a `422` status and the message "Enter something to search for.", which is written for the reader rather than for you.
 
-When a search box may be empty, such as on a visitor's first visit to an index page, check the query string before calling `Post::search`. For example, this handler lists the newest published posts until the reader enters a query:
+When a search box may be empty, such as on a visitor's first visit to an index page, check the query string before calling `Post::search`. For example, this handler lists the newest posts until the reader enters a query. A search's page links keep the request's whole query string, so the listing calls `with_query_string` to keep its links the same:
 
 ```rust
 use laravel::pagination::Paginator;
@@ -561,15 +577,12 @@ pub async fn index(request: Request) -> laravel::Result<Json<Paginator<Post>>> {
 
     let posts = if terms.trim().is_empty() {
         Post::query()
-            .filter(Post::published.eq(true))
             .latest(Post::created_at)
             .paginate(15)
             .await?
+            .with_query_string()
     } else {
-        Post::search(terms)
-            .filter(Post::published.eq(true))
-            .paginate(15)
-            .await?
+        Post::search(terms).paginate(15).await?
     };
 
     Ok(Json(posts))
@@ -654,7 +667,7 @@ An option with the same name as a parameter Laravel sets replaces Laravel's valu
 
 On Typesense, a `query_by` option chooses which fields to search. Laravel's `query_by_weights`, `prefix`, and `num_typos` name Laravel's fields, so Laravel leaves them out unless your options set them too.
 
-The `database` engine sends no HTTP request, so it ignores `options` and fails if you call `raw`. A filter passed in `options` doesn't narrow a search there either. To combine conditions in a way that works on every engine, pass them to `filter` and group them with `|` and `&`. For example, this search finds published posts in either of two categories:
+The `database` engine sends no HTTP request, so it ignores `options` and fails if you call `raw`. A filter passed in `options` doesn't narrow a search there either. The paging options are the exception: a search whose options set `limit` or `page` fails on every engine, the `database` engine included, so the search fails in your tests too. To combine conditions in a way that works on every engine, pass them to `filter` and group them with `|` and `&`. For example, this search finds published posts in either of two categories:
 
 ```rust
 let posts = Post::search(terms)
@@ -827,7 +840,7 @@ let posts = Post::search(terms)
     .await?;
 ```
 
-Because each embedding model distributes cosine similarity scores differently, you may need to tune `min_similarity` for your model. For example, Typesense's built-in `ts/all-MiniLM-L12-v2` often scores even closely related posts below `0.56`, so the `0.6` default returns nothing there, while `BAAI/bge-small-en-v1.5` scores most posts between `0.47` and `0.74`. Scores also vary with your text. In one set of short posts, Turbopuffer's `nvidia/nemotron-3-embed-8b` scored the right post between `0.44` and `0.56` and the wrong ones between `0.06` and `0.28`, and OpenAI's `text-embedding-3-small` rarely scores a post above `0.54`. Measure your own data: run a few sample queries with a low threshold, inspect where irrelevant posts begin, and pass a cutoff above that point:
+Because each embedding model distributes cosine similarity scores differently, you may need to tune `min_similarity` for your model. For example, Typesense's built-in `ts/all-MiniLM-L12-v2` often scores even closely related posts below `0.56`, so the `0.6` default returns nothing there, while `BAAI/bge-small-en-v1.5` scores most posts between `0.47` and `0.74`. Scores also vary with your text. In one set of short posts, Turbopuffer's `nvidia/nemotron-3-embed-8b` scored the right post between `0.44` and `0.56` and the wrong ones between `0.06` and `0.28`, and OpenAI's `text-embedding-3-small` rarely scores a post above `0.54`. Short texts score lower than long ones. In a set of one-sentence tips, `nvidia/nemotron-3-embed-8b` scored the right tip between `0.20` and `0.35` and the wrong ones between `0.07` and `0.17`, so a cutoff of `0.4` returned nothing. Measure your own data: run a few sample queries with a low threshold, inspect where irrelevant posts begin, and pass a cutoff above that point:
 
 ```rust
 let posts = Post::search(terms)
@@ -861,6 +874,8 @@ let posts = Post::search(terms)
 ```
 
 `min_similarity` sets the minimum similarity for the semantic half of a hybrid search, so a post that matches neither the reader's words nor their meaning never appears. A hybrid search returns at most 1,000 results, so pages beyond them are empty.
+
+If the model's key is [marked `#[search]`](#marking-fields) and the reader searches for a key, such as an order number pasted into a help center, the row with that key comes first, followed by the semantic matches. An embedding of the bare number means nothing to the model, so without this rule the row could rank below unrelated posts.
 
 On every engine, Laravel fuses the two rankings by each post's position. Because each engine ranks text matches differently, as [how each engine matches](#how-each-engine-matches) describes, hybrid ordering can still vary across engines.
 
@@ -1054,7 +1069,7 @@ laravel search:import Post --fresh
 laravel search:flush Post
 ```
 
-Meilisearch flushes an index by deleting all of its documents, while Typesense and Turbopuffer delete the collection or namespace, which the next write or `search:index` recreates. The `database` and `discard` engines keep no indexes, so on them `search:import` and `search:flush` report that there is nothing to do.
+Meilisearch flushes an index by deleting all of its documents, while Typesense and Turbopuffer delete the collection or namespace, which the next write or `search:index` recreates. If the index doesn't exist, `search:flush` reports that there's nothing to flush. The `database` and `discard` engines keep no indexes, so on them `search:import` and `search:flush` report that there is nothing to do.
 
 For a model with an [embedding field](#embedding-your-models), `search:import` embeds only rows whose embedding column is `NULL` and sends existing stored embeddings for all other rows without re-embedding them. On the `database` engine, `search:import` reads only the rows missing an embedding and embeds them. To embed every row again on any engine, such as after you switch embedding models, pass `--fresh`.
 
@@ -1087,8 +1102,8 @@ impl Engine for Algolia {
         todo!()
     }
 
-    async fn flush(&self, index: &Index) -> laravel::Result<()> {
-        // Remove every document...
+    async fn flush(&self, index: &Index) -> laravel::Result<bool> {
+        // Remove every document, and return whether the index existed...
         todo!()
     }
 
@@ -1207,6 +1222,23 @@ async fn typesense_tolerates_typos(app: Application) -> laravel::Result<()> {
 
     Ok(())
 }
+```
+
+Typesense indexes a post before `create!` returns, but Meilisearch indexes it in the background, so a search that runs right away may not find it yet. On Meilisearch, retry the search for a few seconds before failing the test:
+
+```rust
+use std::time::Duration;
+
+let mut found = Vec::new();
+for _ in 0..50 {
+    found = Post::search("carbonra").keys().await?;
+    if !found.is_empty() {
+        break;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+assert_eq!(found, [post.id]);
 ```
 
 To run only this group, pass `--ignored`, and add `--test search_engines` to run only the tests in that file:
