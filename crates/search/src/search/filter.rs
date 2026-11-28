@@ -187,13 +187,11 @@ impl<'a, M: Searchable> Rules<'a, M> {
                 describe(&expr)
             )));
         };
+        // The database engine, the fake, and Meilisearch order by the key without a mark; Typesense
+        // refuses it, and Turbopuffer refuses every order...
         let name = self.own(column.qualifiers, column.name)?;
-        if !self.index.field(name).is_some_and(|field| field.sort) {
-            return Err(crate::error::fail(format!(
-                "a search of `{model}` can't order by `{name}`, which isn't marked `#[search(sort)]`; add `sort` to \
-                 the `#[search(..)]` of `{model}`'s `{name}` field",
-                model = M::META.name,
-            )));
+        if name != self.index.key && !self.index.field(name).is_some_and(|field| field.sort) {
+            return Err(self.unmarked(name, "order by", "sort"));
         }
 
         Ok(Sort {
@@ -212,11 +210,25 @@ impl<'a, M: Searchable> Rules<'a, M> {
             return Ok(name.to_owned());
         }
 
-        Err(crate::error::fail(format!(
-            "a search of `{model}` can't filter on `{name}`, which isn't marked `#[search(filter)]`; add `filter` to \
-             the `#[search(..)]` of `{model}`'s `{name}` field",
-            model = M::META.name,
-        )))
+        Err(self.unmarked(name, "filter on", "filter"))
+    }
+
+    /// The error of a search that does `what` with the field `name`, which lacks the `mark`. A
+    /// model with a search document takes the marks on the document's fields.
+    fn unmarked(&self, name: &str, what: &str, mark: &str) -> crate::Error {
+        let model = M::META.name;
+        let fix = if M::__DOCUMENT {
+            format!(
+                "add `{mark}` to the `#[search(..)]` of the `{name}` field of `{model}`'s search document, the \
+                 struct that `#[model(searchable(document = ..))]` names, adding the field when it's missing"
+            )
+        } else {
+            format!("add `{mark}` to the `#[search(..)]` of `{model}`'s `{name}` field")
+        };
+
+        crate::error::fail(format!(
+            "a search of `{model}` can't {what} `{name}`, which isn't marked `#[search({mark})]`; {fix}"
+        ))
     }
 
     /// The name of a column of the model's own table.
@@ -281,6 +293,7 @@ fn describe(expr: &ExprView<'_>) -> String {
 fn sql(name: &str) -> crate::Error {
     crate::error::fail(format!(
         "a search can't run {name}, which only a database can; filter on fields marked `#[search(filter)]` with \
-         `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `is_in`, `between`, or `is_null`, or run a model query instead"
+         `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `is_in`, `is_not_in`, `between`, `is_null`, or `is_not_null`, or run \
+         a model query instead"
     ))
 }

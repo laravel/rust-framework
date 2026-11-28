@@ -568,7 +568,9 @@ async fn semantic_searches_name_what_stops_them() -> laravel::Result<()> {
             Plain::search("pasta").semantic().get().await.unwrap_err().to_string(),
             "a semantic search of `Plain` compares embeddings, but `Plain` has no embedding field; mark an \
              `Option<db::Vector>` field `#[search(embedding, dimensions = N)]`, such as `#[search(embedding, \
-             dimensions = 1536)] pub embedding: Option<db::Vector>`"
+             dimensions = 1536)] pub embedding: Option<db::Vector>`, and register an embedder with \
+             `app.search().embed_with(..)`, or search with Meilisearch, Typesense, or Turbopuffer and set its \
+             embedding variable, so the engine embeds the documents itself"
         );
 
         Ok(())

@@ -662,6 +662,43 @@ async fn meilisearch_quotes_text_and_returns_the_raw_response() {
             "a search of `Article` can't filter on `title`, which isn't marked `#[search(filter)]`; add `filter` to \
              the `#[search(..)]` of `Article`'s `title` field"
         );
+
+        // Meilisearch keeps the key sortable, so ordering by it needs no mark.
+        Article::search("rust").order_by(Article::id.desc()).raw().await?;
+        assert_eq!(http.sent()[1].json::<Value>()?["sort"], json!(["id:desc"]));
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+}
+
+/// An engine's failure names the application's line that ran the search, not the framework's.
+#[tokio::test]
+async fn a_failed_search_points_at_the_line_that_ran_it() {
+    let directory = crate::support::TempDir::new("search-outage");
+    let app = app(&directory, meilisearch()).await;
+    app.scope(async || {
+        let _http = client::fake().with("*", 503).prevent_stray_requests();
+        let errors = [
+            Article::search("rust").get().await.map(|_| ()).unwrap_err(),
+            Article::search("rust").keys().await.map(|_| ()).unwrap_err(),
+            Article::search("rust").first().await.map(|_| ()).unwrap_err(),
+            Article::search("rust").raw().await.map(|_| ()).unwrap_err(),
+            Article::search("rust").paginate(2).await.map(|_| ()).unwrap_err(),
+            Article::search("rust")
+                .simple_paginate(2)
+                .await
+                .map(|_| ())
+                .unwrap_err(),
+        ];
+        for error in errors {
+            assert!(error.to_string().contains("503"), "{error}");
+            assert_eq!(
+                error.location().map(|location| location.file()),
+                Some(file!()),
+                "{error}"
+            );
+        }
         Ok::<_, laravel::Error>(())
     })
     .await
@@ -744,6 +781,15 @@ async fn typesense_creates_the_collection_on_the_first_write_and_reads_text_keys
                 ("per_page".into(), "250".into()),
             ])
         );
+
+        let error = Article::search("rust").order_by(Article::id.desc()).get().await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Typesense can't order a search of `Article` by its key, because it keeps the key as each document's \
+             text `id`, which it can't sort by; mark another field `#[search(sort)]`, such as a timestamp, and \
+             order by it"
+        );
+        assert_eq!(http.sent().len(), 4, "the refused search sent nothing");
         Ok::<_, laravel::Error>(())
     })
     .await
@@ -1962,6 +2008,18 @@ async fn documents_index_the_fields_their_struct_marks() {
             json!([{ "id": 1, "title": "Release notes", "author": "Taylor" }])
         );
         assert_eq!(sent[1].json::<Value>()?["filter"], json!("author = \"Taylor\""));
+
+        let error = Note::search("release")
+            .filter(col("title").eq("x"))
+            .get()
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "a search of `Note` can't filter on `title`, which isn't marked `#[search(filter)]`; add `filter` to the \
+             `#[search(..)]` of the `title` field of `Note`'s search document, the struct that \
+             `#[model(searchable(document = ..))]` names, adding the field when it's missing"
+        );
         Ok::<_, laravel::Error>(())
     })
     .await

@@ -108,7 +108,9 @@ pub(crate) fn no_embedding_field(what: &str, model: &str) -> crate::Error {
     crate::error::fail(format!(
         "a {what} of `{model}` compares embeddings, but `{model}` has no embedding field; mark an \
          `Option<db::Vector>` field `#[search(embedding, dimensions = N)]`, such as `#[search(embedding, \
-         dimensions = 1536)] pub embedding: Option<db::Vector>`"
+         dimensions = 1536)] pub embedding: Option<db::Vector>`, and register an embedder with \
+         `app.search().embed_with(..)`, or search with Meilisearch, Typesense, or Turbopuffer and set its \
+         embedding variable, so the engine embeds the documents itself"
     ))
 }
 

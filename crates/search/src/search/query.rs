@@ -4,8 +4,10 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
+use std::panic::Location;
 use std::sync::Arc;
 
+use futures_util::TryFutureExt as _;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value as Json};
 
@@ -16,6 +18,7 @@ use super::index::{Index, key_json};
 use super::semantic;
 use crate::Result;
 use crate::db::{Builder, Condition, Direction, IntoCondition, Order, OrderColumn};
+use crate::error::{ErrorInternals as _, returned_here};
 use crate::model::{IntoEager, Model};
 use crate::pagination::{Paginate, Paginator, SimplePaginator, paginate_with, simple_paginate_with};
 
@@ -122,8 +125,10 @@ pub struct Query<M: Model, S: SearchMode = TextSearch> {
     orders: Vec<Order>,
     limit: Option<u64>,
     options: Map<String, Json>,
-    min_similarity: f64,
-    weights: (f64, f64),
+    /// The private fields don't share the names of `min_similarity` and `weights`, so a call on
+    /// the wrong mode points at the method rather than at a field.
+    least_similarity: f64,
+    ranking_weights: (f64, f64),
     mode: PhantomData<fn() -> S>,
 }
 
@@ -182,8 +187,8 @@ impl<M: Model, S: SearchMode> Clone for Query<M, S> {
             orders: self.orders.clone(),
             limit: self.limit,
             options: self.options.clone(),
-            min_similarity: self.min_similarity,
-            weights: self.weights,
+            least_similarity: self.least_similarity,
+            ranking_weights: self.ranking_weights,
             mode: PhantomData,
         }
     }
@@ -201,10 +206,10 @@ impl<M: Model, S: SearchMode> fmt::Debug for Query<M, S> {
             .field("limit", &self.limit)
             .field("options", &self.options);
         if S::KIND != ModeKind::Text {
-            debug.field("min_similarity", &self.min_similarity);
+            debug.field("min_similarity", &self.least_similarity);
         }
         if S::KIND == ModeKind::Hybrid {
-            debug.field("weights", &self.weights);
+            debug.field("weights", &self.ranking_weights);
         }
         debug.finish_non_exhaustive()
     }
@@ -229,8 +234,8 @@ impl<M: Searchable> Query<M> {
             orders: Vec::new(),
             limit: None,
             options: Map::new(),
-            min_similarity: semantic::DEFAULT_MIN_SIMILARITY,
-            weights: (1.0, 1.0),
+            least_similarity: semantic::DEFAULT_MIN_SIMILARITY,
+            ranking_weights: (1.0, 1.0),
             mode: PhantomData,
         }
     }
@@ -301,8 +306,8 @@ impl<M: Searchable> Query<M> {
             orders: self.orders,
             limit: self.limit,
             options: self.options,
-            min_similarity: self.min_similarity,
-            weights: self.weights,
+            least_similarity: self.least_similarity,
+            ranking_weights: self.ranking_weights,
             mode: PhantomData,
         }
     }
@@ -312,7 +317,7 @@ impl<M: Searchable> Query<M, SemanticSearch> {
     /// Keep the results whose cosine similarity to the terms is at least `similarity`, from 0 to
     /// 1. It's 0.6 by default.
     pub const fn min_similarity(mut self, similarity: f64) -> Self {
-        self.min_similarity = similarity;
+        self.least_similarity = similarity;
         self
     }
 }
@@ -321,14 +326,14 @@ impl<M: Searchable> Query<M, HybridSearch> {
     /// Keep the semantic matches whose cosine similarity to the terms is at least `similarity`,
     /// from 0 to 1. It's 0.6 by default.
     pub const fn min_similarity(mut self, similarity: f64) -> Self {
-        self.min_similarity = similarity;
+        self.least_similarity = similarity;
         self
     }
 
     /// Set how much the text ranking and the semantic ranking count, each a positive number. Both
     /// count as 1 by default, so `weights(1.0, 2.0)` counts the semantic ranking twice as much.
     pub const fn weights(mut self, text: f64, semantic: f64) -> Self {
-        self.weights = (text, semantic);
+        self.ranking_weights = (text, semantic);
         self
     }
 }
@@ -414,9 +419,10 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
     ///
     /// Fails as [`get`](Self::get) does, and on the `database` engine, which runs a query rather
     /// than sending a request.
+    #[track_caller]
     pub fn raw(&self) -> BoxFuture<'static, Result<Json>> {
         let search = self.clone();
-        Box::pin(async move {
+        Box::pin(returned_here(async move {
             match search.prepare().await? {
                 Prepared::Database(_) | Prepared::Fused(_) => Err(crate::error::fail(format!(
                     "the `database` engine runs a search of `{}` as a query, so it has no response for `raw`; use \
@@ -425,7 +431,7 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
                 ))),
                 Prepared::Engine(engine, request) => Ok(engine.search(&Index::of::<M>(), &request).await?.raw),
             }
-        })
+        }))
     }
 
     /// Return the results, in the engine's order.
@@ -435,9 +441,10 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
     /// Fails when the terms are blank, when a filter or an order breaks the rules above, when a
     /// semantic or hybrid search can't run, or when the engine, the embedder, or the database
     /// fails.
+    #[track_caller]
     pub fn get(&self) -> BoxFuture<'static, Result<Vec<M>>> {
         let search = self.clone();
-        Box::pin(async move {
+        Box::pin(returned_here(async move {
             match search.prepare().await? {
                 Prepared::Database(query) => query.get().await,
                 Prepared::Fused(rankings) => load(&search.base, rankings.window(0, search.limit).keys).await,
@@ -446,7 +453,7 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
                     load(&search.base, hits.keys).await
                 }
             }
-        })
+        }))
     }
 
     /// Return the first result, or `None` when nothing matches.
@@ -454,6 +461,7 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
     /// # Errors
     ///
     /// Fails as [`get`](Self::get) does.
+    #[track_caller]
     pub fn first(&self) -> BoxFuture<'static, Result<Option<M>>> {
         let results = self.clone().limit(1).get();
         Box::pin(async move { Ok(results.await?.into_iter().next()) })
@@ -464,9 +472,10 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
     /// # Errors
     ///
     /// Fails as [`get`](Self::get) does.
+    #[track_caller]
     pub fn keys(&self) -> BoxFuture<'static, Result<Vec<M::Key>>> {
         let search = self.clone();
-        Box::pin(async move {
+        Box::pin(returned_here(async move {
             match search.prepare().await? {
                 Prepared::Database(query) => query.pluck(M::META.key).await,
                 Prepared::Fused(rankings) => decode::<M>(&rankings.window(0, search.limit).keys),
@@ -474,7 +483,7 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
                     decode::<M>(&engine.search(&Index::of::<M>(), &request).await?.keys)
                 }
             }
-        })
+        }))
     }
 
     /// Return the page of results that the request's `page` query parameter asks for, with
@@ -487,32 +496,37 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
     /// # Errors
     ///
     /// Awaiting the page fails as [`get`](Self::get) does.
+    #[track_caller]
     pub fn paginate(&self, per_page: u64) -> Paginate<Paginator<M>> {
         let search = self.clone();
+        let caller = Location::caller();
         paginate_with(per_page, move |offset, limit| {
-            Box::pin(async move {
-                match search.unlimited().prepare().await? {
-                    Prepared::Database(query) => {
-                        let total = query.count().await?;
-                        let items = if offset < total {
-                            query.offset(offset).limit(limit).get().await?
-                        } else {
-                            Vec::new()
-                        };
-                        Ok((items, total))
-                    }
-                    Prepared::Fused(rankings) => {
-                        let hits = rankings.window(offset, Some(limit));
-                        Ok((load(&search.base, hits.keys).await?, hits.total))
-                    }
-                    Prepared::Engine(engine, request) => {
-                        let hits = engine
-                            .search(&Index::of::<M>(), &request.window(offset, limit, true))
-                            .await?;
-                        Ok((load(&search.base, hits.keys).await?, hits.total))
+            Box::pin(
+                async move {
+                    match search.unlimited().prepare().await? {
+                        Prepared::Database(query) => {
+                            let total = query.count().await?;
+                            let items = if offset < total {
+                                query.offset(offset).limit(limit).get().await?
+                            } else {
+                                Vec::new()
+                            };
+                            Ok((items, total))
+                        }
+                        Prepared::Fused(rankings) => {
+                            let hits = rankings.window(offset, Some(limit));
+                            Ok((load(&search.base, hits.keys).await?, hits.total))
+                        }
+                        Prepared::Engine(engine, request) => {
+                            let hits = engine
+                                .search(&Index::of::<M>(), &request.window(offset, limit, true))
+                                .await?;
+                            Ok((load(&search.base, hits.keys).await?, hits.total))
+                        }
                     }
                 }
-            })
+                .map_err(move |error: crate::Error| error.returned_at(caller)),
+            )
         })
     }
 
@@ -522,21 +536,28 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
     /// # Errors
     ///
     /// Awaiting the page fails as [`get`](Self::get) does.
+    #[track_caller]
     pub fn simple_paginate(&self, per_page: u64) -> Paginate<SimplePaginator<M>> {
         let search = self.clone();
+        let caller = Location::caller();
         simple_paginate_with(per_page, move |offset, limit| {
-            Box::pin(async move {
-                match search.unlimited().prepare().await? {
-                    Prepared::Database(query) => query.offset(offset).limit(limit).get().await,
-                    Prepared::Fused(rankings) => load(&search.base, rankings.window(offset, Some(limit)).keys).await,
-                    Prepared::Engine(engine, request) => {
-                        let Hits { keys, .. } = engine
-                            .search(&Index::of::<M>(), &request.window(offset, limit, false))
-                            .await?;
-                        load(&search.base, keys).await
+            Box::pin(
+                async move {
+                    match search.unlimited().prepare().await? {
+                        Prepared::Database(query) => query.offset(offset).limit(limit).get().await,
+                        Prepared::Fused(rankings) => {
+                            load(&search.base, rankings.window(offset, Some(limit)).keys).await
+                        }
+                        Prepared::Engine(engine, request) => {
+                            let Hits { keys, .. } = engine
+                                .search(&Index::of::<M>(), &request.window(offset, limit, false))
+                                .await?;
+                            load(&search.base, keys).await
+                        }
                     }
                 }
-            })
+                .map_err(move |error: crate::Error| error.returned_at(caller)),
+            )
         })
     }
 
@@ -556,7 +577,7 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
             return Err(
                 crate::abort_with(422, "Enter something to search for.").context(format!(
                     "`{model}::search` needs search terms, and they're empty; handle an empty query before calling \
-                 `search`, such as by listing the rows with `{model}::query()`"
+                     `search`, such as by listing the rows with `{model}::query()`"
                 )),
             );
         }
@@ -606,14 +627,14 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
                 if S::KIND == ModeKind::Semantic {
                     Ranking::Semantic {
                         vector,
-                        min_similarity: self.min_similarity,
+                        min_similarity: self.least_similarity,
                     }
                 } else {
                     Ranking::Hybrid {
                         vector,
-                        min_similarity: self.min_similarity,
-                        text_weight: self.weights.0,
-                        semantic_weight: self.weights.1,
+                        min_similarity: self.least_similarity,
+                        text_weight: self.ranking_weights.0,
+                        semantic_weight: self.ranking_weights.1,
                     }
                 }
             }
@@ -650,13 +671,13 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
                 order.field
             )));
         }
-        if !(0.0..=1.0).contains(&self.min_similarity) {
+        if !(0.0..=1.0).contains(&self.least_similarity) {
             return Err(crate::error::fail(format!(
                 "`min_similarity` takes a cosine similarity from 0 to 1, but the search of `{model}` passed {}",
-                self.min_similarity
+                self.least_similarity
             )));
         }
-        let (text, meaning) = self.weights;
+        let (text, meaning) = self.ranking_weights;
         if S::KIND == ModeKind::Hybrid && !(text > 0.0 && meaning > 0.0) {
             return Err(crate::error::fail(format!(
                 "`weights` takes positive weights, but the search of `{model}` passed {text} and {meaning}"

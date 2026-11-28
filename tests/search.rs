@@ -319,6 +319,11 @@ async fn a_search_applies_the_model_querys_filters_and_orders(app: Application) 
 
         let limited = Post::search("rust").order_by(Post::rank.asc()).limit(2).keys().await?;
         assert_eq!(limited, [6, 2]);
+        // The key orders a search without a `sort` mark.
+        assert_eq!(
+            Post::search("rust").order_by(Post::id.desc()).keys().await?,
+            [6, 3, 2, 1]
+        );
         assert!(Post::search("kotlin").first().await?.is_none());
 
         Ok(())
@@ -429,6 +434,7 @@ async fn writes_sync_the_fake_index_through_indexed(app: Application) -> laravel
         index.assert_indexed(&tips);
 
         assert_eq!(sorted(Post::search("RUST").keys().await?), [tips.id, quiet.id]);
+        assert_eq!(Post::search("rust").oldest(Post::id).keys().await?, [tips.id, quiet.id]);
         assert_eq!(
             Post::search("rust").filter(Post::id.ne(tips.id)).keys().await?,
             [quiet.id]

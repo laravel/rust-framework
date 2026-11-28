@@ -477,9 +477,10 @@ fn text_parameters(index: &Index, search: &Search) -> Result<Map<String, Json>> 
     if !search.sort.is_empty() {
         if search.sort.iter().any(|sort| sort.field == index.key) {
             return Err(crate::error::fail(format!(
-                "Typesense keeps the key of collection `{}` as each document's `id`, which it can't sort by; \
-                 sort by a field marked `#[search(sort)]`",
-                index.name
+                "Typesense can't order a search of `{}` by its key, because it keeps the key as each document's \
+                 text `id`, which it can't sort by; mark another field `#[search(sort)]`, such as a timestamp, and \
+                 order by it",
+                index.model
             )));
         }
         let sort: Vec<String> = search
