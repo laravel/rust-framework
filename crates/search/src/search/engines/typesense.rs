@@ -126,8 +126,10 @@ impl Engine for Typesense {
     }
 
     async fn search(&self, index: &Index, search: &Search) -> Result<Hits> {
-        if matches!(search.ranking, Ranking::Hybrid { .. }) {
-            return self.hybrid(index, search).await;
+        match search.ranking {
+            Ranking::Hybrid { .. } => return self.hybrid(index, search).await,
+            Ranking::Semantic { .. } => return self.nearest(index, search).await,
+            Ranking::Text => {}
         }
         let mut parameters = text_parameters(index, search)?;
         let vector = self.semantic(index, search, &mut parameters)?;
@@ -314,6 +316,50 @@ impl Typesense {
         Ok(true)
     }
 
+    /// Run a semantic search as one multi-search of the first 1,000 nearest neighbors, in four
+    /// pages of 250, and order and page them in Laravel, newest key first among equally similar
+    /// documents, as on Meilisearch and Turbopuffer. Typesense puts the oldest first. `raw` is
+    /// the first page's answer.
+    async fn nearest(&self, index: &Index, search: &Search) -> Result<Hits> {
+        let nearest = Search {
+            offset: 0,
+            limit: Some(FUSED),
+            ..search.clone()
+        };
+        let mut parameters = text_parameters(index, &nearest)?;
+        self.semantic(index, &nearest, &mut parameters)?;
+        let searches: Vec<Json> = (1..=FUSED / MAX_PER_PAGE)
+            .map(|page| {
+                let mut one = parameters.clone();
+                one.insert("page".into(), json!(page));
+                one.insert("per_page".into(), json!(MAX_PER_PAGE));
+                options(&mut one, search);
+                searched(index, one)
+            })
+            .collect();
+        let request = client::post(self.url("/multi_search")).json(json!({ "searches": searches }));
+        let mut raw: Json = successful(self.request(request).send().await)?.json()?;
+        let results = raw["results"].as_array_mut().map(std::mem::take).unwrap_or_default();
+        if results.len() != searches.len() {
+            return Err(crate::error::fail(format!(
+                "Typesense's answer to a multi-search of collection `{}` isn't {} search results: {raw}",
+                index.name,
+                searches.len()
+            )));
+        }
+        let mut first = None;
+        let mut similar = Vec::new();
+        for result in results {
+            let Some(result) = self::result(index, result)? else {
+                return Ok(missing(&["hits"]));
+            };
+            similar.extend(similarities(&result));
+            first.get_or_insert(result);
+        }
+
+        Ok(super::nearest(search, similar).raw(first.unwrap_or_default()))
+    }
+
     /// Run a hybrid search as one multi-search of the text query's first 1,000 matches and the
     /// semantic query's, each in four pages of 250, and fuse them as the `database` engine does.
     /// Typesense fuses a hybrid query itself, but its pages of one repeat rows, so Laravel pages
@@ -363,13 +409,7 @@ impl Typesense {
             if position < searches.len() / 2 {
                 text.extend(ids(&result));
             } else {
-                // Cosine distance is 1 minus the similarity...
-                similar.extend(result["hits"].as_array().into_iter().flatten().map(|hit| {
-                    (
-                        hit["document"]["id"].clone(),
-                        1.0 - hit["vector_distance"].as_f64().unwrap_or(1.0),
-                    )
-                }));
+                similar.extend(similarities(&result));
             }
         }
 
@@ -399,6 +439,22 @@ impl Typesense {
         let mut answer: Json = successful(self.request(request).send().await)?.json()?;
         result(index, answer["results"][0].take())
     }
+}
+
+/// Each hit of a semantic search's `result`, as its key and its similarity to the terms: 1 minus
+/// its cosine distance.
+fn similarities(result: &Json) -> Vec<(Json, f64)> {
+    result["hits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|hit| {
+            (
+                hit["document"]["id"].clone(),
+                1.0 - hit["vector_distance"].as_f64().unwrap_or(1.0),
+            )
+        })
+        .collect()
 }
 
 /// One search of a `multi_search` of the collection, with each parameter as text, as a query

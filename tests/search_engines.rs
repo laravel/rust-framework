@@ -1718,8 +1718,10 @@ mod meaning {
                 json!({ "id": "5", "title": " ", "body": "", "category": "dinner" })
             );
 
+            // Both memos are equally similar, so the newest comes first, though Typesense lists the
+            // oldest first.
             let found = Memo::search("pasta").semantic().limit(10).get().await?;
-            assert_eq!(memo_titles(&found), ["How I make carbonara", "Spaghetti for dessert"]);
+            assert_eq!(memo_titles(&found), ["Spaghetti for dessert", "How I make carbonara"]);
             // Laravel fuses the text and semantic rankings, so the memo that ranks first by
             // meaning, which counts three times as much, comes first.
             let fused = Memo::search("pasta")
@@ -1740,8 +1742,18 @@ mod meaning {
                 .iter()
                 .map(|request| request.json::<Value>().unwrap()["searches"].clone())
                 .collect();
-            // A hybrid search reads the first 1,000 text matches and semantic matches in four
-            // pages of 250 each, in one request, and Laravel pages the fused matches.
+            // A semantic search reads the first 1,000 matches in four pages of 250, and a hybrid
+            // search reads the first 1,000 text and semantic matches each, in one request, and
+            // Laravel pages them.
+            for semantic in [&requests[0], &requests[2]] {
+                let pages: Vec<&str> = semantic
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|search| search["page"].as_str().unwrap())
+                    .collect();
+                assert_eq!(pages, ["1", "2", "3", "4"]);
+            }
             for hybrid in [&requests[1], &requests[3]] {
                 let pages: Vec<&str> = hybrid
                     .as_array()
@@ -1771,7 +1783,7 @@ mod meaning {
                         "vector_query": "embedding:([1,0,0,1], k: 1000, distance_threshold: 0.4)",
                         "exclude_fields": "embedding",
                         "page": "1",
-                        "per_page": "10",
+                        "per_page": "250",
                     }),
                     json!({
                         "collection": "memos",
@@ -1800,7 +1812,7 @@ mod meaning {
                         "vector_query": "embedding:([], k: 1000, distance_threshold: 0.4)",
                         "exclude_fields": "embedding",
                         "page": "1",
-                        "per_page": "10",
+                        "per_page": "250",
                     }),
                     json!({
                         "collection": "articles",
