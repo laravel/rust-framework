@@ -240,6 +240,16 @@ async fn semantic_and_hybrid_searches_rank_by_meaning(app: Application, batches:
             search(Memo::search("pasta").semantic().limit(1)).await?,
             "How I make carbonara"
         );
+        // `when` keeps the mode, so its clauses may call the mode's own methods.
+        assert_eq!(
+            search(
+                Memo::search("pasta")
+                    .semantic()
+                    .when(true, |search| search.min_similarity(0.8))
+            )
+            .await?,
+            "How I make carbonara"
+        );
 
         let hybrid = async |query: laravel::search::Query<Memo, search::HybridSearch>| {
             Ok::<_, laravel::Error>(titles(&query.get().await?).join(", "))
@@ -259,6 +269,15 @@ async fn semantic_and_hybrid_searches_rank_by_meaning(app: Application, batches:
             "Chocolate cake, Spaghetti for dessert"
         );
         assert_eq!(
+            hybrid(
+                Memo::search("dessert")
+                    .hybrid()
+                    .when_some(Some(2.0), |search, semantic| search.weights(1.0, semantic))
+            )
+            .await?,
+            "Chocolate cake, Spaghetti for dessert"
+        );
+        assert_eq!(
             hybrid(Memo::search("dessert").hybrid().weights(2.0, 1.0)).await?,
             "Spaghetti for dessert, Chocolate cake"
         );
@@ -271,7 +290,7 @@ async fn semantic_and_hybrid_searches_rank_by_meaning(app: Application, batches:
             Memo::search("pasta").semantic().first().await?.map(|note| note.title),
             Some("How I make carbonara".to_owned())
         );
-        assert_eq!(sizes(&batches), [1; 12], "each search embeds its terms");
+        assert_eq!(sizes(&batches), [1; 14], "each search embeds its terms");
 
         Ok::<_, laravel::Error>(())
     })

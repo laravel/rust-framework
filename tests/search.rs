@@ -319,6 +319,40 @@ async fn a_search_applies_the_model_querys_filters_and_orders(app: Application) 
 
         let limited = Post::search("rust").order_by(Post::rank.asc()).limit(2).keys().await?;
         assert_eq!(limited, [6, 2]);
+        let published = Post::published.eq(true);
+        assert_eq!(
+            Post::search("rust")
+                .when(false, |search| search.filter(published.clone()))
+                .oldest(Post::rank)
+                .keys()
+                .await?,
+            [6, 2, 3, 1]
+        );
+        assert_eq!(
+            Post::search("rust")
+                .when(true, |search| search.filter(published))
+                .oldest(Post::rank)
+                .keys()
+                .await?,
+            [2, 3, 1]
+        );
+        let rank: Option<i64> = None;
+        assert_eq!(
+            Post::search("rust")
+                .when_some(rank, |search, rank| search.filter(Post::rank.eq(rank)))
+                .keys()
+                .await?
+                .len(),
+            4
+        );
+        assert_eq!(
+            Post::search("rust")
+                .when_some(Some(20), |search, rank| search.filter(Post::rank.eq(rank)))
+                .keys()
+                .await?,
+            [3]
+        );
+
         // The key orders a search without a `sort` mark.
         assert_eq!(
             Post::search("rust").order_by(Post::id.desc()).keys().await?,

@@ -346,6 +346,49 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
         self
     }
 
+    /// Apply `clauses` when `condition` holds.
+    ///
+    /// ```no_run
+    /// # use laravel::model::model;
+    /// # use laravel::search::Searchable;
+    /// # #[model(searchable)]
+    /// # pub struct Post { pub id: i64, #[search] pub title: String, #[search(filter)] pub published: bool }
+    /// # impl Searchable for Post {}
+    /// # async fn example() -> laravel::Result<()> {
+    /// let published_only = true;
+    /// let posts = Post::search("rust")
+    ///     .when(published_only, |search| search.filter(Post::published.eq(true)))
+    ///     .get()
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn when(self, condition: bool, clauses: impl FnOnce(Self) -> Self) -> Self {
+        if condition { clauses(self) } else { self }
+    }
+
+    /// Apply `clauses` when `value` is `Some`, passing them the value inside it.
+    ///
+    /// ```no_run
+    /// # use laravel::model::model;
+    /// # use laravel::search::Searchable;
+    /// # #[model(searchable)]
+    /// # pub struct Post { pub id: i64, #[search] pub title: String, #[search(filter)] pub category_id: i64 }
+    /// # impl Searchable for Post {}
+    /// # async fn example() -> laravel::Result<()> {
+    /// let category: Option<i64> = Some(3);
+    /// let posts = Post::search("rust")
+    ///     .when_some(category, |search, category| search.filter(Post::category_id.eq(category)))
+    ///     .get()
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn when_some<V>(self, value: Option<V>, clauses: impl FnOnce(Self, V) -> Self) -> Self {
+        match value {
+            Some(value) => clauses(self, value),
+            None => self,
+        }
+    }
+
     /// Load `relations` into each result, as a model query's `with` does. Pass one relation or a
     /// tuple of relations.
     #[track_caller]
