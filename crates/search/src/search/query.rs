@@ -383,9 +383,10 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
 
     /// Return the engine's whole response to the search, as JSON, without loading models.
     ///
-    /// A text or semantic search returns the engine's one answer. A hybrid search on Meilisearch
-    /// or Turbopuffer sends its text query and its semantic query in one request, so it returns
-    /// both answers, the text answer first, under `results`:
+    /// A text or semantic search returns the engine's one answer. A hybrid search sends its text
+    /// query and its semantic query in one request, so it returns their answers, the text
+    /// answers first, under `results`. Meilisearch and Turbopuffer answer each query once, and
+    /// Typesense answers each in four pages of 250:
     ///
     /// ```no_run
     /// # use laravel::model::model;

@@ -1128,13 +1128,24 @@ mod meaning {
                 )
                 .with("typesense.test:8108/multi_search", |request: &Request| {
                     let body = request.json::<Value>().unwrap();
-                    let ids = if body["searches"][0]["collection"] == "articles" {
-                        ["2", "1"]
-                    } else {
-                        ["1", "3"]
-                    };
-                    let hits: Vec<Value> = ids.iter().map(|id| json!({ "document": { "id": id } })).collect();
-                    json!({ "results": [{ "found": 2, "hits": hits }] })
+                    let results: Vec<Value> = body["searches"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|search| {
+                            let ids: &[&str] = match (search["page"].as_str(), search["collection"].as_str()) {
+                                (Some("1"), Some("articles")) => &["2", "1"],
+                                (Some("1"), _) => &["1", "3"],
+                                _ => &[],
+                            };
+                            let hits: Vec<Value> = ids
+                                .iter()
+                                .map(|id| json!({ "document": { "id": id }, "vector_distance": 0.1 }))
+                                .collect();
+                            json!({ "found": ids.len(), "hits": hits })
+                        })
+                        .collect();
+                    json!({ "results": results })
                 })
                 .with("typesense.test:8108/collections/memos", 404)
                 .with("typesense.test:8108/collections/articles", 404)
@@ -1155,23 +1166,46 @@ mod meaning {
 
             let found = Memo::search("pasta").semantic().limit(10).get().await?;
             assert_eq!(memo_titles(&found), ["How I make carbonara", "Spaghetti for dessert"]);
-            Memo::search("pasta")
+            // Laravel fuses the text and semantic rankings, so the memo that ranks first by
+            // meaning, which counts three times as much, comes first.
+            let fused = Memo::search("pasta")
                 .hybrid()
                 .weights(1.0, 3.0)
                 .min_similarity(0.5)
                 .limit(10)
-                .get()
+                .keys()
                 .await?;
+            assert_eq!(fused, [3, 1]);
             // Articles have no embedding field, so Typesense embeds them and the terms with
             // `TYPESENSE_EMBEDDING_MODEL`.
             let found = Article::search("rust").semantic().limit(10).get().await?;
             assert_eq!(titles(&found), ["Go concurrency", "Rust for web developers"]);
             Article::search("rust").hybrid().limit(10).get().await?;
 
-            let searches: Vec<Value> = sent_to(&http, "POST /multi_search")
+            let requests: Vec<Value> = sent_to(&http, "POST /multi_search")
                 .iter()
-                .map(|request| request.json::<Value>().unwrap()["searches"][0].clone())
+                .map(|request| request.json::<Value>().unwrap()["searches"].clone())
                 .collect();
+            // A hybrid search reads the first 1,000 text matches and semantic matches in four
+            // pages of 250 each, in one request, and Laravel pages the fused matches.
+            for hybrid in [&requests[1], &requests[3]] {
+                let pages: Vec<&str> = hybrid
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|search| search["page"].as_str().unwrap())
+                    .collect();
+                assert_eq!(pages, ["1", "2", "3", "4", "1", "2", "3", "4"]);
+                assert!(hybrid.as_array().unwrap().iter().all(|search| search["per_page"] == "250"));
+            }
+            let searches = [
+                requests[0][0].clone(),
+                requests[1][0].clone(),
+                requests[1][4].clone(),
+                requests[2][0].clone(),
+                requests[3][0].clone(),
+                requests[3][4].clone(),
+            ];
             assert_eq!(
                 searches,
                 [
@@ -1190,10 +1224,18 @@ mod meaning {
                         "q": "pasta",
                         "query_by": "title,body",
                         "include_fields": "id",
-                        "vector_query": "embedding:([1,0,0,1], k: 1000, distance_threshold: 0.5, alpha: 0.75)",
+                        "page": "1",
+                        "per_page": "250",
+                    }),
+                    json!({
+                        "collection": "memos",
+                        "q": "*",
+                        "query_by": "title,body",
+                        "include_fields": "id",
+                        "vector_query": "embedding:([1,0,0,1], k: 1000, distance_threshold: 0.5)",
                         "exclude_fields": "embedding",
                         "page": "1",
-                        "per_page": "10",
+                        "per_page": "250",
                     }),
                     json!({
                         "collection": "articles",
@@ -1209,14 +1251,22 @@ mod meaning {
                     json!({
                         "collection": "articles",
                         "q": "rust",
-                        "query_by": "title,body,embedding",
-                        "query_by_weights": "3,1,0",
-                        "prefix": "true,true,false",
+                        "query_by": "title,body",
+                        "query_by_weights": "3,1",
                         "include_fields": "id",
-                        "vector_query": "embedding:([], k: 1000, distance_threshold: 0.4, alpha: 0.5)",
+                        "page": "1",
+                        "per_page": "250",
+                    }),
+                    json!({
+                        "collection": "articles",
+                        "q": "rust",
+                        "query_by": "embedding",
+                        "prefix": "false",
+                        "include_fields": "id",
+                        "vector_query": "embedding:([], k: 1000, distance_threshold: 0.4)",
                         "exclude_fields": "embedding",
                         "page": "1",
-                        "per_page": "10",
+                        "per_page": "250",
                     }),
                 ]
             );
