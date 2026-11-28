@@ -38,8 +38,13 @@ pub enum Filter {
 
 impl Filter {
     /// The same filter with each `Not` pushed down to the comparisons it covers, for an engine
-    /// whose syntax has no `not`. `Null` can't be negated this way, so `!field.is_null()` stays
-    /// `Not(Null(field))`.
+    /// whose syntax has no `not`. `Null` and `In` can't be negated this way, so
+    /// `!field.is_null()` stays `Not(Null(field))`, and `field.is_not_in(..)` `Not(In(..))`.
+    ///
+    /// A filter follows SQL, so a comparison with a field that has no value doesn't hold, even
+    /// negated: `!rating.ge(4)` doesn't match a row without a rating. Once no `Not` is left but
+    /// on `In` and `Null`, an engine keeps that rule by also requiring a value for each `Ne` and
+    /// negated `In` of an optional field.
     #[must_use]
     pub fn without_not(self) -> Self {
         match self {

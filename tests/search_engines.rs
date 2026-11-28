@@ -68,6 +68,46 @@ impl Searchable for Note {
     }
 }
 
+/// A model with optional filter fields, whose rows without a value every engine leaves out of a
+/// comparison, even a negated one, as SQL does.
+#[model(searchable)]
+pub struct Review {
+    pub id: i64,
+    #[search]
+    pub title: String,
+    #[search(filter)]
+    pub stars: Option<i64>,
+    #[search(filter)]
+    pub verified: Option<bool>,
+}
+
+impl Searchable for Review {}
+
+/// The filters on `Review`'s optional fields, and the keys SQL finds for each. Typesense can't
+/// filter on whether a field has a value, so `nulls` is false there.
+async fn reviews_follow_sql_on_nulls(nulls: bool) -> laravel::Result<()> {
+    let found = async |condition: db::Condition| -> laravel::Result<Vec<i64>> {
+        let mut keys = Review::search("pasta").filter(condition).keys().await?;
+        keys.sort_unstable();
+        Ok(keys)
+    };
+    assert_eq!(found(Review::stars.ne(4)).await?, [3, 4]);
+    assert_eq!(found(!Review::stars.ge(4)).await?, [3]);
+    assert_eq!(found(Review::stars.is_not_in([4])).await?, [3, 4]);
+    assert_eq!(found(!Review::stars.is_in([4, 5])).await?, [3]);
+    assert_eq!(found(!Review::stars.between(3, 5)).await?, [3]);
+    assert_eq!(found(!(Review::stars.eq(4) | Review::stars.eq(5))).await?, [3]);
+    assert_eq!(found(Review::verified.ne(true)).await?, [3]);
+    assert_eq!(found(!Review::verified.eq(false)).await?, [1, 4]);
+    if nulls {
+        assert_eq!(found(Review::stars.is_null()).await?, [2]);
+        assert_eq!(found(Review::stars.is_not_null()).await?, [1, 3, 4]);
+        assert_eq!(found(!Review::stars.is_null() & Review::stars.ne(5)).await?, [1, 3]);
+    }
+
+    Ok(())
+}
+
 /// A model with both a search document and an embedding: the document holds the author's name,
 /// and the model holds the embedding of the document's text.
 #[model(searchable(document = DishDocument))]
@@ -171,6 +211,15 @@ async fn app_on(connection: ConnectionConfig, search: SearchConfig) -> Applicati
             .await?;
         connection
             .schema()
+            .create("reviews", |table| {
+                table.id();
+                table.string("title");
+                table.big_integer("stars").nullable();
+                table.boolean("verified").nullable();
+            })
+            .await?;
+        connection
+            .schema()
             .create("notes", |table| {
                 table.id();
                 table.big_integer("author_id");
@@ -203,6 +252,19 @@ async fn app_on(connection: ConnectionConfig, search: SearchConfig) -> Applicati
                     body,
                     published,
                     rank
+                })
+                .await?;
+            }
+            for (stars, verified) in [
+                (Some(4), Some(true)),
+                (None, None),
+                (Some(2), Some(false)),
+                (Some(5), Some(true)),
+            ] {
+                create!(Review {
+                    title: "Pasta night",
+                    stars,
+                    verified
                 })
                 .await?;
             }
@@ -954,6 +1016,22 @@ async fn search_index_changes_an_index_in_place_or_says_how_to_rebuild_it() {
         })
         .await
         .unwrap();
+}
+
+/// The `database` engine and the fake leave rows without a value out of every comparison, as the
+/// live engines do.
+#[tokio::test]
+async fn filters_follow_sql_on_nulls() {
+    let directory = crate::support::TempDir::new("search-nulls");
+    let app = app(&directory, EngineConfig::Database).await;
+    app.scope(async || {
+        reviews_follow_sql_on_nulls(true).await?;
+        let _index = search::fake();
+        search::sync(Review::query()).await?;
+        reviews_follow_sql_on_nulls(true).await
+    })
+    .await
+    .unwrap();
 }
 
 /// Laravel pages every search, so each engine's paging options fail on every engine, before a
@@ -2200,6 +2278,20 @@ mod live {
         Ok(())
     }
 
+    /// Index the reviews, then check their filters on optional fields against SQL's answers.
+    async fn reviews(app: &Application, nulls: bool) -> laravel::Result<()> {
+        app.command("search:index Review").await.assert_successful();
+        app.command("search:import Review").await.assert_successful();
+        eventually(vec![1, 2, 3, 4], async || {
+            let mut keys = Review::search("pasta").keys().await?;
+            keys.sort_unstable();
+            Ok(keys)
+        })
+        .await?;
+
+        reviews_follow_sql_on_nulls(nulls).await
+    }
+
     fn meilisearch_engine(embedder: Option<MeilisearchEmbedder>) -> EngineConfig {
         EngineConfig::Meilisearch(MeilisearchEngine {
             host: var("LARAVEL_TEST_MEILISEARCH_URL"),
@@ -2234,8 +2326,9 @@ mod live {
         let directory = crate::support::TempDir::new("search-live-meilisearch");
         let engine = meilisearch_engine(None);
         let app = live_app(&directory, engine, &prefix()).await;
-        with_cleanup(&app, async {
+        cleaning(&app, &["Article", "Review"], async {
             exercise(&app, true).await?;
+            reviews(&app, true).await?;
             // `options` reaches the request, and `raw` returns Meilisearch's whole response.
             app.command("search:import Article").await.assert_successful();
             eventually(vec![1, 2], async || sorted(Article::search("rust")).await).await?;
@@ -2260,8 +2353,9 @@ mod live {
         let directory = crate::support::TempDir::new("search-live-typesense");
         let engine = typesense_engine(None);
         let app = live_app(&directory, engine, &prefix()).await;
-        with_cleanup(&app, async {
+        cleaning(&app, &["Article", "Review"], async {
             exercise(&app, true).await?;
+            reviews(&app, false).await?;
             // Running it again on a collection that exists changes nothing.
             app.command("search:index Article").await.assert_successful();
             Ok(())
@@ -2276,8 +2370,13 @@ mod live {
         let engine = turbopuffer_engine(None);
         let prefix = prefix();
         let _logged = Deleted::created(format!("{prefix}articles"));
+        let _reviews = Deleted::created(format!("{prefix}reviews"));
         let app = live_app(&directory, engine, &prefix).await;
-        with_cleanup(&app, async { exercise(&app, false).await }).await;
+        cleaning(&app, &["Article", "Review"], async {
+            exercise(&app, false).await?;
+            reviews(&app, true).await
+        })
+        .await;
     }
 
     fn names<const N: usize>(titles: [&str; N]) -> Vec<String> {

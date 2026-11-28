@@ -198,7 +198,7 @@ impl Engine for Recording {
                 search
                     .filter
                     .as_ref()
-                    .is_none_or(|filter| holds(index, document, filter))
+                    .is_none_or(|filter| holds(index, document, &filter.clone().without_not()))
             })
             .collect();
         let vector = match &search.ranking {
@@ -332,12 +332,18 @@ fn matches_terms(index: &Index, document: &Document, terms: &str) -> bool {
     })
 }
 
-/// Whether the document meets `filter`. A comparison with a missing value doesn't hold, as in SQL.
+/// Whether the document meets `filter`, whose `Not`s are pushed down. A comparison with a
+/// missing value doesn't hold, even negated, as in SQL.
 fn holds(index: &Index, document: &Document, filter: &Filter) -> bool {
     match filter {
         Filter::All(filters) => filters.iter().all(|inner| holds(index, document, inner)),
         Filter::Any(filters) => filters.iter().any(|inner| holds(index, document, inner)),
-        Filter::Not(inner) => !holds(index, document, inner),
+        Filter::Not(inner) => match inner.as_ref() {
+            Filter::In(field, _) | Filter::Null(field) => {
+                !value(index, document, field).is_null() && !holds(index, document, inner)
+            }
+            inner => !holds(index, document, inner),
+        },
         Filter::Compare(field, operator, right) => {
             let left = value(index, document, field);
             if left.is_null() || right.is_null() {

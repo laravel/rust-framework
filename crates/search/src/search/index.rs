@@ -43,6 +43,13 @@ impl Index {
         self.fields.iter().find(|field| field.name == name)
     }
 
+    /// Whether the field named `name` may hold no value, as an `Option` does. The key always has
+    /// one.
+    #[must_use]
+    pub fn optional(&self, name: &str) -> bool {
+        self.field(name).is_some_and(|field| field.optional)
+    }
+
     /// The field marked `#[search(embedding, dimensions = N)]`, which holds each row's embedding,
     /// and its dimensions.
     #[must_use]

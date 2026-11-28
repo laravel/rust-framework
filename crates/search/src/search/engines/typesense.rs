@@ -563,7 +563,7 @@ fn filter(index: &Index, filter: &Filter) -> Result<String> {
         Filter::All(filters) => join(index, filters, " && ")?,
         Filter::Any(filters) => join(index, filters, " || ")?,
         Filter::Compare(field, operator, compared) => {
-            let operator = match operator {
+            let symbol = match operator {
                 Operator::Eq => ":=",
                 Operator::Ne => ":!=",
                 _ if field == index.key => return Err(key_compared()),
@@ -572,11 +572,18 @@ fn filter(index: &Index, filter: &Filter) -> Result<String> {
                 Operator::Gt => ":>",
                 Operator::Ge => ":>=",
             };
-            format!("{}{operator}{}", name(field), value(field, compared)?)
+            let expression = format!("{}{symbol}{}", name(field), value(field, compared)?);
+            if *operator == Operator::Ne {
+                guarded(index, field, expression)?
+            } else {
+                expression
+            }
         }
         Filter::In(field, values) => format!("{}:=[{}]", name(field), list(field, values)?),
         Filter::Not(inner) => match inner.as_ref() {
-            Filter::In(field, values) => format!("{}:!=[{}]", name(field), list(field, values)?),
+            Filter::In(field, values) => {
+                guarded(index, field, format!("{}:!=[{}]", name(field), list(field, values)?))?
+            }
             Filter::Null(field) => return Err(no_null(field)),
             _ => unreachable!("`without_not` leaves `Not` only on `In` and `Null`"),
         },
@@ -586,6 +593,34 @@ fn filter(index: &Index, filter: &Filter) -> Result<String> {
             format!("{}:[{}..{}]", name(field), value(field, low)?, value(field, high)?)
         }
     })
+}
+
+/// `expression`, a `!=` of `field`, which Typesense also matches when the field has no value,
+/// with a range that only a value meets, as SQL compares. Typesense has no range of text, so a
+/// `!=` of optional text fails.
+fn guarded(index: &Index, field: &str, expression: String) -> Result<String> {
+    let Some(kind) = index
+        .field(field)
+        .filter(|field| field.optional)
+        .map(|field| field.kind)
+    else {
+        return Ok(expression);
+    };
+    let range = match kind {
+        Kind::Integer | Kind::Timestamp | Kind::Date => format!("{field}:>={}", i64::MIN),
+        // The least `float`, which Typesense stores in 32 bits...
+        Kind::Float => format!("{field}:>=-3.4028234e38"),
+        Kind::Bool => format!("{field}:=[true,false]"),
+        Kind::Text | Kind::Id | Kind::Vector { .. } => {
+            return Err(crate::error::fail(format!(
+                "Typesense matches `!=` and `is_not_in` of `{field}` on documents without a value, and can't tell \
+                 them apart for text, but a search follows SQL and leaves them out; filter `{field}` with `eq` or \
+                 `is_in`, or make `{field}` a required field"
+            )));
+        }
+    };
+
+    Ok(format!("({expression} && {range})"))
 }
 
 fn join(index: &Index, filters: &[Filter], separator: &str) -> Result<String> {

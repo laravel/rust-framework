@@ -84,7 +84,7 @@ impl Engine for Meilisearch {
         let mut body = Map::new();
         body.insert("q".into(), json!(search.terms));
         if let Some(filter) = &search.filter {
-            body.insert("filter".into(), json!(self::filter(filter)?));
+            body.insert("filter".into(), json!(expression(index, filter)?));
         }
         if !search.sort.is_empty() {
             let sort: Vec<String> = search
@@ -205,7 +205,7 @@ impl Meilisearch {
         let mut body = Map::new();
         body.insert("q".into(), json!(search.terms));
         if let Some(filter) = &search.filter {
-            body.insert("filter".into(), json!(self::filter(filter)?));
+            body.insert("filter".into(), json!(expression(index, filter)?));
         }
         body.insert("limit".into(), json!(FUSED));
         body.insert("attributesToRetrieve".into(), json!([index.key]));
@@ -230,7 +230,7 @@ impl Meilisearch {
         text.insert("indexUid".into(), json!(index.name));
         text.insert("q".into(), json!(search.terms));
         if let Some(filter) = &search.filter {
-            text.insert("filter".into(), json!(self::filter(filter)?));
+            text.insert("filter".into(), json!(expression(index, filter)?));
         }
         text.insert("limit".into(), json!(FUSED));
         text.insert("attributesToRetrieve".into(), json!([index.key]));
@@ -436,13 +436,40 @@ fn same(name: &str, wanted: &Json, current: &Json) -> bool {
 }
 
 /// The filter as a Meilisearch filter expression, such as `published = true AND rank > 2`.
-fn filter(filter: &Filter) -> Result<String> {
+///
+/// Meilisearch matches a document without a value with `!=` and `NOT`, so each `Not` is pushed
+/// down, and an optional field's `!=` and `NOT IN` also require `IS NOT NULL`, as SQL does.
+fn expression(index: &Index, filter: &Filter) -> Result<String> {
+    self::filter(index, &filter.clone().without_not())
+}
+
+fn filter(index: &Index, filter: &Filter) -> Result<String> {
+    let guarded = |field: &str, expression: String| {
+        if index.optional(field) {
+            format!("({expression} AND {field} IS NOT NULL)")
+        } else {
+            expression
+        }
+    };
+    let list = |field: &str, values: &[Json]| {
+        Ok::<_, crate::Error>(
+            values
+                .iter()
+                .map(|value| self::value(field, value))
+                .collect::<Result<Vec<_>>>()?
+                .join(", "),
+        )
+    };
     Ok(match filter {
-        Filter::All(filters) => join(filters, " AND ")?,
-        Filter::Any(filters) => join(filters, " OR ")?,
-        Filter::Not(filter) => format!("NOT ({})", self::filter(filter)?),
+        Filter::All(filters) => join(index, filters, " AND ")?,
+        Filter::Any(filters) => join(index, filters, " OR ")?,
+        Filter::Not(inner) => match inner.as_ref() {
+            Filter::In(field, values) => guarded(field, format!("{field} NOT IN [{}]", list(field, values)?)),
+            Filter::Null(field) => format!("{field} IS NOT NULL"),
+            _ => unreachable!("`without_not` leaves `Not` only on `In` and `Null`"),
+        },
         Filter::Compare(field, operator, value) => {
-            let operator = match operator {
+            let symbol = match operator {
                 Operator::Eq => "=",
                 Operator::Ne => "!=",
                 Operator::Lt => "<",
@@ -450,15 +477,14 @@ fn filter(filter: &Filter) -> Result<String> {
                 Operator::Gt => ">",
                 Operator::Ge => ">=",
             };
-            format!("{field} {operator} {}", self::value(field, value)?)
+            let expression = format!("{field} {symbol} {}", self::value(field, value)?);
+            if *operator == Operator::Ne {
+                guarded(field, expression)
+            } else {
+                expression
+            }
         }
-        Filter::In(field, values) => {
-            let values = values
-                .iter()
-                .map(|value| self::value(field, value))
-                .collect::<Result<Vec<_>>>()?;
-            format!("{field} IN [{}]", values.join(", "))
-        }
+        Filter::In(field, values) => format!("{field} IN [{}]", list(field, values)?),
         Filter::Null(field) => format!("{field} IS NULL"),
         Filter::Between(field, low, high) => {
             format!("{field} {} TO {}", value(field, low)?, value(field, high)?)
@@ -466,11 +492,11 @@ fn filter(filter: &Filter) -> Result<String> {
     })
 }
 
-fn join(filters: &[Filter], separator: &str) -> Result<String> {
+fn join(index: &Index, filters: &[Filter], separator: &str) -> Result<String> {
     let filters = filters
         .iter()
         .map(|inner| {
-            let expression = filter(inner)?;
+            let expression = filter(index, inner)?;
             Ok(match inner {
                 Filter::All(_) | Filter::Any(_) => format!("({expression})"),
                 _ => expression,

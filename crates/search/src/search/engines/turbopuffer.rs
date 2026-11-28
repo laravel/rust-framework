@@ -139,7 +139,10 @@ impl Engine for Turbopuffer {
         if fields.is_empty() {
             return Err(super::no_text_fields("Turbopuffer", index));
         }
-        let filters = search.filter.as_ref().map(|filter| self::filter(index, filter));
+        let filters = search
+            .filter
+            .as_ref()
+            .map(|filter| self::filter(index, &filter.clone().without_not()));
         if meaning(search).is_some() {
             return self.semantic(index, search, &fields, filters).await;
         }
@@ -463,8 +466,17 @@ fn check_name(name: &str) -> Result<()> {
 }
 
 /// The filter as Turbopuffer filters, such as `["published", "Eq", true]`. The key is `id`.
+/// Turbopuffer matches a row without a value with `NotEq` and `NotIn`, so the caller pushes each
+/// `Not` down, and an optional field's `NotEq` and `NotIn` also require a value, as SQL does.
 fn filter(index: &Index, filter: &Filter) -> Json {
     let name = |field: &str| if field == index.key { "id" } else { field }.to_owned();
+    let guarded = |field: &str, filter: Json| {
+        if index.optional(field) {
+            json!(["And", [filter, [field, "NotEq", null]]])
+        } else {
+            filter
+        }
+    };
     match filter {
         Filter::All(filters) => json!([
             "And",
@@ -481,9 +493,9 @@ fn filter(index: &Index, filter: &Filter) -> Json {
                 .collect::<Vec<_>>()
         ]),
         Filter::Not(inner) => match inner.as_ref() {
-            Filter::In(field, values) => json!([name(field), "NotIn", values]),
+            Filter::In(field, values) => guarded(field, json!([name(field), "NotIn", values])),
             Filter::Null(field) => json!([name(field), "NotEq", null]),
-            inner => json!(["Not", self::filter(index, inner)]),
+            _ => unreachable!("`without_not` leaves `Not` only on `In` and `Null`"),
         },
         Filter::Compare(field, operator, value) => {
             let operator = match operator {
@@ -494,7 +506,12 @@ fn filter(index: &Index, filter: &Filter) -> Json {
                 Operator::Gt => "Gt",
                 Operator::Ge => "Gte",
             };
-            json!([name(field), operator, value])
+            let compared = json!([name(field), operator, value]);
+            if operator == "NotEq" {
+                guarded(field, compared)
+            } else {
+                compared
+            }
         }
         Filter::In(field, values) => json!([name(field), "In", values]),
         Filter::Null(field) => json!([name(field), "Eq", null]),
