@@ -359,6 +359,11 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
     /// Typesense. An option replaces Laravel's value of the same name, and each call adds to the
     /// earlier options. The `database` engine has no request, so it ignores them.
     ///
+    /// A search fails when it runs with an option that pages the results another way than Laravel
+    /// does, such as Turbopuffer's `top_k` beside Laravel's `limit`, or Meilisearch's `offset`
+    /// beside Laravel's `page`. Size the page with [`limit`](Self::limit) or
+    /// [`paginate`](Self::paginate) instead.
+    ///
     /// # Panics
     ///
     /// Panics when `options` isn't a JSON object.
@@ -533,19 +538,26 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
             .collect::<Result<_>>()?;
         let what = mode_name::<S>();
         if S::KIND != ModeKind::Text {
-            self.check_meaning(&index, &sort)?;
+            self.check_meaning(&sort)?;
         }
         let engine = engine::current().await?;
         if engine.is_none() && S::KIND != ModeKind::Text {
+            // The database compares the model's own embeddings. A remote engine may embed the
+            // documents itself, and fails when it doesn't...
+            if index.embedding().is_none() {
+                return Err(semantic::no_embedding_field(what, model));
+            }
             engine::database::compares_vectors(&self.base, what)?;
         }
         let ranking = match S::KIND {
             ModeKind::Text => Ranking::Text,
             ModeKind::Semantic | ModeKind::Hybrid => {
-                let vector = semantic::embed(&index, model, what, vec![self.terms.clone()])
-                    .await?
-                    .pop()
-                    .unwrap_or_default();
+                let vector = match index.embedding() {
+                    Some(_) => semantic::embed(&index, model, what, vec![self.terms.clone()])
+                        .await?
+                        .pop(),
+                    None => None,
+                };
                 if S::KIND == ModeKind::Semantic {
                     Ranking::Semantic {
                         vector,
@@ -582,9 +594,9 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
         Ok(Prepared::Engine(engine, Box::new(request)))
     }
 
-    /// Fail unless a semantic or hybrid search has no order, a similarity from 0 to 1, positive
-    /// weights, and a model with an embedding field.
-    fn check_meaning(&self, index: &Index, sort: &[Sort]) -> Result<()> {
+    /// Fail unless a semantic or hybrid search has no order, a similarity from 0 to 1, and
+    /// positive weights.
+    fn check_meaning(&self, sort: &[Sort]) -> Result<()> {
         let (model, what) = (M::META.name, mode_name::<S>());
         if let Some(order) = sort.first() {
             return Err(crate::error::fail(format!(
@@ -605,9 +617,6 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
                 "`weights` takes positive weights, but the search of `{model}` passed {text} and {meaning}"
             )));
         }
-        if index.embedding().is_none() {
-            return Err(semantic::no_embedding_field(what, model));
-        }
 
         Ok(())
     }
@@ -617,7 +626,10 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
     async fn on_database(&self, index: &Index, request: Search) -> Result<Prepared<M>> {
         let base = self.base.clone();
         Ok(match &request.ranking {
-            Ranking::Semantic { vector, min_similarity } => Prepared::Database(Box::new(engine::database::semantic(
+            Ranking::Semantic {
+                vector: Some(vector),
+                min_similarity,
+            } => Prepared::Database(Box::new(engine::database::semantic(
                 base,
                 index,
                 &self.filters,
@@ -626,7 +638,7 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
                 &request,
             )?)),
             Ranking::Hybrid {
-                vector,
+                vector: Some(vector),
                 min_similarity,
                 text_weight,
                 semantic_weight,

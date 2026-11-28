@@ -14,6 +14,8 @@ use crate::model::Model;
 pub struct Index {
     /// The index's name, with the configured prefix, such as `posts`.
     pub name: String,
+    /// The model's struct name, such as `Post`, for messages.
+    pub model: &'static str,
     /// The model's key column, which every document holds.
     pub key: &'static str,
     /// The type of the model's key.
@@ -28,6 +30,7 @@ impl Index {
     pub fn of<M: Searchable>() -> Self {
         Self {
             name: format!("{}{}", Settings::current().prefix, M::__INDEX),
+            model: M::META.name,
             key: M::META.key.name(),
             key_kind: M::__KEY,
             fields: M::__FIELDS,

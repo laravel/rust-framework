@@ -3,13 +3,14 @@
 
 use serde_json::{Map, Value as Json, json};
 
-use super::{found, merge, segment as encode, stored_fields, successful, text_only, window};
+use super::{FUSED, found, fuse, meaning, merge, needs_embeddings, segment as encode, successful, window};
 use crate::Result;
 use crate::http::client::{self, PendingRequest};
 use crate::search::config::MeilisearchEngine as Settings;
-use crate::search::engine::{Engine, Hits, Search};
+use crate::search::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
 use crate::search::filter::{Filter, Operator};
 use crate::search::index::{Document, Field, Index};
+use crate::search::semantic::by_similarity;
 
 pub(crate) struct Meilisearch {
     settings: Settings,
@@ -44,8 +45,14 @@ impl Engine for Meilisearch {
         let documents: Vec<Json> = documents
             .iter()
             .map(|document| {
-                let mut object = stored_fields(index, document);
+                let mut object = document.fields.clone();
                 object.insert(index.key.to_owned(), document.key.clone());
+                // Meilisearch reads a userProvided embedder's vectors from `_vectors`, and `null`
+                // for a row without one...
+                if let Some((field, _)) = index.embedding() {
+                    let vector = object.remove(field.name).unwrap_or(Json::Null);
+                    object.insert("_vectors".into(), json!({ field.name: vector }));
+                }
                 Json::Object(object)
             })
             .collect();
@@ -68,7 +75,11 @@ impl Engine for Meilisearch {
     }
 
     async fn search(&self, index: &Index, search: &Search) -> Result<Hits> {
-        text_only("Meilisearch", index, search)?;
+        match search.ranking {
+            Ranking::Hybrid { .. } => return self.hybrid(index, search).await,
+            Ranking::Semantic { .. } => return self.nearest(index, search).await,
+            Ranking::Text => {}
+        }
         let (offset, limit) = window(search);
         let mut body = Map::new();
         body.insert("q".into(), json!(search.terms));
@@ -92,7 +103,7 @@ impl Engine for Meilisearch {
             body.insert("limit".into(), json!(limit));
         }
         body.insert("attributesToRetrieve".into(), json!([index.key]));
-        merge(&mut body, search);
+        merge("Meilisearch", &mut body, search, PAGING)?;
 
         let request = client::post(self.index_url(&index.name, "/search")).json(body);
         let Some(response) = found(self.request(request).send().await)? else {
@@ -120,28 +131,48 @@ impl Engine for Meilisearch {
         Ok(())
     }
 
-    async fn sync_index(&self, index: &Index) -> Result<()> {
+    async fn sync_index(&self, index: &Index) -> Result<SyncedIndex> {
         let existing = client::get(self.index_url(&index.name, ""));
-        if found(self.request(existing).send().await)?.is_none() {
+        let synced = if found(self.request(existing).send().await)?.is_none() {
             let create = client::post(self.url("/indexes")).json(json!({ "uid": index.name, "primaryKey": index.key }));
-            successful(self.request(create).send().await)?;
-        }
+            let task: Json = successful(self.request(create).send().await)?.json()?;
+            // The index exists once Meilisearch runs the task that creates it, and the settings
+            // below are the new index's...
+            self.finished(&task["taskUid"], &format!("create index `{}`", index.name))
+                .await?;
+            SyncedIndex::Created
+        } else {
+            SyncedIndex::Existing
+        };
+        let current = client::get(self.index_url(&index.name, "/settings"));
+        let current: Json = match found(self.request(current).send().await)? {
+            Some(response) => response.json()?,
+            None => Json::Null,
+        };
+
         // `sort` comes first, so `order_by` decides the order and relevance only breaks ties. The
         // other rules stay as the server has them, including custom ones.
-        let rules = client::get(self.index_url(&index.name, "/settings/ranking-rules"));
-        let rules: Vec<Json> = match found(self.request(rules).send().await)? {
-            Some(response) => response.json()?,
+        let rules: Vec<Json> = match current["rankingRules"].as_array() {
+            Some(rules) => rules.clone(),
             None => DEFAULT_RULES.iter().map(|rule| json!(rule)).collect(),
         };
         let mut ranking = vec![json!("sort")];
         ranking.extend(rules.into_iter().filter(|rule| rule != "sort"));
+        let mut wanted = settings(index);
+        wanted.insert("rankingRules".into(), json!(ranking));
 
-        let mut settings = settings(index);
-        settings["rankingRules"] = json!(ranking);
-        let request = client::patch(self.index_url(&index.name, "/settings")).json(settings);
-        successful(self.request(request).send().await)?;
+        // Each settings update is a task that reindexes, so only the settings that differ go. The
+        // command waits for it, so searches after a deploy see the new settings, and a setting
+        // Meilisearch rejects fails the command.
+        wanted.retain(|name, value| !same(name, value, &current[name]));
+        if !wanted.is_empty() {
+            let request = client::patch(self.index_url(&index.name, "/settings")).json(wanted);
+            let task: Json = successful(self.request(request).send().await)?.json()?;
+            let what = format!("update the settings of index `{}`", index.name);
+            self.finished(&task["taskUid"], &what).await?;
+        }
 
-        Ok(())
+        Ok(synced)
     }
 
     async fn delete_index(&self, name: &str) -> Result<()> {
@@ -152,12 +183,160 @@ impl Engine for Meilisearch {
     }
 }
 
+impl Meilisearch {
+    /// Run a semantic search for its first 1,000 matches with their ranking scores, and order
+    /// and page them in Laravel, so equally similar documents come newest first, as on the
+    /// `database` engine.
+    async fn nearest(&self, index: &Index, search: &Search) -> Result<Hits> {
+        let mut body = Map::new();
+        body.insert("q".into(), json!(search.terms));
+        if let Some(filter) = &search.filter {
+            body.insert("filter".into(), json!(self::filter(filter)?));
+        }
+        body.insert("limit".into(), json!(FUSED));
+        body.insert("attributesToRetrieve".into(), json!([index.key]));
+        self.semantic(index, search, &mut body)?;
+        merge("Meilisearch", &mut body, search, PAGING)?;
+
+        let request = client::post(self.index_url(&index.name, "/search")).json(body);
+        let Some(response) = found(self.request(request).send().await)? else {
+            return Ok(Hits::new(Vec::new(), 0));
+        };
+        let raw: Json = response.json()?;
+
+        Ok(super::nearest(search, scored(index, &raw)).raw(raw))
+    }
+
+    /// Run a hybrid search as one multi-search of two queries: a plain search of the terms for
+    /// the first 1,000 text matches, and the semantic search for the first 1,000 matches at least
+    /// the least similarity similar. Laravel fuses them as the `database` engine does, so the
+    /// text query doesn't embed the terms.
+    async fn hybrid(&self, index: &Index, search: &Search) -> Result<Hits> {
+        let mut text = Map::new();
+        text.insert("indexUid".into(), json!(index.name));
+        text.insert("q".into(), json!(search.terms));
+        if let Some(filter) = &search.filter {
+            text.insert("filter".into(), json!(self::filter(filter)?));
+        }
+        text.insert("limit".into(), json!(FUSED));
+        text.insert("attributesToRetrieve".into(), json!([index.key]));
+        merge("Meilisearch", &mut text, search, PAGING)?;
+        let mut semantic = text.clone();
+        self.semantic(index, search, &mut semantic)?;
+
+        let request = client::post(self.url("/multi-search")).json(json!({ "queries": [text, semantic] }));
+        let Some(response) = found(self.request(request).send().await)? else {
+            return Ok(Hits::new(Vec::new(), 0));
+        };
+        let raw: Json = response.json()?;
+        let keys = |result: &Json| -> Vec<Json> {
+            result["hits"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|hit| hit[index.key].clone())
+                .collect()
+        };
+        let [text, semantic] = [&raw["results"][0], &raw["results"][1]];
+        if !text.is_object() || !semantic.is_object() {
+            return Err(crate::error::fail(format!(
+                "Meilisearch's answer to a multi-search of index `{}` isn't two search results: {raw}",
+                index.name
+            )));
+        }
+
+        let semantic = by_similarity(scored(index, semantic));
+
+        Ok(fuse(search, &keys(text), &semantic).raw(raw))
+    }
+
+    /// Add the parameters of a semantic search to `body`: the embedder, the terms' embedding
+    /// when the application embeds, and the least similarity, which Meilisearch takes as a
+    /// ranking score. A semantic hit scores `(1 + cosine similarity) / 2`.
+    fn semantic(&self, index: &Index, search: &Search, body: &mut Map<String, Json>) -> Result<()> {
+        let Some((vector, min_similarity)) = meaning(search) else {
+            return Ok(());
+        };
+        let embedder = match (index.embedding(), &self.settings.embedder) {
+            (Some((field, _)), _) => {
+                body.insert("vector".into(), json!(vector));
+                field.name.to_owned()
+            }
+            (None, Some(embedder)) => embedder.clone(),
+            (None, None) => {
+                return Err(needs_embeddings(
+                    "Meilisearch",
+                    index,
+                    "`MEILISEARCH_EMBEDDER` to an embedder in the index's settings",
+                ));
+            }
+        };
+        body.insert("hybrid".into(), json!({ "embedder": embedder, "semanticRatio": 1 }));
+        body.insert(
+            "rankingScoreThreshold".into(),
+            json!(f64::midpoint(1.0, min_similarity)),
+        );
+        body.insert("showRankingScore".into(), json!(true));
+
+        Ok(())
+    }
+
+    /// Wait for the task `uid`, which does `what`, to finish. Another process creating the index
+    /// first counts as created.
+    async fn finished(&self, uid: &Json, what: &str) -> Result<()> {
+        loop {
+            let request = client::get(self.url(&format!("/tasks/{uid}")));
+            let task: Json = successful(self.request(request).send().await)?.json()?;
+            match task["status"].as_str() {
+                Some("succeeded") => return Ok(()),
+                Some("failed" | "canceled") if task["error"]["code"] == "index_already_exists" => return Ok(()),
+                Some(status @ ("failed" | "canceled")) => {
+                    return Err(crate::error::fail(format!(
+                        "Meilisearch didn't {what}: {}",
+                        task["error"]["message"].as_str().unwrap_or(status)
+                    )));
+                }
+                Some("enqueued" | "processing") => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+                _ => {
+                    return Err(crate::error::fail(format!(
+                        "Meilisearch's answer to `GET /tasks/{uid}` isn't a task: {task}"
+                    )));
+                }
+            }
+        }
+    }
+}
+
+/// The keys of a search result's hits with their ranking scores.
+fn scored(index: &Index, result: &Json) -> Vec<(Json, f64)> {
+    result["hits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|hit| {
+            (
+                hit[index.key].clone(),
+                hit["_rankingScore"].as_f64().unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// Meilisearch pages a search with `offset` and `limit` or with `page` and `hitsPerPage`, not both.
+const PAGING: &super::Conflicts = &[
+    ("offset", &["page", "hitsPerPage"]),
+    ("limit", &["page", "hitsPerPage"]),
+    ("page", &["offset", "limit"]),
+    ("hitsPerPage", &["offset", "limit"]),
+];
+
 /// Meilisearch's ranking rules before an index's settings change them.
 const DEFAULT_RULES: [&str; 6] = ["words", "typo", "proximity", "attribute", "sort", "exactness"];
 
 /// The settings that the marks derive: the text fields to search, highest weight first, then the
-/// key and the fields to filter on, and the key and the fields to sort by.
-fn settings(index: &Index) -> Json {
+/// key and the fields to filter on, the key and the fields to sort by, and a `userProvided`
+/// embedder named after the embedding field.
+fn settings(index: &Index) -> Map<String, Json> {
     let mut text: Vec<&Field> = index.fields.iter().filter(|field| field.text.is_some()).collect();
     text.sort_by_key(|field| std::cmp::Reverse(field.weight));
     let searchable: Vec<&str> = text.iter().map(|field| field.name).collect();
@@ -173,11 +352,45 @@ fn settings(index: &Index) -> Json {
         names
     };
 
-    json!({
-        "searchableAttributes": searchable,
-        "filterableAttributes": marked(|field| field.filter),
-        "sortableAttributes": marked(|field| field.sort),
-    })
+    let mut settings = Map::new();
+    settings.insert("searchableAttributes".into(), json!(searchable));
+    settings.insert("filterableAttributes".into(), json!(marked(|field| field.filter)));
+    settings.insert("sortableAttributes".into(), json!(marked(|field| field.sort)));
+    if let Some((field, dimensions)) = index.embedding() {
+        settings.insert(
+            "embedders".into(),
+            json!({ field.name: { "source": "userProvided", "dimensions": dimensions } }),
+        );
+    }
+
+    settings
+}
+
+/// Whether the index's `current` setting `name` already is `wanted`. Meilisearch returns the
+/// attributes to filter and sort by as sets in its own order, and an embedder with the defaults
+/// of the fields Laravel leaves out.
+fn same(name: &str, wanted: &Json, current: &Json) -> bool {
+    match name {
+        "filterableAttributes" | "sortableAttributes" => {
+            let set = |value: &Json| {
+                value.as_array().map(|names| {
+                    names
+                        .iter()
+                        .map(Json::to_string)
+                        .collect::<std::collections::BTreeSet<_>>()
+                })
+            };
+            set(current).is_some() && set(wanted) == set(current)
+        }
+        "embedders" => wanted.as_object().is_some_and(|embedders| {
+            embedders.iter().all(|(embedder, fields)| {
+                fields
+                    .as_object()
+                    .is_some_and(|fields| fields.iter().all(|(field, value)| current[embedder][field] == *value))
+            })
+        }),
+        _ => wanted == current,
+    }
 }
 
 /// The filter as a Meilisearch filter expression, such as `published = true AND rank > 2`.

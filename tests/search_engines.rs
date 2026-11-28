@@ -3,6 +3,7 @@
 //! against real servers.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use laravel::config::Env;
 use laravel::config::database::ConnectionConfig;
@@ -11,12 +12,14 @@ use laravel::config::search::{
 };
 use laravel::db::{self, col};
 use laravel::http::client::{self, Request};
-use laravel::model::{BelongsTo, create, model};
+use laravel::http::{Json, Request as HttpRequest};
+use laravel::model::{BelongsTo, create, model, update};
 use laravel::search::{self, Searchable};
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 
 use crate::search::Author;
+use crate::search_semantic::Memo;
 
 #[model(searchable)]
 pub struct Article {
@@ -78,15 +81,40 @@ async fn app(directory: &crate::support::TempDir, engine: EngineConfig) -> Appli
 
 async fn app_with(directory: &crate::support::TempDir, search: SearchConfig) -> Application {
     let url = format!("sqlite://{}?mode=rwc", directory.join("search.sqlite").display());
+    app_on(ConnectionConfig::new(url), search).await
+}
+
+async fn app_on(connection: ConnectionConfig, search: SearchConfig) -> Application {
     let app = Application::configure()
         .replace_env(Env::default())
         .with_config(move |config, _| {
             config.database.default = "primary".into();
-            config.database.add_connection("primary", ConnectionConfig::new(url));
+            config.database.add_connection("primary", connection);
             config.set(search);
+        })
+        .with_services(|app| {
+            app.search().embed_with(|texts: Vec<String>| async move {
+                Ok(texts
+                    .iter()
+                    .map(|text| crate::search_semantic::keywords(text))
+                    .collect())
+            });
+        })
+        .with_routing(|routing, _| {
+            routing.api(|route| {
+                route.get("/articles", |request: HttpRequest| async move {
+                    let terms = request.query("q").unwrap_or_default();
+                    Ok::<_, laravel::Error>(Json(Article::search(terms).paginate(1000).await?))
+                });
+                route.get("/memos", |request: HttpRequest| async move {
+                    let terms = request.query("q").unwrap_or_default();
+                    Ok::<_, laravel::Error>(Json(Memo::search(terms).semantic().paginate(1).await?))
+                });
+            });
         })
         .create();
     app.scope(async || {
+        crate::search_semantic::create_tables().await?;
         let connection = db::default_connection()?;
         connection
             .schema()
@@ -142,6 +170,7 @@ fn meilisearch() -> EngineConfig {
     EngineConfig::Meilisearch(MeilisearchEngine {
         host: "http://meili.test".into(),
         key: Some("secret".into()),
+        embedder: None,
     })
 }
 
@@ -151,6 +180,7 @@ fn typesense() -> EngineConfig {
         port: 8108,
         protocol: "http".into(),
         api_key: Some("xyz".into()),
+        embedding_model: None,
     })
 }
 
@@ -159,6 +189,7 @@ fn turbopuffer() -> EngineConfig {
         api_key: Some("tpuf".into()),
         region: "gcp-us-central1".into(),
         base_url: None,
+        embedding_model: None,
     })
 }
 
@@ -186,19 +217,32 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
                 "meili.test/indexes/articles/search",
                 json!({ "hits": [{ "id": 2 }, { "id": 99 }, { "id": 1 }], "totalHits": 3 }),
             )
-            .with("meili.test/indexes/articles", 404)
             .with(
-                "meili.test/indexes/articles/settings/ranking-rules",
-                json!([
-                    "words",
-                    "typo",
-                    "proximity",
-                    "attributeRank",
-                    "sort",
-                    "wordPosition",
-                    "exactness"
-                ]),
+                "meili.test/indexes/articles",
+                client::sequence().push(404).push(json!({ "uid": "articles" })),
             )
+            // A new index's settings, the answer to the update, then the settings after it, in
+            // Meilisearch's own order.
+            .with(
+                "meili.test/indexes/articles/settings",
+                client::sequence()
+                    .push(json!({
+                        "searchableAttributes": ["*"],
+                        "filterableAttributes": [],
+                        "sortableAttributes": [],
+                        "rankingRules": ["words", "typo", "proximity", "attributeRank", "sort", "wordPosition", "exactness"],
+                    }))
+                    .push(json!({ "taskUid": 2 }))
+                    .push(json!({
+                        "displayedAttributes": ["*"],
+                        "searchableAttributes": ["title", "body"],
+                        "filterableAttributes": ["rank", "id", "published"],
+                        "sortableAttributes": ["rank", "id"],
+                        "rankingRules": ["sort", "words", "typo", "proximity", "attributeRank", "wordPosition", "exactness"],
+                    })),
+            )
+            .with("meili.test/tasks/1", json!({ "uid": 1, "status": "succeeded" }))
+            .with("meili.test/tasks/2", json!({ "uid": 2, "status": "succeeded" }))
             .with("*", json!({ "taskUid": 1 }))
             .prevent_stray_requests();
 
@@ -220,7 +264,15 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
         let page = Article::search("rust").paginate(2).await?;
         assert_eq!(page.total(), 3);
         article.delete().await?;
-        app.command("search:index Article").await.assert_successful();
+        app.command("search:index Article")
+            .await
+            .assert_successful()
+            .assert_error_output_contains("Index `articles` created.");
+        // The settings already match, so the second run updates nothing.
+        app.command("search:index Article")
+            .await
+            .assert_successful()
+            .assert_error_output_contains("Index `articles` is up to date.");
 
         let sent = http.sent();
         let summary: Vec<String> = sent.iter().map(path).collect();
@@ -233,8 +285,12 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
                 "POST /indexes/articles/documents/delete-batch",
                 "GET /indexes/articles",
                 "POST /indexes",
-                "GET /indexes/articles/settings/ranking-rules",
+                "GET /tasks/1",
+                "GET /indexes/articles/settings",
                 "PATCH /indexes/articles/settings",
+                "GET /tasks/2",
+                "GET /indexes/articles",
+                "GET /indexes/articles/settings",
             ]
         );
         assert!(
@@ -268,7 +324,7 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
             json!({ "uid": "articles", "primaryKey": "id" })
         );
         assert_eq!(
-            sent[7].json::<Value>()?,
+            sent[8].json::<Value>()?,
             json!({
                 "searchableAttributes": ["title", "body"],
                 "filterableAttributes": ["id", "published", "rank"],
@@ -305,6 +361,19 @@ async fn meilisearch_quotes_text_and_returns_the_raw_response() {
                 "page": 1,
                 "attributesToRetrieve": ["id"],
             })
+        );
+
+        // Laravel pages this search with `page` and `hitsPerPage`, which Meilisearch can't take
+        // beside `offset`.
+        let error = Article::search("rust")
+            .options(json!({ "offset": 5 }))
+            .get()
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "a search's `options` sets `offset`, which Meilisearch can't take beside `page`, which Laravel sets for \
+             the search's page; size the page with the search's `limit` or `paginate` instead"
         );
 
         let error = Article::search("rust")
@@ -483,6 +552,623 @@ async fn turbopuffer_ranks_by_weighted_bm25_counts_matches_and_refuses_orders() 
         );
         assert_eq!(sent[3].json::<Value>()?["aggregate_by"], Value::Null);
         assert_eq!(sent.len(), 4, "the refused order sends nothing");
+        // Turbopuffer rejects `top_k` beside Laravel's `limit`, and a `limit` option replaces
+        // Laravel's.
+        let error = Article::search("rust")
+            .options(json!({ "top_k": 5 }))
+            .keys()
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "a search's `options` sets `top_k`, which Turbopuffer can't take beside `limit`, which Laravel sets for \
+             the search's page; size the page with the search's `limit` or `paginate` instead"
+        );
+        assert_eq!(http.sent().len(), 4, "the conflicting option sends nothing");
+        Article::search("rust").options(json!({ "limit": 1 })).keys().await?;
+        assert_eq!(http.sent()[4].json::<Value>()?["limit"], 1);
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+}
+
+/// Semantic and hybrid searches on each engine, of memos that the application embeds and of
+/// articles that the engine embeds. Storing an embedding needs vectors, so the memos live in
+/// PostgreSQL.
+#[cfg(feature = "database-postgres")]
+mod meaning {
+    use super::*;
+
+    async fn app(database: &str, engine: EngineConfig) -> Application {
+        let url = std::env::var("LARAVEL_TEST_POSTGRES_URL").expect("set `LARAVEL_TEST_POSTGRES_URL` to run this test");
+        let connection = crate::support::fresh_database(&url, database).await.unwrap();
+        app_on(
+            connection,
+            SearchConfig {
+                engine,
+                ..SearchConfig::default()
+            },
+        )
+        .await
+    }
+
+    /// Seed the four memos of `search_semantic`, each embedded by its keywords, and a fifth without
+    /// text, which has no embedding.
+    async fn seed_memos() -> laravel::Result<Vec<Memo>> {
+        let mut memos = crate::search_semantic::seed_memos().await?;
+        memos.push(
+            create!(Memo {
+                title: " ",
+                body: "",
+                category: "dinner",
+                views: 0,
+                embedding: None
+            })
+            .await?,
+        );
+
+        Ok(memos)
+    }
+
+    fn memo_titles(memos: &[Memo]) -> Vec<&str> {
+        memos.iter().map(|memo| memo.title.as_str()).collect()
+    }
+
+    /// The requests to `route`, such as `POST /multi-search`, in order.
+    fn sent_to(http: &client::HttpFake, route: &str) -> Vec<Request> {
+        http.sent()
+            .into_iter()
+            .filter(|request| path(request) == route)
+            .collect()
+    }
+
+    const PASTA: [f64; 4] = [1.0, 0.0, 0.0, 1.0];
+
+    #[tokio::test]
+    #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database with the pgvector extension available"]
+    async fn meilisearch_searches_by_meaning_with_the_applications_embeddings_or_its_embedder() {
+        let app = app(
+            "search_meilisearch_meaning",
+            EngineConfig::Meilisearch(MeilisearchEngine {
+                host: "http://meili.test".into(),
+                key: Some("secret".into()),
+                embedder: Some("articles-embedder".into()),
+            }),
+        )
+        .await;
+        app.scope(async || {
+            let rules = json!(["words", "typo", "proximity", "attributeRank", "sort", "wordPosition", "exactness"]);
+            // A new index's ranking rules, and the task of an update.
+            let settings = |rules: Value| {
+                move |request: &Request| match request.method().as_str() {
+                    "GET" => json!({ "rankingRules": rules }),
+                    _ => json!({ "taskUid": 1 }),
+                }
+            };
+            let http = client::fake()
+                // The cake and the spaghetti are equally similar, and Meilisearch puts the older
+                // one first.
+                .with(
+                    "meili.test/indexes/memos/search",
+                    json!({ "hits": [
+                        { "id": 1, "_rankingScore": 1.0 },
+                        { "id": 2, "_rankingScore": 0.85 },
+                        { "id": 3, "_rankingScore": 0.85 },
+                    ] }),
+                )
+                // The text query finds the spaghetti, and the semantic query the cake and the
+                // spaghetti.
+                .with(
+                    "meili.test/multi-search",
+                    json!({ "results": [
+                        { "indexUid": "memos", "hits": [{ "id": 3 }] },
+                        { "indexUid": "memos", "hits": [{ "id": 2, "_rankingScore": 0.9 }, { "id": 3, "_rankingScore": 0.8 }] },
+                    ] }),
+                )
+                .with(
+                    "meili.test/indexes/articles/search",
+                    json!({ "hits": [{ "id": 2, "_rankingScore": 0.9 }, { "id": 1, "_rankingScore": 0.8 }] }),
+                )
+                .with("meili.test/indexes/memos", 404)
+                .with("meili.test/indexes/articles", 404)
+                .with("meili.test/indexes/memos/settings", settings(rules.clone()))
+                .with("meili.test/indexes/articles/settings", settings(rules))
+                .with("meili.test/tasks/1", json!({ "uid": 1, "status": "succeeded" }))
+                .with("*", json!({ "taskUid": 1 }))
+                .prevent_stray_requests();
+
+            seed_memos().await?;
+            // Meilisearch reads a userProvided embedder's vectors from `_vectors`, and a memo without
+            // text has a `null` one.
+            let upserts = sent_to(&http, "POST /indexes/memos/documents");
+            assert_eq!(
+                upserts[0].json::<Value>()?,
+                json!([{
+                    "id": 1,
+                    "title": "How I make carbonara",
+                    "body": "Guanciale and eggs.",
+                    "category": "dinner",
+                    "_vectors": { "embedding": PASTA },
+                }])
+            );
+            assert_eq!(upserts[4].json::<Value>()?[0]["_vectors"], json!({ "embedding": null }));
+
+            // Laravel orders the matches by score, and the newer spaghetti before the cake.
+            let found = Memo::search("pasta").semantic().limit(10).get().await?;
+            assert_eq!(
+                memo_titles(&found),
+                ["How I make carbonara", "Spaghetti for dessert", "Chocolate cake"]
+            );
+            let found = Memo::search("pasta").semantic().limit(1).get().await?;
+            assert_eq!(memo_titles(&found), ["How I make carbonara"]);
+            // The least similarity of 0.6 is a ranking score of 0.8, and Laravel reads the first
+            // 1,000 matches to order them itself.
+            assert_eq!(
+                sent_to(&http, "POST /indexes/memos/search")[0].json::<Value>()?,
+                json!({
+                    "q": "pasta",
+                    "limit": 1000,
+                    "attributesToRetrieve": ["id"],
+                    "vector": PASTA,
+                    "hybrid": { "embedder": "embedding", "semanticRatio": 1 },
+                    "rankingScoreThreshold": 0.8,
+                    "showRankingScore": true,
+                })
+            );
+
+            // Laravel fuses the two queries: the spaghetti's 1/61 + 3/62 beats the cake's 3/61.
+            let fused = Memo::search("pasta")
+                .hybrid()
+                .weights(1.0, 3.0)
+                .filter(Memo::category.eq("dessert"))
+                .get()
+                .await?;
+            assert_eq!(memo_titles(&fused), ["Spaghetti for dessert", "Chocolate cake"]);
+            let text = json!({
+                "indexUid": "memos",
+                "q": "pasta",
+                "filter": "category = \"dessert\"",
+                "limit": 1000,
+                "attributesToRetrieve": ["id"],
+            });
+            let mut semantic = text.clone();
+            semantic["vector"] = json!(PASTA);
+            semantic["hybrid"] = json!({ "embedder": "embedding", "semanticRatio": 1 });
+            semantic["rankingScoreThreshold"] = json!(0.8);
+            semantic["showRankingScore"] = json!(true);
+            assert_eq!(
+                sent_to(&http, "POST /multi-search")[0].json::<Value>()?,
+                json!({ "queries": [text, semantic] })
+            );
+
+            // Articles have no embedding field, so Meilisearch embeds the terms with its own embedder.
+            let found = Article::search("rust").semantic().min_similarity(0.5).limit(10).get().await?;
+            assert_eq!(titles(&found), ["Go concurrency", "Rust for web developers"]);
+            assert_eq!(
+                sent_to(&http, "POST /indexes/articles/search")[0].json::<Value>()?,
+                json!({
+                    "q": "rust",
+                    "limit": 1000,
+                    "attributesToRetrieve": ["id"],
+                    "hybrid": { "embedder": "articles-embedder", "semanticRatio": 1 },
+                    "rankingScoreThreshold": 0.75,
+                    "showRankingScore": true,
+                })
+            );
+
+            app.command("search:index Memo").await.assert_successful();
+            app.command("search:index Article").await.assert_successful();
+            assert_eq!(
+                sent_to(&http, "PATCH /indexes/memos/settings")[0].json::<Value>()?,
+                json!({
+                    "searchableAttributes": ["title", "body"],
+                    "filterableAttributes": ["id", "category"],
+                    "sortableAttributes": ["id", "category"],
+                    "rankingRules": ["sort", "words", "typo", "proximity", "attributeRank", "wordPosition", "exactness"],
+                    "embedders": { "embedding": { "source": "userProvided", "dimensions": 4 } },
+                })
+            );
+            // `MEILISEARCH_EMBEDDER` names an embedder that the index's settings already have.
+            let articles = sent_to(&http, "PATCH /indexes/articles/settings")[0].json::<Value>()?;
+            assert_eq!(articles["embedders"], Value::Null, "{articles}");
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database with the pgvector extension available"]
+    async fn typesense_searches_by_meaning_through_multi_search() {
+        let app = app(
+            "search_typesense_meaning",
+            EngineConfig::Typesense(TypesenseEngine {
+                host: "typesense.test".into(),
+                port: 8108,
+                protocol: "http".into(),
+                api_key: Some("xyz".into()),
+                embedding_model: Some("ts/all-MiniLM-L12-v2".into()),
+            }),
+        )
+        .await;
+        app.scope(async || {
+            let http = client::fake()
+                .with(
+                    "typesense.test:8108/collections/memos/documents/import*",
+                    client::response().body("{\"success\":true}\n"),
+                )
+                .with("typesense.test:8108/multi_search", |request: &Request| {
+                    let body = request.json::<Value>().unwrap();
+                    let ids = if body["searches"][0]["collection"] == "articles" {
+                        ["2", "1"]
+                    } else {
+                        ["1", "3"]
+                    };
+                    let hits: Vec<Value> = ids.iter().map(|id| json!({ "document": { "id": id } })).collect();
+                    json!({ "results": [{ "found": 2, "hits": hits }] })
+                })
+                .with("typesense.test:8108/collections/memos", 404)
+                .with("typesense.test:8108/collections/articles", 404)
+                .with("*", json!({}))
+                .prevent_stray_requests();
+
+            seed_memos().await?;
+            // Typesense rejects a `null` vector, so the memo without text has no embedding field.
+            let lines: Vec<Value> = sent_to(&http, "POST /collections/memos/documents/import")
+                .iter()
+                .map(|request| serde_json::from_slice(request.body().strip_suffix(b"\n").unwrap()).unwrap())
+                .collect();
+            assert_eq!(lines[0]["embedding"], json!(PASTA));
+            assert_eq!(
+                lines[4],
+                json!({ "id": "5", "title": " ", "body": "", "category": "dinner" })
+            );
+
+            let found = Memo::search("pasta").semantic().limit(10).get().await?;
+            assert_eq!(memo_titles(&found), ["How I make carbonara", "Spaghetti for dessert"]);
+            Memo::search("pasta")
+                .hybrid()
+                .weights(1.0, 3.0)
+                .min_similarity(0.5)
+                .limit(10)
+                .get()
+                .await?;
+            // Articles have no embedding field, so Typesense embeds them and the terms with
+            // `TYPESENSE_EMBEDDING_MODEL`.
+            let found = Article::search("rust").semantic().limit(10).get().await?;
+            assert_eq!(titles(&found), ["Go concurrency", "Rust for web developers"]);
+            Article::search("rust").hybrid().limit(10).get().await?;
+
+            let searches: Vec<Value> = sent_to(&http, "POST /multi_search")
+                .iter()
+                .map(|request| request.json::<Value>().unwrap()["searches"][0].clone())
+                .collect();
+            assert_eq!(
+                searches,
+                [
+                    json!({
+                        "collection": "memos",
+                        "q": "*",
+                        "query_by": "title,body",
+                        "include_fields": "id",
+                        "vector_query": "embedding:([1,0,0,1], k: 1000, distance_threshold: 0.4)",
+                        "exclude_fields": "embedding",
+                        "offset": "0",
+                        "limit": "10",
+                    }),
+                    json!({
+                        "collection": "memos",
+                        "q": "pasta",
+                        "query_by": "title,body",
+                        "include_fields": "id",
+                        "vector_query": "embedding:([1,0,0,1], k: 1000, distance_threshold: 0.5, alpha: 0.75)",
+                        "exclude_fields": "embedding",
+                        "offset": "0",
+                        "limit": "10",
+                    }),
+                    json!({
+                        "collection": "articles",
+                        "q": "rust",
+                        "query_by": "embedding",
+                        "prefix": "false",
+                        "include_fields": "id",
+                        "vector_query": "embedding:([], k: 1000, distance_threshold: 0.4)",
+                        "exclude_fields": "embedding",
+                        "offset": "0",
+                        "limit": "10",
+                    }),
+                    json!({
+                        "collection": "articles",
+                        "q": "rust",
+                        "query_by": "title,body,embedding",
+                        "query_by_weights": "3,1,0",
+                        "prefix": "true,true,false",
+                        "include_fields": "id",
+                        "vector_query": "embedding:([], k: 1000, distance_threshold: 0.4, alpha: 0.5)",
+                        "exclude_fields": "embedding",
+                        "offset": "0",
+                        "limit": "10",
+                    }),
+                ]
+            );
+
+            app.command("search:index").await.assert_successful();
+            let collections: BTreeMap<String, Value> = sent_to(&http, "POST /collections")
+                .iter()
+                .map(|request| {
+                    let collection = request.json::<Value>().unwrap();
+                    (collection["name"].as_str().unwrap().to_owned(), collection)
+                })
+                .collect();
+            assert_eq!(
+                collections["memos"]["fields"],
+                json!([
+                    { "name": "title", "type": "string", "facet": false, "optional": false },
+                    { "name": "body", "type": "string", "facet": false, "optional": false },
+                    { "name": "category", "type": "string", "facet": true, "optional": false, "sort": true },
+                    { "name": "embedding", "type": "float[]", "facet": false, "optional": true, "num_dim": 4 },
+                ])
+            );
+            assert_eq!(
+                collections["articles"]["fields"],
+                json!([
+                    { "name": "title", "type": "string", "facet": false, "optional": false },
+                    { "name": "body", "type": "string", "facet": false, "optional": false },
+                    { "name": "published", "type": "bool", "facet": true, "optional": false },
+                    { "name": "rank", "type": "int64", "facet": true, "optional": false, "sort": true },
+                    {
+                        "name": "embedding",
+                        "type": "float[]",
+                        "embed": { "from": ["title", "body"], "model_config": { "model_name": "ts/all-MiniLM-L12-v2" } },
+                    },
+                ])
+            );
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database with the pgvector extension available"]
+    async fn turbopuffer_searches_by_meaning_and_fuses_ranks() {
+        let app = app(
+            "search_turbopuffer_meaning",
+            EngineConfig::Turbopuffer(TurbopufferEngine {
+                api_key: Some("tpuf".into()),
+                region: "gcp-us-central1".into(),
+                base_url: None,
+                embedding_model: Some("openai/text-embedding-3-small".into()),
+            }),
+        )
+        .await;
+        // Cosine distances of 0, 0.29, 0.29, and 0.78, so the Japan memo is less than 0.6 similar,
+        // and Turbopuffer puts the older of the equally close cake and spaghetti first.
+        let neighbors = json!([
+            { "id": 1, "$dist": 0 },
+            { "id": 2, "$dist": 0.29 },
+            { "id": 3, "$dist": 0.29 },
+            { "id": 4, "$dist": 0.78 },
+        ]);
+        let http = app
+            .scope(async || {
+                let neighbors = neighbors.clone();
+                client::fake()
+                    .with(
+                        "gcp-us-central1.turbopuffer.com/v2/namespaces/memos/query",
+                        move |request: &Request| {
+                            if request.json::<Value>().unwrap().get("queries").is_some() {
+                                // BM25 finds the spaghetti.
+                                json!({ "results": [{ "rows": [{ "id": 3, "$dist": 2.4 }] }, { "rows": neighbors }] })
+                            } else {
+                                json!({ "rows": neighbors })
+                            }
+                        },
+                    )
+                    .with(
+                        "gcp-us-central1.turbopuffer.com/v2/namespaces/articles/query",
+                        |request: &Request| {
+                            if request.json::<Value>().unwrap().get("aggregate_by").is_some() {
+                                json!({ "aggregations": { "count": 12_000 } })
+                            } else {
+                                json!({ "rows": [{ "id": 2, "$dist": 0.1 }, { "id": 1, "$dist": 0.2 }] })
+                            }
+                        },
+                    )
+                    .with("*", json!({ "status": "OK" }))
+                    .prevent_stray_requests()
+            })
+            .await;
+
+        app.scope(async || {
+            seed_memos().await?;
+            // Every row of a namespace with a vector attribute has a vector, so the memo without text
+            // is deleted instead.
+            let schema = json!({
+                "id": "uint",
+                "title": { "type": "string", "full_text_search": true },
+                "body": { "type": "string", "full_text_search": true },
+                "category": "string",
+                "embedding": { "type": "[4]f32", "ann": true },
+            });
+            let writes = sent_to(&http, "POST /v2/namespaces/memos");
+            assert_eq!(
+                writes[0].json::<Value>()?,
+                json!({
+                    "upsert_rows": [{
+                        "id": 1,
+                        "title": "How I make carbonara",
+                        "body": "Guanciale and eggs.",
+                        "category": "dinner",
+                        "embedding": PASTA,
+                    }],
+                    "schema": schema,
+                    "distance_metric": "cosine_distance",
+                })
+            );
+            assert_eq!(
+                writes[4].json::<Value>()?,
+                json!({ "deletes": [5], "schema": schema, "distance_metric": "cosine_distance" })
+            );
+
+            // Laravel orders the neighbors, and the newer spaghetti before the cake.
+            let found = Memo::search("pasta").semantic().limit(10).get().await?;
+            assert_eq!(
+                memo_titles(&found),
+                ["How I make carbonara", "Spaghetti for dessert", "Chocolate cake"]
+            );
+            let page = Memo::search("pasta").semantic().paginate(1).await?;
+            assert_eq!(
+                (memo_titles(page.items()), page.total()),
+                (vec!["How I make carbonara"], 3)
+            );
+            // The spaghetti's 1/61 + 3/62 beats the carbonara's 3/61 and the cake's 3/63, and the
+            // Japan memo is left out.
+            let fused = Memo::search("pasta")
+                .hybrid()
+                .weights(1.0, 3.0)
+                .filter(Memo::category.eq("dessert"))
+                .get()
+                .await?;
+            assert_eq!(
+                memo_titles(&fused),
+                ["Spaghetti for dessert", "How I make carbonara", "Chocolate cake"]
+            );
+
+            let queries: Vec<Value> = sent_to(&http, "POST /v2/namespaces/memos/query")
+                .iter()
+                .map(|request| request.json::<Value>().unwrap())
+                .collect();
+            let filters = json!(["category", "Eq", "dessert"]);
+            assert_eq!(
+                queries,
+                [
+                    json!({ "rank_by": ["embedding", "ANN", PASTA], "limit": 1000 }),
+                    json!({ "rank_by": ["embedding", "ANN", PASTA], "limit": 1000 }),
+                    json!({ "queries": [
+                        {
+                            "rank_by": ["Sum", [["title", "BM25", "pasta"], ["body", "BM25", "pasta"]]],
+                            "filters": filters,
+                            "limit": 1000,
+                        },
+                        { "rank_by": ["embedding", "ANN", PASTA], "filters": filters, "limit": 1000 },
+                    ] }),
+                ]
+            );
+
+            // Articles have no embedding field, so Turbopuffer embeds their text fields, joined, and
+            // the terms with `TURBOPUFFER_EMBEDDING_MODEL`.
+            create!(Article {
+                title: "Turbopuffer notes",
+                body: "Namespaces",
+                published: false,
+                rank: 7
+            })
+            .await?;
+            let write = sent_to(&http, "POST /v2/namespaces/articles")[0].json::<Value>()?;
+            assert_eq!(
+                write["upsert_rows"][0]["embedding_input"],
+                "Turbopuffer notes\n\nNamespaces"
+            );
+            assert_eq!(
+                write["schema"]["embedding_input"],
+                json!({ "type": "string", "embed": "openai/text-embedding-3-small", "filterable": false })
+            );
+            assert_eq!(write["distance_metric"], "cosine_distance");
+            let found = Article::search("rust").semantic().limit(10).get().await?;
+            assert_eq!(titles(&found), ["Go concurrency", "Rust for web developers"]);
+            assert_eq!(
+                sent_to(&http, "POST /v2/namespaces/articles/query")[0].json::<Value>()?,
+                json!({ "rank_by": ["embedding_input", "ANN", ["Embed", "rust"]], "limit": 1000 })
+            );
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+
+        // A text page past the first 10,000 matches is empty, sends only the count, and keeps it.
+        let before = http.sent().len();
+        let page = app.get("/api/articles?q=rust&page=11").await.assert_ok().json();
+        assert_eq!(
+            (page["total"].clone(), page["data"].clone()),
+            (json!(10_000), json!([]))
+        );
+        let sent = http.sent();
+        assert_eq!(sent.len(), before + 1);
+        assert!(sent[before].json::<Value>().unwrap().get("aggregate_by").is_some());
+    }
+}
+
+#[tokio::test]
+async fn a_failed_sync_is_reported_and_the_write_succeeds() {
+    let directory = crate::support::TempDir::new("search-failed-sync");
+    let url = format!("sqlite://{}?mode=rwc", directory.join("search.sqlite").display());
+    let reported = Arc::new(Mutex::new(Vec::new()));
+    let reports = Arc::clone(&reported);
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(move |config, _| {
+            config.database.default = "primary".into();
+            config.database.add_connection("primary", ConnectionConfig::new(url));
+            config.set(SearchConfig {
+                engine: meilisearch(),
+                ..SearchConfig::default()
+            });
+        })
+        .with_errors(move |errors, _| {
+            errors.report_all(move |error| reports.lock().unwrap().push(format!("{error:?}")));
+        })
+        .create();
+    app.scope(async || {
+        db::default_connection()?
+            .schema()
+            .create("articles", |table| {
+                table.id();
+                table.string("title");
+                table.text("body");
+                table.boolean("published");
+                table.big_integer("rank");
+            })
+            .await?;
+        let http = client::fake().with("*", 503).prevent_stray_requests();
+
+        let mut article = create!(Article {
+            title: "Rust for web developers",
+            body: "Ownership",
+            published: true,
+            rank: 1
+        })
+        .await?;
+        db::transaction(async |_| {
+            create!(Article {
+                title: "Go concurrency",
+                body: "Channels",
+                published: true,
+                rank: 2
+            })
+            .await
+        })
+        .await?;
+        update!(article { rank: 3 }).await?;
+        article.delete().await?;
+
+        assert_eq!(http.sent().len(), 4, "each write tried to sync");
+        assert_eq!(
+            db::table("articles").pluck::<String>("title").await?,
+            ["Go concurrency"]
+        );
+        let reported = reported.lock().unwrap();
+        assert_eq!(reported.len(), 4, "{reported:#?}");
+        for (report, key) in reported.iter().zip([1, 2, 1, 1]) {
+            assert!(
+                report.contains(&format!(
+                    "the write of `Article` {key} is saved, but syncing it failed, so the index may not have it; run \
+                     `search:import Article` to send the index the rows it missed"
+                )) && report.contains("503 Service Unavailable"),
+                "{report}"
+            );
+        }
         Ok::<_, laravel::Error>(())
     })
     .await
@@ -574,7 +1260,7 @@ mod custom {
     use std::sync::{Arc, Mutex};
 
     use laravel::foundation::StartupError;
-    use laravel::search::{Document, Engine, Hits, Index, Search};
+    use laravel::search::{Document, Engine, Hits, Index, Search, SyncedIndex};
 
     use super::*;
 
@@ -615,8 +1301,8 @@ mod custom {
             Ok(())
         }
 
-        async fn sync_index(&self, _index: &Index) -> laravel::Result<()> {
-            Ok(())
+        async fn sync_index(&self, _index: &Index) -> laravel::Result<SyncedIndex> {
+            Ok(SyncedIndex::Existing)
         }
 
         async fn delete_index(&self, _name: &str) -> laravel::Result<()> {
@@ -730,8 +1416,18 @@ mod live {
 
     /// Run `body`, then delete the `articles` index this run created, then report `body`'s failure.
     async fn with_cleanup(app: &Application, body: impl Future<Output = laravel::Result<()>>) {
+        cleaning(app, &["Article"], body).await;
+    }
+
+    /// Run `body`, then delete the indexes of `models` that this run created, then report
+    /// `body`'s failure.
+    async fn cleaning(app: &Application, models: &[&str], body: impl Future<Output = laravel::Result<()>>) {
         let outcome = AssertUnwindSafe(app.scope(async || body.await)).catch_unwind().await;
-        app.command("search:delete-index Article").await.assert_successful();
+        for model in models {
+            app.command(&format!("search:delete-index {model}"))
+                .await
+                .assert_successful();
+        }
         match outcome {
             Ok(result) => result.unwrap(),
             Err(panic) => std::panic::resume_unwind(panic),
@@ -744,13 +1440,13 @@ mod live {
         mut found: impl AsyncFnMut() -> laravel::Result<T>,
     ) -> laravel::Result<()> {
         let mut last = None;
-        for _ in 0..100 {
+        for _ in 0..300 {
             let value = found().await?;
             if value == expected {
                 return Ok(());
             }
             last = Some(value);
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
         }
         panic!("expected {expected:?}, but the engine still returns {last:?}");
     }
@@ -819,14 +1515,39 @@ mod live {
         Ok(())
     }
 
+    fn meilisearch_engine(embedder: Option<&str>) -> EngineConfig {
+        EngineConfig::Meilisearch(MeilisearchEngine {
+            host: var("LARAVEL_TEST_MEILISEARCH_URL"),
+            key: Some(var("LARAVEL_TEST_MEILISEARCH_KEY")),
+            embedder: embedder.map(Into::into),
+        })
+    }
+
+    fn typesense_engine(embedding_model: Option<&str>) -> EngineConfig {
+        let url = url::Url::parse(&var("LARAVEL_TEST_TYPESENSE_URL")).unwrap();
+        EngineConfig::Typesense(TypesenseEngine {
+            host: url.host_str().unwrap().into(),
+            port: url.port_or_known_default().unwrap(),
+            protocol: url.scheme().into(),
+            api_key: Some(var("LARAVEL_TEST_TYPESENSE_KEY")),
+            embedding_model: embedding_model.map(Into::into),
+        })
+    }
+
+    fn turbopuffer_engine(embedding_model: Option<&str>) -> EngineConfig {
+        EngineConfig::Turbopuffer(TurbopufferEngine {
+            api_key: Some(var("LARAVEL_TEST_TURBOPUFFER_KEY")),
+            region: "gcp-us-central1".into(),
+            base_url: None,
+            embedding_model: embedding_model.map(Into::into),
+        })
+    }
+
     #[tokio::test]
     #[ignore = "requires LARAVEL_TEST_MEILISEARCH_URL and LARAVEL_TEST_MEILISEARCH_KEY pointing to a Meilisearch server"]
     async fn meilisearch() {
         let directory = crate::support::TempDir::new("search-live-meilisearch");
-        let engine = EngineConfig::Meilisearch(MeilisearchEngine {
-            host: var("LARAVEL_TEST_MEILISEARCH_URL"),
-            key: Some(var("LARAVEL_TEST_MEILISEARCH_KEY")),
-        });
+        let engine = meilisearch_engine(None);
         let app = live_app(&directory, engine, &prefix()).await;
         with_cleanup(&app, async {
             exercise(&app, true).await?;
@@ -852,13 +1573,7 @@ mod live {
     #[ignore = "requires LARAVEL_TEST_TYPESENSE_URL and LARAVEL_TEST_TYPESENSE_KEY pointing to a Typesense server"]
     async fn typesense() {
         let directory = crate::support::TempDir::new("search-live-typesense");
-        let url = url::Url::parse(&var("LARAVEL_TEST_TYPESENSE_URL")).unwrap();
-        let engine = EngineConfig::Typesense(TypesenseEngine {
-            host: url.host_str().unwrap().into(),
-            port: url.port_or_known_default().unwrap(),
-            protocol: url.scheme().into(),
-            api_key: Some(var("LARAVEL_TEST_TYPESENSE_KEY")),
-        });
+        let engine = typesense_engine(None);
         let app = live_app(&directory, engine, &prefix()).await;
         with_cleanup(&app, async {
             exercise(&app, true).await?;
@@ -873,23 +1588,238 @@ mod live {
     #[ignore = "requires LARAVEL_TEST_TURBOPUFFER_KEY for a Turbopuffer account in gcp-us-central1; run with --nocapture to log the namespace"]
     async fn turbopuffer() {
         let directory = crate::support::TempDir::new("search-live-turbopuffer");
-        let engine = EngineConfig::Turbopuffer(TurbopufferEngine {
-            api_key: Some(var("LARAVEL_TEST_TURBOPUFFER_KEY")),
-            region: "gcp-us-central1".into(),
-            base_url: None,
-        });
+        let engine = turbopuffer_engine(None);
         let prefix = prefix();
-        // The one namespace this run creates and deletes, logged so every run can be audited.
-        let namespace = format!("{prefix}articles");
-        eprintln!("turbopuffer namespace created: {namespace}");
+        let _logged = Deleted::created(format!("{prefix}articles"));
         let app = live_app(&directory, engine, &prefix).await;
-        // `with_cleanup` deletes the namespace before it rethrows a failure, and the guard logs it
-        // after either.
-        let _logged = Deleted(namespace);
         with_cleanup(&app, async { exercise(&app, false).await }).await;
     }
 
+    fn names<const N: usize>(titles: [&str; N]) -> Vec<String> {
+        titles.into_iter().map(Into::into).collect()
+    }
+
+    async fn memo_titles<S: search::SearchMode>(query: search::Query<Memo, S>) -> laravel::Result<Vec<String>> {
+        Ok(query.get().await?.into_iter().map(|memo| memo.title).collect())
+    }
+
+    /// Search the memos by meaning on `engine`, after syncing them from PostgreSQL with the
+    /// embeddings of their keywords. `pasta` embeds as `[1, 0, 0, 1]`, so the carbonara's
+    /// similarity is 1, the spaghetti's 0.71, Japan's 0.22, and the cake's 0.17.
+    #[cfg(feature = "database-postgres")]
+    async fn search_memos_by_meaning(engine: EngineConfig, database: &str, prefix: &str) {
+        let connection = crate::support::fresh_database(&var("LARAVEL_TEST_POSTGRES_URL"), database)
+            .await
+            .unwrap();
+        let search = SearchConfig {
+            engine,
+            prefix: prefix.to_owned(),
+            ..SearchConfig::default()
+        };
+        let app = app_on(connection, search).await;
+        cleaning(&app, &["Memo"], async {
+            app.command("search:index Memo").await.assert_successful();
+            crate::search_semantic::seed_memos().await?;
+
+            let pasta = || Memo::search("pasta");
+            eventually(names(["How I make carbonara", "Spaghetti for dessert"]), async || {
+                memo_titles(pasta().semantic()).await
+            })
+            .await?;
+            eventually(names(["How I make carbonara"]), async || {
+                memo_titles(pasta().semantic().min_similarity(0.8)).await
+            })
+            .await?;
+            eventually(names(["Spaghetti for dessert"]), async || {
+                memo_titles(pasta().semantic().filter(Memo::category.eq("dessert"))).await
+            })
+            .await?;
+            // Only the spaghetti's text says pasta, and it's second by meaning, so it leads the
+            // fusion. Every engine keeps only the semantic matches at least 0.6 similar, so
+            // neither Japan nor the cake is found.
+            eventually(names(["Spaghetti for dessert", "How I make carbonara"]), async || {
+                memo_titles(pasta().hybrid()).await
+            })
+            .await?;
+            let page = app.get("/api/memos?q=pasta&page=2").await.assert_ok().json();
+            assert_eq!(
+                (page["total"].clone(), page["data"][0]["title"].clone()),
+                (json!(2), json!("Spaghetti for dessert"))
+            );
+
+            // The twin embeds as the spaghetti does, `[2, 2, 0, 1]`, so the newer twin comes first.
+            create!(Memo {
+                title: "Spaghetti dessert again",
+                body: "Pasta with chocolate.",
+                category: "dessert",
+                views: 0,
+                embedding: None
+            })
+            .await?;
+            eventually(
+                names([
+                    "How I make carbonara",
+                    "Spaghetti dessert again",
+                    "Spaghetti for dessert",
+                ]),
+                async || memo_titles(pasta().semantic()).await,
+            )
+            .await?;
+            Ok(())
+        })
+        .await;
+    }
+
+    /// Search articles by meaning with the engine's own embedding model, after `prepare` sets
+    /// up anything the engine needs beyond `search:index`. None of the articles says pasta, and
+    /// the two about cooking carbonara mean it.
+    async fn search_articles_natively(engine: EngineConfig, prefix: &str, prepare: impl AsyncFnOnce()) {
+        let directory = crate::support::TempDir::new("search-live-native");
+        let app = live_app(&directory, engine, prefix).await;
+        with_cleanup(&app, async {
+            app.command("search:index Article").await.assert_successful();
+            prepare().await;
+            for (title, body, published, rank) in [
+                ("Hello World", "A first post.", true, 1),
+                ("Carbonara at home", "Guanciale, eggs, and pecorino.", true, 2),
+                ("Weeknight dinners", "Carbonara takes fifteen minutes.", true, 3),
+                ("Draft about carbonara", "Unfinished.", false, 4),
+            ] {
+                create!(Article {
+                    title,
+                    body,
+                    published,
+                    rank
+                })
+                .await?;
+            }
+
+            eventually((4, names(["Carbonara at home", "Weeknight dinners"])), async || {
+                let mut found = Article::search("pasta recipes")
+                    .semantic()
+                    .min_similarity(0.0)
+                    .get()
+                    .await?
+                    .into_iter()
+                    .map(|article| article.title)
+                    .collect::<Vec<_>>();
+                eprintln!("the semantic search for pasta recipes found {found:?}");
+                let count = found.len();
+                found.truncate(2);
+                found.sort();
+                Ok((count, found))
+            })
+            .await?;
+            // Hello World is less than 0.6 similar to carbonara, and doesn't say it. Typesense fuses
+            // the two rankings itself, so the order of the three is each engine's own.
+            let found = Article::search("carbonara").hybrid().get().await?;
+            eprintln!("the hybrid search for carbonara found {:?}", titles(&found));
+            let mut found = titles(&found);
+            found.sort_unstable();
+            assert_eq!(
+                found,
+                ["Carbonara at home", "Draft about carbonara", "Weeknight dinners"]
+            );
+            Ok(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "database-postgres")]
+    #[ignore = "requires LARAVEL_TEST_POSTGRES_URL with pgvector, and LARAVEL_TEST_MEILISEARCH_URL and LARAVEL_TEST_MEILISEARCH_KEY pointing to a Meilisearch server"]
+    async fn meilisearch_searches_by_meaning() {
+        search_memos_by_meaning(meilisearch_engine(None), "search_live_meilisearch_meaning", &prefix()).await;
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "database-postgres")]
+    #[ignore = "requires LARAVEL_TEST_POSTGRES_URL with pgvector, and LARAVEL_TEST_TYPESENSE_URL and LARAVEL_TEST_TYPESENSE_KEY pointing to a Typesense server"]
+    async fn typesense_searches_by_meaning() {
+        search_memos_by_meaning(typesense_engine(None), "search_live_typesense_meaning", &prefix()).await;
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "database-postgres")]
+    #[ignore = "requires LARAVEL_TEST_POSTGRES_URL with pgvector, and LARAVEL_TEST_TURBOPUFFER_KEY for a Turbopuffer account in gcp-us-central1; run with --nocapture to log the namespace"]
+    async fn turbopuffer_searches_by_meaning() {
+        let prefix = prefix();
+        let _logged = Deleted::created(format!("{prefix}memos"));
+        search_memos_by_meaning(turbopuffer_engine(None), "search_live_turbopuffer_meaning", &prefix).await;
+    }
+
+    /// Meilisearch embeds with a Hugging Face model in its own process, from the embedder the
+    /// application adds to the index's settings.
+    #[tokio::test]
+    #[ignore = "requires LARAVEL_TEST_MEILISEARCH_URL and LARAVEL_TEST_MEILISEARCH_KEY pointing to a Meilisearch server that can download BAAI/bge-small-en-v1.5"]
+    async fn meilisearch_embeds_natively() {
+        let prefix = prefix();
+        let embedders = json!({ "default": {
+            "source": "huggingFace",
+            "model": "BAAI/bge-small-en-v1.5",
+            "documentTemplate": "{{doc.title}}. {{doc.body}}",
+        } });
+        let host = var("LARAVEL_TEST_MEILISEARCH_URL");
+        let key = var("LARAVEL_TEST_MEILISEARCH_KEY");
+        search_articles_natively(meilisearch_engine(Some("default")), &prefix, async || {
+            let task: Value = client::patch(format!("{host}/indexes/{prefix}articles/settings/embedders"))
+                .token(&key)
+                .json(embedders)
+                .send()
+                .await
+                .unwrap()
+                .ensure_successful()
+                .unwrap()
+                .json()
+                .unwrap();
+            // Meilisearch adds the embedder in a task, which downloads the model the first time.
+            eventually("succeeded".to_owned(), async || {
+                let task: Value = client::get(format!("{host}/tasks/{}", task["taskUid"]))
+                    .token(&key)
+                    .send()
+                    .await?
+                    .json()?;
+                assert_ne!(task["status"], "failed", "{task}");
+                Ok(task["status"].as_str().unwrap_or_default().to_owned())
+            })
+            .await
+            .unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires LARAVEL_TEST_TYPESENSE_URL and LARAVEL_TEST_TYPESENSE_KEY pointing to a Typesense server that can download ts/all-MiniLM-L12-v2"]
+    async fn typesense_embeds_natively() {
+        search_articles_natively(typesense_engine(Some("ts/all-MiniLM-L12-v2")), &prefix(), async || {}).await;
+    }
+
+    /// Turbopuffer's `nvidia/nemotron-3-embed-8b` bills about $0.01 for each million tokens, far
+    /// less than a cent for the four short articles.
+    #[tokio::test]
+    #[ignore = "requires LARAVEL_TEST_TURBOPUFFER_KEY for a Turbopuffer account in gcp-us-central1; run with --nocapture to log the namespace"]
+    async fn turbopuffer_embeds_natively() {
+        let prefix = prefix();
+        let _logged = Deleted::created(format!("{prefix}articles"));
+        search_articles_natively(
+            turbopuffer_engine(Some("nvidia/nemotron-3-embed-8b")),
+            &prefix,
+            async || {},
+        )
+        .await;
+    }
+
+    /// Logs the one namespace a Turbopuffer test creates, so every run can be audited, and logs
+    /// it again when dropped. The test deletes the namespace before it reports a failure, so the
+    /// guard logs the deletion after either outcome.
     struct Deleted(String);
+
+    impl Deleted {
+        fn created(namespace: String) -> Self {
+            eprintln!("turbopuffer namespace created: {namespace}");
+            Self(namespace)
+        }
+    }
 
     impl Drop for Deleted {
         fn drop(&mut self) {

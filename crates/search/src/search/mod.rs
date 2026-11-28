@@ -12,7 +12,7 @@ mod semantic;
 mod sync;
 
 pub use self::commands::register as register_commands;
-pub use self::engine::{Drivers, Engine, EngineDefinition, Engines, Hits, Ranking, Search, engines};
+pub use self::engine::{Drivers, Engine, EngineDefinition, Engines, Hits, Ranking, Search, SyncedIndex, engines};
 pub use self::fake::{Fakes, SearchFake, fake};
 pub use self::filter::{Filter, Operator, Sort};
 #[doc(hidden)]
@@ -118,6 +118,9 @@ pub trait Searchable: Model + __Declared {
     /// Blank text stores no embedding, so a semantic search doesn't find the row. Laravel can't
     /// tell which columns your text reads, so a row whose `embedding_input` returns `Some` syncs on
     /// every update.
+    ///
+    /// Laravel calls it only for a model with an embedding field. A model without one ignores it,
+    /// including when a search engine embeds its documents with its own model.
     #[must_use]
     fn embedding_input(&self) -> Option<String> {
         None

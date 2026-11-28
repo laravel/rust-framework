@@ -148,8 +148,8 @@ pub use laravel_search::search::{
 #[doc(inline)]
 pub use laravel_search::search::{
     Document, Drivers, Engine, EngineDefinition, Field, Filter, Hits, HybridSearch, Index, IntoSync, Kind, Operator,
-    Query, Ranking, Search, SearchFake, SearchMode, Searchable, SemanticSearch, Sort, Text, TextSearch, fake, sync,
-    without_syncing,
+    Query, Ranking, Search, SearchFake, SearchMode, Searchable, SemanticSearch, Sort, SyncedIndex, Text, TextSearch,
+    fake, sync, without_syncing,
 };
 
 pub(crate) struct SearchServiceProvider;

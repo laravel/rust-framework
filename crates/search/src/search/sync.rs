@@ -289,11 +289,27 @@ async fn deleted<M: Searchable>(event: Event<Deleted<M>>) -> Result<()> {
 }
 
 /// Sync one written row: inline under its lock, or from a job debounced by its index and key.
+///
+/// The write is already saved, so a sync that fails doesn't fail it: the error is reported, and
+/// `search:import` or `search::sync` sends the index the rows it missed.
 async fn changed<M: Searchable>(model: &M) -> Result<()> {
+    let key = key_json::<M>(M::META.key.get(model))?;
+    if let Err(error) = sync_written::<M>(key.clone()).await {
+        crate::report(error.context(format!(
+            "the write of `{}` {key} is saved, but syncing it failed, so the index may not have it; run \
+             `search:import {}` to send the index the rows it missed",
+            M::META.name,
+            M::META.name
+        )));
+    }
+
+    Ok(())
+}
+
+async fn sync_written<M: Searchable>(key: Json) -> Result<()> {
     if muted() || (engine::current().await?.is_none() && !embeds::<M>()) {
         return Ok(());
     }
-    let key = key_json::<M>(M::META.key.get(model))?;
     if Settings::current().queue {
         crate::queue::dispatch(SyncRow {
             index: M::__INDEX.to_owned(),

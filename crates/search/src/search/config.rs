@@ -160,17 +160,22 @@ impl EngineConfig {
     }
 }
 
-/// A Meilisearch server, read from `MEILISEARCH_HOST` and `MEILISEARCH_KEY`.
+/// A Meilisearch server, read from `MEILISEARCH_HOST`, `MEILISEARCH_KEY`, and
+/// `MEILISEARCH_EMBEDDER`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct MeilisearchEngine {
     /// The server's URL, such as `http://127.0.0.1:7700`. The default is `http://localhost:7700`.
     pub host: String,
     /// The API key, sent as a bearer token, or `None` for a server without a master key.
     pub key: Option<String>,
+    /// The name of an embedder in each index's settings that embeds the documents and the terms
+    /// of semantic and hybrid searches, for models without an embedding field. The application
+    /// sets the embedder up in the index's settings.
+    pub embedder: Option<String>,
 }
 
 impl MeilisearchEngine {
-    /// Read `MEILISEARCH_HOST` and `MEILISEARCH_KEY`.
+    /// Read `MEILISEARCH_HOST`, `MEILISEARCH_KEY`, and `MEILISEARCH_EMBEDDER`.
     #[must_use]
     pub fn from_env(env: &Env) -> Self {
         Self {
@@ -178,6 +183,9 @@ impl MeilisearchEngine {
                 .get("MEILISEARCH_HOST")
                 .unwrap_or_else(|| "http://localhost:7700".to_owned()),
             key: env.get::<String>("MEILISEARCH_KEY").filter(|key| !key.is_empty()),
+            embedder: env
+                .get::<String>("MEILISEARCH_EMBEDDER")
+                .filter(|name| !name.is_empty()),
         }
     }
 }
@@ -188,12 +196,13 @@ impl fmt::Debug for MeilisearchEngine {
             .debug_struct("MeilisearchEngine")
             .field("host", &self.host)
             .field("key", &self.key.as_ref().map(|_| "[redacted]"))
+            .field("embedder", &self.embedder)
             .finish()
     }
 }
 
-/// A Typesense server, read from `TYPESENSE_HOST`, `TYPESENSE_PORT`, `TYPESENSE_PROTOCOL`, and
-/// `TYPESENSE_API_KEY`.
+/// A Typesense server, read from `TYPESENSE_HOST`, `TYPESENSE_PORT`, `TYPESENSE_PROTOCOL`,
+/// `TYPESENSE_API_KEY`, and `TYPESENSE_EMBEDDING_MODEL`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TypesenseEngine {
     /// The server's host. The default is `localhost`.
@@ -204,10 +213,15 @@ pub struct TypesenseEngine {
     pub protocol: String,
     /// The API key, which Typesense requires.
     pub api_key: Option<String>,
+    /// A model that Typesense embeds the text fields and the terms of semantic and hybrid
+    /// searches with, such as `ts/all-MiniLM-L12-v2`, for models without an embedding field. The
+    /// collection then has an `embedding` field that Typesense fills.
+    pub embedding_model: Option<String>,
 }
 
 impl TypesenseEngine {
-    /// Read `TYPESENSE_HOST`, `TYPESENSE_PORT`, `TYPESENSE_PROTOCOL`, and `TYPESENSE_API_KEY`.
+    /// Read `TYPESENSE_HOST`, `TYPESENSE_PORT`, `TYPESENSE_PROTOCOL`, `TYPESENSE_API_KEY`, and
+    /// `TYPESENSE_EMBEDDING_MODEL`.
     #[must_use]
     pub fn from_env(env: &Env) -> Self {
         Self {
@@ -215,6 +229,9 @@ impl TypesenseEngine {
             port: env.get("TYPESENSE_PORT").unwrap_or(8108),
             protocol: env.get("TYPESENSE_PROTOCOL").unwrap_or_else(|| "http".to_owned()),
             api_key: env.get::<String>("TYPESENSE_API_KEY").filter(|key| !key.is_empty()),
+            embedding_model: env
+                .get::<String>("TYPESENSE_EMBEDDING_MODEL")
+                .filter(|model| !model.is_empty()),
         }
     }
 
@@ -233,12 +250,13 @@ impl fmt::Debug for TypesenseEngine {
             .field("port", &self.port)
             .field("protocol", &self.protocol)
             .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field("embedding_model", &self.embedding_model)
             .finish()
     }
 }
 
-/// Turbopuffer, read from `TURBOPUFFER_API_KEY`, `TURBOPUFFER_REGION`, and
-/// `TURBOPUFFER_BASE_URL`.
+/// Turbopuffer, read from `TURBOPUFFER_API_KEY`, `TURBOPUFFER_REGION`, `TURBOPUFFER_BASE_URL`, and
+/// `TURBOPUFFER_EMBEDDING_MODEL`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TurbopufferEngine {
     /// The API key, which Turbopuffer requires.
@@ -247,10 +265,15 @@ pub struct TurbopufferEngine {
     pub region: String,
     /// The API's URL, or `None` for the region's, `https://{region}.turbopuffer.com`.
     pub base_url: Option<String>,
+    /// A model that Turbopuffer embeds the text fields and the terms of semantic and hybrid
+    /// searches with, for models without an embedding field. The namespace then has an
+    /// `embedding_input` attribute that Turbopuffer embeds.
+    pub embedding_model: Option<String>,
 }
 
 impl TurbopufferEngine {
-    /// Read `TURBOPUFFER_API_KEY`, `TURBOPUFFER_REGION`, and `TURBOPUFFER_BASE_URL`.
+    /// Read `TURBOPUFFER_API_KEY`, `TURBOPUFFER_REGION`, `TURBOPUFFER_BASE_URL`, and
+    /// `TURBOPUFFER_EMBEDDING_MODEL`.
     #[must_use]
     pub fn from_env(env: &Env) -> Self {
         Self {
@@ -259,6 +282,9 @@ impl TurbopufferEngine {
                 .get("TURBOPUFFER_REGION")
                 .unwrap_or_else(|| "gcp-us-central1".to_owned()),
             base_url: env.get::<String>("TURBOPUFFER_BASE_URL").filter(|url| !url.is_empty()),
+            embedding_model: env
+                .get::<String>("TURBOPUFFER_EMBEDDING_MODEL")
+                .filter(|model| !model.is_empty()),
         }
     }
 
@@ -278,6 +304,7 @@ impl fmt::Debug for TurbopufferEngine {
             .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
             .field("region", &self.region)
             .field("base_url", &self.base_url)
+            .field("embedding_model", &self.embedding_model)
             .finish()
     }
 }

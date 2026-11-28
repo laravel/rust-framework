@@ -49,12 +49,22 @@ pub trait Engine: Send + Sync + 'static {
     fn flush(&self, index: &Index) -> impl Future<Output = Result<()>> + Send;
 
     /// Create the index when it's missing, and bring its settings up to date with its fields.
-    /// Running it again changes nothing, so a deploy may run it every time.
-    fn sync_index(&self, index: &Index) -> impl Future<Output = Result<()>> + Send;
+    /// Running it again changes nothing, so a deploy may run it every time. Returns whether the
+    /// index was created or already existed, which `search:index` reports.
+    fn sync_index(&self, index: &Index) -> impl Future<Output = Result<SyncedIndex>> + Send;
 
     /// Delete the index named `name` with its documents and settings. A missing index isn't an
     /// error.
     fn delete_index(&self, name: &str) -> impl Future<Output = Result<()>> + Send;
+}
+
+/// What [`Engine::sync_index`] found: whether it created the index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncedIndex {
+    /// The index was missing, and the engine created it with the fields' settings.
+    Created,
+    /// The index existed, and its settings now match the fields.
+    Existing,
 }
 
 /// What a search asks an engine: the terms, how to rank the matches, the filters, the orders, a
@@ -91,8 +101,9 @@ pub enum Ranking {
     /// The documents whose embedding's cosine similarity to `vector`, the terms' embedding, is at
     /// least `min_similarity`, most similar first.
     Semantic {
-        /// The embedding of the terms.
-        vector: Vector,
+        /// The embedding of the terms, or `None` when the model has no embedding field and the
+        /// engine embeds the documents and the terms itself.
+        vector: Option<Vector>,
         /// The least cosine similarity of a match, from 0 to 1.
         min_similarity: f64,
     },
@@ -100,8 +111,8 @@ pub enum Ranking {
     /// reciprocal rank: the key at rank `r` of a ranking, counting from 1, scores
     /// `weight / (60 + r)`, and the highest sums come first.
     Hybrid {
-        /// The embedding of the terms.
-        vector: Vector,
+        /// The embedding of the terms, or `None` when the engine embeds them itself.
+        vector: Option<Vector>,
         /// The least cosine similarity of a semantic match, from 0 to 1.
         min_similarity: f64,
         /// How much the text ranking counts.
@@ -163,7 +174,7 @@ pub(crate) trait ErasedEngine: Send + Sync {
     fn delete<'a>(&'a self, index: &'a Index, keys: &'a [Json]) -> BoxFuture<'a, Result<()>>;
     fn search<'a>(&'a self, index: &'a Index, search: &'a Search) -> BoxFuture<'a, Result<Hits>>;
     fn flush<'a>(&'a self, index: &'a Index) -> BoxFuture<'a, Result<()>>;
-    fn sync_index<'a>(&'a self, index: &'a Index) -> BoxFuture<'a, Result<()>>;
+    fn sync_index<'a>(&'a self, index: &'a Index) -> BoxFuture<'a, Result<SyncedIndex>>;
     fn delete_index<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>>;
 }
 
@@ -184,7 +195,7 @@ impl<E: Engine> ErasedEngine for E {
         Box::pin(Engine::flush(self, index))
     }
 
-    fn sync_index<'a>(&'a self, index: &'a Index) -> BoxFuture<'a, Result<()>> {
+    fn sync_index<'a>(&'a self, index: &'a Index) -> BoxFuture<'a, Result<SyncedIndex>> {
         Box::pin(Engine::sync_index(self, index))
     }
 
@@ -218,7 +229,7 @@ type Factory =
 ///
 /// ```
 /// use laravel::Application;
-/// use laravel::search::{Document, Engine, Hits, Index, Search};
+/// use laravel::search::{Document, Engine, Hits, Index, Search, SyncedIndex};
 ///
 /// #[derive(Debug)]
 /// struct AlgoliaSettings {
@@ -237,7 +248,7 @@ type Factory =
 /// #   async fn delete(&self, _: &Index, _: &[serde_json::Value]) -> laravel::Result<()> { Ok(()) }
 /// #   async fn search(&self, _: &Index, _: &Search) -> laravel::Result<Hits> { Ok(Hits::new(Vec::new(), 0)) }
 /// #   async fn flush(&self, _: &Index) -> laravel::Result<()> { Ok(()) }
-/// #   async fn sync_index(&self, _: &Index) -> laravel::Result<()> { Ok(()) }
+/// #   async fn sync_index(&self, _: &Index) -> laravel::Result<SyncedIndex> { Ok(SyncedIndex::Existing) }
 /// #   async fn delete_index(&self, _: &str) -> laravel::Result<()> { Ok(()) }
 ///     // The other methods...
 /// }
@@ -466,35 +477,57 @@ pub(crate) mod database {
         let driver = base.driver()?;
         let column = |name: &str| col(format!("{}.{name}", M::META.table));
         let terms = search.terms.trim();
-        let mut matches: Vec<Condition> = Vec::new();
-        let mut full_text = Vec::new();
-        for field in index.fields.iter().filter(|field| is_column(field.name)) {
-            let Some(text) = field.text else {
-                continue;
-            };
-            if field.name == index.key && field.kind != Kind::Text {
-                if let Some(key) = parse_key::<M>(terms, field.kind) {
-                    matches.push(column(field.name).eq(key));
+        let fields: Vec<_> = index
+            .fields
+            .iter()
+            .filter(|field| field.text.is_some() && is_column(field.name))
+            .collect();
+        let full_text: Vec<_> = fields
+            .iter()
+            .filter(|field| field.text == Some(Text::FullText) && field.name != index.key && driver != Driver::Sqlite)
+            .map(|field| column(field.name))
+            .collect();
+        // A row matches when each word of the terms matches one of its text fields, in any order.
+        let mut words = Vec::new();
+        for word in terms.split_whitespace() {
+            let mut matches: Vec<Condition> = Vec::new();
+            for field in &fields {
+                let Some(text) = field.text else {
+                    continue;
+                };
+                if field.name == index.key && field.kind != Kind::Text {
+                    if let Some(key) = parse_key::<M>(word, field.kind) {
+                        matches.push(column(field.name).eq(key));
+                    }
+                    continue;
                 }
-                continue;
+                match text {
+                    Text::FullText if driver != Driver::Sqlite => {
+                        // The full-text index skips stopwords and short words, so those match the
+                        // text instead...
+                        if !indexes_word(driver, word) {
+                            matches.push(column(field.name).like_text("%", word, "%"));
+                        }
+                    }
+                    Text::Contains | Text::FullText => matches.push(column(field.name).like_text("%", word, "%")),
+                    Text::Prefix => matches.push(column(field.name).like_text("", word, "%")),
+                }
             }
-            match text {
-                Text::FullText if driver != Driver::Sqlite => full_text.push(column(field.name)),
-                Text::Contains | Text::FullText => matches.push(column(field.name).like_text("%", terms, "%")),
-                Text::Prefix => matches.push(column(field.name).like_text("", terms, "%")),
+            if !full_text.is_empty() && indexes_word(driver, word) {
+                matches.push(required(driver, full_text.clone(), word).into());
             }
+            if matches.is_empty() {
+                return Err(crate::error::fail(format!(
+                    "`{}` has no column that a search matches as text; mark one with `#[search]`, \
+                     `#[search(prefix)]`, or `#[search(full_text)]`",
+                    M::META.name
+                )));
+            }
+            words.push(db::any(matches));
         }
         let relevance = (!full_text.is_empty()).then(|| db::search(full_text, terms));
-        matches.extend(relevance.clone().map(Condition::from));
-        if matches.is_empty() {
-            return Err(crate::error::fail(format!(
-                "`{}` has no column that a search matches as text; mark one with `#[search]`, \
-                 `#[search(prefix)]`, or `#[search(full_text)]`",
-                M::META.name
-            )));
-        }
 
-        let mut query = base.filter(db::any(matches));
+        let mut query = base.filter(db::all(words));
         for filter in filters {
             query = query.filter(filter.clone());
         }
@@ -562,6 +595,168 @@ pub(crate) mod database {
 
     /// The key that `terms` names, when they're the digits of an integer key or the text of a
     /// UUID or ULID key.
+    /// A full-text search of `columns` for one word. PostgreSQL's `plainto_tsquery` matches the
+    /// word as it is, and MySQL and MariaDB require it with `+` in boolean mode. The word is
+    /// quoted there, so a `-` or `*` in it isn't an operator.
+    fn required(driver: Driver, columns: Vec<crate::db::Expr>, word: &str) -> db::Search {
+        match driver {
+            Driver::MySql | Driver::MariaDb => {
+                db::search(columns, format!("+\"{}\"", word.replace('"', " "))).boolean()
+            }
+            Driver::Postgres | Driver::Sqlite => db::search(columns, word),
+        }
+    }
+
+    /// Whether `driver`'s full-text index holds `word`. PostgreSQL's `english` configuration skips
+    /// its stopwords, and MySQL's and MariaDB's InnoDB indexes skip their default stopwords and
+    /// words shorter than 3 characters, so a full-text search for one of those matches no row.
+    fn indexes_word(driver: Driver, word: &str) -> bool {
+        let word = word.to_lowercase();
+        match driver {
+            Driver::Postgres => !POSTGRES_STOPWORDS.contains(&word.as_str()),
+            Driver::MySql | Driver::MariaDb => word.chars().count() >= 3 && !INNODB_STOPWORDS.contains(&word.as_str()),
+            Driver::Sqlite => false,
+        }
+    }
+
+    /// PostgreSQL's `english` stopwords, from `english.stop`.
+    const POSTGRES_STOPWORDS: [&str; 127] = [
+        "i",
+        "me",
+        "my",
+        "myself",
+        "we",
+        "our",
+        "ours",
+        "ourselves",
+        "you",
+        "your",
+        "yours",
+        "yourself",
+        "yourselves",
+        "he",
+        "him",
+        "his",
+        "himself",
+        "she",
+        "her",
+        "hers",
+        "herself",
+        "it",
+        "its",
+        "itself",
+        "they",
+        "them",
+        "their",
+        "theirs",
+        "themselves",
+        "what",
+        "which",
+        "who",
+        "whom",
+        "this",
+        "that",
+        "these",
+        "those",
+        "am",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "being",
+        "have",
+        "has",
+        "had",
+        "having",
+        "do",
+        "does",
+        "did",
+        "doing",
+        "a",
+        "an",
+        "the",
+        "and",
+        "but",
+        "if",
+        "or",
+        "because",
+        "as",
+        "until",
+        "while",
+        "of",
+        "at",
+        "by",
+        "for",
+        "with",
+        "about",
+        "against",
+        "between",
+        "into",
+        "through",
+        "during",
+        "before",
+        "after",
+        "above",
+        "below",
+        "to",
+        "from",
+        "up",
+        "down",
+        "in",
+        "out",
+        "on",
+        "off",
+        "over",
+        "under",
+        "again",
+        "further",
+        "then",
+        "once",
+        "here",
+        "there",
+        "when",
+        "where",
+        "why",
+        "how",
+        "all",
+        "any",
+        "both",
+        "each",
+        "few",
+        "more",
+        "most",
+        "other",
+        "some",
+        "such",
+        "no",
+        "nor",
+        "not",
+        "only",
+        "own",
+        "same",
+        "so",
+        "than",
+        "too",
+        "very",
+        "s",
+        "t",
+        "can",
+        "will",
+        "just",
+        "don",
+        "should",
+        "now",
+    ];
+
+    /// InnoDB's default full-text stopwords, from `INFORMATION_SCHEMA.INNODB_FT_DEFAULT_STOPWORD`.
+    const INNODB_STOPWORDS: [&str; 35] = [
+        "a", "about", "an", "are", "as", "at", "be", "by", "com", "de", "en", "for", "from", "how", "i", "in", "is",
+        "it", "la", "of", "on", "or", "that", "the", "this", "to", "was", "what", "when", "where", "who", "will",
+        "with", "und", "www",
+    ];
+
     fn parse_key<M: Searchable>(terms: &str, kind: Kind) -> Option<M::Key> {
         let value = match kind {
             Kind::Integer if !terms.is_empty() && terms.bytes().all(|byte| byte.is_ascii_digit()) => {

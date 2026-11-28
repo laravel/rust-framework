@@ -12,9 +12,10 @@ use serde_json::Value as Json;
 pub(crate) use self::meilisearch::Meilisearch;
 pub(crate) use self::turbopuffer::Turbopuffer;
 pub(crate) use self::typesense::Typesense;
-use super::engine::{Engine, Hits, Ranking, Search};
+use super::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
 use super::index::{Document, Field, Index, Kind};
 use crate::Result;
+use crate::db::Vector;
 use crate::http::client::{Error as HttpError, Response};
 
 /// How many results a search returns without `limit`.
@@ -40,8 +41,8 @@ impl Engine for Discard {
         Ok(())
     }
 
-    async fn sync_index(&self, _index: &Index) -> Result<()> {
-        Ok(())
+    async fn sync_index(&self, _index: &Index) -> Result<SyncedIndex> {
+        Ok(SyncedIndex::Existing)
     }
 
     async fn delete_index(&self, _name: &str) -> Result<()> {
@@ -49,27 +50,64 @@ impl Engine for Discard {
     }
 }
 
-/// The document's fields without the embedding, which the remote engines don't store yet.
-fn stored_fields(index: &Index, document: &Document) -> serde_json::Map<String, Json> {
-    let mut fields = document.fields.clone();
-    if let Some((embedding, _)) = index.embedding() {
-        fields.remove(embedding.name);
+/// How many text matches and semantic matches a hybrid search reads, and so how many results it
+/// has at most.
+const FUSED: u64 = super::semantic::FUSED as u64;
+
+/// What a semantic or hybrid search compares: the terms' embedding, or `None` when the engine
+/// embeds the terms, and the least similarity of a match. `None` for a text search.
+const fn meaning(search: &Search) -> Option<(Option<&Vector>, f64)> {
+    match &search.ranking {
+        Ranking::Semantic { vector, min_similarity }
+        | Ranking::Hybrid {
+            vector, min_similarity, ..
+        } => Some((vector.as_ref(), *min_similarity)),
+        _ => None,
     }
-    fields
 }
 
-/// Fail unless `search` matches text, because `engine` doesn't run semantic or hybrid searches
-/// yet.
-fn text_only(engine: &str, index: &Index, search: &Search) -> Result<()> {
-    if matches!(search.ranking, Ranking::Text) {
-        return Ok(());
-    }
+/// Fuse a hybrid search's `text` and `semantic` keys, best first, and return its window of them.
+fn fuse(search: &Search, text: &[Json], semantic: &[Json]) -> Hits {
+    let (text_weight, semantic_weight) = match &search.ranking {
+        Ranking::Hybrid {
+            text_weight,
+            semantic_weight,
+            ..
+        } => (*text_weight, *semantic_weight),
+        _ => (1.0, 1.0),
+    };
 
-    Err(crate::error::fail(format!(
-        "the {engine} engine doesn't run semantic or hybrid searches yet; search `{}` with text, or set \
-         `SEARCH_ENGINE=database`",
-        index.name
-    )))
+    super::semantic::fuse(
+        &[(text, text_weight), (semantic, semantic_weight)],
+        search.offset,
+        search.limit,
+    )
+}
+
+/// The window of a semantic search's `matches`, each a key and its similarity, ordered by
+/// [`by_similarity`](super::semantic::by_similarity). The total counts every match.
+fn nearest(search: &Search, matches: Vec<(Json, f64)>) -> Hits {
+    let keys = super::semantic::by_similarity(matches);
+    let total = keys.len() as u64;
+    let (offset, limit) = window(search);
+    let page = keys
+        .into_iter()
+        .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+        .take(usize::try_from(limit).unwrap_or(usize::MAX))
+        .collect();
+
+    Hits::new(page, total)
+}
+
+/// The error of a semantic or hybrid search on `engine` of a model without an embedding field,
+/// when the engine doesn't embed either. `native` says how the engine would.
+fn needs_embeddings(engine: &str, index: &Index, native: &str) -> crate::Error {
+    let model = index.model;
+    crate::error::fail(format!(
+        "a semantic or hybrid search of `{model}` on {engine} needs embeddings; mark an `Option<db::Vector>` field \
+         of `{model}` `#[search(embedding, dimensions = N)]` and register an embedder with \
+         `app.search().embed_with(..)`, or set {native}"
+    ))
 }
 
 /// The index's text fields that an engine with typed fields can match, highest weight first. A
@@ -124,10 +162,39 @@ const fn window(search: &Search) -> (u64, u64) {
     )
 }
 
+/// Paging parameters that an engine takes one way or the other, each with the parameters it
+/// can't take beside: an option and what Laravel sets for the search's page.
+type Conflicts = [(&'static str, &'static [&'static str])];
+
 /// Merge the search's options into `body`, so an option replaces Laravel's value of the same
-/// name.
-fn merge(body: &mut serde_json::Map<String, Json>, search: &Search) {
+/// name. An option that `engine` can't take beside another parameter in `body` fails, as
+/// [`check_options`] describes.
+fn merge(engine: &str, body: &mut serde_json::Map<String, Json>, search: &Search, conflicts: &Conflicts) -> Result<()> {
+    check_options(engine, search, conflicts, |name| body.contains_key(name))?;
     body.extend(search.options.clone());
+
+    Ok(())
+}
+
+/// Fail when an option is a paging parameter that `engine` can't take beside one that Laravel
+/// sets, as `sent` says, such as Turbopuffer's `top_k` beside `limit`. Laravel sets the page from
+/// the search's `limit` and `paginate`, so the error points there.
+fn check_options(engine: &str, search: &Search, conflicts: &Conflicts, sent: impl Fn(&str) -> bool) -> Result<()> {
+    let mut names: Vec<&String> = search.options.keys().collect();
+    names.sort();
+    for name in names {
+        let Some((_, others)) = conflicts.iter().find(|(option, _)| option == name) else {
+            continue;
+        };
+        if let Some(other) = others.iter().find(|other| sent(other)) {
+            return Err(crate::error::fail(format!(
+                "a search's `options` sets `{name}`, which {engine} can't take beside `{other}`, which Laravel sets \
+                 for the search's page; size the page with the search's `limit` or `paginate` instead"
+            )));
+        }
+    }
+
+    Ok(())
 }
 
 /// An index name as a URL path segment.

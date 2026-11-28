@@ -6,16 +6,20 @@
 
 use serde_json::{Map, Value as Json, json};
 
-use super::{found, merge, segment, stored_fields, successful, text_fields, text_only, window};
+use super::{FUSED, found, fuse, meaning, merge, needs_embeddings, segment, successful, text_fields, window};
 use crate::Result;
 use crate::http::client::{self, PendingRequest};
 use crate::search::config::TurbopufferEngine as Settings;
-use crate::search::engine::{Engine, Hits, Search};
+use crate::search::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
 use crate::search::filter::{Filter, Operator};
-use crate::search::index::{Document, Index, Kind};
+use crate::search::index::{Document, Field, Index, Kind};
+use crate::search::semantic::by_similarity;
 
 /// The most results Turbopuffer returns from one query, counting the ones it skips.
 const MAX_WINDOW: u64 = 10_000;
+
+/// The attribute that holds the text Turbopuffer embeds with `TURBOPUFFER_EMBEDDING_MODEL`.
+const NATIVE_INPUT: &str = "embedding_input";
 
 pub(crate) struct Turbopuffer {
     settings: Settings,
@@ -59,10 +63,14 @@ impl Turbopuffer {
         Ok(Some(response.json()?))
     }
 
-    /// Write to the namespace, creating it with the marks' schema when it's missing.
+    /// Write to the namespace, creating it with the marks' schema when it's missing. A namespace
+    /// with vectors compares them by cosine distance.
     async fn write(&self, index: &Index, mut body: Map<String, Json>) -> Result<()> {
         check_name(&index.name)?;
-        body.insert("schema".into(), schema(index));
+        body.insert("schema".into(), self.schema(index));
+        if index.embedding().is_some() || self.native(index).is_some() {
+            body.insert("distance_metric".into(), json!("cosine_distance"));
+        }
         let request = client::post(self.namespace(&index.name, "")).json(body);
         successful(self.request(request).send().await)?;
 
@@ -75,16 +83,32 @@ impl Engine for Turbopuffer {
         if documents.is_empty() {
             return Ok(());
         }
-        let rows: Vec<Json> = documents
-            .iter()
-            .map(|document| {
-                let mut row = stored_fields(index, document);
-                row.insert("id".to_owned(), document.key.clone());
-                Json::Object(row)
-            })
-            .collect();
+        let embedding = index.embedding().map(|(field, _)| field.name);
+        let mut rows = Vec::new();
+        let mut unembedded = Vec::new();
+        for document in documents {
+            // Every row of a namespace with a vector attribute has a vector, so a row without an
+            // embedding leaves the namespace...
+            if let Some(embedding) = embedding
+                && document.fields.get(embedding).is_none_or(Json::is_null)
+            {
+                unembedded.push(document.key.clone());
+                continue;
+            }
+            let mut row = document.fields.clone();
+            row.insert("id".to_owned(), document.key.clone());
+            if self.native(index).is_some() {
+                row.insert(NATIVE_INPUT.to_owned(), json!(joined(index, document)));
+            }
+            rows.push(Json::Object(row));
+        }
         let mut body = Map::new();
-        body.insert("upsert_rows".into(), json!(rows));
+        if !rows.is_empty() {
+            body.insert("upsert_rows".into(), json!(rows));
+        }
+        if !unembedded.is_empty() {
+            body.insert("deletes".into(), json!(unembedded));
+        }
         self.write(index, body).await
     }
 
@@ -99,7 +123,6 @@ impl Engine for Turbopuffer {
     }
 
     async fn search(&self, index: &Index, search: &Search) -> Result<Hits> {
-        text_only("Turbopuffer", index, search)?;
         if !search.sort.is_empty() {
             return Err(crate::error::fail(format!(
                 "Turbopuffer can't order a search of `{}`: it ranks a search by its text's BM25 score or by one \
@@ -111,51 +134,31 @@ impl Engine for Turbopuffer {
         if fields.is_empty() {
             return Err(super::no_text_fields("Turbopuffer", index));
         }
-        let (offset, limit) = window(search);
-        if offset + limit > MAX_WINDOW {
-            return Err(crate::error::fail(format!(
-                "Turbopuffer returns at most the first {MAX_WINDOW} results of a search, and this one asks for \
-                 results {} to {}",
-                offset + 1,
-                offset + limit
-            )));
-        }
-
-        let terms: Vec<Json> = fields
-            .iter()
-            .map(|field| {
-                let bm25 = json!([field.name, "BM25", search.terms]);
-                if field.weight == 1 {
-                    bm25
-                } else {
-                    json!(["Product", field.weight, bm25])
-                }
-            })
-            .collect();
-        let rank_by = if let [term] = terms.as_slice() {
-            term.clone()
-        } else {
-            json!(["Sum", terms])
-        };
         let filters = search.filter.as_ref().map(|filter| self::filter(index, filter));
-
-        let mut body = Map::new();
-        body.insert("rank_by".into(), rank_by);
-        if let Some(filters) = &filters {
-            body.insert("filters".into(), filters.clone());
+        if meaning(search).is_some() {
+            return self.semantic(index, search, &fields, filters).await;
         }
-        body.insert("offset".into(), json!(offset));
-        body.insert("limit".into(), json!(limit));
-        merge(&mut body, search);
-        let Some(raw) = self.query(index, Json::Object(body)).await? else {
-            return Ok(Hits::new(Vec::new(), 0));
-        };
-        let keys: Vec<Json> = raw["rows"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|row| row["id"].clone())
-            .collect();
+        let (offset, limit) = window(search);
+
+        // A page past the first 10,000 matches, such as one a reader typed into the URL, is
+        // empty, and still counts them...
+        let mut raw = json!({});
+        let mut keys: Vec<Json> = Vec::new();
+        if offset < MAX_WINDOW {
+            let mut body = Map::new();
+            body.insert("rank_by".into(), rank_by(&fields, &search.terms));
+            if let Some(filters) = &filters {
+                body.insert("filters".into(), filters.clone());
+            }
+            body.insert("offset".into(), json!(offset));
+            body.insert("limit".into(), json!(limit.min(MAX_WINDOW - offset)));
+            merge("Turbopuffer", &mut body, search, PAGING)?;
+            let Some(found) = self.query(index, Json::Object(body)).await? else {
+                return Ok(Hits::new(Vec::new(), 0));
+            };
+            keys = ids(&found["rows"]);
+            raw = found;
+        }
         if !search.count {
             let total = keys.len() as u64;
             return Ok(Hits::new(keys, total).raw(raw));
@@ -187,10 +190,21 @@ impl Engine for Turbopuffer {
         self.delete_index(&index.name).await
     }
 
-    async fn sync_index(&self, index: &Index) -> Result<()> {
+    async fn sync_index(&self, index: &Index) -> Result<SyncedIndex> {
+        let metadata = format!(
+            "{}/v1/namespaces/{}/metadata",
+            self.settings.url().trim_end_matches('/'),
+            segment(&index.name)
+        );
+        let synced = match found(self.request(client::get(metadata)).send().await)? {
+            Some(_) => SyncedIndex::Existing,
+            None => SyncedIndex::Created,
+        };
         let mut body = Map::new();
         body.insert("create_namespace".into(), json!(true));
-        self.write(index, body).await
+        self.write(index, body).await?;
+
+        Ok(synced)
     }
 
     async fn delete_index(&self, name: &str) -> Result<()> {
@@ -201,8 +215,148 @@ impl Engine for Turbopuffer {
     }
 }
 
+impl Turbopuffer {
+    /// The model that Turbopuffer embeds the namespace's text with: `TURBOPUFFER_EMBEDDING_MODEL`,
+    /// when the model has no embedding field.
+    fn native(&self, index: &Index) -> Option<&str> {
+        match index.embedding() {
+            Some(_) => None,
+            None => self.settings.embedding_model.as_deref(),
+        }
+    }
+
+    /// Run a semantic or hybrid search. A semantic search reads the first 1,000 nearest
+    /// neighbors, keeps those whose cosine distance is at most 1 minus the least similarity,
+    /// because a query has no distance threshold, and orders and pages them in Laravel, so equally
+    /// close rows come newest first, as on the `database` engine. A hybrid search sends a query of the first 1,000 BM25 matches and one of the first 1,000
+    /// nearest neighbors together, keeps the close neighbors, and fuses both rankings as the
+    /// `database` engine does.
+    async fn semantic(&self, index: &Index, search: &Search, fields: &[&Field], filters: Option<Json>) -> Result<Hits> {
+        let Some((vector, min_similarity)) = meaning(search) else {
+            return Ok(Hits::new(Vec::new(), 0));
+        };
+        let nearest = match (index.embedding(), self.native(index)) {
+            (Some((field, _)), _) => json!([field.name, "ANN", vector]),
+            (None, Some(_)) => json!([NATIVE_INPUT, "ANN", ["Embed", search.terms]]),
+            (None, None) => {
+                return Err(needs_embeddings(
+                    "Turbopuffer",
+                    index,
+                    "`TURBOPUFFER_EMBEDDING_MODEL` to a model Turbopuffer embeds with",
+                ));
+            }
+        };
+        let hybrid = matches!(search.ranking, Ranking::Hybrid { .. });
+        let query = |rank_by: Json, limit: u64| -> Result<Map<String, Json>> {
+            let mut query = Map::new();
+            query.insert("rank_by".into(), rank_by);
+            if let Some(filters) = &filters {
+                query.insert("filters".into(), filters.clone());
+            }
+            query.insert("limit".into(), json!(limit));
+            merge("Turbopuffer", &mut query, search, PAGING)?;
+            Ok(query)
+        };
+        let body = if hybrid {
+            let mut body = Map::new();
+            body.insert(
+                "queries".into(),
+                json!([query(rank_by(fields, &search.terms), FUSED)?, query(nearest, FUSED)?]),
+            );
+            body
+        } else {
+            query(nearest, FUSED)?
+        };
+        let Some(raw) = self.query(index, Json::Object(body)).await? else {
+            return Ok(Hits::new(Vec::new(), 0));
+        };
+
+        // Cosine distance is 1 minus the similarity...
+        let similar = |rows: &Json| -> Vec<(Json, f64)> {
+            rows.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|row| {
+                    let distance = row["$dist"].as_f64()?;
+                    (distance <= 1.0 - min_similarity).then(|| (row["id"].clone(), 1.0 - distance))
+                })
+                .collect()
+        };
+        if hybrid {
+            let [text, semantic] = [&raw["results"][0]["rows"], &raw["results"][1]["rows"]];
+            if !text.is_array() || !semantic.is_array() {
+                return Err(crate::error::fail(format!(
+                    "Turbopuffer's answer to a query of namespace `{}` isn't two query results: {raw}",
+                    index.name
+                )));
+            }
+            let semantic = by_similarity(similar(semantic));
+            return Ok(fuse(search, &ids(text), &semantic).raw(raw));
+        }
+
+        Ok(super::nearest(search, similar(&raw["rows"])).raw(raw))
+    }
+
+    /// The namespace's schema, from the marks: `id` typed by the key, each other marked field
+    /// typed by its Rust type, full-text search on each text field, which a filter mark makes
+    /// filterable, and an ANN index on the embedding. With `TURBOPUFFER_EMBEDDING_MODEL`, a model
+    /// without an embedding field gets an attribute of its text that Turbopuffer embeds.
+    fn schema(&self, index: &Index) -> Json {
+        let mut schema = schema(index);
+        if let Some(model) = self.native(index) {
+            schema[NATIVE_INPUT] = json!({ "type": "string", "embed": model, "filterable": false });
+        }
+        schema
+    }
+}
+
+/// Turbopuffer rejects a query with both `top_k` and `limit`, which mean the same.
+const PAGING: &super::Conflicts = &[("top_k", &["limit"])];
+
+/// The BM25 ranking of `terms` in the text fields, each multiplied by its weight.
+fn rank_by(fields: &[&Field], terms: &str) -> Json {
+    let terms: Vec<Json> = fields
+        .iter()
+        .map(|field| {
+            let bm25 = json!([field.name, "BM25", terms]);
+            if field.weight == 1 {
+                bm25
+            } else {
+                json!(["Product", field.weight, bm25])
+            }
+        })
+        .collect();
+    if let [term] = terms.as_slice() {
+        term.clone()
+    } else {
+        json!(["Sum", terms])
+    }
+}
+
+/// The `id`s of a query's rows.
+fn ids(rows: &Json) -> Vec<Json> {
+    rows.as_array()
+        .into_iter()
+        .flatten()
+        .map(|row| row["id"].clone())
+        .collect()
+}
+
+/// The text fields of `document`, joined with blank lines, which Turbopuffer embeds.
+fn joined(index: &Index, document: &Document) -> String {
+    text_fields(index)
+        .iter()
+        .filter_map(|field| match document.fields.get(field.name) {
+            Some(Json::String(text)) if !text.trim().is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 /// The namespace's schema, from the marks: `id` typed by the key, each other marked field typed by
-/// its Rust type, and full-text search on each text field, which a filter mark makes filterable.
+/// its Rust type, full-text search on each text field, which a filter mark makes filterable, and
+/// an ANN index on the embedding.
 fn schema(index: &Index) -> Json {
     let mut schema = Map::new();
     schema.insert(
@@ -223,8 +377,13 @@ fn schema(index: &Index) -> Json {
             Kind::Integer | Kind::Timestamp | Kind::Date => "int",
             Kind::Float => "float",
             Kind::Bool => "bool",
-            // The engine doesn't store embeddings yet.
-            Kind::Vector { .. } => continue,
+            Kind::Vector { dimensions } => {
+                schema.insert(
+                    field.name.to_owned(),
+                    json!({ "type": format!("[{dimensions}]f32"), "ann": true }),
+                );
+                continue;
+            }
         };
         let value = if field.text.is_some() && field.kind == Kind::Text {
             let mut text = json!({ "type": "string", "full_text_search": true });

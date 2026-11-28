@@ -6,16 +6,31 @@
 
 use serde_json::{Map, Value as Json, json};
 
-use super::{found, key_text, merge, segment, stored_fields, successful, text_fields, text_only, window};
+use super::{check_options, found, key_text, meaning, needs_embeddings, segment, successful, text_fields, window};
 use crate::Result;
 use crate::http::client::{self, PendingRequest};
 use crate::search::config::TypesenseEngine as Settings;
-use crate::search::engine::{Engine, Hits, Search};
+use crate::search::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
 use crate::search::filter::{Filter, Operator};
 use crate::search::index::{Document, Field, Index, Kind};
 
+/// Typesense pages a search with `offset` and `limit` or with `page` and `per_page`, not both.
+const PAGING: &super::Conflicts = &[
+    ("offset", &["page", "per_page"]),
+    ("limit", &["page", "per_page"]),
+    ("page", &["offset", "limit"]),
+    ("per_page", &["offset", "limit"]),
+];
+
 /// The most results Typesense returns from one request.
 const MAX_PER_PAGE: u64 = 250;
+
+/// How many nearest neighbors a semantic or hybrid search asks for at least, so it counts up to
+/// that many matches.
+const NEIGHBORS: u64 = 1000;
+
+/// The field that holds the embedding Typesense computes with `TYPESENSE_EMBEDDING_MODEL`.
+const NATIVE_FIELD: &str = "embedding";
 
 pub(crate) struct Typesense {
     settings: Settings,
@@ -45,7 +60,7 @@ impl Typesense {
 
     async fn create(&self, index: &Index) -> Result<()> {
         let response = self
-            .request(client::post(self.url("/collections")).json(schema(index)))
+            .request(client::post(self.url("/collections")).json(self.schema(index)))
             .send()
             .await?;
         // `409` means the collection exists, perhaps from another worker's first write.
@@ -112,7 +127,6 @@ impl Engine for Typesense {
     }
 
     async fn search(&self, index: &Index, search: &Search) -> Result<Hits> {
-        text_only("Typesense", index, search)?;
         let fields = text_fields(index);
         let fields: Vec<&&Field> = fields
             .iter()
@@ -151,7 +165,12 @@ impl Engine for Typesense {
             parameters.insert("sort_by".into(), json!(sort.join(",")));
         }
         parameters.insert("include_fields".into(), json!("id"));
-        merge(&mut parameters, search);
+        let vector = self.semantic(index, search, &mut parameters)?;
+        // Each page below sets `offset` and `limit`...
+        check_options("Typesense", search, PAGING, |name| {
+            matches!(name, "offset" | "limit") || parameters.contains_key(name)
+        })?;
+        parameters.extend(search.options.clone());
 
         // Typesense returns at most 250 results a request, so a longer window takes several.
         let (offset, limit) = window(search);
@@ -170,11 +189,9 @@ impl Engine for Typesense {
                     value => (name, value.to_string()),
                 })
                 .collect();
-            let request = client::get(self.collection(&index.name, "/documents/search")).query(query);
-            let Some(response) = found(self.request(request).send().await)? else {
+            let Some(raw) = self.page(index, query, vector).await? else {
                 return Ok(Hits::new(Vec::new(), 0));
             };
-            let raw: Json = response.json()?;
             let hits: Vec<Json> = raw["hits"]
                 .as_array()
                 .into_iter()
@@ -198,15 +215,16 @@ impl Engine for Typesense {
         self.delete_index(&index.name).await
     }
 
-    async fn sync_index(&self, index: &Index) -> Result<()> {
+    async fn sync_index(&self, index: &Index) -> Result<SyncedIndex> {
         let request = client::get(self.collection(&index.name, ""));
         let Some(response) = found(self.request(request).send().await)? else {
-            return self.create(index).await;
+            self.create(index).await?;
+            return Ok(SyncedIndex::Created);
         };
         let existing: Json = response.json()?;
         let existing = existing["fields"].as_array().cloned().unwrap_or_default();
         let mut changes = Vec::new();
-        for field in schema(index)["fields"].as_array().into_iter().flatten() {
+        for field in self.schema(index)["fields"].as_array().into_iter().flatten() {
             let current = existing.iter().find(|current| current["name"] == field["name"]);
             let same = current.is_some_and(|current| {
                 ["type", "facet", "sort", "optional"]
@@ -222,12 +240,12 @@ impl Engine for Typesense {
             changes.push(field.clone());
         }
         if changes.is_empty() {
-            return Ok(());
+            return Ok(SyncedIndex::Existing);
         }
         let request = client::patch(self.collection(&index.name, "")).json(json!({ "fields": changes }));
         successful(self.request(request).send().await)?;
 
-        Ok(())
+        Ok(SyncedIndex::Existing)
     }
 
     async fn delete_index(&self, name: &str) -> Result<()> {
@@ -238,28 +256,151 @@ impl Engine for Typesense {
     }
 }
 
-/// The collection's schema, from the marks: each field's type from its Rust type, `facet` for a
-/// filter, and `sort` for a sort. Typesense's `id` is the key, so it isn't a field.
-fn schema(index: &Index) -> Json {
-    let fields: Vec<Json> = index
-        .fields
-        .iter()
-        .filter(|field| field.name != "id" && !matches!(field.kind, Kind::Vector { .. }))
-        .map(|field| {
-            let mut schema = json!({
-                "name": field.name,
-                "type": kind(field.kind),
-                "facet": field.filter,
-                "optional": field.optional,
-            });
-            if field.sort {
-                schema["sort"] = json!(true);
-            }
-            schema
-        })
-        .collect();
+impl Typesense {
+    /// The collection's schema, from the marks: each field's type from its Rust type, `facet`
+    /// for a filter, `sort` for a sort, and an optional `float[]` with the embedding's
+    /// dimensions. Typesense's `id` is the key, so it isn't a field. With
+    /// `TYPESENSE_EMBEDDING_MODEL`, a model without an embedding field gets an `embedding` field
+    /// that Typesense embeds from the text fields.
+    fn schema(&self, index: &Index) -> Json {
+        let mut fields: Vec<Json> = index
+            .fields
+            .iter()
+            .filter(|field| field.name != "id")
+            .map(|field| {
+                let mut schema = json!({
+                    "name": field.name,
+                    "type": kind(field.kind),
+                    "facet": field.filter,
+                    "optional": field.optional,
+                });
+                if field.sort {
+                    schema["sort"] = json!(true);
+                }
+                if let Kind::Vector { dimensions } = field.kind {
+                    schema["num_dim"] = json!(dimensions);
+                }
+                schema
+            })
+            .collect();
+        if let (None, Some(model)) = (index.embedding(), &self.settings.embedding_model) {
+            let from: Vec<&str> = queried(index).iter().map(|field| field.name).collect();
+            fields.push(json!({
+                "name": NATIVE_FIELD,
+                "type": "float[]",
+                "embed": { "from": from, "model_config": { "model_name": model } },
+            }));
+        }
 
-    json!({ "name": index.name, "fields": fields })
+        json!({ "name": index.name, "fields": fields })
+    }
+
+    /// Set the parameters of a semantic or hybrid search: a `vector_query` of the embedding field,
+    /// with the terms' embedding when the application embeds, the least similarity as a
+    /// distance threshold, and the semantic share of a hybrid ranking as `alpha`, which Typesense
+    /// fuses itself. Returns whether the search has a vector query.
+    fn semantic(&self, index: &Index, search: &Search, parameters: &mut Map<String, Json>) -> Result<bool> {
+        let Some((vector, min_similarity)) = meaning(search) else {
+            return Ok(false);
+        };
+        let hybrid = matches!(search.ranking, Ranking::Hybrid { .. });
+        let (column, components) = match (index.embedding(), &self.settings.embedding_model) {
+            (Some((field, _)), _) => {
+                // A semantic search matches every document by its vector...
+                if !hybrid {
+                    parameters.insert("q".into(), json!("*"));
+                }
+                let components: Vec<String> = vector
+                    .iter()
+                    .flat_map(|vector| vector.iter())
+                    .map(ToString::to_string)
+                    .collect();
+                (field.name, components.join(","))
+            }
+            (None, Some(_)) if !hybrid => {
+                parameters.insert("query_by".into(), json!(NATIVE_FIELD));
+                parameters.remove("query_by_weights");
+                parameters.insert("prefix".into(), json!("false"));
+                (NATIVE_FIELD, String::new())
+            }
+            (None, Some(_)) => {
+                // The text fields match by prefix, and the embedding field can't...
+                let text = parameters["query_by"].as_str().unwrap_or_default().to_owned();
+                let prefixes = vec!["true"; text.split(',').count()].join(",");
+                parameters.insert("query_by".into(), json!(format!("{text},{NATIVE_FIELD}")));
+                parameters.insert("prefix".into(), json!(format!("{prefixes},false")));
+                if let Some(Json::String(weights)) = parameters.get("query_by_weights") {
+                    let weights = format!("{weights},0");
+                    parameters.insert("query_by_weights".into(), json!(weights));
+                }
+                (NATIVE_FIELD, String::new())
+            }
+            (None, None) => {
+                return Err(needs_embeddings(
+                    "Typesense",
+                    index,
+                    "`TYPESENSE_EMBEDDING_MODEL` to a model Typesense embeds with, such as `ts/all-MiniLM-L12-v2`",
+                ));
+            }
+        };
+        let (offset, limit) = window(search);
+        let mut options = vec![
+            format!("k: {}", (offset + limit).max(NEIGHBORS)),
+            format!("distance_threshold: {}", 1.0 - min_similarity),
+        ];
+        if let Ranking::Hybrid {
+            text_weight,
+            semantic_weight,
+            ..
+        } = search.ranking
+        {
+            options.push(format!("alpha: {}", semantic_weight / (text_weight + semantic_weight)));
+        }
+        parameters.insert(
+            "vector_query".into(),
+            json!(format!("{column}:([{components}], {})", options.join(", "))),
+        );
+        parameters.insert("exclude_fields".into(), json!(column));
+
+        Ok(true)
+    }
+
+    /// One page of the search with `query`, or `None` when the collection is missing. A search
+    /// with a vector query goes through `multi_search` in a JSON body, because an embedding
+    /// overflows a query string.
+    async fn page(&self, index: &Index, query: Vec<(String, String)>, vector: bool) -> Result<Option<Json>> {
+        if !vector {
+            let request = client::get(self.collection(&index.name, "/documents/search")).query(query);
+            return match found(self.request(request).send().await)? {
+                Some(response) => Ok(Some(response.json()?)),
+                None => Ok(None),
+            };
+        }
+        let mut one: Map<String, Json> = query.into_iter().map(|(name, value)| (name, json!(value))).collect();
+        one.insert("collection".into(), json!(index.name));
+        let request = client::post(self.url("/multi_search")).json(json!({ "searches": [one] }));
+        let mut answer: Json = successful(self.request(request).send().await)?.json()?;
+        let result = answer["results"][0].take();
+        match (&result["error"], result["code"].as_u64()) {
+            (Json::Null, _) if result.is_object() => Ok(Some(result)),
+            (_, Some(404)) => Ok(None),
+            (error, code) => Err(crate::error::fail(format!(
+                "Typesense answered a search of collection `{}` with HTTP {}: {}",
+                index.name,
+                code.unwrap_or_default(),
+                error.as_str().unwrap_or("no search result")
+            ))),
+        }
+    }
+}
+
+/// The text fields that a search queries: the text fields other than the key and `id`, highest
+/// weight first.
+fn queried(index: &Index) -> Vec<&Field> {
+    text_fields(index)
+        .into_iter()
+        .filter(|field| field.name != "id" && field.name != index.key)
+        .collect()
 }
 
 const fn kind(kind: Kind) -> &'static str {
@@ -272,9 +413,15 @@ const fn kind(kind: Kind) -> &'static str {
     }
 }
 
-/// A document with the key as its text `id`.
+/// A document with the key as its text `id`. The embedding field is optional, and Typesense
+/// rejects a `null` vector, so a row without an embedding leaves it out.
 fn document(index: &Index, document: &Document) -> Json {
-    let mut object = stored_fields(index, document);
+    let mut object = document.fields.clone();
+    if let Some((field, _)) = index.embedding()
+        && object.get(field.name).is_some_and(Json::is_null)
+    {
+        object.remove(field.name);
+    }
     object.remove("id");
     object.insert("id".to_owned(), Json::String(key_text(&document.key)));
     Json::Object(object)

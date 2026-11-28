@@ -1,6 +1,6 @@
 //! The `search:import`, `search:flush`, `search:index`, and `search:delete-index` commands.
 
-use super::engine;
+use super::engine::{self, SyncedIndex};
 use super::sync::{__Registration, Imported};
 use crate::Result;
 use crate::console::{Commands, Console, clap};
@@ -105,8 +105,10 @@ impl SyncIndex {
         }
         for registration in registrations {
             let index = registration.index_of();
-            engine.sync_index(&index).await?;
-            console.success(format!("Index `{}` is up to date.", index.name));
+            match engine.sync_index(&index).await? {
+                SyncedIndex::Created => console.success(format!("Index `{}` created.", index.name)),
+                SyncedIndex::Existing => console.success(format!("Index `{}` is up to date.", index.name)),
+            }
         }
 
         Ok(())

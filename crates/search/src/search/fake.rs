@@ -9,10 +9,10 @@ use serde_json::Value as Json;
 
 use super::Searchable;
 use super::config::Search as Settings;
-use super::engine::{Engine, Hits, Ranking, Search};
+use super::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
 use super::filter::{Filter, Operator};
 use super::index::{Document, Index, Kind, Text, json_vector, key_json};
-use super::semantic::{FUSED, cosine, fuse};
+use super::semantic::{cosine, fuse, no_embedding_field};
 use crate::Result;
 use crate::context::{Context, Internals as _};
 use crate::testing::fake_stack::{FakeGuard, FakeStack};
@@ -201,18 +201,28 @@ impl Engine for Recording {
                     .is_none_or(|filter| holds(index, document, filter))
             })
             .collect();
-        let keys: Vec<Json> = match &search.ranking {
-            Ranking::Semantic { vector, min_similarity } => similar(index, &documents, vector, *min_similarity),
-            Ranking::Hybrid {
-                vector,
-                min_similarity,
-                text_weight,
-                semantic_weight,
-            } => {
-                let mut text = matching(index, &documents, search);
-                text.truncate(FUSED);
-                let mut meaning = similar(index, &documents, vector, *min_similarity);
-                meaning.truncate(FUSED);
+        let vector = match &search.ranking {
+            Ranking::Semantic { vector, .. } | Ranking::Hybrid { vector, .. } => match vector {
+                Some(vector) => Some(vector),
+                None => return Err(no_embedding_field("semantic or hybrid search", index.model)),
+            },
+            _ => None,
+        };
+        let keys: Vec<Json> = match (&search.ranking, vector) {
+            (Ranking::Semantic { min_similarity, .. }, Some(vector)) => {
+                similar(index, &documents, vector, *min_similarity)
+            }
+            (
+                Ranking::Hybrid {
+                    min_similarity,
+                    text_weight,
+                    semantic_weight,
+                    ..
+                },
+                Some(vector),
+            ) => {
+                let text = matching(index, &documents, search);
+                let meaning = similar(index, &documents, vector, *min_similarity);
                 return Ok(fuse(
                     &[(&text, *text_weight), (&meaning, *semantic_weight)],
                     search.offset,
@@ -236,8 +246,8 @@ impl Engine for Recording {
         Ok(())
     }
 
-    async fn sync_index(&self, _index: &Index) -> Result<()> {
-        Ok(())
+    async fn sync_index(&self, _index: &Index) -> Result<SyncedIndex> {
+        Ok(SyncedIndex::Existing)
     }
 
     async fn delete_index(&self, name: &str) -> Result<()> {

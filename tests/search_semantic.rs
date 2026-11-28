@@ -45,7 +45,7 @@ fn sizes(batches: &Batches) -> Vec<usize> {
 
 /// An embedding of four dimensions that counts topic words: pasta, dessert, and travel, plus 1 in
 /// the last dimension so that no embedding is all zeros.
-fn keywords(text: &str) -> Vector {
+pub(crate) fn keywords(text: &str) -> Vector {
     let mut vector = vec![0.0, 0.0, 0.0, 1.0];
     for word in text.to_lowercase().split(|letter: char| !letter.is_alphabetic()) {
         match word {
@@ -101,7 +101,7 @@ fn app(connection: ConnectionConfig, embedder: bool) -> (Application, Batches) {
     (app, batches)
 }
 
-async fn create_tables() -> laravel::Result<()> {
+pub(crate) async fn create_tables() -> laravel::Result<()> {
     let connection = db::default_connection()?;
     if connection.driver() == Driver::Postgres {
         connection.schema().ensure_vector_extension().await?;
@@ -145,7 +145,7 @@ async fn seed() -> laravel::Result<Vec<Memo>> {
     seed_memos().await
 }
 
-async fn seed_memos() -> laravel::Result<Vec<Memo>> {
+pub(crate) async fn seed_memos() -> laravel::Result<Vec<Memo>> {
     let mut notes = Vec::new();
     for (title, body, category) in [
         ("How I make carbonara", "Guanciale and eggs.", "dinner"),

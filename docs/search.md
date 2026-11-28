@@ -16,11 +16,13 @@
     - [Loading relationships](#loading-relationships)
     - [Pagination](#pagination)
     - [Empty searches](#empty-searches)
+    - [How each engine matches](#how-each-engine-matches)
     - [Engine options](#engine-options)
 - [Semantic search](#semantic-search)
     - [Embedding your models](#embedding-your-models)
     - [Searching by meaning](#searching-by-meaning)
     - [Hybrid search](#hybrid-search)
+    - [Letting the engine embed](#letting-the-engine-embed)
 - [Keeping the index in sync](#keeping-the-index-in-sync)
     - [Queueing syncs](#queueing-syncs)
     - [Writes that skip model events](#writes-that-skip-model-events)
@@ -69,7 +71,7 @@ let posts = Post::search(terms)
 
 Laravel searches with the `database` engine, which runs each search as a query of the model's own table using `LIKE` conditions and your database's full-text indexes. It needs no other service and no copy of your data to keep up to date, so it's the right choice for most applications.
 
-When your application outgrows it, such as when users expect typo tolerance or the table holds millions of rows, you may switch to [Meilisearch](#meilisearch), [Typesense](#typesense), or [Turbopuffer](#turbopuffer). These engines keep their own index of your searchable rows, and Laravel keeps that index [in sync](#keeping-the-index-in-sync) with your models. Your models and searches stay the same.
+When your application outgrows it, such as when users expect typo tolerance or the table holds millions of rows, you may switch to [Meilisearch](#meilisearch), [Typesense](#typesense), or [Turbopuffer](#turbopuffer). These engines keep their own index of your searchable rows, and Laravel keeps that index [in sync](#keeping-the-index-in-sync) with your models. Your models and searches stay the same, though each engine matches and ranks text in its own way, as [how each engine matches](#how-each-engine-matches) describes.
 
 <a name="installation"></a>
 ## Installation
@@ -153,7 +155,7 @@ Meilisearch, Typesense, and Turbopuffer each need an index for every searchable 
 cargo run -- search:index
 ```
 
-Running the command again changes nothing, so you may run it on every deploy, before `search:import`. To create or update one model's index, pass the model's struct name or its index's name, such as `search:index Post`. Typesense and Turbopuffer also create a missing index on the first write, but Meilisearch can only filter and sort once `search:index` has pushed its settings.
+The command prints `Index \`posts\` created.` for an index it creates and `Index \`posts\` is up to date.` for one that already existed. It waits until the engine has applied the settings, so searches after a deploy use them. Running the command again changes nothing, so you may run it on every deploy, before `search:import`. To create or update one model's index, pass the model's struct name or its index's name, such as `search:index Post`. Typesense and Turbopuffer also create a missing index on the first write, but Meilisearch can only filter and sort once `search:index` has pushed its settings.
 
 To delete a model's index with all of its rows and settings, such as after you remove a model's `searchable` option, run `search:delete-index`:
 
@@ -315,7 +317,7 @@ pub async fn index(request: Request) -> laravel::Result<Json<Vec<Post>>> {
 }
 ```
 
-A search matches a row when any of its text fields matches the terms, and the case of the letters doesn't matter. Without an [order](#filtering-and-ordering), PostgreSQL, MySQL, and MariaDB put the rows whose `full_text` fields match best first. After that, and on SQLite, the newest rows come first.
+On the `database` engine, a search matches a row when each word of the terms matches one of its text fields, in any order, and the case of the letters doesn't matter. So "tomato soup" and "soup tomato" both find a post titled "Tomato soup" and a post whose title says "soup" and whose body says "tomato", but not a post about tomato sauce. Without an [order](#filtering-and-ordering), PostgreSQL, MySQL, and MariaDB put the rows whose `full_text` fields match best first. After that, and on SQLite, the newest rows come first.
 
 Besides `get`, a search may return its first result, a limited number of results, or only the keys of the results:
 
@@ -418,6 +420,16 @@ pub async fn index(request: Request) -> laravel::Result<Json<Paginator<Post>>> {
 }
 ```
 
+<a name="how-each-engine-matches"></a>
+### How each engine matches
+
+Your searches run unchanged on every engine, but each engine decides for itself which rows match the terms and how to rank them. So the same search may find a few more posts, or the same posts in another order, after you switch engines:
+
+- The `database` engine matches each word against the table's columns, as [searching](#searching) describes. It doesn't search the fields of a [document struct](#documents-with-other-fields) that aren't columns, such as an author's name, and a filter or order on one fails there.
+- Meilisearch forgives typos and matches the last word as a prefix. By default it uses the `last` matching strategy: when no post has every word, it drops words from the end of the terms until some posts match, so "tomato soup" may also find "tomato sauce". To require every word, pass `options(json!({ "matchingStrategy": "all" }))`.
+- Typesense matches every word, each as a prefix, and also forgives typos. When no post has every word, it drops words from the terms until some posts match.
+- Turbopuffer ranks the posts that contain any of the words by their BM25 score. It matches whole words only, so "carb" doesn't find "carbonara".
+
 <a name="engine-options"></a>
 ### Engine options
 
@@ -439,7 +451,7 @@ let response = Post::search(terms)
     .await?;
 ```
 
-The `database` engine sends no request, so it ignores `options`, and `raw` fails on it.
+Laravel sets the parameters that page the results itself, from the search's `limit` and from `paginate`. An option with one of those names, such as Meilisearch's `hitsPerPage`, replaces Laravel's value. An option that pages the results another way than Laravel did, such as Turbopuffer's `top_k` beside Laravel's `limit`, fails with an error that names both, because the engine can't take the two together. The `database` engine sends no request, so it ignores `options`, and `raw` fails on it.
 
 <a name="semantic-search"></a>
 ## Semantic search
@@ -529,7 +541,7 @@ pub struct OpenAi {
 
 From then on, Laravel embeds a post each time it [syncs](#keeping-the-index-in-sync) the post, at most 100 posts at a time, and stores the embedding in the post's `embedding` column with a query, so storing the embedding doesn't sync the post again. That includes the `database` engine, which keeps no index but still embeds a post after each `create!` and after an `update!` that changes a marked field. To embed the posts you already have, run `search:import`, as [importing](#importing-and-flushing) describes.
 
-By default, Laravel embeds a post's text fields, joined with blank lines. If you'd rather embed other text, such as only the title of a post whose body is too long for your embedding model, return it from `embedding_input`. A post whose `embedding_input` returns text syncs on every update, because Laravel can't tell which columns the text reads:
+By default, Laravel embeds a post's text fields, joined with blank lines. That includes the text fields of a [document struct](#documents-with-other-fields) that aren't columns, such as an author's name. If you'd rather embed other text, such as only the title of a post whose body is too long for your embedding model, return it from `embedding_input`. A post whose `embedding_input` returns text syncs on every update, because Laravel can't tell which columns the text reads:
 
 ```rust
 impl Searchable for Post {
@@ -550,7 +562,7 @@ To rank the posts by how close their embedding is to the terms' embedding, most 
 let posts = Post::search("pasta recipes").semantic().limit(10).get().await?;
 ```
 
-Closeness is the cosine similarity of two embeddings, which is 1 for the same meaning and falls toward 0 for unrelated texts. A semantic search keeps the posts whose similarity is at least 0.6. You may pass `min_similarity` to keep only closer matches, or to let in more distant ones:
+Closeness is the cosine similarity of two embeddings, which is 1 for the same meaning and falls toward 0 for unrelated texts. A semantic search keeps the posts whose similarity is at least 0.6, and puts equally similar posts newest first. You may pass `min_similarity` to keep only closer matches, or to let in more distant ones:
 
 ```rust
 let posts = Post::search(terms)
@@ -559,6 +571,18 @@ let posts = Post::search(terms)
     .paginate(15)
     .await?;
 ```
+
+The right threshold depends on your embedding model, because each model spreads its scores differently. For example, Typesense's built-in `ts/all-MiniLM-L12-v2` scores even closely related texts below about 0.56, so the default finds nothing there, while `BAAI/bge-small-en-v1.5` scores most texts between about 0.47 and 0.74. Try a few searches your readers would type, look at which posts each threshold keeps, and pass the one that keeps the posts you'd expect:
+
+```rust
+let posts = Post::search(terms)
+    .semantic()
+    .min_similarity(0.4)
+    .paginate(15)
+    .await?;
+```
+
+On Meilisearch and Turbopuffer, a semantic search reads its first 1,000 matches, so a page past them is empty.
 
 Filters, `with`, `limit`, and pagination work as they do for a text search. Similarity is the order, so `order_by`, `latest`, and `oldest` don't compile after `semantic`, and a search that was ordered before `semantic` fails with an error that names the order. A semantic search still needs terms, so handle an empty search box before calling `search`, as [empty searches](#empty-searches) describes.
 
@@ -581,12 +605,41 @@ let posts = Post::search(terms)
     .await?;
 ```
 
-`min_similarity` sets the least similarity of a hybrid search's semantic matches. A hybrid search has at most 1,000 results, so a page past them is empty.
+`min_similarity` sets the least similarity of a hybrid search's semantic matches, so a post that's neither close in meaning nor contains the reader's words never appears. A hybrid search has at most 1,000 results, so a page past them is empty.
+
+On the `database` engine, Meilisearch, and Turbopuffer, Laravel combines the two rankings by each post's position in them. Typesense combines the rankings itself, so posts that rank close together may come in another order there. On every engine, the text ranking follows the engine's own relevance, as [how each engine matches](#how-each-engine-matches) describes, so a hybrid search's order may differ between engines too.
+
+<a name="letting-the-engine-embed"></a>
+### Letting the engine embed
+
+If you'd rather not call an embedding provider from your application, Meilisearch, Typesense, and Turbopuffer can embed your posts and the reader's terms themselves. Leave out the embedding field and `embed_with`, and tell the engine which model to use. `semantic` and `hybrid` then work as they do with your own embeddings, and Laravel ignores `embedding_input`.
+
+On Typesense, set `TYPESENSE_EMBEDDING_MODEL` to a model Typesense runs, such as its built-in `ts/all-MiniLM-L12-v2`. Then run `search:index`, which adds an `embedding` field that Typesense computes from the post's text fields:
+
+```ini
+TYPESENSE_EMBEDDING_MODEL=ts/all-MiniLM-L12-v2
+```
+
+On Turbopuffer, set `TURBOPUFFER_EMBEDDING_MODEL` to one of [Turbopuffer's embedding models](https://turbopuffer.com/docs/embedding) available in your region. Laravel writes each post's text fields, joined with blank lines, to an `embedding_input` attribute that Turbopuffer embeds. Turbopuffer bills each token it embeds, so run `search:import` once to embed the posts you already have rather than on every deploy:
+
+```ini
+TURBOPUFFER_EMBEDDING_MODEL=nvidia/nemotron-3-embed-8b
+```
+
+On Meilisearch, add an embedder to the index's settings yourself, such as a Hugging Face or OpenAI embedder with a `documentTemplate` that names the post's fields, as [Meilisearch's AI-powered search guide](https://www.meilisearch.com/docs/capabilities/hybrid_search/getting_started) describes. Then set `MEILISEARCH_EMBEDDER` to the embedder's name:
+
+```ini
+MEILISEARCH_EMBEDDER=posts
+```
+
+A semantic search of a model that has neither an embedding field nor the engine's variable fails with an error that names both ways to add embeddings.
 
 <a name="keeping-the-index-in-sync"></a>
 ## Keeping the index in sync
 
 An engine that stores a copy of each searchable row needs every write to reach that copy. Laravel syncs a searchable model after each `create!`, `update!`, `delete`, and `destroy`, once the write's [transaction](database.md#transactions) commits. A write in a transaction that rolls back doesn't sync.
+
+Meilisearch applies each write in the background, so a post may take a moment to appear in its searches after the write returns. Typesense and Turbopuffer search a write as soon as it returns.
 
 A sync reads the row again through [`indexed`](#choosing-which-rows-are-searchable). If `indexed` still returns the row, its marked fields go into the index. If it doesn't, such as for a post that was unpublished or deleted, the row leaves the index.
 
@@ -602,6 +655,8 @@ impl Searchable for Post {
     }
 }
 ```
+
+If the engine fails while it syncs, such as when the search service is down, the write still succeeds, because the row is already saved. Laravel [reports](errors.md#reporting-errors) the failure instead. The report names the model and key of the row whose change the index missed, and `create!`, `update!`, `delete`, or the transaction around them returns as usual. Once the service is back, pass the rows that missed their sync to `search::sync`, or run `search:import` to send the index the whole table. With [`SEARCH_QUEUE`](#queueing-syncs) set, the write only dispatches the sync job, and a job that fails tries again up to 10 times before it lands in your failed jobs.
 
 The `database` engine searches the table itself, so its index is always up to date and it has nothing to sync. The settings in this section matter for the [search fake](#testing), which keeps an index in memory.
 
@@ -701,7 +756,7 @@ For a model with an [embedding field](#embedding-your-models), `search:import` a
 If you'd like to search with a service Laravel doesn't include, such as Algolia, implement `search::Engine` for a type of your own. An engine stores the documents Laravel sends it and answers each search with the keys of the matching rows. Laravel checks each search's filters and orders against the marks first, and then loads the models for the keys the engine returns:
 
 ```rust
-use laravel::search::{Document, Engine, Hits, Index, Search};
+use laravel::search::{Document, Engine, Hits, Index, Search, SyncedIndex};
 use serde_json::Value;
 
 pub struct Algolia {
@@ -729,8 +784,9 @@ impl Engine for Algolia {
         todo!()
     }
 
-    async fn sync_index(&self, index: &Index) -> laravel::Result<()> {
-        // Create the index and push its settings from `index.fields`...
+    async fn sync_index(&self, index: &Index) -> laravel::Result<SyncedIndex> {
+        // Create the index if it's missing, push its settings from `index.fields`, and return
+        // `SyncedIndex::Created` or `SyncedIndex::Existing`...
         todo!()
     }
 
@@ -810,7 +866,43 @@ async fn publishing_a_post_makes_it_searchable(app: Application) -> laravel::Res
 
 `assert_nothing_indexed::<Post>()` checks that the index is empty, and `documents::<Post>()` returns the fields the index holds for each row, as JSON.
 
-The fake also answers [semantic and hybrid searches](#semantic-search). It ranks the posts by the cosine similarity of the embeddings that the syncs stored, so register a test embedder whose embeddings you know, such as one that counts a few topic words in each text. A sync still stores each embedding in the table, so run these tests on PostgreSQL with pgvector or on MariaDB.
+The fake also answers [semantic and hybrid searches](#semantic-search). It ranks the posts by the cosine similarity of the embeddings that the syncs stored, so give a test an embedder whose embeddings you can predict instead of calling your embedding provider. For example, this test app's embedder counts a few topic words in each text. It replaces the embedder your application registers in `src/app.rs`, because a later `embed_with` replaces an earlier one:
+
+```rust
+use laravel::db::Vector;
+use laravel::testing::prelude::*;
+
+/// Count the words about pasta and dessert, plus 1, so that no embedding is all zeros.
+fn topics(text: &str) -> Vector {
+    let text = text.to_lowercase();
+    let count = |words: &[&str]| words.iter().filter(|word| text.contains(*word)).count() as f32;
+
+    vec![count(&["pasta", "carbonara"]), count(&["cake", "dessert"]), 1.0].into()
+}
+
+fn app_with_topics() -> Application {
+    app::testing::configure()
+        .with_services(|app| {
+            app.search().embed_with(|texts: Vec<String>| async move {
+                Ok(texts.iter().map(|text| topics(text)).collect())
+            });
+        })
+        .create()
+}
+
+#[laravel::test(app = app_with_topics)]
+async fn pasta_finds_the_carbonara_post(app: Application) -> laravel::Result<()> {
+    let _index = search::fake();
+    create!(Post { title: "How I make carbonara", body: "Guanciale and eggs." }).await?;
+
+    let posts = Post::search("pasta").semantic().get().await?;
+    assert_eq!(posts[0].title, "How I make carbonara");
+
+    Ok(())
+}
+```
+
+The test embedder returns embeddings of 3 dimensions, so mark the model's embedding field and create its column with the same number in your test database. A sync still stores each embedding in the table, so run these tests on PostgreSQL with pgvector or on MariaDB.
 
 > [!NOTE]
 > On MySQL and MariaDB, a full-text search doesn't find rows that the current transaction wrote until it commits. A test with [`refresh_database`](testing.md#refreshing-the-database) never commits, so a search there only finds a `full_text` match with `search::fake()` or on PostgreSQL.
