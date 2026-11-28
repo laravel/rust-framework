@@ -425,7 +425,7 @@ impl Typesense {
             }
         }
 
-        Ok(fuse(search, &text, &by_similarity(similar)).raw(json!({ "results": results })))
+        Ok(fuse(index, search, &text, &by_similarity(similar)).raw(json!({ "results": results })))
     }
 
     /// One page of the search with `parameters`, or `None` when the collection is missing. A
@@ -509,13 +509,18 @@ fn ids(result: &Json) -> Vec<Json> {
 
 /// The parameters of a text search: the terms, the text fields with their weights, the filters,
 /// and the orders. A key marked `#[search]` matches through its text copy, whole and without
-/// typos, so `4` doesn't find `42`.
+/// typos, so `4` doesn't find `42`, and only when the whole terms are the key, as on the
+/// `database` engine, so `3 compiler` doesn't find row 3 by its key.
 fn text_parameters(index: &Index, search: &Search) -> Result<Map<String, Json>> {
     let fields = queried(index);
-    let key = searched_key(index);
-    if fields.is_empty() && key.is_none() {
+    if fields.is_empty() && searched_key(index).is_none() {
         return Err(super::no_text_fields("Typesense", index));
     }
+    // A text key matches as text does. An index whose only text is the key still queries the key,
+    // as `query_by` can't be empty...
+    let key = searched_key(index).filter(|key| {
+        key.kind == Kind::Text || fields.is_empty() || super::searched_key_value(index, search.terms.trim()).is_some()
+    });
     let mut parameters = Map::new();
     parameters.insert("q".into(), json!(search.terms));
     let mut names: Vec<&str> = fields.iter().map(|field| field.name).collect();

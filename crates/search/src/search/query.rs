@@ -760,6 +760,7 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
                 let text = engine::database::query(base.clone(), index, &self.filters, &[], &window)?;
                 let meaning = engine::database::semantic(base, index, &self.filters, vector, *min_similarity, &window)?;
                 Prepared::Fused(Rankings {
+                    first: super::engines::searched_key_value(index, request.terms.trim()),
                     text: keys_of::<M>(&text.pluck(M::META.key).await?)?,
                     text_weight: *text_weight,
                     semantic: keys_of::<M>(&meaning.pluck(M::META.key).await?)?,
@@ -789,8 +790,9 @@ enum Prepared<M> {
 }
 
 /// A hybrid search's text and semantic keys on the `database` engine, best first, with their
-/// weights.
+/// weights, and the key that the terms are, whose row comes first.
 struct Rankings {
+    first: Option<Json>,
     text: Vec<Json>,
     text_weight: f64,
     semantic: Vec<Json>,
@@ -802,6 +804,7 @@ impl Rankings {
     fn window(&self, offset: u64, limit: Option<u64>) -> Hits {
         semantic::fuse(
             &[(&self.text, self.text_weight), (&self.semantic, self.semantic_weight)],
+            self.first.as_ref(),
             offset,
             limit,
         )

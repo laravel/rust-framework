@@ -457,7 +457,7 @@ pub(crate) mod database {
 
     use super::super::Searchable;
     use super::super::filter::Filter;
-    use super::super::index::{Index, Kind, Text};
+    use super::super::index::{Field, Index, Kind, Text};
     use super::Search;
 
     /// The query that answers `search`: `base` with the text conditions, the filters, and the
@@ -502,6 +502,22 @@ pub(crate) mod database {
             .filter(|field| field.text == Some(Text::FullText) && field.name != index.key && driver != Driver::Sqlite)
             .map(|field| column(field.name))
             .collect();
+        // A typed key matches only when the whole terms are the key, as in Laravel Scout, so
+        // `3 compiler` doesn't find row 3 by its key.
+        let (keys, fields): (Vec<&Field>, Vec<&Field>) = fields
+            .into_iter()
+            .partition(|field| field.name == index.key && field.kind != Kind::Text);
+        let key = keys
+            .first()
+            .and_then(|field| parse_key::<M>(terms, field.kind))
+            .map(|key| column(index.key).eq(key));
+        if fields.is_empty() && keys.is_empty() {
+            return Err(crate::error::fail(format!(
+                "`{}` has no column that a search matches as text; mark one with `#[search]`, \
+                 `#[search(prefix)]`, or `#[search(full_text)]`",
+                M::META.name
+            )));
+        }
         // A row matches when each word of the terms matches one of its text fields, in any order.
         let mut words = Vec::new();
         for word in terms.split_whitespace() {
@@ -510,12 +526,6 @@ pub(crate) mod database {
                 let Some(text) = field.text else {
                     continue;
                 };
-                if field.name == index.key && field.kind != Kind::Text {
-                    if let Some(key) = parse_key::<M>(word, field.kind) {
-                        matches.push(column(field.name).eq(key));
-                    }
-                    continue;
-                }
                 match text {
                     Text::FullText if driver != Driver::Sqlite => {}
                     Text::Contains | Text::FullText => matches.push(column(field.name).like_text("%", word, "%")),
@@ -525,18 +535,17 @@ pub(crate) mod database {
             if !full_text.is_empty() {
                 matches.extend(word_match(driver, &full_text, word));
             }
-            if matches.is_empty() {
-                return Err(crate::error::fail(format!(
-                    "`{}` has no column that a search matches as text; mark one with `#[search]`, \
-                     `#[search(prefix)]`, or `#[search(full_text)]`",
-                    M::META.name
-                )));
-            }
             words.push(db::any(matches));
         }
+        // With the key as its only text, a search matches only the key...
+        let text = if fields.is_empty() {
+            db::any(Vec::<Condition>::new())
+        } else {
+            db::all(words)
+        };
         let relevance = (!full_text.is_empty()).then(|| db::search(full_text, terms));
 
-        let mut query = base.filter(db::all(words));
+        let mut query = base.filter(db::any([key, Some(text)]));
         for filter in filters {
             query = query.filter(filter.clone());
         }

@@ -187,7 +187,7 @@ impl Engine for Turbopuffer {
             .map(|field| json!([field.name, "ContainsAnyToken", search.terms, { "last_as_prefix": true }]))
             .collect();
         if searched_key(index).is_some() {
-            matches.push(json!([KEY_FIELD, "ContainsAnyToken", key_words(index, &search.terms)]));
+            matches.push(json!([KEY_FIELD, "ContainsAnyToken", key_token(index, &search.terms)]));
         }
         let mut count = vec![if matches.len() == 1 {
             matches.remove(0)
@@ -349,7 +349,7 @@ impl Turbopuffer {
                 )));
             }
             let semantic = by_similarity(similar(semantic));
-            return Ok(fuse(search, &ids(text), &semantic).raw(raw));
+            return Ok(fuse(index, search, &ids(text), &semantic).raw(raw));
         }
 
         Ok(super::nearest(search, similar(&raw["rows"])).raw(raw))
@@ -369,7 +369,7 @@ impl Turbopuffer {
 }
 
 /// The BM25 ranking of `terms` in the text fields, each multiplied by its weight, and in the
-/// key's text copy, whose one token each word must equal, when the key is marked `#[search]`.
+/// key's text copy, whose one token the whole terms must equal, when the key is marked `#[search]`.
 ///
 /// Turbopuffer scores every prefix match 1.0, even a whole word, so each field adds a prefix
 /// match of the last word to the BM25 score of the whole terms rather than matching the terms
@@ -399,7 +399,7 @@ fn rank_by(index: &Index, fields: &[&Field], terms: &str) -> Json {
     if let Some(key) = searched_key(index) {
         ranks.push(weighted(
             key.weight,
-            json!([KEY_FIELD, "BM25", key_words(index, terms)]),
+            json!([KEY_FIELD, "BM25", key_token(index, terms)]),
         ));
     }
     if let [rank] = ranks.as_slice() {
@@ -409,13 +409,16 @@ fn rank_by(index: &Index, fields: &[&Field], terms: &str) -> Json {
     }
 }
 
-/// The words of `terms` as the key's pre-tokenized attribute holds them, each one whole token, so
-/// a word matches only the key it names: a UUID in lower case, as the index stores it.
-fn key_words(index: &Index, terms: &str) -> Vec<String> {
-    terms
-        .split_whitespace()
-        .map(|word| searched_key_value(index, word).map_or_else(|| word.to_owned(), |key| key_text(&key)))
-        .collect()
+/// The tokens of `terms` that the key's pre-tokenized attribute matches. An integer, UUID, or ULID
+/// key matches only when the whole terms are the key, as on the `database` engine, so the terms
+/// are one token, the key as the index stores it, such as a UUID in lower case; terms of several
+/// words are one token no key equals. A text key matches each word, as text does.
+fn key_token(index: &Index, terms: &str) -> Vec<String> {
+    let terms = terms.trim();
+    if searched_key(index).is_some_and(|key| key.kind == Kind::Text) {
+        return terms.split_whitespace().map(str::to_owned).collect();
+    }
+    vec![searched_key_value(index, terms).map_or_else(|| terms.to_owned(), |key| key_text(&key))]
 }
 
 /// The `id`s of a query's rows.

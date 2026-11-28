@@ -540,9 +540,33 @@ async fn the_fake_ranks_by_cosine_similarity(app: Application, _batches: Batches
     .await
 }
 
+/// A hybrid search whose terms are a key puts the key's row first, as a text search does, and
+/// then the semantic matches, on the `database` engine and on the fake. The key's row matches
+/// only as text, and it ties the newer, most similar row, which would otherwise come first.
+async fn a_hybrid_search_for_a_key_puts_its_row_first(app: Application, _batches: Batches) -> laravel::Result<()> {
+    app.scope(async || {
+        create_tables().await?;
+        let trip = create!(Recipe { title: "Trip to Japan" }).await?;
+        let notes = create!(Recipe { title: "Notes" }).await?;
+        let pasta = create!(Recipe { title: "Pasta" }).await?;
+        let expected = [trip.id, notes.id, pasta.id];
+        assert_eq!(Recipe::search(trip.id.to_string()).hybrid().keys().await?, expected);
+
+        let _index = search::fake();
+        for recipe in [&trip, &notes, &pasta] {
+            search::sync(recipe).await?;
+        }
+        assert_eq!(Recipe::search(trip.id.to_string()).hybrid().keys().await?, expected);
+
+        Ok(())
+    })
+    .await
+}
+
 on_vector_databases! {
     semantic_and_hybrid_searches_rank_by_meaning => "laravel_search_semantic",
     the_fake_ranks_by_cosine_similarity => "laravel_search_semantic_fake",
+    a_hybrid_search_for_a_key_puts_its_row_first => "laravel_search_semantic_key",
 }
 
 #[tokio::test]

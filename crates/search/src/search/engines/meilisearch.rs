@@ -233,10 +233,10 @@ impl Meilisearch {
         Ok(super::nearest(search, scored(index, &raw)).raw(raw))
     }
 
-    /// Run a hybrid search as one multi-search of two queries: a plain search of the terms for
-    /// the first 1,000 text matches, and the semantic search for the first 1,000 matches at least
-    /// the least similarity similar. Laravel fuses them as the `database` engine does, so the
-    /// text query doesn't embed the terms.
+    /// Run a hybrid search as one multi-search: a plain search of the terms for the first 1,000
+    /// text matches, the semantic search for the first 1,000 matches at least the least
+    /// similarity similar, and the [`keyed`] search, whose row leads the text matches. Laravel
+    /// fuses them as the `database` engine does, so the text query doesn't embed the terms.
     async fn hybrid(&self, index: &Index, search: &Search) -> Result<Hits> {
         let mut text = Map::new();
         text.insert("indexUid".into(), json!(index.name));
@@ -249,8 +249,17 @@ impl Meilisearch {
         merge(&mut text, search, "filter", and);
         let mut semantic = text.clone();
         self.semantic(index, search, &mut semantic)?;
+        let keyed = keyed(index, search, text.get("filter"))?.map(|mut query| {
+            query.insert("limit".into(), json!(1));
+            query.insert("attributesToRetrieve".into(), json!([index.key]));
+            Json::Object(query)
+        });
+        let queries: Vec<Json> = [Json::Object(text), Json::Object(semantic)]
+            .into_iter()
+            .chain(keyed)
+            .collect();
 
-        let request = client::post(self.url("/multi-search")).json(json!({ "queries": [text, semantic] }));
+        let request = client::post(self.url("/multi-search")).json(json!({ "queries": queries }));
         let Some(response) = found(self.request(request).send().await)? else {
             return Ok(missing(&["hits"]).raw(json!({ "results": [{ "hits": [] }, { "hits": [] }] })));
         };
@@ -272,8 +281,11 @@ impl Meilisearch {
         }
 
         let semantic = by_similarity(scored(index, semantic));
+        // The row with the key the terms are joins the text matches, which leave it out...
+        let mut text = keys(text);
+        text.splice(0..0, keys(&raw["results"][2]));
 
-        Ok(fuse(search, &keys(text), &semantic).raw(raw))
+        Ok(fuse(index, search, &text, &semantic).raw(raw))
     }
 
     /// Add the parameters of a semantic search to `body`: the embedder, the terms' embedding
@@ -535,39 +547,18 @@ fn and(laravel: Json, option: Json) -> Json {
     }
 }
 
-/// A federated `/multi-search` of `body`'s text search and a search of the row whose key the
-/// terms name, when the key is marked `#[search]` and the terms are one key. Meilisearch splits a
-/// UUID into words at its hyphens, so the key isn't a searchable attribute, and the row matches
-/// by key equality instead, as on the `database` engine. Meilisearch merges the two answers,
-/// listing the row once, and pages them as one.
+/// A federated `/multi-search` of `body`'s text search and the [`keyed`] search, when the terms
+/// are a key. Meilisearch merges the two answers, listing the row once, and pages them as one.
 fn key_query(index: &Index, search: &Search, body: &mut Map<String, Json>) -> Result<Option<Json>> {
-    let terms = search.terms.trim();
-    if terms.contains(char::is_whitespace) {
-        return Ok(None);
-    }
-    let Some(key) = searched_key_value(index, terms) else {
+    let Some(mut keyed) = keyed(index, search, body.get("filter"))? else {
         return Ok(None);
     };
-    let equal = Json::String(expression(
-        index,
-        &Filter::Compare(index.key.to_owned(), Operator::Eq, key),
-    )?);
     let mut federation = Map::new();
     for paging in ["page", "hitsPerPage", "offset", "limit"] {
         if let Some(value) = body.remove(paging) {
             federation.insert(paging.into(), value);
         }
     }
-    let mut keyed = Map::new();
-    keyed.insert("indexUid".into(), json!(index.name));
-    keyed.insert("q".into(), json!(""));
-    keyed.insert(
-        "filter".into(),
-        match body.get("filter") {
-            Some(filter) => and(filter.clone(), equal),
-            None => equal,
-        },
-    );
     for shared in ["sort", "attributesToRetrieve"] {
         if let Some(value) = body.get(shared) {
             keyed.insert(shared.into(), value.clone());
@@ -578,6 +569,32 @@ fn key_query(index: &Index, search: &Search, body: &mut Map<String, Json>) -> Re
     body.insert("indexUid".into(), json!(index.name));
 
     Ok(Some(json!({ "federation": federation, "queries": [body, keyed] })))
+}
+
+/// A search of the row whose key the terms are, under `filter`, when the key is marked
+/// `#[search]` and the whole terms are one key, as on the `database` engine. Meilisearch splits a
+/// UUID into words at its hyphens, so the key isn't a searchable attribute, and the row matches
+/// by key equality instead.
+fn keyed(index: &Index, search: &Search, filter: Option<&Json>) -> Result<Option<Map<String, Json>>> {
+    let Some(key) = searched_key_value(index, search.terms.trim()) else {
+        return Ok(None);
+    };
+    let equal = Json::String(expression(
+        index,
+        &Filter::Compare(index.key.to_owned(), Operator::Eq, key),
+    )?);
+    let mut query = Map::new();
+    query.insert("indexUid".into(), json!(index.name));
+    query.insert("q".into(), json!(""));
+    query.insert(
+        "filter".into(),
+        match filter {
+            Some(filter) => and(filter.clone(), equal),
+            None => equal,
+        },
+    );
+
+    Ok(Some(query))
 }
 
 /// A value in a filter expression. Text is quoted, with `"` and `\` escaped.

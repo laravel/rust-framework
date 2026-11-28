@@ -225,6 +225,7 @@ impl Engine for Recording {
                 let meaning = similar(index, &documents, vector, *min_similarity);
                 return Ok(fuse(
                     &[(&text, *text_weight), (&meaning, *semantic_weight)],
+                    super::engines::searched_key_value(index, search.terms.trim()).as_ref(),
                     search.offset,
                     search.limit,
                 ));

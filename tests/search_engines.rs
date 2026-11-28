@@ -20,7 +20,7 @@ use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 
 use crate::search::Author;
-use crate::search_semantic::Memo;
+use crate::search_semantic::{Memo, Recipe};
 
 #[model(searchable)]
 pub struct Article {
@@ -765,6 +765,58 @@ async fn meilisearch_matches_a_searched_key_whole() {
             path(&sent[1]),
             "POST /indexes/tickets/search",
             "other terms search as text"
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+}
+
+/// A hybrid search whose terms are a key finds the key's row, which the index doesn't search, with
+/// a third query, and puts it first, then the semantic matches. Other terms search as text alone,
+/// even when one of their words is a key.
+#[tokio::test]
+async fn meilisearch_puts_a_searched_keys_row_first_in_a_hybrid_search() {
+    let directory = crate::support::TempDir::new("search-meilisearch-hybrid-key");
+    let engine = EngineConfig::Meilisearch(MeilisearchEngine {
+        host: "http://meili.test".into(),
+        key: Some("secret".into()),
+        embedder: Some(MeilisearchEmbedder::Named("reviews-embedder".into())),
+    });
+    let app = app(&directory, engine).await;
+    app.scope(async || {
+        // Review 3 ties review 4 at 1/61, and the newer key would win the tie...
+        let http = client::fake()
+            .with(
+                "*/multi-search",
+                json!({ "results": [
+                    { "hits": [] },
+                    { "hits": [{ "id": 4, "_rankingScore": 0.9 }] },
+                    { "hits": [{ "id": 3 }] },
+                ] }),
+            )
+            .with("*/search", json!({ "hits": [], "totalHits": 0 }))
+            .prevent_stray_requests();
+
+        assert_eq!(Review::search("3").hybrid().keys().await?, [3, 4]);
+        let sent = http.sent();
+        let queries = sent[0].json::<Value>()?["queries"].clone();
+        assert_eq!(
+            queries[2],
+            json!({
+                "indexUid": "reviews",
+                "q": "",
+                "filter": "id = 3",
+                "limit": 1,
+                "attributesToRetrieve": ["id"],
+            })
+        );
+
+        Review::search("3 pasta").keys().await?;
+        assert_eq!(
+            path(&http.sent()[1]),
+            "POST /indexes/reviews/search",
+            "a key among other words searches as text"
         );
         Ok::<_, laravel::Error>(())
     })
@@ -2843,7 +2895,7 @@ mod live {
             ..SearchConfig::default()
         };
         let app = app_on(connection, search).await;
-        cleaning(&app, &["Memo"], async {
+        cleaning(&app, &["Memo", "Recipe"], async {
             app.command("search:index Memo").await.assert_successful();
             crate::search_semantic::seed_memos().await?;
 
@@ -2890,6 +2942,18 @@ mod live {
                 ]),
                 async || memo_titles(pasta().semantic()).await,
             )
+            .await?;
+
+            // A hybrid search for a recipe's key puts the recipe first, then the semantic
+            // matches: the key embeds as `[0, 0, 0, 1]`, so the notes are 1 similar, the pasta
+            // 0.71, and the trip itself 0.45, below the cutoff.
+            app.command("search:index Recipe").await.assert_successful();
+            let trip = create!(Recipe { title: "Trip to Japan" }).await?;
+            let notes = create!(Recipe { title: "Notes" }).await?;
+            let pasta = create!(Recipe { title: "Pasta" }).await?;
+            eventually(vec![trip.id, notes.id, pasta.id], async || {
+                Recipe::search(trip.id.to_string()).hybrid().keys().await
+            })
             .await?;
             Ok(())
         })
@@ -3007,6 +3071,7 @@ mod live {
     async fn turbopuffer_searches_by_meaning() {
         let prefix = prefix();
         let _logged = Deleted::created(format!("{prefix}memos"));
+        let _recipes = Deleted::created(format!("{prefix}recipes"));
         search_memos_by_meaning(turbopuffer_engine(None), "search_live_turbopuffer_meaning", &prefix).await;
     }
 

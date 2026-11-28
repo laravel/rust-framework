@@ -67,7 +67,8 @@ const fn meaning(search: &Search) -> Option<(Option<&Vector>, f64)> {
 }
 
 /// Fuse a hybrid search's `text` and `semantic` keys, best first, and return its window of them.
-fn fuse(search: &Search, text: &[Json], semantic: &[Json]) -> Hits {
+/// The row whose key the terms are comes first when the text matches hold it.
+fn fuse(index: &Index, search: &Search, text: &[Json], semantic: &[Json]) -> Hits {
     let (text_weight, semantic_weight) = match &search.ranking {
         Ranking::Hybrid {
             text_weight,
@@ -79,6 +80,7 @@ fn fuse(search: &Search, text: &[Json], semantic: &[Json]) -> Hits {
 
     super::semantic::fuse(
         &[(text, text_weight), (semantic, semantic_weight)],
+        searched_key_value(index, search.terms.trim()).as_ref(),
         search.offset,
         search.limit,
     )
@@ -136,7 +138,7 @@ fn searched_key(index: &Index) -> Option<&Field> {
 /// word is the digits of an integer key or the text of a UUID or ULID key, in any case. A search
 /// matches that key whole, as the `database` engine does, so part of a key or a close key never
 /// matches it.
-fn searched_key_value(index: &Index, word: &str) -> Option<Json> {
+pub(super) fn searched_key_value(index: &Index, word: &str) -> Option<Json> {
     let field = searched_key(index)?;
     match field.kind {
         Kind::Integer if !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit()) => {
