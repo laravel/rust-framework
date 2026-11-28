@@ -105,6 +105,9 @@ macro_rules! bind_value {
             Value::Json(value) => $query.$method($($sql,)? value.map(sqlx::types::Json)),
             Value::Uuid(value) => bind_uuid!($query, $method, value, $driver $(, $sql)?),
             Value::Ulid(value) => $query.$method($($sql,)? value.map(|value| value.to_string())),
+            // A query builder writes vectors with each database's vector syntax, so only raw SQL
+            // binds one, as the text both databases read.
+            Value::Vector(value) => $query.$method($($sql,)? value.map(|value| crate::db::builder::vector_text(&value))),
         }
     }};
 }

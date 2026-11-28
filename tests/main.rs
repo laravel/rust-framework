@@ -139,6 +139,8 @@ mod schema_dump;
 mod search;
 #[cfg(all(feature = "search", feature = "database-sqlite"))]
 mod search_engines;
+#[cfg(all(feature = "search", feature = "database-sqlite"))]
+mod search_semantic;
 #[cfg(feature = "database-sqlite")]
 mod seeders;
 mod server;

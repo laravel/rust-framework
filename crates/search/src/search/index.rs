@@ -5,7 +5,7 @@ use serde_json::{Map, Number, Value as Json};
 use super::Searchable;
 use super::config::Search as Settings;
 use crate::Result;
-use crate::db::Value;
+use crate::db::{Value, Vector};
 use crate::model::Model;
 
 /// A searchable model's index: its name, its key, and its marked fields, which every engine reads
@@ -38,6 +38,16 @@ impl Index {
     #[must_use]
     pub fn field(&self, name: &str) -> Option<&Field> {
         self.fields.iter().find(|field| field.name == name)
+    }
+
+    /// The field marked `#[search(embedding, dimensions = N)]`, which holds each row's embedding,
+    /// and its dimensions.
+    #[must_use]
+    pub fn embedding(&self) -> Option<(&Field, u32)> {
+        self.fields.iter().find_map(|field| match field.kind {
+            Kind::Vector { dimensions } => Some((field, dimensions)),
+            _ => None,
+        })
     }
 }
 
@@ -88,6 +98,12 @@ pub enum Kind {
     Date,
     /// A `Uuid` or `Ulid`, stored as text.
     Id,
+    /// An `Option<db::Vector>` marked `#[search(embedding, dimensions = N)]`, the row's embedding,
+    /// stored as an array of numbers.
+    Vector {
+        /// How many numbers each embedding has.
+        dimensions: u32,
+    },
 }
 
 /// A document's field values by name, which the macros build.
@@ -163,6 +179,48 @@ impl<T: __FieldType> __FieldType for Option<T> {
     fn __json(&self) -> Json {
         self.as_ref().map_or(Json::Null, T::__json)
     }
+}
+
+/// The type of a field marked `#[search(embedding, dimensions = N)]`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`#[search(embedding)]` stores the row's embedding, and `{Self}` isn't an `Option<db::Vector>`",
+    label = "a field marked `#[search(embedding, dimensions = N)]`",
+    note = "mark an `Option<db::Vector>` field, which is `None` until the row is embedded"
+)]
+pub trait __Embedding {
+    /// The embedding as the index stores it: an array of numbers, or `null`.
+    fn __json(&self) -> Json;
+}
+
+impl __Embedding for Option<Vector> {
+    fn __json(&self) -> Json {
+        self.as_deref().map_or(Json::Null, vector_json)
+    }
+}
+
+/// An embedding as an array of JSON numbers.
+pub(crate) fn vector_json(vector: &[f32]) -> Json {
+    Json::Array(
+        vector
+            .iter()
+            .map(|number| Number::from_f64(f64::from(*number)).map_or(Json::Null, Json::Number))
+            .collect(),
+    )
+}
+
+/// The embedding that a document holds, or `None` when it holds `null`.
+pub(crate) fn json_vector(json: &Json) -> Option<Vector> {
+    let Json::Array(numbers) = json else {
+        return None;
+    };
+    #[expect(clippy::cast_possible_truncation, reason = "the index stores each `f32` as an `f64`")]
+    let vector: Vec<f32> = numbers
+        .iter()
+        .map(|number| number.as_f64().unwrap_or_default() as f32)
+        .collect();
+
+    Some(vector.into())
 }
 
 /// A type that `#[search]`, `#[search(prefix)]`, and `#[search(full_text)]` match as text.

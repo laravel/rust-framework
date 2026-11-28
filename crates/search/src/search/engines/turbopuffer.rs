@@ -6,7 +6,7 @@
 
 use serde_json::{Map, Value as Json, json};
 
-use super::{found, merge, segment, successful, text_fields, window};
+use super::{found, merge, segment, stored_fields, successful, text_fields, text_only, window};
 use crate::Result;
 use crate::http::client::{self, PendingRequest};
 use crate::search::config::TurbopufferEngine as Settings;
@@ -78,7 +78,7 @@ impl Engine for Turbopuffer {
         let rows: Vec<Json> = documents
             .iter()
             .map(|document| {
-                let mut row = document.fields.clone();
+                let mut row = stored_fields(index, document);
                 row.insert("id".to_owned(), document.key.clone());
                 Json::Object(row)
             })
@@ -99,6 +99,7 @@ impl Engine for Turbopuffer {
     }
 
     async fn search(&self, index: &Index, search: &Search) -> Result<Hits> {
+        text_only("Turbopuffer", index, search)?;
         if !search.sort.is_empty() {
             return Err(crate::error::fail(format!(
                 "Turbopuffer can't order a search of `{}`: it ranks a search by its text's BM25 score or by one \
@@ -222,6 +223,8 @@ fn schema(index: &Index) -> Json {
             Kind::Integer | Kind::Timestamp | Kind::Date => "int",
             Kind::Float => "float",
             Kind::Bool => "bool",
+            // The engine doesn't store embeddings yet.
+            Kind::Vector { .. } => continue,
         };
         let value = if field.text.is_some() && field.kind == Kind::Text {
             let mut text = json!({ "type": "string", "full_text_search": true });

@@ -9,7 +9,6 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::time::Duration;
 
-use futures_util::TryStreamExt as _;
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
@@ -19,11 +18,13 @@ use super::config::Search as Settings;
 use std::sync::Arc;
 
 use super::engine::{self, ErasedEngine};
-use super::index::{Document, Index, key_json};
+use super::index::{Document, Index, Kind, key_json, vector_json};
+use super::semantic;
 use crate::Result;
-use crate::db::Builder;
+use crate::db::{Builder, Values, Vector, col};
+use crate::error::ErrorContext as _;
 use crate::event::{Dispatcher, Event};
-use crate::model::{Created, Deleted, KeySource, Model, ModelKey as _, Updated};
+use crate::model::{Created, Deleted, Model, Updated};
 use crate::queue::{Attempt, Job, JobOptions};
 use crate::time::ExactDuration;
 
@@ -63,7 +64,9 @@ fn muted() -> bool {
 /// finds, and removes the others. With `SEARCH_QUEUE=true`, it dispatches a job for each 500
 /// rows instead.
 ///
-/// On the `database` engine the index is the table, so there's nothing to sync.
+/// On the `database` engine the index is the table, so there's nothing to sync, except a model's
+/// embeddings: a model with a field marked `#[search(embedding, dimensions = N)]` embeds the rows
+/// on every engine.
 ///
 /// ```no_run
 /// # use laravel::model::{model, BelongsTo};
@@ -84,19 +87,21 @@ fn muted() -> bool {
 /// Fails when the query fails, when the engine fails, or when a job can't be dispatched.
 pub async fn sync<M: Searchable>(rows: impl IntoSync<M>) -> Result<()> {
     let keys = rows.__keys().await?;
-    let Some(target) = engine::current().await? else {
+    let target = engine::current().await?;
+    if target.is_none() && !embeds::<M>() {
         return Ok(());
-    };
+    }
     let queued = Settings::current().queue;
     for chunk in keys.chunks(CHUNK) {
         if queued {
             crate::queue::dispatch(SyncChunk {
                 index: M::__INDEX.to_owned(),
                 keys: chunk.to_vec(),
+                keep_embeddings: false,
             })
             .await?;
         } else {
-            write::<M>(&target, chunk.to_vec()).await?;
+            write::<M>(target.as_ref(), chunk.to_vec(), false).await?;
         }
     }
 
@@ -168,8 +173,8 @@ pub struct __Registration {
     model: fn() -> &'static str,
     listen: fn(&mut Dispatcher),
     sync_row: fn(Json, Wait) -> BoxFuture<'static, Result<bool>>,
-    sync_chunk: fn(Vec<Json>) -> BoxFuture<'static, Result<()>>,
-    import: fn(bool) -> BoxFuture<'static, Result<Option<u64>>>,
+    sync_chunk: fn(Vec<Json>, bool) -> BoxFuture<'static, Result<()>>,
+    import: fn(bool) -> BoxFuture<'static, Result<Imported>>,
     flush: fn() -> BoxFuture<'static, Result<bool>>,
     index_of: fn() -> Index,
 }
@@ -213,9 +218,9 @@ impl __Registration {
         (self.model)()
     }
 
-    /// Index every row that `indexed` returns, after flushing the index when `fresh`. Returns how
-    /// many rows it indexed, or `None` when the engine has no index to fill.
-    pub(crate) fn import(&self, fresh: bool) -> BoxFuture<'static, Result<Option<u64>>> {
+    /// Index every row that `indexed` returns, after flushing the index when `fresh`, and embed
+    /// the rows without an embedding.
+    pub(crate) fn import(&self, fresh: bool) -> BoxFuture<'static, Result<Imported>> {
         (self.import)(fresh)
     }
 
@@ -272,7 +277,8 @@ async fn created<M: Searchable>(event: Event<Created<M>>) -> Result<()> {
 }
 
 async fn updated<M: Searchable>(event: Event<Updated<M>>) -> Result<()> {
-    if !M::needs_reindex(&event.changes) {
+    let custom_embedding = embeds::<M>() && event.model.embedding_input().is_some();
+    if !custom_embedding && !M::needs_reindex(&event.changes) {
         return Ok(());
     }
     changed::<M>(&event.model).await
@@ -284,7 +290,7 @@ async fn deleted<M: Searchable>(event: Event<Deleted<M>>) -> Result<()> {
 
 /// Sync one written row: inline under its lock, or from a job debounced by its index and key.
 async fn changed<M: Searchable>(model: &M) -> Result<()> {
-    if muted() || engine::current().await?.is_none() {
+    if muted() || (engine::current().await?.is_none() && !embeds::<M>()) {
         return Ok(());
     }
     let key = key_json::<M>(M::META.key.get(model))?;
@@ -313,11 +319,12 @@ enum Wait {
 /// one. Returns `false` when the lock is held and `wait` is `Skip`.
 fn sync_row<M: Searchable>(key: Json, wait: Wait) -> BoxFuture<'static, Result<bool>> {
     Box::pin(async move {
-        let Some(target) = engine::current().await? else {
+        let target = engine::current().await?;
+        if target.is_none() && !embeds::<M>() {
             return Ok(true);
-        };
+        }
         let lock = crate::cache::lock(&format!("laravel:search:{}:{key}", Index::of::<M>().name), LOCK_TTL)?;
-        let write = || write::<M>(&target, vec![key]);
+        let write = || write::<M>(target.as_ref(), vec![key], false);
         match wait {
             Wait::Block => lock.block(Duration::from_secs(10)).get(write).await.map(|()| true),
             Wait::Skip => Ok(lock.get(write).await?.is_some()),
@@ -325,17 +332,31 @@ fn sync_row<M: Searchable>(key: Json, wait: Wait) -> BoxFuture<'static, Result<b
     })
 }
 
-fn sync_chunk<M: Searchable>(keys: Vec<Json>) -> BoxFuture<'static, Result<()>> {
+fn sync_chunk<M: Searchable>(keys: Vec<Json>, keep_embeddings: bool) -> BoxFuture<'static, Result<()>> {
     Box::pin(async move {
-        match engine::current().await? {
-            Some(target) => write::<M>(&target, keys).await,
-            None => Ok(()),
+        let target = engine::current().await?;
+        if target.is_none() && !embeds::<M>() {
+            return Ok(());
         }
+        write::<M>(target.as_ref(), keys, keep_embeddings).await
     })
 }
 
-/// Read `keys` through `indexed`, upsert the rows it returns, and delete the keys it doesn't.
-async fn write<M: Searchable>(target: &Arc<dyn ErasedEngine>, keys: Vec<Json>) -> Result<()> {
+/// Whether `M` has a field marked `#[search(embedding, dimensions = N)]`, whose rows a sync embeds
+/// on every engine.
+fn embeds<M: Searchable>() -> bool {
+    M::__FIELDS
+        .iter()
+        .any(|field| matches!(field.kind, Kind::Vector { .. }))
+}
+
+/// Read `keys` through `indexed`, embed and upsert the rows it returns, and delete the keys it
+/// doesn't. `target` is `None` on the `database` engine, which only embeds.
+async fn write<M: Searchable>(
+    target: Option<&Arc<dyn ErasedEngine>>,
+    keys: Vec<Json>,
+    keep_embeddings: bool,
+) -> Result<()> {
     let typed = keys
         .iter()
         .map(|key| Ok(serde_json::from_value::<M::Key>(key.clone())?))
@@ -344,43 +365,171 @@ async fn write<M: Searchable>(target: &Arc<dyn ErasedEngine>, keys: Vec<Json>) -
         .use_write_connection()
         .find_many(typed)
         .await?;
-    let documents = models.iter().map(Document::of).collect::<Result<Vec<_>>>()?;
-    let found: HashSet<String> = documents.iter().map(|document| document.key.to_string()).collect();
+    let found = models
+        .iter()
+        .map(|model| Ok(key_json::<M>(M::META.key.get(model))?.to_string()))
+        .collect::<Result<HashSet<String>>>()?;
     let missing: Vec<Json> = keys
         .into_iter()
         .filter(|key| !found.contains(&key.to_string()))
         .collect();
 
     let index = Index::of::<M>();
-    if !documents.is_empty() {
-        target.upsert(&index, &documents).await?;
-    }
-    if !missing.is_empty() {
+    index_rows(target, &index, &models, keep_embeddings).await?;
+    if let Some(target) = target
+        && !missing.is_empty()
+    {
         target.delete(&index, &missing).await?;
     }
 
     Ok(())
 }
 
-fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Option<u64>>> {
-    Box::pin(async move {
-        let Some(target) = engine::current().await? else {
-            return Ok(None);
-        };
-        let index = Index::of::<M>();
-        if fresh {
-            target.flush(&index).await?;
+/// Embed `models` and upsert their documents, returning how many rows it embedded. With
+/// `keep_embeddings`, embed only the rows without an embedding, and send the others' stored
+/// embeddings.
+async fn index_rows<M: Searchable>(
+    target: Option<&Arc<dyn ErasedEngine>>,
+    index: &Index,
+    models: &[M],
+    keep_embeddings: bool,
+) -> Result<u64> {
+    let mut documents = models.iter().map(Document::of).collect::<Result<Vec<_>>>()?;
+    let embedded = embed_rows(index, models, &mut documents, keep_embeddings).await?;
+    if let Some(target) = target
+        && !documents.is_empty()
+    {
+        target.upsert(index, &documents).await?;
+    }
+
+    Ok(embedded)
+}
+
+/// Embed each row's [`embedding_input`](Searchable::embedding_input), store the embedding in the
+/// row's embedding column with a query, which dispatches no model events, and put it in the row's
+/// document, returning how many rows it embedded. A row with blank text gets no embedding. With
+/// `keep_embeddings`, embed only the rows without one.
+async fn embed_rows<M: Searchable>(
+    index: &Index,
+    models: &[M],
+    documents: &mut [Document],
+    keep_embeddings: bool,
+) -> Result<u64> {
+    let Some((field, _)) = index.embedding() else {
+        return Ok(0);
+    };
+    let mut texts = Vec::new();
+    let mut embedded = Vec::new();
+    for (position, (model, document)) in models.iter().zip(documents.iter_mut()).enumerate() {
+        let stored = document.fields.get(field.name).is_some_and(|value| !value.is_null());
+        if keep_embeddings && stored {
+            continue;
         }
-        let query = M::indexed(crate::model::__query::<M>());
-        let mut chunks = if matches!(M::Key::source(), KeySource::Database) {
-            query.chunk_by_id(CHUNK as u64)
-        } else {
-            query.order_by(M::META.key.expr().asc()).chunk(CHUNK as u64)
-        };
+        let text = model.embedding_input().unwrap_or_else(|| text_of(index, document));
+        if text.trim().is_empty() {
+            if stored {
+                store(model, field.name, None).await?;
+                document.fields.insert(field.name.to_owned(), Json::Null);
+            }
+            continue;
+        }
+        texts.push(text);
+        embedded.push(position);
+    }
+    if texts.is_empty() {
+        return Ok(0);
+    }
+
+    let count = texts.len() as u64;
+    let vectors = semantic::embed(index, M::META.name, "sync", texts).await?;
+    for (position, vector) in embedded.into_iter().zip(vectors) {
+        documents[position]
+            .fields
+            .insert(field.name.to_owned(), vector_json(&vector));
+        store(&models[position], field.name, Some(vector)).await?;
+    }
+
+    Ok(count)
+}
+
+/// The document's text fields that hold text, joined with blank lines, skipping blank ones.
+fn text_of(index: &Index, document: &Document) -> String {
+    index
+        .fields
+        .iter()
+        .filter(|field| field.text.is_some())
+        .filter_map(|field| match document.get(index.key, field.name) {
+            Some(Json::String(text)) if !text.trim().is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Write `vector`, or NULL, to `model`'s `column` with a query on the model's connection, which
+/// dispatches no model events and leaves `updated_at` alone.
+async fn store<M: Searchable>(model: &M, column: &str, vector: Option<Vector>) -> Result<()> {
+    let key = M::META.key.get(model);
+    let mut table = crate::db::table(M::META.table);
+    if let Some(connection) = M::META.connection {
+        table = table.connection(connection);
+    }
+    table
+        .filter(col(M::META.key.name()).eq(key.clone()))
+        .update(Values::new().set(column, vector))
+        .await
+        .with_context(|| format!("storing the embedding of `{}` {key}", M::META.name))?;
+
+    Ok(())
+}
+
+/// What `search:import` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Imported {
+    /// The `database` engine searches the table, and the model has no embeddings to fill.
+    Nothing,
+    /// The rows went to the index, or to the queue when `queued`.
+    Indexed { rows: u64, queued: bool },
+    /// On the `database` engine, the rows without an embedding that were embedded, or the rows
+    /// without one that were queued for it. A row with blank text stays without one, so it's
+    /// queued again but not embedded.
+    Embedded { rows: u64, queued: bool },
+}
+
+fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Imported>> {
+    Box::pin(async move {
+        let target = engine::current().await?;
+        let index = Index::of::<M>();
+        let mut query = M::indexed(crate::model::__query::<M>());
+        match (&target, index.embedding()) {
+            (None, None) => return Ok(Imported::Nothing),
+            // The table is the index, so only the rows without an embedding need one...
+            (None, Some((field, _))) => {
+                query = query.filter(col(format!("{}.{}", M::META.table, field.name)).is_null());
+            }
+            (Some(target), _) if fresh => target.flush(&index).await?,
+            (Some(_), _) => {}
+        }
         let queued = Settings::current().queue;
-        let mut imported = 0;
-        while let Some(models) = chunks.try_next().await? {
-            imported += models.len() as u64;
+        let (mut rows, mut embedded) = (0, 0);
+        let mut after: Option<M::Key> = None;
+        // Read by key rather than by offset, because embedding a row takes it out of the query
+        // above...
+        loop {
+            let mut page = query.clone();
+            if let Some(last) = after.take() {
+                page = page.filter(M::META.key.expr().gt(last));
+            }
+            let models = page
+                .order_by(M::META.key.expr().asc())
+                .limit(CHUNK as u64)
+                .get()
+                .await?;
+            let Some(last) = models.last() else {
+                break;
+            };
+            after = Some(M::META.key.get(last).clone());
+            rows += models.len() as u64;
             if queued {
                 let keys = models
                     .iter()
@@ -389,15 +538,25 @@ fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Option<u64>>>
                 crate::queue::dispatch(SyncChunk {
                     index: M::__INDEX.to_owned(),
                     keys,
+                    keep_embeddings: true,
                 })
                 .await?;
             } else {
-                let documents = models.iter().map(Document::of).collect::<Result<Vec<_>>>()?;
-                target.upsert(&index, &documents).await?;
+                embedded += index_rows(target.as_ref(), &index, &models, true).await?;
+            }
+            if models.len() < CHUNK {
+                break;
             }
         }
 
-        Ok(Some(imported))
+        Ok(if target.is_none() {
+            Imported::Embedded {
+                rows: if queued { rows } else { embedded },
+                queued,
+            }
+        } else {
+            Imported::Indexed { rows, queued }
+        })
     })
 }
 
@@ -459,6 +618,9 @@ inventory::submit! { crate::queue::__Registration::new::<SyncRow>() }
 struct SyncChunk {
     index: String,
     keys: Vec<Json>,
+    /// Embed only the rows without an embedding, as `search:import` does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    keep_embeddings: bool,
 }
 
 crate::queue::__queueable::serde_queueable!(SyncChunk);
@@ -471,7 +633,7 @@ impl Job for SyncChunk {
     }
 
     async fn handle(self, _attempt: &Attempt) -> Result<()> {
-        (__Registration::find(&self.index)?.sync_chunk)(self.keys).await
+        (__Registration::find(&self.index)?.sync_chunk)(self.keys, self.keep_embeddings).await
     }
 }
 

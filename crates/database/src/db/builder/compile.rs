@@ -638,6 +638,8 @@ impl Compiler<'_> {
         match &expr.0 {
             ExprKind::Column(column) => self.column_name(column),
             ExprKind::Json(path) => self.json_read(path, false)?,
+            ExprKind::Value(Value::Vector(Some(embedding))) => self.vector(embedding)?,
+            ExprKind::Value(Value::Vector(None)) => self.sql.push_str("NULL"),
             ExprKind::Value(value) => self.bind(value.clone()),
             // MySQL names the incoming row with the alias the insert gives it, and MariaDB has no row alias...
             ExprKind::Excluded(column) => match self.driver {
@@ -1108,15 +1110,7 @@ impl Compiler<'_> {
 
     /// pgvector reads a vector from text such as `[0.1,0.2]`, and so does MariaDB's `vec_fromtext`.
     fn vector(&mut self, embedding: &[f32]) -> Result<()> {
-        let mut text = String::with_capacity(embedding.len() * 10 + 2);
-        text.push('[');
-        for (index, component) in embedding.iter().enumerate() {
-            if index > 0 {
-                text.push(',');
-            }
-            let _ = write!(text, "{component}");
-        }
-        text.push(']');
+        let text = vector_text(embedding);
         match self.driver {
             Driver::Postgres => {
                 self.bind(Value::Text(Some(text.into())));
@@ -1655,4 +1649,18 @@ fn different_columns(index: usize) -> crate::Error {
         "row {} of the insert has different columns than row 1",
         index + 1
     ))
+}
+
+/// A vector as the text pgvector and MariaDB's `vec_fromtext` read, such as `[0.1,0.2]`.
+pub(crate) fn vector_text(embedding: &[f32]) -> String {
+    let mut text = String::with_capacity(embedding.len() * 10 + 2);
+    text.push('[');
+    for (index, component) in embedding.iter().enumerate() {
+        if index > 0 {
+            text.push(',');
+        }
+        let _ = write!(text, "{component}");
+    }
+    text.push(']');
+    text
 }

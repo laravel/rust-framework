@@ -870,18 +870,30 @@ mod live {
     }
 
     #[tokio::test]
-    #[ignore = "requires TURBOPUFFER_API_KEY for a Turbopuffer account in gcp-us-central1"]
+    #[ignore = "requires LARAVEL_TEST_TURBOPUFFER_KEY for a Turbopuffer account in gcp-us-central1; run with --nocapture to log the namespace"]
     async fn turbopuffer() {
         let directory = crate::support::TempDir::new("search-live-turbopuffer");
         let engine = EngineConfig::Turbopuffer(TurbopufferEngine {
-            api_key: Some(var("TURBOPUFFER_API_KEY")),
+            api_key: Some(var("LARAVEL_TEST_TURBOPUFFER_KEY")),
             region: "gcp-us-central1".into(),
             base_url: None,
         });
         let prefix = prefix();
-        // The one namespace this run creates and deletes.
-        eprintln!("turbopuffer namespace: {prefix}articles");
+        // The one namespace this run creates and deletes, logged so every run can be audited.
+        let namespace = format!("{prefix}articles");
+        eprintln!("turbopuffer namespace created: {namespace}");
         let app = live_app(&directory, engine, &prefix).await;
+        // `with_cleanup` deletes the namespace before it rethrows a failure, and the guard logs it
+        // after either.
+        let _logged = Deleted(namespace);
         with_cleanup(&app, async { exercise(&app, false).await }).await;
+    }
+
+    struct Deleted(String);
+
+    impl Drop for Deleted {
+        fn drop(&mut self) {
+            eprintln!("turbopuffer namespace deleted: {}", self.0);
+        }
     }
 }

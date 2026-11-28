@@ -15,7 +15,7 @@ use std::sync::Arc;
 use super::AnyConnection;
 
 pub use self::compile::Sql;
-pub(crate) use self::compile::{Fragment, Parameters, render, search_language, sql_name};
+pub(crate) use self::compile::{Fragment, Parameters, render, search_language, sql_name, vector_text};
 pub use self::execute::{IntoRows, IntoUpdates, MultipleRecordsFound, RecordNotFound};
 pub use self::expr::{
     Condition, Direction, Expr, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoSelections, Order,

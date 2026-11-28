@@ -84,7 +84,8 @@ pub fn vector(embedding: &[f32]) -> Expr {
 /// }
 /// # Ok(()) }
 /// ```
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct Vector(Vec<f32>);
 
 impl From<Vec<f32>> for Vector {
@@ -110,31 +111,6 @@ impl std::ops::Deref for Vector {
 impl From<Vector> for Expr {
     fn from(vector: Vector) -> Self {
         Self(ExprKind::Vector(vector.0.into()))
-    }
-}
-
-impl IntoExpr for Vector {
-    fn into_expr(self) -> Expr {
-        self.into()
-    }
-}
-
-impl IntoExpr for &Vector {
-    fn into_expr(self) -> Expr {
-        vector(self)
-    }
-}
-
-/// `None` writes SQL `null`, so an optional vector writes either the vector or NULL.
-impl IntoExpr for Option<Vector> {
-    fn into_expr(self) -> Expr {
-        self.map(Expr::from).into_expr()
-    }
-}
-
-impl IntoExpr for &Option<Vector> {
-    fn into_expr(self) -> Expr {
-        self.as_ref().map(IntoExpr::into_expr).into_expr()
     }
 }
 

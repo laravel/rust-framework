@@ -9,9 +9,10 @@ use serde_json::Value as Json;
 
 use super::Searchable;
 use super::config::Search as Settings;
-use super::engine::{Engine, Hits, Search};
+use super::engine::{Engine, Hits, Ranking, Search};
 use super::filter::{Filter, Operator};
-use super::index::{Document, Index, Kind, Text, key_json};
+use super::index::{Document, Index, Kind, Text, json_vector, key_json};
+use super::semantic::{FUSED, cosine, fuse};
 use crate::Result;
 use crate::context::{Context, Internals as _};
 use crate::testing::fake_stack::{FakeGuard, FakeStack};
@@ -184,15 +185,15 @@ impl Engine for Recording {
         Ok(())
     }
 
-    /// The documents that match `search`, in its order, with the newest keys first otherwise.
+    /// The documents that match `search`, in its order, with the newest keys first otherwise. A
+    /// semantic search ranks the documents by their embedding's cosine similarity to the terms',
+    /// and a hybrid search fuses that ranking with the text ranking.
     async fn search(&self, index: &Index, search: &Search) -> Result<Hits> {
-        let terms = search.terms.trim().to_lowercase();
         let indexes = self.lock();
-        let mut found: Vec<&Document> = indexes
+        let documents: Vec<&Document> = indexes
             .get(&index.name)
             .into_iter()
             .flat_map(BTreeMap::values)
-            .filter(|document| matches_terms(index, document, &terms))
             .filter(|document| {
                 search
                     .filter
@@ -200,32 +201,34 @@ impl Engine for Recording {
                     .is_none_or(|filter| holds(index, document, filter))
             })
             .collect();
-        found.sort_by(|a, b| {
-            search
-                .sort
-                .iter()
-                .map(|sort| {
-                    let ordering = compare(&value(index, a, &sort.field), &value(index, b, &sort.field));
-                    if sort.descending { ordering.reverse() } else { ordering }
-                })
-                .chain([compare(&b.key, &a.key)])
-                .find(|ordering| ordering.is_ne())
-                .unwrap_or(Ordering::Equal)
-        });
+        let keys: Vec<Json> = match &search.ranking {
+            Ranking::Semantic { vector, min_similarity } => similar(index, &documents, vector, *min_similarity),
+            Ranking::Hybrid {
+                vector,
+                min_similarity,
+                text_weight,
+                semantic_weight,
+            } => {
+                let mut text = matching(index, &documents, search);
+                text.truncate(FUSED);
+                let mut meaning = similar(index, &documents, vector, *min_similarity);
+                meaning.truncate(FUSED);
+                return Ok(fuse(
+                    &[(&text, *text_weight), (&meaning, *semantic_weight)],
+                    search.offset,
+                    search.limit,
+                ));
+            }
+            _ => matching(index, &documents, search),
+        };
 
-        let total = found.len() as u64;
+        let total = keys.len() as u64;
         let offset = usize::try_from(search.offset).unwrap_or(usize::MAX);
         let limit = search
             .limit
             .map_or(usize::MAX, |limit| usize::try_from(limit).unwrap_or(usize::MAX));
-        let keys = found
-            .into_iter()
-            .skip(offset)
-            .take(limit)
-            .map(|document| document.key.clone())
-            .collect();
 
-        Ok(Hits::new(keys, total))
+        Ok(Hits::new(keys.into_iter().skip(offset).take(limit).collect(), total))
     }
 
     async fn flush(&self, index: &Index) -> Result<()> {
@@ -241,6 +244,55 @@ impl Engine for Recording {
         self.lock().remove(name);
         Ok(())
     }
+}
+
+/// The keys of the documents whose text matches the terms, in the search's order, with the
+/// newest keys first otherwise.
+fn matching(index: &Index, documents: &[&Document], search: &Search) -> Vec<Json> {
+    let terms = search.terms.trim().to_lowercase();
+    let mut found: Vec<&Document> = documents
+        .iter()
+        .copied()
+        .filter(|document| matches_terms(index, document, &terms))
+        .collect();
+    found.sort_by(|a, b| {
+        search
+            .sort
+            .iter()
+            .map(|sort| {
+                let ordering = compare(&value(index, a, &sort.field), &value(index, b, &sort.field));
+                if sort.descending { ordering.reverse() } else { ordering }
+            })
+            .chain([compare(&b.key, &a.key)])
+            .find(|ordering| ordering.is_ne())
+            .unwrap_or(Ordering::Equal)
+    });
+
+    found.into_iter().map(|document| document.key.clone()).collect()
+}
+
+/// The keys of the documents whose embedding's cosine similarity to `vector` is at least
+/// `min_similarity`, most similar first, then the newest keys.
+fn similar(index: &Index, documents: &[&Document], vector: &[f32], min_similarity: f64) -> Vec<Json> {
+    let Some((field, _)) = index.embedding() else {
+        return Vec::new();
+    };
+    let mut found: Vec<(f64, &Document)> = documents
+        .iter()
+        .filter_map(|document| {
+            let embedding = json_vector(document.fields.get(field.name)?)?;
+            let similarity = cosine(&embedding, vector);
+            (similarity >= min_similarity).then_some((similarity, *document))
+        })
+        .collect();
+    found.sort_by(|(a_similarity, a), (b_similarity, b)| {
+        b_similarity
+            .partial_cmp(a_similarity)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| compare(&b.key, &a.key))
+    });
+
+    found.into_iter().map(|(_, document)| document.key.clone()).collect()
 }
 
 /// Whether one of the document's text fields contains the terms, ignoring case. A `prefix` field

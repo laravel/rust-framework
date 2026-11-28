@@ -3,7 +3,7 @@
 
 use serde_json::{Map, Value as Json, json};
 
-use super::{found, merge, segment as encode, successful, window};
+use super::{found, merge, segment as encode, stored_fields, successful, text_only, window};
 use crate::Result;
 use crate::http::client::{self, PendingRequest};
 use crate::search::config::MeilisearchEngine as Settings;
@@ -44,7 +44,7 @@ impl Engine for Meilisearch {
         let documents: Vec<Json> = documents
             .iter()
             .map(|document| {
-                let mut object = document.fields.clone();
+                let mut object = stored_fields(index, document);
                 object.insert(index.key.to_owned(), document.key.clone());
                 Json::Object(object)
             })
@@ -68,6 +68,7 @@ impl Engine for Meilisearch {
     }
 
     async fn search(&self, index: &Index, search: &Search) -> Result<Hits> {
+        text_only("Meilisearch", index, search)?;
         let (offset, limit) = window(search);
         let mut body = Map::new();
         body.insert("q".into(), json!(search.terms));

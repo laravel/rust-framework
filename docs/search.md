@@ -17,6 +17,10 @@
     - [Pagination](#pagination)
     - [Empty searches](#empty-searches)
     - [Engine options](#engine-options)
+- [Semantic search](#semantic-search)
+    - [Embedding your models](#embedding-your-models)
+    - [Searching by meaning](#searching-by-meaning)
+    - [Hybrid search](#hybrid-search)
 - [Keeping the index in sync](#keeping-the-index-in-sync)
     - [Queueing syncs](#queueing-syncs)
     - [Writes that skip model events](#writes-that-skip-model-events)
@@ -222,6 +226,7 @@ These are the marks a field may take:
 | `#[search(weight = 3)]` | Text whose matches count for more when an engine ranks the results |
 | `#[search(filter)]` | A value that a search may filter on |
 | `#[search(sort)]` | A value that a search may order by |
+| `#[search(embedding, dimensions = 1536)]` | The row's embedding, for [semantic search](#semantic-search) |
 
 Text marks go on `String` fields. Marking a field of another type, such as a `bool`, with `#[search]` is a compile error that suggests `filter` or `sort` instead. The one exception is the key: marking an integer, UUID, or ULID key with `#[search]` lets a search for `42` find the row whose ID is 42.
 
@@ -436,6 +441,148 @@ let response = Post::search(terms)
 
 The `database` engine sends no request, so it ignores `options`, and `raw` fails on it.
 
+<a name="semantic-search"></a>
+## Semantic search
+
+A text search finds the posts that contain the reader's words. Readers often describe what they want instead, though. A reader who types "pasta recipes" wants your post titled "How I make carbonara", which never says "pasta". Semantic search finds posts by meaning. An embedding model turns each post's text into an embedding, a list of numbers that places texts with similar meanings close together, and a search compares the embedding of the reader's terms with each post's embedding.
+
+<a name="embedding-your-models"></a>
+### Embedding your models
+
+Laravel stores each post's embedding in a vector column of the `posts` table. Add the column in a migration with the number of dimensions your embedding model returns, such as 1,536 for OpenAI's `text-embedding-3-small`. Make the column nullable, because a post has no embedding until Laravel embeds it. To learn more about vector columns, check out the [schema builder guide's section on vector columns](schema.md#vector-columns):
+
+```rust
+table.vector("embedding", 1536).nullable();
+```
+
+Then add an `Option<db::Vector>` field for the column to the model, and mark it `embedding` with the same dimensions:
+
+```rust
+use laravel::db::Vector;
+use laravel::model::model;
+
+#[model(searchable)]
+pub struct Post {
+    pub id: i64,
+    #[search(weight = 3)]
+    pub title: String,
+    #[search(full_text)]
+    pub body: String,
+    #[search(embedding, dimensions = 1536)]
+    pub embedding: Option<Vector>,
+}
+```
+
+Laravel doesn't call an embedding provider itself, so your application registers an embedder: a function that receives a list of texts and returns one embedding for each text, in order. For example, this function in `src/embeddings.rs` embeds texts with OpenAI's embeddings API:
+
+```rust
+// src/embeddings.rs
+use laravel::db::Vector;
+use laravel::http::client;
+use serde::Deserialize;
+use serde_json::json;
+
+#[derive(Deserialize)]
+struct Embeddings {
+    data: Vec<Embedding>,
+}
+
+#[derive(Deserialize)]
+struct Embedding {
+    embedding: Vector,
+}
+
+pub async fn openai(api_key: String, texts: Vec<String>) -> laravel::Result<Vec<Vector>> {
+    let response: Embeddings = client::post("https://api.openai.com/v1/embeddings")
+        .token(&api_key)
+        .json(json!({ "model": "text-embedding-3-small", "input": texts }))
+        .ensure_successful()
+        .await?
+        .json()?;
+
+    Ok(response.data.into_iter().map(|data| data.embedding).collect())
+}
+```
+
+Register the function with `app.search().embed_with` in `src/app.rs`. In this example, the API key comes from a [custom config section](configuration.md#your-own-config-sections) that reads `OPENAI_API_KEY` from your `.env` file:
+
+```rust
+// src/config/services.rs
+use laravel::config::Section;
+
+#[derive(Clone, Section)]
+pub struct OpenAi {
+    #[env("OPENAI_API_KEY", required)]
+    pub api_key: String,
+}
+```
+
+```rust
+// src/app.rs
+.with_services(|app| {
+    let api_key = app.config().section::<OpenAi>().api_key.clone();
+
+    app.search()
+        .embed_with(move |texts| embeddings::openai(api_key.clone(), texts));
+})
+```
+
+From then on, Laravel embeds a post each time it [syncs](#keeping-the-index-in-sync) the post, at most 100 posts at a time, and stores the embedding in the post's `embedding` column with a query, so storing the embedding doesn't sync the post again. That includes the `database` engine, which keeps no index but still embeds a post after each `create!` and after an `update!` that changes a marked field. To embed the posts you already have, run `search:import`, as [importing](#importing-and-flushing) describes.
+
+By default, Laravel embeds a post's text fields, joined with blank lines. If you'd rather embed other text, such as only the title of a post whose body is too long for your embedding model, return it from `embedding_input`. A post whose `embedding_input` returns text syncs on every update, because Laravel can't tell which columns the text reads:
+
+```rust
+impl Searchable for Post {
+    fn embedding_input(&self) -> Option<String> {
+        Some(self.title.clone())
+    }
+}
+```
+
+When the text is blank, Laravel stores no embedding and doesn't call your embedder, so semantic searches don't find that post. On the `database` engine, semantic search runs on PostgreSQL with the pgvector extension and on MariaDB 11.7 or later.
+
+<a name="searching-by-meaning"></a>
+### Searching by meaning
+
+To rank the posts by how close their embedding is to the terms' embedding, most similar first, call `semantic`. Laravel embeds the terms with your embedder when the search runs. A semantic search doesn't match the posts' text at all, so in this example "pasta recipes" finds the carbonara post:
+
+```rust
+let posts = Post::search("pasta recipes").semantic().limit(10).get().await?;
+```
+
+Closeness is the cosine similarity of two embeddings, which is 1 for the same meaning and falls toward 0 for unrelated texts. A semantic search keeps the posts whose similarity is at least 0.6. You may pass `min_similarity` to keep only closer matches, or to let in more distant ones:
+
+```rust
+let posts = Post::search(terms)
+    .semantic()
+    .min_similarity(0.75)
+    .paginate(15)
+    .await?;
+```
+
+Filters, `with`, `limit`, and pagination work as they do for a text search. Similarity is the order, so `order_by`, `latest`, and `oldest` don't compile after `semantic`, and a search that was ordered before `semantic` fails with an error that names the order. A semantic search still needs terms, so handle an empty search box before calling `search`, as [empty searches](#empty-searches) describes.
+
+<a name="hybrid-search"></a>
+### Hybrid search
+
+A semantic search can miss a post that contains the reader's exact words, such as a product code, and a text search misses posts that say the same thing in other words. A hybrid search combines both. When you call `hybrid`, Laravel ranks the first 1,000 text matches and the first 1,000 semantic matches together, so the posts that both rankings place high come first:
+
+```rust
+let posts = Post::search(terms).hybrid().paginate(15).await?;
+```
+
+Both rankings count the same by default. If you'd like meaning to count for more, such as on a help center whose readers rarely know the right words, pass `weights` with the text weight and the semantic weight:
+
+```rust
+let posts = Post::search(terms)
+    .hybrid()
+    .weights(1.0, 2.0)
+    .paginate(15)
+    .await?;
+```
+
+`min_similarity` sets the least similarity of a hybrid search's semantic matches. A hybrid search has at most 1,000 results, so a page past them is empty.
+
 <a name="keeping-the-index-in-sync"></a>
 ## Keeping the index in sync
 
@@ -545,6 +692,8 @@ cargo run -- search:flush Post
 ```
 
 Meilisearch and Turbopuffer flush an index by removing its rows, and Typesense deletes the collection, which the next write or `search:index` creates again. On the `database` engine both commands report that there's nothing to do.
+
+For a model with an [embedding field](#embedding-your-models), `search:import` also embeds the rows whose embedding is NULL, such as the posts you had before you added the column, and sends the other rows' stored embeddings without embedding them again. On the `database` engine, the table is the index, so `search:import` reads only the rows without an embedding and embeds them.
 
 <a name="custom-engines"></a>
 ## Custom engines
@@ -660,6 +809,8 @@ async fn publishing_a_post_makes_it_searchable(app: Application) -> laravel::Res
 ```
 
 `assert_nothing_indexed::<Post>()` checks that the index is empty, and `documents::<Post>()` returns the fields the index holds for each row, as JSON.
+
+The fake also answers [semantic and hybrid searches](#semantic-search). It ranks the posts by the cosine similarity of the embeddings that the syncs stored, so register a test embedder whose embeddings you know, such as one that counts a few topic words in each text. A sync still stores each embedding in the table, so run these tests on PostgreSQL with pgvector or on MariaDB.
 
 > [!NOTE]
 > On MySQL and MariaDB, a full-text search doesn't find rows that the current transaction wrote until it commits. A test with [`refresh_database`](testing.md#refreshing-the-database) never commits, so a search there only finds a `full_text` match with `search::fake()` or on PostgreSQL.

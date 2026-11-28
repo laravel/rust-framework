@@ -8,16 +8,17 @@ mod fake;
 mod filter;
 mod index;
 mod query;
+mod semantic;
 mod sync;
 
 pub use self::commands::register as register_commands;
-pub use self::engine::{Drivers, Engine, EngineDefinition, Engines, Hits, Search, engines};
+pub use self::engine::{Drivers, Engine, EngineDefinition, Engines, Hits, Ranking, Search, engines};
 pub use self::fake::{Fakes, SearchFake, fake};
 pub use self::filter::{Filter, Operator, Sort};
 #[doc(hidden)]
-pub use self::index::{__Declared, __Document, __FieldType, __Text, __Values, __text};
+pub use self::index::{__Declared, __Document, __Embedding, __FieldType, __Text, __Values, __text};
 pub use self::index::{Document, Field, Index, Kind, Text};
-pub use self::query::Query;
+pub use self::query::{HybridSearch, Query, SearchMode, SemanticSearch, TextSearch};
 #[doc(hidden)]
 pub use self::sync::__Registration;
 pub use self::sync::{IntoSync, check_registrations, listen, sync, without_syncing};
@@ -87,6 +88,39 @@ pub trait Searchable: Model + __Declared {
                 || Self::__FIELDS.iter().any(|field| field.name == column)
                 || filtered.contains(&column)
         })
+    }
+
+    /// The text that a sync embeds for this row, for a model with a field marked
+    /// `#[search(embedding, dimensions = N)]`.
+    ///
+    /// The default, `None`, embeds the fields that a search matches as text, joined with blank
+    /// lines and skipping blank ones. Return `Some` to embed other text:
+    ///
+    /// ```no_run
+    /// # use laravel::model::model;
+    /// # use laravel::search::Searchable;
+    /// # #[model(searchable)]
+    /// # pub struct Recipe {
+    /// #     pub id: i64,
+    /// #     #[search]
+    /// #     pub title: String,
+    /// #     pub ingredients: String,
+    /// #     #[search(embedding, dimensions = 1536)]
+    /// #     pub embedding: Option<laravel::db::Vector>,
+    /// # }
+    /// impl Searchable for Recipe {
+    ///     fn embedding_input(&self) -> Option<String> {
+    ///         Some(format!("{}\n\nIngredients: {}", self.title, self.ingredients))
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// Blank text stores no embedding, so a semantic search doesn't find the row. Laravel can't
+    /// tell which columns your text reads, so a row whose `embedding_input` returns `Some` syncs on
+    /// every update.
+    #[must_use]
+    fn embedding_input(&self) -> Option<String> {
+        None
     }
 }
 

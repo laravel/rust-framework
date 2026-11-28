@@ -6,7 +6,7 @@
 
 use serde_json::{Map, Value as Json, json};
 
-use super::{found, key_text, merge, segment, successful, text_fields, window};
+use super::{found, key_text, merge, segment, stored_fields, successful, text_fields, text_only, window};
 use crate::Result;
 use crate::http::client::{self, PendingRequest};
 use crate::search::config::TypesenseEngine as Settings;
@@ -75,7 +75,7 @@ impl Engine for Typesense {
         }
         let mut body = String::new();
         for document in documents {
-            body.push_str(&serde_json::to_string(&self::document(document))?);
+            body.push_str(&serde_json::to_string(&self::document(index, document))?);
             body.push('\n');
         }
         let results = match self.import(index, &body).await? {
@@ -112,6 +112,7 @@ impl Engine for Typesense {
     }
 
     async fn search(&self, index: &Index, search: &Search) -> Result<Hits> {
+        text_only("Typesense", index, search)?;
         let fields = text_fields(index);
         let fields: Vec<&&Field> = fields
             .iter()
@@ -243,7 +244,7 @@ fn schema(index: &Index) -> Json {
     let fields: Vec<Json> = index
         .fields
         .iter()
-        .filter(|field| field.name != "id")
+        .filter(|field| field.name != "id" && !matches!(field.kind, Kind::Vector { .. }))
         .map(|field| {
             let mut schema = json!({
                 "name": field.name,
@@ -267,12 +268,13 @@ const fn kind(kind: Kind) -> &'static str {
         Kind::Integer | Kind::Timestamp | Kind::Date => "int64",
         Kind::Float => "float",
         Kind::Bool => "bool",
+        Kind::Vector { .. } => "float[]",
     }
 }
 
 /// A document with the key as its text `id`.
-fn document(document: &Document) -> Json {
-    let mut object = document.fields.clone();
+fn document(index: &Index, document: &Document) -> Json {
+    let mut object = stored_fields(index, document);
     object.remove("id");
     object.insert("id".to_owned(), Json::String(key_text(&document.key)));
     Json::Object(object)

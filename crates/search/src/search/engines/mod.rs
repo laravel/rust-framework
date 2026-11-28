@@ -12,7 +12,7 @@ use serde_json::Value as Json;
 pub(crate) use self::meilisearch::Meilisearch;
 pub(crate) use self::turbopuffer::Turbopuffer;
 pub(crate) use self::typesense::Typesense;
-use super::engine::{Engine, Hits, Search};
+use super::engine::{Engine, Hits, Ranking, Search};
 use super::index::{Document, Field, Index, Kind};
 use crate::Result;
 use crate::http::client::{Error as HttpError, Response};
@@ -47,6 +47,29 @@ impl Engine for Discard {
     async fn delete_index(&self, _name: &str) -> Result<()> {
         Ok(())
     }
+}
+
+/// The document's fields without the embedding, which the remote engines don't store yet.
+fn stored_fields(index: &Index, document: &Document) -> serde_json::Map<String, Json> {
+    let mut fields = document.fields.clone();
+    if let Some((embedding, _)) = index.embedding() {
+        fields.remove(embedding.name);
+    }
+    fields
+}
+
+/// Fail unless `search` matches text, because `engine` doesn't run semantic or hybrid searches
+/// yet.
+fn text_only(engine: &str, index: &Index, search: &Search) -> Result<()> {
+    if matches!(search.ranking, Ranking::Text) {
+        return Ok(());
+    }
+
+    Err(crate::error::fail(format!(
+        "the {engine} engine doesn't run semantic or hybrid searches yet; search `{}` with text, or set \
+         `SEARCH_ENGINE=database`",
+        index.name
+    )))
 }
 
 /// The index's text fields that an engine with typed fields can match, highest weight first. A

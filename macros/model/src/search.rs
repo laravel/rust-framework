@@ -62,9 +62,11 @@ pub(crate) struct Mark {
     weight: Option<LitInt>,
     filter: bool,
     sort: bool,
+    /// The dimensions of `#[search(embedding, dimensions = N)]`.
+    embedding: Option<LitInt>,
 }
 
-const MARKS: &str = "`prefix`, `full_text`, `weight = 3`, `filter`, or `sort`";
+const MARKS: &str = "`prefix`, `full_text`, `weight = 3`, `filter`, `sort`, or `embedding, dimensions = 1536`";
 
 impl Mark {
     /// Read and remove the field's `#[search(..)]` attribute.
@@ -91,7 +93,10 @@ impl Mark {
             weight: None,
             filter: false,
             sort: false,
+            embedding: None,
         };
+        let mut embedding = None;
+        let mut dimensions = None;
         let mut matches_text = matches!(attr.meta, Meta::Path(_));
         if let Meta::List(list) = &attr.meta {
             list.parse_nested_meta(|option| {
@@ -126,10 +131,52 @@ impl Mark {
                     "filter" => mark.filter = true,
                     "sort" if mark.sort => return Err(repeated()),
                     "sort" => mark.sort = true,
+                    "embedding" if embedding.is_some() => return Err(repeated()),
+                    "embedding" => embedding = Some(option.path.span()),
+                    "dimensions" => {
+                        if dimensions.is_some() {
+                            return Err(repeated());
+                        }
+                        let value: LitInt = option.value()?.parse()?;
+                        if value.base10_parse::<u32>()? == 0 {
+                            return Err(syn::Error::new_spanned(
+                                &value,
+                                "`dimensions` is a whole number of at least 1",
+                            ));
+                        }
+                        dimensions = Some(value);
+                    }
                     _ => return Err(option.error(format!("unknown search mark: expected {MARKS}"))),
                 }
                 Ok(())
             })?;
+        }
+        match (embedding, dimensions) {
+            (Some(_), Some(dimensions)) => {
+                if matches_text || mark.text.is_some() || mark.filter || mark.sort {
+                    return Err(syn::Error::new(
+                        mark.span,
+                        "`embedding` marks the field that holds the row's embedding, which a search doesn't match, \
+                         weigh, filter, or sort by: write `#[search(embedding, dimensions = N)]` alone",
+                    ));
+                }
+                mark.embedding = Some(dimensions);
+                return Ok(mark);
+            }
+            (Some(span), None) => {
+                return Err(syn::Error::new(
+                    span,
+                    "`embedding` needs the vector column's dimensions, such as \
+                     `#[search(embedding, dimensions = 1536)]`",
+                ));
+            }
+            (None, Some(dimensions)) => {
+                return Err(syn::Error::new_spanned(
+                    dimensions,
+                    "`dimensions` gives an embedding's dimensions: write `#[search(embedding, dimensions = 1536)]`",
+                ));
+            }
+            (None, None) => {}
         }
         if matches_text && mark.text.is_none() {
             mark.text = Some(Matching::Contains);
@@ -163,6 +210,19 @@ fn declare(marked: &[Marked<'_>], key: Option<&Ident>) -> (Vec<TokenStream>, Vec
     let fields = marked
         .iter()
         .map(|Marked { ty, name, mark, .. }| {
+            if let Some(dimensions) = &mark.embedding {
+                return quote_spanned! {ty.span()=>
+                    ::laravel::search::Field {
+                        name: #name,
+                        kind: ::laravel::search::Kind::Vector { dimensions: #dimensions },
+                        optional: true,
+                        text: ::core::option::Option::None,
+                        weight: 1,
+                        filter: false,
+                        sort: false,
+                    }
+                };
+            }
             let text = match mark.text {
                 None => quote!(::core::option::Option::None),
                 Some(Matching::Contains) => quote!(::core::option::Option::Some(::laravel::search::Text::Contains)),
@@ -190,12 +250,14 @@ fn declare(marked: &[Marked<'_>], key: Option<&Ident>) -> (Vec<TokenStream>, Vec
         .filter(|marked| marked.mark.text.is_some() && Some(marked.ident) != key)
         .map(|Marked { ty, .. }| quote_spanned!(ty.span()=> ::laravel::search::__text::<#ty>();))
         .collect();
-    let values = marked.iter().map(|Marked { ident, ty, name, .. }| {
+    let values = marked.iter().map(|Marked { ident, ty, name, mark }| {
+        let json = if mark.embedding.is_some() {
+            quote_spanned!(ty.span()=> <#ty as ::laravel::search::__Embedding>::__json(&self.#ident))
+        } else {
+            quote_spanned!(ty.span()=> <#ty as ::laravel::search::__FieldType>::__json(&self.#ident))
+        };
         quote! {
-            values.insert(
-                ::std::string::String::from(#name),
-                <#ty as ::laravel::search::__FieldType>::__json(&self.#ident),
-            );
+            values.insert(::std::string::String::from(#name), #json);
         }
     });
     let body = quote! {
@@ -252,6 +314,16 @@ pub(crate) fn expand(
     } else {
         if !marked.iter().any(|marked| marked.mark.text.is_some()) {
             return Err(needs_text(name, "`#[model(searchable)]`"));
+        }
+        let mut embeddings = marked.iter().filter(|marked| marked.mark.embedding.is_some());
+        if let (Some(first), Some(second)) = (embeddings.next(), embeddings.next()) {
+            return Err(syn::Error::new(
+                second.mark.span,
+                format!(
+                    "a model has one embedding field, and `{}` is already marked `embedding`; remove this mark",
+                    first.ident
+                ),
+            ));
         }
         let (fields, texts, body) = declare(marked, Some(&key.ident));
         quote! {
@@ -324,7 +396,16 @@ pub(crate) fn derive_document(item: syn::DeriveInput) -> syn::Result<TokenStream
         let ident = field.ident.as_ref().expect("named fields have names");
         let name = LitStr::new(&ident.unraw().to_string(), ident.span());
         let ty = field.ty.to_token_stream();
-        parsed.push((ident, ty, name, Mark::parse(attr)?));
+        let mark = Mark::parse(attr)?;
+        if mark.embedding.is_some() {
+            return Err(syn::Error::new(
+                mark.span,
+                "a search document can't hold an embedding: a semantic search reads the model's own \
+                 `Option<db::Vector>` column, so mark it `#[search(embedding, dimensions = N)]` on a model \
+                 without a document",
+            ));
+        }
+        parsed.push((ident, ty, name, mark));
     }
     let marked: Vec<Marked<'_>> = parsed
         .iter()

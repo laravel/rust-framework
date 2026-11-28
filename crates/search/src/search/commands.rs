@@ -1,7 +1,7 @@
 //! The `search:import`, `search:flush`, `search:index`, and `search:delete-index` commands.
 
 use super::engine;
-use super::sync::__Registration;
+use super::sync::{__Registration, Imported};
 use crate::Result;
 use crate::console::{Commands, Console, clap};
 
@@ -29,19 +29,21 @@ struct Import {
 impl Import {
     async fn handle(self, console: &mut Console) -> Result<()> {
         let registration = find(&self.model)?;
+        let model = registration.model();
+        let rows = |count: u64| if count == 1 { "row" } else { "rows" };
         match registration.import(self.fresh).await? {
-            None => console.info(format!(
-                "The `database` engine searches `{}`'s table, so there's nothing to import.",
-                registration.model()
+            Imported::Nothing => console.info(format!(
+                "The `database` engine searches `{model}`'s table, so there's nothing to import."
             )),
-            Some(1) => console.success(format!(
-                "1 `{}` row imported into index `{}`.",
-                registration.model(),
-                registration.index_of().name
+            Imported::Embedded { rows: count, queued } => console.success(format!(
+                "{count} `{model}` {} without an embedding {}.",
+                rows(count),
+                if queued { "queued for embedding" } else { "embedded" }
             )),
-            Some(count) => console.success(format!(
-                "{count} `{}` rows imported into index `{}`.",
-                registration.model(),
+            Imported::Indexed { rows: count, queued } => console.success(format!(
+                "{count} `{model}` {} {} index `{}`.",
+                rows(count),
+                if queued { "queued for" } else { "imported into" },
                 registration.index_of().name
             )),
         }
@@ -123,15 +125,14 @@ struct DeleteIndex {
 #[crate::console::command]
 impl DeleteIndex {
     async fn handle(self, console: &mut Console) -> Result<()> {
-        let registration = find(&self.model)?;
         let Some(engine) = engine::current().await? else {
             console.info(format!(
-                "The `database` engine searches `{}`'s table, so there's no index to delete.",
-                registration.model()
+                "The `database` engine keeps no indexes, so there's no index `{}` to delete.",
+                self.model
             ));
             return Ok(());
         };
-        let index = registration.index_of();
+        let index = find(&self.model)?.index_of();
         engine.delete_index(&index.name).await?;
         console.success(format!("Index `{}` deleted.", index.name));
 

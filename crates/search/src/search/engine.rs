@@ -17,10 +17,12 @@ use super::config::Search as Settings;
 use super::config::{CustomEngine, EngineConfig};
 use super::filter::{Filter, Sort};
 use super::index::{Document, Index};
+use super::semantic::Embedder;
 use crate::Result;
 use crate::config::DriverSettings;
 use crate::container::Container;
 use crate::context::{Context, Internals as _};
+use crate::db::Vector;
 
 /// A search engine, which stores each index's documents and answers searches with their keys.
 ///
@@ -55,16 +57,19 @@ pub trait Engine: Send + Sync + 'static {
     fn delete_index(&self, name: &str) -> impl Future<Output = Result<()>> + Send;
 }
 
-/// What a search asks an engine: the terms, the filters, the orders, a window of results, and
-/// the engine's own options.
+/// What a search asks an engine: the terms, how to rank the matches, the filters, the orders, a
+/// window of results, and the engine's own options.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Search {
     /// The terms to match, which are never blank.
     pub terms: String,
+    /// Whether the search matches the terms as text, by meaning, or both.
+    pub ranking: Ranking,
     /// Every filter the search must meet, or `None` without filters.
     pub filter: Option<Filter>,
-    /// The orders, first to last. Without them, the engine ranks by relevance.
+    /// The orders, first to last. Without them, the engine ranks by relevance. A semantic or
+    /// hybrid search has none, because similarity is its order.
     pub sort: Vec<Sort>,
     /// How many results to skip.
     pub offset: u64,
@@ -75,6 +80,35 @@ pub struct Search {
     pub count: bool,
     /// The options that `options(..)` gave, which an engine merges into its request.
     pub options: Map<String, Json>,
+}
+
+/// How a search ranks its matches.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Ranking {
+    /// The documents whose text fields match the terms, most relevant first.
+    Text,
+    /// The documents whose embedding's cosine similarity to `vector`, the terms' embedding, is at
+    /// least `min_similarity`, most similar first.
+    Semantic {
+        /// The embedding of the terms.
+        vector: Vector,
+        /// The least cosine similarity of a match, from 0 to 1.
+        min_similarity: f64,
+    },
+    /// The first 1,000 text matches and the first 1,000 semantic matches, fused by weighted
+    /// reciprocal rank: the key at rank `r` of a ranking, counting from 1, scores
+    /// `weight / (60 + r)`, and the highest sums come first.
+    Hybrid {
+        /// The embedding of the terms.
+        vector: Vector,
+        /// The least cosine similarity of a semantic match, from 0 to 1.
+        min_similarity: f64,
+        /// How much the text ranking counts.
+        text_weight: f64,
+        /// How much the semantic ranking counts.
+        semantic_weight: f64,
+    },
 }
 
 impl Search {
@@ -218,13 +252,18 @@ type Factory =
 #[derive(Default)]
 pub struct Drivers {
     factories: HashMap<String, Factory>,
+    embedder: Option<Embedder>,
 }
 
 impl fmt::Debug for Drivers {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut names: Vec<_> = self.factories.keys().collect();
         names.sort();
-        formatter.debug_struct("Drivers").field("drivers", &names).finish()
+        formatter
+            .debug_struct("Drivers")
+            .field("drivers", &names)
+            .field("embedder", &self.embedder.is_some())
+            .finish()
     }
 }
 
@@ -250,6 +289,34 @@ impl Drivers {
         );
         self
     }
+
+    /// Register the embedder, which turns text into embeddings for semantic and hybrid searches.
+    /// A later registration replaces the earlier one.
+    ///
+    /// Laravel calls it with at most 100 texts at a time, in the application's context, when it
+    /// syncs a model with an embedding field and when a semantic or hybrid search runs. It returns
+    /// one embedding for each text, in order, each with the dimensions of the model's
+    /// `#[search(embedding, dimensions = N)]` field:
+    ///
+    /// ```
+    /// use laravel::Application;
+    /// use laravel::db::Vector;
+    ///
+    /// Application::configure().with_services(|app| {
+    ///     app.search().embed_with(|texts: Vec<String>| async move {
+    ///         // Ask your embedding provider for one embedding of each text...
+    ///         Ok(texts.iter().map(|_| Vector::from(vec![0.0; 1536])).collect())
+    ///     });
+    /// });
+    /// ```
+    pub fn embed_with<F, Fut>(&mut self, embedder: F) -> &mut Self
+    where
+        F: Fn(Vec<String>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Vec<Vector>>> + Send + 'static,
+    {
+        self.embedder = Some(Embedder::new(embedder));
+        self
+    }
 }
 
 /// Check that a custom engine's driver is registered, and hold the drivers until the first search
@@ -272,13 +339,15 @@ pub fn engines(drivers: Drivers, settings: &Settings) -> Result<Engines> {
 
     Ok(Engines {
         factories: drivers.factories,
+        embedder: drivers.embedder,
         engine: tokio::sync::OnceCell::new(),
     })
 }
 
-/// The application's engine, created on first use.
+/// The application's engine, created on first use, and its embedder.
 pub struct Engines {
     factories: HashMap<String, Factory>,
+    embedder: Option<Embedder>,
     engine: tokio::sync::OnceCell<Option<Arc<dyn ErasedEngine>>>,
 }
 
@@ -289,6 +358,10 @@ impl fmt::Debug for Engines {
 }
 
 impl Engines {
+    pub(crate) fn embedder(&self) -> Option<Embedder> {
+        self.embedder.clone()
+    }
+
     async fn get(&self, context: &Context) -> Result<Option<Arc<dyn ErasedEngine>>> {
         let engine =
             self.engine
@@ -440,6 +513,51 @@ pub(crate) mod database {
         }
 
         Ok(query)
+    }
+
+    /// The query of a semantic search on the database: `base` with the filters, keeping the rows
+    /// whose embedding is at least `min_similarity` to `vector`, most similar first and then the
+    /// newest keys, in `search`'s window.
+    pub(crate) fn semantic<M: Searchable>(
+        base: Builder<M>,
+        index: &Index,
+        filters: &[Condition],
+        vector: &[f32],
+        min_similarity: f64,
+        search: &Search,
+    ) -> Result<Builder<M>> {
+        let (field, _) = index
+            .embedding()
+            .ok_or_else(|| super::super::semantic::no_embedding_field("semantic search", M::META.name))?;
+        let mut query = base;
+        for filter in filters {
+            query = query.filter(filter.clone());
+        }
+        query = query
+            .similar_to(col(format!("{}.{}", M::META.table, field.name)), vector, min_similarity)
+            .order_by(M::META.key.expr().desc());
+        if let Some(limit) = search.limit {
+            query = query.offset(search.offset).limit(limit);
+        }
+
+        Ok(query)
+    }
+
+    /// Fail unless the database of `base` compares vectors, for a search of `M` as `what`
+    /// describes.
+    pub(crate) fn compares_vectors<M: Searchable>(base: &Builder<M>, what: &str) -> Result<()> {
+        let database = match base.driver()? {
+            Driver::Postgres | Driver::MariaDb => return Ok(()),
+            Driver::MySql => "MySQL",
+            Driver::Sqlite => "SQLite",
+        };
+
+        Err(crate::error::fail(format!(
+            "the `database` engine runs a {what} of `{}` on PostgreSQL with pgvector and on MariaDB 11.7 or later, \
+             but the database is {database}; use one of them, or set `SEARCH_ENGINE` to an engine that keeps an \
+             index",
+            M::META.name
+        )))
     }
 
     /// The key that `terms` names, when they're the digits of an integer key or the text of a
