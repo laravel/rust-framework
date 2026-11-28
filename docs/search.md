@@ -985,30 +985,28 @@ A model with an [embedding field](#embedding-your-models) calls your embedder ea
 ])
 ```
 
-Semantic searches and the behavior of a dedicated search service, such as Meilisearch's typo tolerance, only show up against the real service. Keep those in a small group of integration tests in their own file, such as `tests/search_engines.rs`, and mark each one `#[ignore]` so the usual `cargo test` skips them. Give these tests their own `SEARCH_PREFIX`, so they never touch your development indexes, and delete the index when the test ends:
+The behavior of a dedicated search service, such as Typesense's typo tolerance, only shows up against the real service. Keep those tests in a small group in their own file, such as `tests/search_engines.rs`, and mark each one `#[ignore]`. Only `#[ignore]` keeps them out of a plain `cargo test`, because Cargo runs every file in `tests/`. Give these tests their own `SEARCH_PREFIX`, so flushing the index never touches your development index. For example, this test runs against a local Typesense server, which needs no account:
 
 ```rust
 // tests/search_engines.rs
 use laravel::model::create;
 use laravel::testing::prelude::*;
 
-fn app_on_turbopuffer() -> Application {
+fn app_on_typesense() -> Application {
     app::testing::configure()
-        .with_env("SEARCH_ENGINE", "turbopuffer")
+        .with_env("SEARCH_ENGINE", "typesense")
         .with_env("SEARCH_PREFIX", "test_")
         .create()
 }
 
-#[laravel::test(app = app_on_turbopuffer)]
-#[ignore = "calls Turbopuffer and OpenAI"]
-async fn pasta_finds_the_carbonara_post(app: Application) -> laravel::Result<()> {
+#[laravel::test(app = app_on_typesense)]
+#[ignore = "needs Typesense"]
+async fn typesense_tolerates_typos(app: Application) -> laravel::Result<()> {
+    app.command("search:flush Post").await.assert_successful();
     app.command("search:index Post").await.assert_successful();
-    create!(Post { title: "How I make carbonara", published: true }).await?;
+    let post = create!(Post { title: "Carbonara at home" }).await?;
 
-    let posts = Post::search("pasta").semantic().get().await?;
-    assert_eq!(posts[0].title, "How I make carbonara");
-
-    app.command("search:delete-index Post").await.assert_successful();
+    assert_eq!(Post::search("carbonra").keys().await?, [post.id]);
 
     Ok(())
 }
