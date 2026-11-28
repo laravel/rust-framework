@@ -1011,7 +1011,7 @@ async fn search_index_changes_an_index_in_place_or_says_how_to_rebuild_it() {
                 .assert_failed()
                 .assert_error_output_contains(
                     "Typesense can't change index `articles` in place: Existing data for field `rank` cannot be \
-                     coerced into an int64.; run `search:delete-index articles`, then `search:index` and \
+                     coerced into an int64; run `search:delete-index articles`, then `search:index` and \
                      `search:import Article`",
                 );
             Ok::<_, laravel::Error>(())

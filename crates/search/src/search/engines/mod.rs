@@ -173,7 +173,8 @@ fn changed(engine: &str, index: &Index, response: Result<Response, HttpError>) -
         _ => response.text().into_owned(),
     };
 
-    Err(rebuild(engine, index, &reason))
+    // The reason ends the clause, so its own final period goes...
+    Err(rebuild(engine, index, reason.trim_end().trim_end_matches('.')))
 }
 
 /// The error of a change to `index`'s settings that `engine` can't make in place, for `reason`.
