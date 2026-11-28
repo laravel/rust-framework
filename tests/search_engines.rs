@@ -2129,8 +2129,8 @@ async fn a_failed_sync_is_reported_and_the_write_succeeds() {
         for (report, key) in reported.iter().zip([1, 2, 1, 1]) {
             assert!(
                 report.contains(&format!(
-                    "the write of `Article` {key} is saved, but syncing it failed, so the index or its embedding \
-                     may be stale; sync the row again with `search::sync`, or run `search:import Article --fresh`"
+                    "the write of `Article` {key} is saved, but syncing it failed, so the index may be stale; sync the row \
+                     again with `search::sync`, or run `search:import Article`"
                 )) && report.contains("503 Service Unavailable"),
                 "{report}"
             );
@@ -2317,16 +2317,20 @@ async fn the_discard_engine_keeps_and_finds_nothing() {
             "search:delete-index Article",
             "The `discard` engine keeps no indexes, so there's no index `articles` to delete.",
         ),
-        (
-            "search:delete-index old_posts",
-            "The `discard` engine keeps no indexes, so there's no index `old_posts` to delete.",
-        ),
     ] {
         app.command(command)
             .await
             .assert_successful()
             .assert_error_output_contains(line);
     }
+    // A name that's no model's fails, as `search:index` and `search:import` do.
+    app.command("search:delete-index old_posts")
+        .await
+        .assert_failed()
+        .assert_error_output_contains(
+            "no searchable model is named `old_posts`, and the `discard` engine keeps no indexes; the searchable \
+             models are",
+        );
 }
 
 mod custom {

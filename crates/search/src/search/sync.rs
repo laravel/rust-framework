@@ -333,10 +333,16 @@ async fn changed<M: Searchable>(model: &M) -> Result<()> {
     let key = key_json::<M>(M::META.key.get(model))?;
     crate::db::after_commit(move || async move {
         if let Err(error) = sync_written::<M>(key.clone()).await {
+            let model = M::META.name;
+            // `--fresh` empties the index and embeds every row again, so only an embedding needs it...
+            let embeddings = if embeds::<M>() {
+                format!(", or `search:import {model} --fresh` to embed every row again")
+            } else {
+                String::new()
+            };
             crate::report(error.context(format!(
-                "the write of `{model}` {key} is saved, but syncing it failed, so the index or its embedding may \
-                 be stale; sync the row again with `search::sync`, or run `search:import {model} --fresh`",
-                model = M::META.name,
+                "the write of `{model}` {key} is saved, but syncing it failed, so the index may be stale; sync the \
+                 row again with `search::sync`, or run `search:import {model}`{embeddings}"
             )));
         }
         Ok(())

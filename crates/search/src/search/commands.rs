@@ -149,9 +149,18 @@ impl DeleteIndex {
         // name.
         let registration = __Registration::named(&self.model);
         if let Some(engine) = indexless().await? {
-            let name = registration.map_or_else(|| self.model.clone(), |registration| registration.index_of().name);
+            // A name that's no model's is a typo here too, as on an engine with indexes...
+            let Some(registration) = registration else {
+                return Err(crate::error::fail(format!(
+                    "no searchable model is named `{}`, and the `{engine}` engine keeps no indexes; the searchable \
+                     models are {}",
+                    self.model,
+                    searchable_models()
+                )));
+            };
             console.info(format!(
-                "The `{engine}` engine keeps no indexes, so there's no index `{name}` to delete."
+                "The `{engine}` engine keeps no indexes, so there's no index `{}` to delete.",
+                registration.index_of().name
             ));
             return Ok(());
         }
@@ -174,21 +183,26 @@ impl DeleteIndex {
             (false, Some(_)) => console.info(format!("Index `{name}` doesn't exist, so there's nothing to delete.")),
             // A typo, such as `Posts`, names no model and no index...
             (false, None) => {
-                let mut models: Vec<String> = __Registration::all()
-                    .map(|registration| format!("`{}`", registration.model()))
-                    .collect();
-                models.sort();
                 return Err(crate::error::fail(format!(
                     "no searchable model or index is named `{}`, and index `{name}` doesn't exist; the searchable \
                      models are {}",
                     self.model,
-                    models.join(", ")
+                    searchable_models()
                 )));
             }
         }
 
         Ok(())
     }
+}
+
+/// The searchable models' names, in order, each in backticks.
+fn searchable_models() -> String {
+    let mut models: Vec<String> = __Registration::all()
+        .map(|registration| format!("`{}`", registration.model()))
+        .collect();
+    models.sort();
+    models.join(", ")
 }
 
 /// The name of the configured engine when it keeps no indexes: `database`, which searches each

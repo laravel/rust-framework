@@ -596,6 +596,13 @@ async fn the_database_engine_has_no_index_to_import() {
             .assert_successful()
             .assert_error_output_contains(line);
     }
+    app.command("search:delete-index Posts")
+        .await
+        .assert_failed()
+        .assert_error_output_contains(
+            "no searchable model is named `Posts`, and the `database` engine keeps no indexes; the searchable models \
+             are",
+        );
 }
 
 mod queued {
