@@ -605,6 +605,11 @@ async fn the_database_engine_has_no_index_to_import() {
             .assert_successful()
             .assert_error_output_contains(line);
     }
+    // `search:index` still fails for a model that doesn't exist.
+    app.command("search:index Nope")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("no searchable model is called `Nope`; the searchable models are `");
     // The guide's step after renaming an index runs in every environment, so a deploy script
     // with it doesn't fail where the `database` engine keeps no indexes.
     app.command("search:delete-index old_posts")
