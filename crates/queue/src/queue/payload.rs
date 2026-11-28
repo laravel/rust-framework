@@ -34,6 +34,9 @@ pub struct Payload {
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub(crate) hidden_context: Map<String, Value>,
     pub(crate) dispatched_at: i64,
+    /// The language the dispatcher chose with `lang::set_locale`, which the job runs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) locale: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) group: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,6 +99,9 @@ impl Payload {
             context: values.logged.clone(),
             hidden_context: values.hidden().clone(),
             dispatched_at: unix_now(),
+            locale: Context::current()
+                .and_then(|context| crate::lang::chosen(&context))
+                .map(|locale| locale.to_string()),
             group: None,
             deduplication_id: None,
             debounce_id: job.debounce_id,
@@ -337,6 +343,9 @@ impl Payload {
             |(logged, hidden)| (logged.clone(), hidden.clone()),
         );
         context.restore_values(logged, hidden);
+        if let Some(locale) = &self.locale {
+            crate::lang::choose(&context, locale.clone());
+        }
 
         context.scope(future).await
     }

@@ -160,6 +160,7 @@ impl MiniJinja {
                 .map(|head| Value::from_safe_string(head.into_string()))
                 .map_err(|error| helper_error(&error))
         });
+        environment.add_function("__", translate);
         environment.add_function("url", |path: &str| crate::url::to(path));
         environment.add_function("route", routes::route);
         environment.add_function("attributes", attributes::attributes);
@@ -198,6 +199,18 @@ impl MiniJinja {
 
         environment
     }
+}
+
+/// `__("Welcome back, :name!", name=user.name)`: the text in the current language, with its
+/// placeholders filled in from the keyword arguments.
+#[expect(clippy::needless_pass_by_value, reason = "MiniJinja passes keyword arguments by value")]
+fn translate(text: &str, replacements: Kwargs) -> Result<String, minijinja::Error> {
+    let replacements = replacements
+        .args()
+        .map(|name| Ok((name, replacements.get::<Value>(name)?.to_string())))
+        .collect::<Result<Vec<_>, minijinja::Error>>()?;
+
+    Ok(crate::lang::replace(&crate::lang::translate(text), &replacements))
 }
 
 impl Default for MiniJinja {

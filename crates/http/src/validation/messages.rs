@@ -1,6 +1,7 @@
 use indexmap::IndexMap;
 use serde_json::Value;
 
+use crate::lang;
 use crate::str::Str;
 
 #[derive(Clone, Debug, Default)]
@@ -105,13 +106,11 @@ impl From<String> for Message {
     }
 }
 
+/// Translates `template` and fills in its placeholders, with the field's translated label for
+/// `:attribute`.
 fn render(template: &str, path: &str, presentation: &Presentation, replacements: &[(&str, String)]) -> String {
-    let attribute = presentation.label.clone().unwrap_or_else(|| display_name(path));
     let index = path.split('.').find_map(|part| part.parse::<usize>().ok());
-    let mut parameters = Vec::new();
-    parameters.push(("attribute", attribute.clone()));
-    parameters.push(("Attribute", capitalize(&attribute)));
-    parameters.push(("ATTRIBUTE", attribute.to_uppercase()));
+    let mut parameters = vec![("attribute", label(path, presentation))];
     if let Some(index) = index {
         parameters.push(("index", index.to_string()));
         parameters.push(("position", (index as u128 + 1).to_string()));
@@ -123,7 +122,22 @@ fn render(template: &str, path: &str, presentation: &Presentation, replacements:
             .cloned(),
     );
 
-    replace_placeholders(template, &parameters)
+    lang::replace(&lang::translate(template), &parameters)
+}
+
+/// The field's label, or its path in words, translated into the current language.
+pub(super) fn label(path: &str, presentation: &Presentation) -> String {
+    match &presentation.label {
+        Some(label) => lang::translate(label).into_owned(),
+        None => translated_name(path),
+    }
+}
+
+/// The field's path in words, translated into the current language.
+pub(super) fn translated_name(path: &str) -> String {
+    let name = display_name(path);
+
+    lang::translate(&name).into_owned()
 }
 
 pub(super) fn display_name(path: &str) -> String {
@@ -173,35 +187,6 @@ pub(super) fn float_text(value: f64) -> String {
     } else {
         fixed
     }
-}
-
-fn replace_placeholders(template: &str, parameters: &[(&str, String)]) -> String {
-    let mut output = String::with_capacity(template.len());
-    let mut rest = template;
-    while let Some(start) = rest.find(':') {
-        output.push_str(&rest[..start]);
-        rest = &rest[start + 1..];
-        let end = rest
-            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .unwrap_or(rest.len());
-        let name = &rest[..end];
-        if let Some((_, value)) = parameters.iter().find(|(key, _)| *key == name) {
-            output.push_str(value);
-        } else {
-            output.push(':');
-            output.push_str(name);
-        }
-        rest = &rest[end..];
-    }
-    output.push_str(rest);
-    output
-}
-
-fn capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().collect::<String>() + chars.as_str()
-    })
 }
 
 fn default(rule: &str) -> &'static str {

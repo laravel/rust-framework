@@ -71,6 +71,7 @@
     - [SMS](sms.md)
 - ## Utilities
     - [Dates and Time](time.md)
+    - [Localization](localization.md)
     - [Lottery](lottery.md)
     - [Strings](strings.md)
 - ## Testing

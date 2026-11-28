@@ -73,6 +73,7 @@ mod http_client;
 mod http_client_retries;
 mod http_client_uploads;
 mod inertia;
+mod localization;
 mod logging;
 mod lottery;
 mod mail;
