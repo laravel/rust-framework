@@ -264,7 +264,7 @@ tx.schema()
     .await?;
 ```
 
-Text marks apply to `String` fields. Putting `#[search]` on another type, such as a `bool`, produces a compile error suggesting `filter` or `sort` instead. The one exception is the primary key: marking an integer, UUID, or ULID key with `#[search]` lets a search for `42` find the row whose ID is 42, on every engine. The key is always stored in the index, and a search may filter on it without a `filter` mark.
+Text marks apply to `String` fields. Putting `#[search]` on another type, such as a `bool`, produces a compile error suggesting `filter` or `sort` instead. The one exception is the primary key: marking an integer, UUID, or ULID key with `#[search]` lets a search for `42` find the row whose ID is 42, on every engine. Only the whole key matches, so `4` doesn't find row 42, and the first characters of a UUID don't find its row. The key is always stored in the index, and a search may filter on it without a `filter` mark.
 
 <a name="naming-the-index"></a>
 ### Naming the index
@@ -370,6 +370,39 @@ let posts = Post::search("rust")
     .await?;
 ```
 
+A model with a document struct marks every field a search reads on the document, including the key. For example, to let a search for a ticket's UUID find the ticket, add the key to the document and mark it `#[search]`. A filter on the key still compares the model's `id` field, so it takes a `Uuid`:
+
+```rust
+use laravel::model::model;
+use laravel::search::{self, Searchable};
+use laravel::str::Uuid;
+
+#[model(searchable(document = TicketDocument))]
+pub struct Ticket {
+    pub id: Uuid,
+    pub title: String,
+}
+
+#[derive(search::Document)]
+pub struct TicketDocument {
+    #[search]
+    id: Uuid,
+    #[search]
+    title: String,
+}
+
+impl From<&Ticket> for TicketDocument {
+    fn from(ticket: &Ticket) -> Self {
+        TicketDocument {
+            id: ticket.id,
+            title: ticket.title.clone(),
+        }
+    }
+}
+
+impl Searchable for Ticket {}
+```
+
 A document's `From` implementation can read any column on the model, so every update to the post triggers a sync. To sync only when the columns the document reads change, override [`needs_reindex`](#keeping-the-index-in-sync).
 
 A document that reads a related model goes stale when that model changes. For example, renaming a user doesn't update the `author` of their posts' documents, because the write touched the `users` table. After saving the user, sync their posts:
@@ -466,6 +499,7 @@ Two engines have their own limits on filtering and ordering:
 
 - Typesense stores each row's key as the document's text `id`. A search on Typesense may filter the key only with `eq`, `ne`, `is_in`, and `is_not_in`, and can't order by the key. Mark another field `sort`, such as `created_at`, and order by that field instead.
 - Typesense can't filter on whether a field has a value, so `is_null` and `is_not_null` fail there. It also can't leave rows without a value out of `ne` and `is_not_in` on an optional text field, as SQL does, so those fail too. Filter an optional text field with `eq` or `is_in`, or make the field required.
+- Typesense compares only numbers, timestamps, and dates with `lt`, `le`, `gt`, `ge`, and `between`. A range of a text field, such as `Post::category.lt("m")`, fails there, while the `database` engine and Meilisearch compare the text.
 - Turbopuffer ranks a query either by text relevance or by one field, never both, and every search has terms. Calling `order_by`, `latest`, or `oldest` on Turbopuffer fails with an error explaining why. Let Turbopuffer rank results by relevance, or use a model query when you need rows in a fixed order.
 
 <a name="loading-relationships"></a>
@@ -542,6 +576,28 @@ pub async fn index(request: Request) -> laravel::Result<Json<Paginator<Post>>> {
 }
 ```
 
+The `422` response has no field errors, so a form doesn't show it beside the search box. If your search box is a form, such as an Inertia page that submits `q`, validate `q` before searching. Laravel then sends the reader back to the form with the error under the search box, as it does for any [validation](validation.md) failure:
+
+```rust
+use laravel::inertia::{self, Page, props};
+use laravel::validation::Valid;
+
+use crate::models::Post;
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct SearchPosts {
+    #[validate(required, max_length = 100)]
+    q: String,
+}
+
+pub async fn search(Valid(input): Valid<SearchPosts>) -> laravel::Result<Page> {
+    let posts = Post::search(input.q).paginate(15).await?;
+
+    Ok(inertia::render("Posts/Search", props! { posts }))
+}
+```
+
 <a name="how-each-engine-matches"></a>
 ### How each engine matches
 
@@ -552,7 +608,7 @@ Your searches run unchanged across every engine, but each engine decides which r
 - Typesense matches every word as a prefix and tolerates typos. When no post contains every word, it drops words until some posts match. A search for `*` matches every post.
 - Turbopuffer ranks posts that contain any of the words by BM25 score. It matches the last word as a prefix, so "carb" finds "carbonara", but it doesn't tolerate typos, so "carbonra" finds nothing.
 
-On the `database` engine, text matches that tie in relevance come newest key first. On Meilisearch and Turbopuffer, tied text matches come in the engine's own order.
+On the `database` engine, text matches that tie in relevance come newest key first. On Meilisearch, Typesense, and Turbopuffer, tied text matches come in the engine's own order.
 
 Each database also compares text in its own way. PostgreSQL matches English word stems in `full_text` fields, so "cooking" also finds "cooked". MySQL and MariaDB ignore accents, so "cafe" finds "café". SQLite ignores case only for ASCII letters, so "ZÜRICH" doesn't find "Zürich". The databases also rank `full_text` matches differently, so the best matches may come in another order after you move between them.
 
@@ -598,7 +654,14 @@ An option with the same name as a parameter Laravel sets replaces Laravel's valu
 
 On Typesense, a `query_by` option chooses which fields to search. Laravel's `query_by_weights`, `prefix`, and `num_typos` name Laravel's fields, so Laravel leaves them out unless your options set them too.
 
-The `database` engine sends no HTTP request, so it ignores `options` and fails if you call `raw`.
+The `database` engine sends no HTTP request, so it ignores `options` and fails if you call `raw`. A filter passed in `options` doesn't narrow a search there either. To combine conditions in a way that works on every engine, pass them to `filter` and group them with `|` and `&`. For example, this search finds published posts in either of two categories:
+
+```rust
+let posts = Post::search(terms)
+    .filter(Post::published.eq(true) & (Post::category.eq("rust") | Post::category.eq("go")))
+    .get()
+    .await?;
+```
 
 <a name="semantic-search"></a>
 ## Semantic search
@@ -764,7 +827,7 @@ let posts = Post::search(terms)
     .await?;
 ```
 
-Because each embedding model distributes cosine similarity scores differently, you may need to tune `min_similarity` for your model. For example, Typesense's built-in `ts/all-MiniLM-L12-v2` often scores even closely related posts below `0.56`, so the `0.6` default returns nothing there, while `BAAI/bge-small-en-v1.5` scores most posts between `0.47` and `0.74`. Turbopuffer's `nvidia/nemotron-3-embed-8b` scores relevant posts between `0.20` and `0.35`, and OpenAI's `text-embedding-3-small` rarely scores a post above `0.54`. Run a few sample queries with a low threshold, inspect where irrelevant posts begin, and pass a cutoff above that point:
+Because each embedding model distributes cosine similarity scores differently, you may need to tune `min_similarity` for your model. For example, Typesense's built-in `ts/all-MiniLM-L12-v2` often scores even closely related posts below `0.56`, so the `0.6` default returns nothing there, while `BAAI/bge-small-en-v1.5` scores most posts between `0.47` and `0.74`. Scores also vary with your text. In one set of short posts, Turbopuffer's `nvidia/nemotron-3-embed-8b` scored the right post between `0.44` and `0.56` and the wrong ones between `0.06` and `0.28`, and OpenAI's `text-embedding-3-small` rarely scores a post above `0.54`. Measure your own data: run a few sample queries with a low threshold, inspect where irrelevant posts begin, and pass a cutoff above that point:
 
 ```rust
 let posts = Post::search(terms)
@@ -831,7 +894,7 @@ MEILISEARCH_EMBEDDING_MODEL=text-embedding-3-small
 MEILISEARCH_EMBEDDING_API_KEY=sk-...
 ```
 
-Then run `laravel search:index`, which adds an embedder named `laravel` to each searchable model's index. The embedder embeds the model's text fields, in the order the model declares them, joined with blank lines, and Meilisearch embeds at most the first 400 bytes of that text. When you change the source, the model, or the marked text fields, Meilisearch embeds every post again, which an OpenAI model bills for, so `search:index` only updates the embedder when one of them changed. Changing only the API key doesn't embed the posts again.
+Then run `laravel search:index`, which adds an embedder named `laravel` to each searchable model's index. The embedder embeds the model's text fields, in the order the model declares them, joined with blank lines, and Meilisearch embeds at most the first 400 bytes of that text. When you change the source, the model, or the marked text fields, Meilisearch embeds every post again, which an OpenAI model bills for, so `search:index` only updates the embedder when one of them changed. Changing only the API key doesn't embed the posts again. If you later unset `MEILISEARCH_EMBEDDING_SOURCE`, the next `search:index` removes the `laravel` embedder from each index.
 
 If you'd like to configure the embedder in code, such as to read the API key from a secret store, set `MeilisearchEmbedder::HuggingFace { model }` or `MeilisearchEmbedder::OpenAi { model, api_key }` as the `embedder` of the Meilisearch engine in `src/config/search.rs`:
 
@@ -1117,7 +1180,7 @@ A model with an [embedding field](#embedding-your-models) calls your embedder ea
 ])
 ```
 
-The behavior of a dedicated search service, such as Typesense's typo tolerance, only shows up against the real service. Keep those tests in a small group in their own file, such as `tests/search_engines.rs`, and mark each one `#[ignore]`. Only `#[ignore]` keeps them out of a plain `cargo test`, because Cargo runs every file in `tests/`. Each test overrides the `database` engine that `src/testing.rs` pins by passing `SEARCH_ENGINE` to `with_envs`, which replaces a variable of the same name. Give these tests their own `SEARCH_PREFIX`, too, so flushing the index never touches your development index. For example, this test runs against a local Typesense server, which needs no account:
+The behavior of a dedicated search service, such as Typesense's typo tolerance, only shows up against the real service. Keep those tests in a small group in their own file, such as `tests/search_engines.rs`, and mark each one `#[ignore]`. Only `#[ignore]` keeps them out of a plain `cargo test`, because Cargo runs every file in `tests/`. Each test overrides the `database` engine that `src/testing.rs` pins by passing `SEARCH_ENGINE` to `with_envs`, which replaces a variable of the same name. Give these tests their own `SEARCH_PREFIX` that includes your application's name, such as `test_blog_`, so flushing the index never touches your development index or another application's indexes on a shared account. For example, this test runs against a local Typesense server, which needs no account:
 
 ```rust
 // tests/search_engines.rs
@@ -1128,7 +1191,7 @@ fn app_on_typesense() -> Application {
     app::testing::configure()
         .with_envs([
             ("SEARCH_ENGINE", "typesense"),
-            ("SEARCH_PREFIX", "test_"),
+            ("SEARCH_PREFIX", "test_blog_"),
         ])
         .create()
 }
