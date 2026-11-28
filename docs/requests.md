@@ -290,7 +290,7 @@ pub async fn index(request: Request) -> laravel::Result<String> {
 }
 ```
 
-If a query parameter doesn't fit its field's type, such as `status=deleted`, `query` fails with a `422` error that names the field.
+If a query parameter doesn't fit its field's type, such as `status=deleted`, `query` fails with an [`InvalidInput`](errors.md#invalid-input) error that names the field. Laravel responds as it does to `parse`: it redirects a browser back to the page it came from, and gives an API client a `422` response.
 
 <a name="the-raw-body-and-json"></a>
 ### The raw body and JSON
