@@ -610,9 +610,50 @@ async fn the_package_route_and_assets_work(app: Application) {
 }
 ```
 
-`#[laravel::test(app = app)]` boots the test application in the `testing` environment with a fresh encryption key and in-memory fallbacks for unset settings. The helper functions above are ordinary Rust functions that you can name however you like.
+`#[laravel::test(app = app)]` calls `app()` for every test so each test boots an isolated application in the `testing` environment with a fresh encryption key and in-memory fallbacks for unset settings. Extract the helper rather than sharing a single booted `Application` across tests: giving each test its own application keeps sessions, caches, clocks, fakes, and configuration overrides isolated so tests run safely in parallel.
 
-Returning an `ApplicationBuilder` from a builder helper (such as `installed()` above) lets you set shared test defaults like `.with_envs(..)` inside the helper itself. When a test needs custom environment variables or configuration overrides, omit the `Application` argument on `#[laravel::test]` and build the customized application inside the test:
+Returning an `ApplicationBuilder` from `installed()` gives you one place to configure shared test defaults, such as `.with_envs(..)` for test environment variables, `.refresh_database()` for packages that ship [migrations](#migrations), or host application routes via `.with_routing(..)` to verify package middleware and injected services:
+
+```rust
+use example_package::{InspireServiceProvider, Quotes};
+use laravel::container::Inject;
+use laravel::foundation::ApplicationBuilder;
+use laravel::testing::prelude::*;
+
+fn installed() -> ApplicationBuilder {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_providers(|providers| {
+            providers.add(InspireServiceProvider);
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/host", async |quotes: Inject<Quotes>| {
+                    quotes.all().join("\n")
+                });
+            });
+        })
+}
+```
+
+When your test suite grows across multiple files under `tests/`, Cargo compiles each file as its own crate. Move `installed()` and `app()` into `tests/common/mod.rs` as `pub` functions, declare `mod common;` in each test file, and pass `common::app` to `#[laravel::test]`:
+
+```rust
+// tests/middleware.rs
+mod common;
+
+use laravel::testing::prelude::*;
+
+#[laravel::test(app = common::app)]
+async fn web_responses_include_the_inspiration_header(app: Application) {
+    let response = app.get("/host").await;
+
+    response.assert_ok();
+    assert!(response.header("x-inspiration").is_some());
+}
+```
+
+When a single test needs custom environment variables or configuration overrides, omit the `Application` argument on `#[laravel::test]` and build the customized application from `installed()` inside the test:
 
 ```rust
 #[laravel::test]
