@@ -295,7 +295,7 @@ pub(crate) fn expand(
     key: &Column,
 ) -> syn::Result<TokenStream> {
     let index = searchable.index.clone().unwrap_or_else(|| table.clone());
-    let key_ty = &key.ty;
+    let (key_ty, key_name) = (&key.ty, &key.name);
     let mut embeddings = marked.iter().filter(|marked| marked.mark.embedding.is_some());
     if let (Some(first), Some(second)) = (embeddings.next(), embeddings.next()) {
         return Err(syn::Error::new(
@@ -348,6 +348,12 @@ pub(crate) fn expand(
                     #body
                 }
             }
+
+            // A document's field that matches a key type as text must be the model's key...
+            const _: () = ::laravel::search::__document_key(
+                <#document as ::laravel::search::__Document>::__FIELDS,
+                #key_name,
+            );
         }
     } else {
         if !marked.iter().any(|marked| marked.mark.text.is_some()) {
@@ -446,7 +452,12 @@ pub(crate) fn derive_document(item: syn::DeriveInput) -> syn::Result<TokenStream
     if !marked.iter().any(|marked| marked.mark.text.is_some()) {
         return Err(needs_text(&item.ident, "a search document"));
     }
-    let (fields, texts, body) = declare(&marked, None);
+    let (fields, _, body) = declare(&marked, None);
+    let texts: Vec<TokenStream> = marked
+        .iter()
+        .filter(|marked| marked.mark.text.is_some())
+        .map(|Marked { ty, .. }| quote_spanned!(ty.span()=> ::laravel::search::__document_text::<#ty>();))
+        .collect();
     let name = &item.ident;
 
     Ok(quote! {

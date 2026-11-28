@@ -96,6 +96,32 @@ pub struct Ticket {
 
 impl Searchable for Ticket {}
 
+/// The tickets again, through a search document that marks the UUID key.
+#[model(table = "tickets", searchable(index = "ticket_documents", document = TicketDocument))]
+pub struct Issue {
+    pub id: Uuid,
+    pub title: String,
+}
+
+#[derive(search::Document)]
+pub struct TicketDocument {
+    #[search]
+    id: Uuid,
+    #[search]
+    title: String,
+}
+
+impl From<&Issue> for TicketDocument {
+    fn from(issue: &Issue) -> Self {
+        Self {
+            id: issue.id,
+            title: issue.title.clone(),
+        }
+    }
+}
+
+impl Searchable for Issue {}
+
 /// A search for a key marked `#[search]` finds its row, the integer `Review` key and the UUID
 /// `Ticket` keys alike. With `whole`, the engine matches the key only whole, so part of a UUID
 /// finds nothing; Meilisearch matches the key's last word as a prefix, as any text.
@@ -107,6 +133,18 @@ async fn keys_match_as_text(whole: bool) -> laravel::Result<()> {
         if whole {
             assert!(Ticket::search(&ticket.id.to_string()[..8]).keys().await?.is_empty());
         }
+    }
+
+    Ok(())
+}
+
+/// A search document that marks a UUID key matches each key whole, and a filter on the key
+/// still takes a `Uuid`.
+async fn issues_match_their_keys() -> laravel::Result<()> {
+    for issue in Issue::query().get().await? {
+        assert_eq!(Issue::search(issue.id.to_string()).keys().await?, [issue.id]);
+        let others = Issue::search("login").filter(Issue::id.ne(issue.id)).keys().await?;
+        assert!(!others.contains(&issue.id));
     }
 
     Ok(())
@@ -1113,11 +1151,14 @@ async fn filters_follow_sql_on_nulls() {
     app.scope(async || {
         reviews_follow_sql_on_nulls(true).await?;
         keys_match_as_text(true).await?;
+        issues_match_their_keys().await?;
         let _index = search::fake();
         search::sync(Review::query()).await?;
         search::sync(Ticket::query()).await?;
+        search::sync(Issue::query()).await?;
         reviews_follow_sql_on_nulls(true).await?;
-        keys_match_as_text(true).await
+        keys_match_as_text(true).await?;
+        issues_match_their_keys().await
     })
     .await
     .unwrap();

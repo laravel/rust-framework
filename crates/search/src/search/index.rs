@@ -250,6 +250,47 @@ impl<T: __Text> __Text for Option<T> {}
 #[doc(hidden)]
 pub const fn __text<T: __Text>() {}
 
+/// The type of a search document's field marked to match as text: text, or a key type, which the
+/// model checks is its key with [`__document_key`].
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`#[search]` matches text, and `{Self}` isn't a `String` or a key",
+    label = "a field marked to match as text",
+    note = "match a `String` field or the model's key as text, or mark a field of another type `#[search(filter)]` or \
+            `#[search(sort)]`"
+)]
+pub trait __DocumentText {}
+
+impl<T: __Text> __DocumentText for T {}
+
+macro_rules! document_keys {
+    ($($ty:ty),*) => { $(impl __DocumentText for $ty {})* };
+}
+
+document_keys!(i32, i64, u32, u64, uuid::Uuid, ulid::Ulid);
+
+/// Fails to compile unless `T` is text or a key type, for a search document's field that a
+/// search matches as text.
+#[doc(hidden)]
+pub const fn __document_text<T: __DocumentText>() {}
+
+/// Panics, at compile time, when a search document marks a field that isn't text to match as text,
+/// and the field isn't named `key`, the model's key.
+#[doc(hidden)]
+pub const fn __document_key(fields: &[Field], key: &str) {
+    let mut i = 0;
+    while i < fields.len() {
+        let field = &fields[i];
+        if field.text.is_some() && !matches!(field.kind, Kind::Text) && !same(field.name.as_bytes(), key.as_bytes()) {
+            panic!(
+                "a search document matches only `String` fields and the model's key as text; name the key's field \
+                 after the model's key, or mark the field `#[search(filter)]` or `#[search(sort)]`"
+            );
+        }
+        i += 1;
+    }
+}
+
 /// A search document's `fields` followed by the model's `embedding` field, for a model with both.
 ///
 /// # Panics
