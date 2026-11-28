@@ -1767,9 +1767,9 @@ async fn the_database_engine_rejects_a_document_field_that_isnt_a_column() {
 #[tokio::test]
 async fn deleting_an_index_no_model_uses() {
     for (engine, route) in [
-        (meilisearch(), "DELETE /indexes/demo_old_posts"),
-        (typesense(), "DELETE /collections/demo_old_posts"),
-        (turbopuffer(), "DELETE /v2/namespaces/demo_old_posts"),
+        (meilisearch(), "/indexes/demo_old_posts"),
+        (typesense(), "/collections/demo_old_posts"),
+        (turbopuffer(), "/v2/namespaces/demo_old_posts"),
     ] {
         let directory = crate::support::TempDir::new("search-delete-index");
         let search = SearchConfig {
@@ -1778,8 +1778,14 @@ async fn deleting_an_index_no_model_uses() {
             ..SearchConfig::default()
         };
         let app = app_with(&directory, search).await;
+        // `old_posts` exists, and every other index is missing.
         let http = app
-            .scope(async || client::fake().with("*", json!({})).prevent_stray_requests())
+            .scope(async || {
+                client::fake()
+                    .with(&format!("*{route}"), json!({ "uid": "demo_old_posts" }))
+                    .with("*", 404)
+                    .prevent_stray_requests()
+            })
             .await;
         for name in ["old_posts", "demo_old_posts"] {
             app.command(&format!("search:delete-index {name}"))
@@ -1787,7 +1793,21 @@ async fn deleting_an_index_no_model_uses() {
                 .assert_successful()
                 .assert_error_output_contains("Index `demo_old_posts` deleted.");
         }
-        assert_eq!(http.sent().iter().map(path).collect::<Vec<_>>(), [route, route]);
+        let deleted = format!("DELETE {route}");
+        assert!(http.sent().iter().map(path).any(|sent| sent == deleted));
+
+        // A missing model's index is nothing to delete, and a name of neither is a typo.
+        app.command("search:delete-index Article")
+            .await
+            .assert_successful()
+            .assert_error_output_contains("Index `demo_articles` doesn't exist, so there's nothing to delete.");
+        app.command("search:delete-index Articles")
+            .await
+            .assert_failed()
+            .assert_error_output_contains(
+                "no searchable model or index is named `Articles`, and index `demo_Articles` doesn't exist; the \
+                 searchable models are `Article`,",
+            );
     }
 }
 
@@ -1878,9 +1898,9 @@ mod custom {
             Ok(SyncedIndex::UpToDate)
         }
 
-        async fn delete_index(&self, name: &str) -> laravel::Result<()> {
+        async fn delete_index(&self, name: &str) -> laravel::Result<bool> {
             self.written.lock().unwrap().push(format!("delete {name}"));
-            Ok(())
+            Ok(true)
         }
     }
 

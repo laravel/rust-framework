@@ -167,7 +167,7 @@ impl Engine for Typesense {
 
     async fn flush(&self, index: &Index) -> Result<()> {
         // Scout flushes a collection by deleting it, and the next write creates it again.
-        self.delete_index(&index.name).await
+        self.delete_index(&index.name).await.map(drop)
     }
 
     /// Alter the collection's fields in place: a field whose settings differ is dropped and
@@ -213,11 +213,10 @@ impl Engine for Typesense {
         Ok(SyncedIndex::Updated)
     }
 
-    async fn delete_index(&self, name: &str) -> Result<()> {
+    async fn delete_index(&self, name: &str) -> Result<bool> {
         let request = client::delete(self.collection(name, ""));
-        found(self.request(request).send().await)?;
 
-        Ok(())
+        Ok(found(self.request(request).send().await)?.is_some())
     }
 }
 

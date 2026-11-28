@@ -58,9 +58,9 @@ pub trait Engine: Send + Sync + 'static {
     /// and import the rows.
     fn sync_index(&self, index: &Index) -> impl Future<Output = Result<SyncedIndex>> + Send;
 
-    /// Delete the index named `name` with its documents and settings. A missing index isn't an
-    /// error.
-    fn delete_index(&self, name: &str) -> impl Future<Output = Result<()>> + Send;
+    /// Delete the index named `name` with its documents and settings, returning whether it
+    /// existed. A missing index isn't an error.
+    fn delete_index(&self, name: &str) -> impl Future<Output = Result<bool>> + Send;
 }
 
 /// What [`Engine::sync_index`] did to the index.
@@ -182,7 +182,7 @@ pub(crate) trait ErasedEngine: Send + Sync {
     fn search<'a>(&'a self, index: &'a Index, search: &'a Search) -> BoxFuture<'a, Result<Hits>>;
     fn flush<'a>(&'a self, index: &'a Index) -> BoxFuture<'a, Result<()>>;
     fn sync_index<'a>(&'a self, index: &'a Index) -> BoxFuture<'a, Result<SyncedIndex>>;
-    fn delete_index<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>>;
+    fn delete_index<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool>>;
 }
 
 impl<E: Engine> ErasedEngine for E {
@@ -206,7 +206,7 @@ impl<E: Engine> ErasedEngine for E {
         Box::pin(Engine::sync_index(self, index))
     }
 
-    fn delete_index<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>> {
+    fn delete_index<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool>> {
         Box::pin(Engine::delete_index(self, name))
     }
 }
@@ -262,7 +262,7 @@ type Factory =
 /// #   async fn search(&self, _: &Index, _: &Search) -> laravel::Result<Hits> { Ok(Hits::new(Vec::new(), 0)) }
 /// #   async fn flush(&self, _: &Index) -> laravel::Result<()> { Ok(()) }
 /// #   async fn sync_index(&self, _: &Index) -> laravel::Result<SyncedIndex> { Ok(SyncedIndex::UpToDate) }
-/// #   async fn delete_index(&self, _: &str) -> laravel::Result<()> { Ok(()) }
+/// #   async fn delete_index(&self, _: &str) -> laravel::Result<bool> { Ok(true) }
 ///     // The other methods...
 /// }
 ///

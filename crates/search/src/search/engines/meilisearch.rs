@@ -183,11 +183,17 @@ impl Engine for Meilisearch {
         Ok(synced.unwrap_or(SyncedIndex::Updated))
     }
 
-    async fn delete_index(&self, name: &str) -> Result<()> {
+    /// Meilisearch accepts the deletion of a missing index and fails its task, so whether the
+    /// index exists comes from asking first.
+    async fn delete_index(&self, name: &str) -> Result<bool> {
+        let existing = client::get(self.index_url(name, ""));
+        if found(self.request(existing).send().await)?.is_none() {
+            return Ok(false);
+        }
         let request = client::delete(self.index_url(name, ""));
         found(self.request(request).send().await)?;
 
-        Ok(())
+        Ok(true)
     }
 }
 

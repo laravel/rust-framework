@@ -250,9 +250,8 @@ impl Engine for Recording {
         Ok(SyncedIndex::UpToDate)
     }
 
-    async fn delete_index(&self, name: &str) -> Result<()> {
-        self.lock().remove(name);
-        Ok(())
+    async fn delete_index(&self, name: &str) -> Result<bool> {
+        Ok(self.lock().remove(name).is_some())
     }
 }
 

@@ -139,19 +139,35 @@ impl DeleteIndex {
         };
         // An index no model uses any more, such as one left behind by a rename, is deleted by its
         // name.
-        let name = match __Registration::named(&self.model) {
+        let registration = __Registration::named(&self.model);
+        let name = match registration {
             Some(registration) => registration.index_of().name,
             None => {
                 let prefix = Settings::current().prefix;
                 if self.model.starts_with(&prefix) {
-                    self.model
+                    self.model.clone()
                 } else {
                     format!("{prefix}{}", self.model)
                 }
             }
         };
-        engine.delete_index(&name).await?;
-        console.success(format!("Index `{name}` deleted."));
+        match (engine.delete_index(&name).await?, registration) {
+            (true, _) => console.success(format!("Index `{name}` deleted.")),
+            (false, Some(_)) => console.info(format!("Index `{name}` doesn't exist, so there's nothing to delete.")),
+            // A typo, such as `Posts`, names no model and no index...
+            (false, None) => {
+                let mut models: Vec<String> = __Registration::all()
+                    .map(|registration| format!("`{}`", registration.model()))
+                    .collect();
+                models.sort();
+                return Err(crate::error::fail(format!(
+                    "no searchable model or index is named `{}`, and index `{name}` doesn't exist; the searchable \
+                     models are {}",
+                    self.model,
+                    models.join(", ")
+                )));
+            }
+        }
 
         Ok(())
     }
