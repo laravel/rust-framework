@@ -215,17 +215,21 @@ impl Request {
         let Some(request) = context.request() else {
             return;
         };
+        request.set_form_input(self.form_input());
+    }
+
+    /// The input without the [`Password`](crate::hash::Password) fields that validation found, at
+    /// any depth, and their confirmations. This is the input that may be flashed as old input.
+    pub(crate) fn form_input(&self) -> Arc<Map<String, Value>> {
         let passwords = self.passwords.lock().unwrap_or_else(PoisonError::into_inner);
-        let input = if passwords.is_empty() {
-            Arc::clone(&self.input)
-        } else {
-            let mut input = Map::clone(&self.input);
-            for path in passwords.iter() {
-                input::forget(&mut input, path);
-            }
-            Arc::new(input)
-        };
-        request.set_form_input(input);
+        if passwords.is_empty() {
+            return Arc::clone(&self.input);
+        }
+        let mut input = Map::clone(&self.input);
+        for path in passwords.iter() {
+            input::forget(&mut input, path);
+        }
+        Arc::new(input)
     }
 
     /// Unwrap into a request from the `http` crate. Input already read from the body stays with

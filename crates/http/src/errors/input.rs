@@ -10,8 +10,10 @@ use crate::http::input::{PASSWORD_FIELDS, forget};
 impl Redirect {
     /// Flash the request's input as old input, which the next page reads with
     /// [`old`](crate::http::Request::old). Laravel leaves out the top-level `password`,
-    /// `password_confirmation`, and `current_password` fields, and the fields given to
-    /// [`Errors::dont_flash`](super::Errors::dont_flash).
+    /// `password_confirmation`, and `current_password` fields, the fields given to
+    /// [`Errors::dont_flash`](super::Errors::dont_flash), and, once the request has been
+    /// validated, every [`Password`](crate::hash::Password) field at any depth, with its
+    /// confirmation.
     ///
     /// ```no_run
     /// use laravel::http::{Redirect, Request};
@@ -23,7 +25,7 @@ impl Redirect {
     /// }
     /// ```
     pub fn with_input(self, request: &crate::http::Request) -> Self {
-        self.with_input_map(request.all())
+        self.with_input_map(&request.form_input())
     }
 
     pub(crate) fn with_input_map(self, input: &Map<String, Value>) -> Self {

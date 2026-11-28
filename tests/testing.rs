@@ -131,6 +131,15 @@ fn app() -> Application {
                             .join(" ")
                     });
                     route.post("/back", || async { Redirect::back() });
+                    route.post("/back/invalid/account", |request: Request| async move {
+                        let _: ChangePassword = request.validate().await?;
+
+                        Ok::<_, laravel::Error>(
+                            Redirect::back()
+                                .with_errors(InvalidInput::new().with("account.name", "That name is taken."))
+                                .with_input(&request),
+                        )
+                    });
                     route.post("/back/invalid", |request: Request| async move {
                         Redirect::back()
                             .with_errors(
@@ -1254,6 +1263,39 @@ async fn redirects_back_go_to_the_page_the_request_came_from() {
     );
     assert!(unknown.contains("send it `from` the page"), "{unknown}");
     assert!(not_containing.contains("a URL containing `edit`"), "{not_containing}");
+}
+
+#[derive(serde::Deserialize, laravel::validation::Validate)]
+#[expect(dead_code, reason = "only validated")]
+#[validate(anyone)]
+struct ChangePassword {
+    account: Account,
+}
+
+#[derive(serde::Deserialize, laravel::validation::Validate)]
+#[expect(dead_code, reason = "only validated")]
+struct Account {
+    #[validate(required)]
+    name: String,
+    #[validate(required, confirmed)]
+    new_password: laravel::hash::Password,
+}
+
+#[tokio::test]
+async fn redirecting_back_with_the_input_leaves_out_nested_passwords() {
+    app()
+        .post("/back/invalid/account")
+        .from("/account")
+        .form([
+            ("account[name]", "Taylor"),
+            ("account[new_password]", "hunter22"),
+            ("account[new_password_confirmation]", "hunter22"),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["account.name"])
+        .assert_session_has_input("account.name", "Taylor")
+        .assert_session_missing_input("account.new_password")
+        .assert_session_missing_input("account.new_password_confirmation");
 }
 
 #[tokio::test]
