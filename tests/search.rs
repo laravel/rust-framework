@@ -527,6 +527,25 @@ async fn the_database_engine_has_no_index_to_import() {
         .await
         .assert_successful()
         .assert_error_output_contains("The `database` engine searches `Post`'s table, so there's nothing to import.");
+    for (command, line) in [
+        (
+            "search:index",
+            "The `database` engine keeps no indexes, so there's no index to create.",
+        ),
+        (
+            "search:flush Post",
+            "The `database` engine keeps no indexes, so there's no index `posts` to flush.",
+        ),
+        (
+            "search:delete-index Post",
+            "The `database` engine keeps no indexes, so there's no index `posts` to delete.",
+        ),
+    ] {
+        app.command(command)
+            .await
+            .assert_successful()
+            .assert_error_output_contains(line);
+    }
 }
 
 mod queued {

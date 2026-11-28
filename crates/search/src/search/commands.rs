@@ -37,18 +37,17 @@ impl Import {
             Imported::Nothing => console.info(format!(
                 "The `database` engine searches `{model}`'s table, so there's nothing to import."
             )),
-            Imported::Discarded => console.info(format!(
-                "The `discard` engine keeps nothing, so there's nothing to import for `{model}`."
-            )),
+            Imported::Discarded => console.info("The `discard` engine keeps no indexes, so there's nothing to import."),
             Imported::Embedded {
                 rows: count,
                 queued,
                 fresh,
             } => console.success(format!(
-                "{count} `{model}` {}{} {}.",
+                "{count} `{model}` {}{} {}{}.",
                 rows(count),
                 if fresh { "" } else { " without an embedding" },
-                if queued { "queued for embedding" } else { "embedded" }
+                if queued { "queued for embedding" } else { "embedded" },
+                if fresh { " again" } else { "" }
             )),
             Imported::Indexed { rows: count, queued } => console.success(format!(
                 "{count} `{model}` {} {} index `{}`.",
@@ -75,13 +74,15 @@ struct Flush {
 impl Flush {
     async fn handle(self, console: &mut Console) -> Result<()> {
         let registration = find(&self.model)?;
-        if registration.flush().await? {
-            console.success(format!("Index `{}` flushed.", registration.index_of().name));
-        } else {
-            console.info(format!(
-                "The `database` engine searches `{}`'s table, so there's no index to flush.",
-                registration.model()
-            ));
+        let name = registration.index_of().name;
+        match indexless().await? {
+            Some(engine) => console.info(format!(
+                "The `{engine}` engine keeps no indexes, so there's no index `{name}` to flush."
+            )),
+            None => {
+                registration.flush().await?;
+                console.success(format!("Index `{name}` flushed."));
+            }
         }
 
         Ok(())
@@ -106,8 +107,13 @@ impl SyncIndex {
             Some(model) => vec![find(model)?],
             None => __Registration::all().collect(),
         };
+        if let Some(engine) = indexless().await? {
+            console.info(format!(
+                "The `{engine}` engine keeps no indexes, so there's no index to create."
+            ));
+            return Ok(());
+        }
         let Some(engine) = engine::current().await? else {
-            console.info("The `database` engine searches each model's table, so there's no index to create.");
             return Ok(());
         };
         if registrations.is_empty() {
@@ -139,16 +145,19 @@ struct DeleteIndex {
 #[crate::console::command]
 impl DeleteIndex {
     async fn handle(self, console: &mut Console) -> Result<()> {
-        let Some(engine) = engine::current().await? else {
-            console.info(format!(
-                "The `database` engine keeps no indexes, so there's no index `{}` to delete.",
-                self.model
-            ));
-            return Ok(());
-        };
         // An index no model uses any more, such as one left behind by a rename, is deleted by its
         // name.
         let registration = __Registration::named(&self.model);
+        if let Some(engine) = indexless().await? {
+            let name = registration.map_or_else(|| self.model.clone(), |registration| registration.index_of().name);
+            console.info(format!(
+                "The `{engine}` engine keeps no indexes, so there's no index `{name}` to delete."
+            ));
+            return Ok(());
+        }
+        let Some(engine) = engine::current().await? else {
+            return Ok(());
+        };
         let name = match registration {
             Some(registration) => registration.index_of().name,
             None => {
@@ -180,6 +189,18 @@ impl DeleteIndex {
 
         Ok(())
     }
+}
+
+/// The name of the configured engine when it keeps no indexes: `database`, which searches each
+/// model's table, or `discard`, which keeps nothing. A search fake keeps indexes.
+async fn indexless() -> Result<Option<&'static str>> {
+    Ok(if engine::current().await?.is_none() {
+        Some("database")
+    } else if engine::discards() {
+        Some("discard")
+    } else {
+        None
+    })
 }
 
 fn find(model: &str) -> Result<&'static __Registration> {

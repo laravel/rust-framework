@@ -597,7 +597,7 @@ async fn the_discard_engine_never_calls_the_embedder() -> laravel::Result<()> {
     app.command("search:import Memo --fresh")
         .await
         .assert_successful()
-        .assert_error_output_contains("The `discard` engine keeps nothing, so there's nothing to import for `Memo`.");
+        .assert_error_output_contains("The `discard` engine keeps no indexes, so there's nothing to import.");
     assert!(taken(&batches).is_empty());
 
     Ok(())
@@ -623,7 +623,7 @@ async fn a_fresh_import_embeds_every_row_again() -> laravel::Result<()> {
     app.command("search:import Memo --fresh")
         .await
         .assert_successful()
-        .assert_error_output_contains("4 `Memo` rows embedded.");
+        .assert_error_output_contains("4 `Memo` rows embedded again.");
     assert_eq!(sizes(&batches), [4]);
 
     let index = app.scope(async || search::fake()).await;

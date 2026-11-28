@@ -2058,6 +2058,31 @@ async fn the_discard_engine_keeps_and_finds_nothing() {
     })
     .await
     .unwrap();
+
+    // It keeps no indexes, so the commands that manage them say so rather than claim success.
+    for (command, line) in [
+        (
+            "search:index Article",
+            "The `discard` engine keeps no indexes, so there's no index to create.",
+        ),
+        (
+            "search:flush Article",
+            "The `discard` engine keeps no indexes, so there's no index `articles` to flush.",
+        ),
+        (
+            "search:delete-index Article",
+            "The `discard` engine keeps no indexes, so there's no index `articles` to delete.",
+        ),
+        (
+            "search:delete-index old_posts",
+            "The `discard` engine keeps no indexes, so there's no index `old_posts` to delete.",
+        ),
+    ] {
+        app.command(command)
+            .await
+            .assert_successful()
+            .assert_error_output_contains(line);
+    }
 }
 
 mod custom {
