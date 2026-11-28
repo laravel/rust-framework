@@ -420,7 +420,7 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
             sent[1].json::<Value>()?,
             json!({
                 "q": "rust",
-                "filter": "published = true AND NOT (rank IN [1, 2])",
+                "filter": "published = true AND rank NOT IN [1, 2]",
                 "sort": ["rank:desc"],
                 "hitsPerPage": 1000,
                 "page": 1,
@@ -768,7 +768,7 @@ async fn turbopuffer_ranks_by_weighted_bm25_counts_matches_and_refuses_orders() 
                 },
             })
         );
-        let filters = json!(["And", [["published", "Eq", true], ["Not", ["rank", "Lt", 3]]]]);
+        let filters = json!(["And", [["published", "Eq", true], ["rank", "Gte", 3]]]);
         assert_eq!(
             sent[1].json::<Value>()?,
             json!({
