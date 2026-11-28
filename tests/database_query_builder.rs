@@ -2111,6 +2111,23 @@ async fn vectors_run_on_mariadb() -> laravel::Result<()> {
             .await?;
         assert_eq!(copied, [Some(close), None]);
 
+        // Raw SQL binds a vector the way a builder write does.
+        let raw: db::Vector = vec![0.0, 0.5, 1.0].into();
+        connection
+            .query("INSERT INTO qb_documents (title, embedding) VALUES (?, ?)")
+            .bind("raw")
+            .bind(&raw)
+            .insert()
+            .await?;
+        let stored: Option<db::Vector> = documents().filter(col("title").eq("raw")).value("embedding").await?;
+        assert_eq!(stored, Some(raw));
+        let near = connection
+            .query("SELECT title FROM qb_documents WHERE VEC_DISTANCE_COSINE(embedding, ?) < 0.5")
+            .bind(db::Vector::from(vec![0.0, 0.0, 1.0]))
+            .scalar::<String>()
+            .await?;
+        assert_eq!(near.as_deref(), Some("raw"));
+
         Ok(())
     })
     .await
@@ -2188,6 +2205,24 @@ async fn vectors_run_on_postgres_with_pgvector() -> laravel::Result<()> {
             .await?;
         assert_eq!(copied, [Some(close), None, optional]);
         documents().filter(col("title").is_in(copies)).delete().await?;
+
+        // Raw SQL binds a vector the way a builder write does.
+        let raw: db::Vector = vec![0.0, 0.5, 1.0].into();
+        connection
+            .query("INSERT INTO qb_documents (title, embedding) VALUES ($1, $2)")
+            .bind("raw")
+            .bind(&raw)
+            .insert()
+            .await?;
+        let stored: Option<db::Vector> = documents().filter(col("title").eq("raw")).value("embedding").await?;
+        assert_eq!(stored, Some(raw));
+        let near = connection
+            .query("SELECT string_agg(title, ',' ORDER BY embedding <=> $1) FROM qb_documents WHERE embedding <=> $1 < 0.5")
+            .bind(db::Vector::from(vec![0.0, 0.0, 1.0]))
+            .scalar::<String>()
+            .await?;
+        assert_eq!(near.as_deref(), Some("unrelated,raw"));
+        documents().filter(col("title").eq("raw")).delete().await?;
 
         let distance = col("embedding").cosine_distance(&query);
         let ranked: Vec<(String, f64)> = documents()

@@ -1652,7 +1652,7 @@ fn different_columns(index: usize) -> crate::Error {
 }
 
 /// A vector as the text pgvector and MariaDB's `vec_fromtext` read, such as `[0.1,0.2]`.
-pub(crate) fn vector_text(embedding: &[f32]) -> String {
+fn vector_text(embedding: &[f32]) -> String {
     let mut text = String::with_capacity(embedding.len() * 10 + 2);
     text.push('[');
     for (index, component) in embedding.iter().enumerate() {

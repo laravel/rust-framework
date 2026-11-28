@@ -81,6 +81,10 @@ pub enum Value<'a> {
     /// A ULID stored as text.
     Ulid(Option<Ulid>),
     /// A vector embedding or SQL NULL, on PostgreSQL with pgvector and on MariaDB 11.7 or later.
+    ///
+    /// Raw SQL binds it as a `vector` on PostgreSQL and as packed floats on MariaDB, which both
+    /// read without a cast, as in `INSERT INTO posts (embedding) VALUES ($1)` or
+    /// `ORDER BY embedding <=> $1`.
     Vector(Option<Cow<'a, [f32]>>),
 }
 
@@ -323,6 +327,35 @@ where
 {
     fn encode_by_ref(&self, buffer: &mut DB::ArgumentBuffer) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
         <i64 as sqlx::Encode<'q, DB>>::encode(i64::try_from(self.0)?, buffer)
+    }
+}
+
+/// A vector bound as pgvector's own type in its binary form: the dimension count, an unused
+/// word, and big-endian floats. PostgreSQL then reads the parameter as a `vector`, so raw SQL
+/// needs no cast.
+#[cfg(feature = "database-postgres")]
+#[derive(Debug)]
+pub(super) struct PgVector<'a>(pub Cow<'a, [f32]>);
+
+#[cfg(feature = "database-postgres")]
+impl sqlx::Type<sqlx::Postgres> for PgVector<'_> {
+    fn type_info() -> sqlx::postgres::PgTypeInfo {
+        sqlx::postgres::PgTypeInfo::with_name("vector")
+    }
+}
+
+#[cfg(feature = "database-postgres")]
+impl sqlx::Encode<'_, sqlx::Postgres> for PgVector<'_> {
+    fn encode_by_ref(
+        &self,
+        buffer: &mut sqlx::postgres::PgArgumentBuffer,
+    ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+        buffer.extend(u16::try_from(self.0.len())?.to_be_bytes());
+        buffer.extend(0_u16.to_be_bytes());
+        for component in self.0.iter() {
+            buffer.extend(component.to_be_bytes());
+        }
+        Ok(sqlx::encode::IsNull::No)
     }
 }
 
