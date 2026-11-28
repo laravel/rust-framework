@@ -44,13 +44,9 @@ pub(crate) fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
             "tests take no arguments or one `Application` argument",
         ));
     }
-    let application = !signature.inputs.is_empty();
-    if args.app.is_some() && !application {
-        return Err(syn::Error::new_spanned(
-            signature,
-            "an application factory requires an `Application` argument",
-        ));
-    }
+    // A test that names a factory runs in its application's scope, even without the argument...
+    let takes_application = !signature.inputs.is_empty();
+    let application = takes_application || args.app.is_some();
     if !application && signature.asyncness.is_none() {
         return Ok(quote! {
             #[::core::prelude::v1::test]
@@ -67,13 +63,14 @@ pub(crate) fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
             .app
             .map_or_else(|| quote! { ::app::testing::create }, |path| quote! { #path });
         let application = Ident::new("application", Span::mixed_site());
+        let argument = takes_application.then(|| quote! { #application.clone() });
         quote! {
             let #application: ::laravel::Application = #factory();
             ::laravel::testing::__seed_test(
                 &#application,
                 ::core::concat!(::core::module_path!(), "::", ::core::stringify!(#name)),
             );
-            #application.scope(async || #name(#application.clone()) #await_test).await
+            #application.scope(async || #name(#argument) #await_test).await
         }
     } else {
         quote! { #name().await }
@@ -101,7 +98,6 @@ mod tests {
     fn invalid_signatures_have_actionable_errors() {
         for (args, function, expected) in [
             ("flavor = current_thread", "async fn example() {}", "expected `app ="),
-            ("app = create", "fn example() {}", "requires an `Application` argument"),
             (
                 "",
                 "fn example(a: Application, b: Application) {}",
@@ -116,5 +112,12 @@ mod tests {
             };
             assert!(error.to_string().contains(expected), "{error}");
         }
+    }
+
+    #[test]
+    fn a_factory_runs_a_test_without_the_argument_in_its_scope() {
+        let expanded = expansion("app = create", "async fn example() {}").unwrap().to_string();
+        assert!(expanded.contains("create ()"), "{expanded}");
+        assert!(expanded.contains("example () . await"), "{expanded}");
     }
 }

@@ -165,6 +165,8 @@ async fn prices_are_shown_in_euros(app: Application) {
 }
 ```
 
+A test that names a factory still runs inside its application when it takes no argument, so it may leave the argument out when it only calls functions such as `laravel::config()`.
+
 <a name="making-requests"></a>
 ## Making requests
 
