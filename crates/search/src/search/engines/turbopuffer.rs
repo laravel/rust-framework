@@ -246,6 +246,7 @@ impl Turbopuffer {
                 ));
             }
         };
+        super::check_paged("Turbopuffer", search, &["offset", "limit", "top_k"])?;
         let hybrid = matches!(search.ranking, Ranking::Hybrid { .. });
         let query = |rank_by: Json, limit: u64| -> Result<Map<String, Json>> {
             let mut query = Map::new();

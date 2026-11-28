@@ -742,6 +742,31 @@ mod meaning {
                 json!({ "queries": [text, semantic] })
             );
 
+            // A semantic search's `raw` is Meilisearch's one answer, and a hybrid search's holds
+            // both of the multi-search's answers.
+            assert_eq!(
+                Memo::search("pasta").semantic().raw().await?["hits"][2],
+                json!({ "id": 3, "_rankingScore": 0.85 })
+            );
+            let raw = Memo::search("pasta").hybrid().raw().await?;
+            assert_eq!(
+                (raw["results"][0]["hits"].clone(), raw["results"][1]["hits"][0].clone()),
+                (json!([{ "id": 3 }]), json!({ "id": 2, "_rankingScore": 0.9 }))
+            );
+            for paged in [
+                Memo::search("pasta").semantic().options(json!({ "hitsPerPage": 5 })).get(),
+                Memo::search("pasta").hybrid().options(json!({ "limit": 5 })).get(),
+            ] {
+                let error = paged.await.unwrap_err().to_string();
+                assert!(
+                    error.ends_with(
+                        "but Laravel pages a semantic or hybrid search on Meilisearch itself; size the page with the \
+                         search's `limit` or `paginate` instead"
+                    ),
+                    "{error}"
+                );
+            }
+
             // Articles have no embedding field, so Meilisearch embeds the terms with its own embedder.
             let found = Article::search("rust").semantic().min_similarity(0.5).limit(10).get().await?;
             assert_eq!(titles(&found), ["Go concurrency", "Rust for web developers"]);
@@ -1055,6 +1080,18 @@ mod meaning {
                         { "rank_by": ["embedding", "ANN", PASTA], "filters": filters, "limit": 1000 },
                     ] }),
                 ]
+            );
+
+            let error = Memo::search("pasta")
+                .hybrid()
+                .options(json!({ "top_k": 5 }))
+                .get()
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "a search's `options` sets `top_k`, but Laravel pages a semantic or hybrid search on Turbopuffer itself; \
+                 size the page with the search's `limit` or `paginate` instead"
             );
 
             // Articles have no embedding field, so Turbopuffer embeds their text fields, joined, and

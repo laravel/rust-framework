@@ -426,9 +426,11 @@ pub async fn index(request: Request) -> laravel::Result<Json<Paginator<Post>>> {
 Your searches run unchanged on every engine, but each engine decides for itself which rows match the terms and how to rank them. So the same search may find a few more posts, or the same posts in another order, after you switch engines:
 
 - The `database` engine matches each word against the table's columns, as [searching](#searching) describes. It doesn't search the fields of a [document struct](#documents-with-other-fields) that aren't columns, such as an author's name, and a filter or order on one fails there.
-- Meilisearch forgives typos and matches the last word as a prefix. By default it uses the `last` matching strategy: when no post has every word, it drops words from the end of the terms until some posts match, so "tomato soup" may also find "tomato sauce". To require every word, pass `options(json!({ "matchingStrategy": "all" }))`.
+- Meilisearch forgives typos and matches the last word as a prefix, so a word may match a near one: "bread" may also find "breakfast". By default it uses the `last` matching strategy: when no post has every word, it drops words from the end of the terms until some posts match, so "tomato soup" may also find "tomato sauce". To require every word, pass `options(json!({ "matchingStrategy": "all" }))`.
 - Typesense matches every word, each as a prefix, and also forgives typos. When no post has every word, it drops words from the terms until some posts match.
 - Turbopuffer ranks the posts that contain any of the words by their BM25 score. It matches whole words only, so "carb" doesn't find "carbonara".
+
+On the `database` engine, posts that match the text equally well come newest first. On Meilisearch and Turbopuffer, they come in the engine's own order.
 
 <a name="engine-options"></a>
 ### Engine options
@@ -451,7 +453,16 @@ let response = Post::search(terms)
     .await?;
 ```
 
-Laravel sets the parameters that page the results itself, from the search's `limit` and from `paginate`. An option with one of those names, such as Meilisearch's `hitsPerPage`, replaces Laravel's value. An option that pages the results another way than Laravel did, such as Turbopuffer's `top_k` beside Laravel's `limit`, fails with an error that names both, because the engine can't take the two together. The `database` engine sends no request, so it ignores `options`, and `raw` fails on it.
+A hybrid search on Meilisearch or Turbopuffer sends a text query and a semantic query together, so its `raw` holds both answers under `results`, the text answer first:
+
+```rust
+let response = Post::search(terms).hybrid().raw().await?;
+
+let text_hits = &response["results"][0]["hits"];
+let semantic_hits = &response["results"][1]["hits"];
+```
+
+Laravel sets the parameters that page the results itself, from the search's `limit` and from `paginate`. In a text search, an option with one of those names, such as Meilisearch's `hitsPerPage`, replaces Laravel's value. An option that pages the results another way than Laravel did, such as Turbopuffer's `top_k` beside Laravel's `limit`, fails with an error that names both, because the engine can't take the two together. On Meilisearch and Turbopuffer, Laravel reads a [semantic or hybrid search](#semantic-search)'s first 1,000 matches and pages them itself, so a paging option fails there. Size those pages with `limit` or `paginate`. The `database` engine sends no request, so it ignores `options`, and `raw` fails on it.
 
 <a name="semantic-search"></a>
 ## Semantic search

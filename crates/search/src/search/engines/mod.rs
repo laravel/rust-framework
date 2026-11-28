@@ -176,6 +176,20 @@ fn merge(engine: &str, body: &mut serde_json::Map<String, Json>, search: &Search
     Ok(())
 }
 
+/// Fail when an option is one of `engine`'s paging parameters, `names`, in a semantic or hybrid
+/// search that Laravel pages itself, because it reads the first 1,000 matches to order them.
+fn check_paged(engine: &str, search: &Search, names: &[&str]) -> Result<()> {
+    let mut options: Vec<&String> = search.options.keys().collect();
+    options.sort();
+    match options.into_iter().find(|option| names.contains(&option.as_str())) {
+        Some(name) => Err(crate::error::fail(format!(
+            "a search's `options` sets `{name}`, but Laravel pages a semantic or hybrid search on {engine} itself; \
+             size the page with the search's `limit` or `paginate` instead"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Fail when an option is a paging parameter that `engine` can't take beside one that Laravel
 /// sets, as `sent` says, such as Turbopuffer's `top_k` beside `limit`. Laravel sets the page from
 /// the search's `limit` and `paginate`, so the error points there.

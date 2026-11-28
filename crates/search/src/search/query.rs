@@ -378,6 +378,31 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
 
     /// Return the engine's whole response to the search, as JSON, without loading models.
     ///
+    /// A text or semantic search returns the engine's one answer. A hybrid search on Meilisearch
+    /// or Turbopuffer sends its text query and its semantic query in one request, so it returns
+    /// both answers, the text answer first, under `results`:
+    ///
+    /// ```no_run
+    /// # use laravel::model::model;
+    /// # use laravel::search::Searchable;
+    /// # #[model(searchable)]
+    /// # pub struct Post {
+    /// #     pub id: i64,
+    /// #     #[search]
+    /// #     pub title: String,
+    /// #     #[search(embedding, dimensions = 1536)]
+    /// #     pub embedding: Option<laravel::db::Vector>,
+    /// # }
+    /// # impl Searchable for Post {}
+    /// # async fn example() -> laravel::Result<()> {
+    /// let response = Post::search("pasta").hybrid().raw().await?;
+    ///
+    /// // On Meilisearch, the hits of each query...
+    /// let text_hits = &response["results"][0]["hits"];
+    /// let semantic_hits = &response["results"][1]["hits"];
+    /// # Ok(()) }
+    /// ```
+    ///
     /// # Errors
     ///
     /// Fails as [`get`](Self::get) does, and on the `database` engine, which runs a query rather

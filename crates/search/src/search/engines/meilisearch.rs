@@ -188,6 +188,7 @@ impl Meilisearch {
     /// and page them in Laravel, so equally similar documents come newest first, as on the
     /// `database` engine.
     async fn nearest(&self, index: &Index, search: &Search) -> Result<Hits> {
+        super::check_paged("Meilisearch", search, PAGED)?;
         let mut body = Map::new();
         body.insert("q".into(), json!(search.terms));
         if let Some(filter) = &search.filter {
@@ -212,6 +213,7 @@ impl Meilisearch {
     /// the least similarity similar. Laravel fuses them as the `database` engine does, so the
     /// text query doesn't embed the terms.
     async fn hybrid(&self, index: &Index, search: &Search) -> Result<Hits> {
+        super::check_paged("Meilisearch", search, PAGED)?;
         let mut text = Map::new();
         text.insert("indexUid".into(), json!(index.name));
         text.insert("q".into(), json!(search.terms));
@@ -329,6 +331,9 @@ const PAGING: &super::Conflicts = &[
     ("page", &["offset", "limit"]),
     ("hitsPerPage", &["offset", "limit"]),
 ];
+
+/// The parameters that page a Meilisearch search.
+const PAGED: &[&str] = &["offset", "limit", "page", "hitsPerPage"];
 
 /// Meilisearch's ranking rules before an index's settings change them.
 const DEFAULT_RULES: [&str; 6] = ["words", "typo", "proximity", "attribute", "sort", "exactness"];
