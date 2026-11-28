@@ -547,11 +547,17 @@ async fn import_and_flush_fill_and_empty_the_index(app: Application) -> laravel:
         .assert_successful()
         .assert_error_output_contains("Index `posts` flushed.");
     index.assert_nothing_indexed::<Post>();
-
-    app.command("search:import Comment")
+    app.command("search:flush posts")
         .await
-        .assert_failed()
-        .assert_error_output_contains("no searchable model is named `Comment`");
+        .assert_successful()
+        .assert_error_output_contains("Index `posts` doesn't exist, so there's nothing to flush.");
+
+    for command in ["search:import Comment", "search:index Comment", "search:flush Comment"] {
+        app.command(command)
+            .await
+            .assert_failed()
+            .assert_error_output_contains("no searchable model is called `Comment`; the searchable models are `");
+    }
 
     Ok(())
 }
@@ -600,7 +606,7 @@ async fn the_database_engine_has_no_index_to_import() {
         .await
         .assert_failed()
         .assert_error_output_contains(
-            "no searchable model is named `Posts`, and the `database` engine keeps no indexes; the searchable models \
+            "no searchable model is called `Posts`, and the `database` engine keeps no indexes; the searchable models \
              are",
         );
 }

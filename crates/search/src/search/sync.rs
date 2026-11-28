@@ -252,7 +252,8 @@ impl __Registration {
         (self.import)(fresh)
     }
 
-    /// Remove every document from the index. Returns `false` when the engine has no index.
+    /// Remove every document from the index. Returns whether the index existed, which it never
+    /// does on the `database` engine.
     pub(crate) fn flush(&self) -> BoxFuture<'static, Result<bool>> {
         (self.flush)()
     }
@@ -578,7 +579,9 @@ fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Imported>> {
             (None, Some((field, _))) => {
                 query = query.filter(col(format!("{}.{}", M::META.table, field.name)).is_null());
             }
-            (Some(target), _) if fresh => target.flush(&index).await?,
+            (Some(target), _) if fresh => {
+                target.flush(&index).await?;
+            }
             (Some(_), _) => {}
         }
         let queued = Settings::current().queue;
@@ -637,8 +640,7 @@ fn flush<M: Searchable>() -> BoxFuture<'static, Result<bool>> {
         let Some(target) = engine::current().await? else {
             return Ok(false);
         };
-        target.flush(&Index::of::<M>()).await?;
-        Ok(true)
+        target.flush(&Index::of::<M>()).await
     })
 }
 

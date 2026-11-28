@@ -170,9 +170,9 @@ impl Engine for Typesense {
         Ok(Hits::new(keys, total).raw(first.unwrap_or_default()))
     }
 
-    async fn flush(&self, index: &Index) -> Result<()> {
+    async fn flush(&self, index: &Index) -> Result<bool> {
         // Scout flushes a collection by deleting it, and the next write creates it again.
-        self.delete_index(&index.name).await.map(drop)
+        self.delete_index(&index.name).await
     }
 
     /// Alter the collection's fields in place: a field whose settings differ is dropped and

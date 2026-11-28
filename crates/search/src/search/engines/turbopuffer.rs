@@ -209,9 +209,9 @@ impl Engine for Turbopuffer {
         Ok(Hits::new(keys, total).raw(raw))
     }
 
-    async fn flush(&self, index: &Index) -> Result<()> {
+    async fn flush(&self, index: &Index) -> Result<bool> {
         // Scout flushes a namespace by deleting it, and the next write creates it again.
-        self.delete_index(&index.name).await.map(drop)
+        self.delete_index(&index.name).await
     }
 
     async fn sync_index(&self, index: &Index) -> Result<SyncedIndex> {

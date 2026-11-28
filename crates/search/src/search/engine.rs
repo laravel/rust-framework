@@ -45,8 +45,9 @@ pub trait Engine: Send + Sync + 'static {
     /// Return the keys of the documents that match `search`, in the engine's order.
     fn search(&self, index: &Index, search: &Search) -> impl Future<Output = Result<Hits>> + Send;
 
-    /// Remove every document from the index.
-    fn flush(&self, index: &Index) -> impl Future<Output = Result<()>> + Send;
+    /// Remove every document from the index, returning whether it existed. A missing index isn't
+    /// an error.
+    fn flush(&self, index: &Index) -> impl Future<Output = Result<bool>> + Send;
 
     /// Create the index when it's missing, and bring its settings up to date with its fields.
     /// Running it again changes nothing, so a deploy may run it every time. Returns whether it
@@ -180,7 +181,7 @@ pub(crate) trait ErasedEngine: Send + Sync {
     fn upsert<'a>(&'a self, index: &'a Index, documents: &'a [Document]) -> BoxFuture<'a, Result<()>>;
     fn delete<'a>(&'a self, index: &'a Index, keys: &'a [Json]) -> BoxFuture<'a, Result<()>>;
     fn search<'a>(&'a self, index: &'a Index, search: &'a Search) -> BoxFuture<'a, Result<Hits>>;
-    fn flush<'a>(&'a self, index: &'a Index) -> BoxFuture<'a, Result<()>>;
+    fn flush<'a>(&'a self, index: &'a Index) -> BoxFuture<'a, Result<bool>>;
     fn sync_index<'a>(&'a self, index: &'a Index) -> BoxFuture<'a, Result<SyncedIndex>>;
     fn delete_index<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool>>;
 }
@@ -198,7 +199,7 @@ impl<E: Engine> ErasedEngine for E {
         Box::pin(Engine::search(self, index, search))
     }
 
-    fn flush<'a>(&'a self, index: &'a Index) -> BoxFuture<'a, Result<()>> {
+    fn flush<'a>(&'a self, index: &'a Index) -> BoxFuture<'a, Result<bool>> {
         Box::pin(Engine::flush(self, index))
     }
 
@@ -260,7 +261,7 @@ type Factory =
 ///     }
 /// #   async fn delete(&self, _: &Index, _: &[serde_json::Value]) -> laravel::Result<()> { Ok(()) }
 /// #   async fn search(&self, _: &Index, _: &Search) -> laravel::Result<Hits> { Ok(Hits::new(Vec::new(), 0)) }
-/// #   async fn flush(&self, _: &Index) -> laravel::Result<()> { Ok(()) }
+/// #   async fn flush(&self, _: &Index) -> laravel::Result<bool> { Ok(true) }
 /// #   async fn sync_index(&self, _: &Index) -> laravel::Result<SyncedIndex> { Ok(SyncedIndex::UpToDate) }
 /// #   async fn delete_index(&self, _: &str) -> laravel::Result<bool> { Ok(true) }
 ///     // The other methods...

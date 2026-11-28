@@ -241,9 +241,8 @@ impl Engine for Recording {
         Ok(Hits::new(keys.into_iter().skip(offset).take(limit).collect(), total))
     }
 
-    async fn flush(&self, index: &Index) -> Result<()> {
-        self.lock().remove(&index.name);
-        Ok(())
+    async fn flush(&self, index: &Index) -> Result<bool> {
+        Ok(self.lock().remove(&index.name).is_some())
     }
 
     async fn sync_index(&self, _index: &Index) -> Result<SyncedIndex> {

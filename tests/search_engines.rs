@@ -772,6 +772,24 @@ async fn meilisearch_matches_a_searched_key_whole() {
     .unwrap();
 }
 
+/// Meilisearch accepts the deletion of a missing index's documents as a task that fails later,
+/// so `search:flush` asks for the index first, and says when there's nothing to flush.
+#[tokio::test]
+async fn meilisearch_flushes_only_an_index_that_exists() {
+    let directory = crate::support::TempDir::new("search-meilisearch-flush");
+    let app = app(&directory, meilisearch()).await;
+    let http = app
+        .scope(async || client::fake().with("*", 404).prevent_stray_requests())
+        .await;
+
+    app.command("search:flush Article")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Index `articles` doesn't exist, so there's nothing to flush.");
+    let sent: Vec<String> = http.sent().iter().map(path).collect();
+    assert_eq!(sent, ["GET /indexes/articles"]);
+}
+
 /// Meilisearch counts every match but returns only the first 10,000, so a paginator's total
 /// stops there and its last page has results.
 #[tokio::test]
@@ -2255,8 +2273,8 @@ async fn deleting_an_index_no_model_uses() {
             .await
             .assert_failed()
             .assert_error_output_contains(
-                "no searchable model or index is named `Articles`, and index `demo_Articles` doesn't exist; the \
-                 searchable models are `Article`,",
+                "no searchable model is called `Articles`, and index `demo_Articles` doesn't exist; the searchable \
+                 models are `Article`,",
             );
     }
 }
@@ -2327,7 +2345,7 @@ async fn the_discard_engine_keeps_and_finds_nothing() {
         .await
         .assert_failed()
         .assert_error_output_contains(
-            "no searchable model is named `old_posts`, and the `discard` engine keeps no indexes; the searchable \
+            "no searchable model is called `old_posts`, and the `discard` engine keeps no indexes; the searchable \
              models are",
         );
 }
@@ -2373,9 +2391,9 @@ mod custom {
             ))
         }
 
-        async fn flush(&self, index: &Index) -> laravel::Result<()> {
+        async fn flush(&self, index: &Index) -> laravel::Result<bool> {
             self.written.lock().unwrap().push(format!("flush {}", index.name));
-            Ok(())
+            Ok(true)
         }
 
         async fn sync_index(&self, index: &Index) -> laravel::Result<SyncedIndex> {
@@ -2516,7 +2534,7 @@ mod custom {
         app.command("search:index demo_")
             .await
             .assert_failed()
-            .assert_error_output_contains("no searchable model is named `demo_`");
+            .assert_error_output_contains("no searchable model is called `demo_`; the searchable models are `");
 
         // An index no model uses, such as one a rename left behind, is deleted by its name, which
         // gets the prefix unless it already has it.

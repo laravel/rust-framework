@@ -79,10 +79,8 @@ impl Flush {
             Some(engine) => console.info(format!(
                 "The `{engine}` engine keeps no indexes, so there's no index `{name}` to flush."
             )),
-            None => {
-                registration.flush().await?;
-                console.success(format!("Index `{name}` flushed."));
-            }
+            None if registration.flush().await? => console.success(format!("Index `{name}` flushed.")),
+            None => console.info(format!("Index `{name}` doesn't exist, so there's nothing to flush.")),
         }
 
         Ok(())
@@ -152,7 +150,7 @@ impl DeleteIndex {
             // A name that's no model's is a typo here too, as on an engine with indexes...
             let Some(registration) = registration else {
                 return Err(crate::error::fail(format!(
-                    "no searchable model is named `{}`, and the `{engine}` engine keeps no indexes; the searchable \
+                    "no searchable model is called `{}`, and the `{engine}` engine keeps no indexes; the searchable \
                      models are {}",
                     self.model,
                     searchable_models()
@@ -182,10 +180,15 @@ impl DeleteIndex {
             (true, _) => console.success(format!("Index `{name}` deleted.")),
             (false, Some(_)) => console.info(format!("Index `{name}` doesn't exist, so there's nothing to delete.")),
             // A typo, such as `Posts`, names no model and no index...
+            (false, None) if name == self.model => {
+                return Err(crate::error::fail(format!(
+                    "no searchable model or index is called `{name}`; the searchable models are {}",
+                    searchable_models()
+                )));
+            }
             (false, None) => {
                 return Err(crate::error::fail(format!(
-                    "no searchable model or index is named `{}`, and index `{name}` doesn't exist; the searchable \
-                     models are {}",
+                    "no searchable model is called `{}`, and index `{name}` doesn't exist; the searchable models are {}",
                     self.model,
                     searchable_models()
                 )));
@@ -219,9 +222,11 @@ async fn indexless() -> Result<Option<&'static str>> {
 
 fn find(model: &str) -> Result<&'static __Registration> {
     __Registration::named(model).ok_or_else(|| {
-        crate::error::fail(format!(
-            "no searchable model is named `{model}`; declare it with `#[model(searchable)]`, and pass its struct \
-             name, such as `Post`"
-        ))
+        crate::error::fail(match searchable_models() {
+            models if models.is_empty() => {
+                format!("no searchable model is called `{model}`, and no model is declared `#[model(searchable)]`")
+            }
+            models => format!("no searchable model is called `{model}`; the searchable models are {models}"),
+        })
     })
 }

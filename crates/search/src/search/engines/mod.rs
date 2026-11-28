@@ -37,8 +37,8 @@ impl Engine for Discard {
         Ok(Hits::new(Vec::new(), 0))
     }
 
-    async fn flush(&self, _index: &Index) -> Result<()> {
-        Ok(())
+    async fn flush(&self, _index: &Index) -> Result<bool> {
+        Ok(false)
     }
 
     async fn sync_index(&self, _index: &Index) -> Result<SyncedIndex> {

@@ -133,11 +133,14 @@ impl Engine for Meilisearch {
         Ok(Hits::new(keys, total).raw(raw))
     }
 
-    async fn flush(&self, index: &Index) -> Result<()> {
+    async fn flush(&self, index: &Index) -> Result<bool> {
+        // Meilisearch accepts the deletion of a missing index's documents as a task that fails...
+        let existing = client::get(self.index_url(&index.name, ""));
+        if found(self.request(existing).send().await)?.is_none() {
+            return Ok(false);
+        }
         let request = client::delete(self.index_url(&index.name, "/documents"));
-        found(self.request(request).send().await)?;
-
-        Ok(())
+        Ok(found(self.request(request).send().await)?.is_some())
     }
 
     async fn sync_index(&self, index: &Index) -> Result<SyncedIndex> {
