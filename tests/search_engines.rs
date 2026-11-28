@@ -1101,13 +1101,16 @@ async fn search_index_changes_an_index_in_place_or_says_how_to_rebuild_it() {
                 { "name": "rank", "type": "int64", "facet": true, "optional": false, "sort": false },
                 { "name": "legacy", "type": "string", "facet": false, "optional": true, "sort": false },
             ]);
+            // `rank` held text, which Typesense can't turn into numbers.
+            let mut retyped = fields.clone();
+            retyped[3]["type"] = json!("string");
             let http = client::fake()
                 .with(
                     "typesense.test:8108/collections/articles",
                     client::sequence()
                         .push(json!({ "name": "articles", "fields": fields }))
                         .push(json!({}))
-                        .push(json!({ "name": "articles", "fields": fields }))
+                        .push(json!({ "name": "articles", "fields": retyped }))
                         .push(client::response().status(400).json(json!({
                             "message": "Existing data for field `rank` cannot be coerced into an int64."
                         }))),
@@ -1131,9 +1134,8 @@ async fn search_index_changes_an_index_in_place_or_says_how_to_rebuild_it() {
                 .await
                 .assert_failed()
                 .assert_error_output_contains(
-                    "Typesense can't change index `articles` in place: Existing data for field `rank` cannot be \
-                     coerced into an int64; run `search:delete-index articles`, then `search:index` and \
-                     `search:import Article`",
+                    "Typesense can't change index `articles` in place: the type of `rank` changes from `string` to \
+                     `int64`; run `search:delete-index articles`, then `search:index` and `search:import Article`",
                 );
             Ok::<_, laravel::Error>(())
         })
@@ -1154,10 +1156,13 @@ async fn search_index_changes_an_index_in_place_or_says_how_to_rebuild_it() {
             } });
             let mut stale = current.clone();
             stale["schema"]["rank"] = json!({ "type": "string", "filterable": true });
+            // `Article`'s key was once marked `#[search]`.
+            let mut unmarked = current.clone();
+            unmarked["schema"]["_laravel_key"] = json!({ "type": "[]string", "filterable": false });
             let http = client::fake()
                 .with(
                     "gcp-us-central1.turbopuffer.com/v1/namespaces/articles/metadata",
-                    client::sequence().push(current).push(stale),
+                    client::sequence().push(current).push(stale).push(unmarked),
                 )
                 .with(
                     "gcp-us-central1.turbopuffer.com/v2/namespaces/articles",
@@ -1181,6 +1186,17 @@ async fn search_index_changes_an_index_in_place_or_says_how_to_rebuild_it() {
                     "Turbopuffer can't change index `articles` in place: invalid schema update for attribute 'rank': \
                      cannot change attribute type from string to int; run `search:delete-index articles`",
                 );
+            let writes = http.sent().len();
+            turbopuffer
+                .command("search:index Article")
+                .await
+                .assert_failed()
+                .assert_error_output_contains(
+                    "Turbopuffer can't change index `articles` in place: `id` isn't marked `#[search]` any more, and a \
+                     namespace can't drop the `_laravel_key` attribute that matched it; run `search:delete-index \
+                     articles`",
+                );
+            assert_eq!(http.sent().len(), writes + 1, "the refused change sent only the metadata read");
             Ok::<_, laravel::Error>(())
         })
         .await

@@ -185,7 +185,7 @@ impl Engine for Meilisearch {
             return Ok(synced.unwrap_or(SyncedIndex::UpToDate));
         }
         let request = client::patch(self.index_url(&index.name, "/settings")).json(wanted);
-        let task: Json = super::changed("Meilisearch", index, self.request(request).send().await)?.json()?;
+        let task: Json = super::changed("Meilisearch", index, self.request(request).send().await, None)?.json()?;
         let what = format!("update the settings of index `{}`", index.name);
         self.finished(&task["taskUid"], &what).await?;
 

@@ -189,8 +189,17 @@ impl Engine for Typesense {
         let schema = self.schema(index);
         let wanted = schema["fields"].as_array().cloned().unwrap_or_default();
         let mut changes = Vec::new();
+        let mut retyped = Vec::new();
         for field in &wanted {
             let current = existing.iter().find(|current| current["name"] == field["name"]);
+            if let Some(current) = current.filter(|current| current["type"] != field["type"]) {
+                retyped.push(format!(
+                    "the type of `{}` changes from `{}` to `{}`",
+                    field["name"].as_str().unwrap_or_default(),
+                    current["type"].as_str().unwrap_or_default(),
+                    field["type"].as_str().unwrap_or_default()
+                ));
+            }
             let same = current.is_some_and(|current| {
                 ["type", "facet", "sort", "optional", "num_dim", "embed"]
                     .iter()
@@ -213,7 +222,10 @@ impl Engine for Typesense {
             return Ok(SyncedIndex::UpToDate);
         }
         let request = client::patch(self.collection(&index.name, "")).json(json!({ "fields": changes }));
-        super::changed("Typesense", index, self.request(request).send().await)?;
+        // A new type is the change that Typesense refuses for the documents it holds, so the
+        // error names those fields rather than Typesense's whole answer...
+        let reason = (!retyped.is_empty()).then(|| retyped.join(", and "));
+        super::changed("Typesense", index, self.request(request).send().await, reason)?;
 
         Ok(SyncedIndex::Updated)
     }

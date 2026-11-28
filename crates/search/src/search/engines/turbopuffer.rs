@@ -224,6 +224,18 @@ impl Engine for Turbopuffer {
             Some(metadata) => {
                 let current: Json = metadata.json()?;
                 let wanted = self.schema(index);
+                // A namespace can't drop an attribute, so the key's text copy outlives its mark...
+                if wanted.get(KEY_FIELD).is_none() && current["schema"].get(KEY_FIELD).is_some() {
+                    return Err(super::rebuild(
+                        "Turbopuffer",
+                        index,
+                        &format!(
+                            "`{}` isn't marked `#[search]` any more, and a namespace can't drop the `{KEY_FIELD}` \
+                             attribute that matched it",
+                            index.key
+                        ),
+                    ));
+                }
                 let same = wanted
                     .as_object()
                     .into_iter()
@@ -240,7 +252,7 @@ impl Engine for Turbopuffer {
         body.insert("create_namespace".into(), json!(true));
         // Turbopuffer adds attributes and changes their indexes in place, and refuses another
         // type or embedding model...
-        super::changed("Turbopuffer", index, self.send(index, body).await?)?;
+        super::changed("Turbopuffer", index, self.send(index, body).await?, None)?;
 
         Ok(synced)
     }
