@@ -228,7 +228,7 @@ impl Env {
     }
 }
 
-/// Framework-only helpers on [`Env`] used to assemble test environments.
+/// Framework-only helpers on [`Env`], used to assemble test environments and to record problems.
 pub trait EnvInternals {
     /// Returns the process's environment plus `.env.testing` in `dir` when it exists, or `.env`
     /// in `dir` otherwise. Process variables take precedence over the file.
@@ -239,6 +239,10 @@ pub trait EnvInternals {
 
     /// Inserts each `(key, value)` whose `key` is currently unset or blank.
     fn set_fallbacks<'a>(&mut self, vars: impl IntoIterator<Item = (&'a str, &'a str)>);
+
+    /// Records a problem with `key`, such as a combination of variables a section can't use, for
+    /// [`Env::validate`].
+    fn record_problem(&self, key: &str, message: String);
 }
 
 impl EnvInternals for Env {
@@ -259,6 +263,10 @@ impl EnvInternals for Env {
                 self.vars.insert(key.to_owned(), value.to_owned());
             }
         }
+    }
+
+    fn record_problem(&self, key: &str, message: String) {
+        self.record(key, message);
     }
 }
 

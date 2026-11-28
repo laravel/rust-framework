@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use laravel::config::Env;
 use laravel::config::database::ConnectionConfig;
 use laravel::config::search::{
-    EngineConfig, MeilisearchEngine, Search as SearchConfig, TurbopufferEngine, TypesenseEngine,
+    EngineConfig, MeilisearchEmbedder, MeilisearchEngine, Search as SearchConfig, TurbopufferEngine, TypesenseEngine,
 };
 use laravel::db::{self, col};
 use laravel::http::client::{self, Request};
@@ -388,6 +388,136 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
     .unwrap();
 }
 
+/// `search:index` sets up the configured OpenAI embedder as `laravel`, with the text fields in
+/// field order as its template. Meilisearch masks the API key in its settings, so the key isn't
+/// compared, and a second run with the same source, model, and template sends no settings,
+/// because a changed embedder embeds every document again.
+#[tokio::test]
+async fn meilisearch_sets_up_its_own_embedder_once() {
+    let directory = crate::support::TempDir::new("search-meilisearch-embedder");
+    let engine = EngineConfig::Meilisearch(MeilisearchEngine {
+        host: "http://meili.test".into(),
+        key: Some("secret".into()),
+        embedder: Some(MeilisearchEmbedder::OpenAi {
+            model: "text-embedding-3-small".into(),
+            api_key: "sk-live-1234".into(),
+        }),
+    });
+    let app = app(&directory, engine).await;
+    app.scope(async || {
+        let embedder = json!({
+            "source": "openAi",
+            "model": "text-embedding-3-small",
+            "apiKey": "sk-live-1234",
+            "documentTemplate": "{{doc.title}}\n\n{{doc.body}}",
+        });
+        let http = client::fake()
+            .with("meili.test/indexes/articles/search", json!({ "hits": [], "totalHits": 0 }))
+            .with("meili.test/indexes/articles", json!({ "uid": "articles" }))
+            .with(
+                "meili.test/indexes/articles/settings",
+                client::sequence()
+                    .push(json!({
+                        "searchableAttributes": ["*"],
+                        "filterableAttributes": [],
+                        "sortableAttributes": [],
+                        "rankingRules": ["words", "typo", "proximity", "attributeRank", "sort", "wordPosition", "exactness"],
+                        "embedders": {},
+                    }))
+                    .push(json!({ "taskUid": 2 }))
+                    // Meilisearch masks the key and adds the defaults Laravel leaves out.
+                    .push(json!({
+                        "searchableAttributes": ["title", "body"],
+                        "filterableAttributes": ["id", "published", "rank"],
+                        "sortableAttributes": ["id", "rank"],
+                        "rankingRules": ["sort", "words", "typo", "proximity", "attributeRank", "wordPosition", "exactness"],
+                        "embedders": { "laravel": {
+                            "source": "openAi",
+                            "model": "text-embedding-3-small",
+                            "apiKey": "sk-l…",
+                            "documentTemplate": "{{doc.title}}\n\n{{doc.body}}",
+                            "documentTemplateMaxBytes": 400,
+                            "dimensions": 1536,
+                        } },
+                    })),
+            )
+            .with("meili.test/tasks/2", json!({ "uid": 2, "status": "succeeded" }))
+            .prevent_stray_requests();
+
+        app.command("search:index Article")
+            .await
+            .assert_successful()
+            .assert_error_output_contains("Index `articles` is up to date.");
+        app.command("search:index Article").await.assert_successful();
+        Article::search("pasta").semantic().get().await?;
+
+        let sent = http.sent();
+        let summary: Vec<String> = sent.iter().map(path).collect();
+        assert_eq!(
+            summary,
+            [
+                "GET /indexes/articles",
+                "GET /indexes/articles/settings",
+                "PATCH /indexes/articles/settings",
+                "GET /tasks/2",
+                "GET /indexes/articles",
+                "GET /indexes/articles/settings",
+                "POST /indexes/articles/search",
+            ]
+        );
+        assert_eq!(sent[2].json::<Value>()?["embedders"], json!({ "laravel": embedder }));
+        let search = sent[6].json::<Value>()?;
+        assert_eq!(search["hybrid"], json!({ "embedder": "laravel", "semanticRatio": 1 }));
+        assert_eq!(search["vector"], Value::Null, "Meilisearch embeds the terms");
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+}
+
+/// The Meilisearch embedder's variables that don't make one embedder stop the application from
+/// starting, with an error that names the fix.
+#[test]
+fn meilisearch_embedder_variables_must_make_one_embedder() {
+    use laravel::foundation::StartupError;
+
+    let error = |vars: &[(&str, &str)]| {
+        let mut env = vec![("SEARCH_ENGINE", "meilisearch")];
+        env.extend_from_slice(vars);
+        match Application::configure().replace_env(Env::from_iter(env)).try_create() {
+            Err(StartupError::Env(error)) => error.to_string(),
+            Err(error) => panic!("expected an environment error, got {error}"),
+            Ok(_) => panic!("expected {vars:?} to stop startup"),
+        }
+    };
+
+    assert!(
+        error(&[
+            ("MEILISEARCH_EMBEDDER", "posts"),
+            ("MEILISEARCH_EMBEDDING_SOURCE", "huggingFace")
+        ])
+        .contains(
+            "`MEILISEARCH_EMBEDDER` and `MEILISEARCH_EMBEDDING_SOURCE` are both set, but Meilisearch embeds with one \
+             embedder"
+        )
+    );
+    assert!(error(&[("MEILISEARCH_EMBEDDING_SOURCE", "ollama")])
+        .contains("`MEILISEARCH_EMBEDDING_SOURCE` is set to `ollama`, which is invalid: it isn't an embedding source: use `huggingFace` or `openAi`"));
+    assert!(error(&[("MEILISEARCH_EMBEDDING_SOURCE", "huggingFace")]).contains(
+        "`MEILISEARCH_EMBEDDING_SOURCE` is set to `huggingFace`, but `MEILISEARCH_EMBEDDING_MODEL` isn't set: name the \
+         model to embed with, such as `BAAI/bge-small-en-v1.5`"
+    ));
+    assert!(
+        error(&[
+            ("MEILISEARCH_EMBEDDING_SOURCE", "openAi"),
+            ("MEILISEARCH_EMBEDDING_MODEL", "text-embedding-3-small"),
+        ])
+        .contains(
+            "`MEILISEARCH_EMBEDDING_API_KEY` isn't set: set it to the OpenAI API key that Meilisearch embeds with"
+        )
+    );
+}
+
 #[tokio::test]
 async fn meilisearch_quotes_text_and_returns_the_raw_response() {
     let directory = crate::support::TempDir::new("search-meilisearch-raw");
@@ -751,7 +881,7 @@ mod meaning {
             EngineConfig::Meilisearch(MeilisearchEngine {
                 host: "http://meili.test".into(),
                 key: Some("secret".into()),
-                embedder: Some("articles-embedder".into()),
+                embedder: Some(MeilisearchEmbedder::Named("articles-embedder".into())),
             }),
         )
         .await;
@@ -1808,11 +1938,11 @@ mod live {
         Ok(())
     }
 
-    fn meilisearch_engine(embedder: Option<&str>) -> EngineConfig {
+    fn meilisearch_engine(embedder: Option<MeilisearchEmbedder>) -> EngineConfig {
         EngineConfig::Meilisearch(MeilisearchEngine {
             host: var("LARAVEL_TEST_MEILISEARCH_URL"),
             key: Some(var("LARAVEL_TEST_MEILISEARCH_KEY")),
-            embedder: embedder.map(Into::into),
+            embedder,
         })
     }
 
@@ -2002,12 +2132,12 @@ mod live {
     /// Search articles by meaning with the engine's own embedding model, after `prepare` sets
     /// up anything the engine needs beyond `search:index`. None of the articles says pasta, and
     /// the two about cooking carbonara mean it.
-    async fn search_articles_natively(engine: EngineConfig, prefix: &str, prepare: impl AsyncFnOnce()) {
+    async fn search_articles_natively(engine: EngineConfig, prefix: &str, prepare: impl AsyncFnOnce(&Application)) {
         let directory = crate::support::TempDir::new("search-live-native");
         let app = live_app(&directory, engine, prefix).await;
         with_cleanup(&app, async {
             app.command("search:index Article").await.assert_successful();
-            prepare().await;
+            prepare(&app).await;
             for (title, body, published, rank) in [
                 ("Hello World", "A first post.", true, 1),
                 ("Carbonara at home", "Guanciale, eggs, and pecorino.", true, 2),
@@ -2100,42 +2230,21 @@ mod live {
         search_dishes_by_their_authors(turbopuffer_engine(None), "search_live_turbopuffer_dishes", &prefix).await;
     }
 
-    /// Meilisearch embeds with a Hugging Face model in its own process, from the embedder the
-    /// application adds to the index's settings.
+    /// Meilisearch embeds with a Hugging Face model in its own process, from the `laravel`
+    /// embedder that `search:index` sets up from the configuration, with no settings of the
+    /// application's own.
     #[tokio::test]
     #[ignore = "requires LARAVEL_TEST_MEILISEARCH_URL and LARAVEL_TEST_MEILISEARCH_KEY pointing to a Meilisearch server that can download BAAI/bge-small-en-v1.5"]
     async fn meilisearch_embeds_natively() {
-        let prefix = prefix();
-        let embedders = json!({ "default": {
-            "source": "huggingFace",
-            "model": "BAAI/bge-small-en-v1.5",
-            "documentTemplate": "{{doc.title}}. {{doc.body}}",
-        } });
-        let host = var("LARAVEL_TEST_MEILISEARCH_URL");
-        let key = var("LARAVEL_TEST_MEILISEARCH_KEY");
-        search_articles_natively(meilisearch_engine(Some("default")), &prefix, async || {
-            let task: Value = client::patch(format!("{host}/indexes/{prefix}articles/settings/embedders"))
-                .token(&key)
-                .json(embedders)
-                .send()
+        let engine = meilisearch_engine(Some(MeilisearchEmbedder::HuggingFace {
+            model: "BAAI/bge-small-en-v1.5".into(),
+        }));
+        search_articles_natively(engine, &prefix(), async |app: &Application| {
+            // The embedder is already set up, so Meilisearch doesn't embed the index again.
+            app.command("search:index Article")
                 .await
-                .unwrap()
-                .ensure_successful()
-                .unwrap()
-                .json()
-                .unwrap();
-            // Meilisearch adds the embedder in a task, which downloads the model the first time.
-            eventually("succeeded".to_owned(), async || {
-                let task: Value = client::get(format!("{host}/tasks/{}", task["taskUid"]))
-                    .token(&key)
-                    .send()
-                    .await?
-                    .json()?;
-                assert_ne!(task["status"], "failed", "{task}");
-                Ok(task["status"].as_str().unwrap_or_default().to_owned())
-            })
-            .await
-            .unwrap();
+                .assert_successful()
+                .assert_error_output_contains("is up to date.");
         })
         .await;
     }
@@ -2143,7 +2252,12 @@ mod live {
     #[tokio::test]
     #[ignore = "requires LARAVEL_TEST_TYPESENSE_URL and LARAVEL_TEST_TYPESENSE_KEY pointing to a Typesense server that can download ts/all-MiniLM-L12-v2"]
     async fn typesense_embeds_natively() {
-        search_articles_natively(typesense_engine(Some("ts/all-MiniLM-L12-v2")), &prefix(), async || {}).await;
+        search_articles_natively(
+            typesense_engine(Some("ts/all-MiniLM-L12-v2")),
+            &prefix(),
+            async |_: &Application| {},
+        )
+        .await;
     }
 
     /// Turbopuffer's `nvidia/nemotron-3-embed-8b` bills about $0.01 for each million tokens, far
@@ -2156,7 +2270,7 @@ mod live {
         search_articles_natively(
             turbopuffer_engine(Some("nvidia/nemotron-3-embed-8b")),
             &prefix,
-            async || {},
+            async |_: &Application| {},
         )
         .await;
     }

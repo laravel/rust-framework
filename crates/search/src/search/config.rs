@@ -3,7 +3,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use crate::config::{__Builtin, Config, DriverSettings, Env};
+use crate::config::{__Builtin, Config, DriverSettings, Env, EnvInternals as _};
 use crate::context::Internals as _;
 use crate::time::ExactDuration;
 
@@ -160,22 +160,21 @@ impl EngineConfig {
     }
 }
 
-/// A Meilisearch server, read from `MEILISEARCH_HOST`, `MEILISEARCH_KEY`, and
-/// `MEILISEARCH_EMBEDDER`.
+/// A Meilisearch server, read from `MEILISEARCH_HOST`, `MEILISEARCH_KEY`, and the embedder's
+/// variables, as [`MeilisearchEmbedder`] describes.
 #[derive(Clone, PartialEq, Eq)]
 pub struct MeilisearchEngine {
     /// The server's URL, such as `http://127.0.0.1:7700`. The default is `http://localhost:7700`.
     pub host: String,
     /// The API key, sent as a bearer token, or `None` for a server without a master key.
     pub key: Option<String>,
-    /// The name of an embedder in each index's settings that embeds the documents and the terms
-    /// of semantic and hybrid searches, for models without an embedding field. The application
-    /// sets the embedder up in the index's settings.
-    pub embedder: Option<String>,
+    /// The embedder that embeds the documents and the terms of semantic and hybrid searches, for
+    /// models without an embedding field, or `None` for none.
+    pub embedder: Option<MeilisearchEmbedder>,
 }
 
 impl MeilisearchEngine {
-    /// Read `MEILISEARCH_HOST`, `MEILISEARCH_KEY`, and `MEILISEARCH_EMBEDDER`.
+    /// Read `MEILISEARCH_HOST`, `MEILISEARCH_KEY`, and the embedder's variables.
     #[must_use]
     pub fn from_env(env: &Env) -> Self {
         Self {
@@ -183,9 +182,7 @@ impl MeilisearchEngine {
                 .get("MEILISEARCH_HOST")
                 .unwrap_or_else(|| "http://localhost:7700".to_owned()),
             key: env.get::<String>("MEILISEARCH_KEY").filter(|key| !key.is_empty()),
-            embedder: env
-                .get::<String>("MEILISEARCH_EMBEDDER")
-                .filter(|name| !name.is_empty()),
+            embedder: MeilisearchEmbedder::from_env(env),
         }
     }
 }
@@ -198,6 +195,153 @@ impl fmt::Debug for MeilisearchEngine {
             .field("key", &self.key.as_ref().map(|_| "[redacted]"))
             .field("embedder", &self.embedder)
             .finish()
+    }
+}
+
+/// The embedder that Meilisearch embeds documents and search terms with, for models without an
+/// embedding field.
+///
+/// `search:index` sets up a Hugging Face or OpenAI embedder named `laravel` in each such model's
+/// index, whose document template joins the model's text fields with blank lines. Meilisearch
+/// embeds at most the first 400 bytes of that text, and embeds every document again when the
+/// embedder's source, model, or template changes. A [`Named`](Self::Named) embedder is one the
+/// application set up in each index's settings itself, which Laravel leaves as it is.
+///
+/// | Variant | Variables |
+/// | --- | --- |
+/// | `HuggingFace` | `MEILISEARCH_EMBEDDING_SOURCE=huggingFace` and `MEILISEARCH_EMBEDDING_MODEL` |
+/// | `OpenAi` | `MEILISEARCH_EMBEDDING_SOURCE=openAi`, `MEILISEARCH_EMBEDDING_MODEL`, and `MEILISEARCH_EMBEDDING_API_KEY` |
+/// | `Named` | `MEILISEARCH_EMBEDDER` |
+///
+/// ```
+/// use laravel::config::Env;
+/// use laravel::config::search::{MeilisearchEmbedder, MeilisearchEngine};
+///
+/// let env = Env::from_iter([
+///     ("MEILISEARCH_EMBEDDING_SOURCE", "huggingFace"),
+///     ("MEILISEARCH_EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5"),
+/// ]);
+/// assert_eq!(
+///     MeilisearchEngine::from_env(&env).embedder,
+///     Some(MeilisearchEmbedder::HuggingFace {
+///         model: "BAAI/bge-small-en-v1.5".into()
+///     })
+/// );
+/// ```
+///
+/// Setting both `MEILISEARCH_EMBEDDER` and `MEILISEARCH_EMBEDDING_SOURCE`, a source other than
+/// `huggingFace` and `openAi`, a source without a model, or `openAi` without an API key stops the
+/// application from starting.
+#[derive(Clone, PartialEq, Eq)]
+pub enum MeilisearchEmbedder {
+    /// A [Hugging Face](https://huggingface.co/models) model that Meilisearch runs itself, such as
+    /// `BAAI/bge-small-en-v1.5`.
+    HuggingFace {
+        /// The model's name.
+        model: String,
+    },
+    /// An [OpenAI](https://platform.openai.com/docs/guides/embeddings) embedding model, such as
+    /// `text-embedding-3-small`, which Meilisearch calls with the API key.
+    OpenAi {
+        /// The model's name.
+        model: String,
+        /// The OpenAI API key that Meilisearch embeds with.
+        api_key: String,
+    },
+    /// An embedder that the application set up in each index's settings, by its name.
+    Named(String),
+}
+
+impl MeilisearchEmbedder {
+    /// Read `MEILISEARCH_EMBEDDER`, or `MEILISEARCH_EMBEDDING_SOURCE`, `MEILISEARCH_EMBEDDING_MODEL`,
+    /// and `MEILISEARCH_EMBEDDING_API_KEY`, recording a problem for `Env::validate` when they don't
+    /// make an embedder.
+    fn from_env(env: &Env) -> Option<Self> {
+        let name = env
+            .get::<String>("MEILISEARCH_EMBEDDER")
+            .filter(|name| !name.is_empty());
+        let source = env.get::<Source>("MEILISEARCH_EMBEDDING_SOURCE");
+        let model = env
+            .get::<String>("MEILISEARCH_EMBEDDING_MODEL")
+            .filter(|model| !model.is_empty());
+        let api_key = env
+            .get::<String>("MEILISEARCH_EMBEDDING_API_KEY")
+            .filter(|key| !key.is_empty());
+        let Some(source) = source else {
+            return name.map(Self::Named);
+        };
+        if name.is_some() {
+            env.record_problem(
+                "MEILISEARCH_EMBEDDING_SOURCE",
+                "`MEILISEARCH_EMBEDDER` and `MEILISEARCH_EMBEDDING_SOURCE` are both set, but Meilisearch embeds with \
+                 one embedder: set `MEILISEARCH_EMBEDDER` to use an embedder you set up in each index's settings, \
+                 or `MEILISEARCH_EMBEDDING_SOURCE` to have `search:index` set one up"
+                    .to_owned(),
+            );
+            return None;
+        }
+        let Some(model) = model else {
+            let (name, example) = match source {
+                Source::HuggingFace => ("huggingFace", "`BAAI/bge-small-en-v1.5`"),
+                Source::OpenAi => ("openAi", "`text-embedding-3-small`"),
+            };
+            env.record_problem(
+                "MEILISEARCH_EMBEDDING_MODEL",
+                format!(
+                    "`MEILISEARCH_EMBEDDING_SOURCE` is set to `{name}`, but `MEILISEARCH_EMBEDDING_MODEL` isn't set: \
+                     name the model to embed with, such as {example}"
+                ),
+            );
+            return None;
+        };
+        match source {
+            Source::HuggingFace => Some(Self::HuggingFace { model }),
+            Source::OpenAi => {
+                let Some(api_key) = api_key else {
+                    env.record_problem(
+                        "MEILISEARCH_EMBEDDING_API_KEY",
+                        "`MEILISEARCH_EMBEDDING_SOURCE` is set to `openAi`, but `MEILISEARCH_EMBEDDING_API_KEY` isn't \
+                         set: set it to the OpenAI API key that Meilisearch embeds with"
+                            .to_owned(),
+                    );
+                    return None;
+                };
+                Some(Self::OpenAi { model, api_key })
+            }
+        }
+    }
+}
+
+impl fmt::Debug for MeilisearchEmbedder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::HuggingFace { model } => formatter.debug_struct("HuggingFace").field("model", model).finish(),
+            Self::OpenAi { model, .. } => formatter
+                .debug_struct("OpenAi")
+                .field("model", model)
+                .field("api_key", &"[redacted]")
+                .finish(),
+            Self::Named(name) => formatter.debug_tuple("Named").field(name).finish(),
+        }
+    }
+}
+
+/// A value of `MEILISEARCH_EMBEDDING_SOURCE`, which Meilisearch spells this way.
+#[derive(Clone, Copy)]
+enum Source {
+    HuggingFace,
+    OpenAi,
+}
+
+impl std::str::FromStr for Source {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "huggingFace" => Ok(Self::HuggingFace),
+            "openAi" => Ok(Self::OpenAi),
+            _ => Err("it isn't an embedding source: use `huggingFace` or `openAi`"),
+        }
     }
 }
 

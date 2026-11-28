@@ -6,7 +6,7 @@ use serde_json::{Map, Value as Json, json};
 use super::{FUSED, found, fuse, meaning, merge, needs_embeddings, segment as encode, successful, window};
 use crate::Result;
 use crate::http::client::{self, PendingRequest};
-use crate::search::config::MeilisearchEngine as Settings;
+use crate::search::config::{MeilisearchEmbedder, MeilisearchEngine as Settings};
 use crate::search::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
 use crate::search::filter::{Filter, Operator};
 use crate::search::index::{Document, Field, Index};
@@ -158,7 +158,7 @@ impl Engine for Meilisearch {
         };
         let mut ranking = vec![json!("sort")];
         ranking.extend(rules.into_iter().filter(|rule| rule != "sort"));
-        let mut wanted = settings(index);
+        let mut wanted = settings(index, self.settings.embedder.as_ref());
         wanted.insert("rankingRules".into(), json!(ranking));
 
         // Each settings update is a task that reindexes, so only the settings that differ go. The
@@ -264,12 +264,16 @@ impl Meilisearch {
                 body.insert("vector".into(), json!(vector));
                 field.name.to_owned()
             }
-            (None, Some(embedder)) => embedder.clone(),
+            (None, Some(MeilisearchEmbedder::Named(name))) => name.clone(),
+            (None, Some(MeilisearchEmbedder::HuggingFace { .. } | MeilisearchEmbedder::OpenAi { .. })) => {
+                LARAVEL_EMBEDDER.to_owned()
+            }
             (None, None) => {
                 return Err(needs_embeddings(
                     "Meilisearch",
                     index,
-                    "`MEILISEARCH_EMBEDDER` to an embedder in the index's settings",
+                    "`MEILISEARCH_EMBEDDING_SOURCE` to `huggingFace` or `openAi` so `search:index` sets up an \
+                     embedder, or `MEILISEARCH_EMBEDDER` to an embedder in the index's settings",
                 ));
             }
         };
@@ -338,10 +342,15 @@ const PAGED: &[&str] = &["offset", "limit", "page", "hitsPerPage"];
 /// Meilisearch's ranking rules before an index's settings change them.
 const DEFAULT_RULES: [&str; 6] = ["words", "typo", "proximity", "attribute", "sort", "exactness"];
 
+/// The name of the embedder that `search:index` sets up from `MEILISEARCH_EMBEDDING_SOURCE`.
+const LARAVEL_EMBEDDER: &str = "laravel";
+
 /// The settings that the marks derive: the text fields to search, highest weight first, then the
 /// key and the fields to filter on, the key and the fields to sort by, and a `userProvided`
-/// embedder named after the embedding field.
-fn settings(index: &Index) -> Map<String, Json> {
+/// embedder named after the embedding field. A model without one gets the configured Hugging Face
+/// or OpenAI embedder, named `laravel`, which embeds the text fields in field order, joined with
+/// blank lines.
+fn settings(index: &Index, embedder: Option<&MeilisearchEmbedder>) -> Map<String, Json> {
     let mut text: Vec<&Field> = index.fields.iter().filter(|field| field.text.is_some()).collect();
     text.sort_by_key(|field| std::cmp::Reverse(field.weight));
     let searchable: Vec<&str> = text.iter().map(|field| field.name).collect();
@@ -366,6 +375,24 @@ fn settings(index: &Index) -> Map<String, Json> {
             "embedders".into(),
             json!({ field.name: { "source": "userProvided", "dimensions": dimensions } }),
         );
+    } else if let Some(embedder) = embedder {
+        let template = index
+            .fields
+            .iter()
+            .filter(|field| field.text.is_some())
+            .map(|field| format!("{{{{doc.{}}}}}", field.name))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let native = match embedder {
+            MeilisearchEmbedder::HuggingFace { model } => {
+                json!({ "source": "huggingFace", "model": model, "documentTemplate": template })
+            }
+            MeilisearchEmbedder::OpenAi { model, api_key } => {
+                json!({ "source": "openAi", "model": model, "apiKey": api_key, "documentTemplate": template })
+            }
+            MeilisearchEmbedder::Named(_) => return settings,
+        };
+        settings.insert("embedders".into(), json!({ LARAVEL_EMBEDDER: native }));
     }
 
     settings
@@ -373,7 +400,8 @@ fn settings(index: &Index) -> Map<String, Json> {
 
 /// Whether the index's `current` setting `name` already is `wanted`. Meilisearch returns the
 /// attributes to filter and sort by as sets in its own order, and an embedder with the defaults
-/// of the fields Laravel leaves out.
+/// of the fields Laravel leaves out and its `apiKey` masked, so the key isn't compared: changing
+/// only the key doesn't re-embed the index.
 fn same(name: &str, wanted: &Json, current: &Json) -> bool {
     match name {
         "filterableAttributes" | "sortableAttributes" => {
@@ -389,9 +417,11 @@ fn same(name: &str, wanted: &Json, current: &Json) -> bool {
         }
         "embedders" => wanted.as_object().is_some_and(|embedders| {
             embedders.iter().all(|(embedder, fields)| {
-                fields
-                    .as_object()
-                    .is_some_and(|fields| fields.iter().all(|(field, value)| current[embedder][field] == *value))
+                fields.as_object().is_some_and(|fields| {
+                    fields
+                        .iter()
+                        .all(|(field, value)| field == "apiKey" || current[embedder][field] == *value)
+                })
             })
         }),
         _ => wanted == current,

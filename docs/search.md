@@ -742,7 +742,43 @@ On **Turbopuffer**, set `TURBOPUFFER_EMBEDDING_MODEL` to one of [Turbopuffer's e
 TURBOPUFFER_EMBEDDING_MODEL=nvidia/nemotron-3-embed-8b
 ```
 
-On **Meilisearch**, add an embedder to your index settings yourself, such as a Hugging Face or OpenAI embedder with a `documentTemplate` referencing your post fields, as [Meilisearch's AI-powered search guide](https://www.meilisearch.com/docs/capabilities/hybrid_search/getting_started) describes. Then set `MEILISEARCH_EMBEDDER` to that embedder's name:
+On **Meilisearch**, set `MEILISEARCH_EMBEDDING_SOURCE` to `huggingFace` for a model that Meilisearch runs itself, or to `openAi`, and name the model in `MEILISEARCH_EMBEDDING_MODEL`. An OpenAI model also needs `MEILISEARCH_EMBEDDING_API_KEY`, the OpenAI API key that Meilisearch embeds with:
+
+```ini
+MEILISEARCH_EMBEDDING_SOURCE=huggingFace
+MEILISEARCH_EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
+```
+
+```ini
+MEILISEARCH_EMBEDDING_SOURCE=openAi
+MEILISEARCH_EMBEDDING_MODEL=text-embedding-3-small
+MEILISEARCH_EMBEDDING_API_KEY=sk-...
+```
+
+Then run `laravel search:index`, which adds an embedder named `laravel` to each searchable model's index. The embedder embeds the model's text fields, in the order the model declares them, joined with blank lines, and Meilisearch embeds at most the first 400 bytes of that text. When you change the source, the model, or the marked text fields, Meilisearch embeds every post again, which an OpenAI model bills for, so `search:index` only updates the embedder when one of them changed. Changing only the API key doesn't embed the posts again.
+
+If you'd like to configure the embedder in code, such as to read the API key from a secret store, set `MeilisearchEmbedder::HuggingFace { model }` or `MeilisearchEmbedder::OpenAi { model, api_key }` as the `embedder` of the Meilisearch engine in `src/config/search.rs`:
+
+```rust
+// src/config/search.rs
+use laravel::config::search::{EngineConfig, MeilisearchEmbedder, MeilisearchEngine, Search};
+use laravel::config::{self, Env};
+
+#[config::section]
+fn search(env: &Env) -> Search {
+    Search {
+        engine: EngineConfig::Meilisearch(MeilisearchEngine {
+            embedder: Some(MeilisearchEmbedder::HuggingFace {
+                model: "BAAI/bge-small-en-v1.5".into(),
+            }),
+            ..MeilisearchEngine::from_env(env)
+        }),
+        ..Search::from_env(env)
+    }
+}
+```
+
+If you'd rather set up the embedder in each index's settings yourself, such as one with a custom `documentTemplate`, as [Meilisearch's AI-powered search guide](https://www.meilisearch.com/docs/capabilities/hybrid_search/getting_started) describes, set `MEILISEARCH_EMBEDDER` to its name instead, which is `MeilisearchEmbedder::Named` in code. Laravel then searches with that embedder and never changes its settings. Setting both `MEILISEARCH_EMBEDDER` and `MEILISEARCH_EMBEDDING_SOURCE` stops your application from starting:
 
 ```ini
 MEILISEARCH_EMBEDDER=posts
