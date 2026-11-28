@@ -76,6 +76,8 @@ OTEL_TRACES_SAMPLER_ARG=0.1
 
 With these settings, Laravel keeps 10% of traces that originate in your service. When a request continues an existing trace from another service, Laravel follows that upstream sampling decision instead so traces are never split in half.
 
+`OTEL_TRACES_SAMPLER` accepts `always_on`, `always_off`, `traceidratio`, `parentbased_always_on` (the default), `parentbased_always_off`, and `parentbased_traceidratio`. An unknown sampler, or a ratio outside `0.0` to `1.0`, stops your application from starting with an error naming the variable.
+
 <a name="whats-traced"></a>
 ## What's traced
 
@@ -83,7 +85,7 @@ Laravel names each span and attaches attributes following OpenTelemetry's semant
 
 | Span | Name |
 | --- | --- |
-| Each HTTP request | The method and route, such as `GET /users/{user}`, with `HTTP` in place of a non-standard method such as `PURGE` |
+| Each HTTP request, except the [health route](routing.md#the-health-route) | The method and route, such as `GET /users/{user}`, with `HTTP` in place of a non-standard method such as `PURGE` |
 | Each [console command](console.md), except [long-running commands](console.md#long-running-commands) | The command's name, such as `reports:generate` |
 | Each attempt of a [queued job](queues.md) | The job's name |
 | Each [scheduled task](scheduling.md) | The task's description |

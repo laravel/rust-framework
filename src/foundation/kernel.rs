@@ -14,7 +14,7 @@ use tracing::{Instrument, Span};
 
 use super::telemetry::REQUEST_TARGET;
 use crate::context::{App, Context, InContext, Internals, RequestState};
-use crate::errors::ResponseBoundary;
+use crate::errors::{Handled, ResponseBoundary};
 use crate::http::RequestId;
 use crate::http::middleware::TrustProxies;
 use crate::http::request::origin;
@@ -75,7 +75,8 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     let is_reload_stream = kernel.app.config.app.debug && method == Method::GET && path == crate::view::reload::PATH;
 
     let otel_method = super::telemetry::http_method(method.as_str());
-    let span = if is_reload_stream {
+    // Load balancers poll the health check, and the reload stream stays open, so neither is worth a span...
+    let span = if is_health_check || is_reload_stream {
         tracing::Span::none()
     } else {
         let span = tracing::info_span!(
@@ -97,12 +98,6 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
         );
         #[cfg(feature = "opentelemetry")]
         super::telemetry::continue_trace(&span, request.headers());
-        if is_health_check {
-            span.record("route", path.as_str());
-            span.record("http.route", path.as_str());
-            #[cfg(feature = "opentelemetry")]
-            super::telemetry::rename(&span, format!("{} {path}", otel_method.name));
-        }
         request
             .extensions_mut()
             .insert(super::telemetry::RequestSpan(span.clone()));
@@ -167,7 +162,12 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     let status = response.status().as_u16();
     span.record("http.response.status_code", i64::from(status));
     if response.status().is_server_error() {
-        span.record("otel.status_code", "error");
+        match response.extensions().get::<Handled>() {
+            Some(handled) => super::telemetry::fail(&span, &handled.error),
+            None => {
+                span.record("otel.status_code", "error");
+            }
+        }
     }
 
     // The server drops the body of a response that can't have one unread...

@@ -259,6 +259,9 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         .with_routing(|routing, _| {
             routing.health("/up").routes(|route: &mut Router| {
                 route.post("/orders/{order}/charge", charge);
+                route.post("/orders/{order}/refund", async || {
+                    Err::<String, _>(laravel::Error::msg("the refund gateway timed out"))
+                });
             });
         })
         .with_commands(|commands, _| {
@@ -293,6 +296,7 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         .await;
     response.assert_ok();
     app.get("/up").await.assert_ok();
+    app.post("/orders/7/refund").await.assert_status(500);
     app.request(laravel::http::Method::from_bytes(b"PURGE").unwrap(), "/orders/7/charge")
         .await
         .assert_status(405);
@@ -343,9 +347,20 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     let background = find(&spans, "background");
     assert_eq!(background.parent_span_id, request.span_context.span_id());
 
-    let health = find(&spans, "GET /up");
-    assert_eq!(health.span_kind, SpanKind::Server);
-    assert_eq!(attributes_of(health)["http.route"], Value::from("/up"));
+    assert!(
+        !spans
+            .iter()
+            .any(|span| attributes_of(span).get("url.path") == Some(&Value::from("/up"))),
+        "health checks aren't traced"
+    );
+
+    let refund = find(&spans, "POST /orders/{order}/refund");
+    assert_eq!(attributes_of(refund)["http.response.status_code"], Value::from(500));
+    assert_eq!(
+        refund.status,
+        Status::error("the refund gateway timed out"),
+        "a failed request's span says why it failed"
+    );
 
     let in_process = find(&spans, <RecordCharge as Job>::NAME);
     assert_eq!(in_process.parent_span_id, request.span_context.span_id());
@@ -521,7 +536,7 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
             span.span_context.trace_id() != request.span_context.trace_id()
                 && !matches!(
                     span.name.as_ref(),
-                    "report" | "schedule:run" | "cleanup" | "GET /up" | "flush-metrics" | "HTTP"
+                    "report" | "schedule:run" | "cleanup" | "POST /orders/{order}/refund" | "flush-metrics" | "HTTP"
                 )
         })
         .map(|span| &span.name)

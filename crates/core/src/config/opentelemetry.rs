@@ -7,7 +7,7 @@
 //!
 //! | Span | Name | Attributes |
 //! | --- | --- | --- |
-//! | Each request | The method and route, or the method alone when no route matches. A non-standard method, such as `PURGE`, is named `HTTP` | `http.request.method`, `http.request.method_original` for non-standard methods, `http.route`, `url.path`, `url.scheme`, and `http.response.status_code`. A `5xx` response marks the span as failed |
+//! | Each request, except to the health route | The method and route, or the method alone when no route matches. A non-standard method, such as `PURGE`, is named `HTTP` | `http.request.method`, `http.request.method_original` for non-standard methods, `http.route`, `url.path`, `url.scheme`, and `http.response.status_code`. A `5xx` response marks the span as failed |
 //! | Each outgoing request, including its retries | The method, or `HTTP` for a non-standard method | `http.request.method`, `http.request.method_original` for non-standard methods, `http.request.resend_count` on retries, `url.full` without its query or credentials, `server.address`, `server.port`, and `http.response.status_code`. A `4xx` or `5xx` response, or no response, marks the span as failed |
 //! | Each console command, except long-running ones such as `serve`, `schedule:work`, and `queue:work` | The command's name | `process.exit.code`. A nonzero exit code marks the span as failed |
 //! | Each attempt of a queued job | The job's name | `messaging.system`, `messaging.operation.type`, `messaging.destination.name` for the queue, and `messaging.message.id` for the job's ID. `messaging.system` is `aws_sqs` on SQS and Laravel Cloud, and the connection's driver otherwise. A failed attempt marks the span as failed |
@@ -51,10 +51,12 @@
 //! at most five seconds.
 //!
 //! If your application installs the logger itself, keep the logger's guard alive until the
-//! application stops. Set the exporter's variables in the process's environment too, because
-//! nothing loads `.env` into it in that case.
+//! application stops. Set the exporter's transport variables, such as
+//! `OTEL_EXPORTER_OTLP_TIMEOUT`, in the process's environment too, because nothing loads `.env`
+//! into it in that case.
 
 use std::collections::BTreeMap;
+use std::str::FromStr;
 
 use super::{Env, Section};
 
@@ -68,9 +70,10 @@ use super::{Env, Section};
 /// ```
 ///
 /// The endpoint, headers, service name, resource attributes, and sampler come from the
-/// application's environment, which includes `.env` and any variables given to the builder. The
-/// exporter reads its remaining transport variables, such as `OTEL_EXPORTER_OTLP_TIMEOUT`,
-/// directly from the process's environment.
+/// application's environment, which includes `.env` and any variables given to the builder, and
+/// the exported resource has no attributes from anywhere else. The exporter reads its remaining
+/// transport variables, such as `OTEL_EXPORTER_OTLP_TIMEOUT`, directly from the process's
+/// environment.
 #[derive(Debug, Clone, PartialEq, Section)]
 pub struct OpenTelemetry {
     /// The full URL to export traces to, or `None` to not export them.
@@ -93,15 +96,97 @@ pub struct OpenTelemetry {
     /// `OTEL_RESOURCE_ATTRIBUTES` (for example, `deployment.environment.name=production`).
     #[env(with = resource_attributes, default = BTreeMap::new())]
     pub resource_attributes: BTreeMap<String, String>,
-    /// The trace sampling strategy, read from `OTEL_TRACES_SAMPLER`: `always_on`, `always_off`,
-    /// `traceidratio`, `parentbased_always_on`, `parentbased_always_off`, or
-    /// `parentbased_traceidratio`. When `None`, the SDK's default applies.
-    #[env("OTEL_TRACES_SAMPLER")]
-    pub sampler: Option<String>,
-    /// The fraction of traces kept by `traceidratio` samplers (from `0.0` to `1.0`), read from
-    /// `OTEL_TRACES_SAMPLER_ARG`.
-    #[env("OTEL_TRACES_SAMPLER_ARG")]
-    pub sampler_arg: Option<f64>,
+    /// Which traces to keep, read from `OTEL_TRACES_SAMPLER` and, for the ratio samplers,
+    /// `OTEL_TRACES_SAMPLER_ARG`. Defaults to [`Sampler::ParentBasedAlwaysOn`], which keeps
+    /// every trace that starts in this service and follows the caller's decision otherwise.
+    #[env(with = sampler, default = Sampler::ParentBasedAlwaysOn)]
+    pub sampler: Sampler,
+}
+
+/// Which traces the exporter keeps, as `OTEL_TRACES_SAMPLER` names them.
+///
+/// A ratio is the fraction of traces to keep, from `0.0` to `1.0`, which `OTEL_TRACES_SAMPLER_ARG`
+/// sets and which defaults to `1.0`. A `parentbased_` sampler applies only to traces that start
+/// in this service, and follows the sampling decision of an incoming trace.
+///
+/// ```
+/// use laravel::config::Env;
+/// use laravel::config::opentelemetry::{OpenTelemetry, Sampler};
+///
+/// let config = OpenTelemetry::from_env(&Env::from_iter([
+///     ("OTEL_TRACES_SAMPLER", "parentbased_traceidratio"),
+///     ("OTEL_TRACES_SAMPLER_ARG", "0.1"),
+/// ]));
+///
+/// assert_eq!(config.sampler, Sampler::ParentBasedTraceIdRatio(0.1));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Sampler {
+    /// `always_on`: keep every trace.
+    AlwaysOn,
+    /// `always_off`: keep no traces.
+    AlwaysOff,
+    /// `traceidratio`: keep this fraction of traces.
+    TraceIdRatio(f64),
+    /// `parentbased_always_on`: keep every trace that starts here.
+    ParentBasedAlwaysOn,
+    /// `parentbased_always_off`: keep no trace that starts here.
+    ParentBasedAlwaysOff,
+    /// `parentbased_traceidratio`: keep this fraction of the traces that start here.
+    ParentBasedTraceIdRatio(f64),
+}
+
+fn sampler(env: &Env) -> Option<Sampler> {
+    let SamplerName(name) = env.get("OTEL_TRACES_SAMPLER")?;
+    let ratio = || env.get::<Ratio>("OTEL_TRACES_SAMPLER_ARG").map_or(1.0, |ratio| ratio.0);
+
+    Some(match name {
+        "always_on" => Sampler::AlwaysOn,
+        "always_off" => Sampler::AlwaysOff,
+        "traceidratio" => Sampler::TraceIdRatio(ratio()),
+        "parentbased_always_on" => Sampler::ParentBasedAlwaysOn,
+        "parentbased_always_off" => Sampler::ParentBasedAlwaysOff,
+        _ => Sampler::ParentBasedTraceIdRatio(ratio()),
+    })
+}
+
+const SAMPLERS: [&str; 6] = [
+    "always_on",
+    "always_off",
+    "traceidratio",
+    "parentbased_always_on",
+    "parentbased_always_off",
+    "parentbased_traceidratio",
+];
+
+struct SamplerName(&'static str);
+
+impl FromStr for SamplerName {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        SAMPLERS
+            .into_iter()
+            .find(|name| name.eq_ignore_ascii_case(value))
+            .map(Self)
+            .ok_or_else(|| format!("the sampler must be one of {}", SAMPLERS.join(", ")))
+    }
+}
+
+struct Ratio(f64);
+
+impl FromStr for Ratio {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let ratio: f64 = value.parse().map_err(|error| format!("{error}"))?;
+
+        if (0.0..=1.0).contains(&ratio) {
+            Ok(Self(ratio))
+        } else {
+            Err("the ratio must be from 0.0 to 1.0".to_owned())
+        }
+    }
 }
 
 fn traces_endpoint(env: &Env) -> Option<String> {
@@ -245,7 +330,41 @@ mod tests {
                 .map(String::as_str),
             Some("production")
         );
-        assert_eq!(cfg.sampler.as_deref(), Some("parentbased_traceidratio"));
-        assert_eq!(cfg.sampler_arg, Some(0.25));
+        assert_eq!(cfg.sampler, Sampler::ParentBasedTraceIdRatio(0.25));
+    }
+
+    #[test]
+    fn the_sampler_is_parsed_where_the_config_is_read() {
+        let read = |vars: &[(&str, &str)]| {
+            let env = Env::from_iter(vars.iter().copied());
+            let sampler = OpenTelemetry::from_env(&env).sampler;
+            (sampler, env.validate().err().map(|error| error.to_string()))
+        };
+
+        assert_eq!(read(&[]), (Sampler::ParentBasedAlwaysOn, None));
+        assert_eq!(
+            read(&[("OTEL_TRACES_SAMPLER", "ALWAYS_OFF")]),
+            (Sampler::AlwaysOff, None)
+        );
+        assert_eq!(
+            read(&[("OTEL_TRACES_SAMPLER", "traceidratio")]),
+            (Sampler::TraceIdRatio(1.0), None),
+            "a ratio defaults to keeping every trace"
+        );
+
+        let (sampler, error) = read(&[("OTEL_TRACES_SAMPLER", "sometimes")]);
+        assert_eq!(sampler, Sampler::ParentBasedAlwaysOn);
+        let error = error.expect("an unknown sampler is invalid");
+        assert!(
+            error.contains("`OTEL_TRACES_SAMPLER` is set to `sometimes`, which is invalid"),
+            "{error}"
+        );
+
+        let (_, error) = read(&[
+            ("OTEL_TRACES_SAMPLER", "parentbased_traceidratio"),
+            ("OTEL_TRACES_SAMPLER_ARG", "1.5"),
+        ]);
+        let error = error.expect("a ratio above 1 is invalid");
+        assert!(error.contains("the ratio must be from 0.0 to 1.0"), "{error}");
     }
 }
