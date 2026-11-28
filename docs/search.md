@@ -150,7 +150,7 @@ To create or update a single model's index, pass its struct name or its index na
 laravel search:index Post
 ```
 
-You may pass the index name with or without `SEARCH_PREFIX`. With a prefix of `staging_`, both `laravel search:index staging_posts` and `laravel search:index posts` match `Post`. Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. The `database` and `discard` engines keep no indexes, so on them `search:index` reports that there is no index to create.
+You may pass the index name with or without `SEARCH_PREFIX`. With a prefix of `staging_`, both `laravel search:index staging_posts` and `laravel search:index posts` match `Post`. Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` and `discard` engines, which keep no indexes, `search:index` and `search:delete-index` report that there's no index to create or delete. `search:delete-index` still fails for a name that's no searchable model's, such as a misspelled `Posst`, so a typo in a deploy script fails there too.
 
 A search of an index that doesn't exist finds nothing rather than failing, so a page keeps working before its first import. If searches on a new server find nothing at all, check that its `SEARCH_PREFIX` matches the prefix you created the indexes with.
 
