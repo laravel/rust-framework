@@ -507,8 +507,9 @@ fn check_name(name: &str) -> Result<()> {
 }
 
 /// The filter as Turbopuffer filters, such as `["published", "Eq", true]`. The key is `id`.
-/// Turbopuffer matches a row without a value with `NotEq` and `NotIn`, so the caller pushes each
-/// `Not` down, and an optional field's `NotEq` and `NotIn` also require a value, as SQL does.
+/// Turbopuffer matches a row without a value with `NotEq` and `NotIn`, and orders a missing value
+/// below every other, so `Lt` and `Lte` match it too. The caller pushes each `Not` down, and an
+/// optional field's `NotEq`, `NotIn`, `Lt`, and `Lte` also require a value, as SQL does.
 fn filter(index: &Index, filter: &Filter) -> Json {
     let name = |field: &str| if field == index.key { "id" } else { field }.to_owned();
     let guarded = |field: &str, filter: Json| {
@@ -548,7 +549,7 @@ fn filter(index: &Index, filter: &Filter) -> Json {
                 Operator::Ge => "Gte",
             };
             let compared = json!([name(field), operator, value]);
-            if operator == "NotEq" {
+            if matches!(operator, "NotEq" | "Lt" | "Lte") {
                 guarded(field, compared)
             } else {
                 compared

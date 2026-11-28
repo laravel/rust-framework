@@ -121,6 +121,8 @@ async fn reviews_follow_sql_on_nulls(nulls: bool) -> laravel::Result<()> {
         Ok(keys)
     };
     assert_eq!(found(Review::stars.ne(4)).await?, [3, 4]);
+    assert_eq!(found(Review::stars.lt(4)).await?, [3]);
+    assert_eq!(found(Review::stars.le(4)).await?, [1, 3]);
     assert_eq!(found(!Review::stars.ge(4)).await?, [3]);
     assert_eq!(found(Review::stars.is_not_in([4])).await?, [3, 4]);
     assert_eq!(found(!Review::stars.is_in([4, 5])).await?, [3]);
