@@ -37,7 +37,7 @@ impl Searchable for Plain {}
 #[model(searchable)]
 pub struct Recipe {
     #[search]
-    pub id: i64,
+    pub id: laravel::str::Uuid,
     #[search]
     pub title: String,
     #[search(embedding, dimensions = 4)]
@@ -154,7 +154,7 @@ pub(crate) async fn create_tables() -> laravel::Result<()> {
     connection
         .schema()
         .create("recipes", |table| {
-            table.id();
+            table.uuid("id").primary();
             table.string("title");
             if vectors {
                 table.vector("embedding", 4).nullable();
@@ -600,7 +600,7 @@ async fn the_discard_engine_never_calls_the_embedder() -> laravel::Result<()> {
     Ok(())
 }
 
-/// A key marked `#[search]` matches as text, but means nothing to an embedding model, so the
+/// A UUID key marked `#[search]` matches as text, but means nothing to an embedding model, so the
 /// default embedding input leaves it out.
 #[tokio::test]
 async fn the_default_embedding_input_leaves_out_the_key() -> laravel::Result<()> {
