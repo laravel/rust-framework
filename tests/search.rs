@@ -451,6 +451,27 @@ async fn writes_sync_the_fake_index_through_indexed(app: Application) -> laravel
         search::sync(vec![tips.clone(), deleted]).await?;
         assert_eq!(index.documents::<Post>().len(), 1);
 
+        // A write in a transaction syncs after the commit, which `without_syncing` still mutes,
+        // whether it wraps the transaction or the transaction wraps it, as in a seeder.
+        let around = search::without_syncing(async || {
+            db::transaction(async |_| create!(Post { ..new_post("Seeded") }).await).await
+        })
+        .await?;
+        let inside = db::transaction(async |_| {
+            search::without_syncing(async || create!(Post { ..new_post("Seeded") }).await).await
+        })
+        .await?;
+        index.assert_not_indexed(&around);
+        index.assert_not_indexed(&inside);
+        let committed = db::transaction(async |_| {
+            create!(Post {
+                ..new_post("Committed")
+            })
+            .await
+        })
+        .await?;
+        index.assert_indexed(&committed);
+
         Ok(())
     })
     .await

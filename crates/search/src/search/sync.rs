@@ -46,6 +46,10 @@ tokio::task_local! {
 /// Run `callback` without syncing model writes to their indexes, such as in a seeder that imports
 /// afterward, and return what it returns.
 ///
+/// A write inside a transaction syncs when the transaction commits, and a write made inside
+/// `callback` stays unsynced even when the commit comes after `callback` returns, as in `db:seed`,
+/// which runs the seeders in a transaction.
+///
 /// Other listeners of model events still run. Work that `callback` spawns with `tokio::spawn`
 /// still syncs. [`sync`] still syncs inside `callback`, because you call it on purpose.
 ///
@@ -292,8 +296,13 @@ pub fn check_registrations() -> Result<()> {
     .map_err(crate::error::fail)
 }
 
+/// Listen at dispatch, inside the write's transaction, so [`without_syncing`] around the write
+/// mutes its sync, and sync after the commit.
 fn listen_to<M: Searchable>(events: &mut Dispatcher) {
-    events.listen(created::<M>).listen(updated::<M>).listen(deleted::<M>);
+    events
+        .listen_at_dispatch(created::<M>)
+        .listen_at_dispatch(updated::<M>)
+        .listen_at_dispatch(deleted::<M>);
 }
 
 async fn created<M: Searchable>(event: Event<Created<M>>) -> Result<()> {
@@ -312,26 +321,32 @@ async fn deleted<M: Searchable>(event: Event<Deleted<M>>) -> Result<()> {
     changed::<M>(&event.model).await
 }
 
-/// Sync one written row: inline under its lock, or from a job debounced by its index and key.
+/// Sync one written row once its transaction commits: inline under its lock, or from a job
+/// debounced by its index and key. A rollback discards the sync.
 ///
 /// The write is already saved, so a sync that fails doesn't fail it: the error is reported, and
 /// `search:import` or `search::sync` sends the index the rows it missed.
 async fn changed<M: Searchable>(model: &M) -> Result<()> {
-    let key = key_json::<M>(M::META.key.get(model))?;
-    if let Err(error) = sync_written::<M>(key.clone()).await {
-        crate::report(error.context(format!(
-            "the write of `{}` {key} is saved, but syncing it failed, so the index may not have it; run \
-             `search:import {}` to send the index the rows it missed",
-            M::META.name,
-            M::META.name
-        )));
+    if muted() {
+        return Ok(());
     }
-
-    Ok(())
+    let key = key_json::<M>(M::META.key.get(model))?;
+    crate::db::after_commit(move || async move {
+        if let Err(error) = sync_written::<M>(key.clone()).await {
+            crate::report(error.context(format!(
+                "the write of `{}` {key} is saved, but syncing it failed, so the index may not have it; run \
+                 `search:import {}` to send the index the rows it missed",
+                M::META.name,
+                M::META.name
+            )));
+        }
+        Ok(())
+    })
+    .await
 }
 
 async fn sync_written<M: Searchable>(key: Json) -> Result<()> {
-    if muted() || (engine::current().await?.is_none() && !embeds::<M>()) {
+    if engine::current().await?.is_none() && !embeds::<M>() {
         return Ok(());
     }
     if Settings::current().queue {
