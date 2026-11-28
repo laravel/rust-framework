@@ -1169,6 +1169,28 @@ async fn a_key_marked_search_matches_through_its_text_copy() {
         .unwrap();
 }
 
+/// A search of an index that doesn't exist, such as one just flushed, finds nothing, and its `raw`
+/// is an empty response of the engine's usual shape rather than `null`.
+#[tokio::test]
+async fn a_missing_index_answers_an_empty_response() {
+    for (engine, raw) in [
+        (meilisearch(), json!({ "hits": [] })),
+        (typesense(), json!({ "hits": [] })),
+        (turbopuffer(), json!({ "rows": [] })),
+    ] {
+        let directory = crate::support::TempDir::new("search-missing-index");
+        let app = app(&directory, engine).await;
+        app.scope(async || {
+            let _http = client::fake().with("*", 404).prevent_stray_requests();
+            assert_eq!(Article::search("rust").raw().await?, raw);
+            assert!(Article::search("rust").get().await?.is_empty());
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+    }
+}
+
 /// Laravel pages every search, so each engine's paging options fail on every engine, before a
 /// request.
 #[tokio::test]

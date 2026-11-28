@@ -7,8 +7,8 @@
 use serde_json::{Map, Value as Json, json};
 
 use super::{
-    FUSED, KEY_FIELD, found, fuse, key_text, meaning, merge, needs_embeddings, searched_key, segment, successful,
-    text_fields, window,
+    FUSED, KEY_FIELD, found, fuse, key_text, meaning, merge, missing, needs_embeddings, searched_key, segment,
+    successful, text_fields, window,
 };
 use crate::Result;
 use crate::http::client::{self, Error as HttpError, PendingRequest, Response};
@@ -156,7 +156,7 @@ impl Engine for Turbopuffer {
 
         // A page past the first 10,000 matches, such as one a reader typed into the URL, is
         // empty, and still counts them...
-        let mut raw = json!({});
+        let mut raw = json!({ "rows": [] });
         let mut keys: Vec<Json> = Vec::new();
         if offset < MAX_WINDOW {
             let mut body = Map::new();
@@ -170,7 +170,7 @@ impl Engine for Turbopuffer {
                 json!(["And", [laravel, option]])
             });
             let Some(found) = self.query(index, Json::Object(body)).await? else {
-                return Ok(Hits::new(Vec::new(), 0));
+                return Ok(missing(&["rows"]));
             };
             keys = ids(&found["rows"]);
             raw = found;
@@ -310,7 +310,11 @@ impl Turbopuffer {
             query(nearest, FUSED)?
         };
         let Some(raw) = self.query(index, Json::Object(body)).await? else {
-            return Ok(Hits::new(Vec::new(), 0));
+            return Ok(if hybrid {
+                missing(&["rows"]).raw(json!({ "results": [{ "rows": [] }, { "rows": [] }] }))
+            } else {
+                missing(&["rows"])
+            });
         };
 
         // Cosine distance is 1 minus the similarity...

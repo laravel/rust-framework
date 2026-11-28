@@ -139,6 +139,17 @@ fn no_text_fields(engine: &str, index: &Index) -> crate::Error {
     ))
 }
 
+/// No hits from an index that doesn't exist, such as one just flushed, with an empty response of
+/// the engine's usual shape: each of `lists`, such as `hits`, empty, so `raw` reads like any search
+/// that found nothing.
+fn missing(lists: &[&str]) -> Hits {
+    let raw: serde_json::Map<String, Json> = lists
+        .iter()
+        .map(|list| ((*list).to_owned(), Json::Array(Vec::new())))
+        .collect();
+    Hits::new(Vec::new(), 0).raw(Json::Object(raw))
+}
+
 /// The response, or `None` for a `404`, which means the index doesn't exist.
 fn found(response: Result<Response, HttpError>) -> Result<Option<Response>> {
     match response {

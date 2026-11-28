@@ -7,8 +7,8 @@
 use serde_json::{Map, Value as Json, json};
 
 use super::{
-    FUSED, KEY_FIELD, found, fuse, key_text, meaning, merge, needs_embeddings, searched_key, segment, successful,
-    text_fields, window,
+    FUSED, KEY_FIELD, found, fuse, key_text, meaning, merge, missing, needs_embeddings, searched_key, segment,
+    successful, text_fields, window,
 };
 use crate::Result;
 use crate::http::client::{self, PendingRequest};
@@ -153,7 +153,7 @@ impl Engine for Typesense {
             options(&mut page, search);
             start += wanted;
             let Some(raw) = self.page(index, page, vector).await? else {
-                return Ok(Hits::new(Vec::new(), 0));
+                return Ok(missing(&["hits"]));
             };
             let hits = ids(&raw);
             total = raw["found"].as_u64().unwrap_or_default();
@@ -357,7 +357,8 @@ impl Typesense {
         }
         for (position, result) in results.iter().enumerate() {
             let Some(result) = self::result(index, result.clone())? else {
-                return Ok(Hits::new(Vec::new(), 0).raw(json!({ "results": results })));
+                let empty = vec![json!({ "hits": [], "found": 0 }); searches.len()];
+                return Ok(Hits::new(Vec::new(), 0).raw(json!({ "results": empty })));
             };
             if position < searches.len() / 2 {
                 text.extend(ids(&result));

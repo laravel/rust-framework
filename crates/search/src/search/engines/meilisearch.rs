@@ -3,7 +3,7 @@
 
 use serde_json::{Map, Value as Json, json};
 
-use super::{FUSED, found, fuse, meaning, merge, needs_embeddings, segment as encode, successful, window};
+use super::{FUSED, found, fuse, meaning, merge, missing, needs_embeddings, segment as encode, successful, window};
 use crate::Result;
 use crate::http::client::{self, PendingRequest};
 use crate::search::config::{MeilisearchEmbedder, MeilisearchEngine as Settings};
@@ -107,7 +107,7 @@ impl Engine for Meilisearch {
 
         let request = client::post(self.index_url(&index.name, "/search")).json(body);
         let Some(response) = found(self.request(request).send().await)? else {
-            return Ok(Hits::new(Vec::new(), 0));
+            return Ok(missing(&["hits"]));
         };
         let raw: Json = response.json()?;
         let keys = raw["hits"]
@@ -214,7 +214,7 @@ impl Meilisearch {
 
         let request = client::post(self.index_url(&index.name, "/search")).json(body);
         let Some(response) = found(self.request(request).send().await)? else {
-            return Ok(Hits::new(Vec::new(), 0));
+            return Ok(missing(&["hits"]));
         };
         let raw: Json = response.json()?;
 
@@ -240,7 +240,7 @@ impl Meilisearch {
 
         let request = client::post(self.url("/multi-search")).json(json!({ "queries": [text, semantic] }));
         let Some(response) = found(self.request(request).send().await)? else {
-            return Ok(Hits::new(Vec::new(), 0));
+            return Ok(missing(&["hits"]).raw(json!({ "results": [{ "hits": [] }, { "hits": [] }] })));
         };
         let raw: Json = response.json()?;
         let keys = |result: &Json| -> Vec<Json> {
