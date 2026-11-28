@@ -108,7 +108,8 @@ impl SyncIndex {
             let index = registration.index_of();
             match engine.sync_index(&index).await? {
                 SyncedIndex::Created => console.success(format!("Index `{}` created.", index.name)),
-                SyncedIndex::Existing => console.success(format!("Index `{}` is up to date.", index.name)),
+                SyncedIndex::Updated => console.success(format!("Index `{}` updated.", index.name)),
+                SyncedIndex::UpToDate => console.success(format!("Index `{}` is up to date.", index.name)),
             }
         }
 

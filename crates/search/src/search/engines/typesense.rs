@@ -170,6 +170,9 @@ impl Engine for Typesense {
         self.delete_index(&index.name).await
     }
 
+    /// Alter the collection's fields in place: a field whose settings differ is dropped and
+    /// added again, which Typesense reindexes, and a field the marks no longer name is dropped.
+    /// Typesense refuses a change its documents can't take, such as text into a number.
     async fn sync_index(&self, index: &Index) -> Result<SyncedIndex> {
         let request = client::get(self.collection(&index.name, ""));
         let Some(response) = found(self.request(request).send().await)? else {
@@ -178,11 +181,13 @@ impl Engine for Typesense {
         };
         let existing: Json = response.json()?;
         let existing = existing["fields"].as_array().cloned().unwrap_or_default();
+        let schema = self.schema(index);
+        let wanted = schema["fields"].as_array().cloned().unwrap_or_default();
         let mut changes = Vec::new();
-        for field in self.schema(index)["fields"].as_array().into_iter().flatten() {
+        for field in &wanted {
             let current = existing.iter().find(|current| current["name"] == field["name"]);
             let same = current.is_some_and(|current| {
-                ["type", "facet", "sort", "optional"]
+                ["type", "facet", "sort", "optional", "num_dim", "embed"]
                     .iter()
                     .all(|attribute| current[attribute] == field[attribute] || field[attribute].is_null())
             });
@@ -194,13 +199,18 @@ impl Engine for Typesense {
             }
             changes.push(field.clone());
         }
+        for current in &existing {
+            if !wanted.iter().any(|field| field["name"] == current["name"]) {
+                changes.push(json!({ "name": current["name"], "drop": true }));
+            }
+        }
         if changes.is_empty() {
-            return Ok(SyncedIndex::Existing);
+            return Ok(SyncedIndex::UpToDate);
         }
         let request = client::patch(self.collection(&index.name, "")).json(json!({ "fields": changes }));
-        successful(self.request(request).send().await)?;
+        super::changed("Typesense", index, self.request(request).send().await)?;
 
-        Ok(SyncedIndex::Existing)
+        Ok(SyncedIndex::Updated)
     }
 
     async fn delete_index(&self, name: &str) -> Result<()> {
@@ -223,15 +233,15 @@ impl Typesense {
             .iter()
             .filter(|field| field.name != "id")
             .map(|field| {
+                // `sort` is explicit, because Typesense sorts numbers by default, so dropping
+                // the mark changes the field...
                 let mut schema = json!({
                     "name": field.name,
                     "type": kind(field.kind),
                     "facet": field.filter,
                     "optional": field.optional,
+                    "sort": field.sort,
                 });
-                if field.sort {
-                    schema["sort"] = json!(true);
-                }
                 if let Kind::Vector { dimensions } = field.kind {
                     schema["num_dim"] = json!(dimensions);
                 }

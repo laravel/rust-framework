@@ -8,7 +8,7 @@ use serde_json::{Map, Value as Json, json};
 
 use super::{FUSED, found, fuse, meaning, merge, needs_embeddings, segment, successful, text_fields, window};
 use crate::Result;
-use crate::http::client::{self, PendingRequest};
+use crate::http::client::{self, Error as HttpError, PendingRequest, Response};
 use crate::search::config::TurbopufferEngine as Settings;
 use crate::search::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
 use crate::search::filter::{Filter, Operator};
@@ -65,16 +65,21 @@ impl Turbopuffer {
 
     /// Write to the namespace, creating it with the marks' schema when it's missing. A namespace
     /// with vectors compares them by cosine distance.
-    async fn write(&self, index: &Index, mut body: Map<String, Json>) -> Result<()> {
+    async fn write(&self, index: &Index, body: Map<String, Json>) -> Result<()> {
+        successful(self.send(index, body).await?)?;
+
+        Ok(())
+    }
+
+    async fn send(&self, index: &Index, mut body: Map<String, Json>) -> Result<Result<Response, HttpError>> {
         check_name(&index.name)?;
         body.insert("schema".into(), self.schema(index));
         if index.embedding().is_some() || self.native(index).is_some() {
             body.insert("distance_metric".into(), json!("cosine_distance"));
         }
         let request = client::post(self.namespace(&index.name, "")).json(body);
-        successful(self.request(request).send().await)?;
 
-        Ok(())
+        Ok(self.request(request).send().await)
     }
 }
 
@@ -204,12 +209,26 @@ impl Engine for Turbopuffer {
             segment(&index.name)
         );
         let synced = match found(self.request(client::get(metadata)).send().await)? {
-            Some(_) => SyncedIndex::Existing,
+            Some(metadata) => {
+                let current: Json = metadata.json()?;
+                let wanted = self.schema(index);
+                let same = wanted
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .all(|(name, attribute)| same_attribute(attribute, &current["schema"][name]));
+                if same {
+                    return Ok(SyncedIndex::UpToDate);
+                }
+                SyncedIndex::Updated
+            }
             None => SyncedIndex::Created,
         };
         let mut body = Map::new();
         body.insert("create_namespace".into(), json!(true));
-        self.write(index, body).await?;
+        // Turbopuffer adds attributes and changes their indexes in place, and refuses another
+        // type or embedding model...
+        super::changed("Turbopuffer", index, self.send(index, body).await?)?;
 
         Ok(synced)
     }
@@ -403,11 +422,7 @@ fn schema(index: &Index) -> Json {
             }
         };
         let value = if field.text.is_some() && field.kind == Kind::Text {
-            let mut text = json!({ "type": "string", "full_text_search": true });
-            if field.filter {
-                text["filterable"] = json!(true);
-            }
-            text
+            json!({ "type": "string", "full_text_search": true, "filterable": field.filter })
         } else {
             json!(kind)
         };
@@ -415,6 +430,21 @@ fn schema(index: &Index) -> Json {
     }
 
     Json::Object(schema)
+}
+
+/// Whether the namespace's `current` attribute, as its metadata describes it, already is
+/// `wanted`, as the schema sends it: `"int"`, or an object such as
+/// `{ "type": "string", "full_text_search": true }`. The metadata spells out each index's
+/// settings, so only whether it has one is compared.
+fn same_attribute(wanted: &Json, current: &Json) -> bool {
+    let Json::Object(wanted) = wanted else {
+        return current["type"] == *wanted;
+    };
+    wanted.iter().all(|(setting, value)| match setting.as_str() {
+        "full_text_search" | "ann" => current[setting].is_object() == (*value == Json::Bool(true)),
+        "embed" => current["embed"]["model"] == *value,
+        _ => current[setting] == *value,
+    })
 }
 
 /// Turbopuffer names a namespace with up to 128 letters, digits, `_`, `.`, and `-`.

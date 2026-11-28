@@ -42,7 +42,7 @@ impl Engine for Discard {
     }
 
     async fn sync_index(&self, _index: &Index) -> Result<SyncedIndex> {
-        Ok(SyncedIndex::Existing)
+        Ok(SyncedIndex::UpToDate)
     }
 
     async fn delete_index(&self, _name: &str) -> Result<()> {
@@ -136,6 +136,33 @@ fn found(response: Result<Response, HttpError>) -> Result<Option<Response>> {
         Ok(response) => Ok(Some(response.ensure_successful()?)),
         Err(error) => Err(error.into()),
     }
+}
+
+/// The response to a change of `index`'s settings, failing for a status outside `2xx`. When the
+/// engine refuses the change with a `4xx`, the error gives its reason and the commands that build
+/// the index again.
+fn changed(engine: &str, index: &Index, response: Result<Response, HttpError>) -> Result<Response> {
+    let response = response?;
+    if !response.status().is_client_error() {
+        return Ok(response.ensure_successful()?);
+    }
+    let body: Json = response.json().unwrap_or_default();
+    let reason = match [&body["message"], &body["error"]] {
+        [Json::String(reason), _] | [_, Json::String(reason)] => reason.clone(),
+        _ => response.text().into_owned(),
+    };
+
+    Err(rebuild(engine, index, &reason))
+}
+
+/// The error of a change to `index`'s settings that `engine` can't make in place, for `reason`.
+fn rebuild(engine: &str, index: &Index, reason: &str) -> crate::Error {
+    crate::error::fail(format!(
+        "{engine} can't change index `{name}` in place: {reason}; run `search:delete-index {name}`, then \
+         `search:index` and `search:import {model}`",
+        name = index.name,
+        model = index.model,
+    ))
 }
 
 /// The response, failing for a status outside `2xx`.

@@ -49,8 +49,13 @@ pub trait Engine: Send + Sync + 'static {
     fn flush(&self, index: &Index) -> impl Future<Output = Result<()>> + Send;
 
     /// Create the index when it's missing, and bring its settings up to date with its fields.
-    /// Running it again changes nothing, so a deploy may run it every time. Returns whether the
-    /// index was created or already existed, which `search:index` reports.
+    /// Running it again changes nothing, so a deploy may run it every time. Returns whether it
+    /// created the index, changed its settings, or found them up to date, which `search:index`
+    /// reports.
+    ///
+    /// A change that the engine can't make to an existing index, such as a field's type that its
+    /// documents can't take, fails with an error that says to delete the index, create it again,
+    /// and import the rows.
     fn sync_index(&self, index: &Index) -> impl Future<Output = Result<SyncedIndex>> + Send;
 
     /// Delete the index named `name` with its documents and settings. A missing index isn't an
@@ -58,13 +63,15 @@ pub trait Engine: Send + Sync + 'static {
     fn delete_index(&self, name: &str) -> impl Future<Output = Result<()>> + Send;
 }
 
-/// What [`Engine::sync_index`] found: whether it created the index.
+/// What [`Engine::sync_index`] did to the index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SyncedIndex {
     /// The index was missing, and the engine created it with the fields' settings.
     Created,
-    /// The index existed, and its settings now match the fields.
-    Existing,
+    /// The index existed, and the engine changed its settings to match the fields.
+    Updated,
+    /// The index existed, and its settings already matched the fields.
+    UpToDate,
 }
 
 /// What a search asks an engine: the terms, how to rank the matches, the filters, the orders, a
@@ -254,7 +261,7 @@ type Factory =
 /// #   async fn delete(&self, _: &Index, _: &[serde_json::Value]) -> laravel::Result<()> { Ok(()) }
 /// #   async fn search(&self, _: &Index, _: &Search) -> laravel::Result<Hits> { Ok(Hits::new(Vec::new(), 0)) }
 /// #   async fn flush(&self, _: &Index) -> laravel::Result<()> { Ok(()) }
-/// #   async fn sync_index(&self, _: &Index) -> laravel::Result<SyncedIndex> { Ok(SyncedIndex::Existing) }
+/// #   async fn sync_index(&self, _: &Index) -> laravel::Result<SyncedIndex> { Ok(SyncedIndex::UpToDate) }
 /// #   async fn delete_index(&self, _: &str) -> laravel::Result<()> { Ok(()) }
 ///     // The other methods...
 /// }

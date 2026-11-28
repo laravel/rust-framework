@@ -247,7 +247,7 @@ impl Engine for Recording {
     }
 
     async fn sync_index(&self, _index: &Index) -> Result<SyncedIndex> {
-        Ok(SyncedIndex::Existing)
+        Ok(SyncedIndex::UpToDate)
     }
 
     async fn delete_index(&self, name: &str) -> Result<()> {

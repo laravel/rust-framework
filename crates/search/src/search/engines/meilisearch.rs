@@ -140,9 +140,9 @@ impl Engine for Meilisearch {
             // below are the new index's...
             self.finished(&task["taskUid"], &format!("create index `{}`", index.name))
                 .await?;
-            SyncedIndex::Created
+            Some(SyncedIndex::Created)
         } else {
-            SyncedIndex::Existing
+            None
         };
         let current = client::get(self.index_url(&index.name, "/settings"));
         let current: Json = match found(self.request(current).send().await)? {
@@ -160,19 +160,27 @@ impl Engine for Meilisearch {
         ranking.extend(rules.into_iter().filter(|rule| rule != "sort"));
         let mut wanted = settings(index, self.settings.embedder.as_ref());
         wanted.insert("rankingRules".into(), json!(ranking));
+        // Laravel owns the `laravel` embedder, so it goes once the configuration drops it...
+        if current["embedders"].get(LARAVEL_EMBEDDER).is_some() {
+            let embedders = wanted.entry("embedders").or_insert_with(|| json!({}));
+            if embedders.get(LARAVEL_EMBEDDER).is_none() {
+                embedders[LARAVEL_EMBEDDER] = Json::Null;
+            }
+        }
 
         // Each settings update is a task that reindexes, so only the settings that differ go. The
         // command waits for it, so searches after a deploy see the new settings, and a setting
         // Meilisearch rejects fails the command.
         wanted.retain(|name, value| !same(name, value, &current[name]));
-        if !wanted.is_empty() {
-            let request = client::patch(self.index_url(&index.name, "/settings")).json(wanted);
-            let task: Json = successful(self.request(request).send().await)?.json()?;
-            let what = format!("update the settings of index `{}`", index.name);
-            self.finished(&task["taskUid"], &what).await?;
+        if wanted.is_empty() {
+            return Ok(synced.unwrap_or(SyncedIndex::UpToDate));
         }
+        let request = client::patch(self.index_url(&index.name, "/settings")).json(wanted);
+        let task: Json = super::changed("Meilisearch", index, self.request(request).send().await)?.json()?;
+        let what = format!("update the settings of index `{}`", index.name);
+        self.finished(&task["taskUid"], &what).await?;
 
-        Ok(synced)
+        Ok(synced.unwrap_or(SyncedIndex::Updated))
     }
 
     async fn delete_index(&self, name: &str) -> Result<()> {
@@ -329,6 +337,9 @@ fn scored(index: &Index, result: &Json) -> Vec<(Json, f64)> {
 /// Meilisearch's ranking rules before an index's settings change them.
 const DEFAULT_RULES: [&str; 6] = ["words", "typo", "proximity", "attribute", "sort", "exactness"];
 
+/// How many matches a search's pages reach.
+const MAX_TOTAL_HITS: u64 = 10_000;
+
 /// The name of the embedder that `search:index` sets up from `MEILISEARCH_EMBEDDING_SOURCE`.
 const LARAVEL_EMBEDDER: &str = "laravel";
 
@@ -357,6 +368,8 @@ fn settings(index: &Index, embedder: Option<&MeilisearchEmbedder>) -> Map<String
     settings.insert("searchableAttributes".into(), json!(searchable));
     settings.insert("filterableAttributes".into(), json!(marked(|field| field.filter)));
     settings.insert("sortableAttributes".into(), json!(marked(|field| field.sort)));
+    // Pages reach the first 10,000 matches, as on Turbopuffer, rather than Meilisearch's 1,000.
+    settings.insert("pagination".into(), json!({ "maxTotalHits": MAX_TOTAL_HITS }));
     if let Some((field, dimensions)) = index.embedding() {
         settings.insert(
             "embedders".into(),
@@ -404,6 +417,7 @@ fn same(name: &str, wanted: &Json, current: &Json) -> bool {
         }
         "embedders" => wanted.as_object().is_some_and(|embedders| {
             embedders.iter().all(|(embedder, fields)| {
+                // A removed embedder is `null`, which differs from any embedder...
                 fields.as_object().is_some_and(|fields| {
                     fields
                         .iter()

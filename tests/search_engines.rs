@@ -281,6 +281,7 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
                         "filterableAttributes": [],
                         "sortableAttributes": [],
                         "rankingRules": ["words", "typo", "proximity", "attributeRank", "sort", "wordPosition", "exactness"],
+                        "pagination": { "maxTotalHits": 1000 },
                     }))
                     .push(json!({ "taskUid": 2 }))
                     .push(json!({
@@ -289,6 +290,7 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
                         "filterableAttributes": ["rank", "id", "published"],
                         "sortableAttributes": ["rank", "id"],
                         "rankingRules": ["sort", "words", "typo", "proximity", "attributeRank", "wordPosition", "exactness"],
+                        "pagination": { "maxTotalHits": 10000 },
                     })),
             )
             .with("meili.test/tasks/1", json!({ "uid": 1, "status": "succeeded" }))
@@ -379,6 +381,7 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
                 "searchableAttributes": ["title", "body"],
                 "filterableAttributes": ["id", "published", "rank"],
                 "sortableAttributes": ["id", "rank"],
+                "pagination": { "maxTotalHits": 10000 },
                 "rankingRules": ["sort", "words", "typo", "proximity", "attributeRank", "wordPosition", "exactness"],
             })
         );
@@ -422,6 +425,7 @@ async fn meilisearch_sets_up_its_own_embedder_once() {
                         "filterableAttributes": [],
                         "sortableAttributes": [],
                         "rankingRules": ["words", "typo", "proximity", "attributeRank", "sort", "wordPosition", "exactness"],
+                        "pagination": { "maxTotalHits": 1000 },
                         "embedders": {},
                     }))
                     .push(json!({ "taskUid": 2 }))
@@ -431,6 +435,7 @@ async fn meilisearch_sets_up_its_own_embedder_once() {
                         "filterableAttributes": ["id", "published", "rank"],
                         "sortableAttributes": ["id", "rank"],
                         "rankingRules": ["sort", "words", "typo", "proximity", "attributeRank", "wordPosition", "exactness"],
+                        "pagination": { "maxTotalHits": 10000 },
                         "embedders": { "laravel": {
                             "source": "openAi",
                             "model": "text-embedding-3-small",
@@ -444,11 +449,15 @@ async fn meilisearch_sets_up_its_own_embedder_once() {
             .with("meili.test/tasks/2", json!({ "uid": 2, "status": "succeeded" }))
             .prevent_stray_requests();
 
+        // The first run changes the settings, and the second finds them up to date.
+        app.command("search:index Article")
+            .await
+            .assert_successful()
+            .assert_error_output_contains("Index `articles` updated.");
         app.command("search:index Article")
             .await
             .assert_successful()
             .assert_error_output_contains("Index `articles` is up to date.");
-        app.command("search:index Article").await.assert_successful();
         Article::search("pasta").semantic().get().await?;
 
         let sent = http.sent();
@@ -615,9 +624,9 @@ async fn typesense_creates_the_collection_on_the_first_write_and_reads_text_keys
             json!({
                 "name": "articles",
                 "fields": [
-                    { "name": "title", "type": "string", "facet": false, "optional": false },
-                    { "name": "body", "type": "string", "facet": false, "optional": false },
-                    { "name": "published", "type": "bool", "facet": true, "optional": false },
+                    { "name": "title", "type": "string", "facet": false, "optional": false, "sort": false },
+                    { "name": "body", "type": "string", "facet": false, "optional": false, "sort": false },
+                    { "name": "published", "type": "bool", "facet": true, "optional": false, "sort": false },
                     { "name": "rank", "type": "int64", "facet": true, "optional": false, "sort": true },
                 ],
             })
@@ -690,8 +699,8 @@ async fn turbopuffer_ranks_by_weighted_bm25_counts_matches_and_refuses_orders() 
                 "upsert_rows": [{ "id": 4, "title": "Turbopuffer notes", "body": "Namespaces", "published": false, "rank": 7 }],
                 "schema": {
                     "id": "uint",
-                    "title": { "type": "string", "full_text_search": true },
-                    "body": { "type": "string", "full_text_search": true },
+                    "title": { "type": "string", "full_text_search": true, "filterable": false },
+                    "body": { "type": "string", "full_text_search": true, "filterable": false },
                     "published": "bool",
                     "rank": "int",
                 },
@@ -801,6 +810,145 @@ async fn a_filter_option_narrows_the_search_filters() {
                         ["Or", [["rank", "Gt", 1], ["published", "Eq", false]]]
                     ]
                 ])
+            );
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+}
+
+/// `search:index` says whether it created an index, changed it, or found it up to date. It
+/// changes an existing index in place, and a change the engine refuses fails with the commands
+/// that build the index again.
+#[tokio::test]
+async fn search_index_changes_an_index_in_place_or_says_how_to_rebuild_it() {
+    let directory = crate::support::TempDir::new("search-index-typesense");
+    let typesense = app(&directory, typesense()).await;
+    typesense
+        .scope(async || {
+            // `rank` lost its `sort`, and `legacy` is a field no mark names any more.
+            let fields = json!([
+                { "name": "title", "type": "string", "facet": false, "optional": false, "sort": false },
+                { "name": "body", "type": "string", "facet": false, "optional": false, "sort": false },
+                { "name": "published", "type": "bool", "facet": true, "optional": false, "sort": false },
+                { "name": "rank", "type": "int64", "facet": true, "optional": false, "sort": false },
+                { "name": "legacy", "type": "string", "facet": false, "optional": true, "sort": false },
+            ]);
+            let http = client::fake()
+                .with(
+                    "typesense.test:8108/collections/articles",
+                    client::sequence()
+                        .push(json!({ "name": "articles", "fields": fields }))
+                        .push(json!({}))
+                        .push(json!({ "name": "articles", "fields": fields }))
+                        .push(client::response().status(400).json(json!({
+                            "message": "Existing data for field `rank` cannot be coerced into an int64."
+                        }))),
+                )
+                .prevent_stray_requests();
+            typesense
+                .command("search:index Article")
+                .await
+                .assert_successful()
+                .assert_error_output_contains("Index `articles` updated.");
+            assert_eq!(
+                http.sent()[1].json::<Value>()?,
+                json!({ "fields": [
+                    { "name": "rank", "drop": true },
+                    { "name": "rank", "type": "int64", "facet": true, "optional": false, "sort": true },
+                    { "name": "legacy", "drop": true },
+                ] })
+            );
+            typesense
+                .command("search:index Article")
+                .await
+                .assert_failed()
+                .assert_error_output_contains(
+                    "Typesense can't change index `articles` in place: Existing data for field `rank` cannot be \
+                     coerced into an int64.; run `search:delete-index articles`, then `search:index` and \
+                     `search:import Article`",
+                );
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+
+    let directory = crate::support::TempDir::new("search-index-turbopuffer");
+    let turbopuffer = app(&directory, turbopuffer()).await;
+    turbopuffer
+        .scope(async || {
+            let text = json!({ "type": "string", "filterable": false, "full_text_search": { "k1": 1.2 } });
+            let current = json!({ "schema": {
+                "id": { "type": "uint" },
+                "title": text,
+                "body": text,
+                "published": { "type": "bool", "filterable": true },
+                "rank": { "type": "int", "filterable": true },
+            } });
+            let mut stale = current.clone();
+            stale["schema"]["rank"] = json!({ "type": "string", "filterable": true });
+            let http = client::fake()
+                .with(
+                    "gcp-us-central1.turbopuffer.com/v1/namespaces/articles/metadata",
+                    client::sequence().push(current).push(stale),
+                )
+                .with(
+                    "gcp-us-central1.turbopuffer.com/v2/namespaces/articles",
+                    client::response().status(400).json(json!({
+                        "status": "error",
+                        "error": "invalid schema update for attribute 'rank': cannot change attribute type from string to int",
+                    })),
+                )
+                .prevent_stray_requests();
+            turbopuffer
+                .command("search:index Article")
+                .await
+                .assert_successful()
+                .assert_error_output_contains("Index `articles` is up to date.");
+            assert_eq!(http.sent().len(), 1, "an index that's up to date gets no write");
+            turbopuffer
+                .command("search:index Article")
+                .await
+                .assert_failed()
+                .assert_error_output_contains(
+                    "Turbopuffer can't change index `articles` in place: invalid schema update for attribute 'rank': \
+                     cannot change attribute type from string to int; run `search:delete-index articles`",
+                );
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+
+    // Laravel owns the `laravel` embedder, so it goes once `MEILISEARCH_EMBEDDING_SOURCE` does.
+    let directory = crate::support::TempDir::new("search-index-meilisearch");
+    let meilisearch = app(&directory, meilisearch()).await;
+    meilisearch
+        .scope(async || {
+            let http = client::fake()
+                .with("meili.test/indexes/articles", json!({ "uid": "articles" }))
+                .with(
+                    "meili.test/indexes/articles/settings",
+                    client::sequence()
+                        .push(json!({
+                            "searchableAttributes": ["title", "body"],
+                            "filterableAttributes": ["id", "published", "rank"],
+                            "sortableAttributes": ["id", "rank"],
+                            "rankingRules": ["sort", "words"],
+                            "pagination": { "maxTotalHits": 10000 },
+                            "embedders": { "laravel": { "source": "huggingFace", "model": "BAAI/bge-small-en-v1.5" } },
+                        }))
+                        .push(json!({ "taskUid": 3 })),
+                )
+                .with("meili.test/tasks/3", json!({ "uid": 3, "status": "succeeded" }))
+                .prevent_stray_requests();
+            meilisearch
+                .command("search:index Article")
+                .await
+                .assert_successful()
+                .assert_error_output_contains("Index `articles` updated.");
+            assert_eq!(
+                http.sent()[2].json::<Value>()?,
+                json!({ "embedders": { "laravel": null } })
             );
             Ok::<_, laravel::Error>(())
         })
@@ -1093,6 +1241,7 @@ mod meaning {
                     "searchableAttributes": ["title", "body"],
                     "filterableAttributes": ["id", "category"],
                     "sortableAttributes": ["id", "category"],
+                    "pagination": { "maxTotalHits": 10000 },
                     "rankingRules": ["sort", "words", "typo", "proximity", "attributeRank", "wordPosition", "exactness"],
                     "embedders": { "embedding": { "source": "userProvided", "dimensions": 4 } },
                 })
@@ -1282,18 +1431,18 @@ mod meaning {
             assert_eq!(
                 collections["memos"]["fields"],
                 json!([
-                    { "name": "title", "type": "string", "facet": false, "optional": false },
-                    { "name": "body", "type": "string", "facet": false, "optional": false },
+                    { "name": "title", "type": "string", "facet": false, "optional": false, "sort": false },
+                    { "name": "body", "type": "string", "facet": false, "optional": false, "sort": false },
                     { "name": "category", "type": "string", "facet": true, "optional": false, "sort": true },
-                    { "name": "embedding", "type": "float[]", "facet": false, "optional": true, "num_dim": 4 },
+                    { "name": "embedding", "type": "float[]", "facet": false, "optional": true, "sort": false, "num_dim": 4 },
                 ])
             );
             assert_eq!(
                 collections["articles"]["fields"],
                 json!([
-                    { "name": "title", "type": "string", "facet": false, "optional": false },
-                    { "name": "body", "type": "string", "facet": false, "optional": false },
-                    { "name": "published", "type": "bool", "facet": true, "optional": false },
+                    { "name": "title", "type": "string", "facet": false, "optional": false, "sort": false },
+                    { "name": "body", "type": "string", "facet": false, "optional": false, "sort": false },
+                    { "name": "published", "type": "bool", "facet": true, "optional": false, "sort": false },
                     { "name": "rank", "type": "int64", "facet": true, "optional": false, "sort": true },
                     {
                         "name": "embedding",
@@ -1365,8 +1514,8 @@ mod meaning {
             // is deleted instead.
             let schema = json!({
                 "id": "uint",
-                "title": { "type": "string", "full_text_search": true },
-                "body": { "type": "string", "full_text_search": true },
+                "title": { "type": "string", "full_text_search": true, "filterable": false },
+                "body": { "type": "string", "full_text_search": true, "filterable": false },
                 "category": "string",
                 "embedding": { "type": "[4]f32", "ann": true },
             });
@@ -1726,7 +1875,7 @@ mod custom {
 
         async fn sync_index(&self, index: &Index) -> laravel::Result<SyncedIndex> {
             self.written.lock().unwrap().push(format!("index {}", index.name));
-            Ok(SyncedIndex::Existing)
+            Ok(SyncedIndex::UpToDate)
         }
 
         async fn delete_index(&self, name: &str) -> laravel::Result<()> {
