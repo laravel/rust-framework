@@ -1903,8 +1903,8 @@ async fn a_failed_sync_is_reported_and_the_write_succeeds() {
         for (report, key) in reported.iter().zip([1, 2, 1, 1]) {
             assert!(
                 report.contains(&format!(
-                    "the write of `Article` {key} is saved, but syncing it failed, so the index may not have it; run \
-                     `search:import Article` to send the index the rows it missed"
+                    "the write of `Article` {key} is saved, but syncing it failed, so the index or its embedding \
+                     may be stale; sync the row again with `search::sync`, or run `search:import Article --fresh`"
                 )) && report.contains("503 Service Unavailable"),
                 "{report}"
             );

@@ -247,7 +247,7 @@ impl __Registration {
     }
 
     /// Index every row that `indexed` returns, after flushing the index when `fresh`, and embed
-    /// the rows without an embedding.
+    /// the rows without an embedding, or every row when `fresh`.
     pub(crate) fn import(&self, fresh: bool) -> BoxFuture<'static, Result<Imported>> {
         (self.import)(fresh)
     }
@@ -334,10 +334,9 @@ async fn changed<M: Searchable>(model: &M) -> Result<()> {
     crate::db::after_commit(move || async move {
         if let Err(error) = sync_written::<M>(key.clone()).await {
             crate::report(error.context(format!(
-                "the write of `{}` {key} is saved, but syncing it failed, so the index may not have it; run \
-                 `search:import {}` to send the index the rows it missed",
-                M::META.name,
-                M::META.name
+                "the write of `{model}` {key} is saved, but syncing it failed, so the index or its embedding may \
+                 be stale; sync the row again with `search::sync`, or run `search:import {model} --fresh`",
+                model = M::META.name,
             )));
         }
         Ok(())
@@ -547,21 +546,28 @@ async fn store<M: Searchable>(model: &M, column: &str, vector: Option<Vector>) -
 pub(crate) enum Imported {
     /// The `database` engine searches the table, and the model has no embeddings to fill.
     Nothing,
+    /// The `discard` engine keeps nothing, so nothing is indexed or embedded.
+    Discarded,
     /// The rows went to the index, or to the queue when `queued`.
     Indexed { rows: u64, queued: bool },
-    /// On the `database` engine, the rows without an embedding that were embedded, or the rows
-    /// without one that were queued for it. A row with blank text stays without one, so it's
+    /// On the `database` engine, the rows that were embedded, or queued for it: those without an
+    /// embedding, or every row when `fresh`. A row with blank text stays without one, so it's
     /// queued again but not embedded.
-    Embedded { rows: u64, queued: bool },
+    Embedded { rows: u64, queued: bool, fresh: bool },
 }
 
 fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Imported>> {
     Box::pin(async move {
+        if engine::discards() {
+            return Ok(Imported::Discarded);
+        }
         let target = engine::current().await?;
         let index = Index::of::<M>();
         let mut query = M::indexed(crate::model::__query::<M>());
         match (&target, index.embedding()) {
             (None, None) => return Ok(Imported::Nothing),
+            // `--fresh` embeds every row again, such as after a change of embedding model...
+            (None, Some(_)) if fresh => {}
             // The table is the index, so only the rows without an embedding need one...
             (None, Some((field, _))) => {
                 query = query.filter(col(format!("{}.{}", M::META.table, field.name)).is_null());
@@ -597,11 +603,11 @@ fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Imported>> {
                 crate::queue::dispatch(SyncChunk {
                     index: M::__INDEX.to_owned(),
                     keys,
-                    keep_embeddings: true,
+                    keep_embeddings: !fresh,
                 })
                 .await?;
             } else {
-                embedded += index_rows(target.as_ref(), &index, &models, true).await?;
+                embedded += index_rows(target.as_ref(), &index, &models, !fresh).await?;
             }
             if models.len() < CHUNK {
                 break;
@@ -612,6 +618,7 @@ fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Imported>> {
             Imported::Embedded {
                 rows: if queued { rows } else { embedded },
                 queued,
+                fresh,
             }
         } else {
             Imported::Indexed { rows, queued }
@@ -677,7 +684,7 @@ inventory::submit! { crate::queue::__Registration::new::<SyncRow>() }
 struct SyncChunk {
     index: String,
     keys: Vec<Json>,
-    /// Embed only the rows without an embedding, as `search:import` does.
+    /// Embed only the rows without an embedding, as `search:import` does without `--fresh`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     keep_embeddings: bool,
 }

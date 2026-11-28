@@ -21,7 +21,8 @@ struct Import {
     /// The model's struct name, such as `Post`, or its index's name.
     #[arg(value_name = "MODEL")]
     model: String,
-    /// Remove every document from the index first.
+    /// Remove every document from the index first, and embed every row again rather than only
+    /// the rows without an embedding.
     #[arg(long)]
     fresh: bool,
 }
@@ -36,9 +37,17 @@ impl Import {
             Imported::Nothing => console.info(format!(
                 "The `database` engine searches `{model}`'s table, so there's nothing to import."
             )),
-            Imported::Embedded { rows: count, queued } => console.success(format!(
-                "{count} `{model}` {} without an embedding {}.",
+            Imported::Discarded => console.info(format!(
+                "The `discard` engine keeps nothing, so there's nothing to import for `{model}`."
+            )),
+            Imported::Embedded {
+                rows: count,
+                queued,
+                fresh,
+            } => console.success(format!(
+                "{count} `{model}` {}{} {}.",
                 rows(count),
+                if fresh { "" } else { " without an embedding" },
                 if queued { "queued for embedding" } else { "embedded" }
             )),
             Imported::Indexed { rows: count, queued } => console.success(format!(

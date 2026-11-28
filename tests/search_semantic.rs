@@ -594,8 +594,45 @@ async fn the_discard_engine_never_calls_the_embedder() -> laravel::Result<()> {
         Ok::<_, laravel::Error>(())
     })
     .await?;
-    app.command("search:import Memo").await.assert_successful();
+    app.command("search:import Memo --fresh")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("The `discard` engine keeps nothing, so there's nothing to import for `Memo`.");
     assert!(taken(&batches).is_empty());
+
+    Ok(())
+}
+
+/// `search:import --fresh` embeds every row again, such as after a change of embedding model,
+/// on the `database` engine and on an engine with an index, which the fake stands in for.
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database with the pgvector extension available"]
+async fn a_fresh_import_embeds_every_row_again() -> laravel::Result<()> {
+    let url = std::env::var("LARAVEL_TEST_POSTGRES_URL")?;
+    let connection = crate::support::fresh_database(&url, "laravel_search_semantic_fresh").await?;
+    let (app, batches) = app(connection, true);
+    app.scope(seed).await?;
+    assert_eq!(sizes(&batches), [1, 1, 1, 1], "each write embedded its row");
+
+    app.command("search:import Memo")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("0 `Memo` rows without an embedding embedded.");
+    assert!(taken(&batches).is_empty());
+    app.command("search:import Memo --fresh")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("4 `Memo` rows embedded.");
+    assert_eq!(sizes(&batches), [4]);
+
+    let index = app.scope(async || search::fake()).await;
+    app.command("search:import Memo --fresh")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("4 `Memo` rows imported into index `memos`.");
+    assert_eq!(sizes(&batches), [4]);
+    assert_eq!(index.documents::<Memo>().len(), 4);
 
     Ok(())
 }
