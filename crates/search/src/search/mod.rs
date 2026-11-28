@@ -78,7 +78,7 @@ pub trait Searchable: Model + __Declared {
     /// column.
     #[must_use]
     fn needs_reindex(changes: &Changes<Self>) -> bool {
-        if Self::__DOCUMENT {
+        if Self::__DOCUMENT.is_some() {
             return true;
         }
         let query = Self::indexed(crate::model::__query::<Self>());

@@ -217,10 +217,10 @@ impl<'a, M: Searchable> Rules<'a, M> {
     /// model with a search document takes the marks on the document's fields.
     fn unmarked(&self, name: &str, what: &str, mark: &str) -> crate::Error {
         let model = M::META.name;
-        let fix = if M::__DOCUMENT {
+        let fix = if let Some(document) = M::__DOCUMENT {
             format!(
-                "add `{mark}` to the `#[search(..)]` of the `{name}` field of `{model}`'s search document, the \
-                 struct that `#[model(searchable(document = ..))]` names, adding the field when it's missing"
+                "add `{mark}` to the `#[search(..)]` of `{document}`'s `{name}` field, adding the field when it's \
+                 missing"
             )
         } else {
             format!("add `{mark}` to the `#[search(..)]` of `{model}`'s `{name}` field")

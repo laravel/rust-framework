@@ -337,12 +337,17 @@ pub(crate) fn expand(
                 },
             )
         };
+        let document_name = document
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string())
+            .unwrap_or_default();
         quote! {
             impl ::laravel::search::__Declared for #name {
                 const __INDEX: &'static str = #index;
                 const __KEY: ::laravel::search::Kind = <#key_ty as ::laravel::search::__FieldType>::KIND;
                 const __FIELDS: &'static [::laravel::search::Field] = #fields;
-                const __DOCUMENT: bool = true;
+                const __DOCUMENT: ::core::option::Option<&'static str> = ::core::option::Option::Some(#document_name);
 
                 fn __fields(&self) -> ::laravel::search::__Values {
                     #body
@@ -365,7 +370,7 @@ pub(crate) fn expand(
                 const __INDEX: &'static str = #index;
                 const __KEY: ::laravel::search::Kind = <#key_ty as ::laravel::search::__FieldType>::KIND;
                 const __FIELDS: &'static [::laravel::search::Field] = &[#(#fields),*];
-                const __DOCUMENT: bool = false;
+                const __DOCUMENT: ::core::option::Option<&'static str> = ::core::option::Option::None;
 
                 fn __fields(&self) -> ::laravel::search::__Values {
                     #body

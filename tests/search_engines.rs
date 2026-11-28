@@ -2175,8 +2175,7 @@ async fn documents_index_the_fields_their_struct_marks() {
         assert_eq!(
             error.to_string(),
             "a search of `Note` can't filter on `title`, which isn't marked `#[search(filter)]`; add `filter` to the \
-             `#[search(..)]` of the `title` field of `Note`'s search document, the struct that \
-             `#[model(searchable(document = ..))]` names, adding the field when it's missing"
+             `#[search(..)]` of `NoteDocument`'s `title` field, adding the field when it's missing"
         );
         Ok::<_, laravel::Error>(())
     })

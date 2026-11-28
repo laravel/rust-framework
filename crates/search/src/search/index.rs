@@ -126,8 +126,9 @@ pub trait __Declared {
     const __INDEX: &'static str;
     const __KEY: Kind;
     const __FIELDS: &'static [Field];
-    /// Whether a document struct builds the model's documents, so any column may feed them.
-    const __DOCUMENT: bool;
+    /// The name of the document struct that builds the model's documents, from whose `From` any
+    /// column may feed them.
+    const __DOCUMENT: Option<&'static str>;
 
     /// The values of the marked fields, by column name.
     fn __fields(&self) -> Map<String, Json>;
