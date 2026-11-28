@@ -67,7 +67,8 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
         let names_field = names(&field.attrs)?;
         let sometimes_field = sometimes_inner(&field.ty);
         let (nullable, ty) = optional(sometimes_field.unwrap_or(&field.ty));
-        let item = type_argument(ty, "Vec").map(optional);
+        let keyed = collection_item(ty).is_some_and(|(keyed, _)| keyed);
+        let item = collection_item(ty).map(|(_, item)| optional(item));
         let target = Target {
             scope: Scope::Field,
             field,
@@ -124,7 +125,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
         if let Some(lookup) = ["unique", "exists"]
             .into_iter()
             .find(|rule| parsed.builtins.contains(*rule))
-            && type_argument(option_inner(ty).unwrap_or(ty), "Vec").is_some()
+            && collection_item(option_inner(ty).unwrap_or(ty)).is_some()
         {
             return Err(syn::Error::new_spanned(
                 field,
@@ -139,7 +140,8 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             .aliases
             .iter()
             .map(|alias| quote!(.alias(#field_name, #alias)));
-        let field_rules = quote!(rules.field(#field_name, #rules) #nullable #sometimes #(#aliases)*);
+        let keyed = keyed.then(|| quote!(.keyed(#field_name)));
+        let field_rules = quote!(rules.field(#field_name, #rules) #nullable #sometimes #keyed #(#aliases)*);
         let nullable_items = item
             .is_some_and(|(nullable_item, _)| nullable_item)
             .then(|| quote!(.nullable_items(#field_name)));
@@ -276,6 +278,30 @@ fn depends_on_generics(ty: &Type, generics: &syn::Generics) -> bool {
         syn::GenericParam::Const(parameter) => contains(quote!(#ty), &parameter.ident),
         syn::GenericParam::Lifetime(_) => false,
     })
+}
+
+/// The item type of a list or map field, such as `Line` in `Vec<Line>` or
+/// `BTreeMap<String, Line>`, and whether the field is a map, whose item rules check the value
+/// under every key.
+pub(super) fn collection_item(ty: &Type) -> Option<(bool, &Type)> {
+    if let Some(item) = type_argument(ty, "Vec") {
+        return Some((false, item));
+    }
+    let syn::Type::Path(path) = ty else { return None };
+    let segment = path.path.segments.last()?;
+    if !["HashMap", "BTreeMap", "IndexMap"]
+        .iter()
+        .any(|map| segment.ident == map)
+    {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+        return None;
+    };
+    match arguments.args.iter().nth(1)? {
+        syn::GenericArgument::Type(value) => Some((true, value)),
+        _ => None,
+    }
 }
 
 /// Whether the type is an `Option`, and the type it holds.

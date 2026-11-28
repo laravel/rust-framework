@@ -461,6 +461,7 @@ struct Definition {
     sometimes: bool,
     aliases: Vec<String>,
     children: Option<Children>,
+    keyed: bool,
     nullable_items: bool,
     presentation: Presentation,
     item_presentation: Presentation,
@@ -784,6 +785,14 @@ impl Rules {
         self
     }
 
+    /// Treats the field as a map, so its [`each`](Self::each) and [`each_value`](Self::each_value)
+    /// rules check the value under every key, such as `labels.home`, not only list indexes.
+    #[must_use]
+    pub fn keyed(mut self, name: impl Into<String>) -> Self {
+        self.0.entry(name.into()).or_default().keyed = true;
+        self
+    }
+
     /// Allows null entries in a list field. For a null entry, the entry's non-implicit rules don't
     /// run.
     #[must_use]
@@ -892,7 +901,7 @@ impl Rules {
                 }
                 Some(Children::Each(each)) => each,
             };
-            let Some(entries) = list_entries(value) else {
+            let Some(entries) = entries(value, definition.keyed) else {
                 add_error(&mut validation.errors, &path, field.message(&shape_message(value)));
                 continue;
             };
@@ -980,7 +989,9 @@ impl Rules {
                 }
                 Some(Children::Each(each)) => each,
             };
-            let Some(entries) = list_entries(value) else { continue };
+            let Some(entries) = entries(value, definition.keyed) else {
+                continue;
+            };
             match each {
                 Each::Typed(rules) => {
                     let rules = rules();
@@ -1170,8 +1181,12 @@ fn child_path(prefix: &str, name: &str) -> String {
     }
 }
 
-fn list_entries(value: &Value) -> Option<Vec<(String, &Value)>> {
+/// The entries that a list's or map's item rules check. A map's entries are an object's values
+/// under any key.
+fn entries(value: &Value, keyed: bool) -> Option<Vec<(String, &Value)>> {
     match value {
+        Value::Object(items) if keyed => Some(items.iter().map(|(key, value)| (key.clone(), value)).collect()),
+        Value::Array(_) if keyed => None,
         Value::Array(items) => Some(
             items
                 .iter()

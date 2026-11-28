@@ -1366,6 +1366,21 @@ pub struct UpdateContact {
 }
 ```
 
+A map's values get rules the way a list's items do. A `HashMap` or `BTreeMap` of a struct marked `#[laravel::input]` checks the value under every key with that struct's rules, and `each(...)` puts rules on each value of a map of text, numbers, or files. For example, a form that sends a translated title for each language, as in `titles[en]` and `titles[fr]`, might limit every title's length:
+
+```rust
+use std::collections::HashMap;
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct StorePost {
+    #[validate(required, each(required, max_length = 255))]
+    titles: HashMap<String, String>,
+}
+```
+
+Laravel reports a value's errors under its key, such as `titles.fr`.
+
 <a name="validating-lists"></a>
 ## Validating lists
 

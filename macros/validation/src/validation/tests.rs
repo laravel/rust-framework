@@ -836,7 +836,10 @@ fn rejects_rules_it_cannot_apply_reliably() {
             quote!(#[validate(max_length = -1)] name: String),
             "expected `max_length = 10`",
         ),
-        (quote!(#[validate(each)] value: String), "`each` requires a `Vec` field"),
+        (
+            quote!(#[validate(each)] value: String),
+            "`each` requires a `Vec` or map field",
+        ),
         (
             quote!(#[validate(each, each)] values: Vec<Item>),
             "a field takes one `nested`, `each`, or bare `#[validate]`",
