@@ -3,7 +3,10 @@
 
 use serde_json::{Map, Value as Json, json};
 
-use super::{FUSED, found, fuse, meaning, merge, missing, needs_embeddings, segment as encode, successful, window};
+use super::{
+    FUSED, found, fuse, meaning, merge, missing, needs_embeddings, searched_key_value, segment as encode, successful,
+    window,
+};
 use crate::Result;
 use crate::http::client::{self, PendingRequest};
 use crate::search::config::{MeilisearchEmbedder, MeilisearchEngine as Settings};
@@ -105,7 +108,10 @@ impl Engine for Meilisearch {
         body.insert("attributesToRetrieve".into(), json!([index.key]));
         merge(&mut body, search, "filter", and);
 
-        let request = client::post(self.index_url(&index.name, "/search")).json(body);
+        let request = match key_query(index, search, &mut body)? {
+            Some(federated) => client::post(self.url("/multi-search")).json(federated),
+            None => client::post(self.index_url(&index.name, "/search")).json(body),
+        };
         let Some(response) = found(self.request(request).send().await)? else {
             return Ok(missing(&["hits"]));
         };
@@ -116,10 +122,13 @@ impl Engine for Meilisearch {
             .flatten()
             .map(|hit| hit[index.key].clone())
             .collect();
+        // Meilisearch counts every match but returns only the first `maxTotalHits`, so the total
+        // stops there and a paginator's last page has results...
         let total = raw["totalHits"]
             .as_u64()
             .or_else(|| raw["estimatedTotalHits"].as_u64())
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .min(MAX_TOTAL_HITS);
 
         Ok(Hits::new(keys, total).raw(raw))
     }
@@ -355,7 +364,12 @@ const LARAVEL_EMBEDDER: &str = "laravel";
 /// or OpenAI embedder, named `laravel`, which embeds the text fields in field order, joined with
 /// blank lines.
 fn settings(index: &Index, embedder: Option<&MeilisearchEmbedder>) -> Map<String, Json> {
-    let mut text: Vec<&Field> = index.fields.iter().filter(|field| field.text.is_some()).collect();
+    // The key matches by equality, not as a searchable attribute...
+    let mut text: Vec<&Field> = index
+        .fields
+        .iter()
+        .filter(|field| field.text.is_some() && field.name != index.key)
+        .collect();
     text.sort_by_key(|field| std::cmp::Reverse(field.weight));
     let searchable: Vec<&str> = text.iter().map(|field| field.name).collect();
     let marked = |role: fn(&Field) -> bool| {
@@ -516,6 +530,51 @@ fn and(laravel: Json, option: Json) -> Json {
         // Meilisearch rejects another type of filter...
         (laravel, option) => json!([laravel, option]),
     }
+}
+
+/// A federated `/multi-search` of `body`'s text search and a search of the row whose key the
+/// terms name, when the key is marked `#[search]` and the terms are one key. Meilisearch splits a
+/// UUID into words at its hyphens, so the key isn't a searchable attribute, and the row matches
+/// by key equality instead, as on the `database` engine. Meilisearch merges the two answers,
+/// listing the row once, and pages them as one.
+fn key_query(index: &Index, search: &Search, body: &mut Map<String, Json>) -> Result<Option<Json>> {
+    let terms = search.terms.trim();
+    if terms.contains(char::is_whitespace) {
+        return Ok(None);
+    }
+    let Some(key) = searched_key_value(index, terms) else {
+        return Ok(None);
+    };
+    let equal = Json::String(expression(
+        index,
+        &Filter::Compare(index.key.to_owned(), Operator::Eq, key),
+    )?);
+    let mut federation = Map::new();
+    for paging in ["page", "hitsPerPage", "offset", "limit"] {
+        if let Some(value) = body.remove(paging) {
+            federation.insert(paging.into(), value);
+        }
+    }
+    let mut keyed = Map::new();
+    keyed.insert("indexUid".into(), json!(index.name));
+    keyed.insert("q".into(), json!(""));
+    keyed.insert(
+        "filter".into(),
+        match body.get("filter") {
+            Some(filter) => and(filter.clone(), equal),
+            None => equal,
+        },
+    );
+    for shared in ["sort", "attributesToRetrieve"] {
+        if let Some(value) = body.get(shared) {
+            keyed.insert(shared.into(), value.clone());
+        }
+    }
+    // Without an order, the row with the key comes first...
+    keyed.insert("federationOptions".into(), json!({ "weight": 2 }));
+    body.insert("indexUid".into(), json!(index.name));
+
+    Ok(Some(json!({ "federation": federation, "queries": [body, keyed] })))
 }
 
 /// A value in a filter expression. Text is quoted, with `"` and `\` escaped.

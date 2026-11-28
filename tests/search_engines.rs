@@ -123,16 +123,19 @@ impl From<&Issue> for TicketDocument {
 impl Searchable for Issue {}
 
 /// A search for a key marked `#[search]` finds its row, the integer `Review` key and the UUID
-/// `Ticket` keys alike. With `whole`, the engine matches the key only whole, so part of a UUID
-/// finds nothing; Meilisearch matches the key's last word as a prefix, as any text.
-async fn keys_match_as_text(whole: bool) -> laravel::Result<()> {
+/// `Ticket` keys alike, which share their first characters because each is a UUIDv7 made a
+/// moment after the last. The key matches only whole, as on the `database` engine, so part of a
+/// UUID finds nothing.
+async fn keys_match_as_text() -> laravel::Result<()> {
     assert_eq!(Review::search("3").keys().await?, [3]);
     assert!(Review::search("33").keys().await?.is_empty());
     for ticket in Ticket::query().get().await? {
         assert_eq!(Ticket::search(ticket.id.to_string()).keys().await?, [ticket.id]);
-        if whole {
-            assert!(Ticket::search(&ticket.id.to_string()[..8]).keys().await?.is_empty());
-        }
+        assert!(Ticket::search(&ticket.id.to_string()[..8]).keys().await?.is_empty());
+        assert_eq!(
+            Ticket::search(ticket.id.to_string().to_uppercase()).keys().await?,
+            [ticket.id]
+        );
     }
 
     Ok(())
@@ -712,6 +715,84 @@ async fn meilisearch_quotes_text_and_returns_the_raw_response() {
     .unwrap();
 }
 
+/// Meilisearch splits a UUID into words, so a search for one key matches that row by key equality
+/// in a federated multi-search with the text search, and the key isn't a searchable attribute.
+#[tokio::test]
+async fn meilisearch_matches_a_searched_key_whole() {
+    let directory = crate::support::TempDir::new("search-meilisearch-key");
+    let app = app(&directory, meilisearch()).await;
+    app.scope(async || {
+        let ticket = Ticket::query().first().await?.expect("a ticket");
+        let http = client::fake()
+            .with(
+                "*/multi-search",
+                json!({ "hits": [{ "id": ticket.id }], "totalHits": 1 }),
+            )
+            .with("*", json!({ "hits": [], "totalHits": 0 }))
+            .prevent_stray_requests();
+
+        let found = Ticket::search(ticket.id.to_string().to_uppercase())
+            .order_by(Ticket::id.desc())
+            .keys()
+            .await?;
+        assert_eq!(found, [ticket.id]);
+        Ticket::search("broken").keys().await?;
+        let id = ticket.id.to_string();
+        let sent = http.sent();
+        assert_eq!(
+            sent[0].json::<Value>()?,
+            json!({
+                "federation": { "hitsPerPage": 1000, "page": 1 },
+                "queries": [
+                    {
+                        "indexUid": "tickets",
+                        "q": id.to_uppercase(),
+                        "sort": ["id:desc"],
+                        "attributesToRetrieve": ["id"],
+                    },
+                    {
+                        "indexUid": "tickets",
+                        "q": "",
+                        "filter": format!("id = \"{id}\""),
+                        "sort": ["id:desc"],
+                        "attributesToRetrieve": ["id"],
+                        "federationOptions": { "weight": 2 },
+                    },
+                ],
+            })
+        );
+        assert_eq!(
+            path(&sent[1]),
+            "POST /indexes/tickets/search",
+            "other terms search as text"
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+}
+
+/// Meilisearch counts every match but returns only the first 10,000, so a paginator's total
+/// stops there and its last page has results.
+#[tokio::test]
+async fn meilisearch_totals_stop_at_the_results_it_returns() {
+    let directory = crate::support::TempDir::new("search-meilisearch-total");
+    let app = app(&directory, meilisearch()).await;
+    let _http = app
+        .scope(async || {
+            client::fake()
+                .with("*/search", json!({ "hits": [{ "id": 1 }], "totalHits": 10_600 }))
+                .prevent_stray_requests()
+        })
+        .await;
+
+    let page = app.get("/api/articles?q=rust").await.assert_ok().json();
+    assert_eq!(
+        (page["total"].clone(), page["last_page"].clone()),
+        (json!(10_000), json!(10))
+    );
+}
+
 /// An engine's failure names the application's line that ran the search, not the framework's.
 #[tokio::test]
 async fn a_failed_search_points_at_the_line_that_ran_it() {
@@ -1150,14 +1231,14 @@ async fn filters_follow_sql_on_nulls() {
     let app = app(&directory, EngineConfig::Database).await;
     app.scope(async || {
         reviews_follow_sql_on_nulls(true).await?;
-        keys_match_as_text(true).await?;
+        keys_match_as_text().await?;
         issues_match_their_keys().await?;
         let _index = search::fake();
         search::sync(Review::query()).await?;
         search::sync(Ticket::query()).await?;
         search::sync(Issue::query()).await?;
         reviews_follow_sql_on_nulls(true).await?;
-        keys_match_as_text(true).await?;
+        keys_match_as_text().await?;
         issues_match_their_keys().await
     })
     .await
@@ -2568,7 +2649,7 @@ mod live {
     }
 
     /// Index the reviews, then check their filters on optional fields against SQL's answers.
-    async fn reviews(app: &Application, nulls: bool, whole: bool) -> laravel::Result<()> {
+    async fn reviews(app: &Application, nulls: bool) -> laravel::Result<()> {
         app.command("search:index Review").await.assert_successful();
         app.command("search:import Review").await.assert_successful();
         eventually(vec![1, 2, 3, 4], async || {
@@ -2585,7 +2666,7 @@ mod live {
             eventually(1, async || Ok(Ticket::search(title).keys().await?.len())).await?;
         }
 
-        keys_match_as_text(whole).await
+        keys_match_as_text().await
     }
 
     fn meilisearch_engine(embedder: Option<MeilisearchEmbedder>) -> EngineConfig {
@@ -2624,7 +2705,7 @@ mod live {
         let app = live_app(&directory, engine, &prefix()).await;
         cleaning(&app, &["Article", "Review", "Ticket"], async {
             exercise(&app, true).await?;
-            reviews(&app, true, false).await?;
+            reviews(&app, true).await?;
             // `options` reaches the request, and `raw` returns Meilisearch's whole response.
             app.command("search:import Article").await.assert_successful();
             eventually(vec![1, 2], async || sorted(Article::search("rust")).await).await?;
@@ -2651,7 +2732,7 @@ mod live {
         let app = live_app(&directory, engine, &prefix()).await;
         cleaning(&app, &["Article", "Review", "Ticket"], async {
             exercise(&app, true).await?;
-            reviews(&app, false, true).await?;
+            reviews(&app, false).await?;
             // Running it again on a collection that exists changes nothing.
             app.command("search:index Article").await.assert_successful();
             Ok(())
@@ -2671,7 +2752,7 @@ mod live {
         let app = live_app(&directory, engine, &prefix).await;
         cleaning(&app, &["Article", "Review", "Ticket"], async {
             exercise(&app, false).await?;
-            reviews(&app, true, true).await
+            reviews(&app, true).await
         })
         .await;
     }

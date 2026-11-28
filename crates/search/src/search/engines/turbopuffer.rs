@@ -7,8 +7,8 @@
 use serde_json::{Map, Value as Json, json};
 
 use super::{
-    FUSED, KEY_FIELD, found, fuse, key_text, meaning, merge, missing, needs_embeddings, searched_key, segment,
-    successful, text_fields, window,
+    FUSED, KEY_FIELD, found, fuse, key_text, meaning, merge, missing, needs_embeddings, searched_key,
+    searched_key_value, segment, successful, text_fields, window,
 };
 use crate::Result;
 use crate::http::client::{self, Error as HttpError, PendingRequest, Response};
@@ -187,7 +187,7 @@ impl Engine for Turbopuffer {
             .map(|field| json!([field.name, "ContainsAnyToken", search.terms, { "last_as_prefix": true }]))
             .collect();
         if searched_key(index).is_some() {
-            matches.push(json!([KEY_FIELD, "ContainsAnyToken", words(&search.terms)]));
+            matches.push(json!([KEY_FIELD, "ContainsAnyToken", key_words(index, &search.terms)]));
         }
         let mut count = vec![if matches.len() == 1 {
             matches.remove(0)
@@ -385,7 +385,10 @@ fn rank_by(index: &Index, fields: &[&Field], terms: &str) -> Json {
         })
         .collect();
     if let Some(key) = searched_key(index) {
-        ranks.push(weighted(key.weight, json!([KEY_FIELD, "BM25", words(terms)])));
+        ranks.push(weighted(
+            key.weight,
+            json!([KEY_FIELD, "BM25", key_words(index, terms)]),
+        ));
     }
     if let [rank] = ranks.as_slice() {
         rank.clone()
@@ -394,9 +397,13 @@ fn rank_by(index: &Index, fields: &[&Field], terms: &str) -> Json {
     }
 }
 
-/// The words of `terms`, as a pre-tokenized attribute matches them.
-fn words(terms: &str) -> Vec<&str> {
-    terms.split_whitespace().collect()
+/// The words of `terms` as the key's pre-tokenized attribute holds them, each one whole token, so
+/// a word matches only the key it names: a UUID in lower case, as the index stores it.
+fn key_words(index: &Index, terms: &str) -> Vec<String> {
+    terms
+        .split_whitespace()
+        .map(|word| searched_key_value(index, word).map_or_else(|| word.to_owned(), |key| key_text(&key)))
+        .collect()
 }
 
 /// The `id`s of a query's rows.

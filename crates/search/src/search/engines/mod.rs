@@ -132,6 +132,25 @@ fn searched_key(index: &Index) -> Option<&Field> {
     index.field(index.key).filter(|field| field.text.is_some())
 }
 
+/// The key that `word` names as the index stores it, when the key is marked `#[search]` and the
+/// word is the digits of an integer key or the text of a UUID or ULID key, in any case. A search
+/// matches that key whole, as the `database` engine does, so part of a key or a close key never
+/// matches it.
+fn searched_key_value(index: &Index, word: &str) -> Option<Json> {
+    let field = searched_key(index)?;
+    match field.kind {
+        Kind::Integer if !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit()) => {
+            Some(Json::Number(word.parse::<u64>().ok()?.into()))
+        }
+        Kind::Id => uuid::Uuid::parse_str(word)
+            .map(|id| id.to_string())
+            .or_else(|_| ulid::Ulid::from_string(word).map(|id| id.to_string()))
+            .ok()
+            .map(Json::String),
+        _ => None,
+    }
+}
+
 fn no_text_fields(engine: &str, index: &Index) -> crate::Error {
     crate::error::fail(format!(
         "{engine} matches only text fields, and index `{}` has none; mark a `String` field with `#[search]`",
