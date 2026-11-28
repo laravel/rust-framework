@@ -518,7 +518,7 @@ async fn delete<M: Model>(model: M, location: &'static Location<'static>) -> Res
         .filter(key_is::<M>(key_of(&model)))
         .delete()
         .await?;
-    fire(Deleted { model }).await?;
+    fire(Deleted { model }, location).await?;
 
     Ok(deleted)
 }

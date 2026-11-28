@@ -21,7 +21,7 @@ use super::index::{Document, Index, Kind, key_json, vector_json};
 use super::semantic;
 use crate::Result;
 use crate::db::{Builder, Values, Vector, col};
-use crate::error::ErrorContext as _;
+use crate::error::{ErrorContext as _, ErrorInternals as _};
 use crate::event::{Dispatcher, Event};
 use crate::model::{Created, Deleted, Model, Updated};
 use crate::queue::{Attempt, Job, JobOptions};
@@ -325,13 +325,14 @@ async fn deleted<M: Searchable>(event: Event<Deleted<M>>) -> Result<()> {
 /// Sync one written row once its transaction commits: inline under its lock, or from a job
 /// debounced by its index and key. A rollback discards the sync.
 ///
-/// The write is already saved, so a sync that fails doesn't fail it: the error is reported, and
-/// `search:import` or `search::sync` sends the index the rows it missed.
+/// The write is already saved, so a sync that fails doesn't fail it: the error is reported at the
+/// application's write, and `search:import` or `search::sync` sends the index the rows it missed.
 async fn changed<M: Searchable>(model: &M) -> Result<()> {
     if muted() {
         return Ok(());
     }
     let key = key_json::<M>(M::META.key.get(model))?;
+    let written_at = laravel_core::event::dispatched_from();
     crate::db::after_commit(move || async move {
         if let Err(error) = sync_written::<M>(key.clone()).await {
             let model = M::META.name;
@@ -341,10 +342,14 @@ async fn changed<M: Searchable>(model: &M) -> Result<()> {
             } else {
                 String::new()
             };
-            crate::report(error.context(format!(
+            let error = error.context(format!(
                 "the write of `{model}` {key} is saved, but syncing it failed, so the index may be stale; sync the \
                  row again with `search::sync`, or run `search:import {model}`{embeddings}"
-            )));
+            ));
+            crate::report(match written_at {
+                Some(location) => error.returned_at(location),
+                None => error,
+            });
         }
         Ok(())
     })

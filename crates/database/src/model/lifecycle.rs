@@ -1,6 +1,7 @@
 //! The hooks and events that run around a model's writes.
 
 use std::fmt;
+use std::panic::Location;
 
 use super::{Column, Entries, Model};
 use crate::Result;
@@ -425,9 +426,13 @@ pub fn without_events<F: Future>(future: F) -> impl Future<Output = F::Output> {
     MUTED.scope((), future)
 }
 
-/// Dispatches a model event, unless the caller is inside `without_events`.
-pub(super) fn fire<E: Send + Sync + 'static>(event: E) -> BoxFuture<'static, Result<()>> {
-    let dispatch = crate::event::dispatch(event);
+/// Dispatches a model event from `location`, the application's write, unless the caller is inside
+/// `without_events`.
+pub(super) fn fire<E: Send + Sync + 'static>(
+    event: E,
+    location: &'static Location<'static>,
+) -> BoxFuture<'static, Result<()>> {
+    let dispatch = crate::event::dispatch_from(event, location);
 
     Box::pin(async move {
         if MUTED.try_with(|()| ()).is_ok() {

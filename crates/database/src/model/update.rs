@@ -500,10 +500,13 @@ pub async fn save<M: Model>(
     }
     query.filter(key_is::<M>(key)).update_rows(values).await?;
 
-    fire(Updated {
-        model: model.clone(),
-        changes,
-    })
+    fire(
+        Updated {
+            model: model.clone(),
+            changes,
+        },
+        location,
+    )
     .await
 }
 

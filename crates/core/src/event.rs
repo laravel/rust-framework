@@ -31,13 +31,36 @@ pub struct Dispatch(
 /// The returned future panics when it's polled outside an application's context.
 #[track_caller]
 pub fn dispatch<E: Send + Sync + 'static>(event: E) -> impl Future<Output = Result<()>> + Send + 'static {
-    let caller = Location::caller();
+    dispatch_from(event, Location::caller())
+}
 
-    async move {
-        let dispatch = Context::expect_for("laravel::event::dispatch()", caller)
-            .part::<Dispatch>()
-            .0;
+/// Dispatch an event as [`dispatch`] does, from `caller`, such as the application's line that
+/// wrote a model.
+///
+/// # Panics
+///
+/// The returned future panics when it's polled outside an application's context.
+pub async fn dispatch_from<E: Send + Sync + 'static>(event: E, caller: &'static Location<'static>) -> Result<()> {
+    let dispatch = Context::expect_for("laravel::event::dispatch()", caller)
+        .part::<Dispatch>()
+        .0;
 
-        dispatch(TypeId::of::<E>(), type_name::<E>(), Arc::new(event), caller).await
-    }
+    DISPATCHED_FROM
+        .scope(
+            caller,
+            dispatch(TypeId::of::<E>(), type_name::<E>(), Arc::new(event), caller),
+        )
+        .await
+}
+
+tokio::task_local! {
+    static DISPATCHED_FROM: &'static Location<'static>;
+}
+
+/// Where the event that the running listener handles was dispatched from, when this module
+/// dispatched it, such as the application's `create!` for a model event. A listener that runs at
+/// dispatch reads it to point an error it reports after the commit at that line. `None` outside
+/// such a dispatch.
+pub fn dispatched_from() -> Option<&'static Location<'static>> {
+    DISPATCHED_FROM.try_with(|caller| *caller).ok()
 }

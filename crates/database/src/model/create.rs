@@ -834,7 +834,7 @@ async fn insert<M: Model>(
     )
     .await?;
     let model: M = reader.read(&row)?;
-    fire(Created { model: model.clone() }).await?;
+    fire(Created { model: model.clone() }, location).await?;
 
     Ok(model)
 }
