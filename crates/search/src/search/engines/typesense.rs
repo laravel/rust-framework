@@ -6,7 +6,7 @@
 
 use serde_json::{Map, Value as Json, json};
 
-use super::{check_options, found, key_text, meaning, needs_embeddings, segment, successful, text_fields, window};
+use super::{found, key_text, meaning, merge, needs_embeddings, segment, successful, text_fields, window};
 use crate::Result;
 use crate::http::client::{self, PendingRequest};
 use crate::search::config::TypesenseEngine as Settings;
@@ -14,15 +14,8 @@ use crate::search::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
 use crate::search::filter::{Filter, Operator};
 use crate::search::index::{Document, Field, Index, Kind};
 
-/// Typesense pages a search with `offset` and `limit` or with `page` and `per_page`. Beside `page`
-/// and `per_page`, it ignores `offset` and `limit`, and beside `offset` and `limit`, `page` and
-/// `per_page` replace them, so an option of the other kind than Laravel's page fails.
-const PAGING: &super::Conflicts = &[
-    ("offset", &["page", "per_page"]),
-    ("limit", &["page", "per_page"]),
-    ("page", &["offset", "limit"]),
-    ("per_page", &["offset", "limit"]),
-];
+/// The parameters that give one value for each field of `query_by`.
+const PER_FIELD: [&str; 3] = ["query_by_weights", "prefix", "num_typos"];
 
 /// The most results Typesense returns from one request.
 const MAX_PER_PAGE: u64 = 250;
@@ -187,10 +180,7 @@ impl Engine for Typesense {
                 page.insert("offset".into(), json!(start));
                 page.insert("limit".into(), json!(wanted));
             }
-            // An option that pages the other way would be ignored or would replace Laravel's
-            // page, so it fails instead.
-            check_options("Typesense", search, PAGING, |name| page.contains_key(name))?;
-            page.extend(search.options.clone());
+            options(&mut page, search);
             start += wanted;
             let query: Vec<(String, String)> = page
                 .into_iter()
@@ -402,6 +392,26 @@ impl Typesense {
             ))),
         }
     }
+}
+
+/// Merge the search's options into a request's parameters, joining a `filter_by` option with
+/// Laravel's. A `query_by` option chooses other fields, so Laravel's parameters for each of its
+/// own fields go, unless the options set them too.
+fn options(parameters: &mut Map<String, Json>, search: &Search) {
+    if search.options.contains_key("query_by") {
+        for name in PER_FIELD {
+            if !search.options.contains_key(name) {
+                parameters.remove(name);
+            }
+        }
+    }
+    let text = |value: Json| match value {
+        Json::String(text) => text,
+        other => other.to_string(),
+    };
+    merge(parameters, search, "filter_by", |laravel, option| {
+        json!(format!("({}) && ({})", text(laravel), text(option)))
+    });
 }
 
 /// The text fields that a search queries: the text fields other than the key and `id`, highest

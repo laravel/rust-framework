@@ -162,53 +162,17 @@ const fn window(search: &Search) -> (u64, u64) {
     )
 }
 
-/// Paging parameters that an engine takes one way or the other, each with the parameters it
-/// can't take beside: an option and what Laravel sets for the search's page.
-type Conflicts = [(&'static str, &'static [&'static str])];
-
-/// Merge the search's options into `body`, so an option replaces Laravel's value of the same
-/// name. An option that `engine` can't take beside another parameter in `body` fails, as
-/// [`check_options`] describes.
-fn merge(engine: &str, body: &mut serde_json::Map<String, Json>, search: &Search, conflicts: &Conflicts) -> Result<()> {
-    check_options(engine, search, conflicts, |name| body.contains_key(name))?;
-    body.extend(search.options.clone());
-
-    Ok(())
-}
-
-/// Fail when an option is one of `engine`'s paging parameters, `names`, in a semantic or hybrid
-/// search that Laravel pages itself, because it reads the first 1,000 matches to order them.
-fn check_paged(engine: &str, search: &Search, names: &[&str]) -> Result<()> {
-    let mut options: Vec<&String> = search.options.keys().collect();
-    options.sort();
-    match options.into_iter().find(|option| names.contains(&option.as_str())) {
-        Some(name) => Err(crate::error::fail(format!(
-            "a search's `options` sets `{name}`, but Laravel pages a semantic or hybrid search on {engine} itself; \
-             size the page with the search's `limit` or `paginate` instead"
-        ))),
-        None => Ok(()),
-    }
-}
-
-/// Fail when an option is a paging parameter that `engine` can't take beside one that Laravel
-/// sets, as `sent` says, such as Turbopuffer's `top_k` beside `limit`. Laravel sets the page from
-/// the search's `limit` and `paginate`, so the error points there.
-fn check_options(engine: &str, search: &Search, conflicts: &Conflicts, sent: impl Fn(&str) -> bool) -> Result<()> {
-    let mut names: Vec<&String> = search.options.keys().collect();
-    names.sort();
-    for name in names {
-        let Some((_, others)) = conflicts.iter().find(|(option, _)| option == name) else {
-            continue;
+/// Merge the search's options into `body`: an option replaces Laravel's value of the same name,
+/// except Laravel's filter, named `filter`, which `and` joins with the option's, so an option
+/// narrows a search and never widens it, such as past a tenant's filter.
+fn merge(body: &mut serde_json::Map<String, Json>, search: &Search, filter: &str, and: impl Fn(Json, Json) -> Json) {
+    for (name, option) in &search.options {
+        let value = match body.remove(name) {
+            Some(laravel) if name == filter => and(laravel, option.clone()),
+            _ => option.clone(),
         };
-        if let Some(other) = others.iter().find(|other| sent(other)) {
-            return Err(crate::error::fail(format!(
-                "a search's `options` sets `{name}`, which {engine} can't take beside `{other}`, which Laravel sets \
-                 for the search's page; size the page with the search's `limit` or `paginate` instead"
-            )));
-        }
+        body.insert(name.clone(), value);
     }
-
-    Ok(())
 }
 
 /// An index name as a URL path segment.

@@ -152,7 +152,9 @@ impl Engine for Turbopuffer {
             }
             body.insert("offset".into(), json!(offset));
             body.insert("limit".into(), json!(limit.min(MAX_WINDOW - offset)));
-            merge("Turbopuffer", &mut body, search, PAGING)?;
+            merge(&mut body, search, "filters", |laravel, option| {
+                json!(["And", [laravel, option]])
+            });
             let Some(found) = self.query(index, Json::Object(body)).await? else {
                 return Ok(Hits::new(Vec::new(), 0));
             };
@@ -251,7 +253,6 @@ impl Turbopuffer {
                 ));
             }
         };
-        super::check_paged("Turbopuffer", search, &["offset", "limit", "top_k"])?;
         let hybrid = matches!(search.ranking, Ranking::Hybrid { .. });
         let query = |rank_by: Json, limit: u64| -> Result<Map<String, Json>> {
             let mut query = Map::new();
@@ -260,7 +261,9 @@ impl Turbopuffer {
                 query.insert("filters".into(), filters.clone());
             }
             query.insert("limit".into(), json!(limit));
-            merge("Turbopuffer", &mut query, search, PAGING)?;
+            merge(&mut query, search, "filters", |laravel, option| {
+                json!(["And", [laravel, option]])
+            });
             Ok(query)
         };
         let body = if hybrid {
@@ -315,9 +318,6 @@ impl Turbopuffer {
         schema
     }
 }
-
-/// Turbopuffer rejects a query with both `top_k` and `limit`, which mean the same.
-const PAGING: &super::Conflicts = &[("top_k", &["limit"])];
 
 /// The BM25 ranking of `terms` in the text fields, each multiplied by its weight.
 ///

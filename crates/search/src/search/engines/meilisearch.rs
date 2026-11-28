@@ -103,7 +103,7 @@ impl Engine for Meilisearch {
             body.insert("limit".into(), json!(limit));
         }
         body.insert("attributesToRetrieve".into(), json!([index.key]));
-        merge("Meilisearch", &mut body, search, PAGING)?;
+        merge(&mut body, search, "filter", and);
 
         let request = client::post(self.index_url(&index.name, "/search")).json(body);
         let Some(response) = found(self.request(request).send().await)? else {
@@ -188,7 +188,6 @@ impl Meilisearch {
     /// and page them in Laravel, so equally similar documents come newest first, as on the
     /// `database` engine.
     async fn nearest(&self, index: &Index, search: &Search) -> Result<Hits> {
-        super::check_paged("Meilisearch", search, PAGED)?;
         let mut body = Map::new();
         body.insert("q".into(), json!(search.terms));
         if let Some(filter) = &search.filter {
@@ -197,7 +196,7 @@ impl Meilisearch {
         body.insert("limit".into(), json!(FUSED));
         body.insert("attributesToRetrieve".into(), json!([index.key]));
         self.semantic(index, search, &mut body)?;
-        merge("Meilisearch", &mut body, search, PAGING)?;
+        merge(&mut body, search, "filter", and);
 
         let request = client::post(self.index_url(&index.name, "/search")).json(body);
         let Some(response) = found(self.request(request).send().await)? else {
@@ -213,7 +212,6 @@ impl Meilisearch {
     /// the least similarity similar. Laravel fuses them as the `database` engine does, so the
     /// text query doesn't embed the terms.
     async fn hybrid(&self, index: &Index, search: &Search) -> Result<Hits> {
-        super::check_paged("Meilisearch", search, PAGED)?;
         let mut text = Map::new();
         text.insert("indexUid".into(), json!(index.name));
         text.insert("q".into(), json!(search.terms));
@@ -222,7 +220,7 @@ impl Meilisearch {
         }
         text.insert("limit".into(), json!(FUSED));
         text.insert("attributesToRetrieve".into(), json!([index.key]));
-        merge("Meilisearch", &mut text, search, PAGING)?;
+        merge(&mut text, search, "filter", and);
         let mut semantic = text.clone();
         self.semantic(index, search, &mut semantic)?;
 
@@ -327,17 +325,6 @@ fn scored(index: &Index, result: &Json) -> Vec<(Json, f64)> {
         })
         .collect()
 }
-
-/// Meilisearch pages a search with `offset` and `limit` or with `page` and `hitsPerPage`, not both.
-const PAGING: &super::Conflicts = &[
-    ("offset", &["page", "hitsPerPage"]),
-    ("limit", &["page", "hitsPerPage"]),
-    ("page", &["offset", "limit"]),
-    ("hitsPerPage", &["offset", "limit"]),
-];
-
-/// The parameters that page a Meilisearch search.
-const PAGED: &[&str] = &["offset", "limit", "page", "hitsPerPage"];
 
 /// Meilisearch's ranking rules before an index's settings change them.
 const DEFAULT_RULES: [&str; 6] = ["words", "typo", "proximity", "attribute", "sort", "exactness"];
@@ -472,6 +459,17 @@ fn join(filters: &[Filter], separator: &str) -> Result<String> {
         .collect::<Result<Vec<_>>>()?;
 
     Ok(filters.join(separator))
+}
+
+/// Laravel's filter and the `filter` option, which is an expression or an array of them, both of
+/// which must hold.
+fn and(laravel: Json, option: Json) -> Json {
+    match (laravel, option) {
+        (Json::String(laravel), Json::String(option)) => json!(format!("({laravel}) AND ({option})")),
+        (laravel, Json::Array(option)) => Json::Array([laravel].into_iter().chain(option).collect()),
+        // Meilisearch rejects another type of filter...
+        (laravel, option) => json!([laravel, option]),
+    }
 }
 
 /// A value in a filter expression. Text is quoted, with `"` and `\` escaped.

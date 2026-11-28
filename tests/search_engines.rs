@@ -543,19 +543,6 @@ async fn meilisearch_quotes_text_and_returns_the_raw_response() {
             })
         );
 
-        // Laravel pages this search with `page` and `hitsPerPage`, which Meilisearch can't take
-        // beside `offset`.
-        let error = Article::search("rust")
-            .options(json!({ "offset": 5 }))
-            .get()
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "a search's `options` sets `offset`, which Meilisearch can't take beside `page`, which Laravel sets for \
-             the search's page; size the page with the search's `limit` or `paginate` instead"
-        );
-
         let error = Article::search("rust")
             .filter(Article::title.eq("x"))
             .get()
@@ -648,19 +635,6 @@ async fn typesense_creates_the_collection_on_the_first_write_and_reads_text_keys
                 ("per_page".into(), "250".into()),
             ])
         );
-
-        // Typesense ignores `limit` beside `page` and `per_page`, so the option fails instead of
-        // returning every match.
-        let error = Article::search("rust")
-            .options(json!({ "limit": 1 }))
-            .get()
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "a search's `options` sets `limit`, which Typesense can't take beside `page`, which Laravel sets for \
-             the search's page; size the page with the search's `limit` or `paginate` instead"
-        );
         Ok::<_, laravel::Error>(())
     })
     .await
@@ -748,25 +722,119 @@ async fn turbopuffer_ranks_by_weighted_bm25_counts_matches_and_refuses_orders() 
         );
         assert_eq!(sent[3].json::<Value>()?["aggregate_by"], Value::Null);
         assert_eq!(sent.len(), 4, "the refused order sends nothing");
-        // Turbopuffer rejects `top_k` beside Laravel's `limit`, and a `limit` option replaces
-        // Laravel's.
-        let error = Article::search("rust")
-            .options(json!({ "top_k": 5 }))
-            .keys()
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "a search's `options` sets `top_k`, which Turbopuffer can't take beside `limit`, which Laravel sets for \
-             the search's page; size the page with the search's `limit` or `paginate` instead"
-        );
-        assert_eq!(http.sent().len(), 4, "the conflicting option sends nothing");
-        Article::search("rust").options(json!({ "limit": 1 })).keys().await?;
-        assert_eq!(http.sent()[4].json::<Value>()?["limit"], 1);
         Ok::<_, laravel::Error>(())
     })
     .await
     .unwrap();
+}
+
+/// An engine's filter option joins the search's own filters, so it can't widen a search past a
+/// tenant's filter, and a Typesense `query_by` option drops Laravel's weights for its fields.
+#[tokio::test]
+async fn a_filter_option_narrows_the_search_filters() {
+    let tenant = || Article::search("rust").filter(Article::published.eq(true));
+
+    let directory = crate::support::TempDir::new("search-filter-options");
+    let meilisearch = app(&directory, meilisearch()).await;
+    meilisearch
+        .scope(async || {
+            let http = client::fake()
+                .with("*", json!({ "hits": [], "totalHits": 0 }))
+                .prevent_stray_requests();
+            tenant()
+                .options(json!({ "filter": "rank > 1 OR published = false" }))
+                .get()
+                .await?;
+            tenant()
+                .options(json!({ "filter": ["rank > 1", ["id = 1", "id = 2"]] }))
+                .get()
+                .await?;
+            let sent = http.sent();
+            assert_eq!(
+                sent[0].json::<Value>()?["filter"],
+                "(published = true) AND (rank > 1 OR published = false)"
+            );
+            assert_eq!(
+                sent[1].json::<Value>()?["filter"],
+                json!(["published = true", "rank > 1", ["id = 1", "id = 2"]])
+            );
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+
+    let directory = crate::support::TempDir::new("search-filter-options");
+    let typesense = app(&directory, typesense()).await;
+    typesense
+        .scope(async || {
+            let http = client::fake()
+                .with("*", json!({ "hits": [], "found": 0 }))
+                .prevent_stray_requests();
+            tenant()
+                .options(json!({ "filter_by": "rank:>1 || published:=false", "query_by": "title" }))
+                .get()
+                .await?;
+            let sent = query(&http.sent()[0]);
+            assert_eq!(sent["filter_by"], "(published:=true) && (rank:>1 || published:=false)");
+            assert_eq!(sent["query_by"], "title");
+            assert_eq!(sent.get("query_by_weights"), None);
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+
+    let directory = crate::support::TempDir::new("search-filter-options");
+    let turbopuffer = app(&directory, turbopuffer()).await;
+    turbopuffer
+        .scope(async || {
+            let http = client::fake().with("*", json!({ "rows": [] })).prevent_stray_requests();
+            tenant()
+                .options(json!({ "filters": ["Or", [["rank", "Gt", 1], ["published", "Eq", false]]] }))
+                .keys()
+                .await?;
+            assert_eq!(
+                http.sent()[0].json::<Value>()?["filters"],
+                json!([
+                    "And",
+                    [
+                        ["published", "Eq", true],
+                        ["Or", [["rank", "Gt", 1], ["published", "Eq", false]]]
+                    ]
+                ])
+            );
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+}
+
+/// Laravel pages every search, so each engine's paging options fail on every engine, before a
+/// request.
+#[tokio::test]
+async fn options_never_page_a_search() {
+    for engine in [EngineConfig::Database, meilisearch(), typesense(), turbopuffer()] {
+        let directory = crate::support::TempDir::new("search-paging-options");
+        let app = app(&directory, engine).await;
+        app.scope(async || {
+            let http = client::fake().prevent_stray_requests();
+            for option in ["page", "hitsPerPage", "per_page", "offset", "limit", "top_k"] {
+                let search = Article::search("rust").options(json!({ option: 2, "matchingStrategy": "all" }));
+                for error in [search.get().await.unwrap_err(), search.paginate(5).await.unwrap_err()] {
+                    assert_eq!(
+                        error.to_string(),
+                        format!(
+                            "a search's `options` sets `{option}`, but Laravel pages every search itself; size the \
+                             page with `limit` or `paginate` instead"
+                        )
+                    );
+                }
+            }
+            assert!(http.sent().is_empty());
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+    }
 }
 
 /// Semantic and hybrid searches on each engine, of memos that the application embeds and of
@@ -1001,19 +1069,6 @@ mod meaning {
                 (raw["results"][0]["hits"].clone(), raw["results"][1]["hits"][0].clone()),
                 (json!([{ "id": 3 }]), json!({ "id": 2, "_rankingScore": 0.9 }))
             );
-            for paged in [
-                Memo::search("pasta").semantic().options(json!({ "hitsPerPage": 5 })).get(),
-                Memo::search("pasta").hybrid().options(json!({ "limit": 5 })).get(),
-            ] {
-                let error = paged.await.unwrap_err().to_string();
-                assert!(
-                    error.ends_with(
-                        "but Laravel pages a semantic or hybrid search on Meilisearch itself; size the page with the \
-                         search's `limit` or `paginate` instead"
-                    ),
-                    "{error}"
-                );
-            }
 
             // Articles have no embedding field, so Meilisearch embeds the terms with its own embedder.
             let found = Article::search("rust").semantic().min_similarity(0.5).limit(10).get().await?;
@@ -1328,18 +1383,6 @@ mod meaning {
                         { "rank_by": ["embedding", "ANN", PASTA], "filters": filters, "limit": 1000 },
                     ] }),
                 ]
-            );
-
-            let error = Memo::search("pasta")
-                .hybrid()
-                .options(json!({ "top_k": 5 }))
-                .get()
-                .await
-                .unwrap_err();
-            assert_eq!(
-                error.to_string(),
-                "a search's `options` sets `top_k`, but Laravel pages a semantic or hybrid search on Turbopuffer itself; \
-                 size the page with the search's `limit` or `paginate` instead"
             );
 
             // Articles have no embedding field, so Turbopuffer embeds their text fields, joined, and

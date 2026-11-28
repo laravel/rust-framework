@@ -359,10 +359,15 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
     /// Typesense. An option replaces Laravel's value of the same name, and each call adds to the
     /// earlier options. The `database` engine has no request, so it ignores them.
     ///
-    /// A search fails when it runs with an option that pages the results another way than Laravel
-    /// does, such as Turbopuffer's `top_k` beside Laravel's `limit`, or Meilisearch's `offset`
-    /// beside Laravel's `page`. Size the page with [`limit`](Self::limit) or
-    /// [`paginate`](Self::paginate) instead.
+    /// An engine's filter option, Meilisearch's `filter`, Typesense's `filter_by`, or
+    /// Turbopuffer's `filters`, joins the search's own filters with `and` rather than replacing
+    /// them, so it can't widen a search past a filter such as a tenant's. A Typesense `query_by`
+    /// option leaves out Laravel's `query_by_weights`, `prefix`, and `num_typos`, which name
+    /// Laravel's fields, unless the options set them too.
+    ///
+    /// Laravel pages every search itself, so a search fails when it runs with an option that
+    /// pages: `page`, `hitsPerPage`, `per_page`, `offset`, `limit`, or `top_k`. Size the page
+    /// with [`limit`](Self::limit) or [`paginate`](Self::paginate) instead.
     ///
     /// # Panics
     ///
@@ -553,6 +558,14 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
                 ),
             ));
         }
+        let mut options: Vec<&String> = self.options.keys().collect();
+        options.sort();
+        if let Some(option) = options.into_iter().find(|option| PAGING.contains(&option.as_str())) {
+            return Err(crate::error::fail(format!(
+                "a search's `options` sets `{option}`, but Laravel pages every search itself; size the page with \
+                 `limit` or `paginate` instead"
+            )));
+        }
         let index = Index::of::<M>();
         let rules = Rules::<M>::new(&index);
         let mut filters = self
@@ -697,6 +710,9 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
         })
     }
 }
+
+/// The options that page a search on one engine or another, which `options` can't set.
+const PAGING: [&str; 6] = ["hitsPerPage", "limit", "offset", "page", "per_page", "top_k"];
 
 /// What answers a search: the model query that the `database` engine runs, the two rankings of a
 /// hybrid search on the `database` engine, or an engine.
