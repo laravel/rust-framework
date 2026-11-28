@@ -109,7 +109,7 @@ async fn create_tables() -> laravel::Result<()> {
 async fn seed() -> laravel::Result<()> {
     create_tables().await?;
     create!(Author { name: "Taylor" }).await?;
-    search::without_syncing(async {
+    search::without_syncing(async || {
         for (title, body, slug, published, rank, archived) in [
             (
                 "Rust for web developers",
@@ -412,7 +412,7 @@ async fn writes_sync_the_fake_index_through_indexed(app: Application) -> laravel
             })]
         );
 
-        let mut quiet = search::without_syncing(async { create!(Post { ..new_post("Quiet") }).await }).await?;
+        let mut quiet = search::without_syncing(async || create!(Post { ..new_post("Quiet") }).await).await?;
         index.assert_not_indexed(&quiet);
         // `views` isn't marked, and `indexed` doesn't filter on it.
         update!(quiet { views: 7 }).await?;

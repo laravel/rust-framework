@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use laravel::config::database::ConnectionConfig;
+use laravel::config::search::{EngineConfig, Search as SearchConfig};
 use laravel::db::{self, Driver, Vector, col, values};
 use laravel::http::{Json, Request};
 use laravel::model::{create, model, update};
@@ -59,6 +60,10 @@ pub(crate) fn keywords(text: &str) -> Vector {
 }
 
 fn app(connection: ConnectionConfig, embedder: bool) -> (Application, Batches) {
+    app_on(connection, embedder, EngineConfig::Database)
+}
+
+fn app_on(connection: ConnectionConfig, embedder: bool, engine: EngineConfig) -> (Application, Batches) {
     let batches = Batches::default();
     let recorded = Arc::clone(&batches);
     let app = Application::configure()
@@ -66,6 +71,10 @@ fn app(connection: ConnectionConfig, embedder: bool) -> (Application, Batches) {
         .with_config(move |config, _| {
             config.database.default = "app".into();
             config.database.add_connection("app", connection);
+            config.set(SearchConfig {
+                engine,
+                ..SearchConfig::default()
+            });
         })
         .with_services(move |app| {
             if embedder {
@@ -291,7 +300,7 @@ async fn semantic_and_hybrid_searches_rank_by_meaning(app: Application, batches:
 
         // A muted write keeps the stored embedding; `search::sync` embeds the rows it's given.
         let mut cake = notes[1].clone();
-        search::without_syncing(async { update!(cake { title: "Travel cake" }).await }).await?;
+        search::without_syncing(async || update!(cake { title: "Travel cake" }).await).await?;
         assert_eq!(stored(cake.id).await?, Some(vec![0.0, 4.0, 0.0, 1.0].into()));
         search::sync(Memo::query().filter(Memo::id.is_in([notes[1].id, notes[3].id]))).await?;
         assert_eq!(sizes(&batches), [2]);
@@ -393,7 +402,7 @@ async fn queued_imports_keep_stored_embeddings(connection: ConnectionConfig) -> 
                 .statement()
                 .await?;
             create_tables().await?;
-            search::without_syncing(seed_memos()).await?;
+            search::without_syncing(seed_memos).await?;
             db::table("memos")
                 .filter(col("title").ne("Chocolate cake"))
                 .update(values! { embedding: Vector::from(vec![9.0, 0.0, 0.0, 1.0]) })
@@ -542,13 +551,37 @@ async fn semantic_searches_name_what_stops_them() -> laravel::Result<()> {
     .await
 }
 
+/// The `discard` engine keeps and finds nothing, so a sync, an import, and a semantic search never
+/// call the embedder, and tests of a model with an embedding field don't reach the embedding
+/// provider.
+#[tokio::test]
+async fn the_discard_engine_never_calls_the_embedder() -> laravel::Result<()> {
+    let (app, batches) = app_on(sqlite(), true, EngineConfig::Discard);
+    app.scope(async || {
+        let mut memo = seed().await?.remove(0);
+        update!(memo {
+            title: "Pasta carbonara"
+        })
+        .await?;
+        assert_eq!(Memo::find(memo.id).await?.expect("the memo").embedding, None);
+        assert!(Memo::search("pasta").semantic().get().await?.is_empty());
+        assert!(Memo::search("pasta").hybrid().get().await?.is_empty());
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+    app.command("search:import Memo").await.assert_successful();
+    assert!(taken(&batches).is_empty());
+
+    Ok(())
+}
+
 #[tokio::test]
 async fn embedding_needs_an_embedder() -> laravel::Result<()> {
     let (app, _batches) = app(sqlite(), false);
     app.scope(async || {
         create_tables().await?;
         let index = search::fake();
-        let note = search::without_syncing(async {
+        let note = search::without_syncing(async || {
             create!(Memo {
                 title: "Pasta",
                 body: "",
@@ -604,7 +637,7 @@ async fn an_embedder_returns_one_embedding_of_the_marked_dimensions_for_each_tex
         app.scope(async || {
             create_tables().await?;
             let _index = search::fake();
-            let note = search::without_syncing(async {
+            let note = search::without_syncing(async || {
                 create!(Memo {
                     title: "Pasta",
                     body: "",

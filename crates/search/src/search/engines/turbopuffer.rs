@@ -164,12 +164,17 @@ impl Engine for Turbopuffer {
             return Ok(Hits::new(keys, total).raw(raw));
         }
 
-        // BM25 ranks only the rows with one of the terms' tokens, so the count matches those rows.
-        let matches: Vec<Json> = fields
+        // BM25 ranks only the rows with one of the terms' tokens or a word that starts with the
+        // last one, so the count matches those rows.
+        let mut matches: Vec<Json> = fields
             .iter()
-            .map(|field| json!([field.name, "ContainsAnyToken", search.terms]))
+            .map(|field| json!([field.name, "ContainsAnyToken", search.terms, { "last_as_prefix": true }]))
             .collect();
-        let mut count = vec![json!(["Or", matches])];
+        let mut count = vec![if matches.len() == 1 {
+            matches.remove(0)
+        } else {
+            json!(["Or", matches])
+        }];
         count.extend(filters);
         let counted = self
             .query(
@@ -315,11 +320,22 @@ impl Turbopuffer {
 const PAGING: &super::Conflicts = &[("top_k", &["limit"])];
 
 /// The BM25 ranking of `terms` in the text fields, each multiplied by its weight.
+///
+/// Turbopuffer scores every prefix match 1.0, even a whole word, so each field adds a prefix
+/// match of the last word to the BM25 score of the whole terms rather than matching the terms
+/// with `last_as_prefix`: "carb" finds "carbonara", and whole words keep their BM25 order.
 fn rank_by(fields: &[&Field], terms: &str) -> Json {
+    let last = terms.split_whitespace().last().unwrap_or(terms);
     let terms: Vec<Json> = fields
         .iter()
         .map(|field| {
-            let bm25 = json!([field.name, "BM25", terms]);
+            let bm25 = json!([
+                "Sum",
+                [
+                    [field.name, "BM25", terms],
+                    [field.name, "BM25", last, { "last_as_prefix": true }]
+                ]
+            ]);
             if field.weight == 1 {
                 bm25
             } else {

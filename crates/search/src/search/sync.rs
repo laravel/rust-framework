@@ -6,7 +6,6 @@
 //! matching the database.
 
 use std::collections::HashSet;
-use std::future::Future;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -44,13 +43,37 @@ tokio::task_local! {
     static MUTED: ();
 }
 
-/// Run `future` without syncing model writes to their indexes, such as in a seeder that imports
-/// afterward.
+/// Run `callback` without syncing model writes to their indexes, such as in a seeder that imports
+/// afterward, and return what it returns.
 ///
-/// Other listeners of model events still run. Work that `future` spawns with `tokio::spawn` still
-/// syncs. [`sync`] still syncs inside `future`, because you call it on purpose.
-pub fn without_syncing<F: Future>(future: F) -> impl Future<Output = F::Output> {
-    MUTED.scope((), future)
+/// Other listeners of model events still run. Work that `callback` spawns with `tokio::spawn`
+/// still syncs. [`sync`] still syncs inside `callback`, because you call it on purpose.
+///
+/// ```no_run
+/// # use laravel::model::{create, model};
+/// # use laravel::search::{self, Searchable};
+/// # #[model(searchable)]
+/// # pub struct Post {
+/// #     pub id: i64,
+/// #     #[search]
+/// #     pub title: String,
+/// # }
+/// # impl Searchable for Post {}
+/// # async fn seed() -> laravel::Result<()> {
+/// search::without_syncing(async || {
+///     create!(Post { title: "Hello" }).await?;
+///     Ok(())
+/// })
+/// .await?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// Returns the error that `callback` returns.
+pub async fn without_syncing<T>(callback: impl AsyncFnOnce() -> Result<T>) -> Result<T> {
+    MUTED.scope((), callback()).await
 }
 
 fn muted() -> bool {
@@ -425,7 +448,7 @@ async fn index_rows<M: Searchable>(
 /// Embed each row's [`embedding_input`](Searchable::embedding_input), store the embedding in the
 /// row's embedding column with a query, which dispatches no model events, and put it in the row's
 /// document, returning how many rows it embedded. A row with blank text gets no embedding. With
-/// `keep_embeddings`, embed only the rows without one.
+/// `keep_embeddings`, embed only the rows without one. The `discard` engine embeds nothing.
 async fn embed_rows<M: Searchable>(
     index: &Index,
     models: &[M],
@@ -435,6 +458,9 @@ async fn embed_rows<M: Searchable>(
     let Some((field, _)) = index.embedding() else {
         return Ok(0);
     };
+    if super::engine::discards() {
+        return Ok(0);
+    }
     let mut texts = Vec::new();
     let mut embedded = Vec::new();
     for (position, (model, document)) in models.iter().zip(documents.iter_mut()).enumerate() {

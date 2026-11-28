@@ -90,7 +90,7 @@ Laravel reads your search settings from environment variables. The defaults work
 <a name="search-engines"></a>
 ### Search engines
 
-The `database` engine searches PostgreSQL, MySQL, MariaDB, and SQLite directly and needs no extra environment variables. When you want to disable indexing and searching, such as on a staging server that shares production's database, set `SEARCH_ENGINE=discard`. The `discard` engine stores nothing and finds nothing.
+The `database` engine searches PostgreSQL, MySQL, MariaDB, and SQLite directly and needs no extra environment variables. When you want to disable indexing and searching, such as on a staging server that shares production's database, set `SEARCH_ENGINE=discard`. The `discard` engine stores nothing, finds nothing, and never calls your [embedder](#embedding-your-models).
 
 To use a dedicated search service, set `SEARCH_ENGINE` along with that service's credentials in your `.env` file.
 
@@ -480,7 +480,7 @@ Your searches run unchanged across every engine, but each engine decides which r
 - The `database` engine matches a row when every word in the search terms matches at least one text column, in any order and ignoring case. Searching for "tomato soup" or "soup tomato" finds both a post titled "Tomato soup" and a post titled "Soup" whose body mentions "tomato", but not a post about "tomato sauce". Without an explicit order, PostgreSQL, MySQL, and MariaDB put the best `full_text` matches first and break ties newest key first. SQLite sorts every match newest key first.
 - Meilisearch tolerates typos and matches the last word as a prefix, so "bread" may also find "breakfast". By default it uses the `last` matching strategy: when no post contains every word, it drops trailing words until posts match, so "tomato soup" may also find "tomato sauce". To require every word, pass `options(json!({ "matchingStrategy": "all" }))`.
 - Typesense matches every word as a prefix and tolerates typos. When no post contains every word, it drops words until some posts match.
-- Turbopuffer ranks posts that contain any of the words by BM25 score. It matches whole words only, so "carb" doesn't find "carbonara".
+- Turbopuffer ranks posts that contain any of the words by BM25 score. It matches the last word as a prefix, so "carb" finds "carbonara", but it doesn't tolerate typos, so "carbonra" finds nothing.
 
 On the `database` engine, text matches that tie in relevance come newest key first. On Meilisearch and Turbopuffer, tied text matches come in the engine's own order.
 
@@ -534,10 +534,16 @@ Semantic search matches posts by meaning. An embedding model converts each post'
 <a name="embedding-your-models"></a>
 ### Embedding your models
 
-Laravel stores each model's embedding in a vector column on its table. Add the column in a migration with the number of dimensions your embedding model produces, such as 1,536 for OpenAI's `text-embedding-3-small`. Make the column nullable because a post has no embedding until Laravel embeds it. To learn more about vector columns and vector indexes, check out the [schema builder guide's section on vector columns](schema.md#vector-columns):
+Laravel stores each model's embedding in a vector column on its table. Add the column in a migration with the number of dimensions your embedding model produces, such as 1,536 for OpenAI's `text-embedding-3-small`. Make the column nullable because a post has no embedding until Laravel embeds it:
 
 ```rust
 table.vector("embedding", 1536).nullable();
+```
+
+On PostgreSQL, a semantic search of a large table runs faster with a vector index. Chain `.index()` on the column to add an HNSW index, and keep the column nullable. Other databases may not support an index on this column. To learn more, check out the [schema builder guide's section on vector columns](schema.md#vector-columns):
+
+```rust
+table.vector("embedding", 1536).nullable().index();
 ```
 
 Next, add an `Option<Vector>` field to your model and mark it with `embedding` and the matching dimension count:
@@ -582,10 +588,10 @@ pub struct Post {
 }
 ```
 
-Laravel doesn't call an embedding provider itself, so your application registers an embedder function that takes a `Vec<String>` and returns one `Vector` per input text in the same order. For example, this function in `src/embeddings.rs` calls OpenAI's embeddings API:
+Laravel doesn't call an embedding provider itself, so your application registers an embedder function that takes a `Vec<String>` and returns one `Vector` per input text in the same order. API clients such as this one live in `src/services/`. For example, this `embed` function in `src/services/openai.rs` calls OpenAI's embeddings API:
 
 ```rust
-// src/embeddings.rs
+// src/services/openai.rs
 use laravel::db::Vector;
 use laravel::http::client;
 use serde::Deserialize;
@@ -601,7 +607,7 @@ struct Embedding {
     embedding: Vector,
 }
 
-pub async fn openai(api_key: String, texts: Vec<String>) -> laravel::Result<Vec<Vector>> {
+pub async fn embed(api_key: String, texts: Vec<String>) -> laravel::Result<Vec<Vector>> {
     let response: Embeddings = client::post("https://api.openai.com/v1/embeddings")
         .token(&api_key)
         .json(json!({ "model": "text-embedding-3-small", "input": texts }))
@@ -628,17 +634,22 @@ pub struct OpenAi {
 
 ```rust
 // src/app.rs
+use crate::config::services::OpenAi;
+use crate::services::openai;
+
+// ...
+
 .with_services(|app| {
     let api_key = app.config().section::<OpenAi>().api_key.clone();
 
     app.search()
-        .embed_with(move |texts| embeddings::openai(api_key.clone(), texts));
+        .embed_with(move |texts| openai::embed(api_key.clone(), texts));
 })
 ```
 
 Once registered, Laravel embeds a post whenever it [syncs](#keeping-the-index-in-sync), at most 100 posts per call, and saves each embedding to the `embedding` column with a query that doesn't trigger another sync. That includes the `database` engine, which maintains no separate index but still embeds posts after `create!` and after any `update!` that changes a marked field. To embed posts that already exist in your database, run [`search:import`](#importing-and-flushing).
 
-By default, Laravel embeds all of a post's non-empty text fields joined with blank lines, including non-column text fields on a [document struct](#documents-with-other-fields) such as an author's name. If you want to embed different text, such as only the title when a post body exceeds your embedding model's token limit, implement `embedding_input`. Because Laravel can't tell which columns `embedding_input` reads, returning `Some` causes the model to sync on every update:
+By default, Laravel embeds only the text fields marked for search: the model's fields marked `#[search]`, `prefix`, `full_text`, or `weight`, or the text fields of its [document struct](#documents-with-other-fields), such as an author's name. It joins the ones that aren't empty with blank lines. A field you don't mark, such as a password hash, is never embedded or sent to the index. If you want to embed different text, such as only the title when a post body exceeds your embedding model's token limit, implement `embedding_input`. Because Laravel can't tell which columns `embedding_input` reads, returning `Some` causes the model to sync on every update:
 
 ```rust
 use laravel::search::Searchable;
@@ -823,14 +834,14 @@ When you need to write many rows without syncing each one individually, such as 
 ```rust
 use laravel::search;
 
-search::without_syncing(async {
+search::without_syncing(async || {
     // Create the posts...
-    Ok::<_, laravel::Error>(())
+    Ok(())
 })
 .await?;
 ```
 
-Other model event listeners continue to run inside `without_syncing`. Calling `search::sync` explicitly inside the block still syncs the rows you pass to it.
+Other model event listeners continue to run inside `without_syncing`. Calling `search::sync` explicitly inside the closure still syncs the rows you pass to it.
 
 <a name="importing-and-flushing"></a>
 ### Importing and flushing
@@ -867,7 +878,7 @@ pub struct Algolia {
 
 impl Engine for Algolia {
     async fn upsert(&self, index: &Index, documents: &[Document]) -> laravel::Result<()> {
-        // Send the documents to `index.name`...
+        // Send the documents to Algolia...
         todo!()
     }
 
@@ -877,7 +888,7 @@ impl Engine for Algolia {
     }
 
     async fn search(&self, index: &Index, search: &Search) -> laravel::Result<Hits> {
-        // Translate `search.terms`, `search.filter`, and `search.sort`, then return the keys...
+        // Search Algolia and return the keys it finds...
         todo!()
     }
 
@@ -887,8 +898,7 @@ impl Engine for Algolia {
     }
 
     async fn sync_index(&self, index: &Index) -> laravel::Result<SyncedIndex> {
-        // Create the index if missing, push settings from `index.fields`, and return
-        // `SyncedIndex::Created` or `SyncedIndex::Existing`...
+        // Create the index or update its settings...
         todo!()
     }
 
@@ -945,76 +955,93 @@ A package may register a custom engine inside its [service provider's](packages.
 <a name="testing"></a>
 ## Testing
 
-To test code that writes or searches searchable models without calling a search service or relying on database full-text matching, call `search::fake()`. While the returned handle is in scope, model syncs write to an in-memory index and searches query that index, matching terms anywhere in each text field without regard to case and applying all filters and orders:
+Most tests of searchable models should run on the `database` engine, which is the default. It searches your test database directly, so a test that creates a post and searches for it needs no search service and no setup beyond your usual [test database](testing.md#refreshing-the-database):
 
 ```rust
 use laravel::model::create;
-use laravel::search;
 use laravel::testing::prelude::*;
+
+#[laravel::test]
+async fn the_search_page_finds_published_posts(app: Application) -> laravel::Result<()> {
+    create!(Post { title: "Rust tips", published: true }).await?;
+    create!(Post { title: "Rust drafts", published: false }).await?;
+
+    app.get("/posts?q=rust")
+        .await
+        .assert_ok()
+        .assert_json(json!({ "data": [{ "title": "Rust tips" }] }));
+
+    Ok(())
+}
+```
+
+A model with an [embedding field](#embedding-your-models) calls your embedder each time it syncs, even on the `database` engine, so these tests would call your embedding provider. When a test doesn't care about search, such as a test of a post's edit form, run it on the `discard` engine instead. The `discard` engine indexes nothing, finds nothing, and never calls your embedder. To use it for every test, add it to the overrides in `src/testing.rs`:
+
+```rust
+// src/testing.rs
+.with_envs([
+    // ...
+    ("SEARCH_ENGINE", "discard"),
+])
+```
+
+Semantic searches and the behavior of a dedicated search service, such as Meilisearch's typo tolerance, only show up against the real service. Keep those in a small group of integration tests in their own file, such as `tests/search_engines.rs`, and mark each one `#[ignore]` so the usual `cargo test` skips them. Give these tests their own `SEARCH_PREFIX`, so they never touch your development indexes, and delete the index when the test ends:
+
+```rust
+// tests/search_engines.rs
+use laravel::model::create;
+use laravel::testing::prelude::*;
+
+fn app_on_turbopuffer() -> Application {
+    app::testing::configure()
+        .with_env("SEARCH_ENGINE", "turbopuffer")
+        .with_env("SEARCH_PREFIX", "test_")
+        .create()
+}
+
+#[laravel::test(app = app_on_turbopuffer)]
+#[ignore = "calls Turbopuffer and OpenAI"]
+async fn pasta_finds_the_carbonara_post(app: Application) -> laravel::Result<()> {
+    app.command("search:index Post").await.assert_successful();
+    create!(Post { title: "How I make carbonara", published: true }).await?;
+
+    let posts = Post::search("pasta").semantic().get().await?;
+    assert_eq!(posts[0].title, "How I make carbonara");
+
+    app.command("search:delete-index Post").await.assert_successful();
+
+    Ok(())
+}
+```
+
+To run only this group, pass `--ignored`, and add `--test search_engines` to run only the tests in that file:
+
+```shell
+cargo test -- --ignored
+
+cargo test --test search_engines -- --ignored
+```
+
+If you'd like to check which posts a test syncs without a search service, call `search::fake()`. While the returned index is in scope, syncs write to it in memory, and searches read from it:
+
+```rust
+use laravel::search;
 
 #[laravel::test]
 async fn publishing_a_post_makes_it_searchable(app: Application) -> laravel::Result<()> {
     let index = search::fake();
     let post = create!(Post { title: "Rust tips", published: false }).await?;
-
     index.assert_not_indexed(&post);
 
-    app.post(format!("/posts/{}/publish", post.id))
-        .await
-        .assert_redirect();
+    app.post(format!("/posts/{}/publish", post.id)).await.assert_redirect();
 
     index.assert_indexed(&post);
-    assert_eq!(Post::search("rust").keys().await?, [post.id]);
 
     Ok(())
 }
 ```
 
-You may also call `index.assert_nothing_indexed::<Post>()` to verify an index is empty, or `index.documents::<Post>()` to inspect the JSON documents stored for each row.
-
-The fake also answers [semantic and hybrid searches](#semantic-search) by ranking stored embeddings with cosine similarity. Rather than calling an external embedding API during tests, register a deterministic embedder on the test application. Because a later `embed_with` replaces an earlier one, this test embedder overrides the provider registered in `src/app.rs`:
-
-```rust
-use laravel::db::Vector;
-use laravel::search;
-use laravel::testing::prelude::*;
-
-/// Count words about pasta and dessert, plus 1 so no embedding is all zeros.
-fn topics(text: &str) -> Vector {
-    let text = text.to_lowercase();
-    let count = |words: &[&str]| words.iter().filter(|word| text.contains(*word)).count() as f32;
-
-    vec![count(&["pasta", "carbonara"]), count(&["cake", "dessert"]), 1.0].into()
-}
-
-fn app_with_topics() -> Application {
-    app::testing::configure()
-        .with_services(|app| {
-            app.search().embed_with(|texts: Vec<String>| async move {
-                Ok(texts.iter().map(|text| topics(text)).collect())
-            });
-        })
-        .create()
-}
-
-#[laravel::test(app = app_with_topics)]
-async fn pasta_finds_the_carbonara_post(app: Application) -> laravel::Result<()> {
-    let _index = search::fake();
-
-    create!(Post {
-        title: "How I make carbonara",
-        body: "Guanciale and eggs.",
-    })
-    .await?;
-
-    let posts = Post::search("pasta").semantic().get().await?;
-    assert_eq!(posts[0].title, "How I make carbonara");
-
-    Ok(())
-}
-```
-
-Because `topics` produces 3-dimensional vectors, give your model's embedding mark and test database column the same number of dimensions. Even with `search::fake()`, each sync still writes embeddings to the model's table column, so run semantic tests on PostgreSQL with pgvector or on MariaDB.
+You may also call `index.assert_nothing_indexed::<Post>()` to check that the index is empty, or `index.documents::<Post>()` to read the JSON document stored for each row.
 
 > [!NOTE]
 > On MySQL and MariaDB, a full-text search can't see rows written inside an uncommitted transaction. Because tests using [`refresh_database`](testing.md#refreshing-the-database) roll back without committing, a test on MySQL or MariaDB only finds `full_text` matches with `search::fake()` or on PostgreSQL.

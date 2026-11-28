@@ -191,7 +191,7 @@ async fn app_on(connection: ConnectionConfig, search: SearchConfig) -> Applicati
                 }
             })
             .await?;
-        search::without_syncing(async {
+        search::without_syncing(async || {
             create!(Author { name: "Taylor" }).await?;
             for (title, body, published, rank) in [
                 ("Rust for web developers", "Ownership", true, 30),
@@ -206,7 +206,7 @@ async fn app_on(connection: ConnectionConfig, search: SearchConfig) -> Applicati
                 })
                 .await?;
             }
-            Ok::<_, laravel::Error>(())
+            Ok(())
         })
         .await
     })
@@ -597,7 +597,7 @@ async fn turbopuffer_ranks_by_weighted_bm25_counts_matches_and_refuses_orders() 
         assert_eq!(
             sent[1].json::<Value>()?,
             json!({
-                "rank_by": ["Sum", [["Product", 3, ["title", "BM25", "rust"]], ["body", "BM25", "rust"]]],
+                "rank_by": ["Sum", [["Product", 3, ["Sum", [["title", "BM25", "rust"], ["title", "BM25", "rust", { "last_as_prefix": true }]]]], ["Sum", [["body", "BM25", "rust"], ["body", "BM25", "rust", { "last_as_prefix": true }]]]]],
                 "filters": filters,
                 "offset": 0,
                 "limit": 2,
@@ -608,7 +608,10 @@ async fn turbopuffer_ranks_by_weighted_bm25_counts_matches_and_refuses_orders() 
             json!({
                 "aggregate_by": { "count": ["Count"] },
                 "filters": ["And", [
-                    ["Or", [["title", "ContainsAnyToken", "rust"], ["body", "ContainsAnyToken", "rust"]]],
+                    ["Or", [
+                        ["title", "ContainsAnyToken", "rust", { "last_as_prefix": true }],
+                        ["body", "ContainsAnyToken", "rust", { "last_as_prefix": true }],
+                    ]],
                     filters,
                 ]],
             })
@@ -1188,7 +1191,7 @@ mod meaning {
                     json!({ "rank_by": ["embedding", "ANN", PASTA], "limit": 1000 }),
                     json!({ "queries": [
                         {
-                            "rank_by": ["Sum", [["title", "BM25", "pasta"], ["body", "BM25", "pasta"]]],
+                            "rank_by": ["Sum", [["Sum", [["title", "BM25", "pasta"], ["title", "BM25", "pasta", { "last_as_prefix": true }]]], ["Sum", [["body", "BM25", "pasta"], ["body", "BM25", "pasta", { "last_as_prefix": true }]]]]],
                             "filters": filters,
                             "limit": 1000,
                         },
@@ -1590,7 +1593,7 @@ mod custom {
         let written = Arc::new(Mutex::new(Vec::new()));
         let app = fixed_app(&directory, "demo_", &written).await;
         app.scope(async || {
-            search::without_syncing(async {
+            search::without_syncing(async || {
                 create!(Article {
                     title: "First",
                     body: "",
@@ -1788,6 +1791,9 @@ mod live {
         let page = Article::search("rust").paginate(2).await?;
         assert_eq!((page.items().len(), page.total()), (2, 3));
         assert!(Article::search("kubernetes").get().await?.is_empty());
+        // Every engine matches the last word as a prefix, and counts the rows it finds.
+        assert_eq!(keys(Article::search("concurr")).await?, [2]);
+        assert_eq!(Article::search("concurr").paginate(10).await?.total(), 1);
 
         Article::find(3)
             .await?

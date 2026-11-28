@@ -581,11 +581,12 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
         let ranking = match S::KIND {
             ModeKind::Text => Ranking::Text,
             ModeKind::Semantic | ModeKind::Hybrid => {
+                // The `discard` engine finds nothing, so it doesn't embed the terms.
                 let vector = match index.embedding() {
-                    Some(_) => semantic::embed(&index, model, what, vec![self.terms.clone()])
+                    Some(_) if !engine::discards() => semantic::embed(&index, model, what, vec![self.terms.clone()])
                         .await?
                         .pop(),
-                    None => None,
+                    _ => None,
                 };
                 if S::KIND == ModeKind::Semantic {
                     Ranking::Semantic {

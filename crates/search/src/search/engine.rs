@@ -217,6 +217,12 @@ pub(crate) async fn current() -> Result<Option<Arc<dyn ErasedEngine>>> {
     context.part::<Engines>().get(&context).await
 }
 
+/// Whether searches and syncs go to the `discard` engine, which keeps nothing, so nothing embeds.
+/// A [`fake`](super::fake) index still embeds, because it answers semantic searches.
+pub(crate) fn discards() -> bool {
+    super::fake::active().is_none() && matches!(Settings::current().engine, EngineConfig::Discard)
+}
+
 type Factory =
     Arc<dyn Fn(Container, EngineDefinition) -> BoxFuture<'static, Result<Arc<dyn ErasedEngine>>> + Send + Sync>;
 
@@ -305,9 +311,10 @@ impl Drivers {
     /// A later registration replaces the earlier one.
     ///
     /// Laravel calls it with at most 100 texts at a time, in the application's context, when it
-    /// syncs a model with an embedding field and when a semantic or hybrid search runs. It returns
-    /// one embedding for each text, in order, each with the dimensions of the model's
-    /// `#[search(embedding, dimensions = N)]` field:
+    /// syncs a model with an embedding field and when a semantic or hybrid search runs, except on
+    /// the `discard` engine, which embeds nothing. It returns one embedding for each text, in
+    /// order, each with the dimensions of the model's `#[search(embedding, dimensions = N)]`
+    /// field:
     ///
     /// ```
     /// use laravel::Application;
