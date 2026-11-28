@@ -1,14 +1,15 @@
 //! A browser's WebSocket connection, from the upgrade until it closes.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
-use futures_util::SinkExt as _;
-use tokio::sync::{Notify, mpsc, watch};
+use futures_util::{FutureExt as _, SinkExt as _};
+use tokio::sync::{Notify, Semaphore, SemaphorePermit, mpsc, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
 use super::app::{App, Session};
@@ -101,8 +102,60 @@ impl Outbox {
     }
 }
 
+/// The turns connections take to write while a broadcast reaches many of them at once.
+///
+/// Once more than `crowd` connections are writing, or waiting to, they take turns, `turns` at a
+/// time. Meanwhile each waiting connection's messages queue behind each other and go out together
+/// in one write, which costs about as much as writing one. Fewer connections write without waiting
+/// for a turn, so everyday traffic, whose connections rarely have two messages waiting, never
+/// waits.
+pub(super) struct Writers {
+    turns: Semaphore,
+    /// How many connections are writing, or waiting for a turn to write.
+    writing: AtomicUsize,
+    /// How many connections may write at once before they take turns.
+    crowd: usize,
+}
+
+impl Writers {
+    pub(super) fn new(turns: usize, crowd: usize) -> Self {
+        Self {
+            turns: Semaphore::new(turns),
+            writing: AtomicUsize::new(0),
+            crowd,
+        }
+    }
+
+    /// Starts a write, after waiting for a turn when too many connections are writing.
+    async fn start(&self) -> Delivery<'_> {
+        let crowded = self.writing.fetch_add(1, Ordering::Relaxed) >= self.crowd;
+        let mut delivery = Delivery {
+            writers: self,
+            turn: None,
+        };
+        if crowded {
+            delivery.turn = self.turns.acquire().await.ok();
+        }
+
+        delivery
+    }
+}
+
+/// One connection's write, which holds its turn, if it took one, until it ends.
+struct Delivery<'a> {
+    writers: &'a Writers,
+    turn: Option<SemaphorePermit<'a>>,
+}
+
+impl Drop for Delivery<'_> {
+    fn drop(&mut self) {
+        self.writers.writing.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 struct Connection {
     socket: WebSocket,
+    writers: Arc<Writers>,
     session: Session,
     liveness: Liveness,
     rate: Option<Window>,
@@ -135,6 +188,7 @@ impl Connection {
         };
         let mut connection = Self {
             socket,
+            writers: Arc::clone(&shared.writers),
             liveness: Liveness::new(*app.settings.ping_interval),
             rate: app.settings.rate_limit.clone().map(Window::new),
             session,
@@ -194,7 +248,12 @@ impl Connection {
 
     /// Writes `frame` and the messages queued behind it, up to a batch, then flushes them
     /// together.
+    ///
+    /// While many connections write at once, they take turns, as [`Writers`] describes. A
+    /// connection whose socket can't take the whole batch at once gives up its turn and finishes
+    /// writing without it, so a slow connection never holds up the others.
     async fn deliver(&mut self, frame: Frame, inbox: &mut mpsc::Receiver<Frame>) -> bool {
+        let delivery = self.writers.start().await;
         let socket = &mut self.socket;
         let write = async {
             socket.feed(WsMessage::Text(frame)).await?;
@@ -207,8 +266,13 @@ impl Connection {
 
             socket.flush().await
         };
+        let mut write = std::pin::pin!(timeout(WRITE_TIMEOUT, write));
+        if let Some(written) = write.as_mut().now_or_never() {
+            return matches!(written, Ok(Ok(())));
+        }
+        drop(delivery);
 
-        matches!(timeout(WRITE_TIMEOUT, write).await, Ok(Ok(())))
+        matches!(write.await, Ok(Ok(())))
     }
 
     async fn write(&mut self, message: WsMessage) -> bool {

@@ -17,6 +17,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tower::ServiceExt;
 
 use super::app::App;
+use super::connection::Writers;
 use super::{Log, Shared, router};
 use crate::config::reverb::{App as Settings, Reverb};
 use crate::crypt::hmac;
@@ -68,6 +69,7 @@ impl Server {
         let shared = Arc::new(Shared {
             apps: vec![Arc::new(App::new(settings, Log::default()))],
             shutdown: tokio::sync::watch::Sender::new(false),
+            writers: Arc::new(Writers::new(1, 0)),
         });
         let router = router(shared, &reverb);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -467,6 +469,38 @@ async fn members_churning_on_a_channel_keep_one_consistent_member_list() {
     assert_eq!(status, StatusCode::OK);
     for browser in &mut browsers {
         assert_eq!(browser.receive().await["event"], "Ping");
+    }
+}
+
+#[tokio::test]
+async fn a_connection_that_stops_reading_doesnt_hold_up_the_others() {
+    let server = Server::start(|_| {}).await;
+    // The stalled browser's socket takes only a few kilobytes, so the server's writes to it soon
+    // have to wait...
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(4096).unwrap();
+    let stream = socket.connect(server.address).await.unwrap();
+    let url = format!("ws://{}/app/key?protocol=7", server.address);
+    let (socket, _) = tokio_tungstenite::client_async(url, MaybeTlsStream::Plain(stream))
+        .await
+        .unwrap();
+    let mut stalled = Browser {
+        socket,
+        id: String::new(),
+    };
+    stalled.receive().await;
+    stalled.subscribe("orders", None).await;
+    let mut reading = server.browser().await;
+    reading.subscribe("orders", None).await;
+
+    // Every write takes the server's one turn, which the stalled browser's write gives up...
+    let data = "x".repeat(9000);
+    for _ in 0..600 {
+        let (status, _) = server
+            .publish(json!({ "name": "Tick", "channel": "orders", "data": data }))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(reading.receive().await["event"], "Tick");
     }
 }
 

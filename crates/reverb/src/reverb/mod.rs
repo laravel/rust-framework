@@ -31,6 +31,7 @@ use tokio::sync::{mpsc, watch};
 use self::app::App;
 use self::channel::SocketId;
 pub use self::commands::register;
+use self::connection::Writers;
 use self::frame::PusherError;
 use crate::config::reverb::Reverb;
 
@@ -45,6 +46,16 @@ struct Shared {
     apps: Vec<Arc<App>>,
     /// Becomes `true` when the server stops, which closes every connection.
     shutdown: watch::Sender<bool>,
+    /// The turns connections take to write while a broadcast reaches many of them.
+    writers: Arc<Writers>,
+}
+
+/// The server's [`Writers`]. Connections take turns once nearly every CPU is busy writing, which
+/// leaves the CPUs that aren't writing to reading connections and publishing.
+fn writers() -> Writers {
+    let cpus = std::thread::available_parallelism().map_or(4, usize::from);
+
+    Writers::new((cpus / 2).max(2), (cpus * 3 / 4).max(2))
 }
 
 impl Shared {
@@ -73,6 +84,7 @@ async fn serve(
             .map(|app| Arc::new(App::new(app.clone(), log.clone())))
             .collect(),
         shutdown: watch::Sender::new(false),
+        writers: Arc::new(writers()),
     });
     let closing = Arc::clone(&shared);
     let router = router(Arc::clone(&shared), settings);
