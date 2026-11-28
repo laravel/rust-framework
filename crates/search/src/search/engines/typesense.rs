@@ -661,6 +661,7 @@ fn filter(index: &Index, filter: &Filter) -> Result<String> {
                 Operator::Eq => ":=",
                 Operator::Ne => ":!=",
                 _ if field == index.key => return Err(key_compared()),
+                _ if is_text(index, field) => return Err(text_range(field)),
                 Operator::Lt => ":<",
                 Operator::Le => ":<=",
                 Operator::Gt => ":>",
@@ -683,6 +684,7 @@ fn filter(index: &Index, filter: &Filter) -> Result<String> {
         },
         Filter::Null(field) => return Err(no_null(field)),
         Filter::Between(field, _, _) if field == index.key => return Err(key_compared()),
+        Filter::Between(field, _, _) if is_text(index, field) => return Err(text_range(field)),
         Filter::Between(field, low, high) => {
             format!("{}:[{}..{}]", name(field), value(field, low)?, value(field, high)?)
         }
@@ -744,6 +746,21 @@ fn quote(text: &str) -> Result<String> {
     }
 
     Ok(format!("`{text}`"))
+}
+
+/// Whether `field` holds text, which Typesense can't compare with a range.
+fn is_text(index: &Index, field: &str) -> bool {
+    index
+        .field(field)
+        .is_some_and(|field| matches!(field.kind, Kind::Text | Kind::Id))
+}
+
+/// The error of a range of text, which Typesense answers with no documents rather than an error.
+fn text_range(field: &str) -> crate::Error {
+    crate::error::fail(format!(
+        "Typesense can't compare the text of `{field}` with `lt`, `le`, `gt`, `ge`, or `between`; filter `{field}` \
+         with `eq` or `is_in`, or search with another engine"
+    ))
 }
 
 fn no_null(field: &str) -> crate::Error {

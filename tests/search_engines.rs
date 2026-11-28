@@ -903,6 +903,12 @@ async fn typesense_creates_the_collection_on_the_first_write_and_reads_text_keys
             ])
         );
 
+        let error = Note::search("release").filter(col("author").ge("m")).get().await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Typesense can't compare the text of `author` with `lt`, `le`, `gt`, `ge`, or `between`; filter \
+             `author` with `eq` or `is_in`, or search with another engine"
+        );
         let error = Article::search("rust").order_by(Article::id.desc()).get().await.unwrap_err();
         assert_eq!(
             error.to_string(),
