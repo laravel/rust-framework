@@ -6,7 +6,10 @@
 
 use serde_json::{Map, Value as Json, json};
 
-use super::{FUSED, found, fuse, key_text, meaning, merge, needs_embeddings, segment, successful, text_fields, window};
+use super::{
+    FUSED, KEY_FIELD, found, fuse, key_text, meaning, merge, needs_embeddings, searched_key, segment, successful,
+    text_fields, window,
+};
 use crate::Result;
 use crate::http::client::{self, PendingRequest};
 use crate::search::config::TypesenseEngine as Settings;
@@ -247,6 +250,10 @@ impl Typesense {
                 schema
             })
             .collect();
+        if searched_key(index).is_some() {
+            fields
+                .push(json!({ "name": KEY_FIELD, "type": "string", "facet": false, "optional": false, "sort": false }));
+        }
         if let (None, Some(model)) = (index.embedding(), &self.settings.embedding_model) {
             let from: Vec<&str> = queried(index).iter().map(|field| field.name).collect();
             fields.push(json!({
@@ -432,18 +439,32 @@ fn ids(result: &Json) -> Vec<Json> {
 }
 
 /// The parameters of a text search: the terms, the text fields with their weights, the filters,
-/// and the orders.
+/// and the orders. A key marked `#[search]` matches through its text copy, whole and without
+/// typos, so `4` doesn't find `42`.
 fn text_parameters(index: &Index, search: &Search) -> Result<Map<String, Json>> {
     let fields = queried(index);
-    if fields.is_empty() {
+    let key = searched_key(index);
+    if fields.is_empty() && key.is_none() {
         return Err(super::no_text_fields("Typesense", index));
     }
     let mut parameters = Map::new();
     parameters.insert("q".into(), json!(search.terms));
-    let names: Vec<&str> = fields.iter().map(|field| field.name).collect();
+    let mut names: Vec<&str> = fields.iter().map(|field| field.name).collect();
+    let mut weights: Vec<u32> = fields.iter().map(|field| field.weight).collect();
+    if let Some(key) = key {
+        names.push(KEY_FIELD);
+        weights.push(key.weight);
+        let each = |text: &str, key: &str| {
+            let mut values = vec![text; fields.len()];
+            values.push(key);
+            values.join(",")
+        };
+        parameters.insert("prefix".into(), json!(each("true", "false")));
+        parameters.insert("num_typos".into(), json!(each("2", "0")));
+    }
     parameters.insert("query_by".into(), json!(names.join(",")));
-    if fields.iter().any(|field| field.weight != 1) {
-        let weights: Vec<String> = fields.iter().map(|field| field.weight.to_string()).collect();
+    if weights.iter().any(|weight| *weight != 1) {
+        let weights: Vec<String> = weights.iter().map(ToString::to_string).collect();
         parameters.insert("query_by_weights".into(), json!(weights.join(",")));
     }
     if let Some(filter) = &search.filter {
@@ -522,6 +543,9 @@ fn document(index: &Index, document: &Document) -> Json {
     }
     object.remove("id");
     object.insert("id".to_owned(), Json::String(key_text(&document.key)));
+    if searched_key(index).is_some() {
+        object.insert(KEY_FIELD.to_owned(), Json::String(key_text(&document.key)));
+    }
     Json::Object(object)
 }
 

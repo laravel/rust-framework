@@ -385,7 +385,7 @@ fn settings(index: &Index, embedder: Option<&MeilisearchEmbedder>) -> Map<String
         let template = index
             .fields
             .iter()
-            .filter(|field| field.text.is_some())
+            .filter(|field| field.text.is_some() && field.name != index.key)
             .map(|field| format!("{{{{doc.{}}}}}", field.name))
             .collect::<Vec<_>>()
             .join("\n\n");

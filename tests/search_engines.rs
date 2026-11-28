@@ -15,6 +15,7 @@ use laravel::http::client::{self, Request};
 use laravel::http::{Json, Request as HttpRequest};
 use laravel::model::{BelongsTo, create, model, update};
 use laravel::search::{self, Searchable};
+use laravel::str::Uuid;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 
@@ -72,6 +73,7 @@ impl Searchable for Note {
 /// comparison, even a negated one, as SQL does.
 #[model(searchable)]
 pub struct Review {
+    #[search]
     pub id: i64,
     #[search]
     pub title: String,
@@ -82,6 +84,33 @@ pub struct Review {
 }
 
 impl Searchable for Review {}
+
+/// A model with a UUID key that a search matches as text.
+#[model(searchable)]
+pub struct Ticket {
+    #[search]
+    pub id: Uuid,
+    #[search]
+    pub title: String,
+}
+
+impl Searchable for Ticket {}
+
+/// A search for a key marked `#[search]` finds its row, the integer `Review` key and the UUID
+/// `Ticket` keys alike. With `whole`, the engine matches the key only whole, so part of a UUID
+/// finds nothing; Meilisearch matches the key's last word as a prefix, as any text.
+async fn keys_match_as_text(whole: bool) -> laravel::Result<()> {
+    assert_eq!(Review::search("3").keys().await?, [3]);
+    assert!(Review::search("33").keys().await?.is_empty());
+    for ticket in Ticket::query().get().await? {
+        assert_eq!(Ticket::search(ticket.id.to_string()).keys().await?, [ticket.id]);
+        if whole {
+            assert!(Ticket::search(&ticket.id.to_string()[..8]).keys().await?.is_empty());
+        }
+    }
+
+    Ok(())
+}
 
 /// The filters on `Review`'s optional fields, and the keys SQL finds for each. Typesense can't
 /// filter on whether a field has a value, so `nulls` is false there.
@@ -220,6 +249,13 @@ async fn app_on(connection: ConnectionConfig, search: SearchConfig) -> Applicati
             .await?;
         connection
             .schema()
+            .create("tickets", |table| {
+                table.uuid("id").primary();
+                table.string("title");
+            })
+            .await?;
+        connection
+            .schema()
             .create("notes", |table| {
                 table.id();
                 table.big_integer("author_id");
@@ -268,6 +304,8 @@ async fn app_on(connection: ConnectionConfig, search: SearchConfig) -> Applicati
                 })
                 .await?;
             }
+            create!(Ticket { title: "Broken login" }).await?;
+            create!(Ticket { title: "Slow search" }).await?;
             Ok(())
         })
         .await
@@ -1026,12 +1064,109 @@ async fn filters_follow_sql_on_nulls() {
     let app = app(&directory, EngineConfig::Database).await;
     app.scope(async || {
         reviews_follow_sql_on_nulls(true).await?;
+        keys_match_as_text(true).await?;
         let _index = search::fake();
         search::sync(Review::query()).await?;
-        reviews_follow_sql_on_nulls(true).await
+        search::sync(Ticket::query()).await?;
+        reviews_follow_sql_on_nulls(true).await?;
+        keys_match_as_text(true).await
     })
     .await
     .unwrap();
+}
+
+/// Typesense and Turbopuffer match a key marked `#[search]` through a text copy of it, because\
+/// neither matches `id` as text, and Meilisearch's embedder leaves the key out of its template.
+#[tokio::test]
+async fn a_key_marked_search_matches_through_its_text_copy() {
+    let directory = crate::support::TempDir::new("search-key-typesense");
+    let typesense = app(&directory, typesense()).await;
+    typesense
+        .scope(async || {
+            let http = client::fake()
+                .with(
+                    "typesense.test:8108/collections/reviews/documents/import*",
+                    client::response().body("{\"success\":true}\n"),
+                )
+                .with("*", json!({ "hits": [{ "document": { "id": "3" } }], "found": 1 }))
+                .prevent_stray_requests();
+            search::sync(Review::query().filter(Review::id.eq(3))).await?;
+            assert_eq!(Review::search("3").keys().await?, [3]);
+            let sent = http.sent();
+            let line: Value = serde_json::from_slice(sent[0].body().strip_suffix(b"\n").unwrap())?;
+            assert_eq!(
+                line,
+                json!({ "id": "3", "_laravel_key": "3", "title": "Pasta night", "stars": 2, "verified": false })
+            );
+            let query = query(&sent[1]);
+            assert_eq!(
+                (
+                    query["query_by"].as_str(),
+                    query["prefix"].as_str(),
+                    query["num_typos"].as_str()
+                ),
+                ("title,_laravel_key", "true,false", "2,0")
+            );
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+
+    let directory = crate::support::TempDir::new("search-key-turbopuffer");
+    let turbopuffer = app(&directory, turbopuffer()).await;
+    turbopuffer
+        .scope(async || {
+            let http = client::fake().with("*", json!({ "rows": [{ "id": 3 }] })).prevent_stray_requests();
+            search::sync(Review::query().filter(Review::id.eq(3))).await?;
+            assert_eq!(Review::search("3").keys().await?, [3]);
+            let sent = http.sent();
+            let write = sent[0].json::<Value>()?;
+            assert_eq!(write["upsert_rows"][0]["_laravel_key"], json!(["3"]));
+            assert_eq!(
+                write["schema"]["_laravel_key"],
+                json!({ "type": "[]string", "full_text_search": { "tokenizer": "pre_tokenized_array" }, "filterable": false })
+            );
+            assert_eq!(write["schema"]["id"], "uint");
+            assert_eq!(
+                sent[1].json::<Value>()?["rank_by"],
+                json!(["Sum", [
+                    ["Sum", [["title", "BM25", "3"], ["title", "BM25", "3", { "last_as_prefix": true }]]],
+                    ["_laravel_key", "BM25", ["3"]],
+                ]])
+            );
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+
+    let directory = crate::support::TempDir::new("search-key-meilisearch");
+    let engine = EngineConfig::Meilisearch(MeilisearchEngine {
+        host: "http://meili.test".into(),
+        key: None,
+        embedder: Some(MeilisearchEmbedder::HuggingFace {
+            model: "BAAI/bge-small-en-v1.5".into(),
+        }),
+    });
+    let meilisearch = app(&directory, engine).await;
+    meilisearch
+        .scope(async || {
+            let http = client::fake()
+                .with("meili.test/indexes/reviews", json!({ "uid": "reviews" }))
+                .with(
+                    "meili.test/indexes/reviews/settings",
+                    client::sequence().push(json!({})).push(json!({ "taskUid": 1 })),
+                )
+                .with("meili.test/tasks/1", json!({ "uid": 1, "status": "succeeded" }))
+                .prevent_stray_requests();
+            meilisearch.command("search:index Review").await.assert_successful();
+            assert_eq!(
+                http.sent()[2].json::<Value>()?["embedders"]["laravel"]["documentTemplate"],
+                "{{doc.title}}"
+            );
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
 }
 
 /// Laravel pages every search, so each engine's paging options fail on every engine, before a
@@ -2279,7 +2414,7 @@ mod live {
     }
 
     /// Index the reviews, then check their filters on optional fields against SQL's answers.
-    async fn reviews(app: &Application, nulls: bool) -> laravel::Result<()> {
+    async fn reviews(app: &Application, nulls: bool, whole: bool) -> laravel::Result<()> {
         app.command("search:index Review").await.assert_successful();
         app.command("search:import Review").await.assert_successful();
         eventually(vec![1, 2, 3, 4], async || {
@@ -2289,7 +2424,14 @@ mod live {
         })
         .await?;
 
-        reviews_follow_sql_on_nulls(nulls).await
+        reviews_follow_sql_on_nulls(nulls).await?;
+        app.command("search:index Ticket").await.assert_successful();
+        app.command("search:import Ticket").await.assert_successful();
+        for title in ["broken", "slow"] {
+            eventually(1, async || Ok(Ticket::search(title).keys().await?.len())).await?;
+        }
+
+        keys_match_as_text(whole).await
     }
 
     fn meilisearch_engine(embedder: Option<MeilisearchEmbedder>) -> EngineConfig {
@@ -2326,9 +2468,9 @@ mod live {
         let directory = crate::support::TempDir::new("search-live-meilisearch");
         let engine = meilisearch_engine(None);
         let app = live_app(&directory, engine, &prefix()).await;
-        cleaning(&app, &["Article", "Review"], async {
+        cleaning(&app, &["Article", "Review", "Ticket"], async {
             exercise(&app, true).await?;
-            reviews(&app, true).await?;
+            reviews(&app, true, false).await?;
             // `options` reaches the request, and `raw` returns Meilisearch's whole response.
             app.command("search:import Article").await.assert_successful();
             eventually(vec![1, 2], async || sorted(Article::search("rust")).await).await?;
@@ -2353,9 +2495,9 @@ mod live {
         let directory = crate::support::TempDir::new("search-live-typesense");
         let engine = typesense_engine(None);
         let app = live_app(&directory, engine, &prefix()).await;
-        cleaning(&app, &["Article", "Review"], async {
+        cleaning(&app, &["Article", "Review", "Ticket"], async {
             exercise(&app, true).await?;
-            reviews(&app, false).await?;
+            reviews(&app, false, true).await?;
             // Running it again on a collection that exists changes nothing.
             app.command("search:index Article").await.assert_successful();
             Ok(())
@@ -2371,10 +2513,11 @@ mod live {
         let prefix = prefix();
         let _logged = Deleted::created(format!("{prefix}articles"));
         let _reviews = Deleted::created(format!("{prefix}reviews"));
+        let _tickets = Deleted::created(format!("{prefix}tickets"));
         let app = live_app(&directory, engine, &prefix).await;
-        cleaning(&app, &["Article", "Review"], async {
+        cleaning(&app, &["Article", "Review", "Ticket"], async {
             exercise(&app, false).await?;
-            reviews(&app, true).await
+            reviews(&app, true, true).await
         })
         .await;
     }

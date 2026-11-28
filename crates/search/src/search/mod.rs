@@ -93,8 +93,8 @@ pub trait Searchable: Model + __Declared {
     /// The text that a sync embeds for this row, for a model with a field marked
     /// `#[search(embedding, dimensions = N)]`.
     ///
-    /// The default, `None`, embeds the fields that a search matches as text, joined with blank
-    /// lines and skipping blank ones. Return `Some` to embed other text:
+    /// The default, `None`, embeds the fields that a search matches as text other than the key,
+    /// joined with blank lines and skipping blank ones. Return `Some` to embed other text:
     ///
     /// ```no_run
     /// # use laravel::model::model;

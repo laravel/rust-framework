@@ -110,16 +110,26 @@ fn needs_embeddings(engine: &str, index: &Index, native: &str) -> crate::Error {
     ))
 }
 
-/// The index's text fields that an engine with typed fields can match, highest weight first. A
-/// key that isn't text matches by equality on the `database` engine only.
+/// The index's text fields other than the key, highest weight first. A key marked `#[search]`
+/// matches through [`KEY_FIELD`] instead.
 fn text_fields(index: &Index) -> Vec<&Field> {
     let mut fields: Vec<&Field> = index
         .fields
         .iter()
-        .filter(|field| field.text.is_some() && field.kind == Kind::Text)
+        .filter(|field| field.text.is_some() && field.kind == Kind::Text && field.name != index.key)
         .collect();
     fields.sort_by_key(|field| std::cmp::Reverse(field.weight));
     fields
+}
+
+/// The field that holds the key's text, as one whole token, in an engine that can't match the key
+/// itself as text: Typesense refuses `id` in `query_by`, and Turbopuffer keeps an integer `id`
+/// as a number. A search for `42` or a UUID then finds that row and no other.
+const KEY_FIELD: &str = "_laravel_key";
+
+/// The key's field when the key is marked `#[search]`, so a search matches it as text.
+fn searched_key(index: &Index) -> Option<&Field> {
+    index.field(index.key).filter(|field| field.text.is_some())
 }
 
 fn no_text_fields(engine: &str, index: &Index) -> crate::Error {

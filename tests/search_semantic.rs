@@ -33,6 +33,19 @@ pub struct Plain {
 
 impl Searchable for Plain {}
 
+/// A model whose key a search matches as text, which its embeddings leave out.
+#[model(searchable)]
+pub struct Recipe {
+    #[search]
+    pub id: i64,
+    #[search]
+    pub title: String,
+    #[search(embedding, dimensions = 4)]
+    pub embedding: Option<Vector>,
+}
+
+impl Searchable for Recipe {}
+
 /// The texts of each call to the embedder, in order.
 type Batches = Arc<Mutex<Vec<Vec<String>>>>;
 
@@ -136,6 +149,18 @@ pub(crate) async fn create_tables() -> laravel::Result<()> {
         .create("plains", |table| {
             table.id();
             table.string("title");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("recipes", |table| {
+            table.id();
+            table.string("title");
+            if vectors {
+                table.vector("embedding", 4).nullable();
+            } else {
+                table.text("embedding").nullable();
+            }
         })
         .await
 }
@@ -571,6 +596,22 @@ async fn the_discard_engine_never_calls_the_embedder() -> laravel::Result<()> {
     .await?;
     app.command("search:import Memo").await.assert_successful();
     assert!(taken(&batches).is_empty());
+
+    Ok(())
+}
+
+/// A key marked `#[search]` matches as text, but means nothing to an embedding model, so the
+/// default embedding input leaves it out.
+#[tokio::test]
+async fn the_default_embedding_input_leaves_out_the_key() -> laravel::Result<()> {
+    let (app, batches) = app(sqlite(), true);
+    app.scope(async || {
+        create_tables().await?;
+        create!(Recipe { title: "Pasta" }).await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+    assert_eq!(taken(&batches), [vec!["Pasta".to_owned()]]);
 
     Ok(())
 }
