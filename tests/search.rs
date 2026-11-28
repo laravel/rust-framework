@@ -457,6 +457,16 @@ async fn writes_sync_the_fake_index_through_indexed(app: Application) -> laravel
         search::sync(vec![tips.clone(), deleted]).await?;
         assert_eq!(index.documents::<Post>().len(), 1);
 
+        // A bulk delete skips model events, and a query finds only the rows left, so the posts
+        // loaded before the delete tell `sync` which documents to remove.
+        let doomed = Post::query().filter(Post::id.eq(tips.id));
+        let gone = doomed.get().await?;
+        doomed.delete().await?;
+        index.assert_indexed(&tips);
+        search::sync(&gone).await?;
+        index.assert_not_indexed(&tips);
+        assert!(index.documents::<Post>().is_empty());
+
         // A write in a transaction syncs after the commit, which `without_syncing` still mutes,
         // whether it wraps the transaction or the transaction wraps it, as in a seeder.
         let around = search::without_syncing(async || {
