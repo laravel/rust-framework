@@ -277,6 +277,9 @@ async fn a_search_matches_every_word_in_any_order(app: Application) -> laravel::
         assert_eq!(Post::search("carbonara eggs").keys().await?, [6]);
         // `the` is a stopword everywhere, so it matches the text of the third post's title.
         assert_eq!(Post::search("the soup").keys().await?, [3]);
+        // `and` is one of PostgreSQL's stopwords but not InnoDB's, so it matches the body's text on
+        // PostgreSQL and its full-text index on MySQL and MariaDB.
+        assert_eq!(Post::search("and eggs").keys().await?, [6]);
 
         Ok(())
     })

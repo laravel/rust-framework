@@ -438,7 +438,7 @@ impl EngineDefinition {
 /// The `database` engine, which runs a search as a query of the model's table.
 pub(crate) mod database {
     use crate::Result;
-    use crate::db::{self, Builder, BuilderInternals as _, Condition, Driver, ExprInternals as _, Order, col};
+    use crate::db::{self, Builder, BuilderInternals as _, Condition, Driver, Expr, ExprInternals as _, Order, col};
 
     use super::super::Searchable;
     use super::super::filter::Filter;
@@ -502,19 +502,13 @@ pub(crate) mod database {
                     continue;
                 }
                 match text {
-                    Text::FullText if driver != Driver::Sqlite => {
-                        // The full-text index skips stopwords and short words, so those match the
-                        // text instead...
-                        if !indexes_word(driver, word) {
-                            matches.push(column(field.name).like_text("%", word, "%"));
-                        }
-                    }
+                    Text::FullText if driver != Driver::Sqlite => {}
                     Text::Contains | Text::FullText => matches.push(column(field.name).like_text("%", word, "%")),
                     Text::Prefix => matches.push(column(field.name).like_text("", word, "%")),
                 }
             }
-            if !full_text.is_empty() && indexes_word(driver, word) {
-                matches.push(required(driver, full_text.clone(), word).into());
+            if !full_text.is_empty() {
+                matches.extend(word_match(driver, &full_text, word));
             }
             if matches.is_empty() {
                 return Err(crate::error::fail(format!(
@@ -593,162 +587,39 @@ pub(crate) mod database {
         )))
     }
 
-    /// The key that `terms` names, when they're the digits of an integer key or the text of a
-    /// UUID or ULID key.
-    /// A full-text search of `columns` for one word. PostgreSQL's `plainto_tsquery` matches the
-    /// word as it is, and MySQL and MariaDB require it with `+` in boolean mode. The word is
-    /// quoted there, so a `-` or `*` in it isn't an operator.
-    fn required(driver: Driver, columns: Vec<crate::db::Expr>, word: &str) -> db::Search {
+    /// A full-text search of `columns` for one word, which a row must contain. PostgreSQL's
+    /// `plainto_tsquery` matches the word as it is, or, when the text search configuration drops
+    /// it as a stopword, the columns' text. MySQL and MariaDB require it with `+` in boolean mode,
+    /// quoted so that a `-` or `*` in it isn't an operator, or match the columns' text when their
+    /// InnoDB index leaves the word out.
+    fn word_match(driver: Driver, columns: &[Expr], word: &str) -> Option<Condition> {
+        let text = || db::any(columns.iter().map(|column| column.clone().like_text("%", word, "%")));
         match driver {
-            Driver::MySql | Driver::MariaDb => {
-                db::search(columns, format!("+\"{}\"", word.replace('"', " "))).boolean()
+            Driver::Postgres => {
+                // An empty query matches no row, so PostgreSQL decides which words are stopwords...
+                let stopword = db::raw!("numnode(plainto_tsquery('english', {word})) = 0");
+                Some(db::any([
+                    Condition::from(db::search(columns.to_vec(), word)),
+                    db::all([Condition::from(stopword), text()]),
+                ]))
             }
-            Driver::Postgres | Driver::Sqlite => db::search(columns, word),
+            Driver::MySql | Driver::MariaDb if innodb_indexes(word) => Some(
+                db::search(columns.to_vec(), format!("+\"{}\"", word.replace('"', " ")))
+                    .boolean()
+                    .into(),
+            ),
+            Driver::MySql | Driver::MariaDb => Some(text()),
+            Driver::Sqlite => None,
         }
     }
 
-    /// Whether `driver`'s full-text index holds `word`. PostgreSQL's `english` configuration skips
-    /// its stopwords, and MySQL's and MariaDB's InnoDB indexes skip their default stopwords and
-    /// words shorter than 3 characters, so a full-text search for one of those matches no row.
-    fn indexes_word(driver: Driver, word: &str) -> bool {
+    /// Whether MySQL's and MariaDB's InnoDB full-text index holds `word`. It leaves out its default
+    /// stopwords and words shorter than 3 characters, so a full-text search for one of those
+    /// matches no row.
+    fn innodb_indexes(word: &str) -> bool {
         let word = word.to_lowercase();
-        match driver {
-            Driver::Postgres => !POSTGRES_STOPWORDS.contains(&word.as_str()),
-            Driver::MySql | Driver::MariaDb => word.chars().count() >= 3 && !INNODB_STOPWORDS.contains(&word.as_str()),
-            Driver::Sqlite => false,
-        }
+        word.chars().count() >= 3 && !INNODB_STOPWORDS.contains(&word.as_str())
     }
-
-    /// PostgreSQL's `english` stopwords, from `english.stop`.
-    const POSTGRES_STOPWORDS: [&str; 127] = [
-        "i",
-        "me",
-        "my",
-        "myself",
-        "we",
-        "our",
-        "ours",
-        "ourselves",
-        "you",
-        "your",
-        "yours",
-        "yourself",
-        "yourselves",
-        "he",
-        "him",
-        "his",
-        "himself",
-        "she",
-        "her",
-        "hers",
-        "herself",
-        "it",
-        "its",
-        "itself",
-        "they",
-        "them",
-        "their",
-        "theirs",
-        "themselves",
-        "what",
-        "which",
-        "who",
-        "whom",
-        "this",
-        "that",
-        "these",
-        "those",
-        "am",
-        "is",
-        "are",
-        "was",
-        "were",
-        "be",
-        "been",
-        "being",
-        "have",
-        "has",
-        "had",
-        "having",
-        "do",
-        "does",
-        "did",
-        "doing",
-        "a",
-        "an",
-        "the",
-        "and",
-        "but",
-        "if",
-        "or",
-        "because",
-        "as",
-        "until",
-        "while",
-        "of",
-        "at",
-        "by",
-        "for",
-        "with",
-        "about",
-        "against",
-        "between",
-        "into",
-        "through",
-        "during",
-        "before",
-        "after",
-        "above",
-        "below",
-        "to",
-        "from",
-        "up",
-        "down",
-        "in",
-        "out",
-        "on",
-        "off",
-        "over",
-        "under",
-        "again",
-        "further",
-        "then",
-        "once",
-        "here",
-        "there",
-        "when",
-        "where",
-        "why",
-        "how",
-        "all",
-        "any",
-        "both",
-        "each",
-        "few",
-        "more",
-        "most",
-        "other",
-        "some",
-        "such",
-        "no",
-        "nor",
-        "not",
-        "only",
-        "own",
-        "same",
-        "so",
-        "than",
-        "too",
-        "very",
-        "s",
-        "t",
-        "can",
-        "will",
-        "just",
-        "don",
-        "should",
-        "now",
-    ];
 
     /// InnoDB's default full-text stopwords, from `INFORMATION_SCHEMA.INNODB_FT_DEFAULT_STOPWORD`.
     const INNODB_STOPWORDS: [&str; 35] = [
@@ -757,6 +628,8 @@ pub(crate) mod database {
         "with", "und", "www",
     ];
 
+    /// The key that `terms` names, when they're the digits of an integer key or the text of a
+    /// UUID or ULID key.
     fn parse_key<M: Searchable>(terms: &str, kind: Kind) -> Option<M::Key> {
         let value = match kind {
             Kind::Integer if !terms.is_empty() && terms.bytes().all(|byte| byte.is_ascii_digit()) => {
