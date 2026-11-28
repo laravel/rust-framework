@@ -213,8 +213,9 @@ async fn authorize_presence(Params(room): Params<Room>, request: Request) -> lar
     if room.account != identity.account || room.room != 73 || request.session()?.get::<u64>("account") != Some(19) {
         return Ok(None);
     }
-    assert_eq!(request.input("user_id"), Some(&json!("forged-admin")));
-    assert_eq!(request.input("extra"), Some(&json!({"nested": [9, 2]})));
+    let body: serde_json::Map<String, serde_json::Value> = request.parse()?;
+    assert_eq!(body["user_id"], json!("forged-admin"));
+    assert_eq!(body["extra"], json!({"nested": [9, 2]}));
     request.session()?.put("authorized_room", room.room);
 
     Ok(Some(Member::new(

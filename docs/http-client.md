@@ -178,14 +178,19 @@ Attachment::from_path("storage/app/exports/1234.tmp")
 You can also forward an incoming `UploadedFile` directly from a handler:
 
 ```rust
-use laravel::http::client;
+use laravel::http::{UploadedFile, client};
 use laravel::prelude::*;
 
-pub async fn store(request: Request) -> laravel::Result<Redirect> {
-    let photo = request.file("photo").or_abort(422)?;
+#[laravel::input]
+#[validate(authenticated)]
+pub struct StorePhoto {
+    #[validate(required, image)]
+    photo: UploadedFile,
+}
 
+pub async fn store(Valid(form): Valid<StorePhoto>) -> laravel::Result<Redirect> {
     client::post("https://storage.example.com/photos")
-        .attach("photo", photo)
+        .attach("photo", &form.photo)
         .await?;
 
     Ok(Redirect::back())

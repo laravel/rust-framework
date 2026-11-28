@@ -68,7 +68,7 @@ fn every(
     failure: Message,
     valid: impl Fn(&UploadedFile) -> bool,
 ) -> crate::Result<Option<Message>> {
-    let files = field.request(rule)?.files(field.name);
+    let files = field.request(rule)?.uploads().list(field.name);
     let passes = !files.is_empty() && files.into_iter().all(valid);
 
     Ok((!passes).then_some(failure))

@@ -680,9 +680,14 @@ Query failures return standard `laravel::Error` values, so propagating them with
 use laravel::db;
 use laravel::prelude::*;
 
-pub async fn subscribe(request: Request) -> laravel::Result<Redirect> {
-    let email = request.string("email").or_abort(422)?;
+#[laravel::input]
+#[validate(anyone)]
+pub struct Subscribe {
+    #[validate(required, email)]
+    email: String,
+}
 
+pub async fn subscribe(Valid(Subscribe { email }): Valid<Subscribe>) -> laravel::Result<Redirect> {
     match db::query!("INSERT INTO subscribers (email) VALUES ({email})").insert().await {
         Ok(_) => {}
         Err(error) if db::is_unique_violation(&error) => {

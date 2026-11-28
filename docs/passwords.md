@@ -114,14 +114,20 @@ pub struct ResetPassword {
     password: Password,
 }
 
+#[derive(Deserialize)]
+pub struct ResetLink {
+    #[serde(default)]
+    email: String,
+}
+
 #[laravel::auth::page(reset_password)]
 pub async fn show_reset_password(
     Params(token): Params<String>,
     request: Request,
-) -> Page {
-    let email = request.query("email").unwrap_or_default();
+) -> laravel::Result<Page> {
+    let ResetLink { email } = request.query()?;
 
-    inertia::render("auth/ResetPassword", props! { "token" => token, "email" => email })
+    Ok(inertia::render("auth/ResetPassword", props! { "token" => token, "email" => email }))
 }
 
 pub async fn reset_password(
@@ -176,7 +182,7 @@ pub async fn show_reset_password(
     Params(token): Params<String>,
     request: Request,
 ) -> laravel::Result<Page> {
-    let email = request.query("email").unwrap_or_default();
+    let ResetLink { email } = request.query()?;
 
     if passwords.validate(&email, &token).await?.is_none() {
         return Ok(inertia::render("auth/ResetLinkExpired", props! {}));

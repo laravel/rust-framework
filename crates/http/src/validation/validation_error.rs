@@ -26,7 +26,7 @@ use super::InvalidInput;
 ///         Err(ValidationError::Invalid(errors)) => {
 ///             return Ok(Response::new((
 ///                 StatusCode::UNPROCESSABLE_ENTITY,
-///                 view("users.create", data! { name => request.string("name") })
+///                 view("users.create", data! { title => "Create a user" })
 ///                     .with_errors(&errors),
 ///             )));
 ///         }

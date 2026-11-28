@@ -154,12 +154,11 @@ impl Attachment {
     /// the file's bytes, not from the type the browser reported.
     ///
     /// ```no_run
-    /// use laravel::OrAbort;
-    /// use laravel::http::Request;
+    /// use laravel::http::UploadedFile;
     /// use laravel::mail::Attachment;
     ///
-    /// # async fn example(request: Request) -> laravel::Result<()> {
-    /// let screenshot = Attachment::from_upload(request.file("screenshot").or_abort(422)?).await?;
+    /// # async fn example(upload: &UploadedFile) -> laravel::Result<()> {
+    /// let screenshot = Attachment::from_upload(upload).await?;
     /// # Ok(()) }
     /// ```
     ///

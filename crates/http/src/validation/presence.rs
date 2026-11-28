@@ -23,7 +23,7 @@ impl<'a> Submitted<'a> {
     fn other(field: &Field<'a>, name: &str) -> Self {
         if field
             .request
-            .is_some_and(|request| request.has_file(&field.qualify(name)))
+            .is_some_and(|request| !request.uploads().list(&field.qualify(name)).is_empty())
         {
             Self::File
         } else {

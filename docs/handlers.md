@@ -140,7 +140,7 @@ pub async fn update(
 }
 ```
 
-A handler may also take any Axum extractor. However, prefer the arguments above to Axum's `Query` and `Form` extractors. When the input is invalid, `Query` and `Form` respond with plain text and skip your application's [error handling](errors.md), so the user never sees their errors. To read query string or form input, take `Valid<T>`, or take `Request` and call `request.parse()` or `request.get(..)`. Then a form gets its errors back after a redirect, and a JSON client gets them as JSON.
+A handler may also take any Axum extractor. However, prefer the arguments above to Axum's `Query` and `Form` extractors. When the input is invalid, `Query` and `Form` respond with plain text and skip your application's [error handling](errors.md), so the user never sees their errors. To read query string or form input, take `Valid<T>`, or take `Request` and call `request.parse()` or `request.query()`. Then a form gets its errors back after a redirect, and a JSON client gets them as JSON.
 
 <a name="when-a-function-cant-handle-requests"></a>
 ### When a function can't handle requests

@@ -3,8 +3,13 @@
 //! ```
 //! use laravel::prelude::*;
 //!
+//! #[derive(serde::Deserialize)]
+//! struct Profile {
+//!     name: Option<String>,
+//! }
+//!
 //! async fn show(request: Request) -> laravel::Result<Redirect> {
-//!     let name = request.string("name").or_abort(422)?;
+//!     let name = request.parse::<Profile>()?.name.or_abort(422)?;
 //!     # let _ = name;
 //!     Ok(Redirect::back())
 //! }

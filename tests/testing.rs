@@ -21,15 +21,34 @@ async fn home() -> &'static str {
     "home"
 }
 
-async fn echo(request: Request) -> String {
-    format!("{} {}", request.method(), request.string("title").unwrap_or_default())
+#[derive(serde::Deserialize)]
+struct Title {
+    #[serde(default)]
+    title: String,
 }
 
-async fn upload(request: Request) -> Json<Value> {
-    Json(json!({
-        "file": request.file("avatar").map(|file| file.client_name().to_owned()),
-        "input": request.all(),
-    }))
+#[derive(serde::Deserialize)]
+struct Name {
+    #[serde(default)]
+    name: String,
+}
+
+async fn echo(request: Request) -> laravel::Result<String> {
+    Ok(format!("{} {}", request.method(), request.parse::<Title>()?.title))
+}
+
+#[derive(serde::Deserialize, laravel::validation::Validate)]
+#[validate(anyone)]
+struct Avatar {
+    avatar: Option<laravel::http::UploadedFile>,
+}
+
+async fn upload(request: Request) -> laravel::Result<Json<Value>> {
+    let avatar = request.validate::<Avatar>().await?.avatar;
+    Ok(Json(json!({
+        "file": avatar.map(|file| file.client_name().to_owned()),
+        "input": request.parse::<serde_json::Map<String, Value>>()?,
+    })))
 }
 
 async fn created(request: Request) -> laravel::Result<String> {
@@ -117,7 +136,7 @@ fn app() -> Application {
                             .with_errors(
                                 InvalidInput::new().with("email", "The email field must be a valid email address."),
                             )
-                            .with_input(request.all())
+                            .with_input(&request)
                     });
                     route.get("/redirect/signed", || async {
                         laravel::Result::<_>::Ok(Redirect::to(laravel::url::signed_route(home, ())?))
@@ -191,7 +210,7 @@ fn app() -> Application {
                             "{} {} {}",
                             request.header("content-type").unwrap_or_default(),
                             request.header("accept").unwrap_or_default(),
-                            request.input("name").and_then(Value::as_str).unwrap_or_default()
+                            request.parse::<Name>().map(|input| input.name).unwrap_or_default()
                         )
                     });
                     route.get("/plain/long", || async { format!("a{}", "é".repeat(2000)) });

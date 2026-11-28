@@ -59,8 +59,15 @@ const INVALID: &str = "This password reset token is invalid.";
 /// use laravel::auth::Passwords;
 /// use laravel::prelude::*;
 ///
-/// async fn send_reset_link(passwords: Passwords<User>, request: Request) -> laravel::Result<Redirect> {
-///     passwords.send_reset_link(&request.string("email").unwrap_or_default()).await?;
+/// #[laravel::input]
+/// #[validate(anyone)]
+/// struct ForgotPassword {
+///     #[validate(required)]
+///     email: String,
+/// }
+///
+/// async fn send_reset_link(passwords: Passwords<User>, Valid(form): Valid<ForgotPassword>) -> laravel::Result<Redirect> {
+///     passwords.send_reset_link(&form.email).await?;
 ///
 ///     Ok(Redirect::back().with("status", "If that email has an account, we've sent it a reset link."))
 /// }

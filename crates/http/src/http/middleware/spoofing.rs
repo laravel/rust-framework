@@ -55,7 +55,10 @@ async fn spoofed(request: &mut Request) -> Result<Option<Method>> {
         request.load_input().await?;
     }
 
-    Ok(request.string("_method").and_then(spoofable))
+    Ok(request
+        .input("_method")
+        .and_then(serde_json::Value::as_str)
+        .and_then(spoofable))
 }
 
 fn is_within_limit(request: &Request) -> bool {

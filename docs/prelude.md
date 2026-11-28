@@ -13,8 +13,13 @@ Most files in your application use the same handful of Laravel types: requests, 
 ```rust
 use laravel::prelude::*;
 
+#[derive(Deserialize)]
+pub struct Rename {
+    name: Option<String>,
+}
+
 pub async fn store(request: Request) -> laravel::Result<Redirect> {
-    let name = request.string("name").or_abort(422)?;
+    let name = request.parse::<Rename>()?.name.or_abort(422)?;
 
     // ...
 

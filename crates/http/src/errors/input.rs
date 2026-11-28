@@ -8,11 +8,25 @@ use crate::http::Redirect;
 use crate::http::input::{PASSWORD_FIELDS, forget};
 
 impl Redirect {
-    /// Flash the form's input as old input, which the next page reads with
+    /// Flash the request's input as old input, which the next page reads with
     /// [`old`](crate::http::Request::old). Laravel leaves out the top-level `password`,
     /// `password_confirmation`, and `current_password` fields, and the fields given to
     /// [`Errors::dont_flash`](super::Errors::dont_flash).
-    pub fn with_input(self, input: &Map<String, Value>) -> Self {
+    ///
+    /// ```no_run
+    /// use laravel::http::{Redirect, Request};
+    ///
+    /// async fn store(request: Request) -> Redirect {
+    ///     // A check of your own fails...
+    ///
+    ///     Redirect::back().with_input(&request)
+    /// }
+    /// ```
+    pub fn with_input(self, request: &crate::http::Request) -> Self {
+        self.with_input_map(request.all())
+    }
+
+    pub(crate) fn with_input_map(self, input: &Map<String, Value>) -> Self {
         let mut input = input.clone();
         for name in PASSWORD_FIELDS {
             input.remove(name);

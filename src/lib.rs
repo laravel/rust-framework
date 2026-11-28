@@ -16,8 +16,13 @@
 //!     "Welcome to Laravel for Rust"
 //! }
 //!
+//! #[derive(serde::Deserialize)]
+//! struct Profile {
+//!     name: Option<String>,
+//! }
+//!
 //! async fn store(request: Request) -> laravel::Result<Redirect> {
-//!     let name = request.string("name").or_abort(422)?;
+//!     let name = request.parse::<Profile>()?.name.or_abort(422)?;
 //!     // ...
 //!     Ok(Redirect::route(home, ()))
 //! }

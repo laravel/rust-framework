@@ -964,9 +964,15 @@ async fn uploads_attach_their_detected_content_type_and_client_name() {
     let app = configure(&root)
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
+                #[derive(serde::Deserialize, laravel::validation::Validate)]
+                #[validate(anyone)]
+                struct Feedback {
+                    #[validate(required)]
+                    screenshot: laravel::http::UploadedFile,
+                }
                 route.post("/feedback", |request: laravel::http::Request| async move {
-                    let upload = request.file("screenshot").expect("the upload");
-                    let screenshot = Attachment::from_upload(upload).await?;
+                    let feedback: Feedback = request.validate().await?;
+                    let screenshot = Attachment::from_upload(&feedback.screenshot).await?;
                     mail::to("support@acme.test")
                         .send(Message::new().text("New feedback").attach(screenshot))
                         .await?;

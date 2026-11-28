@@ -1344,7 +1344,11 @@ async fn requires_api_key(request: Request, next: laravel::http::Next) -> larave
 #[laravel::http::middleware]
 async fn requires_terms(mut request: Request, next: laravel::http::Next) -> laravel::Result<laravel::http::Response> {
     request.load_input().await?;
-    if !request.has("terms") {
+    #[derive(serde::Deserialize)]
+    struct Terms {
+        terms: Option<serde_json::Value>,
+    }
+    if request.parse::<Terms>()?.terms.is_none() {
         laravel::validation::invalid!(terms => "Accept the terms.");
     }
 

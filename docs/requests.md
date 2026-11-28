@@ -9,9 +9,7 @@
 - [Cookies](#cookies)
 - [Input](#input)
     - [Retrieving input](#retrieving-input)
-    - [Determining if input is present](#determining-if-input-is-present)
-    - [Typed input values](#typed-input-values)
-    - [Deserializing input](#deserializing-input)
+    - [Query string input](#query-string-input)
     - [The raw body and JSON](#the-raw-body-and-json)
     - [Old input](#old-input)
 - [Files](#files)
@@ -58,13 +56,13 @@ Your handler only runs when the input fits the struct and passes its rules. Othe
 <a name="accessing-the-request"></a>
 ## Accessing the request
 
-Sometimes a handler needs more than a form's fields, such as a header, a cookie, or input that no struct describes. To get the current request in a handler, take a `Request` argument:
+Sometimes a handler needs more than a form's fields, such as a header, a cookie, or the request's URL. To get the current request in a handler, take a `Request` argument:
 
 ```rust
 use laravel::prelude::*;
 
 pub async fn store(request: Request) -> laravel::Result<Redirect> {
-    let name = request.string("name").or_abort(422)?;
+    let locale = request.header("accept-language").unwrap_or("en");
 
     // Store the user...
 
@@ -229,97 +227,7 @@ To learn more about setting and deleting cookies, check out the cookies guide's 
 <a name="retrieving-input"></a>
 ### Retrieving input
 
-A request's input combines the query string with the fields of a JSON, URL-encoded, or `multipart/form-data` body. So you read input with the same methods, whichever HTTP method or content type the client used. Use `all` to retrieve every field, or `input` to retrieve one:
-
-```rust
-let all = request.all();          // &Map<String, Value>
-let name = request.input("name"); // Option<&Value>
-```
-
-To reach nested input, use "dot" notation. For example, `user.name` reads the `name` field inside a JSON body's `user` object, or a form field named `user[name]`, and `tags.0` reads the first value of a form's `tags[]` fields:
-
-```rust
-let name = request.input("user.name");
-let first_tag = request.input("tags.0");
-```
-
-To read only the query string, ignoring the body, use `query`:
-
-```rust
-let search = request.query("search"); // Option<String>
-```
-
-To retrieve some of the input, use `only` to keep the fields you list, or `except` to drop them. Both return a new map, and both accept "dot" notation, so `only(&["user.name"])` returns the `name` field inside its `user` object:
-
-```rust
-let credentials = request.only(&["email", "password"]);
-let everything_else = request.except(&["password"]);
-let name = request.only(&["user.name"]);
-```
-
-Laravel's default middleware trim whitespace from every input value except passwords, and turn empty strings into `null`. They do this for the query string and the body alike. To learn more about turning either one off or exempting a field, check out the middleware guide's section on [customizing the defaults](middleware.md#customizing-the-defaults).
-
-<a name="determining-if-input-is-present"></a>
-### Determining if input is present
-
-To check whether the client sent a field, use `has`. It returns `true` even when the field's value is empty. To also require a value, use `filled`, which returns `false` for a field that's `null`, blank, or an empty list:
-
-```rust
-if request.has("name") {
-    // ...
-}
-
-if request.filled("name") {
-    // ...
-}
-```
-
-To check whether the client sent any of several fields, use `has_any`. To check whether a field is absent, use `missing`:
-
-```rust
-if request.has_any(&["name", "email"]) {
-    // ...
-}
-
-if request.missing("name") {
-    // ...
-}
-```
-
-<a name="typed-input-values"></a>
-### Typed input values
-
-Input values are JSON values, and a form sends every value as text, such as `"42"` for a number. These methods retrieve a value as the type you want, and parse text from forms and the query string:
-
-```rust
-let name = request.string("name");            // Option<&str>
-let age = request.integer("age");             // Option<i64>
-let subscribe = request.boolean("subscribe"); // bool
-```
-
-The `boolean` method is especially useful for checkboxes. A checked checkbox usually sends a value such as `"on"`, and an unchecked checkbox sends nothing at all. So `boolean` returns `true` for `true`, `1`, `"1"`, `"true"`, `"on"`, and `"yes"`, and `false` for any other value, including a missing field.
-
-For any other type, such as a date, an enum, a float, or a list, use `get`. Like the methods above, it parses numbers and booleans from text, and it returns `None` when the field is missing. If the value doesn't fit the type, `get` fails with a `422` error that names the field:
-
-```rust
-use laravel::time::civil::Date;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Status {
-    Active,
-    Archived,
-}
-
-let status: Option<Status> = request.get("status")?;
-let max_price: f64 = request.get("max_price")?.unwrap_or(100.0);
-let since: Option<Date> = request.get("since")?;
-```
-
-<a name="deserializing-input"></a>
-### Deserializing input
-
-When a handler needs several fields but no validation rules, you may deserialize the input into a type of your own with `parse`. Unlike `Valid<T>`, `parse` only decodes the input into your type, without checking any rules:
+A request's input combines the query string with the fields of a JSON, URL-encoded, or `multipart/form-data` body. You read input by describing the fields you expect as a type of your own. Your handler then sees exactly the fields that type describes, and nothing it didn't ask for. When the input also needs rules, such as a maximum length, use [`Valid<T>`](#typed-validated-input). When it doesn't, such as for a few optional filters, deserialize the input with `parse`:
 
 ```rust
 use laravel::prelude::*;
@@ -341,11 +249,48 @@ pub async fn store(request: Request) -> laravel::Result<Redirect> {
 }
 ```
 
-`parse` reads form text as whatever type the field asks for. For example, `age=42` becomes a `u32`, and a checked checkbox's `on` becomes `true`. Nested form fields deserialize into nested structs and lists, so `address[city]` fills the `city` field of an `address` struct, and `items[0][sku]` fills the `sku` of the first item in an `items` list.
+`parse` reads form text as whatever type the field asks for. For example, `age=42` becomes a `u32`. A checked checkbox usually sends a value such as `"on"`, and an unchecked checkbox sends nothing at all, so give a checkbox's `bool` field `#[serde(default)]`, and `on` becomes `true`. A field the client may leave out is an `Option`, which is `None` when the field is missing or `null`.
 
-If the input doesn't fit your type, `parse` fails with an [`InvalidInput`](errors.md#invalid-input) error, which names every wrong field with a message such as "The email field is required." Laravel responds to this error as it does to failed validation: it redirects a browser back to the form, and gives other clients a `422` response.
+Nested form fields deserialize into nested structs and lists, as JSON objects and arrays do. So `address[city]` fills the `city` field of an `address` struct, and `items[0][sku]` fills the `sku` of the first item in an `items` list.
 
-These are the same English messages Laravel's validation rules use. If you'd like to change a message, or give a field a friendlier name, use `Valid<T>` instead. To learn more, check out the validation guide's section on [custom messages and labels](validation.md#custom-messages-and-labels).
+If the input doesn't fit your type, `parse` fails with an [`InvalidInput`](errors.md#invalid-input) error, which names every wrong field with a message such as "The email field is required." Laravel responds to this error as it does to failed validation: it redirects a browser back to the form, and gives other clients a `422` response. These are the same English messages Laravel's validation rules use. If you'd like to change a message, or give a field a friendlier name, use `Valid<T>` instead. To learn more, check out the validation guide's section on [custom messages and labels](validation.md#custom-messages-and-labels).
+
+Laravel's default middleware trim whitespace from every input value except passwords, and turn empty strings into `null`. They do this for the query string and the body alike. To learn more about turning either one off or exempting a field, check out the middleware guide's section on [customizing the defaults](middleware.md#customizing-the-defaults).
+
+<a name="query-string-input"></a>
+### Query string input
+
+A search or listing page usually reads its filters from the query string, such as `/products?status=archived&max_price=50`. To read the query string alone, ignoring any body the request has, use `query` with a type of your own. It parses text as `parse` does, so a date, an enum, or a number field reads the value as that type:
+
+```rust
+use laravel::prelude::*;
+use laravel::time::civil::Date;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Active,
+    Archived,
+}
+
+#[derive(Deserialize)]
+pub struct ProductFilters {
+    status: Option<Status>,
+    max_price: Option<f64>,
+    since: Option<Date>,
+}
+
+pub async fn index(request: Request) -> laravel::Result<String> {
+    let filters: ProductFilters = request.query()?;
+    let max_price = filters.max_price.unwrap_or(100.0);
+
+    // List the products...
+
+    Ok(format!("Products up to {max_price}"))
+}
+```
+
+If a query parameter doesn't fit its field's type, such as `status=deleted`, `query` fails with a `422` error that names the field.
 
 <a name="the-raw-body-and-json"></a>
 ### The raw body and JSON
@@ -396,7 +341,7 @@ let tags = request.old::<Vec<String>>("tags").unwrap_or_default();
 To flash input yourself, such as after a check of your own fails, redirect back with the request's input:
 
 ```rust
-return Ok(Redirect::back().with_input(request.all()));
+return Ok(Redirect::back().with_input(&request));
 ```
 
 > [!NOTE]
@@ -408,13 +353,23 @@ return Ok(Redirect::back().with_input(request.all()));
 <a name="retrieving-uploaded-files"></a>
 ### Retrieving uploaded files
 
-When a user uploads an avatar or attaches photos to a post, the files arrive in a `multipart/form-data` body. You read the form's other fields as ordinary input. To retrieve an uploaded file, use `file`, which returns an `UploadedFile`:
+When a user uploads an avatar or attaches photos to a post, the files arrive in a `multipart/form-data` body. You receive each file as an `UploadedFile` field of a [validated struct](validation.md#files), next to the form's other fields, with the file's rules on the field:
 
 ```rust
+use laravel::http::UploadedFile;
 use laravel::prelude::*;
 
-pub async fn update(request: Request) -> laravel::Result<Redirect> {
-    if let Some(avatar) = request.file("avatar") {
+#[laravel::input]
+#[validate(authenticated)]
+pub struct UpdateProfile {
+    #[validate(required, max_length = 255)]
+    name: String,
+    #[validate(image, max_kilobytes = 2048)]
+    avatar: Option<UploadedFile>,
+}
+
+pub async fn update(Valid(form): Valid<UpdateProfile>) -> laravel::Result<Redirect> {
+    if let Some(avatar) = form.avatar {
         // ...
     }
 
@@ -422,23 +377,7 @@ pub async fn update(request: Request) -> laravel::Result<Redirect> {
 }
 ```
 
-You may check whether the user uploaded a file with `has_file`. If the user didn't choose a file before submitting the form, `has_file` returns `false`:
-
-```rust
-if request.has_file("avatar") {
-    // ...
-}
-```
-
-File fields use "dot" notation like other input. So a `multiple` file input named `photos[]` gives you `photos.0`, `photos.1`, and so on. To retrieve all of them at once, use `files`:
-
-```rust
-for photo in request.files("photos") {
-    // ...
-}
-```
-
-To check a file's type and size before you use it, declare it as an `UploadedFile` field of a [validated struct](validation.md#files).
+Use `Option<UploadedFile>` for a file the user may leave out. If the user doesn't choose a file before submitting the form, the field is `None`. For a `multiple` file input named `photos[]`, use `Vec<UploadedFile>`, which holds the files in the order the user chose them.
 
 By default, a form with uploads may be up to 16 MB, and may upload at most 20 files. If a route accepts larger files, give it a [`LimitUploads`](middleware.md#body-size) middleware of its own, such as `.middleware(LimitUploads::megabytes(100))`. To allow more files, set the `SERVER_MAX_FILE_UPLOADS` environment variable. A form over either limit gets a `413` response before your handler runs.
 
@@ -462,12 +401,18 @@ Laravel determines `content_type` and `extension` by reading the first few bytes
 Sometimes you'll want to read an uploaded file's contents yourself, such as to import the contacts in a CSV file. For a small file, `bytes` reads the whole file into memory. For example, this handler reads each row of an uploaded CSV:
 
 ```rust
+use laravel::http::UploadedFile;
 use laravel::prelude::*;
 
-pub async fn import(request: Request) -> laravel::Result<Redirect> {
-    let contacts = request.file("contacts").or_abort(422)?;
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ImportContacts {
+    #[validate(required, extensions("csv"), max_kilobytes = 1024)]
+    contacts: UploadedFile,
+}
 
-    let bytes = contacts.bytes().await?;
+pub async fn import(Valid(form): Valid<ImportContacts>) -> laravel::Result<Redirect> {
+    let bytes = form.contacts.bytes().await?;
     let contents = String::from_utf8_lossy(&bytes);
 
     for row in contents.lines() {
@@ -481,7 +426,7 @@ pub async fn import(request: Request) -> laravel::Result<Redirect> {
 For a large file, you may not want to load it all into memory at once. Laravel saves each upload to a temporary file, and `path` returns where that file is, so you may pass it to a library that reads the file itself, such as a CSV parser:
 
 ```rust
-let path = contacts.path(); // &Path
+let path = form.contacts.path(); // &Path
 ```
 
 <a name="keeping-uploaded-files"></a>
@@ -506,10 +451,16 @@ To learn more about storing uploads, such as validating an upload first, check o
 <a name="input-in-middleware"></a>
 ## Input in middleware
 
-[Middleware](middleware.md) receive a `Request` too, and its input already holds the query string. However, the request doesn't read its body until something asks for it, so a middleware won't see the fields of a form or JSON body at first. To read body input in a middleware, load it first with `load_input`. For example, this middleware logs the email address of every login attempt:
+[Middleware](middleware.md) receive a `Request` too, and its input already holds the query string. However, the request doesn't read its body until something asks for it, so a middleware won't see the fields of a form or JSON body at first. To read body input in a middleware, load it first with `load_input`, then read the fields you need as a type, as a handler does with `parse`. For example, this middleware logs the email address of every login attempt:
 
 ```rust
 use laravel::http::{Next, Request, Response, middleware};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct LoginAttempt {
+    email: Option<String>,
+}
 
 #[middleware]
 pub async fn log_login_attempts(
@@ -518,7 +469,8 @@ pub async fn log_login_attempts(
 ) -> laravel::Result<Response> {
     request.load_input().await?;
 
-    tracing::info!(email = request.string("email"), "Login attempt");
+    let attempt: LoginAttempt = request.parse()?;
+    tracing::info!(email = attempt.email, "Login attempt");
 
     Ok(next.run(request).await)
 }

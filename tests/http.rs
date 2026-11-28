@@ -92,18 +92,25 @@ impl Middleware for TagImported {
     }
 }
 
-async fn echo(request: Request) -> Json<serde_json::Value> {
-    Json(json!({
-        "name": request.string("name"),
-        "tags": request.input("tags"),
-        "admin": request.boolean("admin"),
-        "has_email_or_name": request.has_any(&["email", "name"]),
-        "has_email_or_phone": request.has_any(&["email", "phone"]),
-        "missing_email": request.missing("email"),
-        "missing_name": request.missing("name"),
+#[derive(serde::Deserialize)]
+struct EchoInput {
+    name: Option<String>,
+    tags: Option<Vec<String>>,
+    #[serde(default)]
+    admin: bool,
+    email: Option<String>,
+}
+
+async fn echo(request: Request) -> laravel::Result<Json<serde_json::Value>> {
+    let input: EchoInput = request.parse()?;
+    Ok(Json(json!({
+        "name": input.name,
+        "tags": input.tags,
+        "admin": input.admin,
+        "has_email": input.email.is_some(),
         "handler": request.current_route().map(|route| route.handler()),
         "is_echo": request.route_is(echo),
-    }))
+    })))
 }
 
 async fn store_user() -> Redirect {
@@ -344,10 +351,7 @@ async fn requests_expose_json_input_and_the_route() {
             "name": "Taylor",
             "tags": ["a", "b"],
             "admin": true,
-            "has_email_or_name": true,
-            "has_email_or_phone": false,
-            "missing_email": true,
-            "missing_name": false,
+            "has_email": false,
             "handler": "integration::http::echo",
             "is_echo": true,
         }));

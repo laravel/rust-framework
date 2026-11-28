@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use sync_wrapper::SyncWrapper;
 
 use super::input::{self, PASSWORD_FIELDS, Transforms};
-use super::upload::{self, Files, UploadedFile};
+use super::upload::{self, Files};
 use crate::config::Config;
 use crate::config::config_of;
 use crate::context::Internals;
@@ -31,12 +31,23 @@ use crate::str::Str;
 /// must be the handler's last argument. Reading the body fails as
 /// [`load_input`](Self::load_input) does, and the error becomes the response.
 ///
-/// ```no_run
-/// async fn store(request: laravel::http::Request) -> laravel::Result<String> {
-///     let name = request.string("name").unwrap_or("stranger");
-///     let subscribe = request.boolean("subscribe");
+/// You read the input as a type, with [`validate`](Self::validate), [`parse`](Self::parse),
+/// [`query`](Self::query), or [`json`](Self::json), so a handler sees only the input the type
+/// describes. Uploaded files arrive as `UploadedFile` fields of a validated type:
 ///
-///     Ok(format!("Hello, {name}! Subscribed: {subscribe}"))
+/// ```no_run
+/// #[derive(serde::Deserialize)]
+/// struct Signup {
+///     name: Option<String>,
+///     #[serde(default)]
+///     subscribe: bool,
+/// }
+///
+/// async fn store(request: laravel::http::Request) -> laravel::Result<String> {
+///     let signup: Signup = request.parse()?;
+///     let name = signup.name.as_deref().unwrap_or("stranger");
+///
+///     Ok(format!("Hello, {name}! Subscribed: {}", signup.subscribe))
 /// }
 /// ```
 ///
@@ -752,148 +763,27 @@ impl Request {
         Ok(value)
     }
 
-    /// A file uploaded with a `multipart/form-data` form, by its input name in dot notation, such
-    /// as `avatar`, `user.avatar` for `user[avatar]`, or `photos.0` for the first file of
-    /// `photos[]`.
-    ///
-    /// Files are read with the body, so they're available before a handler runs, and in middleware
-    /// once the middleware calls [`load_input`](Self::load_input).
-    pub fn file(&self, name: &str) -> Option<&UploadedFile> {
-        self.files.get(name)
-    }
-
-    /// The files uploaded under a name. For a single file input, that's the one file. For a list
-    /// such as `photos[]`, it's every file in the list, in order.
-    pub fn files(&self, name: &str) -> Vec<&UploadedFile> {
-        self.files.list(name)
-    }
-
-    /// Whether a file, or a list of files, was uploaded under a name. A file input that the user
-    /// left empty uploads nothing, so it returns `false`.
-    pub fn has_file(&self, name: &str) -> bool {
-        !self.files.list(name).is_empty()
-    }
-
-    /// Every uploaded file, with its input name in dot notation.
-    pub fn all_files(&self) -> impl Iterator<Item = (&str, &UploadedFile)> {
-        self.files.iter()
-    }
-
     pub(crate) const fn uploads(&self) -> &Files {
         &self.files
     }
 
     /// All input: the query string parameters merged with the body's input.
-    pub fn all(&self) -> &Map<String, Value> {
+    pub(crate) fn all(&self) -> &Map<String, Value> {
         &self.input
     }
 
-    /// An input value by its dot-notation path, such as `input("user.name")`. Form fields such as
-    /// `user[name]` and `tags[]` nest as JSON objects and arrays do, so you read them as
-    /// `user.name` and `tags.0`. Form fields nested more than 64 levels deep are ignored.
-    pub fn input(&self, path: &str) -> Option<&Value> {
+    /// An input value by its dot-notation path.
+    pub(crate) fn input(&self, path: &str) -> Option<&Value> {
         input::get(&self.input, path)
     }
 
-    /// An input value as a string. Returns `None` when the value is missing or isn't a string,
-    /// such as a JSON number.
-    pub fn string(&self, path: &str) -> Option<&str> {
-        self.input(path)?.as_str()
-    }
-
-    /// An input value as an integer, parsing the strings that forms send. Returns `None` when the
-    /// value is missing or isn't a whole number that fits in an `i64`.
-    pub fn integer(&self, path: &str) -> Option<i64> {
-        match self.input(path)? {
-            Value::Number(number) => number.as_i64(),
-            Value::String(string) => string.trim().parse().ok(),
-            _ => None,
-        }
-    }
-
-    /// An input value as a boolean. The values `true`, `1`, `"1"`, `"true"`, `"on"`, and `"yes"`
-    /// are true. Everything else, including missing input, is false.
-    pub fn boolean(&self, path: &str) -> bool {
-        match self.input(path) {
-            Some(Value::Bool(value)) => *value,
-            Some(Value::Number(number)) => number.as_i64() == Some(1),
-            Some(Value::String(string)) => ["1", "true", "on", "yes"]
-                .iter()
-                .any(|truthy| string.eq_ignore_ascii_case(truthy)),
-            _ => false,
-        }
-    }
-
-    /// Whether the input has a value at the path, even an empty one.
-    pub fn has(&self, path: &str) -> bool {
-        self.input(path).is_some()
-    }
-
-    /// Whether the input has a value at any of the paths, even an empty one.
-    pub fn has_any(&self, paths: &[&str]) -> bool {
-        paths.iter().any(|path| self.has(path))
-    }
-
-    /// Whether the input has no value at the path. This is the opposite of [`has`](Self::has).
-    pub fn missing(&self, path: &str) -> bool {
-        !self.has(path)
-    }
-
-    /// Whether the input has a value at the path that isn't `null`, a string of only whitespace,
-    /// or an empty list.
-    pub fn filled(&self, path: &str) -> bool {
-        match self.input(path) {
-            None | Some(Value::Null) => false,
-            Some(Value::String(string)) => !string.trim().is_empty(),
-            Some(Value::Array(items)) => !items.is_empty(),
-            Some(_) => true,
-        }
-    }
-
-    /// Only the input at these dot-notation paths, each at its path, so `only(&["user.name"])`
-    /// returns `{"user": {"name": ..}}`. Paths read the input as [`input`](Self::input) does.
-    pub fn only(&self, paths: &[&str]) -> Map<String, Value> {
-        let mut only = Map::new();
-        for path in paths {
-            let Some(value) = self.input(path) else { continue };
-            let (parents, last) = path
-                .rsplit_once('.')
-                .map_or((None, *path), |(parents, last)| (Some(parents), last));
-            let mut object = &mut only;
-            for segment in parents.into_iter().flat_map(|parents| parents.split('.')) {
-                let child = object.entry(segment).or_insert_with(|| Value::Object(Map::new()));
-                if !child.is_object() {
-                    *child = Value::Object(Map::new());
-                }
-                let Value::Object(child) = child else { unreachable!() };
-                object = child;
-            }
-            object.insert(last.to_owned(), value.clone());
-        }
-        only
-    }
-
-    /// All input except the input at these dot-notation paths, such as `password` or
-    /// `user.role`. A top-level key spelled with dots, such as a form field named `user.role`, is
-    /// left out too.
-    pub fn except(&self, paths: &[&str]) -> Map<String, Value> {
-        let mut input = Map::clone(&self.input);
-        for path in paths {
-            input.remove(*path);
-            input::forget(&mut input, path);
-        }
-        input
-    }
-
-    /// A query string parameter by its dot-notation path, ignoring the body's input. Returns
-    /// `None` when the parameter is missing or isn't a single value, such as `tags[]`. Input
-    /// middleware such as `TrimStrings` apply here as they do to [`input`](Self::input).
-    pub fn query(&self, key: &str) -> Option<String> {
-        let mut query = input::parse_form(self.uri().query()?);
+    /// The query string's parameters alone, with the request's input transforms applied.
+    pub(crate) fn query_input(&self) -> Map<String, Value> {
+        let mut query = self.uri().query().map(input::parse_form).unwrap_or_default();
         if let Some(transforms) = Transforms::of(&self.parts.extensions) {
             transforms.apply(&mut query);
         }
-        input::get(&query, key).and_then(Value::as_str).map(str::to_owned)
+        query
     }
 }
 
@@ -1062,44 +952,6 @@ mod tests {
         assert_eq!(origin(&headers, &Uri::from_static("/")), "http://localhost");
     }
 
-    async fn json_request() -> Request {
-        let request = http::Request::post("/users?page=2")
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"name":"Taylor","admin":true,"age":"40"}"#))
-            .unwrap();
-
-        Request::from_request(request, &()).await.unwrap()
-    }
-
-    #[tokio::test]
-    async fn input_merges_the_query_and_reads_values_as_types() {
-        let request = json_request().await;
-
-        assert_eq!(request.string("page"), Some("2"));
-        assert_eq!(request.integer("age"), Some(40));
-        assert!(request.boolean("admin"));
-        assert!(!request.boolean("missing"));
-        assert_eq!(request.query("name"), None);
-    }
-
-    #[tokio::test]
-    async fn only_and_except_read_dot_paths_as_input_does() {
-        let request = http::Request::post("/?user.role=admin")
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"user":{"role":"member","name":"Taylor"},"team":"a"}"#))
-            .unwrap();
-        let request = Request::from_request(request, &()).await.unwrap();
-
-        assert_eq!(
-            Value::Object(request.only(&["user.role", "team", "missing.path"])),
-            serde_json::json!({ "user": { "role": "member" }, "team": "a" })
-        );
-        assert_eq!(
-            Value::Object(request.except(&["user.role", "team"])),
-            serde_json::json!({ "user": { "name": "Taylor" } })
-        );
-    }
-
     #[tokio::test]
     async fn unreadable_bodies_are_bad_requests() {
         let stream = futures_util::stream::iter([Err::<bytes::Bytes, _>(std::io::Error::other("connection reset"))]);
@@ -1131,10 +983,10 @@ mod tests {
     async fn transforms_apply_to_input_read_now_and_later() {
         let mut request = request_with_body();
         request.transform_input(exclaim);
-        assert_eq!(request.string("name"), Some("Taylor!"));
+        assert_eq!(request.input("name"), Some(&Value::from("Taylor!")));
 
         request.load_input().await.unwrap();
-        assert_eq!(request.string("bio"), Some("Hi!"));
+        assert_eq!(request.input("bio"), Some(&Value::from("Hi!")));
     }
 
     #[tokio::test]
@@ -1145,8 +997,8 @@ mod tests {
         let mut request = Request::from_http(Request::from_http(request.into_http()).into_http());
         request.load_input().await.unwrap();
 
-        assert_eq!(request.string("name"), Some("Taylor!"));
-        assert_eq!(request.string("bio"), Some("Hi!"));
+        assert_eq!(request.input("name"), Some(&Value::from("Taylor!")));
+        assert_eq!(request.input("bio"), Some(&Value::from("Hi!")));
     }
 
     #[tokio::test]

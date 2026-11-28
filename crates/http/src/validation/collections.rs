@@ -105,7 +105,7 @@ fn item_count(field: &Field<'_>) -> Option<usize> {
         Some(Value::Array(items)) => Some(items.len()),
         Some(Value::Object(items)) => Some(items.len()),
         _ => {
-            let files = field.request?.files(field.name).len();
+            let files = field.request?.uploads().list(field.name).len();
             (files > 0).then_some(files)
         }
     }

@@ -10,43 +10,6 @@ use crate::http::Request;
 use crate::http::upload::Files;
 
 impl Request {
-    /// Returns one input value, deserialized into a type such as a date, an enum, a float, or a
-    /// list. Returns `None` when the input is missing, `null`, or an empty string.
-    ///
-    /// ```no_run
-    /// # async fn search(request: laravel::http::Request) -> laravel::Result<()> {
-    /// #[derive(serde::Deserialize)]
-    /// #[serde(rename_all = "snake_case")]
-    /// enum Status { Active, Archived }
-    ///
-    /// let status: Option<Status> = request.get("status")?;
-    /// let max_price: f64 = request.get("max_price")?.unwrap_or(100.0);
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// Forms and query strings send every value as text, so numbers and booleans are parsed from
-    /// the text. For example, `?max_price=9.99` reads as an `f64`. A number must fit the requested
-    /// type, and a float must be finite.
-    ///
-    /// # Errors
-    ///
-    /// Like [`parse`](Self::parse), returns a `422` error that names the field when the value
-    /// doesn't fit the type.
-    pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<Option<T>> {
-        let Some(value) = self
-            .input(path)
-            .filter(|value| !value.is_null() && value.as_str() != Some(""))
-        else {
-            return Ok(None);
-        };
-
-        let path: Vec<String> = path.split('.').map(str::to_owned).collect();
-        typed::deserialize(value, &path)
-            .map(Some)
-            .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
-    }
-
     /// Returns the JSON body deserialized into a type, whatever its shape: an object, a list such
     /// as a batch of items, or a single value. Request input holds only objects, so a handler
     /// reads a list or a single value with this method.
@@ -201,6 +164,32 @@ impl Request {
     /// about a thousand values, it names only the first missing fields.
     pub fn parse<T: DeserializeOwned>(&self) -> Result<T> {
         typed::deserialize_input(self.all()).map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
+    }
+
+    /// Deserializes the query string alone into a type, ignoring the body, so a body field can't
+    /// stand in for a query parameter. Values are parsed from text as [`parse`](Self::parse)
+    /// parses them, and input middleware such as `TrimStrings` apply.
+    ///
+    /// ```no_run
+    /// # async fn index(request: laravel::http::Request) -> laravel::Result<()> {
+    /// #[derive(serde::Deserialize)]
+    /// struct Search {
+    ///     q: Option<String>,
+    ///     #[serde(default)]
+    ///     page: u32,
+    /// }
+    ///
+    /// let search: Search = request.query()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Like [`parse`](Self::parse), returns a `422` error that names each field that doesn't fit.
+    pub fn query<T: DeserializeOwned>(&self) -> Result<T> {
+        typed::deserialize_input(&self.query_input())
+            .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
     }
 }
 

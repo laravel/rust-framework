@@ -20,58 +20,90 @@ enum Status {
     Archived,
 }
 
-#[test]
-fn input_values_are_read_as_types() {
-    let request = request(
-        "/search?status=archived&max_price=9.99&page=2&exact=true&tags[]=a&tags[]=b&empty=",
-        &[],
-    );
-
-    assert_eq!(request.get::<Status>("status").unwrap(), Some(Status::Archived));
-    assert_eq!(request.get::<f64>("max_price").unwrap(), Some(9.99));
-    assert_eq!(request.get::<u32>("page").unwrap(), Some(2));
-    assert_eq!(request.get::<bool>("exact").unwrap(), Some(true));
-    assert_eq!(
-        request.get::<Vec<String>>("tags").unwrap(),
-        Some(vec!["a".to_owned(), "b".to_owned()])
-    );
-    assert_eq!(request.get::<u32>("empty").unwrap(), None);
-    assert_eq!(request.get::<u32>("missing").unwrap(), None);
-    assert_eq!(request.get::<String>("page").unwrap().as_deref(), Some("2"));
+#[derive(Debug, Deserialize)]
+struct Value<T> {
+    value: T,
 }
 
 #[test]
-fn input_that_doesnt_fit_its_type_is_unprocessable() {
+fn the_query_string_is_read_as_types() {
+    #[derive(Debug, Deserialize)]
+    struct Search {
+        status: Option<Status>,
+        max_price: f64,
+        page: u32,
+        exact: bool,
+        tags: Vec<String>,
+        missing: Option<u32>,
+    }
+    let request = request(
+        "/search?status=archived&max_price=9.99&page=2&exact=true&tags[]=a&tags[]=b",
+        &[],
+    );
+
+    let search: Search = request.query().unwrap();
+
+    assert_eq!(search.status, Some(Status::Archived));
+    assert_eq!(search.max_price, 9.99);
+    assert_eq!(search.page, 2);
+    assert!(search.exact);
+    assert_eq!(search.tags, ["a", "b"]);
+    assert_eq!(search.missing, None);
+}
+
+#[tokio::test]
+async fn the_query_string_ignores_the_body() {
+    #[derive(Debug, Deserialize)]
+    struct Filter {
+        role: Option<String>,
+    }
+    let mut post = Request::from_http(
+        http::Request::post("/users?role=member")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"role":"admin"}"#))
+            .unwrap(),
+    );
+    post.load_input().await.unwrap();
+
+    assert_eq!(post.query::<Filter>().unwrap().role.as_deref(), Some("member"));
+    assert_eq!(request("/users", &[]).query::<Filter>().unwrap().role, None);
+}
+
+#[test]
+fn query_parameters_that_dont_fit_their_type_are_unprocessable() {
+    #[derive(Debug, Deserialize)]
+    #[expect(dead_code, reason = "only deserialized")]
+    struct Search {
+        status: Status,
+        page: u32,
+    }
     let request = request("/search?status=deleted&page=two", &[]);
 
-    let error = request.get::<Status>("status").unwrap_err();
+    let error = request.query::<Search>().unwrap_err();
+
     assert_eq!(error.status(), 422);
-    let error = request.get::<u32>("page").unwrap_err();
-    assert_eq!(error.status(), 422);
-    assert!(
-        format!(
-            "{:?}",
-            error.downcast_ref::<laravel::validation::InvalidInput>().unwrap()
-        )
-        .contains("page"),
-        "the field is named"
-    );
+    let errors = error
+        .downcast_ref::<laravel::validation::InvalidInput>()
+        .unwrap()
+        .errors();
+    assert!(errors.contains_key("status"));
+    assert!(errors.contains_key("page"));
 }
 
 #[test]
 fn unsigned_input_uses_the_types_full_range() {
-    let request = request(&format!("/?id={}", u128::MAX), &[]);
+    let request = request(&format!("/?value={}", u128::MAX), &[]);
 
-    assert_eq!(request.get::<u128>("id").unwrap(), Some(u128::MAX));
-    assert_eq!(request.get::<u64>("id").unwrap_err().status(), 422);
+    assert_eq!(request.query::<Value<u128>>().unwrap().value, u128::MAX);
+    assert_eq!(request.query::<Value<u64>>().unwrap_err().status(), 422);
 }
 
 #[test]
 fn floats_that_overflow_the_requested_type_are_unprocessable() {
-    let request = request("/?price=1e100", &[]);
+    let request = request("/?value=1e100", &[]);
 
-    assert_eq!(request.get::<f32>("price").unwrap_err().status(), 422);
-    assert_eq!(request.get::<f64>("price").unwrap(), Some(1e100));
+    assert_eq!(request.query::<Value<f32>>().unwrap_err().status(), 422);
+    assert_eq!(request.query::<Value<f64>>().unwrap().value, 1e100);
 }
 
 #[test]
@@ -103,39 +135,42 @@ async fn numeric_json_spelling_does_not_change_untagged_input_types() {
         Text(String),
     }
 
-    for (text, expected, retained) in [("12.0", 12.0, "12.0"), ("12.00", 12.0, "12.00"), ("1e0", 1.0, "1e+0")] {
+    async fn json(body: String) -> Request {
         let mut request = Request::from_http(
             http::Request::post("/")
                 .header("content-type", "application/json")
-                .body(Body::from(format!(r#"{{"amount":{text}}}"#)))
+                .body(Body::from(body))
                 .unwrap(),
         );
         request.load_input().await.unwrap();
-        assert_eq!(request.get::<Scalar>("amount").unwrap(), Some(Scalar::Number(expected)));
+        request
+    }
+
+    for (text, expected, retained) in [("12.0", 12.0, "12.0"), ("12.00", 12.0, "12.00"), ("1e0", 1.0, "1e+0")] {
+        let request = json(format!(r#"{{"value":{text}}}"#)).await;
         assert_eq!(
-            request.get::<serde_json::Number>("amount").unwrap().unwrap().as_str(),
+            request.parse::<Value<Scalar>>().unwrap().value,
+            Scalar::Number(expected)
+        );
+        assert_eq!(
+            request.parse::<Value<serde_json::Number>>().unwrap().value.as_str(),
             retained
         );
         assert_eq!(
-            request.get::<serde_json::Value>("amount").unwrap().unwrap().to_string(),
+            request.parse::<Value<serde_json::Value>>().unwrap().value.to_string(),
             retained
         );
     }
 
-    let mut request = Request::from_http(
-        http::Request::post("/")
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"amount":1e400,"exact":12345678901234567890.123456789}"#))
-            .unwrap(),
-    );
-    request.load_input().await.unwrap();
-    assert_eq!(request.get::<Scalar>("amount").unwrap_err().status(), 422);
+    let request = json(r#"{"value":1e400}"#.to_owned()).await;
+    assert_eq!(request.parse::<Value<Scalar>>().unwrap_err().status(), 422);
     assert_eq!(
-        request.get::<serde_json::Number>("amount").unwrap().unwrap().as_str(),
+        request.parse::<Value<serde_json::Number>>().unwrap().value.as_str(),
         "1e+400"
     );
+    let request = json(r#"{"value":12345678901234567890.123456789}"#.to_owned()).await;
     assert_eq!(
-        request.get::<serde_json::Value>("exact").unwrap().unwrap().to_string(),
+        request.parse::<Value<serde_json::Value>>().unwrap().value.to_string(),
         "12345678901234567890.123456789"
     );
 }
@@ -280,6 +315,11 @@ mod bodies {
         summary: Option<String>,
     }
 
+    #[derive(Deserialize)]
+    struct Webhook {
+        event: String,
+    }
+
     struct VerifySignature;
 
     impl Middleware for VerifySignature {
@@ -320,7 +360,10 @@ mod bodies {
                             format!(
                                 "{}:{}",
                                 request.content().unwrap().len(),
-                                request.string("event").unwrap_or_default()
+                                request
+                                    .parse::<Webhook>()
+                                    .map(|webhook| webhook.event)
+                                    .unwrap_or_default()
                             )
                         })
                         .middleware(VerifySignature);
@@ -442,7 +485,11 @@ mod bodies {
 async fn greeting(request: &Request) -> String {
     tokio::task::yield_now().await;
 
-    format!("Hello, {}", request.string("name").unwrap_or_default())
+    let name = request
+        .query::<Value<String>>()
+        .map(|name| name.value)
+        .unwrap_or_default();
+    format!("Hello, {name}")
 }
 
 #[tokio::test]
@@ -458,7 +505,7 @@ async fn handlers_can_await_helpers_that_borrow_the_request() {
         })
         .create();
 
-    app.get("/api/greet?name=Taylor").await.assert_see("Hello, Taylor");
+    app.get("/api/greet?value=Taylor").await.assert_see("Hello, Taylor");
 }
 
 #[test]

@@ -19,21 +19,26 @@ use super::request::{BodyKind, is_over_limit};
 use crate::error::{Error, Result};
 use crate::http::client::Attachment;
 
-/// A file uploaded with a `multipart/form-data` form. You get one from
-/// [`Request::file`](crate::http::Request::file), or as a field of a validated struct.
+/// A file uploaded with a `multipart/form-data` form. You get one as a field of a
+/// [validated struct](crate::validation), with the file's validation rules on that field.
 ///
 /// ```no_run
-/// use laravel::http::Request;
+/// use laravel::http::UploadedFile;
+/// use laravel::validation::{Valid, Validate};
 ///
-/// async fn update_avatar(request: Request) -> laravel::Result<String> {
-///     let Some(avatar) = request.file("avatar") else {
-///         return Err(laravel::abort_with(422, "Choose an avatar."));
-///     };
+/// #[derive(serde::Deserialize, Validate)]
+/// #[validate(anyone)]
+/// struct UpdateAvatar {
+///     #[validate(required, max_kilobytes = 2048)]
+///     avatar: UploadedFile,
+/// }
 ///
+/// async fn update_avatar(Valid(form): Valid<UpdateAvatar>) -> String {
+///     let avatar = form.avatar;
 ///     let image = avatar.content_type().is_some_and(|kind| kind.starts_with("image/"));
 ///     let name = avatar.client_name();
 ///
-///     Ok(format!("{name} ({} bytes, an image: {image})", avatar.size()))
+///     format!("{name} ({} bytes, an image: {image})", avatar.size())
 /// }
 /// ```
 ///
@@ -44,9 +49,6 @@ use crate::http::client::Attachment;
 /// Temporary files go in the system's temporary directory, which you may change with the `TMPDIR`
 /// environment variable. Some containers keep that directory in memory, so make sure it has room
 /// for the largest uploads.
-///
-/// A [validated struct](crate::validation) may also hold an `UploadedFile` field, with the file's
-/// validation rules on that field.
 #[derive(Clone)]
 pub struct UploadedFile(Arc<Stored>);
 
@@ -66,12 +68,9 @@ impl UploadedFile {
     /// relative to the disk's root, such as `avatars/7kQ2...x9.png`.
     ///
     /// ```no_run
-    /// use laravel::http::Request;
-    /// use laravel::OrAbort;
+    /// use laravel::http::UploadedFile;
     ///
-    /// async fn update_avatar(request: Request) -> laravel::Result<String> {
-    ///     let avatar = request.file("avatar").or_abort(422)?;
-    ///
+    /// async fn store_avatar(avatar: &UploadedFile) -> laravel::Result<String> {
     ///     avatar.store("avatars").disk("public").await
     /// }
     /// ```
@@ -253,10 +252,6 @@ impl Files {
             })
             .map(|(_, file)| file)
             .collect()
-    }
-
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &UploadedFile)> {
-        self.0.iter().map(|(name, file)| (name.as_str(), file))
     }
 
     /// `input` with an entry at each step of every file's path that the text input leaves out,
@@ -630,12 +625,9 @@ impl Peeking {
 /// client also sends the content type detected from them.
 ///
 /// ```no_run
-/// use laravel::OrAbort;
-/// use laravel::http::{Request, client};
+/// use laravel::http::{UploadedFile, client};
 ///
-/// async fn store(request: Request) -> laravel::Result<&'static str> {
-///     let photo = request.file("photo").or_abort(422)?;
-///
+/// async fn forward(photo: &UploadedFile) -> laravel::Result<&'static str> {
 ///     client::post("https://example.com/photos")
 ///         .attach("photo", photo)
 ///         .ensure_successful()

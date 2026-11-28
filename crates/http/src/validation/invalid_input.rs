@@ -171,7 +171,7 @@ pub(crate) fn render(error: &Error, request: &Request, status: StatusCode) -> Op
 
     let input = crate::context::Context::current().and_then(|context| context.request()?.form_input());
     let input = input.as_deref().unwrap_or_else(|| request.all());
-    let redirect = Redirect::back().with_errors(invalid).with_input(input);
+    let redirect = Redirect::back().with_errors(invalid).with_input_map(input);
     Some(crate::http::IntoResponse::into_response(redirect).into_http())
 }
 

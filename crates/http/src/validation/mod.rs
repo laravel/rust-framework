@@ -375,7 +375,8 @@ impl<'a> Field<'a> {
 
     /// Whether the request has a file under this field's name, which counts as a value.
     fn has_file(&self) -> bool {
-        self.request.is_some_and(|request| request.has_file(self.name))
+        self.request
+            .is_some_and(|request| !request.uploads().list(self.name).is_empty())
     }
 
     /// The request being validated, for rules that read the logged-in user or the route.

@@ -79,7 +79,7 @@ async fn cookie_then_fail() -> laravel::Result<Response> {
 }
 
 async fn echo(request: Request) -> Json<serde_json::Value> {
-    Json(serde_json::Value::Object(request.all().clone()))
+    Json(serde_json::Value::Object(request.parse().unwrap_or_default()))
 }
 
 fn routes(route: &mut Router) {
@@ -131,7 +131,11 @@ fn routes(route: &mut Router) {
         Ok::<_, laravel::Error>("valid")
     });
     route.get("/query", |request: Request| async move {
-        Json(json!({ "name": request.query("name") }))
+        #[derive(serde::Deserialize, serde::Serialize)]
+        struct Query {
+            name: Option<String>,
+        }
+        request.query::<Query>().map(Json)
     });
     route.get("/token", |request: Request| async move {
         Ok::<_, laravel::Error>(request.session()?.token())
@@ -1248,7 +1252,12 @@ fn cookie_session_app(env: laravel::config::app::Environment) -> (Application, A
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
                 route.post("/notes", |session: Session, request: Request| async move {
-                    let length: usize = request.query("length").unwrap_or_default().parse().unwrap_or_default();
+                    #[derive(serde::Deserialize)]
+                    struct Length {
+                        #[serde(default)]
+                        length: usize,
+                    }
+                    let length = request.query::<Length>().map_or(0, |query| query.length);
                     session.flash("_old_input", json!({ "body": "x".repeat(length) }));
                     "saved"
                 });

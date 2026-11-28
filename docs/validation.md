@@ -488,7 +488,7 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
     let form = match request.validate::<StorePost>().await {
         Ok(form) => form,
         Err(ValidationError::Invalid(errors)) => {
-            return Ok(view("posts.create", data! { title => request.string("title") })
+            return Ok(view("posts.create", data! {})
                 .with_errors(errors)
                 .fragment("form")
                 .into_response()
