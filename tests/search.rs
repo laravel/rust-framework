@@ -605,12 +605,13 @@ async fn the_database_engine_has_no_index_to_import() {
             .assert_successful()
             .assert_error_output_contains(line);
     }
-    app.command("search:delete-index Posts")
+    // The guide's step after renaming an index runs in every environment, so a deploy script
+    // with it doesn't fail where the `database` engine keeps no indexes.
+    app.command("search:delete-index old_posts")
         .await
-        .assert_failed()
+        .assert_successful()
         .assert_error_output_contains(
-            "no searchable model is called `Posts`, and the `database` engine keeps no indexes; the searchable models \
-             are",
+            "The `database` engine keeps no indexes, so there's no index `old_posts` to delete.",
         );
 }
 

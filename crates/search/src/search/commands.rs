@@ -148,25 +148,6 @@ impl DeleteIndex {
         // An index no model uses any more, such as one left behind by a rename, is deleted by its
         // name.
         let registration = __Registration::named(&self.model);
-        if let Some(engine) = indexless().await? {
-            // A name that's no model's is a typo here too, as on an engine with indexes...
-            let Some(registration) = registration else {
-                return Err(crate::error::fail(format!(
-                    "no searchable model is called `{}`, and the `{engine}` engine keeps no indexes; the searchable \
-                     models are {}",
-                    self.model,
-                    searchable_models()
-                )));
-            };
-            console.info(format!(
-                "The `{engine}` engine keeps no indexes, so there's no index `{}` to delete.",
-                registration.index_of().name
-            ));
-            return Ok(());
-        }
-        let Some(engine) = engine::current().await? else {
-            return Ok(());
-        };
         let name = match registration {
             Some(registration) => registration.index_of().name,
             None => {
@@ -177,6 +158,17 @@ impl DeleteIndex {
                     format!("{prefix}{}", self.model)
                 }
             }
+        };
+        // Any name passes here, so a deploy script that deletes an index after a rename runs
+        // in every environment, and a typo fails on the engines where it would delete something...
+        if let Some(engine) = indexless().await? {
+            console.info(format!(
+                "The `{engine}` engine keeps no indexes, so there's no index `{name}` to delete."
+            ));
+            return Ok(());
+        }
+        let Some(engine) = engine::current().await? else {
+            return Ok(());
         };
         match (engine.delete_index(&name).await?, registration) {
             (true, _) => console.success(format!("Index `{name}` deleted.")),

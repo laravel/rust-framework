@@ -2401,13 +2401,12 @@ async fn the_discard_engine_keeps_and_finds_nothing() {
             .assert_successful()
             .assert_error_output_contains(line);
     }
-    // A name that's no model's fails, as `search:index` and `search:import` do.
+    // An index no model uses, such as one a rename left behind, has nothing to delete either.
     app.command("search:delete-index old_posts")
         .await
-        .assert_failed()
+        .assert_successful()
         .assert_error_output_contains(
-            "no searchable model is called `old_posts`, and the `discard` engine keeps no indexes; the searchable \
-             models are",
+            "The `discard` engine keeps no indexes, so there's no index `old_posts` to delete.",
         );
 }
 
