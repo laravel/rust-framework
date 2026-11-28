@@ -1387,6 +1387,35 @@ async fn the_database_engine_rejects_a_document_field_that_isnt_a_column() {
     .unwrap();
 }
 
+/// `search:delete-index` deletes an index that no model uses by exactly its name, with the
+/// prefix added unless the name starts with it, on each remote engine.
+#[tokio::test]
+async fn deleting_an_index_no_model_uses() {
+    for (engine, route) in [
+        (meilisearch(), "DELETE /indexes/demo_old_posts"),
+        (typesense(), "DELETE /collections/demo_old_posts"),
+        (turbopuffer(), "DELETE /v2/namespaces/demo_old_posts"),
+    ] {
+        let directory = crate::support::TempDir::new("search-delete-index");
+        let search = SearchConfig {
+            engine,
+            prefix: "demo_".into(),
+            ..SearchConfig::default()
+        };
+        let app = app_with(&directory, search).await;
+        let http = app
+            .scope(async || client::fake().with("*", json!({})).prevent_stray_requests())
+            .await;
+        for name in ["old_posts", "demo_old_posts"] {
+            app.command(&format!("search:delete-index {name}"))
+                .await
+                .assert_successful()
+                .assert_error_output_contains("Index `demo_old_posts` deleted.");
+        }
+        assert_eq!(http.sent().iter().map(path).collect::<Vec<_>>(), [route, route]);
+    }
+}
+
 /// The terms come from the reader, so an empty search answers 422 with the error's message, as
 /// invalid input does, rather than a server error.
 #[tokio::test]
@@ -1608,6 +1637,19 @@ mod custom {
             .await
             .assert_failed()
             .assert_error_output_contains("no searchable model is named `demo_`");
+
+        // An index no model uses, such as one a rename left behind, is deleted by its name, which
+        // gets the prefix unless it already has it.
+        for name in ["old_articles", "demo_old_articles"] {
+            app.command(&format!("search:delete-index {name}"))
+                .await
+                .assert_successful()
+                .assert_error_output_contains("Index `demo_old_articles` deleted.");
+        }
+        assert_eq!(
+            *written.lock().unwrap(),
+            ["delete demo_old_articles", "delete demo_old_articles"]
+        );
     }
 
     #[tokio::test]

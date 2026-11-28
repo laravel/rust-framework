@@ -152,10 +152,11 @@ laravel search:index Post
 
 You may pass the index name with or without `SEARCH_PREFIX`. With a prefix of `staging_`, both `laravel search:index staging_posts` and `laravel search:index posts` match `Post`. Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` engine, `search:index` reports that there is no index to create.
 
-To delete a model's index along with all of its documents and settings, run `search:delete-index` before removing `searchable` from the model:
+To delete an index along with all of its documents and settings, such as after renaming an index with `searchable(index = "..")`, run `search:delete-index` with the model's name or the index's name. `SEARCH_PREFIX` is added automatically unless the name already starts with it:
 
 ```shell
 laravel search:delete-index Post
+laravel search:delete-index old_posts
 ```
 
 <a name="making-models-searchable"></a>

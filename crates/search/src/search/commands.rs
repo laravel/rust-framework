@@ -1,5 +1,6 @@
 //! The `search:import`, `search:flush`, `search:index`, and `search:delete-index` commands.
 
+use super::config::Search as Settings;
 use super::engine::{self, SyncedIndex};
 use super::sync::{__Registration, Imported};
 use crate::Result;
@@ -115,12 +116,13 @@ impl SyncIndex {
     }
 }
 
-/// Delete a searchable model's index, with its documents and settings.
+/// Delete a search index, with its documents and settings.
 #[derive(clap::Parser)]
 #[command(name = "search:delete-index")]
 struct DeleteIndex {
-    /// The model's struct name, such as `Post`, or its index's name.
-    #[arg(value_name = "MODEL")]
+    /// A searchable model's struct name, such as `Post`, or any index's name, such as
+    /// `old_posts`, which gets `SEARCH_PREFIX` unless it already starts with it.
+    #[arg(value_name = "NAME")]
     model: String,
 }
 
@@ -134,9 +136,21 @@ impl DeleteIndex {
             ));
             return Ok(());
         };
-        let index = find(&self.model)?.index_of();
-        engine.delete_index(&index.name).await?;
-        console.success(format!("Index `{}` deleted.", index.name));
+        // An index no model uses any more, such as one left behind by a rename, is deleted by its
+        // name.
+        let name = match __Registration::named(&self.model) {
+            Some(registration) => registration.index_of().name,
+            None => {
+                let prefix = Settings::current().prefix;
+                if self.model.starts_with(&prefix) {
+                    self.model
+                } else {
+                    format!("{prefix}{}", self.model)
+                }
+            }
+        };
+        engine.delete_index(&name).await?;
+        console.success(format!("Index `{name}` deleted."));
 
         Ok(())
     }
