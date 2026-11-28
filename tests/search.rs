@@ -334,7 +334,7 @@ async fn a_search_rejects_what_only_sql_can_run(app: Application) -> laravel::Re
         assert_eq!(
             error(Post::search(" \t")).await,
             "`Post::search` needs search terms, and they're empty; handle an empty query before calling `search`, \
-             such as by listing the rows with `Post::query()`"
+             such as by listing the rows with `Post::query()`: Enter something to search for."
         );
         assert_eq!(
             error(Post::search("rust").filter(Post::views.gt(1))).await,

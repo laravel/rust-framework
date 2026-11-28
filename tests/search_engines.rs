@@ -2032,10 +2032,16 @@ async fn an_empty_search_answers_422_with_its_message() {
     let app = app(&directory, EngineConfig::Database).await;
     let response = app.get("/api/articles?q=%20").await;
     response.assert_status(422);
-    assert_eq!(
-        response.json()["message"],
-        "`Article::search` needs search terms, and they're empty; handle an empty query before calling `search`, \
-         such as by listing the rows with `Article::query()`"
+    assert_eq!(response.json()["message"], "Enter something to search for.");
+
+    // The developer's advice stays in the error, for logs and tests.
+    let error = app.scope(async || Article::search(" ").get().await.unwrap_err()).await;
+    assert!(
+        error.to_string().contains(
+            "`Article::search` needs search terms, and they're empty; handle an empty query before calling \
+             `search`, such as by listing the rows with `Article::query()`"
+        ),
+        "{error}"
     );
 }
 
