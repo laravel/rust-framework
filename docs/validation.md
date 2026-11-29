@@ -382,7 +382,7 @@ async fn authorize(request: &Request) -> laravel::Result<bool> {
 You may skip writing `authorize` for the two most common answers:
 
 - `#[validate(anyone)]` lets anyone submit the form, such as a contact form or a login form.
-- `#[validate(authenticated)]` lets any logged-in user submit it, such as a change-password form. A guest gets the same response as from the [`Authenticate`](authentication.md#protecting-routes) middleware: a redirect to the login page, or a `401` for a request that expects JSON.
+- `#[validate(authenticated)]` lets any logged-in user submit it, such as a change-password form. A guest gets the same response as from the [`Authenticate`](authentication.md#redirecting-guests) middleware: a redirect to the login page, or a `401` for a request that expects JSON.
 
 ```rust
 #[laravel::input]

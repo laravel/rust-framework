@@ -365,7 +365,7 @@ Omit empty fields rather than passing empty strings or `None`. In [debug mode](c
 <a name="testing-the-head"></a>
 ## Testing the head
 
-In your [HTTP tests](testing.md), call `assert_head()` on a response to inspect either the `<head>` of an HTML view or the `head` prop of an Inertia page with the same assertions:
+In your [HTTP tests](testing.md#making-requests), call `assert_head()` on a response to inspect either the `<head>` of an HTML view or the `head` prop of an Inertia page with the same assertions:
 
 ```rust
 use laravel::testing::prelude::*;

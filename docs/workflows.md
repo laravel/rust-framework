@@ -650,7 +650,7 @@ let run_id = ChargeOrder { order_id }
 
 Starting the run fails if another active run already owns the token. You may chain `claim` for each token the run will wait on.
 
-If you don't know the token at start time, return a non-2xx status from your webhook handler when `workflow::resume` returns `Resumed::NotFound` so the provider retries once the run is waiting. [Webhook URLs](#resume-urls) do this automatically by responding with `404 Not Found`. In a custom route handler, match on the result:
+If you don't know the token at start time, return a non-2xx status from your webhook handler when `workflow::resume` returns `Resumed::NotFound` so the provider retries once the run is waiting. [Webhook URLs](#webhook-urls) do this automatically by responding with `404 Not Found`. In a custom route handler, match on the result:
 
 ```rust
 use laravel::prelude::*;

@@ -533,7 +533,7 @@ Faker::seed(42);
 <a name="testing-with-factories"></a>
 ## Testing with factories
 
-In tests, use factories to set up your database state, send requests, and verify the result with [`assert_model_exists`, `assert_model_missing`, and the other database assertions](testing.md#testing-the-database):
+In tests, use factories to set up your database state, send requests, and verify the result with [`assert_model_exists`, `assert_model_missing`, and the other database assertions](testing.md#database-assertions):
 
 ```rust
 // tests/posts.rs
