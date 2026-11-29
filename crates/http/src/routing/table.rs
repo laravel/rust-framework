@@ -22,7 +22,7 @@ use super::handler::{HandlerId, RouteHandler};
 use super::model::__Parameter;
 use super::pattern::{Placeholder, Segment, encode_text};
 use super::router::{ANY, Route, ScopedBindings, Target, method_filter};
-use super::url::{Params, encode_segment};
+use super::url::{Params, encode_path, encode_segment};
 use crate::context::Context;
 use crate::error::{Error, Result, abort};
 use crate::head::Head;
@@ -205,7 +205,7 @@ impl RouteTable {
     }
 
     fn record(&mut self, route: &Route, middleware: &MiddlewareConfig) {
-        let group_middleware = middleware_for_group(middleware, route.group).without(&route.excluded);
+        let group_middleware = group_middleware(route, middleware);
         let info = RouteInfo {
             methods: method_names(&route.methods),
             uri: route.uri.clone(),
@@ -267,38 +267,8 @@ impl RouteTable {
     #[doc(hidden)]
     pub fn destination(&self, handler: HandlerId, mut params: Params<'_>, origin: &str) -> Result<Destination> {
         let handler_name = handler.name;
-        let mut destinations: Vec<_> = self
-            .indexes(handler)
-            .map(|index| (&self.routes[index].uri, &self.routes[index].domain))
-            .collect();
-        destinations.sort_unstable();
-        destinations.dedup();
-
-        let (uri, domain) = match destinations.as_slice() {
-            [(uri, domain)] => (*uri, *domain),
-            [] => {
-                return Err(crate::error::fail(format!("`{handler_name}` doesn't handle any route")));
-            }
-            _ => {
-                let routes = destinations
-                    .iter()
-                    .map(|(uri, domain)| match domain {
-                        Some(domain) => format!("{domain}{uri}"),
-                        None => (*uri).clone(),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-
-                return Err(crate::error::fail(format!(
-                    "`{handler_name}` handles more than one route ({routes}): give each its own handler, \
-                         or make the others redirects with `route.redirect(..)`"
-                )));
-            }
-        };
-
-        let route = domain
-            .as_ref()
-            .map_or_else(|| uri.clone(), |domain| format!("{domain}{uri}"));
+        let (uri, domain) = self.only_route(handler)?;
+        let route = format!("{}{uri}", domain.unwrap_or_default());
         let unfilled = |unfilled: Unfilled| {
             let message = match unfilled {
                 Unfilled::Missing(param) => format!("missing parameter `{param}` for `{handler_name}` ({route})"),
@@ -329,6 +299,38 @@ impl RouteTable {
         }
 
         Ok(Destination { origin, path })
+    }
+
+    /// The URI and domain of the routes the handler handles. A URL can name them only when every
+    /// route has the same ones.
+    fn only_route(&self, handler: HandlerId) -> Result<(&str, Option<&str>)> {
+        let mut routes: Vec<_> = self
+            .indexes(handler)
+            .map(|index| (self.routes[index].uri.as_str(), self.routes[index].domain.as_deref()))
+            .collect();
+        routes.sort_unstable();
+        routes.dedup();
+
+        match routes.as_slice() {
+            [route] => Ok(*route),
+            [] => Err(crate::error::fail(format!(
+                "`{}` doesn't handle any route",
+                handler.name
+            ))),
+            _ => {
+                let routes = routes
+                    .iter()
+                    .map(|(uri, domain)| format!("{}{uri}", domain.unwrap_or_default()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+
+                Err(crate::error::fail(format!(
+                    "`{}` handles more than one route ({routes}): give each its own handler, \
+                     or make the others redirects with `route.redirect(..)`",
+                    handler.name
+                )))
+            }
+        }
     }
 }
 
@@ -401,11 +403,11 @@ fn fill<'a>(uri: &'a str, params: &mut Params<'_>) -> std::result::Result<String
         }
         path.push('/');
         path.push_str(&encode_text(&text));
-        if wildcard {
-            path.push_str(&value.split('/').map(encode_segment).collect::<Vec<_>>().join("/"));
+        path.push_str(&if wildcard {
+            encode_path(&value)
         } else {
-            path.push_str(&encode_segment(&value));
-        }
+            encode_segment(&value)
+        });
     }
 
     if path.is_empty() {
@@ -627,12 +629,15 @@ fn compile_host(
     })
 }
 
-fn middleware_for_group(middleware: &MiddlewareConfig, group: Option<Group>) -> MiddlewareGroup {
-    match group {
-        Some(Group::Web) => middleware.web.clone(),
-        Some(Group::Api) => middleware.api.clone(),
-        None => MiddlewareGroup::new(),
-    }
+/// The middleware of the route's group, without the middleware the route opts out of.
+fn group_middleware(route: &Route, middleware: &MiddlewareConfig) -> MiddlewareGroup {
+    let group = match route.group {
+        Some(Group::Web) => &middleware.web,
+        Some(Group::Api) => &middleware.api,
+        None => return MiddlewareGroup::new(),
+    };
+
+    group.without(&route.excluded)
 }
 
 fn compile_paths(
@@ -721,7 +726,7 @@ fn compile_route(route: &Route, middleware: &MiddlewareConfig, serving: &Serving
         location: route.location,
     });
 
-    let group_middleware = middleware_for_group(middleware, route.group).without(&route.excluded);
+    let group_middleware = group_middleware(route, middleware);
     let limits = route.middleware.limits().or(group_middleware.limits());
 
     let handler = route.handler.clone().layer(axum::middleware::from_fn(limits::enforce));
