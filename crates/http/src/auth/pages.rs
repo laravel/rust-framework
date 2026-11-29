@@ -59,6 +59,18 @@ pub struct Page {
     location: &'static str,
 }
 
+impl Page {
+    /// Names the handler, its mark, and where it was marked, to start a startup error.
+    fn describe(self, kind: __PageKind) -> String {
+        format!(
+            "`{}` is marked `{}` at {}",
+            self.handler.name,
+            kind.attribute(),
+            self.location
+        )
+    }
+}
+
 /// The marked pages.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Pages {
@@ -102,19 +114,13 @@ impl Pages {
             let missing = parameters
                 .iter()
                 .find(|name| !uris.iter().all(|uri| uri.contains(&format!("{{{name}}}"))));
+
             if uris.is_empty() {
-                problems.push(format!(
-                    "`{}` is marked `{}` at {}, but no route uses it",
-                    page.handler.name,
-                    kind.attribute(),
-                    page.location
-                ));
+                problems.push(format!("{}, but no route uses it", page.describe(kind)));
             } else if let Some(name) = missing {
                 problems.push(format!(
-                    "`{}` is marked `{}` at {}, so its route needs the `{{{name}}}` parameter, as in `{example}`",
-                    page.handler.name,
-                    kind.attribute(),
-                    page.location,
+                    "{}, so its route needs the `{{{name}}}` parameter, as in `{example}`",
+                    page.describe(kind)
                 ));
             }
         }
@@ -144,13 +150,10 @@ impl Pages {
         ]
         .into_iter()
         .filter_map(|(kind, page)| {
-            let page = page?;
             Some(format!(
-                "`{}` is marked `{}` at {}, but the session guard's users don't verify their email: derive \
-                 `MustVerifyEmail` for the user type",
-                page.handler.name,
-                kind.attribute(),
-                page.location
+                "{}, but the session guard's users don't verify their email: derive `MustVerifyEmail` for the \
+                 user type",
+                page?.describe(kind)
             ))
         })
         .collect()
@@ -161,15 +164,11 @@ impl Pages {
 #[derive(Debug, Default)]
 pub(crate) struct Marks {
     pub(crate) pages: Pages,
-    discovered: HashSet<String>,
+    pub(crate) discovered: HashSet<String>,
     pub(crate) conflicts: Vec<String>,
 }
 
 impl Marks {
-    pub(crate) fn discover(&mut self, crate_name: &str) -> bool {
-        self.discovered.insert(crate_name.to_owned())
-    }
-
     pub(crate) fn mark(&mut self, kind: __PageKind, handler: HandlerId, location: &'static str) {
         match self.pages.slot(kind) {
             Some(page) if page.handler != handler => self.conflicts.push(format!(
@@ -183,15 +182,5 @@ impl Marks {
             Some(_) => {}
             slot @ None => *slot = Some(Page { handler, location }),
         }
-    }
-}
-
-/// Runs the registrations of the pages marked in `crate_name`.
-pub(crate) fn discover(auth: &mut AuthConfig, crate_name: &str) {
-    for page in inventory::iter::<__Page>
-        .into_iter()
-        .filter(|page| page.crate_name == crate_name)
-    {
-        (page.register)(auth);
     }
 }

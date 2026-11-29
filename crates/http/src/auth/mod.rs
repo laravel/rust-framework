@@ -531,11 +531,11 @@ impl AuthConfig {
             );
         }
 
-        self.guard = Some(Arc::new(guard::Definition::<P::User>::new(
-            provider::<P>,
-            P::__id_column(),
-            verification::verified_of::<P::User>(),
-        )));
+        self.guard = Some(Arc::new(guard::Definition::<P::User> {
+            provider: provider::<P>,
+            id_column: P::__id_column(),
+            verified: verification::verified_of::<P::User>(),
+        }));
         self
     }
 
@@ -549,8 +549,13 @@ impl AuthConfig {
     /// });
     /// ```
     pub fn discover(&mut self, crate_name: &str) -> &mut Self {
-        if self.marks.discover(crate_name) {
-            pages::discover(self, crate_name);
+        if self.marks.discovered.insert(crate_name.to_owned()) {
+            for page in inventory::iter::<__Page>
+                .into_iter()
+                .filter(|page| page.crate_name == crate_name)
+            {
+                (page.register)(self);
+            }
         }
         self
     }
@@ -618,13 +623,7 @@ impl Registry {
     ///
     /// Fails when no session guard is registered for `U`.
     pub fn definition<U: Authenticatable>(&self) -> Result<Arc<guard::Definition<U>>> {
-        self.find().ok_or_else(|| {
-            let user = type_name::<U>();
-            crate::error::fail(format!(
-                "no session guard logs in `{user}`: `with_auth` registers the application's one session guard, as in \
-                     `auth.session::<Users>()`, and a `RequestGuard` authenticates other user types"
-            ))
-        })
+        self.find().ok_or_else(no_session_guard::<U>)
     }
 
     fn guard(&self) -> Result<&Arc<dyn ErasedGuard>> {
@@ -672,6 +671,15 @@ impl Identify for Registry {
             self.guard()?.check_password(request, password).await
         })
     }
+}
+
+/// The error for a user type that the session guard doesn't log in.
+fn no_session_guard<U>() -> crate::error::Error {
+    crate::error::fail(format!(
+        "no session guard logs in `{}`: `with_auth` registers the application's one session guard, as in \
+         `auth.session::<Users>()`, and a `RequestGuard` authenticates other user types",
+        type_name::<U>()
+    ))
 }
 
 /// The session guard, without its user type, for the middleware. [`Auth`] downcasts it to its
@@ -734,17 +742,12 @@ pub async fn user_id(request: &Request) -> Result<Option<(serde_json::Value, &'s
     Ok(guard.user_id(request).await?.map(|id| (id, guard.id_column())))
 }
 
-/// The request's user's type and ID, or `None` for a guest. See [`Identify::user_key`].
-pub(crate) async fn request_user_id(request: &Request) -> Result<Option<String>> {
-    crate::http::identity::user_key(request).await
-}
-
 /// Returns `Ok(true)` when the request has a logged-in user, for `#[validate(authenticated)]`. A
 /// guest gets the error that [`Authenticate`] gives one, which renders as a redirect to the login
 /// page or a `401`.
 #[doc(hidden)]
 pub async fn __authenticated(request: &Request) -> Result<bool> {
-    match request_user_id(request).await? {
+    match crate::http::identity::user_key(request).await? {
         Some(_) => Ok(true),
         None => Err(middleware::unauthenticated()),
     }

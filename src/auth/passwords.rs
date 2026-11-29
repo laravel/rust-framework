@@ -153,7 +153,9 @@ impl<U: Authenticatable> Passwords<U> {
         for<'a> &'a U: Into<Address>,
     {
         let page = self.reset_page.ok_or_else(|| {
-            crate::error::fail("reset links need a page to open: mark the reset page's handler `#[laravel::auth::page(reset_password)]`",
+            crate::error::fail(
+                "reset links need a page to open: mark the reset page's handler \
+                 `#[laravel::auth::page(reset_password)]`",
             )
         })?;
 
