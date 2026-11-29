@@ -456,24 +456,6 @@ impl Media {
     }
 }
 
-impl From<&str> for Media {
-    fn from(query: &str) -> Self {
-        Self::Query(query.to_owned())
-    }
-}
-
-impl From<String> for Media {
-    fn from(query: String) -> Self {
-        Self::Query(query)
-    }
-}
-
-impl From<&String> for Media {
-    fn from(query: &String) -> Self {
-        Self::from(query.as_str())
-    }
-}
-
 /// An image's MIME type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageType {
@@ -755,24 +737,6 @@ impl Icon {
     }
 }
 
-impl From<&str> for Icon {
-    fn from(href: &str) -> Self {
-        Self::new(href)
-    }
-}
-
-impl From<String> for Icon {
-    fn from(href: String) -> Self {
-        Self::new(href)
-    }
-}
-
-impl From<&String> for Icon {
-    fn from(href: &String) -> Self {
-        Self::from(href.as_str())
-    }
-}
-
 /// An RSS or Atom feed, for [`Head::feed`](super::Head::feed).
 ///
 /// ```
@@ -940,24 +904,6 @@ impl OgImage {
     }
 }
 
-impl From<&str> for OgImage {
-    fn from(url: &str) -> Self {
-        Self::new(url)
-    }
-}
-
-impl From<String> for OgImage {
-    fn from(url: String) -> Self {
-        Self::new(url)
-    }
-}
-
-impl From<&String> for OgImage {
-    fn from(url: &String) -> Self {
-        Self::from(url.as_str())
-    }
-}
-
 /// An Open Graph video, which renders as `og:video` and its properties. A URL converts into an
 /// `OgVideo`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -990,24 +936,6 @@ impl OgVideo {
     }
 }
 
-impl From<&str> for OgVideo {
-    fn from(url: &str) -> Self {
-        Self::new(url)
-    }
-}
-
-impl From<String> for OgVideo {
-    fn from(url: String) -> Self {
-        Self::new(url)
-    }
-}
-
-impl From<&String> for OgVideo {
-    fn from(url: &String) -> Self {
-        Self::from(url.as_str())
-    }
-}
-
 /// An Open Graph audio file, which renders as `og:audio` and its properties. A URL converts into
 /// an `OgAudio`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1030,24 +958,6 @@ impl OgAudio {
     pub fn mime(mut self, mime: impl Into<String>) -> Self {
         self.0.mime = Some(mime.into());
         self
-    }
-}
-
-impl From<&str> for OgAudio {
-    fn from(url: &str) -> Self {
-        Self::new(url)
-    }
-}
-
-impl From<String> for OgAudio {
-    fn from(url: String) -> Self {
-        Self::new(url)
-    }
-}
-
-impl From<&String> for OgAudio {
-    fn from(url: &String) -> Self {
-        Self::from(url.as_str())
     }
 }
 
@@ -1078,20 +988,34 @@ impl TwitterImage {
     }
 }
 
-impl From<&str> for TwitterImage {
-    fn from(url: &str) -> Self {
-        Self::new(url)
-    }
+/// Converts text, such as a URL, into each value type that's built from text.
+macro_rules! from_text {
+    ($($type:ident => $new:path),* $(,)?) => {$(
+        impl From<&str> for $type {
+            fn from(text: &str) -> Self {
+                $new(text.to_owned())
+            }
+        }
+
+        impl From<String> for $type {
+            fn from(text: String) -> Self {
+                $new(text)
+            }
+        }
+
+        impl From<&String> for $type {
+            fn from(text: &String) -> Self {
+                $new(text.clone())
+            }
+        }
+    )*};
 }
 
-impl From<String> for TwitterImage {
-    fn from(url: String) -> Self {
-        Self::new(url)
-    }
-}
-
-impl From<&String> for TwitterImage {
-    fn from(url: &String) -> Self {
-        Self::from(url.as_str())
-    }
-}
+from_text!(
+    Media => Media::Query,
+    Icon => Icon::new,
+    OgImage => OgImage::new,
+    OgVideo => OgVideo::new,
+    OgAudio => OgAudio::new,
+    TwitterImage => TwitterImage::new,
+);
