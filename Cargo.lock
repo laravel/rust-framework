@@ -2150,6 +2150,8 @@ dependencies = [
 [[package]]
 name = "inertia-laravel-rust"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79d0bee897a16c4a795b0b3cebe96b7f19428e24509a50df7eb102e56742ee23"
 dependencies = [
  "axum",
  "futures-util",
@@ -2169,6 +2171,8 @@ dependencies = [
 [[package]]
 name = "inertia-laravel-rust-macros"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8439b71c57856c8b250f35070b4a6a2fea830ab8acf49cde0edbdc4572525f9e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3100,6 +3104,8 @@ dependencies = [
 [[package]]
 name = "laravel-vite-rust"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21cf0c0f03dd84d3883b0e64e8f1fb5176e36a0b4e67c397235adc5f3a7d4185"
 dependencies = [
  "serde",
  "serde_json",
@@ -4606,7 +4612,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

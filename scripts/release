@@ -3,8 +3,8 @@
 
     scripts/release 0.1.1
 
-Run it after `cargo login`, from a clean checkout inside the omega workspace, so that `../inertia-laravel-rust` and
-`../vite-rust` exist. The versions of those crates that the framework requires must already be on crates.io.
+Run it after `cargo login`, from a clean checkout. The versions of `inertia-laravel-rust` and `laravel-vite-rust`
+that the framework requires must already be on crates.io.
 
 The script sets `[workspace.package] version` in `Cargo.toml` and requires each of the framework's crates at exactly
 that version from the others, because they use each other's internals. It commits the change, if there is one, and

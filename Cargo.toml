@@ -265,12 +265,12 @@ http-body = "1"
 http-body-util = "0.1"
 idna = "1"
 indexmap = { version = "2", features = ["serde"] }
-inertia-laravel-rust = { path = "../inertia-laravel-rust", version = "0.1.0", default-features = false }
+inertia-laravel-rust = { version = "0.1.0", default-features = false }
 infer = "0.19"
 inventory = "0.3"
 ipnet = "2"
 jiff = { version = "1.0.0", features = ["serde", "tzdb-bundle-always"] }
-laravel-vite-rust = { path = "../vite-rust", version = "0.1.0" }
+laravel-vite-rust = "0.1.0"
 libc = "0.2"
 log = "0.4"
 mail-builder = { version = "2", default-features = false }
@@ -326,6 +326,9 @@ zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 
 [profile.dev]
 debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [workspace.lints.rust]
 missing_debug_implementations = "warn"
