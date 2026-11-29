@@ -505,13 +505,6 @@ on_each_database! {
 mod synced {
     use super::*;
 
-    /// The search terms a test route reads from its query string.
-    #[laravel::query]
-    pub(crate) struct SearchTerms {
-        #[default]
-        pub(crate) q: String,
-    }
-
     fn app(connection: ConnectionConfig) -> Application {
         let builder = Application::configure()
             .for_testing(env!("CARGO_MANIFEST_DIR"))

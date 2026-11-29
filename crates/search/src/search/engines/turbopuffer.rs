@@ -101,7 +101,7 @@ impl Engine for Turbopuffer {
             }
             // Turbopuffer refuses to embed an empty string, so a row without text embeds a space.
             if self.native(index).is_some() {
-                let text = joined(index, document);
+                let text = document.text(text_fields(index));
                 row.insert(
                     NATIVE_INPUT.to_owned(),
                     json!(if text.is_empty() { " ".to_owned() } else { text }),
@@ -376,18 +376,6 @@ fn ids(rows: &Json) -> Vec<Json> {
         .flatten()
         .map(|row| row["id"].clone())
         .collect()
-}
-
-/// The text fields of `document`, joined with blank lines, which Turbopuffer embeds.
-fn joined(index: &Index, document: &Document) -> String {
-    text_fields(index)
-        .iter()
-        .filter_map(|field| match document.fields.get(field.name) {
-            Some(Json::String(text)) if !text.trim().is_empty() => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
 }
 
 /// The namespace's schema, from the marks: `id` typed by the key, each other marked field typed by

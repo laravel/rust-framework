@@ -465,18 +465,10 @@ pub(crate) mod database {
             )));
         }
 
-        let driver = base.driver()?;
-        let column = |name: &str| col(format!("{}.{name}", M::META.table));
-        let terms = search.terms.trim();
         let fields: Vec<_> = index
             .fields
             .iter()
             .filter(|field| field.text.is_some() && is_column(field.name))
-            .collect();
-        let full_text: Vec<_> = fields
-            .iter()
-            .filter(|field| field.text == Some(Text::FullText) && driver != Driver::Sqlite)
-            .map(|field| column(field.name))
             .collect();
         if fields.is_empty() {
             return Err(crate::error::fail(format!(
@@ -485,27 +477,30 @@ pub(crate) mod database {
                 M::META.name
             )));
         }
+        // SQLite has no full-text index, so it matches a full-text field as it matches `#[search]`...
+        let indexes_full_text = base.driver()? != Driver::Sqlite;
+        let column = |name: &str| col(format!("{}.{name}", M::META.table));
+        let terms = search.terms.trim();
         // As in Scout, a row matches when one of its text fields holds the whole terms, and blank
         // terms match every row...
         let mut query = base;
+        let mut relevance = None;
         if !terms.is_empty() {
             let mut matches: Vec<Condition> = Vec::new();
-            for field in &fields {
+            let mut full_text = Vec::new();
+            for field in fields {
                 match field.text {
-                    Some(Text::FullText) if driver != Driver::Sqlite => {}
-                    Some(Text::Contains | Text::FullText) => {
-                        matches.push(column(field.name).like_text("%", terms, "%"));
-                    }
+                    Some(Text::FullText) if indexes_full_text => full_text.push(column(field.name)),
                     Some(Text::Prefix) => matches.push(column(field.name).like_text("", terms, "%")),
-                    None => {}
+                    _ => matches.push(column(field.name).like_text("%", terms, "%")),
                 }
             }
             if !full_text.is_empty() {
                 matches.push(db::search(full_text.clone(), terms).into());
+                relevance = Some(db::search(full_text, terms));
             }
             query = query.filter(db::any(matches));
         }
-        let relevance = (!full_text.is_empty() && !terms.is_empty()).then(|| db::search(full_text, terms));
 
         for filter in filters {
             query = query.filter(filter.clone());
@@ -513,7 +508,6 @@ pub(crate) mod database {
         for order in orders {
             query = query.order_by(order.clone());
         }
-        // SQLite has no full-text fields here, so `relevance` is `None` there.
         if orders.is_empty()
             && let Some(relevance) = relevance
         {

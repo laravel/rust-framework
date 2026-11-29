@@ -54,10 +54,11 @@ use crate::pagination::{Paginate, Paginator, SimplePaginator, paginate_with, sim
 ///
 /// A search takes the conditions and orders of a model query, but an engine other than a database
 /// can't run SQL. So a filter compares a field marked `#[search(filterable)]`, or the key, with a value
-/// through `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `is_in`, `is_not_in`, `between`, `is_null`, and
-/// `is_not_null`, joined with `&`, `|`, and `!`. An order names a field marked
-/// `#[search(sortable)]`. Any other filter or order fails when the search runs, on every engine, with
-/// an error that names the mark or the condition to change.
+/// through `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `is_in`, `is_not_in`, `is_null`, or `is_not_null`,
+/// one comparison per [`filter`](Self::filter). An order names a field marked
+/// `#[search(sortable)]`. Any other filter or order, such as one combined with `&`, `|`, or `!`, or a
+/// `between`, fails when the search runs, on every engine, with an error that names the mark or the
+/// condition to change.
 ///
 /// Blank terms match every indexed row that passes the filters, in the order the search asks for.
 ///
@@ -227,10 +228,10 @@ impl<M: Searchable> Query<M> {
     }
 
     /// Keep the results that meet `condition`, a comparison of one field marked
-    /// `#[search(filterable)]`, or the key, with `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `is_in`, or
-    /// `is_not_in`. Each call adds to the earlier conditions with `and`. A `None` adds no
-    /// condition. A condition combined with `&`, `|`, or `!`, or one that only SQL can run, fails
-    /// when the search runs.
+    /// `#[search(filterable)]`, or the key, with `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `is_in`,
+    /// `is_not_in`, `is_null`, or `is_not_null`. Each call adds to the earlier conditions with
+    /// `and`. A `None` adds no condition. A condition combined with `&`, `|`, or `!`, or one that
+    /// only SQL can run, fails when the search runs.
     pub fn filter(mut self, condition: impl IntoCondition) -> Self {
         self.filters.extend(condition.into_condition());
         self

@@ -198,7 +198,6 @@ pub struct __Registration {
     sync_row: fn(Json, Wait) -> BoxFuture<'static, Result<bool>>,
     sync_chunk: fn(Vec<Json>) -> BoxFuture<'static, Result<()>>,
     import: fn(bool) -> BoxFuture<'static, Result<Imported>>,
-    flush: fn() -> BoxFuture<'static, Result<()>>,
     index_of: fn() -> Index,
 }
 
@@ -214,7 +213,6 @@ impl __Registration {
             sync_row: sync_row::<M>,
             sync_chunk: sync_chunk::<M>,
             import: import::<M>,
-            flush: flush::<M>,
             index_of: Index::of::<M>,
         }
     }
@@ -245,11 +243,6 @@ impl __Registration {
     /// Index and embed every row that `indexed` returns, after flushing the index when `fresh`.
     pub(crate) fn import(&self, fresh: bool) -> BoxFuture<'static, Result<Imported>> {
         (self.import)(fresh)
-    }
-
-    /// Remove every document from the index.
-    pub(crate) fn flush(&self) -> BoxFuture<'static, Result<()>> {
-        (self.flush)()
     }
 
     /// The model's index, with the current application's prefix.
@@ -458,7 +451,9 @@ async fn embed_rows<M: Searchable>(
     let mut texts = Vec::new();
     let mut embedded = Vec::new();
     for (position, (model, document)) in models.iter().zip(documents.iter()).enumerate() {
-        let text = model.embedding_input().unwrap_or_else(|| text_of(index, document));
+        let text = model
+            .embedding_input()
+            .unwrap_or_else(|| document.text(index.fields.iter().filter(|field| field.text.is_some())));
         if !text.trim().is_empty() {
             texts.push(text);
             embedded.push(position);
@@ -482,20 +477,6 @@ async fn embed_rows<M: Searchable>(
     }
 
     Ok(())
-}
-
-/// The document's text fields that hold text, joined with blank lines, skipping blank ones.
-fn text_of(index: &Index, document: &Document) -> String {
-    index
-        .fields
-        .iter()
-        .filter(|field| field.text.is_some())
-        .filter_map(|field| match document.get(index.key, field.name) {
-            Some(Json::String(text)) if !text.trim().is_empty() => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
 }
 
 /// Write `vector`, or NULL, to `model`'s embedding column with a query on the model's connection,
@@ -579,15 +560,6 @@ fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Imported>> {
         } else {
             Imported::Embedded { rows, queued }
         })
-    })
-}
-
-fn flush<M: Searchable>() -> BoxFuture<'static, Result<()>> {
-    Box::pin(async move {
-        let Some(target) = engine::current().await? else {
-            return Ok(());
-        };
-        target.flush(&Index::of::<M>()).await
     })
 }
 

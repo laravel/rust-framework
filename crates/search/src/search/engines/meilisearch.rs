@@ -3,7 +3,10 @@
 
 use serde_json::{Map, Value as Json, json};
 
-use super::{found, meaning, merge, missing, needs_embeddings, segment as encode, semantic_ratio, successful, window};
+use super::{
+    found, meaning, merge, missing, needs_embeddings, segment as encode, semantic_ratio, successful, text_fields,
+    window,
+};
 use crate::Result;
 use crate::http::client::{self, PendingRequest};
 use crate::search::config::{MeilisearchEmbedder, MeilisearchEngine as Settings};
@@ -261,9 +264,7 @@ const LARAVEL_EMBEDDER: &str = "laravel";
 /// or OpenAI embedder, named `laravel`, which embeds the text fields in field order, joined with
 /// blank lines.
 fn settings(index: &Index, embedder: Option<&MeilisearchEmbedder>) -> Map<String, Json> {
-    let mut text: Vec<&Field> = index.fields.iter().filter(|field| field.text.is_some()).collect();
-    text.sort_by_key(|field| std::cmp::Reverse(field.weight));
-    let searchable: Vec<&str> = text.iter().map(|field| field.name).collect();
+    let searchable: Vec<&str> = text_fields(index).iter().map(|field| field.name).collect();
     let marked = |role: fn(&Field) -> bool| {
         let mut names = vec![index.key];
         names.extend(

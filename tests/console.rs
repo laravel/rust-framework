@@ -478,6 +478,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "reports",
         "reports:build",
         "reports:cache:refresh",
+        "reverb",
+        "reverb:start",
         "route",
         "route:list",
         "schedule",
@@ -521,6 +523,7 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
             .contains(name)
     });
     expected.retain(|name| cfg!(feature = "search") || !name.starts_with("search"));
+    expected.retain(|name| cfg!(feature = "reverb") || !name.starts_with("reverb"));
 
     for invocation in ["list", "help", "--help", "-h"] {
         let result = app.command(invocation).await;
