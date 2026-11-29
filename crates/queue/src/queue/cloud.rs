@@ -76,12 +76,7 @@ impl Driver for CloudDriver {
             started_at: timestamp(),
         };
         self.events
-            .emit(json!({
-                "_cloud_event": "queue",
-                "timestamp": job.started_at,
-                "type": "started",
-                "queue": job.queue,
-            }))
+            .queue("started", &job.queue, job.started_at.clone(), None)
             .await;
 
         Ok(Some(job))
@@ -94,14 +89,7 @@ impl Driver for CloudDriver {
 
 impl CloudDriver {
     async fn queued(&self, queue: &str) {
-        self.events
-            .emit(json!({
-                "_cloud_event": "queue",
-                "timestamp": timestamp(),
-                "type": "queued",
-                "queue": queue,
-            }))
-            .await;
+        self.events.queue("queued", queue, timestamp(), None).await;
     }
 
     async fn next(&self, agent: &Arc<Agent>, queue: &str) -> Result<Option<AgentJob>> {
@@ -170,15 +158,7 @@ impl CloudJob {
     async fn finished(&self, kind: &str, timestamp: String) {
         let duration = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
-        self.events
-            .emit(json!({
-                "_cloud_event": "queue",
-                "timestamp": timestamp,
-                "type": kind,
-                "queue": self.queue,
-                "duration_ms": duration,
-            }))
-            .await;
+        self.events.queue(kind, &self.queue, timestamp, Some(duration)).await;
     }
 }
 
@@ -288,6 +268,12 @@ fn unreachable(message: impl Into<String>) -> Error {
     Error::new(500, AgentUnreachable(message.into()))
 }
 
+fn socket_unreachable(error: &reqwest::Error) -> Error {
+    unreachable(format!(
+        "the Laravel Cloud agent runtime socket is unreachable: {error}"
+    ))
+}
+
 struct Agent {
     client: reqwest::Client,
 }
@@ -332,11 +318,7 @@ impl Agent {
                 _ => break sent,
             }
         };
-        let response = response.map_err(|error| {
-            unreachable(format!(
-                "the Laravel Cloud agent runtime socket is unreachable: {error}"
-            ))
-        })?;
+        let response = response.map_err(|error| socket_unreachable(&error))?;
         let status = response.status();
         if status == reqwest::StatusCode::NO_CONTENT {
             return Ok(None);
@@ -348,11 +330,7 @@ impl Agent {
             )));
         }
 
-        let body = response.bytes().await.map_err(|error| {
-            unreachable(format!(
-                "the Laravel Cloud agent runtime socket is unreachable: {error}"
-            ))
-        })?;
+        let body = response.bytes().await.map_err(|error| socket_unreachable(&error))?;
         let message = match serde_json::from_slice::<Value>(&body) {
             Ok(message @ Value::Object(_)) => message,
             _ => {
@@ -414,13 +392,7 @@ impl Agent {
                     attempt += 1;
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                sent => {
-                    break sent.map_err(|error| {
-                        unreachable(format!(
-                            "the Laravel Cloud agent runtime socket is unreachable: {error}"
-                        ))
-                    })?;
-                }
+                sent => break sent.map_err(|error| socket_unreachable(&error))?,
             }
         };
 
@@ -458,6 +430,20 @@ impl Events {
             address: address.to_owned(),
             socket: tokio::sync::Mutex::new(None),
         }
+    }
+
+    async fn queue(&self, kind: &str, queue: &str, timestamp: String, duration_ms: Option<u64>) {
+        let mut event = json!({
+            "_cloud_event": "queue",
+            "timestamp": timestamp,
+            "type": kind,
+            "queue": queue,
+        });
+        if let Some(duration_ms) = duration_ms {
+            event["duration_ms"] = duration_ms.into();
+        }
+
+        self.emit(event).await;
     }
 
     async fn emit(&self, event: Value) {

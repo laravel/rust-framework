@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::Instrument;
 
@@ -73,25 +74,7 @@ impl Work {
         } else {
             self.queue.clone()
         };
-        // Tests run the worker with a captured console, and run ticks themselves...
-        if !console.is_captured() {
-            let context = Context::expect("queue:work");
-            crate::task::ticks::start(
-                &context,
-                crate::foundation::Host::Worker {
-                    connection: connection.clone(),
-                    queues: queues.clone(),
-                },
-            );
-        }
-        console.info(format!(
-            "Processing jobs from {}. Press Ctrl+C to stop.",
-            queues
-                .iter()
-                .map(|queue| format!("`{connection}:{queue}`"))
-                .collect::<Vec<_>>()
-                .join(", "),
-        ));
+        announce(&connection, &queues, console);
 
         let deadline = self
             .max_time
@@ -149,9 +132,7 @@ impl Work {
                     (!self.stop_when_empty).then_some(sleep)
                 }
                 Err(error) if self.stop_when_empty || stops_worker(&error) => {
-                    while let Some(finished) = running.next().await {
-                        let _ = write(finished, console);
-                    }
+                    drain(&mut running, console).await;
                     return Err(error);
                 }
                 Err(error) => {
@@ -182,12 +163,39 @@ impl Work {
             1 => console.info("Waiting for 1 running job to finish."),
             running => console.info(format!("Waiting for {running} running jobs to finish.")),
         }
-        while let Some(finished) = running.next().await {
-            lost = lost.or(write(finished, console));
-        }
-
-        lost.map_or(Ok(()), Err)
+        lost.or(drain(&mut running, console).await).map_or(Ok(()), Err)
     }
+}
+
+/// Start the worker's ticks and say which queues it works.
+fn announce(connection: &str, queues: &[String], console: &mut Console) {
+    // Tests run the worker with a captured console, and run ticks themselves...
+    if !console.is_captured() {
+        let context = Context::expect("queue:work");
+        crate::task::ticks::start(
+            &context,
+            crate::foundation::Host::Worker {
+                connection: connection.to_owned(),
+                queues: queues.to_vec(),
+            },
+        );
+    }
+    let queues: Vec<_> = queues.iter().map(|queue| format!("`{connection}:{queue}`")).collect();
+
+    console.info(format!(
+        "Processing jobs from {}. Press Ctrl+C to stop.",
+        queues.join(", ")
+    ));
+}
+
+/// Wait for every running job, and return the first error that stops the worker.
+async fn drain(running: &mut FuturesUnordered<JoinHandle<Result<Processed>>>, console: &mut Console) -> Option<Error> {
+    let mut lost = None;
+    while let Some(finished) = running.next().await {
+        lost = lost.or(write(finished, console));
+    }
+
+    lost
 }
 
 fn stops_worker(error: &Error) -> bool {
@@ -241,6 +249,14 @@ fn report(processed: &Processed, console: &mut Console) {
         JobOutcome::Retrying => console.warn(line),
         JobOutcome::Failed => console.error(line),
     }
+}
+
+/// The time `hours` ago, which `queue:flush` and `queue:prune-batches` delete records from before.
+#[cfg(feature = "database")]
+fn hours_ago(hours: u32) -> jiff::Timestamp {
+    crate::clock::system_timestamp()
+        .checked_sub(Duration::from_secs(u64::from(hours) * 3600))
+        .unwrap_or(jiff::Timestamp::MIN)
 }
 
 /// Delete all jobs on a queue.

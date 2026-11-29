@@ -107,12 +107,9 @@ impl BatchSpec {
     ) -> Result<BatchId> {
         let id = self.id;
         let values = context.values();
-        let dispatch = move || self.dispatch(context, values, continuation);
 
-        #[cfg(feature = "database")]
-        crate::db::after_commit(move || async move { dispatch().await.map(drop) }).await?;
-        #[cfg(not(feature = "database"))]
-        dispatch().await?;
+        super::after_commit(move || async move { self.dispatch(context, values, continuation).await.map(drop) })
+            .await?;
         Ok(id)
     }
 
@@ -293,12 +290,7 @@ impl Bulk {
         let manager = QueueManager::of(context.services());
         let push = move || async move { manager.bulk(&connection, &queue, &payloads).await };
 
-        #[cfg(feature = "database")]
-        let pushed = crate::db::after_commit(push).await;
-        #[cfg(not(feature = "database"))]
-        let pushed = push().await;
-
-        pushed.map_err(|error| (error, members))
+        super::after_commit(push).await.map_err(|error| (error, members))
     }
 }
 
@@ -444,59 +436,39 @@ async fn fire(id: BatchId, reached: Reached, error: Option<&Error>, context: &Co
 
 async fn go_on(id: BatchId, continuation: Continuation, cancelled: bool, context: &Context) -> Result<()> {
     let Continuation { chain, member_of } = continuation;
+    let members: Vec<_> = chain.member_ids().collect();
     if cancelled {
-        let Some(outer) = member_of else {
-            return Ok(());
-        };
-
-        return record(
-            outer,
-            id.into_uuid(),
-            Ended::Failed,
-            None,
-            chain.member_ids().collect(),
-            Vec::new(),
-            context.clone(),
-        )
-        .await;
+        return record_step(member_of, id, Ended::Failed, None, members, context).await;
     }
 
-    let members: Vec<_> = chain.member_ids().collect();
     let catch = chain.catch.clone();
     if let Err(error) = chain.dispatch_next(context, context.values(), member_of).await {
         // The batch has finished, so no retry can dispatch the rest: the chain fails here...
         for callback in &catch {
             callback.call(Point::Catch(None, &error), context).await;
         }
-        if let Some(outer) = member_of {
-            record(
-                outer,
-                id.into_uuid(),
-                Ended::Failed,
-                Some(&error),
-                members,
-                Vec::new(),
-                context.clone(),
-            )
-            .await?;
-        }
+        record_step(member_of, id, Ended::Failed, Some(&error), members, context).await?;
         return Err(error);
     }
-    match member_of {
-        Some(outer) => {
-            record(
-                outer,
-                id.into_uuid(),
-                Ended::Succeeded,
-                None,
-                Vec::new(),
-                Vec::new(),
-                context.clone(),
-            )
-            .await
-        }
-        None => Ok(()),
-    }
+
+    record_step(member_of, id, Ended::Succeeded, None, Vec::new(), context).await
+}
+
+/// Record how the batch `id` ended as a step of the outer batch whose chain it's in, if any, with
+/// the steps of the chain that will never run.
+async fn record_step(
+    outer: Option<BatchId>,
+    id: BatchId,
+    ended: Ended,
+    error: Option<&Error>,
+    rest: Vec<uuid::Uuid>,
+    context: &Context,
+) -> Result<()> {
+    let Some(outer) = outer else {
+        return Ok(());
+    };
+
+    record(outer, id.into_uuid(), ended, error, rest, Vec::new(), context.clone()).await
 }
 
 pub(crate) fn is_cancelled(id: BatchId) -> BoxFuture<'static, Result<bool>> {

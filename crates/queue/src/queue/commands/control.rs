@@ -24,10 +24,6 @@ fn paused_key(connection: &str, queue: &str) -> String {
     format!("laravel:queue-paused:{connection}:{queue}")
 }
 
-fn store() -> Result<Repository> {
-    crate::cache::manager().default_store()
-}
-
 /// Restart the queue workers.
 #[derive(clap::Parser)]
 #[command(name = "queue:restart")]
@@ -158,7 +154,7 @@ fn shared_store(console: &mut Console) -> Result<Repository> {
         _ => {}
     }
 
-    store()
+    crate::cache::manager().default_store()
 }
 
 pub(super) struct Signals {
@@ -179,12 +175,10 @@ impl Signals {
             .into_iter()
             .chain(queues.iter().map(|queue| paused_key(connection, queue)))
             .collect();
-        let started_with = async { store()?.get::<Value>(RESTART).await }
-            .await
-            .unwrap_or_else(|error| {
-                unreadable(&error);
-                None
-            });
+        let started_with = crate::cache::get::<Value>(RESTART).await.unwrap_or_else(|error| {
+            unreadable(&error);
+            None
+        });
 
         Self {
             queues: queues.to_vec(),
@@ -195,7 +189,7 @@ impl Signals {
     }
 
     pub(super) async fn check(&mut self, console: &mut Console) -> Next {
-        match async { store()?.many::<Value>(&self.keys).await }.await {
+        match crate::cache::many::<Value>(&self.keys).await {
             Ok(values) => {
                 let mut values = values.into_iter();
                 if values.next().flatten() != self.started_with {

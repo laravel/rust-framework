@@ -167,10 +167,8 @@ pub(super) async fn send(
         }
         pushed
     };
-    #[cfg(feature = "database")]
-    return crate::db::after_commit(push).await;
-    #[cfg(not(feature = "database"))]
-    push().await
+
+    super::after_commit(push).await
 }
 
 impl<J: Job> IntoFuture for PendingDispatch<J> {
@@ -285,11 +283,7 @@ impl PendingBulk {
             payloads.push((payload, connection, queue));
         }
 
-        let push = move || send_bulk(manager, payloads);
-        #[cfg(feature = "database")]
-        crate::db::after_commit(push).await?;
-        #[cfg(not(feature = "database"))]
-        push().await?;
+        super::after_commit(move || send_bulk(manager, payloads)).await?;
 
         Ok(ids)
     }

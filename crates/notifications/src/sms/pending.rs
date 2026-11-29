@@ -249,7 +249,7 @@ impl Rendered {
                 recording.record(self.sender, Delivery::Queued(queued));
                 Ok(())
             };
-            return delivery::record(record).await;
+            return crate::queue::after_commit(record).await;
         }
 
         let job = Deliver {

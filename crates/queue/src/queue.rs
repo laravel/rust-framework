@@ -30,7 +30,7 @@ mod redis;
 mod sqs;
 mod worker;
 
-#[cfg(any(feature = "database", feature = "redis"))]
+#[cfg(feature = "redis")]
 use crate::container::ContainerInternals as _;
 use std::collections::HashMap;
 use std::fmt;
@@ -529,17 +529,10 @@ impl QueueManager {
     }
 
     #[cfg(feature = "database")]
-    fn database(&self) -> Result<Arc<crate::db::DatabaseManager>> {
-        self.services
-            .built::<crate::db::DatabaseManager>()
-            .ok_or_else(|| crate::error::fail("the database queue needs the database manager"))
-    }
-
-    #[cfg(feature = "database")]
     pub(crate) fn failed(&self) -> Result<Option<database::Failed>> {
         match &self.config.failed {
             FailedJobs::Database(config) => {
-                let database = self.database()?;
+                let database = database::manager(&self.services)?;
                 Ok(Some(database::Failed::new(&database, config)?))
             }
             FailedJobs::Discard => Ok(None),
@@ -568,12 +561,7 @@ impl QueueManager {
 async fn built_in(services: Container, definition: ConnectionDefinition) -> Result<Arc<dyn ErasedDriver>> {
     match definition.config() {
         #[cfg(feature = "database")]
-        ConnectionConfig::Database(config) => {
-            let database = services
-                .built::<crate::db::DatabaseManager>()
-                .ok_or_else(|| crate::error::fail("the database queue needs the database manager"))?;
-            Ok(Arc::new(database::Jobs::new(database, config)))
-        }
+        ConnectionConfig::Database(config) => Ok(Arc::new(database::Jobs::new(database::manager(&services)?, config))),
         #[cfg(not(feature = "database"))]
         ConnectionConfig::Database(_) => Err(crate::error::fail(
             "the database queue needs a database driver feature: `database-sqlite`, `database-postgres` or `database-mysql`",
@@ -631,37 +619,43 @@ pub fn validate(config: &QueueConfig) -> Result<(), String> {
     }
 
     #[cfg(feature = "database")]
-    for (name, connection) in &config.connections {
-        if let ConnectionConfig::Database(database) = connection
-            && !database::is_valid_table(&database.table)
-        {
-            return Err(format!(
-                "queue connection `{name}` uses the table `{}`, which must be letters, digits and underscores, \
-                 optionally schema-qualified",
-                database.table
-            ));
-        }
-    }
-    #[cfg(feature = "database")]
-    for table in [&config.batches.table, &config.batches.jobs_table] {
-        if !database::is_valid_table(table) {
-            return Err(format!(
-                "batches use the table `{table}`, which must be letters, digits and underscores, optionally schema-qualified"
-            ));
-        }
-    }
-    #[cfg(feature = "database")]
-    if let FailedJobs::Database(failed) = &config.failed
-        && !database::is_valid_table(&failed.table)
     {
-        return Err(format!(
-            "failed jobs use the table `{}`, which must be letters, digits and underscores, optionally schema-qualified",
-            failed.table
-        ));
+        let mut tables = Vec::new();
+        for (name, connection) in &config.connections {
+            if let ConnectionConfig::Database(database) = connection {
+                tables.push((format!("queue connection `{name}` uses"), &database.table));
+            }
+        }
+        tables.push(("batches use".to_owned(), &config.batches.table));
+        tables.push(("batches use".to_owned(), &config.batches.jobs_table));
+        if let FailedJobs::Database(failed) = &config.failed {
+            tables.push(("failed jobs use".to_owned(), &failed.table));
+        }
+        for (user, table) in tables {
+            if !crate::db::identifier::is_identifier_path(table) {
+                return Err(format!(
+                    "{user} the table `{table}`, which must be letters, digits and underscores, optionally schema-qualified"
+                ));
+            }
+        }
     }
 
     job::check_names()?;
     callback::check_names()
+}
+
+/// Run `work` once the current database transaction commits, or now outside a transaction, so a
+/// worker or a queue fake never sees a job for data that rolled back.
+#[doc(hidden)]
+pub async fn after_commit<F, Fut>(work: F) -> Result<()>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: Future<Output = Result<()>> + Send + 'static,
+{
+    #[cfg(feature = "database")]
+    return crate::db::after_commit(work).await;
+    #[cfg(not(feature = "database"))]
+    work().await
 }
 
 /// Resolve the application's queue manager from its context.
