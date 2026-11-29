@@ -27,7 +27,6 @@ laravel_console.workspace = true
 laravel_cache.workspace = true
 laravel_events.workspace = true
 laravel_queue.workspace = true
-anyhow.workspace = true
 bytes.workspace = true
 clap.workspace = true
 comfy-table.workspace = true
