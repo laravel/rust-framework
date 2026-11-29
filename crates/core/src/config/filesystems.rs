@@ -359,9 +359,7 @@ struct CloudDisk {
     endpoint: String,
     access_key_id: String,
     access_key_secret: String,
-    #[serde(default)]
     url: Option<String>,
-    #[serde(default)]
     region: Option<String>,
     #[serde(default)]
     is_default: bool,

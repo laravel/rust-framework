@@ -1,4 +1,4 @@
-use std::any::{Any, TypeId, type_name};
+use std::any::{TypeId, type_name};
 use std::fmt;
 use std::ops::Deref;
 use std::str::FromStr;
@@ -81,7 +81,7 @@ impl<T: Send + Sync + 'static> Section<T> {
         config
             .sections
             .shared()
-            .or_else(|| shared_builtin(config))
+            .or_else(|| config.shared_builtin())
             .map(Section)
             .ok_or_else(|| crate::error::fail(missing::<T>()))
     }
@@ -120,84 +120,6 @@ inventory::collect!(__Registration);
 )]
 pub trait __Builtin {
     fn __assign(self, config: &mut Config);
-}
-
-macro_rules! builtin {
-    ($($(#[$cfg:meta])* $field:ident: $section:ty,)*) => {
-        $(
-            $(#[$cfg])*
-            impl __Builtin for $section {
-                fn __assign(self, config: &mut Config) {
-                    config.$field = self;
-                }
-            }
-        )*
-
-        /// The framework section of type `T`, or `None` when `T` is an application's own.
-        pub(super) fn builtin<T: 'static>(config: &Config) -> Option<&T> {
-            $(
-                $(#[$cfg])*
-                if let Some(section) = (&config.$field as &dyn Any).downcast_ref() {
-                    return Some(section);
-                }
-            )*
-
-            None
-        }
-
-        pub(super) fn builtin_mut<T: 'static>(config: &mut Config) -> Option<&mut T> {
-            $(
-                $(#[$cfg])*
-                if let Some(section) = (&mut config.$field as &mut dyn Any).downcast_mut() {
-                    return Some(section);
-                }
-            )*
-
-            None
-        }
-
-        /// A copy of the framework section of type `T`, for a [`Section`] argument.
-        fn shared_builtin<T: Send + Sync + 'static>(config: &Config) -> Option<Arc<T>> {
-            $(
-                $(#[$cfg])*
-                if TypeId::of::<T>() == TypeId::of::<$section>() {
-                    let section: Arc<dyn Any + Send + Sync> = Arc::new(config.$field.clone());
-
-                    return section.downcast().ok();
-                }
-            )*
-
-            None
-        }
-    };
-}
-
-builtin! {
-    app: super::app::App,
-    broadcasting: super::broadcasting::Broadcasting,
-    session: super::session::Session,
-    cache: super::cache::Cache,
-    cloud: super::cloud::Cloud,
-    filesystems: super::filesystems::Filesystems,
-    #[cfg(feature = "database")]
-    database: super::database::Database,
-    cors: super::cors::Cors,
-    features: super::features::Features,
-    hashing: super::hashing::Hashing,
-    #[cfg(feature = "inertia")]
-    inertia: super::inertia::Inertia,
-    logging: super::logging::Logging,
-    mail: super::mail::Mail,
-    #[cfg(feature = "opentelemetry")]
-    opentelemetry: super::opentelemetry::OpenTelemetry,
-    queue: super::queue::Queue,
-    redis: super::redis::Redis,
-    reverb: super::reverb::Reverb,
-    server: super::server::Server,
-    slack: super::slack::Slack,
-    sms: super::sms::Sms,
-    social: super::social::Social,
-    workflow: super::workflow::Workflow,
 }
 
 /// Sets a derived section from the environment, and keeps the problems recorded while reading it
@@ -269,70 +191,4 @@ pub fn __split(list: &str, separator: &str) -> Vec<String> {
         .filter(|item| !item.is_empty())
         .map(str::to_owned)
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_framework_section_can_be_replaced() {
-        // Destructuring without `..` fails to compile when `Config` gains a section, so add it to `builtin!` too...
-        let Config {
-            app,
-            broadcasting,
-            session,
-            cache,
-            cloud,
-            filesystems,
-            #[cfg(feature = "database")]
-            database,
-            cors,
-            features,
-            hashing,
-            #[cfg(feature = "inertia")]
-            inertia,
-            logging,
-            mail,
-            #[cfg(feature = "opentelemetry")]
-            opentelemetry,
-            queue,
-            redis,
-            reverb,
-            server,
-            slack,
-            sms,
-            social,
-            workflow,
-            sections: _,
-            section_problems: _,
-        } = Config::default();
-        let mut config = Config::default();
-
-        app.__assign(&mut config);
-        broadcasting.__assign(&mut config);
-        session.__assign(&mut config);
-        cache.__assign(&mut config);
-        cloud.__assign(&mut config);
-        filesystems.__assign(&mut config);
-        #[cfg(feature = "database")]
-        database.__assign(&mut config);
-        cors.__assign(&mut config);
-        features.__assign(&mut config);
-        hashing.__assign(&mut config);
-        #[cfg(feature = "inertia")]
-        inertia.__assign(&mut config);
-        logging.__assign(&mut config);
-        mail.__assign(&mut config);
-        #[cfg(feature = "opentelemetry")]
-        opentelemetry.__assign(&mut config);
-        queue.__assign(&mut config);
-        redis.__assign(&mut config);
-        reverb.__assign(&mut config);
-        server.__assign(&mut config);
-        slack.__assign(&mut config);
-        sms.__assign(&mut config);
-        social.__assign(&mut config);
-        workflow.__assign(&mut config);
-    }
 }

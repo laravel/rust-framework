@@ -247,10 +247,6 @@ fn traces_endpoint(env: &Env) -> Option<String> {
     })
 }
 
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "`#[env(with = ..)]` takes a function that returns an `Option`"
-)]
 fn traces_headers(env: &Env) -> Option<BTreeMap<String, String>> {
     let mut headers = BTreeMap::new();
     for variable in ["OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS"] {
@@ -259,42 +255,22 @@ fn traces_headers(env: &Env) -> Option<BTreeMap<String, String>> {
         }
     }
 
-    Some(headers)
+    (!headers.is_empty()).then_some(headers)
 }
 
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "`#[env(with = ..)]` takes a function that returns an `Option`"
-)]
 fn resource_attributes(env: &Env) -> Option<BTreeMap<String, String>> {
-    let attrs = env
-        .get::<String>("OTEL_RESOURCE_ATTRIBUTES")
+    env.get::<String>("OTEL_RESOURCE_ATTRIBUTES")
         .map(|raw| parse_key_values(&raw))
-        .unwrap_or_default();
-
-    Some(attrs)
 }
 
 /// Parses OpenTelemetry comma-separated `key=value` lists with percent-encoded values.
 fn parse_key_values(raw: &str) -> BTreeMap<String, String> {
-    let mut pairs = BTreeMap::new();
-    for pair in raw.split(',') {
-        let pair = pair.trim();
-        if pair.is_empty() {
-            continue;
-        }
-        let Some((key, value)) = pair.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        if key.is_empty() {
-            continue;
-        }
-        let decoded = percent_decode(value.trim());
-        pairs.insert(key.to_owned(), decoded);
-    }
-
-    pairs
+    raw.split(',')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(key, value)| (key.trim(), value.trim()))
+        .filter(|(key, _)| !key.is_empty())
+        .map(|(key, value)| (key.to_owned(), percent_decode(value)))
+        .collect()
 }
 
 fn percent_decode(input: &str) -> String {

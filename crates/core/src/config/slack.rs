@@ -4,7 +4,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use super::Env;
+use super::Section;
 use crate::time::ExactDuration;
 
 /// The application's Slack bot token and signing secret.
@@ -26,38 +26,18 @@ use crate::time::ExactDuration;
 ///
 /// assert_eq!(slack.bot_token.as_deref(), Some("xoxb-1"));
 /// ```
-#[derive(Clone)]
+#[derive(Clone, Section)]
 pub struct Slack {
     /// The bot token that posts messages to channel routes that don't have their own token.
+    #[env("SLACK_BOT_TOKEN", "SLACK_BOT_USER_OAUTH_TOKEN")]
     pub bot_token: Option<String>,
     /// The secret that [`slack::interactions`](crate::slack::interactions) uses to check each
     /// request's signature.
+    #[env("SLACK_SIGNING_SECRET")]
     pub signing_secret: Option<String>,
     /// How long one request to Slack may take. The default is ten seconds.
+    #[section(default = ExactDuration::new(Duration::from_secs(10)))]
     pub timeout: ExactDuration,
-}
-
-impl Default for Slack {
-    fn default() -> Self {
-        Self {
-            bot_token: None,
-            signing_secret: None,
-            timeout: ExactDuration::new(Duration::from_secs(10)),
-        }
-    }
-}
-
-impl Slack {
-    /// Reads the section from the environment, starting from its defaults.
-    pub fn from_env(env: &Env) -> Self {
-        Self {
-            bot_token: env
-                .get("SLACK_BOT_TOKEN")
-                .or_else(|| env.get("SLACK_BOT_USER_OAUTH_TOKEN")),
-            signing_secret: env.get("SLACK_SIGNING_SECRET"),
-            ..Self::default()
-        }
-    }
 }
 
 impl fmt::Debug for Slack {
@@ -74,6 +54,7 @@ impl fmt::Debug for Slack {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Env;
 
     #[test]
     fn the_bot_token_falls_back_to_the_classic_variable() {

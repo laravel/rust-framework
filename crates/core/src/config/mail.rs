@@ -81,21 +81,17 @@ impl Mail {
     /// Reads the section from the environment, starting from its defaults.
     pub fn from_env(env: &Env) -> Self {
         let mail = Self::default();
-        let name = env
-            .get::<String>("MAIL_FROM_NAME")
-            .or_else(|| env.get("APP_NAME"))
-            .or_else(|| mail.from.name().map(str::to_owned));
         let address = env
             .get::<String>("MAIL_FROM_ADDRESS")
             .unwrap_or_else(|| mail.from.email().to_owned());
-        let from = match name {
-            Some(name) => Address::new(address).with_name(name),
-            None => Address::new(address),
-        };
+        let name = env
+            .get::<String>("MAIL_FROM_NAME")
+            .or_else(|| env.get("APP_NAME"))
+            .unwrap_or_else(|| App::default().name);
 
         let mut mail = Self {
             default: env.get("MAIL_MAILER").unwrap_or(mail.default),
-            from,
+            from: Address::new(address).with_name(name),
             queue_connection: env.get("MAIL_QUEUE_CONNECTION"),
             queue: env.get("MAIL_QUEUE"),
             logo: env.get("MAIL_LOGO_URL"),
