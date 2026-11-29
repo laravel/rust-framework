@@ -679,9 +679,12 @@ impl Job for SyncRow {
         format!("{}{}:{}", Settings::current().prefix, self.index, self.key)
     }
 
+    /// A failure names the row, as an inline sync's report does, so the failed job says which row
+    /// to sync again.
     async fn handle(self, attempt: &Attempt) -> Result<()> {
         let registration = __Registration::find(&self.index)?;
-        if !(registration.sync_row)(self.key, Wait::Skip).await? {
+        let row = format!("syncing `{}` {}", registration.model(), self.key);
+        if !(registration.sync_row)(self.key, Wait::Skip).await.context(row)? {
             attempt.release(Duration::from_secs(2));
         }
 
@@ -710,8 +713,26 @@ impl Job for SyncChunk {
         JobOptions::new().tries(10).backoff(backoff())
     }
 
+    /// A failure names the model and the first keys, so the failed job says which rows to sync
+    /// again.
     async fn handle(self, _attempt: &Attempt) -> Result<()> {
-        (__Registration::find(&self.index)?.sync_chunk)(self.keys, self.keep_embeddings).await
+        let registration = __Registration::find(&self.index)?;
+        let mut keys: Vec<String> = self.keys.iter().take(3).map(ToString::to_string).collect();
+        if self.keys.len() > 3 {
+            keys.push(format!("and {} more", self.keys.len() - 3));
+        }
+        let (rows, keys) = match self.keys.len() {
+            1 => ("row", format!("the key {}", keys.join(", "))),
+            _ => ("rows", format!("the keys {}", keys.join(", "))),
+        };
+        let rows = format!(
+            "syncing {} `{}` {rows}, with {keys}",
+            self.keys.len(),
+            registration.model()
+        );
+        (registration.sync_chunk)(self.keys, self.keep_embeddings)
+            .await
+            .context(rows)
     }
 }
 

@@ -940,7 +940,7 @@ By default, Laravel syncs the index before the model write returns. In productio
 SEARCH_QUEUE=true
 ```
 
-When an editor saves a post several times in a minute, the index only needs the final version. Laravel [debounces](queues.md#debounced-jobs) each row's sync so the job waits 5 seconds for further writes to the same row, while still running after at most 1 minute if edits keep arriving. With `SEARCH_QUEUE=true`, the write only dispatches the sync job, and a failing sync job retries up to 10 times before moving to your failed jobs.
+When an editor saves a post several times in a minute, the index only needs the final version. Laravel [debounces](queues.md#debounced-jobs) each row's sync so the job waits 5 seconds for further writes to the same row, while still running after at most 1 minute if edits keep arriving. With `SEARCH_QUEUE=true`, the write only dispatches the sync job. When the search service fails, such as during a brief outage, a queued sync waits 1 second, then 5 seconds, then 30 seconds between each later attempt. A row's sync and a bulk sync's job each try 10 times before they fail like any other queued job. The failed job's error names the model and the keys it synced, such as ``syncing `Post` 42: …``, so you know which rows to sync again.
 
 Each single-row sync also acquires a lock on that row in your default [cache](cache.md) store so an older, slower sync can't overwrite a newer one. If a queued sync finds the row locked, it releases back onto the queue and retries for up to 10 minutes. Because both debouncing and row locks live in your cache, use a shared cache store such as `database` or `redis` in production.
 

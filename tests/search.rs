@@ -619,14 +619,26 @@ mod queued {
     use std::time::Duration;
 
     use laravel::config::Env;
-    use laravel::config::search::Search;
+    use laravel::config::search::{EngineConfig, MeilisearchEngine, Search};
+    use laravel::http::client;
     use laravel::testing::TestCommandResult;
     use laravel::time::{Timestamp, ToSpan};
 
     use super::*;
-    use crate::queue::database::create_table;
+    use crate::queue::database::{create_failed_table, create_table};
 
     async fn application(directory: &crate::support::TempDir, prefix: &'static str) -> Application {
+        application_with(
+            directory,
+            Search {
+                prefix: prefix.into(),
+                ..Search::default()
+            },
+        )
+        .await
+    }
+
+    async fn application_with(directory: &crate::support::TempDir, search: Search) -> Application {
         let url = format!("sqlite://{}?mode=rwc", directory.join("search.sqlite").display());
         let app = Application::configure()
             .replace_env(Env::default())
@@ -634,16 +646,16 @@ mod queued {
                 config.queue.default = "database".into();
                 config.database.default = "primary".into();
                 config.database.add_connection("primary", ConnectionConfig::new(url));
-                config.set(Search {
-                    queue: true,
-                    prefix: prefix.into(),
-                    ..Search::default()
-                });
+                config.set(Search { queue: true, ..search });
             })
             .create();
         app.scope(async || {
             let connection = db::default_connection()?;
             connection.query(create_table(connection.driver())).statement().await?;
+            connection
+                .query(create_failed_table(connection.driver()))
+                .statement()
+                .await?;
             create_tables().await?;
             create!(Author { name: "Taylor" }).await.map(drop)
         })
@@ -709,6 +721,71 @@ mod queued {
         .unwrap();
         work(&app).await.assert_successful();
         index.assert_nothing_indexed::<Post>();
+    }
+
+    /// A queued sync that fails for good names its row in the failed job, as an inline sync's
+    /// report does, and a bulk sync names its first keys, so you know which rows to sync again.
+    #[tokio::test]
+    async fn a_failed_queued_sync_names_its_row() {
+        let directory = crate::support::TempDir::new("search-queued-failure");
+        let engine = EngineConfig::Meilisearch(MeilisearchEngine {
+            host: "http://meili.test".into(),
+            key: None,
+            embedder: None,
+        });
+        let search = Search {
+            engine,
+            ..Search::default()
+        };
+        let app = application_with(&directory, search).await;
+        let _http = app
+            .scope(async || client::fake().with("*", 503).prevent_stray_requests())
+            .await;
+        let post = app
+            .scope(async || {
+                create!(Post {
+                    ..new_post("Rust tips")
+                })
+                .await
+            })
+            .await
+            .unwrap();
+        let fail_for_good = async || {
+            for _ in 0..12 {
+                work(&app).await.assert_successful();
+                app.travel(31.seconds());
+            }
+        };
+
+        app.travel(6.seconds());
+        fail_for_good().await;
+        app.scope(async || {
+            search::without_syncing(async || {
+                for title in ["Rust traits", "Rust macros", "Rust async"] {
+                    create!(Post { ..new_post(title) }).await?;
+                }
+                Ok(())
+            })
+            .await?;
+            search::sync(Post::query()).await
+        })
+        .await
+        .unwrap();
+        fail_for_good().await;
+        let errors = app
+            .scope(async || db::table("failed_jobs").order_by("id").pluck::<String>("error").await)
+            .await
+            .unwrap();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(
+            errors[0].starts_with(&format!("syncing `Post` {}: ", post.id)),
+            "{errors:?}"
+        );
+        assert!(
+            errors[1].starts_with("syncing 4 `Post` rows, with the keys 1, 2, 3, and 1 more: "),
+            "{errors:?}"
+        );
+        assert_eq!(queued_jobs(&app).await, 0);
     }
 
     /// The lock is held for longer than ten releases, as a slow engine write of the same row
