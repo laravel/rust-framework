@@ -1464,3 +1464,298 @@ async fn passwords_meet_the_applications_defaults_or_the_fields_own_requirements
         ["The password field must be at least 8 characters."]
     );
 }
+
+#[tokio::test]
+async fn dotted_map_keys_keep_cross_field_rules_and_confirmation_within_their_entry() {
+    #[derive(Debug, Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validated")]
+    struct ScopedLine {
+        kind: String,
+        #[validate(prohibited_if("kind", "free"))]
+        price: Option<u32>,
+        #[validate(confirmed)]
+        secret: Option<laravel::hash::Password>,
+        #[validate(label = "item code")]
+        code: Option<String>,
+        #[validate(same("code"))]
+        repeat_code: Option<String>,
+    }
+
+    #[derive(Debug, Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validated")]
+    struct ScopedOrder {
+        lines: std::collections::BTreeMap<String, ScopedLine>,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/scoped", |Valid(_): Valid<ScopedOrder>| async { "ok" });
+            });
+        })
+        .create();
+
+    app.post("/api/scoped")
+        .json(json!({
+            "lines": {
+                "a.b": {
+                    "kind": "free",
+                    "price": 100,
+                    "secret": "s1",
+                    "code": "X",
+                    "repeat_code": "Y"
+                },
+                "a": {
+                    "b": {
+                        "secret_confirmation": "s1",
+                        "code": "Y"
+                    }
+                }
+            }
+        }))
+        .await
+        .assert_status(422)
+        .assert_json_path(
+            "errors",
+            json!({
+                "lines.a.b.price": ["The lines.a.b.price field is prohibited when lines.a.b.kind is free."],
+                "lines.a.b.secret": ["The lines.a.b.secret field confirmation does not match."],
+                "lines.a.b.repeat_code": ["The lines.a.b.repeat code field must match item code."],
+                "lines.a.kind": ["The lines.a.kind field is required."],
+            }),
+        );
+
+    app.post("/api/scoped")
+        .form([
+            ("lines[a.b][kind]", "free"),
+            ("lines[a.b][price]", "100"),
+            ("lines[a.b][secret]", "s1"),
+            ("lines[a.b][secret_confirmation]", "s1"),
+            ("lines[a.b][code]", "X"),
+            ("lines[a.b][repeat_code]", "X"),
+        ])
+        .await
+        .assert_status(422)
+        .assert_json_path(
+            "errors",
+            json!({
+                "lines.a.b.price": ["The lines.a.b.price field is prohibited when lines.a.b.kind is free."],
+            }),
+        );
+}
+
+#[tokio::test]
+async fn dotted_map_keys_and_nested_containers_scrub_passwords_from_old_input_and_debug() {
+    #[derive(Debug, Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validated")]
+    struct Account {
+        label: String,
+        pin: laravel::hash::Password,
+    }
+
+    #[derive(Debug, Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validated")]
+    struct Vaults {
+        #[validate(max_length = 3)]
+        name: String,
+        accounts: std::collections::BTreeMap<String, Account>,
+        tokens: std::collections::BTreeMap<String, laravel::hash::Password>,
+        matrix: Vec<Vec<laravel::hash::Password>>,
+        buckets: std::collections::BTreeMap<String, Vec<laravel::hash::Password>>,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.post("/vaults", |Valid(_): Valid<Vaults>| async { Redirect::to("/done") });
+                route.post(
+                    "/vaults/debug",
+                    |input: laravel::validation::ValidRequest<Vaults>| async move { format!("{:?}", input.request()) },
+                );
+            });
+            routing.api(|route: &mut Router| {
+                route.post("/vaults", |Valid(_): Valid<Vaults>| async { "ok" });
+            });
+        })
+        .create();
+
+    app.post("/vaults")
+        .header("referer", "/form")
+        .form([
+            ("name", "longer"),
+            ("accounts[foo.bar][label]", "Primary"),
+            ("accounts[foo.bar][pin]", "account-secret"),
+            ("tokens[x.y]", "token-secret"),
+            ("matrix[0][0]", "matrix-secret"),
+            ("buckets[p.q][0]", "bucket-secret"),
+        ])
+        .await
+        .assert_invalid(&["name"])
+        .assert_session_has(
+            "_old_input",
+            json!({
+                "name": "longer",
+                "accounts": { "foo.bar": { "label": "Primary" } },
+                "tokens": {},
+                "matrix": { "0": {} },
+                "buckets": { "p.q": {} },
+            }),
+        );
+
+    app.post("/vaults")
+        .header("referer", "/form")
+        .form([("name", "Ann"), ("tokens", "scalar-secret"), ("matrix", "flat-secret")])
+        .await
+        .assert_invalid(&["tokens", "matrix"])
+        .assert_session_has("_old_input", json!({ "name": "Ann" }));
+
+    let debug = app
+        .post("/vaults/debug")
+        .json(json!({
+            "name": "Ann",
+            "accounts": { "foo.bar": { "label": "Primary", "pin": "account-secret" } },
+            "tokens": { "x.y": "token-secret" },
+            "matrix": [["matrix-secret"]],
+            "buckets": { "p.q": ["bucket-secret"] },
+        }))
+        .await
+        .assert_ok()
+        .text();
+    for secret in ["account-secret", "token-secret", "matrix-secret", "bucket-secret"] {
+        assert!(!debug.contains(secret), "debug output leaked {secret}: {debug}");
+    }
+    assert!(debug.contains("Primary"), "debug output hid non-secret input: {debug}");
+
+    let long = "x".repeat(73);
+    app.post("/api/vaults")
+        .json(json!({
+            "name": "Ann",
+            "accounts": { "foo.bar": { "label": "Primary", "pin": "ok" } },
+            "tokens": { "x.y": long },
+            "matrix": [[long]],
+            "buckets": { "p.q": ["ok"] },
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["tokens.x.y", "matrix.0.0"]);
+}
+
+#[tokio::test]
+async fn nested_containers_and_type_aliases_run_child_rules() {
+    #[derive(Debug, Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validated")]
+    struct LineItem {
+        #[validate(required, min_length = 3)]
+        sku: String,
+    }
+
+    type LineMap = std::collections::BTreeMap<String, LineItem>;
+
+    #[derive(Debug, Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validated")]
+    struct NestedShipment {
+        groups: Vec<Vec<LineItem>>,
+        buckets: std::collections::BTreeMap<String, Vec<Option<LineItem>>>,
+        boxed: Option<Box<LineItem>>,
+        aliased: LineMap,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/shipments", |Valid(_): Valid<NestedShipment>| async { "ok" });
+            });
+        })
+        .create();
+
+    app.post("/api/shipments")
+        .json(json!({
+            "groups": [[{"sku": "ABC"}, {"sku": "x"}]],
+            "buckets": { "west": [{"sku": "y"}, null] },
+            "boxed": { "sku": "z" },
+            "aliased": { "main": { "sku": "w" } },
+        }))
+        .await
+        .assert_status(422)
+        .assert_json_path(
+            "errors",
+            json!({
+                "groups.0.1.sku": ["The groups.0.1.sku field must be at least 3 characters."],
+                "buckets.west.0.sku": ["The buckets.west.0.sku field must be at least 3 characters."],
+                "boxed.sku": ["The boxed.sku field must be at least 3 characters."],
+                "aliased.main.sku": ["The aliased.main.sku field must be at least 3 characters."],
+            }),
+        );
+}
+
+#[tokio::test]
+async fn middleware_validation_persists_hidden_passwords_through_into_http() {
+    #[derive(Debug, Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validated")]
+    struct InnerSecret {
+        label: String,
+        pin: laravel::hash::Password,
+    }
+
+    #[derive(Debug, Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validated")]
+    struct MiddlewareSecret {
+        accounts: std::collections::BTreeMap<String, InnerSecret>,
+    }
+
+    #[laravel::http::middleware]
+    async fn check_secrets(
+        mut request: Request,
+        next: laravel::http::Next,
+    ) -> laravel::Result<laravel::http::Response> {
+        request.load_input().await?;
+        let _: MiddlewareSecret = request.validate().await?;
+        Ok(next.run(request).await)
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route
+                    .post("/mw-redirect", |request: Request| async move {
+                        Redirect::back().with_input(&request)
+                    })
+                    .middleware(check_secrets);
+                route
+                    .post("/mw-debug", |request: Request| async move { format!("{request:?}") })
+                    .middleware(check_secrets);
+            });
+        })
+        .create();
+
+    let body = json!({
+        "accounts": { "foo.bar": { "label": "Work", "pin": "mw-top-secret" } }
+    });
+
+    app.post("/mw-redirect")
+        .header("referer", "/form")
+        .json(body.clone())
+        .await
+        .assert_redirect_to("/form")
+        .assert_session_has("_old_input", json!({ "accounts": { "foo.bar": { "label": "Work" } } }));
+
+    let debug = app.post("/mw-debug").json(body).await.assert_ok().text();
+    assert!(!debug.contains("mw-top-secret"), "debug leaked password: {debug}");
+    assert!(debug.contains("Work"), "debug hid non-secret: {debug}");
+}

@@ -4,7 +4,7 @@ use syn::parse::ParseStream;
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, Type};
 
-use crate::syntax::{is_named, option_inner, serde_default, sometimes_inner, type_argument};
+use crate::syntax::{option_inner, serde_default, sometimes_inner, type_argument};
 use entries::{Children, Entry, ParsedRules, Scope, Target};
 use names::{names, rename};
 use settings::{Settings, settings};
@@ -129,7 +129,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
         {
             return Err(syn::Error::new_spanned(
                 field,
-                format!("`{lookup}` checks one value; check each item of a list with `each({lookup}(..))`"),
+                format!("`{lookup}` checks one value; check each entry of a list or map with `each({lookup}(..))`"),
             ));
         }
         let presentation = parsed.presentation(&field_name, Scope::Field);
@@ -145,23 +145,13 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
         let nullable_items = item
             .is_some_and(|(nullable_item, _)| nullable_item)
             .then(|| quote!(.nullable_items(#field_name)));
-        // A list of passwords needs item rules, which mark its items as passwords for old input...
-        let children = match parsed.children {
-            None if item.is_some_and(|(_, item)| is_named(item, "Password")) => Some(Children::Values(Vec::new())),
-            children => children,
-        };
-        declarations.push(match (children, item) {
-            // Without `nested` or `each`, the field's type supplies its rules when it implements `Validate`.
-            (None, item) => {
+        declarations.push(match (parsed.children, item) {
+            // Without `nested` or `each`, the field's type supplies its schema when it implements `Validate`
+            // (including `Vec<T>`, `Option<T>`, `Box<T>`, `HashMap`/`BTreeMap`/`IndexMap`, and type aliases).
+            (None, _) => {
                 detects_children = true;
                 let children = quote!(::laravel::validation::__private::Children);
-                let detect = match item {
-                    Some((nullable_item, item)) => {
-                        quote!((&#children::<#item>::NEW).each(rules, #field_name, #nullable_item))
-                    }
-                    None => quote!((&#children::<#ty>::NEW).nested(rules, #field_name)),
-                };
-                quote!(let rules = #field_rules #presentation; let rules = #detect;)
+                quote!(let rules = #field_rules #presentation; let rules = (&#children::<#ty>::NEW).schema(rules, #field_name);)
             }
             (Some(Children::Nested), _) => {
                 add_bound(ty, &input.ident, &mut input.generics);

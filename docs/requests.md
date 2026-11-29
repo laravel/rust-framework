@@ -290,7 +290,9 @@ pub async fn index(request: Request) -> laravel::Result<String> {
 }
 ```
 
-If a query parameter doesn't fit its field's type, such as `status=deleted`, `query` fails with an [`InvalidInput`](errors.md#invalid-input) error that names the field. Laravel responds as it does to `parse`: it redirects a browser back to the page it came from, and gives an API client a `422` response.
+Use `Option<T>` for query parameters a client may omit or leave blank, such as `?q=` from a search form. Because Laravel's default middleware turns empty strings into `null`, an `Option<T>` decodes both a missing parameter and a blank one as `None`.
+
+If a query parameter doesn't fit its field's type, such as `status=deleted`, `query` fails with a `400 Bad Request` error wrapping [`InvalidInput`](errors.md#invalid-input). An API client receives a `400` JSON response that lists each field's errors, and a browser receives a `400` error page rather than a redirect. For search and listing pages where bad filters from bookmarks or hand-edited URLs should be dropped instead of failing the page, use [`#[validate(lenient)]`](validation.md#lenient-input).
 
 <a name="the-raw-body-and-json"></a>
 ### The raw body and JSON

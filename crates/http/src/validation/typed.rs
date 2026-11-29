@@ -3,10 +3,11 @@ use std::fmt;
 
 use indexmap::IndexMap;
 use serde::de::{self, DeserializeOwned, DeserializeSeed, Visitor};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use super::messages::Message;
 use super::{InvalidInput, Sometimes};
+use crate::http::input::{InputObject, InputValue};
 
 const MAX_READINGS: usize = 256;
 
@@ -35,16 +36,16 @@ const PLACEHOLDER_TEXT: [&str; 11] = [
     "PT0S",
 ];
 
-pub fn deserialize_input<T: DeserializeOwned>(input: &Map<String, Value>) -> Result<T, InvalidInput> {
+pub fn deserialize_input<T: DeserializeOwned>(input: &InputObject) -> Result<T, InvalidInput> {
     read(Slot::Object(input), &[], &default_message)
 }
 
-pub fn deserialize<T: DeserializeOwned>(value: &Value, path: &[String]) -> Result<T, InvalidInput> {
+pub fn deserialize<T: DeserializeOwned>(value: &InputValue, path: &[String]) -> Result<T, InvalidInput> {
     read(Slot::Value(value), path, &default_message)
 }
 
 pub fn deserialize_input_with<T: DeserializeOwned>(
-    input: &Map<String, Value>,
+    input: &InputObject,
     format: &dyn Fn(&[String], &Message) -> String,
 ) -> Result<T, InvalidInput> {
     read(Slot::Object(input), &[], format)
@@ -184,8 +185,8 @@ fn key(path: &[String]) -> String {
 
 #[derive(Clone, Copy)]
 enum Slot<'a> {
-    Value(&'a Value),
-    Object(&'a Map<String, Value>),
+    Value(&'a InputValue),
+    Object(&'a InputObject),
     /// A stand-in for a value that failed, with its attempt: the index into [`PLACEHOLDER_TEXT`]...
     Placeholder(usize),
 }
@@ -211,7 +212,7 @@ impl<'a> Input<'a, '_> {
 
     fn mismatch(&self, message: Message) {
         let message = match self.slot {
-            Slot::Value(Value::Null) => Message::rule("required"),
+            Slot::Value(InputValue::Null) => Message::rule("required"),
             _ => message,
         };
         self.state.record(&self.path, &message);
@@ -243,12 +244,12 @@ macro_rules! integer {
                         self.serve(2);
                         Some(Ok(if attempt == 0 { 0 } else { 1 }))
                     }
-                    Slot::Value(Value::Number(number)) => {
+                    Slot::Value(InputValue::Number(number)) => {
                         number.as_i128()
                             .map(|number| <$kind>::try_from(number).map_err(|_| ()))
                             .or_else(|| number.as_u128().map(|number| <$kind>::try_from(number).map_err(|_| ())))
                     }
-                    Slot::Value(Value::String(text)) => match text.trim().parse::<$kind>() {
+                    Slot::Value(InputValue::String(text)) => match text.trim().parse::<$kind>() {
                         Ok(value) => Some(Ok(value)),
                         Err(error) if matches!(
                             error.kind(),
@@ -287,8 +288,8 @@ macro_rules! float {
             fn $method<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
                 let read = match self.slot {
                     Slot::Placeholder(_) => Some(0.0),
-                    Slot::Value(Value::Number(number)) => number.as_f64(),
-                    Slot::Value(Value::String(text)) => text.trim().parse::<f64>().ok().filter(|number| number.is_finite()),
+                    Slot::Value(InputValue::Number(number)) => number.as_f64(),
+                    Slot::Value(InputValue::String(text)) => text.trim().parse::<f64>().ok().filter(|number| number.is_finite()),
                     Slot::Value(_) | Slot::Object(_) => None,
                 };
 
@@ -321,9 +322,9 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
         };
 
         let result = match value {
-            Value::Null => visitor.visit_unit(),
-            Value::Bool(value) => visitor.visit_bool(*value),
-            Value::Number(number) => {
+            InputValue::Null => visitor.visit_unit(),
+            InputValue::Bool(value) => visitor.visit_bool(*value),
+            InputValue::Number(number) => {
                 // Decimal's deserialize_any has no exact-number hint, so keep its text out of the float visitor...
                 let output = std::any::type_name::<V::Value>();
                 if output == std::any::type_name::<crate::numeric::Decimal>() {
@@ -343,16 +344,16 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
                     Err(de::Error::custom("JSON number exceeds the finite numeric range"))
                 }
             }
-            Value::String(text) if is_upload_token(text) && !decodes_file::<V::Value>() => {
+            InputValue::File(_) => {
                 self.mismatch(Message::rule("invalid"));
                 visitor.visit_borrowed_str("")
             }
-            Value::String(text) => visitor.visit_borrowed_str(text),
-            Value::Array(items) => {
+            InputValue::String(text) => visitor.visit_borrowed_str(text),
+            InputValue::Array(items) => {
                 let items = items.iter().enumerate().map(|(index, item)| (index.to_string(), item));
                 return self.at(visitor.visit_seq(Items::new(&self, items)));
             }
-            Value::Object(map) => return self.at(visitor.visit_map(Fields::new(&self, map, &[]))),
+            InputValue::Object(map) => return self.at(visitor.visit_map(Fields::new(&self, map, &[]))),
         };
         self.at(result)
     }
@@ -360,13 +361,13 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     fn deserialize_bool<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
         let read = match self.slot {
             Slot::Placeholder(_) => Some(false),
-            Slot::Value(Value::Bool(value)) => Some(*value),
-            Slot::Value(Value::Number(number)) => match number.as_u64() {
+            Slot::Value(InputValue::Bool(value)) => Some(*value),
+            Slot::Value(InputValue::Number(number)) => match number.as_u64() {
                 Some(1) => Some(true),
                 Some(0) => Some(false),
                 _ => None,
             },
-            Slot::Value(Value::String(text)) => match text.trim().to_ascii_lowercase().as_str() {
+            Slot::Value(InputValue::String(text)) => match text.trim().to_ascii_lowercase().as_str() {
                 "1" | "true" | "on" | "yes" => Some(true),
                 "0" | "false" | "off" | "no" => Some(false),
                 _ => None,
@@ -401,7 +402,7 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
 
     fn deserialize_char<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
         let mut chars = match self.slot {
-            Slot::Value(Value::String(text)) => Some(text.chars()),
+            Slot::Value(InputValue::String(text)) => Some(text.chars()),
             _ => None,
         };
         let read = match chars.as_mut().map(|chars| (chars.next(), chars.next())) {
@@ -419,9 +420,7 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
 
     fn deserialize_str<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
         match self.slot {
-            Slot::Value(Value::String(text)) if !is_upload_token(text) || decodes_file::<V::Value>() => {
-                self.at(visitor.visit_borrowed_str(text))
-            }
+            Slot::Value(InputValue::String(text)) => self.at(visitor.visit_borrowed_str(text)),
             Slot::Placeholder(attempt) => {
                 self.serve(PLACEHOLDER_TEXT.len());
                 self.at(visitor.visit_borrowed_str(PLACEHOLDER_TEXT[attempt.min(PLACEHOLDER_TEXT.len() - 1)]))
@@ -439,9 +438,7 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
 
     fn deserialize_bytes<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
         match self.slot {
-            Slot::Value(Value::String(text)) if !is_upload_token(text) => {
-                self.at(visitor.visit_borrowed_bytes(text.as_bytes()))
-            }
+            Slot::Value(InputValue::String(text)) => self.at(visitor.visit_borrowed_bytes(text.as_bytes())),
             _ => self.deserialize_seq(visitor),
         }
     }
@@ -452,7 +449,7 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
 
     fn deserialize_option<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
         match self.slot {
-            Slot::Value(Value::Null) | Slot::Placeholder(_) => self.at(visitor.visit_none()),
+            Slot::Value(InputValue::Null) | Slot::Placeholder(_) => self.at(visitor.visit_none()),
             Slot::Value(_) | Slot::Object(_) => visitor.visit_some(self),
         }
     }
@@ -465,17 +462,26 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
         self.deserialize_unit(visitor)
     }
 
-    fn deserialize_newtype_struct<V: Visitor<'a>>(self, _name: &'static str, visitor: V) -> Result<V::Value, Failure> {
+    fn deserialize_newtype_struct<V: Visitor<'a>>(self, name: &'static str, visitor: V) -> Result<V::Value, Failure> {
+        if name == crate::http::upload::UPLOADED_FILE_NEWTYPE {
+            return match self.slot {
+                Slot::Value(InputValue::File(file)) => self
+                    .at(crate::http::upload::with_decoding_file(file.clone(), || {
+                        visitor.visit_unit()
+                    })),
+                _ => Err(Failure::new(Kind::Invalid).at(&self.path)),
+            };
+        }
         visitor.visit_newtype_struct(self)
     }
 
     fn deserialize_seq<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
         match self.slot {
-            Slot::Value(Value::Array(items)) => {
+            Slot::Value(InputValue::Array(items)) => {
                 let items = items.iter().enumerate().map(|(index, item)| (index.to_string(), item));
                 self.at(visitor.visit_seq(Items::new(&self, items)))
             }
-            Slot::Value(Value::Object(map)) | Slot::Object(map)
+            Slot::Value(InputValue::Object(map)) | Slot::Object(map)
                 if map.keys().all(|key| key.parse::<usize>().is_ok()) =>
             {
                 // Form fields may number entries in any order, so a list follows their indices...
@@ -496,7 +502,9 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     fn deserialize_tuple<V: Visitor<'a>>(self, len: usize, visitor: V) -> Result<V::Value, Failure> {
         match self.slot {
             Slot::Placeholder(_) => self.at(visitor.visit_seq(Placeholders::new(&self, len))),
-            Slot::Value(Value::Array(_) | Value::Object(_)) | Slot::Object(_) => self.deserialize_seq(visitor),
+            Slot::Value(InputValue::Array(_) | InputValue::Object(_)) | Slot::Object(_) => {
+                self.deserialize_seq(visitor)
+            }
             Slot::Value(_) => {
                 self.mismatch(Message::rule("array").implied_by_type());
                 let placeholder = self.placeholder();
@@ -525,7 +533,7 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
         visitor: V,
     ) -> Result<V::Value, Failure> {
         match self.slot {
-            Slot::Value(Value::Object(map)) | Slot::Object(map) => {
+            Slot::Value(InputValue::Object(map)) | Slot::Object(map) => {
                 self.at(visitor.visit_map(Fields::new(&self, map, fields)))
             }
             Slot::Placeholder(_) => self.at(visitor.visit_map(Fields::placeholder(&self, fields))),
@@ -544,8 +552,8 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
         visitor: V,
     ) -> Result<V::Value, Failure> {
         let (variant, content) = match self.slot {
-            Slot::Value(Value::String(variant)) => (variant.as_str(), None),
-            Slot::Value(Value::Object(map)) | Slot::Object(map) if map.len() == 1 => {
+            Slot::Value(InputValue::String(variant)) => (variant.as_str(), None),
+            Slot::Value(InputValue::Object(map)) | Slot::Object(map) if map.len() == 1 => {
                 let (variant, content) = map.iter().next().expect("one entry");
                 (variant.as_str(), Some(Slot::Value(content)))
             }
@@ -590,7 +598,7 @@ impl<'p, 'a, 's, I> Items<'p, 'a, 's, I> {
     }
 }
 
-impl<'a, I: Iterator<Item = (String, &'a Value)>> de::SeqAccess<'a> for Items<'_, 'a, '_, I> {
+impl<'a, I: Iterator<Item = (String, &'a InputValue)>> de::SeqAccess<'a> for Items<'_, 'a, '_, I> {
     type Error = Failure;
 
     fn next_element_seed<T: DeserializeSeed<'a>>(&mut self, seed: T) -> Result<Option<T::Value>, Failure> {
@@ -658,12 +666,12 @@ struct Fields<'p, 'a, 's> {
 /// What a [`Fields`] reads: a map, with its entries still to read, or a placeholder, which offers
 /// only the declared fields...
 enum Source<'a> {
-    Map(&'a Map<String, Value>, serde_json::map::Iter<'a>),
+    Map(&'a InputObject, indexmap::map::Iter<'a, String, InputValue>),
     Placeholder,
 }
 
 impl<'p, 'a, 's> Fields<'p, 'a, 's> {
-    fn new(parent: &'p Input<'a, 's>, map: &'a Map<String, Value>, fields: &'static [&'static str]) -> Self {
+    fn new(parent: &'p Input<'a, 's>, map: &'a InputObject, fields: &'static [&'static str]) -> Self {
         Self {
             parent,
             fields,
@@ -758,17 +766,6 @@ impl<'a> de::MapAccess<'a> for Fields<'_, 'a, '_> {
         let path = child.path.clone();
         seed.deserialize(child).map_err(|failure| failure.at(&path))
     }
-}
-
-/// Whether `text` is a file's token from [`Files::decode`](crate::http::upload::Files::decode), or
-/// text posing as one. Only an `UploadedFile` decodes a token, so a text field under a file's name
-/// fails to decode instead of holding the token.
-fn is_upload_token(text: &str) -> bool {
-    text.starts_with(crate::http::upload::UPLOAD_TOKEN)
-}
-
-fn decodes_file<T>() -> bool {
-    std::any::type_name::<T>() == std::any::type_name::<crate::http::UploadedFile>()
 }
 
 fn is_sometimes<T>() -> bool {
@@ -968,7 +965,8 @@ mod tests {
     use super::*;
 
     fn read<T: DeserializeOwned>(input: &Value) -> Result<T, InvalidInput> {
-        deserialize_input(input.as_object().unwrap())
+        let input = crate::http::input::from_json_map(input.as_object().unwrap().clone());
+        deserialize_input(&input)
     }
 
     fn errors(invalid: &InvalidInput) -> Vec<(&str, &str)> {
@@ -1031,9 +1029,9 @@ mod tests {
         }
 
         let lines = (0..10_000).map(|_| json!({ "sku": "A", "quantity": 1 }));
-        let lines: Vec<Value> = lines.chain((0..10).map(|_| json!({}))).collect();
+        let lines: Vec<InputValue> = lines.chain((0..10).map(|_| json!({}))).map(InputValue::from).collect();
 
-        let invalid = deserialize::<Vec<Line>>(&Value::Array(lines), &[]).unwrap_err();
+        let invalid = deserialize::<Vec<Line>>(&InputValue::Array(lines), &[]).unwrap_err();
 
         let errors = errors(&invalid);
         assert_eq!(errors[0], ("10000.sku", "The 10000.sku field is required."));
@@ -1081,9 +1079,12 @@ mod tests {
 
     #[test]
     fn input_the_type_never_reaches_doesnt_cost_a_reading_each() {
-        let mut input = Map::new();
-        input.insert("items".to_owned(), Value::Array(vec![json!({}); MAX_READINGS]));
-        input.extend((0..100_000).map(|key| (key.to_string(), json!(0))));
+        let mut input = InputObject::new();
+        input.insert(
+            "items".to_owned(),
+            InputValue::Array(vec![InputValue::from(json!({})); MAX_READINGS]),
+        );
+        input.extend((0..100_000).map(|key| (key.to_string(), InputValue::from(json!(0)))));
 
         let (done, finished) = std::sync::mpsc::channel();
         std::thread::spawn(move || {

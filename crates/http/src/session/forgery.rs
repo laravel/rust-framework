@@ -113,7 +113,7 @@ impl PreventRequestForgery {
             }
             request
                 .input("_token")
-                .and_then(serde_json::Value::as_str)
+                .and_then(crate::http::input::InputValue::as_str)
                 .map(str::to_owned)
         };
 
@@ -131,7 +131,7 @@ impl PreventRequestForgery {
             request.load_input().await?;
             return Ok(request
                 .input("_token")
-                .and_then(serde_json::Value::as_str)
+                .and_then(crate::http::input::InputValue::as_str)
                 .map(str::to_owned));
         }
 

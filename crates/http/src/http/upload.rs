@@ -171,6 +171,10 @@ impl UploadedFile {
     pub async fn bytes(&self) -> std::io::Result<Vec<u8>> {
         tokio::fs::read(&self.0.path).await
     }
+
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// An upload waiting to be copied to a storage disk, from [`UploadedFile::store`] or
@@ -194,7 +198,7 @@ impl PendingStore<'_> {
 }
 
 /// Only [`Request::validate`](crate::http::Request::validate) and the extractors that call it can
-/// decode a file, because files aren't part of the input.
+/// decode a file, directly from an [`InputValue::File`](super::input::InputValue::File) node.
 impl<'de> serde::Deserialize<'de> for UploadedFile {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         struct FileVisitor;
@@ -206,12 +210,12 @@ impl<'de> serde::Deserialize<'de> for UploadedFile {
                 formatter.write_str("an uploaded file")
             }
 
-            fn visit_str<E: serde::de::Error>(self, token: &str) -> std::result::Result<UploadedFile, E> {
-                decoded(token).ok_or_else(|| E::custom("expected an uploaded file"))
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<UploadedFile, E> {
+                take_decoding_file().ok_or_else(|| E::custom("expected an uploaded file"))
             }
         }
 
-        deserializer.deserialize_str(FileVisitor)
+        deserializer.deserialize_newtype_struct(UPLOADED_FILE_NEWTYPE, FileVisitor)
     }
 }
 
@@ -229,175 +233,48 @@ fn base_name(name: &str) -> String {
     name.rsplit(['/', '\\']).next().unwrap_or_default().to_owned()
 }
 
-/// A request's uploaded files, by their input path, such as `avatar`, or `photos.0` for the first
-/// file of `photos[]`.
-#[derive(Debug, Clone, Default)]
-pub struct Files(Arc<Vec<(String, UploadedFile)>>);
-
-impl Files {
-    pub(crate) fn get(&self, path: &str) -> Option<&UploadedFile> {
-        self.0.iter().find(|(name, _)| name == path).map(|(_, file)| file)
-    }
-
-    pub(crate) fn list(&self, path: &str) -> Vec<&UploadedFile> {
-        self.0
-            .iter()
-            .filter(|(name, _)| {
-                name == path
-                    || name
-                        .strip_prefix(path)
-                        .and_then(|rest| rest.strip_prefix('.'))
-                        // The same entries a list decodes from, which include `+1`...
-                        .is_some_and(|index| index.parse::<usize>().is_ok())
-            })
-            .map(|(_, file)| file)
-            .collect()
-    }
-
-    /// `input` with an entry at each step of every file's path that the text input leaves out,
-    /// such as `photos.0`, `cover.photo`, or a field's alias, so validation reaches the rules of
-    /// the field, list item, or nested field that holds the file. A step where the text input
-    /// has text stays as it is, so the text fails the field's shape instead of hiding the files.
-    pub(crate) fn shape<'a>(&self, input: &'a Map<String, Value>) -> std::borrow::Cow<'a, Map<String, Value>> {
-        if self.0.is_empty() {
-            return std::borrow::Cow::Borrowed(input);
-        }
-
-        let mut input = input.clone();
-        for (path, _) in self.0.iter() {
-            slot(&mut input, path);
-        }
-        std::borrow::Cow::Owned(input)
-    }
-
-    /// The paths where a file meets other input, in upload order: a value at the file's path, text
-    /// at a step before it, or another file under it. Decoding can hold only one of them there, so
-    /// validation rejects each path instead of checking one and handing the handler the other.
-    pub(crate) fn overlaps(&self, input: &Map<String, Value>) -> Vec<String> {
-        let mut overlaps: Vec<String> = Vec::new();
-        for (path, _) in self.0.iter() {
-            let mut steps = path.match_indices('.').map(|(end, _)| &path[..end]);
-            let text = steps
-                .find(|step| input::get(input, step).is_some_and(|value| !value.is_object() && !value.is_array()))
-                .or_else(|| input::get(input, path).map(|_| path.as_str()));
-            let file_under = || {
-                self.0.iter().any(|(other, _)| {
-                    other
-                        .strip_prefix(path.as_str())
-                        .is_some_and(|rest| rest.starts_with('.'))
-                })
-            };
-            if let Some(overlap) = text.or_else(|| file_under().then_some(path.as_str()))
-                && !overlaps.iter().any(|known| known == overlap)
-            {
-                overlaps.push(overlap.to_owned());
-            }
-        }
-        overlaps
-    }
-
-    /// Decode `input` with each file in it, for `UploadedFile` fields of validated structs.
-    /// Each file's path holds a token naming it, which `UploadedFile` exchanges for the file while
-    /// `decode` runs. Tokens start with a random key chosen for this decode, so text that a client
-    /// submits can't name a file, not even one of this request's files under another field.
-    ///
-    /// The steps to each file take the shape [`shape`](Self::shape) gave validation, and a token
-    /// goes only where the text input has no value, so the decoded value is the one validation
-    /// checked: text under a file's name stays text.
-    pub(crate) fn decode<T>(&self, input: &Map<String, Value>, decode: impl FnOnce(&Map<String, Value>) -> T) -> T {
-        if self.0.is_empty() {
-            return decode(input);
-        }
-
-        let mut key = [0; 16];
-        getrandom::fill(&mut key).expect("the operating system couldn't provide random bytes");
-        let prefix = format!("{UPLOAD_TOKEN}{}:", hex::encode(key));
-
-        let mut input = input.clone();
-        for (path, _) in self.0.iter() {
-            if let Some((target, true)) = slot(&mut input, path) {
-                *target = Value::String(format!("{prefix}{path}"));
-            }
-        }
-
-        let _decoding = Decoding(DECODING.replace(Some((prefix, self.clone()))));
-        decode(&input)
-    }
-}
-
-/// The value at a file's dotted `path` in `input`, and whether the text input left it out. A step
-/// that the text input leaves out or holds null at becomes an object, and a list that the path
-/// indexes past its end becomes an object keyed by index that keeps the list's entries. Returns
-/// `None` when a step before the file holds text.
-fn slot<'a>(input: &'a mut Map<String, Value>, path: &str) -> Option<(&'a mut Value, bool)> {
-    let mut segments = path.split('.');
-    let first = segments.next().unwrap_or_default();
-    let mut left_out = !input.contains_key(first);
-    let mut target = input.entry(first).or_insert(Value::Null);
-    for segment in segments {
-        if target.is_null() {
-            *target = Value::Object(Map::new());
-        }
-        if let Value::Array(items) = target
-            && segment.parse::<usize>().map_or(true, |index| index >= items.len())
-        {
-            let items = std::mem::take(items).into_iter().enumerate();
-            *target = Value::Object(items.map(|(index, item)| (index.to_string(), item)).collect());
-        }
-        (target, left_out) = match target {
-            Value::Array(items) => (&mut items[segment.parse::<usize>().unwrap_or_default()], false),
-            Value::Object(object) => {
-                let left_out = !object.contains_key(segment);
-                (object.entry(segment).or_insert(Value::Null), left_out)
-            }
-            _ => return None,
-        };
-    }
-    Some((target, left_out))
-}
-
-/// Restores the files that were decoding, even when decoding panics, so a later decode on this
-/// thread can't see this request's files.
-struct Decoding(Option<(String, Files)>);
-
-impl Drop for Decoding {
-    fn drop(&mut self) {
-        DECODING.set(self.0.take());
-    }
-}
-
-pub(crate) const UPLOAD_TOKEN: &str = "\0laravel-upload:";
+pub(crate) const UPLOADED_FILE_NEWTYPE: &str = "__laravel_uploaded_file";
 
 std::thread_local! {
-    static DECODING: std::cell::RefCell<Option<(String, Files)>> = const { std::cell::RefCell::new(None) };
+    static DECODING_FILE: std::cell::Cell<Option<UploadedFile>> = const { std::cell::Cell::new(None) };
 }
 
-/// The file a token from [`Files::decode`] names, while it decodes.
-fn decoded(token: &str) -> Option<UploadedFile> {
-    DECODING.with_borrow(|decoding| {
-        let (prefix, files) = decoding.as_ref()?;
-        files.get(token.strip_prefix(prefix.as_str())?).cloned()
-    })
+struct DecodingFile(Option<UploadedFile>);
+
+impl Drop for DecodingFile {
+    fn drop(&mut self) {
+        DECODING_FILE.set(self.0.take());
+    }
+}
+
+pub(crate) fn with_decoding_file<T>(file: UploadedFile, decode: impl FnOnce() -> T) -> T {
+    let _guard = DecodingFile(DECODING_FILE.replace(Some(file)));
+    decode()
+}
+
+fn take_decoding_file() -> Option<UploadedFile> {
+    DECODING_FILE.take()
 }
 
 const SNIFFED: usize = 8192;
 
 /// Read a `multipart/form-data` body. Its text fields become input, as a form's fields do, up to
-/// `text_limit` bytes together, and its files are written to temporary files.
+/// `text_limit` bytes together, and its files are written to temporary files with their parsed
+/// bracket-notation path segments.
 pub async fn read(
     body: Body,
     content_type: &str,
     limit: usize,
     text_limit: usize,
     server: &crate::config::server::Server,
-) -> Result<(Map<String, Value>, Files, usize)> {
+) -> Result<(Map<String, Value>, Vec<(Vec<String>, UploadedFile)>, usize)> {
     let boundary = multer::parse_boundary(content_type)
         .map_err(|error| crate::abort_with(StatusCode::BAD_REQUEST, format!("Invalid multipart body: {error}")))?;
     let stream = http_body_util::BodyExt::into_data_stream(http_body_util::Limited::new(body, limit));
     let mut multipart = multer::Multipart::new(stream, boundary);
 
     let mut fields = Vec::new();
-    let mut files: Vec<(String, UploadedFile)> = Vec::new();
+    let mut files: Vec<(Vec<String>, UploadedFile)> = Vec::new();
     let mut read = 0;
     let mut text_read = 0;
 
@@ -427,9 +304,9 @@ pub async fn read(
             continue;
         };
         // As with a text field, a file without a name, such as `[x]`, or nested too deeply is dropped...
-        if input::key_segments(&name).is_none_or(|segments| segments[0].is_empty()) {
+        let Some(segments) = input::key_segments(&name).filter(|segments| !segments[0].is_empty()) else {
             continue;
-        }
+        };
         let first_chunk = next_chunk(&mut field, limit).await?;
 
         // A file input left empty still sends a part, without a name or content...
@@ -447,10 +324,10 @@ pub async fn read(
 
         let file = store(field, first_chunk, client_name, limit).await?;
         read += file.0.size as usize;
-        files.push((file_path(&name, &files), file));
+        files.push((segments, file));
     }
 
-    Ok((input::parse_pairs(fields), Files(Arc::new(files)), read))
+    Ok((input::parse_pairs(fields), files, read))
 }
 
 async fn store(
@@ -497,32 +374,6 @@ async fn next_chunk(field: &mut multer::Field<'_>, limit: usize) -> Result<Optio
             chunk => return Ok(chunk),
         }
     }
-}
-
-fn file_path(name: &str, files: &[(String, UploadedFile)]) -> String {
-    let mut path = String::new();
-
-    for segment in input::key_segments(name).unwrap_or_else(|| vec![name.to_owned()]) {
-        let segment = if segment.is_empty() {
-            let prefix = format!("{path}.");
-            let count = files
-                .iter()
-                .filter_map(|(existing, _)| existing.strip_prefix(&prefix))
-                .filter_map(|rest| rest.split('.').next())
-                .collect::<std::collections::HashSet<_>>()
-                .len();
-            count.to_string()
-        } else {
-            segment
-        };
-
-        if !path.is_empty() {
-            path.push('.');
-        }
-        path.push_str(&segment);
-    }
-
-    path
 }
 
 fn multipart_error(error: &multer::Error, limit: usize) -> Error {

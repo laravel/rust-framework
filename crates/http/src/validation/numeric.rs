@@ -3,10 +3,10 @@ use std::cmp::Ordering;
 use std::fmt;
 
 use num_bigint::BigUint;
-use serde_json::Value;
 
 use super::Field;
 use super::messages::{Message, display_value};
+use crate::http::input::InputValue;
 
 /// A bound or divisor for the numeric rules, converted from a Rust integer or float.
 ///
@@ -54,10 +54,10 @@ pub(super) struct Decimal {
 }
 
 impl Decimal {
-    fn from_value(value: Option<&Value>) -> Option<Self> {
+    fn from_value(value: Option<&InputValue>) -> Option<Self> {
         match value? {
-            Value::String(text) => Self::parse(text),
-            Value::Number(number) => Self::parse(&number.to_string()),
+            InputValue::String(text) => Self::parse(text),
+            InputValue::Number(number) => Self::parse(&number.to_string()),
             _ => None,
         }
     }
@@ -151,8 +151,8 @@ pub(super) fn same_number(left: &serde_json::Number, right: &serde_json::Number)
 
 pub(super) fn decimal(field: &Field<'_>, min: usize, max: Option<usize>) -> Option<Message> {
     let text = match field.value {
-        Some(Value::String(text)) => Some(Cow::Borrowed(text.as_str())),
-        Some(Value::Number(number)) => Some(Cow::Owned(number.to_string())),
+        Some(InputValue::String(text)) => Some(Cow::Borrowed(text.as_str())),
+        Some(InputValue::Number(number)) => Some(Cow::Owned(number.to_string())),
         _ => None,
     };
     let valid = text.is_some_and(|text| {
@@ -215,8 +215,8 @@ pub(super) fn compare(
         (!order.is_some_and(expected)).then(|| {
             let label = field.other_label(other);
             let display = match (number, reference) {
-                (Some(_), Some(Value::String(text))) => text.trim().to_owned(),
-                (Some(_), Some(value @ Value::Number(_))) => display_value(value),
+                (Some(_), Some(InputValue::String(text))) => text.trim().to_owned(),
+                (Some(_), Some(value @ InputValue::Number(_))) => display_value(value),
                 _ => label.clone(),
             };
             Message::rule(rule).with("value", display).with("other", label)

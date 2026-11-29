@@ -1,17 +1,17 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde_json::Value;
 
 use super::Field;
 use super::messages::Message;
 use crate::hash::Password;
+use crate::http::input::InputValue;
 
 /// Whether the field holds the logged-in user's password. Guests and users without a password fail.
 pub(super) async fn current_password(field: &Field<'_>) -> crate::Result<Option<Message>> {
     let request = field.request("current_password")?;
     let failed = Some(Message::rule("current_password"));
-    let Some(password) = field.value.and_then(Value::as_str) else {
+    let Some(password) = field.value.and_then(InputValue::as_str) else {
         return Ok(failed);
     };
 
@@ -115,7 +115,7 @@ impl PasswordRule {
         static SYMBOLS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Z}|\p{S}|\p{P}").expect("valid pattern"));
         static NUMBERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\pN").expect("valid pattern"));
 
-        let Some(password) = field.value.and_then(Value::as_str) else {
+        let Some(password) = field.value.and_then(InputValue::as_str) else {
             return vec![Message::rule("string")];
         };
         let length = password.chars().count();

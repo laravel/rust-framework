@@ -231,17 +231,22 @@ fn database_rules_need_a_column_name_the_database_accepts() {
 }
 
 #[test]
-fn database_rules_on_a_list_point_to_each() {
+fn database_rules_on_a_list_or_map_point_to_each() {
     for (attribute, ty, expected) in [
         (
             quote!(#[validate(exists("tags", "id"))]),
             quote!(Vec<i64>),
-            "`exists` checks one value; check each item of a list with `each(exists(..))`",
+            "`exists` checks one value; check each entry of a list or map with `each(exists(..))`",
         ),
         (
             quote!(#[validate(required, unique("tags", "name"))]),
             quote!(Option<Vec<String>>),
-            "`unique` checks one value; check each item of a list with `each(unique(..))`",
+            "`unique` checks one value; check each entry of a list or map with `each(unique(..))`",
+        ),
+        (
+            quote!(#[validate(exists("tags", "id"))]),
+            quote!(BTreeMap<String, i64>),
+            "`exists` checks one value; check each entry of a list or map with `each(exists(..))`",
         ),
     ] {
         let error = expand(syn::parse2(quote!(struct Input { #attribute value: #ty })).unwrap())

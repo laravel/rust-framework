@@ -238,12 +238,12 @@ impl Channels {
         }
         let socket = request
             .input("socket_id")
-            .and_then(Value::as_str)
+            .and_then(crate::http::input::InputValue::as_str)
             .ok_or_else(|| crate::abort_with(400, "Broadcast authorization requires a `socket_id` string."))?;
         super::validate_socket(socket)?;
         let wire = request
             .input("channel_name")
-            .and_then(Value::as_str)
+            .and_then(crate::http::input::InputValue::as_str)
             .ok_or_else(|| crate::abort_with(400, "Broadcast authorization requires a `channel_name` string."))?;
         let (kind, logical) = if wire.starts_with("private-encrypted-") {
             return Err(crate::abort(403));

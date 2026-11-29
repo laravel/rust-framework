@@ -641,7 +641,7 @@ struct RequiredFor {
 
 impl ValidationRule for RequiredFor {
     async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
-        if field.get(self.other).and_then(Value::as_str) == Some(self.when)
+        if field.get(self.other).and_then(laravel::validation::InputValue::as_str) == Some(self.when)
             && field
                 .value
                 .is_none_or(|value| value.is_null() || value.as_str() == Some(""))
@@ -725,7 +725,7 @@ async fn custom_item_messages_preserve_literals_and_rule_identity() {
         async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
             if field
                 .value
-                .and_then(Value::as_str)
+                .and_then(laravel::validation::InputValue::as_str)
                 .is_some_and(|value| value.starts_with(self.0))
             {
                 return Ok(());

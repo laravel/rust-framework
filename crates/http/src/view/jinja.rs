@@ -184,12 +184,12 @@ impl MiniJinja {
 
         environment.add_function("error", error);
         environment.add_function("old", |state: &State, name: &str, default: Option<Value>| {
-            session(state)
-                .and_then(|session| session.old::<serde_json::Value>(name))
-                .map_or_else(
-                    || default.unwrap_or_else(|| Value::from(())),
-                    |value| json_value(&value),
-                )
+            let value = old_input(state, name)
+                .or_else(|| session(state).and_then(|session| session.old::<serde_json::Value>(name)));
+            value.map_or_else(
+                || default.unwrap_or_else(|| Value::from(())),
+                |value| json_value(&value),
+            )
         });
 
         for configure in template.minijinja {
@@ -219,8 +219,12 @@ impl Engine for MiniJinja {
         let session = template
             .session()
             .map(|session| Value::from_iter([(SESSION, Value::from_object(TemplateSession(session.clone())))]));
+        let old = template
+            .old_input()
+            .map(|input| Value::from_iter([(OLD_INPUT, Value::from_object(TemplateOldInput(input.clone())))]));
         let context = merge_maps([
             session.unwrap_or_default(),
+            old.unwrap_or_default(),
             prepared.shared.clone(),
             json_map(layers.request),
             json_map(layers.view),
@@ -252,11 +256,25 @@ impl fmt::Debug for MiniJinja {
 
 /// The context key of the session the template was rendered with, which no template variable can name.
 const SESSION: &str = "laravel::session";
+/// The context key of old input attached directly to a view, which no template variable can name.
+const OLD_INPUT: &str = "laravel::old_input";
 
 #[derive(Debug)]
 struct TemplateSession(Session);
 
 impl Object for TemplateSession {}
+
+#[derive(Debug)]
+struct TemplateOldInput(serde_json::Map<String, serde_json::Value>);
+
+impl Object for TemplateOldInput {}
+
+/// The old input attached directly to the view with `View::with_input`.
+fn old_input(state: &State<'_, '_>, name: &str) -> Option<serde_json::Value> {
+    let lookup = state.lookup(OLD_INPUT)?;
+    let input = lookup.downcast_object_ref::<TemplateOldInput>()?;
+    crate::http::input::get(&input.0, name).cloned()
+}
 
 /// The session that the template was rendered with, never the current request's session. An
 /// email rendered during a request has no session.

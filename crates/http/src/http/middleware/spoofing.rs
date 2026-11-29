@@ -57,7 +57,7 @@ async fn spoofed(request: &mut Request) -> Result<Option<Method>> {
 
     Ok(request
         .input("_method")
-        .and_then(serde_json::Value::as_str)
+        .and_then(crate::http::input::InputValue::as_str)
         .and_then(spoofable))
 }
 

@@ -5,10 +5,10 @@ use std::sync::LazyLock;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use regex::Regex;
 use serde::Deserialize;
-use serde_json::Value;
 
 use super::Field;
 use super::messages::{Message, float_text};
+use crate::http::input::InputValue;
 
 static ALPHA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[\pL\pM]+\z").expect("valid letter pattern"));
 static ALPHA_NUM: LazyLock<Regex> =
@@ -17,21 +17,21 @@ static ALPHA_DASH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A[\pL\pM\pN_-]+\z").expect("valid identifier pattern"));
 
 pub(super) fn min_length(field: &Field<'_>, min: usize) -> Option<Message> {
-    field.value.and_then(Value::as_str).map_or_else(
+    field.value.and_then(InputValue::as_str).map_or_else(
         || Some(Message::rule("string")),
         |text| (text.chars().count() < min).then(|| Message::rule("min_length").with("min", min.to_string())),
     )
 }
 
 pub(super) fn max_length(field: &Field<'_>, max: usize) -> Option<Message> {
-    field.value.and_then(Value::as_str).map_or_else(
+    field.value.and_then(InputValue::as_str).map_or_else(
         || Some(Message::rule("string")),
         |text| (text.chars().count() > max).then(|| Message::rule("max_length").with("max", max.to_string())),
     )
 }
 
 pub(super) fn string(field: &Field<'_>, rule: &'static str, valid: impl FnOnce(&str) -> bool) -> Option<Message> {
-    (!field.value.and_then(Value::as_str).is_some_and(valid)).then(|| Message::rule(rule))
+    (!field.value.and_then(InputValue::as_str).is_some_and(valid)).then(|| Message::rule(rule))
 }
 
 pub(super) fn string_or_number(
@@ -53,7 +53,7 @@ pub(super) fn password(field: &Field<'_>) -> Option<Message> {
     let max = crate::hash::MAX_PASSWORD_BYTES;
     field
         .value
-        .and_then(Value::as_str)
+        .and_then(InputValue::as_str)
         .is_some_and(|password| password.len() > max)
         .then(|| Message::rule("max_bytes").with("max", max.to_string()))
 }
@@ -126,14 +126,13 @@ pub(super) fn different(field: &Field<'_>, other: &str) -> Option<Message> {
 
 fn same_as_other(field: &Field<'_>, other: &str) -> bool {
     strict_equal(
-        field.value.unwrap_or(&Value::Null),
-        field.get(other).unwrap_or(&Value::Null),
+        field.value.unwrap_or(&InputValue::Null),
+        field.get(other).unwrap_or(&InputValue::Null),
     )
 }
 
 pub(super) fn confirmed(field: &Field<'_>) -> Option<Message> {
-    let confirmation =
-        crate::http::input::get(field.input, &format!("{}_confirmation", field.name)).unwrap_or(&Value::Null);
+    let confirmation = field.confirmation().unwrap_or(&InputValue::Null);
     field
         .value
         .is_none_or(|value| !strict_equal(value, confirmation))
@@ -208,16 +207,16 @@ fn choice(field: &Field<'_>, values: &[String]) -> bool {
         .is_some_and(|text| values.iter().any(|v| *v == text))
 }
 
-fn scalar_text(value: &Value) -> Option<Cow<'_, str>> {
+fn scalar_text(value: &InputValue) -> Option<Cow<'_, str>> {
     match value {
-        Value::String(s) => Some(Cow::Borrowed(s)),
-        Value::Number(n) => Some(Cow::Owned(if n.is_f64() {
+        InputValue::String(s) => Some(Cow::Borrowed(s)),
+        InputValue::Number(n) => Some(Cow::Owned(if n.is_f64() {
             float_text(n.as_f64()?)
         } else {
             n.to_string()
         })),
-        Value::Bool(b) => Some(Cow::Borrowed(if *b { "1" } else { "" })),
-        Value::Null => Some(Cow::Borrowed("")),
+        InputValue::Bool(b) => Some(Cow::Borrowed(if *b { "1" } else { "" })),
+        InputValue::Null => Some(Cow::Borrowed("")),
         _ => None,
     }
 }
@@ -293,17 +292,17 @@ pub(super) fn mac_address(s: &str) -> bool {
     })
 }
 
-fn strict_equal(left: &Value, right: &Value) -> bool {
+fn strict_equal(left: &InputValue, right: &InputValue) -> bool {
     match (left, right) {
-        (Value::Number(left), Value::Number(right)) => super::numeric::same_number(left, right),
-        (Value::Object(left), Value::Object(right)) => {
+        (InputValue::Number(left), InputValue::Number(right)) => super::numeric::same_number(left, right),
+        (InputValue::Object(left), InputValue::Object(right)) => {
             left.len() == right.len()
                 && left
                     .iter()
                     .zip(right)
                     .all(|((lk, lv), (rk, rv))| lk == rk && strict_equal(lv, rv))
         }
-        (Value::Array(left), Value::Array(right)) => {
+        (InputValue::Array(left), InputValue::Array(right)) => {
             left.len() == right.len() && left.iter().zip(right).all(|(l, r)| strict_equal(l, r))
         }
         _ => left == right,

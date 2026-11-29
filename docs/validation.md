@@ -478,7 +478,7 @@ pub async fn store(request: Request) -> laravel::Result<Redirect> {
 }
 ```
 
-To send your own response instead, match on the `ValidationError`. For example, on a page that swaps the form in place without reloading, this handler returns only the form's template fragment. The fragment shows the errors, and the response has a `422` status:
+To send your own response instead, match on the `ValidationError`. For example, on a page that swaps the form in place without reloading, this handler returns only the form's template fragment. The fragment shows the errors and keeps what the user typed through `with_input`, and the response has a `422` status:
 
 ```rust
 use laravel::prelude::*;
@@ -490,6 +490,7 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
         Err(ValidationError::Invalid(errors)) => {
             return Ok(view("posts.create", data! {})
                 .with_errors(errors)
+                .with_input(&request)
                 .fragment("form")
                 .into_response()
                 .with_status(StatusCode::UNPROCESSABLE_ENTITY));
@@ -1526,12 +1527,12 @@ A custom rule is any Rust expression, such as `Slug`, `my_package::Slug`, or `Sl
 
 `Field` gives the rule what it needs to check:
 
-- `value` is the submitted value, or `None` when the field is missing.
+- `value` is the submitted `InputValue`, or `None` when the field is missing. It holds text, numbers, booleans, arrays, objects, and uploaded files alike, so a custom rule may inspect a file with `value.as_file()` just as it reads text with `value.as_str()`.
 - `name` is the field's path, such as `items.7.slug`.
-- `get("other")` reads another field of the same struct, or `None` when the request didn't send it. In a list of addresses, `get("country")` reads the same address's country. Use "dot" notation to reach into a nested object, as in `get("shipping.country")`.
+- `get("other")` reads another field of the same struct, or `None` when the request didn't send it. In a list or map of addresses, `get("country")` reads the same address's country. Use "dot" notation to reach into a nested object, as in `get("shipping.country")`.
 - `input` is the whole request's input, for reading a field outside the current object, such as a top-level field from inside a list entry.
 
-Both `get` and `input` name fields as the request sends them, such as `"shippingCountry"` for a struct with `#[serde(rename_all = "camelCase")]`, and return the submitted values as JSON. For example, this rule reads the country of the address it checks:
+Both `get` and `input` name fields as the request sends them, such as `"shippingCountry"` for a struct with `#[serde(rename_all = "camelCase")]`, and return `InputValue` values. For example, this rule reads the country of the address it checks:
 
 ```rust
 impl ValidationRule for PostalCode {

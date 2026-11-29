@@ -13,8 +13,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use sync_wrapper::SyncWrapper;
 
-use super::input::{self, PASSWORD_FIELDS, Transforms};
-use super::upload::{self, Files};
+use super::input::{self, InputObject, InputValue, PASSWORD_FIELDS, Transforms};
+use super::upload;
 use crate::config::Config;
 use crate::config::config_of;
 use crate::context::Internals;
@@ -63,10 +63,10 @@ pub struct Request {
     parts: Parts,
     body: SyncWrapper<Body>,
     loaded: Option<Loaded>,
-    input: Arc<Map<String, Value>>,
-    files: Files,
-    /// The input paths that validation found holding passwords...
-    passwords: Mutex<Vec<String>>,
+    input: Arc<InputObject>,
+    conflicts: Vec<Vec<String>>,
+    /// The exact path segments that validation found holding passwords...
+    passwords: Mutex<Vec<Vec<String>>>,
 }
 
 /// Shows the request without its credentials. It redacts the `Cookie`, `Authorization`, and
@@ -147,9 +147,12 @@ impl Loaded {
 #[derive(Clone)]
 struct LoadedInput {
     body: Loaded,
-    input: Arc<Map<String, Value>>,
-    files: Files,
+    input: Arc<InputObject>,
+    conflicts: Vec<Vec<String>>,
 }
+
+#[derive(Clone)]
+struct HiddenPasswords(Vec<Vec<String>>);
 
 impl Request {
     /// Wrap a request from the `http` crate and take its query string as input. If middleware
@@ -157,46 +160,61 @@ impl Request {
     pub fn from_http(request: http::Request<Body>) -> Self {
         let (mut parts, body) = request.into_parts();
 
-        let (input, loaded, files) = if let Some(loaded) = parts.extensions.remove::<LoadedInput>() {
-            (loaded.input, Some(loaded.body), loaded.files)
+        let (input, loaded, conflicts) = if let Some(loaded) = parts.extensions.remove::<LoadedInput>() {
+            (loaded.input, Some(loaded.body), loaded.conflicts)
         } else {
             let mut input = parts.uri.query().map(input::parse_form).unwrap_or_default();
             if let Some(transforms) = Transforms::of(&parts.extensions) {
                 transforms.apply(&mut input);
             }
-            (Arc::new(input), None, Files::default())
+            (Arc::new(input::from_json_map(input)), None, Vec::new())
         };
+        let passwords = parts
+            .extensions
+            .remove::<HiddenPasswords>()
+            .map_or_else(Vec::new, |hidden| hidden.0);
 
         Self {
             parts,
             body: SyncWrapper::new(body),
             loaded,
             input,
-            files,
-            passwords: Mutex::default(),
+            conflicts,
+            passwords: Mutex::new(passwords),
         }
     }
 
     fn redacted_input(&self) -> Map<String, Value> {
         let passwords = self.passwords.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let mut input = Map::clone(&self.input);
-        for path in PASSWORD_FIELDS.into_iter().chain(passwords.iter().map(String::as_str)) {
-            if let Some(value) = input::get_mut(&mut input, path) {
+        let mut input = input::to_json_map(&self.input);
+        for name in PASSWORD_FIELDS {
+            if let Some(value) = input.get_mut(name) {
+                *value = Value::from(REDACTED);
+            }
+        }
+        for path in &passwords {
+            if let Some(value) = input::get_mut_segments(&mut input, path) {
                 *value = Value::from(REDACTED);
             }
         }
         input
     }
 
-    /// Treat the input at these paths, and their confirmations, as passwords: `Debug` redacts them,
-    /// and a validation redirect doesn't flash them as old input.
-    pub(crate) fn hide_passwords(&self, paths: Vec<String>) {
+    /// Treat the input at these segment paths, and their confirmations, as passwords: `Debug`
+    /// redacts them, and a validation redirect doesn't flash them as old input.
+    pub(crate) fn hide_passwords(&self, paths: Vec<Vec<String>>) {
         if paths.is_empty() {
             return;
         }
-        let paths: Vec<String> = paths
+        let paths: Vec<Vec<String>> = paths
             .into_iter()
-            .flat_map(|path| [format!("{path}_confirmation"), path])
+            .flat_map(|path| {
+                let mut confirmation = path.clone();
+                if let Some(last) = confirmation.last_mut() {
+                    last.push_str("_confirmation");
+                }
+                [confirmation, path]
+            })
             .collect();
 
         self.passwords
@@ -207,7 +225,6 @@ impl Request {
     }
 
     /// Publish the input, without its passwords, for a validation redirect to flash as old input.
-    /// The context shares the input until something marks passwords in it.
     fn publish_form_input(&self) {
         let Some(context) = crate::context::Context::current() else {
             return;
@@ -218,16 +235,14 @@ impl Request {
         request.set_form_input(self.form_input());
     }
 
-    /// The input without the [`Password`](crate::hash::Password) fields that validation found, at
-    /// any depth, and their confirmations. This is the input that may be flashed as old input.
+    /// The input without uploaded files or the [`Password`](crate::hash::Password) fields that
+    /// validation found, at any depth, and their confirmations. This is the input that may be
+    /// flashed as old input.
     pub(crate) fn form_input(&self) -> Arc<Map<String, Value>> {
-        let passwords = self.passwords.lock().unwrap_or_else(PoisonError::into_inner);
-        if passwords.is_empty() {
-            return Arc::clone(&self.input);
-        }
-        let mut input = Map::clone(&self.input);
-        for path in passwords.iter() {
-            input::forget(&mut input, path);
+        let passwords = self.passwords.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let mut input = input::to_json_map(&self.input);
+        for path in &passwords {
+            input::forget_segments(&mut input, path);
         }
         Arc::new(input)
     }
@@ -235,6 +250,11 @@ impl Request {
     /// Unwrap into a request from the `http` crate. Input already read from the body stays with
     /// the request, so a later [`from_http`](Self::from_http) doesn't read the body again.
     pub fn into_http(mut self) -> http::Request<Body> {
+        let passwords = self.passwords.into_inner().unwrap_or_else(PoisonError::into_inner);
+        if !passwords.is_empty() {
+            self.parts.extensions.insert(HiddenPasswords(passwords));
+        }
+
         let body = match self.loaded.take() {
             Some(loaded) => {
                 let replayed = match &loaded {
@@ -244,7 +264,7 @@ impl Request {
                 self.parts.extensions.insert(LoadedInput {
                     body: loaded,
                     input: self.input,
-                    files: self.files,
+                    conflicts: self.conflicts,
                 });
                 replayed
             }
@@ -288,8 +308,8 @@ impl Request {
     }
 
     /// Read the body and merge its JSON or form input into the query input. A body value wins
-    /// over a query parameter with the same name, and a multipart form's files become available
-    /// through [`file`](Self::file). Once the body is read, later calls do nothing.
+    /// over a query parameter with the same name, and a multipart form's files become available to
+    /// [`validate`](Self::validate). Once the body is read, later calls do nothing.
     ///
     /// # Errors
     ///
@@ -320,7 +340,12 @@ impl Request {
             let text_limit = limits::max_in_memory(&self.parts.extensions).unwrap_or(usize::MAX);
             let (body, files, length) = upload::read(body, &content_type, limit, text_limit, server).await?;
             self.merge_body_input(body);
-            self.files = files;
+            if !files.is_empty() {
+                let input = Arc::make_mut(&mut self.input);
+                for (segments, file) in files {
+                    input::insert_file(input, &segments, file, &mut self.conflicts);
+                }
+            }
             self.loaded = Some(Loaded::Multipart { length });
             return Ok(());
         }
@@ -346,7 +371,7 @@ impl Request {
             transforms.apply(&mut body);
         }
 
-        Arc::make_mut(&mut self.input).extend(body);
+        Arc::make_mut(&mut self.input).extend(input::from_json_map(body));
         self.publish_form_input();
     }
 
@@ -374,7 +399,7 @@ impl Request {
     /// Transforms run in the order you add them, so the middleware that runs first transforms the
     /// input first. Transforms also apply to [`query`](Self::query).
     pub fn transform_input(&mut self, transform: impl Fn(&mut Map<String, Value>) + Send + Sync + 'static) {
-        transform(Arc::make_mut(&mut self.input));
+        input::transform_object(Arc::make_mut(&mut self.input), &transform);
         self.publish_form_input();
 
         self.parts
@@ -400,7 +425,10 @@ impl Request {
     pub async fn merge(&mut self, input: impl Serialize) -> Result<()> {
         let input = object(input)?;
         self.load_input().await?;
-        Arc::make_mut(&mut self.input).extend(input);
+        let merged = input::from_json_map(input);
+        self.conflicts
+            .retain(|path| path.first().is_none_or(|first| !merged.contains_key(first)));
+        Arc::make_mut(&mut self.input).extend(merged);
         self.publish_form_input();
         Ok(())
     }
@@ -415,7 +443,8 @@ impl Request {
     pub async fn replace(&mut self, input: impl Serialize) -> Result<()> {
         let input = object(input)?;
         self.load_input().await?;
-        self.input = Arc::new(input);
+        self.input = Arc::new(input::from_json_map(input));
+        self.conflicts.clear();
         self.publish_form_input();
         Ok(())
     }
@@ -767,27 +796,33 @@ impl Request {
         Ok(value)
     }
 
-    pub(crate) const fn uploads(&self) -> &Files {
-        &self.files
-    }
-
-    /// All input: the query string parameters merged with the body's input.
-    pub(crate) fn all(&self) -> &Map<String, Value> {
+    /// All input, including uploaded files: the query string merged with the body's input.
+    pub(crate) fn input_tree(&self) -> &InputObject {
         &self.input
     }
 
+    /// The exact segment paths where an upload collided with another value or upload.
+    pub(crate) fn conflicts(&self) -> &[Vec<String>] {
+        &self.conflicts
+    }
+
+    /// All non-file input, as an [`InputObject`], for unvalidated [`parse`](Self::parse).
+    pub(crate) fn non_file_input(&self) -> InputObject {
+        input::from_json_map(input::to_json_map(&self.input))
+    }
+
     /// An input value by its dot-notation path.
-    pub(crate) fn input(&self, path: &str) -> Option<&Value> {
-        input::get(&self.input, path)
+    pub(crate) fn input(&self, path: &str) -> Option<&InputValue> {
+        input::get_input(&self.input, path)
     }
 
     /// The query string's parameters alone, with the request's input transforms applied.
-    pub(crate) fn query_input(&self) -> Map<String, Value> {
+    pub(crate) fn query_input(&self) -> InputObject {
         let mut query = self.uri().query().map(input::parse_form).unwrap_or_default();
         if let Some(transforms) = Transforms::of(&self.parts.extensions) {
             transforms.apply(&mut query);
         }
-        query
+        input::from_json_map(query)
     }
 }
 
@@ -987,10 +1022,10 @@ mod tests {
     async fn transforms_apply_to_input_read_now_and_later() {
         let mut request = request_with_body();
         request.transform_input(exclaim);
-        assert_eq!(request.input("name"), Some(&Value::from("Taylor!")));
+        assert_eq!(request.input("name").and_then(InputValue::as_str), Some("Taylor!"));
 
         request.load_input().await.unwrap();
-        assert_eq!(request.input("bio"), Some(&Value::from("Hi!")));
+        assert_eq!(request.input("bio").and_then(InputValue::as_str), Some("Hi!"));
     }
 
     #[tokio::test]
@@ -1001,8 +1036,8 @@ mod tests {
         let mut request = Request::from_http(Request::from_http(request.into_http()).into_http());
         request.load_input().await.unwrap();
 
-        assert_eq!(request.input("name"), Some(&Value::from("Taylor!")));
-        assert_eq!(request.input("bio"), Some(&Value::from("Hi!")));
+        assert_eq!(request.input("name").and_then(InputValue::as_str), Some("Taylor!"));
+        assert_eq!(request.input("bio").and_then(InputValue::as_str), Some("Hi!"));
     }
 
     #[tokio::test]
@@ -1014,7 +1049,7 @@ mod tests {
         request.load_input().await.unwrap();
 
         assert_eq!(
-            Value::Object(request.all().clone()),
+            Value::Object(input::to_json_map(request.input_tree())),
             serde_json::json!({ "only": true })
         );
     }

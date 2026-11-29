@@ -70,7 +70,7 @@ async fn the_query_string_ignores_the_body() {
 }
 
 #[test]
-fn query_parameters_that_dont_fit_their_type_are_unprocessable() {
+fn query_parameters_that_dont_fit_their_type_are_bad_requests() {
     #[derive(Debug, Deserialize)]
     #[expect(dead_code, reason = "only deserialized")]
     struct Search {
@@ -81,7 +81,7 @@ fn query_parameters_that_dont_fit_their_type_are_unprocessable() {
 
     let error = request.query::<Search>().unwrap_err();
 
-    assert_eq!(error.status(), 422);
+    assert_eq!(error.status(), 400);
     let errors = error
         .downcast_ref::<laravel::validation::InvalidInput>()
         .unwrap()
@@ -95,14 +95,14 @@ fn unsigned_input_uses_the_types_full_range() {
     let request = request(&format!("/?value={}", u128::MAX), &[]);
 
     assert_eq!(request.query::<Value<u128>>().unwrap().value, u128::MAX);
-    assert_eq!(request.query::<Value<u64>>().unwrap_err().status(), 422);
+    assert_eq!(request.query::<Value<u64>>().unwrap_err().status(), 400);
 }
 
 #[test]
-fn floats_that_overflow_the_requested_type_are_unprocessable() {
+fn floats_that_overflow_the_requested_type_are_bad_requests() {
     let request = request("/?value=1e100", &[]);
 
-    assert_eq!(request.query::<Value<f32>>().unwrap_err().status(), 422);
+    assert_eq!(request.query::<Value<f32>>().unwrap_err().status(), 400);
     assert_eq!(request.query::<Value<f64>>().unwrap().value, 1e100);
 }
 
@@ -555,4 +555,59 @@ fn numbered_input_decodes_into_a_list_in_index_order() {
         order.items,
         [Item { name: "first".into() }, Item { name: "second".into() }]
     );
+}
+
+#[tokio::test]
+async fn query_handles_blank_optional_parameters_and_returns_400_without_redirecting() {
+    use laravel::config::session::Driver;
+    use laravel::crypt::{Cipher, Encrypter};
+    use laravel::testing::MakesHttpRequests;
+
+    #[derive(Debug, Deserialize)]
+    struct Search {
+        q: Option<String>,
+        page: Option<u32>,
+        status: Option<Status>,
+    }
+
+    async fn search(request: Request) -> laravel::Result<laravel::http::Json<serde_json::Value>> {
+        let search: Search = request.query()?;
+        Ok(laravel::http::Json(serde_json::json!({
+            "q": search.q,
+            "page": search.page,
+            "status": search.status.map(|status| format!("{status:?}")),
+        })))
+    }
+
+    let app = laravel::Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/search", search);
+            });
+            routing.api(|route| {
+                route.get("/search", search);
+            });
+        })
+        .create();
+
+    app.get("/search?q=&page=")
+        .await
+        .assert_ok()
+        .assert_json(serde_json::json!({ "q": null, "page": null, "status": null }));
+
+    app.get("/search?status=deleted&page=two")
+        .header("referer", "/search")
+        .await
+        .assert_status(400);
+
+    app.get("/api/search?status=deleted&page=two")
+        .await
+        .assert_status(400)
+        .assert_json_path("errors.status", serde_json::json!(["The selected status is invalid."]))
+        .assert_json_path("errors.page", serde_json::json!(["The page field must be an integer."]));
 }

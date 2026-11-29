@@ -1,9 +1,441 @@
 use std::fmt;
 use std::sync::Arc;
 
+use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
+use super::upload::UploadedFile;
 use crate::error::Error;
+
+/// A map of submitted request fields to their [`InputValue`]s, preserving insertion order.
+pub type InputObject = IndexMap<String, InputValue>;
+
+/// A submitted request value: a JSON or form value, or an [`UploadedFile`].
+///
+/// Validation rules and typed decoding read the same `InputValue` tree, so text fields and
+/// uploaded files share one structure without separate path lookups.
+///
+/// ```
+/// use laravel::validation::{Field, InputValue, RuleError, ValidationRule};
+///
+/// struct ValidCsv;
+///
+/// impl ValidationRule for ValidCsv {
+///     async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+///         let Some(file) = field.value.and_then(InputValue::as_file) else {
+///             return Err(field.reject("The :attribute field must be a CSV file."));
+///         };
+///
+///         if file.client_extension() != Some("csv") {
+///             return Err(field.reject("The :attribute file must have a .csv extension."));
+///         }
+///
+///         Ok(())
+///     }
+/// }
+/// ```
+#[derive(Debug, Clone)]
+pub enum InputValue {
+    /// A `null` value, including an empty string converted by
+    /// [`ConvertEmptyStringsToNull`](crate::http::middleware::ConvertEmptyStringsToNull).
+    Null,
+    /// A JSON boolean.
+    Bool(bool),
+    /// A JSON number.
+    Number(serde_json::Number),
+    /// A text value from a query parameter, form field, or JSON string.
+    String(String),
+    /// A file uploaded with a `multipart/form-data` request.
+    File(UploadedFile),
+    /// A list of submitted values, such as a JSON array or `tags[]` form fields.
+    Array(Vec<InputValue>),
+    /// A nested object of submitted values, such as a JSON object or `user[name]` form fields.
+    Object(InputObject),
+}
+
+impl InputValue {
+    /// Returns whether this value is [`InputValue::Null`].
+    #[must_use]
+    pub const fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+
+    /// Returns whether this value is [`InputValue::Bool`].
+    #[must_use]
+    pub const fn is_bool(&self) -> bool {
+        matches!(self, Self::Bool(_))
+    }
+
+    /// Returns whether this value is [`InputValue::Number`].
+    #[must_use]
+    pub const fn is_number(&self) -> bool {
+        matches!(self, Self::Number(_))
+    }
+
+    /// Returns whether this value is [`InputValue::String`].
+    #[must_use]
+    pub const fn is_string(&self) -> bool {
+        matches!(self, Self::String(_))
+    }
+
+    /// Returns whether this value is [`InputValue::File`].
+    #[must_use]
+    pub const fn is_file(&self) -> bool {
+        matches!(self, Self::File(_))
+    }
+
+    /// Returns whether this value is [`InputValue::Array`].
+    #[must_use]
+    pub const fn is_array(&self) -> bool {
+        matches!(self, Self::Array(_))
+    }
+
+    /// Returns whether this value is [`InputValue::Object`].
+    #[must_use]
+    pub const fn is_object(&self) -> bool {
+        matches!(self, Self::Object(_))
+    }
+
+    /// Returns the boolean if this value is [`InputValue::Bool`].
+    #[must_use]
+    pub const fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// Returns the number if this value is [`InputValue::Number`].
+    #[must_use]
+    pub const fn as_number(&self) -> Option<&serde_json::Number> {
+        match self {
+            Self::Number(number) => Some(number),
+            _ => None,
+        }
+    }
+
+    /// Returns the string slice if this value is [`InputValue::String`].
+    #[must_use]
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Returns the uploaded file if this value is [`InputValue::File`].
+    #[must_use]
+    pub const fn as_file(&self) -> Option<&UploadedFile> {
+        match self {
+            Self::File(file) => Some(file),
+            _ => None,
+        }
+    }
+
+    /// Returns the slice of items if this value is [`InputValue::Array`].
+    #[must_use]
+    pub fn as_array(&self) -> Option<&[Self]> {
+        match self {
+            Self::Array(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    /// Returns the map of entries if this value is [`InputValue::Object`].
+    #[must_use]
+    pub const fn as_object(&self) -> Option<&InputObject> {
+        match self {
+            Self::Object(object) => Some(object),
+            _ => None,
+        }
+    }
+
+    /// Returns the entry under `key` if this value is [`InputValue::Object`].
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&Self> {
+        self.as_object()?.get(key)
+    }
+
+    /// Converts this value into JSON, leaving out [`InputValue::File`] entries. Returns `None` for
+    /// a file or for a non-empty list or object whose entries are all files.
+    pub(crate) fn to_json(&self) -> Option<Value> {
+        match self {
+            Self::Null => Some(Value::Null),
+            Self::Bool(value) => Some(Value::Bool(*value)),
+            Self::Number(number) => Some(Value::Number(number.clone())),
+            Self::String(text) => Some(Value::String(text.clone())),
+            Self::File(_) => None,
+            Self::Array(items) => {
+                if items.is_empty() {
+                    return Some(Value::Array(Vec::new()));
+                }
+                let values: Vec<Value> = items.iter().filter_map(Self::to_json).collect();
+                (!values.is_empty()).then_some(Value::Array(values))
+            }
+            Self::Object(object) => {
+                if object.is_empty() {
+                    return Some(Value::Object(Map::new()));
+                }
+                let values = to_json_map(object);
+                (!values.is_empty()).then_some(Value::Object(values))
+            }
+        }
+    }
+}
+
+impl PartialEq for InputValue {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Null, Self::Null) => true,
+            (Self::Bool(left), Self::Bool(right)) => left == right,
+            (Self::Number(left), Self::Number(right)) => left == right,
+            (Self::String(left), Self::String(right)) => left == right,
+            (Self::File(left), Self::File(right)) => left.same(right),
+            (Self::Array(left), Self::Array(right)) => left == right,
+            (Self::Object(left), Self::Object(right)) => left == right,
+            _ => false,
+        }
+    }
+}
+
+impl From<Value> for InputValue {
+    fn from(value: Value) -> Self {
+        match value {
+            Value::Null => Self::Null,
+            Value::Bool(value) => Self::Bool(value),
+            Value::Number(number) => Self::Number(number),
+            Value::String(text) => Self::String(text),
+            Value::Array(items) => Self::Array(items.into_iter().map(Self::from).collect()),
+            Value::Object(object) => Self::Object(from_json_map(object)),
+        }
+    }
+}
+
+impl From<UploadedFile> for InputValue {
+    fn from(file: UploadedFile) -> Self {
+        Self::File(file)
+    }
+}
+
+impl From<String> for InputValue {
+    fn from(text: String) -> Self {
+        Self::String(text)
+    }
+}
+
+impl From<&str> for InputValue {
+    fn from(text: &str) -> Self {
+        Self::String(text.to_owned())
+    }
+}
+
+impl From<bool> for InputValue {
+    fn from(value: bool) -> Self {
+        Self::Bool(value)
+    }
+}
+
+pub(crate) fn from_json_map(map: Map<String, Value>) -> InputObject {
+    map.into_iter()
+        .map(|(key, value)| (key, InputValue::from(value)))
+        .collect()
+}
+
+pub(crate) fn to_json_map(object: &InputObject) -> Map<String, Value> {
+    object
+        .iter()
+        .filter_map(|(key, value)| value.to_json().map(|value| (key.clone(), value)))
+        .collect()
+}
+
+/// Inserts an uploaded file at its bracket-parsed `segments` into `input`. If another value or
+/// upload already occupies that path or a non-container prefix of it, leaves `input` untouched and
+/// records the conflicting path segments in `conflicts`.
+pub(crate) fn insert_file(
+    input: &mut InputObject,
+    segments: &[String],
+    file: UploadedFile,
+    conflicts: &mut Vec<Vec<String>>,
+) {
+    let Some((first, rest)) = segments.split_first() else {
+        return;
+    };
+    if first.is_empty() {
+        return;
+    }
+
+    if rest.is_empty() {
+        if input.contains_key(first) {
+            record_conflict(conflicts, vec![first.clone()]);
+            return;
+        }
+        input.insert(first.clone(), InputValue::File(file));
+        return;
+    }
+
+    let mut resolved = vec![first.clone()];
+    let mut target = input.entry(first.clone()).or_insert_with(|| {
+        if rest[0].is_empty() {
+            InputValue::Array(Vec::new())
+        } else {
+            InputValue::Object(InputObject::new())
+        }
+    });
+
+    for (index, segment) in rest.iter().enumerate() {
+        let is_last = index + 1 == rest.len();
+        let next_is_empty = rest.get(index + 1).is_some_and(String::is_empty);
+        let new_container = || {
+            if next_is_empty {
+                InputValue::Array(Vec::new())
+            } else {
+                InputValue::Object(InputObject::new())
+            }
+        };
+
+        if segment.is_empty() {
+            match target {
+                InputValue::Array(items) => {
+                    resolved.push(items.len().to_string());
+                    if is_last {
+                        items.push(InputValue::File(file));
+                        return;
+                    }
+                    items.push(new_container());
+                    target = items.last_mut().expect("just pushed");
+                }
+                InputValue::Object(map) => {
+                    let key = (0usize..)
+                        .map(|n| n.to_string())
+                        .find(|key| !map.contains_key(key))
+                        .expect("unbounded range");
+                    resolved.push(key.clone());
+                    if is_last {
+                        map.insert(key, InputValue::File(file));
+                        return;
+                    }
+                    target = map.entry(key).or_insert_with(new_container);
+                }
+                _ => {
+                    record_conflict(conflicts, resolved);
+                    return;
+                }
+            }
+            continue;
+        }
+
+        let descend_index = if let InputValue::Array(items) = &*target {
+            segment.parse::<usize>().ok().filter(|position| *position < items.len())
+        } else {
+            None
+        };
+        if let Some(position) = descend_index {
+            resolved.push(segment.clone());
+            if is_last {
+                record_conflict(conflicts, resolved);
+                return;
+            }
+            let InputValue::Array(items) = target else {
+                unreachable!()
+            };
+            target = &mut items[position];
+            continue;
+        }
+        if let InputValue::Array(items) = target {
+            let entries = std::mem::take(items)
+                .into_iter()
+                .enumerate()
+                .map(|(position, item)| (position.to_string(), item))
+                .collect();
+            *target = InputValue::Object(entries);
+        }
+
+        match target {
+            InputValue::Object(map) => {
+                resolved.push(segment.clone());
+                if is_last {
+                    if map.contains_key(segment) {
+                        record_conflict(conflicts, resolved);
+                        return;
+                    }
+                    map.insert(segment.clone(), InputValue::File(file));
+                    return;
+                }
+                target = map.entry(segment.clone()).or_insert_with(new_container);
+            }
+            _ => {
+                record_conflict(conflicts, resolved);
+                return;
+            }
+        }
+    }
+}
+
+fn record_conflict(conflicts: &mut Vec<Vec<String>>, path: Vec<String>) {
+    if !conflicts.contains(&path) {
+        conflicts.push(path);
+    }
+}
+
+/// Applies a JSON-map transform to the non-file entries of `input`, keeping any uploaded files in
+/// place.
+pub(crate) fn transform_object(input: &mut InputObject, transform: &(dyn Fn(&mut Map<String, Value>) + Send + Sync)) {
+    let mut json = to_json_map(input);
+    transform(&mut json);
+    sync_json_object(input, json);
+}
+
+fn sync_json_object(target: &mut InputObject, mut updated: Map<String, Value>) {
+    target.retain(|key, value| match updated.remove(key) {
+        Some(next) => {
+            sync_json_value(value, next);
+            true
+        }
+        None => preserve_files(value),
+    });
+    for (key, value) in updated {
+        target.insert(key, InputValue::from(value));
+    }
+}
+
+fn sync_json_value(target: &mut InputValue, updated: Value) {
+    match (target, updated) {
+        (InputValue::Object(object), Value::Object(updated)) => sync_json_object(object, updated),
+        (InputValue::Array(items), Value::Array(updated)) => {
+            let mut next = updated.into_iter();
+            let mut kept = Vec::with_capacity(items.len());
+            for mut item in std::mem::take(items) {
+                if item.is_file() {
+                    kept.push(item);
+                } else if let Some(value) = next.next() {
+                    sync_json_value(&mut item, value);
+                    kept.push(item);
+                } else if preserve_files(&mut item) {
+                    kept.push(item);
+                }
+            }
+            kept.extend(next.map(InputValue::from));
+            *items = kept;
+        }
+        (target, updated) if !target.is_file() => *target = InputValue::from(updated),
+        _ => {}
+    }
+}
+
+fn preserve_files(value: &mut InputValue) -> bool {
+    match value {
+        InputValue::File(_) => true,
+        InputValue::Array(items) => {
+            items.retain_mut(preserve_files);
+            !items.is_empty()
+        }
+        InputValue::Object(object) => {
+            object.retain(|_, item| preserve_files(item));
+            !object.is_empty()
+        }
+        _ => false,
+    }
+}
 
 /// The input names that always hold passwords: `Debug` redacts them, and nothing flashes them as
 /// old input.
@@ -157,11 +589,47 @@ pub fn get<'a>(input: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
     Some(value)
 }
 
+pub(crate) fn get_input<'a>(input: &'a InputObject, path: &str) -> Option<&'a InputValue> {
+    if let Some(value) = input.get(path) {
+        return Some(value);
+    }
+    if !path.contains('.') {
+        return None;
+    }
+    let mut segments = path.split('.');
+    let mut value = input.get(segments.next()?)?;
+
+    for segment in segments {
+        value = match value {
+            InputValue::Object(object) => object.get(segment)?,
+            InputValue::Array(items) => items.get(segment.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+
+    Some(value)
+}
+
 pub fn get_mut<'a>(input: &'a mut Map<String, Value>, path: &str) -> Option<&'a mut Value> {
     let mut segments = path.split('.');
     let mut value = input.get_mut(segments.next()?)?;
 
     for segment in segments {
+        value = match value {
+            Value::Object(object) => object.get_mut(segment)?,
+            Value::Array(items) => items.get_mut(segment.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+
+    Some(value)
+}
+
+pub(crate) fn get_mut_segments<'a>(input: &'a mut Map<String, Value>, segments: &[String]) -> Option<&'a mut Value> {
+    let (first, rest) = segments.split_first()?;
+    let mut value = input.get_mut(first)?;
+
+    for segment in rest {
         value = match value {
             Value::Object(object) => object.get_mut(segment)?,
             Value::Array(items) => items.get_mut(segment.parse::<usize>().ok()?)?,
@@ -186,6 +654,30 @@ pub fn forget(input: &mut Map<String, Value>, path: &str) {
         }
         Some(Value::Array(items)) => {
             if let Some(item) = key.parse::<usize>().ok().and_then(|index| items.get_mut(index)) {
+                *item = Value::Null;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Remove the value at exact path segments, without splitting map keys on `.`. A list item becomes
+/// `null` instead, so the items after it keep their indexes.
+pub(crate) fn forget_segments(input: &mut Map<String, Value>, segments: &[String]) {
+    let Some((last, parents)) = segments.split_last() else {
+        return;
+    };
+    if parents.is_empty() {
+        input.remove(last);
+        return;
+    }
+
+    match get_mut_segments(input, parents) {
+        Some(Value::Object(object)) => {
+            object.remove(last);
+        }
+        Some(Value::Array(items)) => {
+            if let Some(item) = last.parse::<usize>().ok().and_then(|index| items.get_mut(index)) {
                 *item = Value::Null;
             }
         }

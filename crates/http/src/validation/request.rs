@@ -1,13 +1,12 @@
 use http::StatusCode;
 use serde::de::DeserializeOwned;
-use serde_json::{Map, Value};
 
 use super::invalid_input::submitted_form;
 use super::messages::Message;
 use super::{InvalidInput, Rules, ValidatesRequest, Validation, ValidationError, typed};
 use crate::error::{Error, Result};
 use crate::http::Request;
-use crate::http::upload::Files;
+use crate::http::input::{InputObject, InputValue};
 
 impl Request {
     /// Returns the JSON body deserialized into a type, whatever its shape: an object, a list such
@@ -29,8 +28,8 @@ impl Request {
     /// the type. In middleware that hasn't read the body with [`load_input`](Self::load_input),
     /// returns a `500` error.
     pub fn json<T: DeserializeOwned>(&self) -> Result<T> {
-        typed::deserialize(&self.json_body()?, &[])
-            .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
+        let value = InputValue::from(self.json_body()?);
+        typed::deserialize(&value, &[]).map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
     }
 
     /// Decodes and validates the request's input with the rules declared on `T`.
@@ -105,7 +104,7 @@ impl Request {
         &'a self,
         rules: impl FnOnce(Rules) -> Rules + Send + 'a,
     ) -> impl std::future::Future<Output = Result<T, ValidationError>> + Send + 'a {
-        let input = self.all();
+        let input = self.input_tree();
         async move {
             if !T::authorize(self).await.map_err(ValidationError::Failed)? {
                 return Err(ValidationError::Failed(crate::abort_with(
@@ -120,24 +119,17 @@ impl Request {
             );
             self.hide_passwords(rules.password_paths(input));
             let mut validation = rules
-                .validate_input(&self.uploads().shape(input), Some(self))
+                .validate_input(input, Some(self))
                 .await
                 .map_err(ValidationError::Failed)?;
-            for overlap in self.uploads().overlaps(input) {
-                validation.reject(&overlap);
+            for conflict in self.conflicts() {
+                validation.reject(conflict);
             }
             let decoded = std::cell::Cell::new(None);
-            decode_validated(
-                self.uploads(),
-                input,
-                &rules,
-                validation,
-                T::lenient(),
-                &|input, message| {
-                    decoded.set(Some(typed::deserialize_input_with::<T>(input, message)?));
-                    Ok(())
-                },
-            )
+            decode_validated(input, &rules, validation, T::lenient(), &|input, message| {
+                decoded.set(Some(typed::deserialize_input_with::<T>(input, message)?));
+                Ok(())
+            })
             .map_err(|errors| ValidationError::Invalid(errors.for_form(submitted_form(input).unwrap_or(T::form()))))?;
             super::invalid_input::ValidatedForm::set(T::form());
 
@@ -147,7 +139,7 @@ impl Request {
         }
     }
 
-    /// Deserializes all of the request's input into a type.
+    /// Deserializes all of the request's non-file input into a type.
     ///
     /// Forms send every value as text, so numbers and booleans are parsed from the text. For
     /// example, `age=42` reads as a `u32`, and a checked checkbox's `on` reads as `true`.
@@ -163,33 +155,41 @@ impl Request {
     /// email field is required." The error names at most 1,000 fields. For input of more than
     /// about a thousand values, it names only the first missing fields.
     pub fn parse<T: DeserializeOwned>(&self) -> Result<T> {
-        typed::deserialize_input(self.all()).map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
+        typed::deserialize_input(&self.non_file_input())
+            .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
     }
 
     /// Deserializes the query string alone into a type, ignoring the body, so a body field can't
     /// stand in for a query parameter. Values are parsed from text as [`parse`](Self::parse)
-    /// parses them, and input middleware such as `TrimStrings` apply.
+    /// parses them, and input middleware such as `TrimStrings` and `ConvertEmptyStringsToNull`
+    /// apply.
+    ///
+    /// Use `Option<T>` for optional parameters that a form may submit blank, such as `?q=` or
+    /// `?page=`. Because `ConvertEmptyStringsToNull` turns an empty string into `null`, an
+    /// `Option<T>` reads it as `None`.
     ///
     /// ```no_run
     /// # async fn index(request: laravel::http::Request) -> laravel::Result<()> {
     /// #[derive(serde::Deserialize)]
     /// struct Search {
     ///     q: Option<String>,
-    ///     #[serde(default)]
-    ///     page: u32,
+    ///     page: Option<u32>,
     /// }
     ///
     /// let search: Search = request.query()?;
+    /// let page = search.page.unwrap_or(1);
+    /// # let _ = page;
     /// # Ok(())
     /// # }
     /// ```
     ///
     /// # Errors
     ///
-    /// Like [`parse`](Self::parse), returns a `422` error that names each field that doesn't fit.
+    /// Returns a `400 Bad Request` wrapping an [`InvalidInput`] that names each parameter that
+    /// doesn't fit its field's type. API clients receive a `400` JSON response with the field
+    /// errors, and browsers receive a `400` error page rather than a redirect.
     pub fn query<T: DeserializeOwned>(&self) -> Result<T> {
-        typed::deserialize_input(&self.query_input())
-            .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
+        typed::deserialize_input(&self.query_input()).map_err(|invalid| Error::new(StatusCode::BAD_REQUEST, invalid))
     }
 }
 
@@ -197,27 +197,23 @@ impl Request {
 type DecodingMessage<'a> = dyn Fn(&[String], &Message) -> String + 'a;
 
 /// Decodes input into a value that the caller keeps, given the message for a value that doesn't decode.
-type Decode<'a> = dyn Fn(&Map<String, Value>, &DecodingMessage<'_>) -> Result<(), InvalidInput> + 'a;
+type Decode<'a> = dyn Fn(&InputObject, &DecodingMessage<'_>) -> Result<(), InvalidInput> + 'a;
 
 /// Decode validated `input` with `decode`, which takes the input and the message for a value that
 /// doesn't decode. A lenient decode leaves out each field that failed. It names no type to decode
 /// into, so it compiles once for every validated type.
 fn decode_validated(
-    files: &Files,
-    input: &Map<String, Value>,
+    input: &InputObject,
     rules: &Rules,
     validation: Validation,
     lenient: bool,
     decode: &Decode<'_>,
 ) -> Result<(), InvalidInput> {
-    files.decode(input, |input| {
-        let decode =
-            |input: &Map<String, Value>| decode(input, &|path, message| validation.decoding_message(path, message));
-        if lenient {
-            validation.without_failed_fields(rules, input, decode)
-        } else {
-            let decoded = decode(input);
-            validation.finish(decoded)
-        }
-    })
+    let decode = |input: &InputObject| decode(input, &|path, message| validation.decoding_message(path, message));
+    if lenient {
+        validation.without_failed_fields(rules, input, decode)
+    } else {
+        let decoded = decode(input);
+        validation.finish(decoded)
+    }
 }
