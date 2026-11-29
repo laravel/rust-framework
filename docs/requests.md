@@ -227,7 +227,7 @@ To learn more about setting and deleting cookies, check out the cookies guide's 
 <a name="retrieving-input"></a>
 ### Retrieving input
 
-A request's input combines the query string with the fields of a JSON, URL-encoded, or `multipart/form-data` body. You read input by describing the fields you expect as a type of your own. Your handler then sees exactly the fields that type describes, and nothing it didn't ask for. When the input also needs rules, such as a maximum length, use [`Valid<T>`](#typed-validated-input). When it doesn't, such as for a few optional filters, deserialize the input with `parse`:
+A request's input combines the query string with the fields of a JSON, URL-encoded, or `multipart/form-data` body. You read input by defining a struct for the fields you expect, so your handler only sees what it asks for. When those fields need validation rules such as a maximum length, use [`Valid<T>`](#typed-validated-input). When you don't need validation rules, deserialize the input directly with `parse`:
 
 ```rust
 use laravel::prelude::*;
@@ -260,7 +260,7 @@ Laravel's default middleware trim whitespace from every input value except passw
 <a name="query-string-input"></a>
 ### Query string input
 
-A search or listing page usually reads its filters from the query string, such as `/products?status=archived&max_price=50`. To read the query string alone, ignoring any body the request has, use `query` with a type of your own. It parses text as `parse` does, so a date, an enum, or a number field reads the value as that type:
+A search or listing page usually reads its filters from the query string, such as `/products?status=archived&max_price=50`. To deserialize only the query string (ignoring any request body), call `query`. Like `parse`, it converts query values into dates, enums, numbers, and other typed fields:
 
 ```rust
 use laravel::prelude::*;
@@ -292,7 +292,7 @@ pub async fn index(request: Request) -> laravel::Result<String> {
 
 Use `Option<T>` for query parameters a client may omit or leave blank, such as `?q=` from a search form. Because Laravel's default middleware turns empty strings into `null`, an `Option<T>` decodes both a missing parameter and a blank one as `None`.
 
-If a query parameter doesn't fit its field's type, such as `status=deleted`, `query` fails with a `400 Bad Request` error wrapping [`InvalidInput`](errors.md#invalid-input). An API client receives a `400` JSON response that lists each field's errors, and a browser receives a `400` error page rather than a redirect. For search and listing pages where bad filters from bookmarks or hand-edited URLs should be dropped instead of failing the page, use [`#[validate(lenient)]`](validation.md#lenient-input).
+If a query parameter doesn't match its field's type (such as `status=deleted`), `query` fails with a `400 Bad Request` error wrapping [`InvalidInput`](errors.md#invalid-input): API clients receive a `400` JSON response listing the field errors, and browsers see a `400` error page rather than a redirect. For search and listing pages where invalid filters from bookmarks or hand-edited URLs should be ignored instead of failing, use [`#[validate(lenient)]`](validation.md#lenient-input).
 
 <a name="the-raw-body-and-json"></a>
 ### The raw body and JSON
@@ -355,7 +355,7 @@ return Ok(Redirect::back().with_input(&request));
 <a name="retrieving-uploaded-files"></a>
 ### Retrieving uploaded files
 
-When a user uploads an avatar or attaches photos to a post, the files arrive in a `multipart/form-data` body. You receive each file as an `UploadedFile` field of a [validated struct](validation.md#files), next to the form's other fields, with the file's rules on the field:
+When a user uploads an avatar or attaches photos to a post, the files arrive in a `multipart/form-data` body. Receive each upload as an `UploadedFile` field on a [validated struct](validation.md#files) alongside the form's other fields, and place the file's validation rules directly on that field:
 
 ```rust
 use laravel::http::UploadedFile;
@@ -453,7 +453,7 @@ To learn more about storing uploads, such as validating an upload first, check o
 <a name="input-in-middleware"></a>
 ## Input in middleware
 
-[Middleware](middleware.md) receive a `Request` too, and its input already holds the query string. However, the request doesn't read its body until something asks for it, so a middleware won't see the fields of a form or JSON body at first. To read body input in a middleware, load it first with `load_input`, then read the fields you need as a type, as a handler does with `parse`. For example, this middleware logs the email address of every login attempt:
+[Middleware](middleware.md) receive a `Request` too, and its input already holds the query string. However, the request doesn't read its body until something asks for it, so a middleware won't see the fields of a form or JSON body at first. To read body input in a middleware, call `load_input` first and then deserialize the fields you need with `parse`. For example, this middleware logs the email address of every login attempt:
 
 ```rust
 use laravel::http::{Next, Request, Response, middleware};

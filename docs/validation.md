@@ -1367,7 +1367,7 @@ pub struct UpdateContact {
 }
 ```
 
-A map's values get rules the way a list's items do. A `HashMap` or `BTreeMap` of a struct marked `#[laravel::input]` checks the value under every key with that struct's rules, and `each(...)` puts rules on each value of a map of text, numbers, or files. For example, a form that sends a translated title for each language, as in `titles[en]` and `titles[fr]`, might limit every title's length:
+Map values support the same per-entry validation as lists. A `HashMap` or `BTreeMap` whose values are a `#[laravel::input]` struct validates every entry with that struct's rules, and `each(...)` applies rules to each value in a map of strings, numbers, or files. For example, a form that submits a translated title per language (`titles[en]`, `titles[fr]`) might cap every title's length:
 
 ```rust
 use std::collections::HashMap;
@@ -1527,7 +1527,7 @@ A custom rule is any Rust expression, such as `Slug`, `my_package::Slug`, or `Sl
 
 `Field` gives the rule what it needs to check:
 
-- `value` is the submitted `InputValue`, or `None` when the field is missing. It holds text, numbers, booleans, arrays, objects, and uploaded files alike, so a custom rule may inspect a file with `value.as_file()` just as it reads text with `value.as_str()`.
+- `value` is the submitted `InputValue`, or `None` when the field is missing. It holds text, numbers, booleans, arrays, objects, and uploaded files alike, so a custom rule may inspect a file with `value.as_file()` or read text with `value.as_str()`.
 - `name` is the field's path, such as `items.7.slug`.
 - `get("other")` reads another field of the same struct, or `None` when the request didn't send it. In a list or map of addresses, `get("country")` reads the same address's country. Use "dot" notation to reach into a nested object, as in `get("shipping.country")`.
 - `input` is the whole request's input, for reading a field outside the current object, such as a top-level field from inside a list entry.

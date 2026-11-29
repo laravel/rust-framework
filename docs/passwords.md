@@ -127,7 +127,10 @@ pub async fn show_reset_password(
     let link: ResetLink = request.query()?;
     let email = link.email.unwrap_or_default();
 
-    Ok(inertia::render("auth/ResetPassword", props! { "token" => token, "email" => email }))
+    Ok(inertia::render(
+        "auth/ResetPassword",
+        props! { "token" => token, "email" => email },
+    ))
 }
 
 pub async fn reset_password(
@@ -189,7 +192,10 @@ pub async fn show_reset_password(
         return Ok(inertia::render("auth/ResetLinkExpired", props! {}));
     }
 
-    Ok(inertia::render("auth/ResetPassword", props! { "token" => token, "email" => email }))
+    Ok(inertia::render(
+        "auth/ResetPassword",
+        props! { "token" => token, "email" => email },
+    ))
 }
 ```
 

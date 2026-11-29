@@ -687,7 +687,9 @@ pub struct Subscribe {
     email: String,
 }
 
-pub async fn subscribe(Valid(Subscribe { email }): Valid<Subscribe>) -> laravel::Result<Redirect> {
+pub async fn subscribe(
+    Valid(Subscribe { email }): Valid<Subscribe>,
+) -> laravel::Result<Redirect> {
     match db::query!("INSERT INTO subscribers (email) VALUES ({email})").insert().await {
         Ok(_) => {}
         Err(error) if db::is_unique_violation(&error) => {
