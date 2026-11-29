@@ -294,15 +294,7 @@ pub enum Resumed {
 pub fn find(id: RunId) -> impl std::future::Future<Output = Result<Option<RunInfo>>> + Send + 'static {
     let context = Context::expect("laravel::workflow::find()");
 
-    async move {
-        let store = Manager::of(context.services()).store()?;
-        let Some(run) = store.find(id).await? else {
-            return Ok(None);
-        };
-        let entries = store.entries(id).await?;
-
-        Ok(Some(RunInfo::new(run, entries)))
-    }
+    async move { run_info(&*Manager::of(context.services()).store()?, id).await }
 }
 
 /// Find the run that's waiting for a value of `token` now.
@@ -340,15 +332,19 @@ pub fn waiting_for(
 
     async move {
         let store = Manager::of(context.services()).store()?;
-        let Some(id) = store.waiting(&token).await? else {
-            return Ok(None);
-        };
-        let Some(run) = store.find(id).await? else {
-            return Ok(None);
-        };
-
-        Ok(Some(RunInfo::new(run, store.entries(id).await?)))
+        match store.waiting(&token).await? {
+            Some(id) => run_info(&*store, id).await,
+            None => Ok(None),
+        }
     }
+}
+
+async fn run_info(store: &dyn ErasedStore, id: RunId) -> Result<Option<RunInfo>> {
+    let Some(run) = store.find(id).await? else {
+        return Ok(None);
+    };
+
+    Ok(Some(RunInfo::new(run, store.entries(id).await?)))
 }
 
 /// Cancel a run, so nothing advances it again, and dispatch [`RunCancelled`](events::RunCancelled).

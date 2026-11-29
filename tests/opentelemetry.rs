@@ -9,10 +9,12 @@ use laravel::Application;
 use laravel::config::Env;
 use laravel::config::queue::{ConnectionConfig, FailedJobs};
 use laravel::console::Console;
+use laravel::event::Event;
 use laravel::http::client;
 use laravel::queue::Queueable;
 use laravel::queue::{Driver, Job, Reservation, ReservedJob};
 use laravel::routing::Router;
+use laravel::schedule::events::ScheduledTaskFinished;
 use laravel::stream::StreamExt;
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 use opentelemetry::trace::{SpanId, SpanKind, TraceId};
@@ -293,6 +295,15 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
                 .name("locked")
                 .without_overlapping()
                 .on_one_runner();
+            schedule.call(|| async { Ok(()) }).name("audited");
+        })
+        .with_events(|events, _| {
+            events.listen(|event: Event<ScheduledTaskFinished>| async move {
+                if event.result.task.name == "audited" {
+                    return Err(laravel::Error::msg("the audit log is full"));
+                }
+                Ok(())
+            });
         })
         .with_ticks(|ticks, _| {
             ticks
@@ -621,6 +632,7 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
                         | "cleanup"
                         | "flagged"
                         | "locked"
+                        | "audited"
                         | "POST /orders/{order}/refund"
                         | "flush-metrics"
                         | "HTTP"
@@ -653,6 +665,11 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         scheduled.status,
         Status::error("cleanup failed"),
         "the failed scheduled task's span says why it failed"
+    );
+    assert_eq!(
+        find(&spans, "audited").status,
+        Status::error("a listener of the task failed"),
+        "a task that only a listener failed has no reason of its own"
     );
     assert!(
         !spans.iter().any(|span| span.name == "skipped-task"),

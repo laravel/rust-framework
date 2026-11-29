@@ -60,14 +60,11 @@ const VALUE: &str = "workflow_value";
 /// Panics if called outside an application context.
 #[track_caller]
 pub fn resume_url<T: Serialize>(token: impl Into<Token<T>>, value: T) -> Result<ResumeUrl> {
-    let url = ResumeUrl::new(
+    ResumeUrl::new(
         &Context::expect("laravel::workflow::resume_url()"),
         token.into().into(),
         Some(serde_json::to_string(&value)?),
-    );
-    url.check()?;
-
-    Ok(url)
+    )
 }
 
 /// Build a signed URL that resumes the run that owns `token` with a request's JSON body.
@@ -98,10 +95,7 @@ pub fn resume_url<T: Serialize>(token: impl Into<Token<T>>, value: T) -> Result<
 /// Panics if called outside an application context.
 #[track_caller]
 pub fn webhook_url(token: impl Into<String>) -> Result<ResumeUrl> {
-    let url = ResumeUrl::new(&Context::expect("laravel::workflow::webhook_url()"), token.into(), None);
-    url.check()?;
-
-    Ok(url)
+    ResumeUrl::new(&Context::expect("laravel::workflow::webhook_url()"), token.into(), None)
 }
 
 /// A signed URL that resumes a wait, built by [`resume_url`] or [`webhook_url`].
@@ -119,15 +113,20 @@ pub struct ResumeUrl {
 }
 
 impl ResumeUrl {
-    fn new(context: &Context, token: String, value: Option<String>) -> Self {
-        Self {
-            config: Arc::clone(context.config()),
-            origin: context.origin().to_owned(),
+    /// Fails when the application has no key to sign the URL with.
+    fn new(context: &Context, token: String, value: Option<String>) -> Result<Self> {
+        let config = Arc::clone(context.config());
+        let origin = context.origin().to_owned();
+        signed::sign_path(&config.app, &origin, PATH)?;
+
+        Ok(Self {
+            config,
+            origin,
             path: PATH.to_owned(),
             token,
             value,
             expires: None,
-        }
+        })
     }
 
     /// Make the URL stop working at `expiration`.
@@ -196,10 +195,6 @@ impl ResumeUrl {
         self.path = path;
 
         Ok(self)
-    }
-
-    fn check(&self) -> Result<()> {
-        signed::sign_path(&self.config.app, &self.origin, &self.path).map(drop)
     }
 }
 
