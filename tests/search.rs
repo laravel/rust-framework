@@ -332,51 +332,6 @@ async fn a_search_matches_text_prefixes_and_full_text(app: Application) -> larav
 /// | 4 | Weeknight soup | Lentils in an hour |
 /// | 5 | Gazpacho | A cold tomato soup |
 /// | 6 | Carbonara | Guanciale, eggs, and pecorino |
-async fn a_search_matches_every_word_in_any_order(app: Application) -> laravel::Result<()> {
-    app.scope(async || {
-        create_tables().await?;
-        for (title, body) in [
-            ("Tomato soup", "A winter classic"),
-            ("Tomato sauce", "For pasta"),
-            ("Soup of the day", "Roasted tomato and basil"),
-            ("Weeknight soup", "Lentils in an hour"),
-            ("Gazpacho", "A cold tomato soup"),
-            ("Carbonara", "Guanciale, eggs, and pecorino"),
-        ] {
-            create!(Post {
-                author_id: 1,
-                title,
-                body,
-                slug: "recipe",
-                published: true,
-                rank: 1,
-                views: 0,
-                archived: false,
-            })
-            .await?;
-        }
-
-        // Each word matches the title, which a search matches anywhere, or the full-text body.
-        for terms in ["tomato soup", "soup tomato", "  SOUP   Tomato "] {
-            assert_eq!(sorted(Post::search(terms).keys().await?), [1, 3, 5], "{terms:?}");
-        }
-        // `in` is a stopword and shorter than MySQL's full-text index keeps, so it matches the
-        // body's text.
-        assert_eq!(Post::search("in lentils").keys().await?, [4]);
-        assert_eq!(Post::search("tomato pasta").keys().await?, [2]);
-        // `carbonara` matches the title, and `eggs` the full-text body.
-        assert_eq!(Post::search("carbonara eggs").keys().await?, [6]);
-        // `the` is a stopword everywhere, so it matches the text of the third post's title.
-        assert_eq!(Post::search("the soup").keys().await?, [3]);
-        // `and` is one of PostgreSQL's stopwords but not InnoDB's, so it matches the body's text on
-        // PostgreSQL and its full-text index on MySQL and MariaDB.
-        assert_eq!(Post::search("and eggs").keys().await?, [6]);
-
-        Ok(())
-    })
-    .await
-}
-
 async fn a_search_applies_the_model_querys_filters_and_orders(app: Application) -> laravel::Result<()> {
     app.scope(async || {
         seed().await?;
@@ -521,7 +476,6 @@ async fn search_pages_keep_the_query_string(app: Application) -> laravel::Result
 
 on_each_database! {
     a_search_matches_text_prefixes_and_full_text => "laravel_search_text",
-    a_search_matches_every_word_in_any_order => "laravel_search_words",
     a_search_applies_the_model_querys_filters_and_orders => "laravel_search_filters",
     a_search_rejects_what_only_sql_can_run => "laravel_search_rules",
     search_pages_keep_the_query_string => "laravel_search_pages",

@@ -448,7 +448,7 @@ impl EngineDefinition {
 /// The `database` engine, which runs a search as a query of the model's table.
 pub(crate) mod database {
     use crate::Result;
-    use crate::db::{self, Builder, BuilderInternals as _, Condition, Driver, Expr, ExprInternals as _, Order, col};
+    use crate::db::{self, Builder, BuilderInternals as _, Condition, Driver, ExprInternals as _, Order, col};
 
     use super::super::Searchable;
     use super::super::filter::Filter;
@@ -504,28 +504,28 @@ pub(crate) mod database {
                 M::META.name
             )));
         }
-        // A row matches when each word of the terms matches one of its text fields, in any order.
-        let mut words = Vec::new();
-        for word in terms.split_whitespace() {
+        // As in Scout, a row matches when one of its text fields holds the whole terms, and blank
+        // terms match every row...
+        let mut query = base;
+        if !terms.is_empty() {
             let mut matches: Vec<Condition> = Vec::new();
             for field in &fields {
-                let Some(text) = field.text else {
-                    continue;
-                };
-                match text {
-                    Text::FullText if driver != Driver::Sqlite => {}
-                    Text::Contains | Text::FullText => matches.push(column(field.name).like_text("%", word, "%")),
-                    Text::Prefix => matches.push(column(field.name).like_text("", word, "%")),
+                match field.text {
+                    Some(Text::FullText) if driver != Driver::Sqlite => {}
+                    Some(Text::Contains | Text::FullText) => {
+                        matches.push(column(field.name).like_text("%", terms, "%"));
+                    }
+                    Some(Text::Prefix) => matches.push(column(field.name).like_text("", terms, "%")),
+                    None => {}
                 }
             }
             if !full_text.is_empty() {
-                matches.extend(word_match(driver, &full_text, word));
+                matches.push(db::search(full_text.clone(), terms).into());
             }
-            words.push(db::any(matches));
+            query = query.filter(db::any(matches));
         }
-        let relevance = (!full_text.is_empty()).then(|| db::search(full_text, terms));
+        let relevance = (!full_text.is_empty() && !terms.is_empty()).then(|| db::search(full_text, terms));
 
-        let mut query = base.filter(db::all(words));
         for filter in filters {
             query = query.filter(filter.clone());
         }
@@ -590,47 +590,6 @@ pub(crate) mod database {
             M::META.name
         )))
     }
-
-    /// A full-text search of `columns` for one word, which a row must contain. PostgreSQL's
-    /// `plainto_tsquery` matches the word as it is, or, when the text search configuration drops
-    /// it as a stopword, the columns' text. MySQL and MariaDB require it with `+` in boolean mode,
-    /// quoted so that a `-` or `*` in it isn't an operator, or match the columns' text when their
-    /// InnoDB index leaves the word out.
-    fn word_match(driver: Driver, columns: &[Expr], word: &str) -> Option<Condition> {
-        let text = || db::any(columns.iter().map(|column| column.clone().like_text("%", word, "%")));
-        match driver {
-            Driver::Postgres => {
-                // An empty query matches no row, so PostgreSQL decides which words are stopwords...
-                let stopword = db::raw!("numnode(plainto_tsquery('english', {word})) = 0");
-                Some(db::any([
-                    Condition::from(db::search(columns.to_vec(), word)),
-                    db::all([Condition::from(stopword), text()]),
-                ]))
-            }
-            Driver::MySql | Driver::MariaDb if innodb_indexes(word) => Some(
-                db::search(columns.to_vec(), format!("+\"{}\"", word.replace('"', " ")))
-                    .boolean()
-                    .into(),
-            ),
-            Driver::MySql | Driver::MariaDb => Some(text()),
-            Driver::Sqlite => None,
-        }
-    }
-
-    /// Whether MySQL's and MariaDB's InnoDB full-text index holds `word`. It leaves out its default
-    /// stopwords and words shorter than 3 characters, so a full-text search for one of those
-    /// matches no row.
-    fn innodb_indexes(word: &str) -> bool {
-        let word = word.to_lowercase();
-        word.chars().count() >= 3 && !INNODB_STOPWORDS.contains(&word.as_str())
-    }
-
-    /// InnoDB's default full-text stopwords, from `INFORMATION_SCHEMA.INNODB_FT_DEFAULT_STOPWORD`.
-    const INNODB_STOPWORDS: [&str; 35] = [
-        "a", "about", "an", "are", "as", "at", "be", "by", "com", "de", "en", "for", "from", "how", "i", "in", "is",
-        "it", "la", "of", "on", "or", "that", "the", "this", "to", "was", "what", "when", "where", "who", "will",
-        "with", "und", "www",
-    ];
 
     impl Filter {
         /// The names of the fields the filter reads.

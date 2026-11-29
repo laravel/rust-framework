@@ -14,7 +14,6 @@
     - [Loading relationships](#loading-relationships)
     - [Pagination](#pagination)
     - [Empty searches](#empty-searches)
-    - [How each engine matches](#how-each-engine-matches)
     - [Engine options](#engine-options)
 - [Semantic search](#semantic-search)
     - [Embedding your models](#embedding-your-models)
@@ -574,20 +573,6 @@ pub async fn search(Valid(input): Valid<SearchPosts>) -> laravel::Result<Page> {
 }
 ```
 
-<a name="how-each-engine-matches"></a>
-### How each engine matches
-
-Your searches run unchanged across every engine, but each engine decides which rows match and how to rank them. After switching engines, the same search may return a few extra posts or order the same posts differently:
-
-- The `database` engine matches a row when every word in the search terms matches at least one text column, in any order and ignoring case. Searching for "tomato soup" or "soup tomato" finds both a post titled "Tomato soup" and a post titled "Soup" whose body mentions "tomato", but not a post about "tomato sauce". Without an explicit order, PostgreSQL, MySQL, and MariaDB put the best `full_text` matches first and break ties newest key first. SQLite sorts every match newest key first.
-- Meilisearch tolerates typos and matches the last word as a prefix, so "bread" may also find "breakfast". By default it uses the `last` matching strategy: when no post contains every word, it drops trailing words until posts match, so "tomato soup" may also find "tomato sauce". To require every word, pass `options(json!({ "matchingStrategy": "all" }))`.
-- Typesense matches every word as a prefix and tolerates typos. When no post contains every word, it drops words until some posts match. A search for `*` matches every post.
-- Turbopuffer ranks posts that contain any of the words by BM25 score. It matches the last word as a prefix, so "carb" finds "carbonara", but it doesn't tolerate typos, so "carbonra" finds nothing.
-
-On the `database` engine, text matches that tie in relevance come newest key first. On Meilisearch, Typesense, and Turbopuffer, tied text matches come in the engine's own order.
-
-Each database also compares text in its own way. PostgreSQL matches English word stems in `full_text` fields, so "cooking" also finds "cooked". MySQL and MariaDB ignore accents, so "cafe" finds "café". SQLite ignores case only for ASCII letters, so "ZÜRICH" doesn't find "Zürich". The databases also rank `full_text` matches differently, so the best matches may come in another order after you move between them.
-
 <a name="engine-options"></a>
 ### Engine options
 
@@ -836,7 +821,7 @@ let posts = Post::search(terms)
 
 `min_similarity` sets the minimum similarity for the semantic half of a hybrid search, so a post that matches neither the reader's words nor their meaning never appears. A hybrid search returns at most 1,000 results, so pages beyond them are empty.
 
-On every engine, Laravel fuses the two rankings by each post's position. Because each engine ranks text matches differently, as [how each engine matches](#how-each-engine-matches) describes, hybrid ordering can still vary across engines.
+On every engine, Laravel fuses the two rankings by each post's position. Because each engine ranks text matches differently, hybrid ordering can still vary across engines.
 
 <a name="letting-the-engine-embed"></a>
 ### Letting the engine embed
