@@ -81,12 +81,19 @@ pub fn console_rendered() -> bool {
     CONSOLE_RENDERED.get()
 }
 
-// Not `Debug`, since formatting the reports under their lock would format application errors...
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct RecordReports(pub Arc<std::sync::Mutex<Vec<Arc<Error>>>>);
+
+// Not derived, since formatting the reports under their lock would format application errors...
+impl std::fmt::Debug for RecordReports {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecordReports").finish_non_exhaustive()
+    }
+}
 
 /// Reports errors: decides whether an error is a failure, passes it to the application's
 /// reporters, and logs it.
+#[derive(Default)]
 pub struct Reporter {
     statuses: Vec<(Find, StatusCode)>,
     ignored: Vec<Matches>,
@@ -140,12 +147,6 @@ impl Reporter {
 
     pub fn report_for_console(&self, error: &Error) {
         self.report_with(error, self.status_of(error).0, true);
-    }
-}
-
-impl Default for Reporter {
-    fn default() -> Self {
-        Self::new(Vec::new(), Vec::new(), Vec::new())
     }
 }
 

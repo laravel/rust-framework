@@ -93,7 +93,7 @@ pub fn catch_quietly(fallible: impl FnOnce()) -> Result<(), String> {
     catch_unwind_sync(fallible).map_err(|panic| message(&*panic).unwrap_or("it panicked").to_owned())
 }
 
-fn message(panic: &(dyn Any + Send)) -> Option<&str> {
+pub(crate) fn message(panic: &(dyn Any + Send)) -> Option<&str> {
     panic
         .downcast_ref::<String>()
         .map(String::as_str)

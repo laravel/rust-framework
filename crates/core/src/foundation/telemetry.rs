@@ -184,16 +184,18 @@ pub struct Logged {
 /// exports the failure's summary as its `error` field, and in place of the failure's text in its
 /// message. The local log still shows the whole failure.
 pub fn logging<R>(failure: &(impl Failure + std::fmt::Display + ?Sized), log: impl FnOnce() -> R) -> R {
-    logging_text(format!("{failure:#}"), failure.to_string(), failure.summary(), log)
+    let texts = vec![format!("{failure:#}"), failure.to_string()];
+
+    logging_texts(texts, failure.summary(), log)
 }
 
 /// [`logging`], for a failure known by its text and summary, such as a Redis reply's.
-pub fn logging_text<R>(alternate: String, text: String, summary: Summary, log: impl FnOnce() -> R) -> R {
-    let logged = Logged {
-        texts: vec![alternate, text],
-        summary,
-    };
-    let previous = LOGGING.with(|current| current.replace(Some(logged)));
+pub fn logging_text<R>(text: String, summary: Summary, log: impl FnOnce() -> R) -> R {
+    logging_texts(vec![text], summary, log)
+}
+
+fn logging_texts<R>(texts: Vec<String>, summary: Summary, log: impl FnOnce() -> R) -> R {
+    let previous = LOGGING.with(|current| current.replace(Some(Logged { texts, summary })));
     let result = log();
     LOGGING.with(|current| *current.borrow_mut() = previous);
 

@@ -6,7 +6,6 @@ mod lazy;
 mod services;
 
 #[doc(hidden)]
-#[doc(hidden)]
 pub use bindings::Bindings;
 pub use callback::Requirement;
 #[doc(hidden)]
