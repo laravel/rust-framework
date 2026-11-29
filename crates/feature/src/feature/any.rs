@@ -225,7 +225,9 @@ impl<S: HasFeatures> __For<S> for &AnyFlag {
         };
 
         let mut values = check::values(features, externals).await?;
-        Ok(values.remove(self.name()).expect("`values` returns a value for every flag"))
+        Ok(values
+            .remove(self.name())
+            .expect("`values` returns a value for every flag"))
     }
 
     async fn __write(self, scope: Option<&S>, value: Option<Json>) -> Result<()> {

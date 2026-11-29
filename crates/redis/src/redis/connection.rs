@@ -300,24 +300,15 @@ impl Connection {
 
 impl ConnectionLike for Connection {
     fn req_packed_command<'a>(&'a mut self, cmd: &'a Cmd) -> RedisFuture<'a, Value> {
-        let span = self.span(Some(cmd));
-        let recorded = span.clone();
+        let target = &self.0.target;
         let send = async move {
-            let started = Instant::now();
-            let reply = match self.0.target.send(cmd).await {
-                reply if should_repeat(cmd, &reply) => self.0.target.send(cmd).await,
+            match target.send(cmd).await {
+                reply if should_repeat(cmd, &reply) => target.send(cmd).await,
                 reply => reply,
-            };
-            let error = error_of(&reply);
-            if let Some((summary, _)) = &error {
-                crate::foundation::telemetry::fail(&recorded, summary);
             }
-            self.log(Some(cmd), 1, || error, started);
-
-            reply
         };
 
-        Box::pin(send.instrument(span))
+        self.traced(Some(cmd), 1, send, error_of)
     }
 
     fn req_packed_commands<'a>(
@@ -326,24 +317,12 @@ impl ConnectionLike for Connection {
         offset: usize,
         count: usize,
     ) -> RedisFuture<'a, Vec<Value>> {
-        let span = self.span(None);
-        let recorded = span.clone();
-        let send = async move {
-            let started = Instant::now();
-            let replies = self.0.target.send_pipeline(pipeline, offset, count).await;
-            let error = match &replies {
-                Ok(replies) => replies.iter().find_map(server_error),
-                Err(error) => Some(failure(error)),
-            };
-            if let Some((summary, _)) = &error {
-                crate::foundation::telemetry::fail(&recorded, summary);
-            }
-            self.log(None, pipeline.len(), || error, started);
+        let send = self.0.target.send_pipeline(pipeline, offset, count);
 
-            replies
-        };
-
-        Box::pin(send.instrument(span))
+        self.traced(None, pipeline.len(), send, |replies| match replies {
+            Ok(replies) => replies.iter().find_map(server_error),
+            Err(error) => Some(failure(error)),
+        })
     }
 
     fn get_db(&self) -> i64 {
@@ -363,6 +342,32 @@ impl std::fmt::Debug for Connection {
 }
 
 impl Connection {
+    /// Run `send` in a span for the command, or for a pipeline when there's no command, then fail the span and
+    /// log the command with the error `error_of` finds in the reply...
+    fn traced<'a, T: Send + 'a>(
+        &'a self,
+        cmd: Option<&'a Cmd>,
+        commands: usize,
+        send: impl Future<Output = RedisResult<T>> + Send + 'a,
+        error_of: impl FnOnce(&RedisResult<T>) -> Option<(Summary, String)> + Send + 'a,
+    ) -> RedisFuture<'a, T> {
+        let span = self.span(cmd);
+        let recorded = span.clone();
+        let traced = async move {
+            let started = Instant::now();
+            let reply = send.await;
+            let error = error_of(&reply);
+            if let Some((summary, _)) = &error {
+                crate::foundation::telemetry::fail(&recorded, summary);
+            }
+            self.log(cmd, commands, || error, started);
+
+            reply
+        };
+
+        Box::pin(traced.instrument(span))
+    }
+
     /// A `debug` span for tracing tools, for a command, or for a pipeline when there's no command. The span is
     /// named by the command, such as `GET`. Arguments are left out, since they may hold secrets.
     fn span(&self, cmd: Option<&Cmd>) -> tracing::Span {
@@ -468,19 +473,9 @@ impl Target {
     async fn send(&self, cmd: &Cmd) -> RedisResult<Value> {
         match self {
             Self::Server(server) => {
-                let shared = server.checked().await;
-                let reply = shared.manager.clone().req_packed_command(cmd).await;
-                let lost = match &reply {
-                    Ok(value) => is_read_only(value),
-                    Err(error) => is_unusable(error),
-                };
-                if lost {
-                    server.forget(&shared);
-                } else if reply.is_ok() {
-                    shared.answered();
-                }
-
-                reply
+                server
+                    .send(async |mut manager| manager.req_packed_command(cmd).await, is_read_only)
+                    .await
             }
             Self::Cluster(cluster) => cluster.connection().await?.req_packed_command(cmd).await,
         }
@@ -489,23 +484,12 @@ impl Target {
     async fn send_pipeline(&self, pipeline: &Pipeline, offset: usize, count: usize) -> RedisResult<Vec<Value>> {
         match self {
             Self::Server(server) => {
-                let shared = server.checked().await;
-                let replies = shared
-                    .manager
-                    .clone()
-                    .req_packed_commands(pipeline, offset, count)
-                    .await;
-                let lost = match &replies {
-                    Ok(replies) => replies.iter().any(is_read_only),
-                    Err(error) => is_unusable(error),
-                };
-                if lost {
-                    server.forget(&shared);
-                } else if replies.is_ok() {
-                    shared.answered();
-                }
-
-                replies
+                server
+                    .send(
+                        async |mut manager| manager.req_packed_commands(pipeline, offset, count).await,
+                        |replies: &Vec<Value>| replies.iter().any(is_read_only),
+                    )
+                    .await
             }
             Self::Cluster(cluster) => {
                 cluster
@@ -584,6 +568,28 @@ impl Server {
             }
             Err(_) => shared,
         }
+    }
+
+    /// Send on the shared connection, and forget it when the reply shows it's lost: an unusable socket, or a
+    /// reply that `read_only` says came from a demoted primary...
+    async fn send<T>(
+        &self,
+        send: impl AsyncFnOnce(ConnectionManager) -> RedisResult<T>,
+        read_only: impl Fn(&T) -> bool,
+    ) -> RedisResult<T> {
+        let shared = self.checked().await;
+        let reply = send(shared.manager.clone()).await;
+        let lost = match &reply {
+            Ok(reply) => read_only(reply),
+            Err(error) => is_unusable(error),
+        };
+        if lost {
+            self.forget(&shared);
+        } else if reply.is_ok() {
+            shared.answered();
+        }
+
+        reply
     }
 
     fn shared(&self) -> Arc<SharedConnection> {
