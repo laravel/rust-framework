@@ -444,11 +444,13 @@ fn dispatch<A: Action>(value: &str, interaction: Interaction) -> Option<BoxFutur
     let action: A = match serde_json::from_str(value) {
         Ok(action) => action,
         Err(error) => {
-            tracing::warn!(
-                action = A::NAME,
-                %error,
-                "a Slack interaction's action couldn't be decoded; did its fields change after the message was sent?"
-            );
+            crate::foundation::telemetry::logging(&error, || {
+                tracing::warn!(
+                    action = A::NAME,
+                    %error,
+                    "a Slack interaction's action couldn't be decoded; did its fields change after the message was sent?"
+                )
+            });
             return None;
         }
     };

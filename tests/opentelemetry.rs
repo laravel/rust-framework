@@ -13,6 +13,7 @@ use laravel::http::client;
 use laravel::queue::Queueable;
 use laravel::queue::{Driver, Job, Reservation, ReservedJob};
 use laravel::routing::Router;
+use laravel::stream::StreamExt;
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 use opentelemetry::trace::{SpanId, SpanKind, TraceId};
 use opentelemetry::{Value, trace::Status};
@@ -159,19 +160,38 @@ async fn charge() -> laravel::Result<String> {
         db::query!(connection, r#"select "status" from "orders" where "id" = {id}"#)
             .select()
             .await?;
-        db::query!(connection, r#"update "orders" set "status" = {paid} where "id" = {id}"#)
+        let mut tx = connection.begin().await?;
+        db::query!(tx, r#"update "orders" set "status" = {paid} where "id" = {id}"#)
             .update()
             .await?;
-        db::query!(connection, r#"delete from "orders" where "id" = {id}"#)
+        let mut savepoint = tx.begin().await?;
+        db::query!(savepoint, r#"delete from "orders" where "id" = {id}"#)
             .delete()
             .await?;
+        savepoint.commit().await?;
+        tx.commit().await?;
         let _ = db::query!(connection, "select * from missing_table").select().await;
     }
     laravel::mail::to("taylor@laravel.com")
         .send(laravel::mail::Message::new().subject("Receipt").text("Paid"))
         .await?;
-    let http = client::fake();
+    laravel::sms::to("+15555550199").send("Order paid").await?;
+    let feed = slow_feed();
+    let mut chunks = client::get(format!("http://{feed}/feed")).stream().await?.chunks();
+    while let Some(chunk) = chunks.next().await {
+        chunk?;
+    }
+    let http = client::fake().with("flaky.test/*", client::sequence().push(503).push(503).push(200));
     client::post("https://payments.test/charges?token=secret").await?;
+    client::get("https://flaky.test/charge")
+        .retry(3, Duration::from_millis(1))
+        .await?;
+    client::request(
+        laravel::http::Method::from_bytes(b"PURGE").unwrap(),
+        "https://cdn.test/orders/7",
+    )
+    .await?;
+    laravel::task::background(async { Ok(()) })?;
 
     let sent = &http.sent()[0];
     Ok(format!(
@@ -180,6 +200,32 @@ async fn charge() -> laravel::Result<String> {
         sent.header("tracestate").unwrap_or_default()
     ))
 }
+
+/// A server whose response body arrives `FEED_DELAY` after its headers, to read as a stream.
+fn slow_feed() -> std::net::SocketAddr {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut byte = [0];
+        while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() == 1 {
+            request.push(byte[0]);
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n")
+            .unwrap();
+        stream.flush().unwrap();
+        std::thread::sleep(FEED_DELAY);
+        stream.write_all(b"5\r\nhello\r\n0\r\n\r\n").unwrap();
+    });
+
+    address
+}
+
+const FEED_DELAY: Duration = Duration::from_millis(300);
 
 const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const CALLER: &str = "00f067aa0ba902b7";
@@ -215,8 +261,11 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
             });
         })
         .with_routing(|routing, _| {
-            routing.routes(|route: &mut Router| {
+            routing.health("/up").routes(|route: &mut Router| {
                 route.post("/orders/{order}/charge", charge);
+                route.post("/orders/{order}/refund", async || {
+                    Err::<String, _>(laravel::Error::msg("the refund gateway timed out"))
+                });
             });
         })
         .with_commands(|commands, _| {
@@ -226,6 +275,31 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
             schedule
                 .call(|| async { Err::<(), _>(laravel::Error::msg("cleanup failed")) })
                 .name("cleanup");
+            schedule
+                .call(|| async { Ok(()) })
+                .name("skipped-task")
+                .when(|| async { false });
+            schedule
+                .call(|| async { Ok(()) })
+                .name("flagged")
+                .without_overlapping()
+                .on_one_runner()
+                .when(|| async {
+                    client::get("http://127.0.0.1:9/flags").await?;
+                    Ok(true)
+                });
+            schedule
+                .call(|| async { Ok(()) })
+                .name("locked")
+                .without_overlapping()
+                .on_one_runner();
+        })
+        .with_ticks(|ticks, _| {
+            ticks
+                .every(Duration::from_secs(60), || async {
+                    Err(laravel::Error::msg("metrics store unavailable"))
+                })
+                .name("flush-metrics");
         })
         .with_logging(move |logging, _| {
             logging.tracer_provider(provider);
@@ -239,6 +313,12 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         .header("tracestate", "vendor=value")
         .await;
     response.assert_ok();
+    app.get("/up").await.assert_ok();
+    app.post("/orders/7/refund").await.assert_status(500);
+    app.request(laravel::http::Method::from_bytes(b"PURGE").unwrap(), "/orders/7/charge")
+        .await
+        .assert_status(405);
+    let _ = app.tick("flush-metrics").await;
     app.command("report").await.assert_successful();
     app.command("schedule:run").await.assert_exit_code(1);
     app.command("queue:work --stop-when-empty").await.assert_successful();
@@ -261,11 +341,13 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     assert_eq!(request.status, Status::Unset);
 
     let cache = find(&spans, "cache.put");
+    assert_eq!(cache.span_kind, SpanKind::Client);
     assert_eq!(cache.parent_span_id, request.span_context.span_id());
     assert_eq!(attributes_of(cache)["cache.key"], Value::from("order:7"));
 
     let render = find(&spans, "mail.render");
     let send = find(&spans, "mail.send");
+    assert_eq!(send.span_kind, SpanKind::Client);
     assert_eq!(render.parent_span_id, request.span_context.span_id());
     assert_eq!(send.parent_span_id, request.span_context.span_id());
     let (rendered, sent) = (attributes_of(render), attributes_of(send));
@@ -274,6 +356,29 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     assert_eq!(sent["mail.transport"], Value::from("log"));
     assert_eq!(sent["mail.recipients"], Value::I64(1));
     assert_eq!(send.status, Status::Unset);
+
+    let sms = find(&spans, "sms.send");
+    assert_eq!(sms.span_kind, SpanKind::Client);
+    assert_eq!(sms.parent_span_id, request.span_context.span_id());
+    assert_eq!(sms.status, Status::Unset);
+
+    let background = find(&spans, "background");
+    assert_eq!(background.parent_span_id, request.span_context.span_id());
+
+    assert!(
+        !spans
+            .iter()
+            .any(|span| attributes_of(span).get("url.path") == Some(&Value::from("/up"))),
+        "health checks aren't traced"
+    );
+
+    let refund = find(&spans, "POST /orders/{order}/refund");
+    assert_eq!(attributes_of(refund)["http.response.status_code"], Value::from(500));
+    assert_eq!(
+        refund.status,
+        Status::error("the refund gateway timed out"),
+        "a failed request's span says why it failed"
+    );
 
     let in_process = find(&spans, <RecordCharge as Job>::NAME);
     assert_eq!(in_process.parent_span_id, request.span_context.span_id());
@@ -287,7 +392,12 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     assert_eq!(advance.parent_span_id, request.span_context.span_id());
     let workflow = find(&spans, "workflow orders.fulfil");
     assert_eq!(workflow.parent_span_id, advance.span_context.span_id());
-    assert_eq!(attributes_of(workflow)["workflow"], Value::from("orders.fulfil"));
+    assert_eq!(attributes_of(workflow)["workflow.name"], Value::from("orders.fulfil"));
+    assert_eq!(
+        keys_of(workflow),
+        ["error.type", "workflow.name", "workflow.run"],
+        "a run's span exports each value once"
+    );
     assert_eq!(
         workflow.status,
         Status::error("the step `notify warehouse` failed: The warehouse is down"),
@@ -297,9 +407,15 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     assert_eq!(reserved.parent_span_id, workflow.span_context.span_id());
     assert_eq!(reserved.status, Status::Unset);
     let attributes = attributes_of(reserved);
-    assert_eq!(attributes["step"], Value::from("reserve stock"));
-    assert_eq!(attributes["attempt"], Value::I64(1));
-    assert_eq!(attributes["run"], attributes_of(workflow)["run"]);
+    assert_eq!(attributes["workflow.step"], Value::from("reserve stock"));
+    assert_eq!(attributes["workflow.attempt"], Value::I64(1));
+    assert_eq!(attributes["workflow.run"], attributes_of(workflow)["workflow.run"]);
+    assert_eq!(attributes["workflow.name"], Value::from("orders.fulfil"));
+    assert_eq!(
+        keys_of(reserved),
+        ["workflow.attempt", "workflow.name", "workflow.run", "workflow.step"],
+        "a step's span exports each value once"
+    );
     assert_eq!(
         find(&spans, "step notify warehouse").status,
         Status::error("The warehouse is down")
@@ -310,7 +426,7 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         let query = spans
             .iter()
             .find(|span| {
-                span.name == "SELECT" && attributes_of(span).get("db.query.text") == Some(&Value::from("select 1"))
+                span.name == "SELECT" && attributes_of(span).get("db.query.text") == Some(&Value::from("select ?"))
             })
             .expect("the succeeding SELECT span");
         assert_eq!(query.span_kind, SpanKind::Client);
@@ -320,7 +436,11 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         assert_eq!(attributes["db.system.name"], Value::from("sqlite"));
         assert_eq!(attributes["db.operation.name"], Value::from("SELECT"));
         assert!(!attributes.contains_key("db.collection.name"));
-        assert_eq!(attributes["db.query.text"], Value::from("select 1"));
+        assert_eq!(
+            attributes["db.query.text"],
+            Value::from("select ?"),
+            "literals are replaced"
+        );
 
         for (span_name, operation, table) in [
             ("CREATE orders", "CREATE", "orders"),
@@ -335,6 +455,50 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
             let attributes = attributes_of(span);
             assert_eq!(attributes["db.operation.name"], Value::from(operation));
             assert_eq!(attributes["db.collection.name"], Value::from(table));
+        }
+
+        // A transaction's steps are spans of their own, in order, under the request...
+        let mut steps: Vec<_> = spans
+            .iter()
+            .filter(|span| {
+                [
+                    "BEGIN",
+                    "UPDATE orders",
+                    "SAVEPOINT",
+                    "DELETE orders",
+                    "RELEASE",
+                    "COMMIT",
+                ]
+                .contains(&&*span.name)
+            })
+            .collect();
+        steps.sort_by_key(|span| span.start_time);
+        assert_eq!(
+            steps
+                .iter()
+                .map(|span| (span.name.to_string(), attributes_of(span)["db.query.text"].to_string()))
+                .collect::<Vec<_>>(),
+            [
+                ("BEGIN", "BEGIN"),
+                ("UPDATE orders", r#"update "orders" set "status" = ? where "id" = ?"#),
+                ("SAVEPOINT", "SAVEPOINT _sqlx_savepoint_1"),
+                ("DELETE orders", r#"delete from "orders" where "id" = ?"#),
+                ("RELEASE", "RELEASE SAVEPOINT _sqlx_savepoint_1"),
+                ("COMMIT", "COMMIT"),
+            ]
+            .map(|(name, text)| (name.to_owned(), text.to_owned()))
+        );
+        for step in steps {
+            assert_eq!(step.span_kind, SpanKind::Client, "{}", step.name);
+            assert_eq!(step.parent_span_id, request.span_context.span_id(), "{}", step.name);
+            assert_eq!(step.status, Status::Unset, "{}", step.name);
+            let attributes = attributes_of(step);
+            assert_eq!(attributes["db.system.name"], Value::from("sqlite"));
+            assert_eq!(
+                attributes["db.operation.name"],
+                Value::from(step.name.split(' ').next().unwrap().to_owned())
+            );
+            assert!(!attributes.contains_key("db.collection.name") || step.name.contains(' '));
         }
 
         let failed_query = spans
@@ -355,11 +519,66 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         );
     }
 
+    let streamed = spans
+        .iter()
+        .find(|span| {
+            attributes_of(span)
+                .get("url.full")
+                .is_some_and(|url| url.as_str().ends_with("/feed"))
+        })
+        .expect("the streamed request's span");
+    let open = streamed.end_time.duration_since(streamed.start_time).unwrap();
+    assert!(
+        open >= FEED_DELAY,
+        "a streamed request's span lasts until its body is read, not {open:?}"
+    );
+
+    let attempts: Vec<_> = spans
+        .iter()
+        .filter(|span| attributes_of(span).get("url.full") == Some(&Value::from("https://flaky.test/charge")))
+        .map(|span| {
+            let attributes = attributes_of(span);
+            (
+                attributes["http.response.status_code"].clone(),
+                attributes.get("http.request.resend_count").cloned(),
+                span.parent_span_id,
+            )
+        })
+        .collect();
+    assert_eq!(
+        attempts,
+        [
+            (Value::I64(503), None, request.span_context.span_id()),
+            (Value::I64(503), Some(Value::I64(1)), request.span_context.span_id()),
+            (Value::I64(200), Some(Value::I64(2)), request.span_context.span_id()),
+        ],
+        "each attempt of a retried request is a span of its own under the caller"
+    );
+
+    let purge = find(&spans, "HTTP");
+    assert_eq!(purge.span_kind, SpanKind::Client);
+    assert_eq!(attributes_of(purge)["http.request.method"], Value::from("_OTHER"));
+    assert_eq!(
+        attributes_of(purge)["http.request.method_original"],
+        Value::from("PURGE")
+    );
+    let unknown = spans
+        .iter()
+        .find(|span| span.name == "HTTP" && span.span_kind == SpanKind::Server)
+        .expect("the PURGE request's span is named `HTTP`");
+    assert_eq!(
+        attributes_of(unknown)["http.request.method_original"],
+        Value::from("PURGE")
+    );
+
     let outgoing = find(&spans, "POST");
     assert_eq!(outgoing.span_kind, SpanKind::Client);
     assert_eq!(outgoing.parent_span_id, request.span_context.span_id());
     let attributes = attributes_of(outgoing);
-    assert_eq!(attributes["url.full"], Value::from("https://payments.test/charges"));
+    assert_eq!(
+        attributes["url.full"],
+        Value::from("https://payments.test/charges?token=REDACTED")
+    );
     assert_eq!(attributes["server.address"], Value::from("payments.test"));
     assert_eq!(attributes["server.port"], Value::from(443));
     assert_eq!(attributes["http.response.status_code"], Value::from(200));
@@ -395,7 +614,18 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         .iter()
         .filter(|span| {
             span.span_context.trace_id() != request.span_context.trace_id()
-                && !matches!(span.name.as_ref(), "report" | "schedule:run" | "cleanup")
+                && !matches!(
+                    span.name.as_ref(),
+                    "report"
+                        | "schedule:run"
+                        | "cleanup"
+                        | "flagged"
+                        | "locked"
+                        | "POST /orders/{order}/refund"
+                        | "flush-metrics"
+                        | "HTTP"
+                )
+                && attributes_of(span).get("url.full") != Some(&Value::from("http://127.0.0.1:9/flags"))
         })
         .map(|span| &span.name)
         .collect();
@@ -404,11 +634,36 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         "the worker has no span of its own, and its polling isn't traced: {outside:?}",
     );
 
+    let schedule_run = find(&spans, "schedule:run");
+    let flags = spans
+        .iter()
+        .find(|span| attributes_of(span).get("url.full") == Some(&Value::from("http://127.0.0.1:9/flags")))
+        .expect("a filter's request is traced");
+    assert_eq!(flags.parent_span_id, schedule_run.span_context.span_id());
+    assert!(matches!(flags.status, Status::Error { .. }), "{:?}", flags.status);
+    assert!(
+        flags.end_time > flags.start_time,
+        "the filter's request has a real duration"
+    );
+    assert!(matches!(find(&spans, "flagged").status, Status::Error { .. }));
+    assert_eq!(find(&spans, "locked").status, Status::Unset);
+
     let scheduled = find(&spans, "cleanup");
     assert_eq!(
         scheduled.status,
         Status::error("cleanup failed"),
         "the failed scheduled task's span says why it failed"
+    );
+    assert!(
+        !spans.iter().any(|span| span.name == "skipped-task"),
+        "skipped scheduled tasks must not emit spans"
+    );
+
+    let tick = find(&spans, "flush-metrics");
+    assert_eq!(
+        tick.status,
+        Status::error("metrics store unavailable"),
+        "the failed tick's span says why it failed"
     );
 
     let command = find(&spans, "report");
@@ -423,6 +678,18 @@ fn find<'a>(spans: &'a [SpanData], name: &str) -> &'a SpanData {
         .iter()
         .find(|span| span.name == name)
         .unwrap_or_else(|| panic!("no span is named `{name}`: {names:?}"))
+}
+
+/// The span's attribute names, without the code location every span carries.
+fn keys_of(span: &SpanData) -> Vec<String> {
+    let mut keys: Vec<_> = span
+        .attributes
+        .iter()
+        .map(|attribute| attribute.key.to_string())
+        .filter(|key| !key.starts_with("code.") && key != "target" && !key.starts_with("thread."))
+        .collect();
+    keys.sort();
+    keys
 }
 
 fn attributes_of(span: &SpanData) -> HashMap<String, Value> {

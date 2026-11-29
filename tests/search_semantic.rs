@@ -8,6 +8,8 @@ use laravel::model::{create, model, update};
 use laravel::search::{self, Searchable};
 use laravel::testing::prelude::*;
 
+use crate::search::SearchTerms;
+
 #[model(searchable(embedding(dimensions = 4)))]
 pub struct Memo {
     pub id: i64,
@@ -111,15 +113,15 @@ fn app_on(connection: ConnectionConfig, embedder: bool, engine: EngineConfig) ->
         .with_routing(|routing, _| {
             routing.web(|route| {
                 route.get("/memos/semantic", |request: Request| async move {
-                    let terms = request.query("q").unwrap_or_default();
+                    let SearchTerms { q: terms } = request.query().await?;
                     Ok::<_, laravel::Error>(Json(Memo::search(terms).semantic().paginate(1).await?))
                 });
                 route.get("/memos/hybrid", |request: Request| async move {
-                    let terms = request.query("q").unwrap_or_default();
+                    let SearchTerms { q: terms } = request.query().await?;
                     Ok::<_, laravel::Error>(Json(Memo::search(terms).hybrid().paginate(1).await?))
                 });
                 route.get("/memos/hybrid/simple", |request: Request| async move {
-                    let terms = request.query("q").unwrap_or_default();
+                    let SearchTerms { q: terms } = request.query().await?;
                     Ok::<_, laravel::Error>(Json(Memo::search(terms).hybrid().simple_paginate(1).await?))
                 });
             });

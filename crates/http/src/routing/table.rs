@@ -758,11 +758,17 @@ async fn with_current_route(
         domain.append(&mut params);
         params = domain;
     }
-    let span = tracing::Span::current();
+    let span = parts
+        .extensions
+        .get::<crate::foundation::telemetry::RequestSpan>()
+        .map_or_else(tracing::Span::current, |span| span.0.clone());
     span.record("route", route.uri.as_str());
     span.record("http.route", route.uri.as_str());
     #[cfg(feature = "opentelemetry")]
-    crate::foundation::telemetry::rename(&span, format!("{} {}", parts.method, route.uri));
+    {
+        let method = crate::foundation::telemetry::http_method(parts.method.as_str()).name;
+        crate::foundation::telemetry::rename(&span, format!("{method} {}", route.uri));
+    }
     // Before the route's middleware run, so pages and errors they render see the route's metadata...
     if let (Some(head), Some(context)) = (&route.head, Context::current()) {
         crate::head::change(&context, |request| request.route = Some(Arc::clone(head)));

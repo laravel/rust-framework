@@ -82,28 +82,25 @@ impl Middleware for LowercaseNames {
     }
 }
 
-struct TagImported;
-
-impl Middleware for TagImported {
-    async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
-        request.merge(json!({ "tags": ["imported"] })).await?;
-
-        Ok(next.run(request).await)
-    }
+#[derive(serde::Deserialize)]
+struct EchoInput {
+    name: Option<String>,
+    tags: Option<Vec<String>>,
+    #[serde(default)]
+    admin: bool,
+    email: Option<String>,
 }
 
-async fn echo(request: Request) -> Json<serde_json::Value> {
-    Json(json!({
-        "name": request.string("name"),
-        "tags": request.input("tags"),
-        "admin": request.boolean("admin"),
-        "has_email_or_name": request.has_any(&["email", "name"]),
-        "has_email_or_phone": request.has_any(&["email", "phone"]),
-        "missing_email": request.missing("email"),
-        "missing_name": request.missing("name"),
+async fn echo(request: Request) -> laravel::Result<Json<serde_json::Value>> {
+    let input: EchoInput = request.parse()?;
+    Ok(Json(json!({
+        "name": input.name,
+        "tags": input.tags,
+        "admin": input.admin,
+        "has_email": input.email.is_some(),
         "handler": request.current_route().map(|route| route.handler()),
         "is_echo": request.route_is(echo),
-    }))
+    })))
 }
 
 async fn store_user() -> Redirect {
@@ -154,7 +151,6 @@ fn app(debug: bool, trace: &Trace) -> Application {
                     route.post("/users", store_user);
                     route.post("/echo", echo);
                     route.post("/echo/lowercase", echo).middleware(LowercaseNames);
-                    route.post("/echo/imported", echo).middleware(TagImported);
                     route.get("/urls", urls);
                     route.get("/invoices/invoice-{invoice}", show_invoice);
                     route.post("/back", || async { Redirect::back() });
@@ -336,6 +332,7 @@ async fn middleware_can_short_circuit_or_pass_requests_on() {
 async fn requests_expose_json_input_and_the_route() {
     let app = app(false, &Trace::default());
 
+    // Query parameters never bleed into body parsing.
     app.post("/echo?admin=1")
         .json(json!({ "name": "Taylor", "tags": ["a", "b"] }))
         .await
@@ -343,11 +340,20 @@ async fn requests_expose_json_input_and_the_route() {
         .assert_json(json!({
             "name": "Taylor",
             "tags": ["a", "b"],
+            "admin": false,
+            "has_email": false,
+            "handler": "integration::http::echo",
+            "is_echo": true,
+        }));
+    app.post("/echo")
+        .json(json!({ "name": "Taylor", "tags": ["a", "b"], "admin": true }))
+        .await
+        .assert_ok()
+        .assert_json(json!({
+            "name": "Taylor",
+            "tags": ["a", "b"],
             "admin": true,
-            "has_email_or_name": true,
-            "has_email_or_phone": false,
-            "missing_email": true,
-            "missing_name": false,
+            "has_email": false,
             "handler": "integration::http::echo",
             "is_echo": true,
         }));
@@ -371,16 +377,6 @@ async fn middleware_transform_input_whenever_its_read() {
         .json(json!({ "name": "  TAYLOR  " }))
         .await
         .assert_json(json!({ "name": "taylor" }));
-}
-
-#[tokio::test]
-async fn middleware_change_input_for_the_handler() {
-    let app = app(false, &Trace::default());
-
-    app.post("/echo/imported")
-        .form([("name", "Jess"), ("tags[]", "x")])
-        .await
-        .assert_json(json!({ "name": "Jess", "tags": ["imported"] }));
 }
 
 #[tokio::test]

@@ -79,7 +79,7 @@ async fn cookie_then_fail() -> laravel::Result<Response> {
 }
 
 async fn echo(request: Request) -> Json<serde_json::Value> {
-    Json(serde_json::Value::Object(request.all().clone()))
+    Json(serde_json::Value::Object(request.parse().unwrap_or_default()))
 }
 
 fn routes(route: &mut Router) {
@@ -125,13 +125,20 @@ fn routes(route: &mut Router) {
     });
     route.get("/forget", || async { Response::new("deleted").without_cookie("theme") });
     route.post("/echo", echo);
-    route.post("/merge-then-validate", |mut request: Request| async move {
-        request.merge(json!({ "nickname": "merged" })).await?;
+    route.post("/transform-then-validate", |mut request: Request| async move {
+        request.transform_input(|input| {
+            input.insert("nickname".to_owned(), json!("transformed"));
+        });
         let _: Remember = request.validate().await?;
         Ok::<_, laravel::Error>("valid")
     });
     route.get("/query", |request: Request| async move {
-        Json(json!({ "name": request.query("name") }))
+        #[laravel::query]
+        #[derive(serde::Serialize)]
+        struct Query {
+            name: Option<String>,
+        }
+        request.query::<Query>().await.map(Json)
     });
     route.get("/token", |request: Request| async move {
         Ok::<_, laravel::Error>(request.session()?.token())
@@ -513,15 +520,15 @@ async fn redirects_flash_data_to_the_next_request(#[case] driver: Driver) {
 }
 
 #[tokio::test]
-async fn input_a_handler_merges_is_flashed_when_validation_fails() {
+async fn input_a_handler_transforms_is_flashed_when_validation_fails() {
     app(Driver::Memory)
-        .post("/merge-then-validate")
+        .post("/transform-then-validate")
         .header("referer", "/form")
         .form([("email", "taylor@laravel.com"), ("password", "secret")])
         .await
         .assert_redirect_to("/form")
         .assert_session_has("_old_input.email", "taylor@laravel.com")
-        .assert_session_has("_old_input.nickname", "merged")
+        .assert_session_has("_old_input.nickname", "transformed")
         .assert_session_missing("_old_input.password");
 }
 
@@ -812,8 +819,16 @@ fn cross_site(app: &Application) -> TestRequest {
 #[tokio::test]
 async fn cross_site_writes_without_the_csrf_token_are_rejected() {
     let app = app(Driver::Memory);
+    let page = app.get("/token").await;
+    let token = page.text();
 
     cross_site(&app).await.assert_status(419).assert_see("Page Expired");
+    // A CSRF token in the query string is never accepted.
+    app.post(format!("/echo?_token={token}"))
+        .with_cookies_from(&page)
+        .header("sec-fetch-site", "cross-site")
+        .await
+        .assert_status(419);
     cross_site(&app)
         .header("accept", "application/json")
         .await
@@ -1248,7 +1263,12 @@ fn cookie_session_app(env: laravel::config::app::Environment) -> (Application, A
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
                 route.post("/notes", |session: Session, request: Request| async move {
-                    let length: usize = request.query("length").unwrap_or_default().parse().unwrap_or_default();
+                    #[laravel::query]
+                    struct Length {
+                        #[default]
+                        length: usize,
+                    }
+                    let length = request.query::<Length>().await.map_or(0, |query| query.length);
                     session.flash("_old_input", json!({ "body": "x".repeat(length) }));
                     "saved"
                 });

@@ -1,34 +1,23 @@
 use serde_json::Value;
 
-use super::messages::{Message, display_value};
+use super::messages::{Message, display_json_value, display_value};
 use super::{Field, blank};
+use crate::http::input::InputValue;
 
-/// What a request submitted under a name. An uploaded file counts as a value.
+/// What a request submitted under a name. An uploaded file is an [`InputValue::File`].
 #[derive(Clone, Copy)]
 pub(super) enum Submitted<'a> {
     Absent,
-    Value(&'a Value),
-    File,
+    Value(&'a InputValue),
 }
 
 impl<'a> Submitted<'a> {
     fn of(field: &Field<'a>) -> Self {
-        if field.has_file() {
-            Self::File
-        } else {
-            field.value.map_or(Self::Absent, Self::Value)
-        }
+        field.value.map_or(Self::Absent, Self::Value)
     }
 
     fn other(field: &Field<'a>, name: &str) -> Self {
-        if field
-            .request
-            .is_some_and(|request| request.has_file(&field.qualify(name)))
-        {
-            Self::File
-        } else {
-            field.get(name).map_or(Self::Absent, Self::Value)
-        }
+        field.get(name).map_or(Self::Absent, Self::Value)
     }
 }
 
@@ -61,7 +50,7 @@ pub(super) fn if_equals(
 }
 
 fn equals_failure(field: &Field<'_>, rule: &'static str, other: &str, value: &Value, valid: bool) -> Option<Message> {
-    let actual = field.get(other).unwrap_or(&Value::Null);
+    let actual = field.get(other).unwrap_or(&InputValue::Null);
     (condition_matches(actual, value) && !valid).then(|| {
         Message::rule(rule)
             .with("other", field.other_label(other))
@@ -77,11 +66,11 @@ pub(super) fn unless_equals(
     value: &Value,
     valid: fn(Submitted<'_>) -> bool,
 ) -> Option<Message> {
-    let actual = field.get(other).unwrap_or(&Value::Null);
+    let actual = field.get(other).unwrap_or(&InputValue::Null);
     (!condition_matches(actual, value) && !valid(Submitted::of(field))).then(|| {
         Message::rule(rule)
             .with("other", field.other_label(other))
-            .with(parameter, display_value(value))
+            .with(parameter, display_json_value(value))
     })
 }
 
@@ -153,33 +142,33 @@ fn labels(field: &Field<'_>, others: &[String]) -> String {
 
 pub(super) fn accepted(submitted: Submitted<'_>) -> bool {
     match submitted {
-        Submitted::Value(Value::Bool(true)) => true,
-        Submitted::Value(Value::Number(n)) => n.as_i64() == Some(1),
-        Submitted::Value(Value::String(s)) => matches!(s.as_str(), "yes" | "on" | "1" | "true"),
+        Submitted::Value(InputValue::Bool(true)) => true,
+        Submitted::Value(InputValue::Number(n)) => n.as_i64() == Some(1),
+        Submitted::Value(InputValue::String(s)) => matches!(s.as_str(), "yes" | "on" | "1" | "true"),
         _ => false,
     }
 }
 
 pub(super) fn declined(submitted: Submitted<'_>) -> bool {
     match submitted {
-        Submitted::Value(Value::Bool(false)) => true,
-        Submitted::Value(Value::Number(n)) => n.as_i64() == Some(0),
-        Submitted::Value(Value::String(s)) => matches!(s.as_str(), "no" | "off" | "0" | "false"),
+        Submitted::Value(InputValue::Bool(false)) => true,
+        Submitted::Value(InputValue::Number(n)) => n.as_i64() == Some(0),
+        Submitted::Value(InputValue::String(s)) => matches!(s.as_str(), "no" | "off" | "0" | "false"),
         _ => false,
     }
 }
 
 pub(super) fn filled(submitted: Submitted<'_>) -> bool {
     match submitted {
-        Submitted::Absent | Submitted::Value(Value::Null) => false,
-        Submitted::Value(Value::String(value)) => !blank(value),
-        Submitted::Value(Value::Array(value)) => !value.is_empty(),
-        Submitted::Value(Value::Object(value)) => !value.is_empty(),
-        Submitted::Value(_) | Submitted::File => true,
+        Submitted::Absent | Submitted::Value(InputValue::Null) => false,
+        Submitted::Value(InputValue::String(value)) => !blank(value),
+        Submitted::Value(InputValue::Array(value)) => !value.is_empty(),
+        Submitted::Value(InputValue::Object(value)) => !value.is_empty(),
+        Submitted::Value(_) => true,
     }
 }
 
-fn condition_matches(actual: &Value, expected: &Value) -> bool {
+fn condition_matches(actual: &InputValue, expected: &Value) -> bool {
     match expected {
         Value::Bool(expected) => super::typed::deserialize::<bool>(actual, &[]).ok() == Some(*expected),
         Value::Number(expected) if expected.is_i64() => {
@@ -189,6 +178,8 @@ fn condition_matches(actual: &Value, expected: &Value) -> bool {
             super::typed::deserialize::<u64>(actual, &[]).ok() == expected.as_u64()
         }
         Value::Number(expected) => super::typed::deserialize::<f64>(actual, &[]).ok() == expected.as_f64(),
-        _ => actual == expected,
+        Value::Null => actual.is_null(),
+        Value::String(expected) => actual.as_str() == Some(expected.as_str()),
+        _ => actual == &InputValue::from(expected.clone()),
     }
 }

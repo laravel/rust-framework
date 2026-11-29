@@ -3,12 +3,12 @@ use std::cmp::Ordering;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::fmt::strtime::BrokenDownTime;
-use serde_json::Value;
 
 use super::Field;
 use super::messages::Message;
+use crate::http::input::InputValue;
 
-fn calendar(value: Option<&Value>) -> Option<Date> {
+fn calendar(value: Option<&InputValue>) -> Option<Date> {
     let text = value?.as_str()?;
     let bytes = text.as_bytes();
     if bytes.len() != 10
@@ -25,7 +25,7 @@ fn calendar(value: Option<&Value>) -> Option<Date> {
     text.parse().ok()
 }
 
-fn instant(value: Option<&Value>) -> Option<Timestamp> {
+fn instant(value: Option<&InputValue>) -> Option<Timestamp> {
     let text = value?.as_str()?;
     let bytes = text.as_bytes();
     if bytes.len() < 20
@@ -73,7 +73,7 @@ enum Temporal {
 }
 
 impl Temporal {
-    fn parse(value: Option<&Value>) -> Option<Self> {
+    fn parse(value: Option<&InputValue>) -> Option<Self> {
         calendar(value)
             .map(Self::Calendar)
             .or_else(|| instant(value).map(Self::Instant))
@@ -131,7 +131,7 @@ pub(super) fn datetime(field: &Field<'_>) -> Option<Message> {
 pub(super) fn timezone(field: &Field<'_>) -> Option<Message> {
     field
         .value
-        .and_then(Value::as_str)
+        .and_then(InputValue::as_str)
         .and_then(|name| jiff::tz::TimeZone::get(name).ok())
         .is_none()
         .then(|| Message::rule("timezone"))
@@ -140,7 +140,7 @@ pub(super) fn timezone(field: &Field<'_>) -> Option<Message> {
 pub(super) fn date_format(field: &Field<'_>, formats: &[String]) -> Option<Message> {
     (!field
         .value
-        .and_then(Value::as_str)
+        .and_then(InputValue::as_str)
         .is_some_and(|text| formats.iter().any(|format| formatted(format, text).is_ok())))
     .then(|| Message::rule("date_format").with("format", formats.join(", ")))
 }

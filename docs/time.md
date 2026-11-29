@@ -241,7 +241,7 @@ To construct a date from individual calendar components, such as a meeting sched
 let meeting = civil::date(2026, 10, 5).at(14, 30, 0, 0).in_tz("America/Chicago")?;
 ```
 
-Request [input](requests.md#typed-input-values) deserializes directly into these types. In a [validated form](validation.md#calendar-dates), a `civil::Date` field validates calendar dates and a `Timestamp` field validates [timestamps with a UTC offset](validation.md#date-times). For custom formats, apply [`date_format`](validation.md#date-formats) to a `String` field and parse it with `civil::Date::strptime("%d/%m/%Y", &input)?`.
+Request [input](requests.md#retrieving-input) deserializes directly into these types. In a [validated form](validation.md#calendar-dates), a `civil::Date` field validates calendar dates and a `Timestamp` field validates [timestamps with a UTC offset](validation.md#date-times). For custom formats, apply [`date_format`](validation.md#date-formats) to a `String` field and parse it with `civil::Date::strptime("%d/%m/%Y", &input)?`.
 
 <a name="storing-and-serializing-dates"></a>
 ## Storing dates

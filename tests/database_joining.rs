@@ -178,9 +178,11 @@ async fn query_info_records_which_queries_joined_and_other_connections_keep_thei
 
     let queries = queries.lock().unwrap().clone();
     let expected = [
+        ("primary", "BEGIN", false),
         ("primary", "SELECT 1", false),
         ("primary", "SELECT 2", true),
         ("reporting", "SELECT 3", false),
+        ("primary", "COMMIT", false),
     ];
     let queries: Vec<_> = queries.iter().map(|(c, s, j)| (c.as_str(), s.as_str(), *j)).collect();
     assert_eq!(queries, expected);

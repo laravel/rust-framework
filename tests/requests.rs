@@ -20,68 +20,112 @@ enum Status {
     Archived,
 }
 
-#[test]
-fn input_values_are_read_as_types() {
+#[laravel::query]
+#[derive(Debug)]
+struct Value<T> {
+    value: T,
+}
+
+#[tokio::test]
+async fn the_query_string_is_read_as_types() {
+    #[laravel::query]
+    #[derive(Debug)]
+    struct Search {
+        status: Option<Status>,
+        max_price: f64,
+        page: u32,
+        exact: bool,
+        tags: Vec<String>,
+        missing: Option<u32>,
+    }
     let request = request(
-        "/search?status=archived&max_price=9.99&page=2&exact=true&tags[]=a&tags[]=b&empty=",
+        "/search?status=archived&max_price=9.99&page=2&exact=true&tags[]=a&tags[]=b",
         &[],
     );
 
-    assert_eq!(request.get::<Status>("status").unwrap(), Some(Status::Archived));
-    assert_eq!(request.get::<f64>("max_price").unwrap(), Some(9.99));
-    assert_eq!(request.get::<u32>("page").unwrap(), Some(2));
-    assert_eq!(request.get::<bool>("exact").unwrap(), Some(true));
-    assert_eq!(
-        request.get::<Vec<String>>("tags").unwrap(),
-        Some(vec!["a".to_owned(), "b".to_owned()])
-    );
-    assert_eq!(request.get::<u32>("empty").unwrap(), None);
-    assert_eq!(request.get::<u32>("missing").unwrap(), None);
-    assert_eq!(request.get::<String>("page").unwrap().as_deref(), Some("2"));
+    let search: Search = request.query().await.unwrap();
+
+    assert_eq!(search.status, Some(Status::Archived));
+    assert_eq!(search.max_price, 9.99);
+    assert_eq!(search.page, 2);
+    assert!(search.exact);
+    assert_eq!(search.tags, ["a", "b"]);
+    assert_eq!(search.missing, None);
 }
 
-#[test]
-fn input_that_doesnt_fit_its_type_is_unprocessable() {
+#[tokio::test]
+async fn the_query_string_ignores_the_body() {
+    #[laravel::query]
+    #[derive(Debug)]
+    struct Filter {
+        role: Option<String>,
+    }
+    let mut post = Request::from_http(
+        http::Request::post("/users?role=member")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"role":"admin"}"#))
+            .unwrap(),
+    );
+    post.load_input().await.unwrap();
+
+    assert_eq!(post.query::<Filter>().await.unwrap().role.as_deref(), Some("member"));
+    assert_eq!(request("/users", &[]).query::<Filter>().await.unwrap().role, None);
+}
+
+#[tokio::test]
+async fn required_query_parameters_that_dont_fit_their_type_are_bad_requests() {
+    #[laravel::query]
+    #[derive(Debug)]
+    #[expect(dead_code, reason = "only deserialized")]
+    struct Search {
+        status: Status,
+        page: u32,
+    }
     let request = request("/search?status=deleted&page=two", &[]);
 
-    let error = request.get::<Status>("status").unwrap_err();
-    assert_eq!(error.status(), 422);
-    let error = request.get::<u32>("page").unwrap_err();
-    assert_eq!(error.status(), 422);
-    assert!(
-        format!(
-            "{:?}",
-            error.downcast_ref::<laravel::validation::InvalidInput>().unwrap()
-        )
-        .contains("page"),
-        "the field is named"
-    );
+    let error = request.query::<Search>().await.unwrap_err();
+
+    assert_eq!(error.status(), 400);
+    let errors = error
+        .downcast_ref::<laravel::validation::InvalidInput>()
+        .unwrap()
+        .errors();
+    assert!(errors.contains_key("status"));
+    assert!(errors.contains_key("page"));
 }
 
-#[test]
-fn unsigned_input_uses_the_types_full_range() {
-    let request = request(&format!("/?id={}", u128::MAX), &[]);
+#[tokio::test]
+async fn unsigned_input_uses_the_types_full_range() {
+    let request = request(&format!("/?value={}", u128::MAX), &[]);
 
-    assert_eq!(request.get::<u128>("id").unwrap(), Some(u128::MAX));
-    assert_eq!(request.get::<u64>("id").unwrap_err().status(), 422);
+    assert_eq!(request.query::<Value<u128>>().await.unwrap().value, u128::MAX);
+    assert_eq!(request.query::<Value<u64>>().await.unwrap_err().status(), 400);
 }
 
-#[test]
-fn floats_that_overflow_the_requested_type_are_unprocessable() {
-    let request = request("/?price=1e100", &[]);
+#[tokio::test]
+async fn floats_that_overflow_the_requested_type_are_bad_requests() {
+    let request = request("/?value=1e100", &[]);
 
-    assert_eq!(request.get::<f32>("price").unwrap_err().status(), 422);
-    assert_eq!(request.get::<f64>("price").unwrap(), Some(1e100));
+    assert_eq!(request.query::<Value<f32>>().await.unwrap_err().status(), 400);
+    assert_eq!(request.query::<Value<f64>>().await.unwrap().value, 1e100);
 }
 
-#[test]
-fn a_huge_list_of_mistyped_items_reports_only_the_first_thousand_fields() {
+#[tokio::test]
+async fn a_huge_list_of_mistyped_items_reports_only_the_first_thousand_fields() {
     #[derive(Debug, Deserialize)]
     #[expect(dead_code, reason = "only deserialized")]
     struct Order {
         ids: Vec<u32>,
     }
-    let request = request(&format!("/orders?{}", "ids[]=a&".repeat(5_000)), &[]);
+    let mut request = Request::from_http(
+        http::Request::post("/orders")
+            .header("content-type", "application/json")
+            .body(laravel::axum::body::Body::from(
+                serde_json::json!({ "ids": vec!["a"; 5_000] }).to_string(),
+            ))
+            .unwrap(),
+    );
+    request.load_input().await.unwrap();
 
     let error = request.parse::<Order>().unwrap_err();
 
@@ -103,39 +147,42 @@ async fn numeric_json_spelling_does_not_change_untagged_input_types() {
         Text(String),
     }
 
-    for (text, expected, retained) in [("12.0", 12.0, "12.0"), ("12.00", 12.0, "12.00"), ("1e0", 1.0, "1e+0")] {
+    async fn json(body: String) -> Request {
         let mut request = Request::from_http(
             http::Request::post("/")
                 .header("content-type", "application/json")
-                .body(Body::from(format!(r#"{{"amount":{text}}}"#)))
+                .body(Body::from(body))
                 .unwrap(),
         );
         request.load_input().await.unwrap();
-        assert_eq!(request.get::<Scalar>("amount").unwrap(), Some(Scalar::Number(expected)));
+        request
+    }
+
+    for (text, expected, retained) in [("12.0", 12.0, "12.0"), ("12.00", 12.0, "12.00"), ("1e0", 1.0, "1e+0")] {
+        let request = json(format!(r#"{{"value":{text}}}"#)).await;
         assert_eq!(
-            request.get::<serde_json::Number>("amount").unwrap().unwrap().as_str(),
+            request.parse::<Value<Scalar>>().unwrap().value,
+            Scalar::Number(expected)
+        );
+        assert_eq!(
+            request.parse::<Value<serde_json::Number>>().unwrap().value.as_str(),
             retained
         );
         assert_eq!(
-            request.get::<serde_json::Value>("amount").unwrap().unwrap().to_string(),
+            request.parse::<Value<serde_json::Value>>().unwrap().value.to_string(),
             retained
         );
     }
 
-    let mut request = Request::from_http(
-        http::Request::post("/")
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"amount":1e400,"exact":12345678901234567890.123456789}"#))
-            .unwrap(),
-    );
-    request.load_input().await.unwrap();
-    assert_eq!(request.get::<Scalar>("amount").unwrap_err().status(), 422);
+    let request = json(r#"{"value":1e400}"#.to_owned()).await;
+    assert_eq!(request.parse::<Value<Scalar>>().unwrap_err().status(), 422);
     assert_eq!(
-        request.get::<serde_json::Number>("amount").unwrap().unwrap().as_str(),
+        request.parse::<Value<serde_json::Number>>().unwrap().value.as_str(),
         "1e+400"
     );
+    let request = json(r#"{"value":12345678901234567890.123456789}"#.to_owned()).await;
     assert_eq!(
-        request.get::<serde_json::Value>("exact").unwrap().unwrap().to_string(),
+        request.parse::<Value<serde_json::Value>>().unwrap().value.to_string(),
         "12345678901234567890.123456789"
     );
 }
@@ -280,6 +327,11 @@ mod bodies {
         summary: Option<String>,
     }
 
+    #[derive(Deserialize)]
+    struct Webhook {
+        event: String,
+    }
+
     struct VerifySignature;
 
     impl Middleware for VerifySignature {
@@ -320,7 +372,10 @@ mod bodies {
                             format!(
                                 "{}:{}",
                                 request.content().unwrap().len(),
-                                request.string("event").unwrap_or_default()
+                                request
+                                    .parse::<Webhook>()
+                                    .map(|webhook| webhook.event)
+                                    .unwrap_or_default()
                             )
                         })
                         .middleware(VerifySignature);
@@ -442,7 +497,12 @@ mod bodies {
 async fn greeting(request: &Request) -> String {
     tokio::task::yield_now().await;
 
-    format!("Hello, {}", request.string("name").unwrap_or_default())
+    let name = request
+        .query::<Value<String>>()
+        .await
+        .map(|name| name.value)
+        .unwrap_or_default();
+    format!("Hello, {name}")
 }
 
 #[tokio::test]
@@ -458,19 +518,23 @@ async fn handlers_can_await_helpers_that_borrow_the_request() {
         })
         .create();
 
-    app.get("/api/greet?name=Taylor").await.assert_see("Hello, Taylor");
+    app.get("/api/greet?value=Taylor").await.assert_see("Hello, Taylor");
 }
 
-#[test]
-fn debug_output_redacts_credentials_and_passwords() {
-    let request = laravel::http::Request::from_http(
-        http::Request::get("/login?name=Taylor&password=hunter2&current_password=swordfish")
+#[tokio::test]
+async fn debug_output_redacts_credentials_and_passwords() {
+    let mut request = laravel::http::Request::from_http(
+        http::Request::post("/login")
+            .header("content-type", "application/x-www-form-urlencoded")
             .header("cookie", "laravel_session=session-id")
             .header("authorization", "Bearer api-token")
             .header("accept", "text/html")
-            .body(laravel::axum::body::Body::empty())
+            .body(laravel::axum::body::Body::from(
+                "name=Taylor&password=hunter2&current_password=swordfish",
+            ))
             .unwrap(),
     );
+    request.load_input().await.unwrap();
 
     let debug = format!("{request:?}");
 
@@ -484,8 +548,8 @@ fn debug_output_redacts_credentials_and_passwords() {
     }
 }
 
-#[test]
-fn numbered_input_decodes_into_a_list_in_index_order() {
+#[tokio::test]
+async fn numbered_input_decodes_into_a_list_in_index_order() {
     #[derive(Debug, PartialEq, Deserialize)]
     struct Item {
         name: String,
@@ -497,10 +561,15 @@ fn numbered_input_decodes_into_a_list_in_index_order() {
         items: Vec<Item>,
     }
 
-    let request = request(
-        "/orders?tags[10]=c&tags[2]=b&tags[0]=a&items[1][name]=second&items[0][name]=first",
-        &[],
+    let mut request = Request::from_http(
+        http::Request::post("/orders")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(laravel::axum::body::Body::from(
+                "tags[10]=c&tags[2]=b&tags[0]=a&items[1][name]=second&items[0][name]=first",
+            ))
+            .unwrap(),
     );
+    request.load_input().await.unwrap();
     let order: Order = request.parse().unwrap();
 
     assert_eq!(order.tags, ["a", "b", "c"]);
@@ -508,4 +577,84 @@ fn numbered_input_decodes_into_a_list_in_index_order() {
         order.items,
         [Item { name: "first".into() }, Item { name: "second".into() }]
     );
+}
+
+#[tokio::test]
+async fn query_drops_invalid_lenient_parameters_and_returns_400_for_required_ones() {
+    use laravel::config::session::Driver;
+    use laravel::crypt::{Cipher, Encrypter};
+    use laravel::http::Query;
+    use laravel::testing::MakesHttpRequests;
+
+    #[laravel::query]
+    #[derive(Debug)]
+    struct Search {
+        #[default]
+        q: String,
+        #[default = 1]
+        page: u32,
+        status: Option<Status>,
+    }
+
+    #[laravel::query]
+    #[derive(Debug)]
+    struct RequiredSearch {
+        status: Status,
+        page: u32,
+    }
+
+    async fn search(Query(search): Query<Search>) -> laravel::http::Json<serde_json::Value> {
+        laravel::http::Json(serde_json::json!({
+            "q": search.q,
+            "page": search.page,
+            "status": search.status.map(|status| format!("{status:?}")),
+        }))
+    }
+
+    async fn required_search(request: Request) -> laravel::Result<laravel::http::Json<serde_json::Value>> {
+        let search: RequiredSearch = request.query().await?;
+        Ok(laravel::http::Json(serde_json::json!({
+            "page": search.page,
+            "status": format!("{:?}", search.status),
+        })))
+    }
+
+    let app = laravel::Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/search", search);
+                route.get("/required", required_search);
+            });
+            routing.api(|route| {
+                route.get("/search", search);
+                route.get("/required", required_search);
+            });
+        })
+        .create();
+
+    app.get("/search?q=&page=")
+        .await
+        .assert_ok()
+        .assert_json(serde_json::json!({ "q": "", "page": 1, "status": null }));
+
+    app.get("/search?q=freight&status=deleted&page=two")
+        .await
+        .assert_ok()
+        .assert_json(serde_json::json!({ "q": "freight", "page": 1, "status": null }));
+
+    app.get("/required?status=deleted&page=two")
+        .header("referer", "/required")
+        .await
+        .assert_status(400);
+
+    app.get("/api/required?status=deleted&page=two")
+        .await
+        .assert_status(400)
+        .assert_json_path("errors.status", serde_json::json!(["The selected status is invalid."]))
+        .assert_json_path("errors.page", serde_json::json!(["The page field must be an integer."]));
 }

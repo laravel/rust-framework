@@ -186,8 +186,13 @@ async fn applications_choose_between_a_fragment_and_the_whole_page() {
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
                 route.get("/users", |request: Request| async move {
+                    #[laravel::query]
+                    struct Fragment {
+                        fragment: Option<String>,
+                    }
+                    let fragment = request.query::<Fragment>().await.ok().and_then(|query| query.fragment);
                     view("users.index", data! { users => ["Taylor", "Abigail"] })
-                        .fragment_if(request.query("fragment").as_deref() == Some("list"), "list")
+                        .fragment_if(fragment.as_deref() == Some("list"), "list")
                         .with_header("x-result", "users")
                 });
             });
@@ -1669,4 +1674,93 @@ async fn view_routes_render_a_view_with_only_the_shared_data() {
         .await
         .assert_successful()
         .assert_output_contains("view about");
+}
+
+#[tokio::test]
+async fn views_render_attached_old_input_without_leaking_passwords_or_files() {
+    use std::collections::BTreeMap;
+
+    use laravel::http::client::Attachment;
+    use laravel::http::{IntoResponse, StatusCode, UploadedFile};
+    use laravel::validation::{Validate, ValidationError};
+
+    #[derive(Debug, serde::Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validated")]
+    struct Account {
+        label: String,
+        pin: laravel::hash::Password,
+    }
+
+    #[derive(Debug, serde::Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validated")]
+    struct PostForm {
+        #[validate(min_length = 10)]
+        title: String,
+        password: Option<String>,
+        secret: Option<String>,
+        accounts: BTreeMap<String, Account>,
+        avatar: Option<UploadedFile>,
+    }
+
+    let root = root(
+        "view-with-input",
+        &[(
+            "resources/views/form.html",
+            concat!(
+                r#"title={{ old("title") }}|"#,
+                r#"pw={{ old("password") }}|"#,
+                r#"secret={{ old("secret") }}|"#,
+                r#"primary={{ old("accounts.primary.label") }}/{{ old("accounts.primary.pin") }}|"#,
+                r#"dotted={{ old("accounts")["foo.bar"]|tojson }}|"#,
+                r#"avatar={{ old("avatar") }}|"#,
+                r#"err={{ error("title") }}"#,
+            ),
+        )],
+    );
+
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .with_config(|config, _| {
+            config.app.key = Some(laravel::crypt::Encrypter::generate_key(
+                laravel::crypt::Cipher::Aes256Cbc,
+            ));
+            config.session.driver = laravel::config::session::Driver::Memory;
+        })
+        .with_errors(|errors, _| {
+            errors.dont_flash(["secret"]);
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.post("/posts", |request: laravel::http::Request| async move {
+                    match request.validate::<PostForm>().await {
+                        Ok(_) => Ok(laravel::http::Response::new("ok")),
+                        Err(ValidationError::Invalid(errors)) => Ok(view("form", ())
+                            .with_errors(errors)
+                            .with_input(&request)
+                            .into_response()
+                            .with_status(StatusCode::UNPROCESSABLE_ENTITY)),
+                        Err(ValidationError::Failed(error)) => Err(error),
+                    }
+                });
+            });
+        })
+        .create();
+
+    app.post("/posts")
+        .form([
+            ("title", "Short"),
+            ("password", "hunter2"),
+            ("secret", "dont-flash-me"),
+            ("accounts[primary][label]", "Home"),
+            ("accounts[primary][pin]", "home-secret"),
+            ("accounts[foo.bar][label]", "Work"),
+            ("accounts[foo.bar][pin]", "nested-secret"),
+        ])
+        .attach("avatar", Attachment::fake("avatar.txt", 4))
+        .await
+        .assert_status(422)
+        .assert_see(
+            r#"title=Short|pw=|secret=|primary=Home/|dotted={"label":"Work"}|avatar=|err=The title field must be at least 10 characters."#,
+        );
 }

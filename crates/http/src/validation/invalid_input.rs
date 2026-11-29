@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use crate::context::Internals;
 use crate::error::Error;
 use crate::errors::Status;
+use crate::http::input::{InputObject, InputValue};
 use crate::http::{Redirect, Request};
 
 // Validation and typed decoding stop at this many failed fields...
@@ -126,7 +127,7 @@ impl InvalidInput {
         let input = crate::context::Context::current().and_then(|context| context.request()?.form_input());
         input
             .as_deref()
-            .and_then(submitted_form)
+            .and_then(submitted_form_json)
             .unwrap_or_else(|| validated_form().unwrap_or("default"))
             .to_owned()
     }
@@ -169,13 +170,21 @@ pub(crate) fn render(error: &Error, request: &Request, status: StatusCode) -> Op
         return None;
     }
 
-    let input = crate::context::Context::current().and_then(|context| context.request()?.form_input());
-    let input = input.as_deref().unwrap_or_else(|| request.all());
-    let redirect = Redirect::back().with_errors(invalid).with_input(input);
+    let input = crate::context::Context::current()
+        .and_then(|context| context.request()?.form_input())
+        .unwrap_or_else(|| request.form_input());
+    let redirect = Redirect::back().with_errors(invalid).with_input_map(&input);
     Some(crate::http::IntoResponse::into_response(redirect).into_http())
 }
 
-pub(super) fn submitted_form(input: &Map<String, Value>) -> Option<&str> {
+pub(super) fn submitted_form(input: &InputObject) -> Option<&str> {
+    input
+        .get("_form")
+        .and_then(InputValue::as_str)
+        .filter(|form| !form.is_empty())
+}
+
+fn submitted_form_json(input: &Map<String, Value>) -> Option<&str> {
     input
         .get("_form")
         .and_then(Value::as_str)

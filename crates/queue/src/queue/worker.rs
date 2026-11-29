@@ -91,7 +91,7 @@ impl Worker {
         async {
             let (outcome, context) = run.attempt().await;
             let error = match &outcome {
-                Outcome::Failed { error, .. } | Outcome::Settled(error) => Some(error.to_string()),
+                Outcome::Failed { error, .. } | Outcome::Settled(error) => Some(error.clone()),
                 _ => None,
             };
             let outcome = run.settle(outcome, context.as_ref()).await;
@@ -100,9 +100,10 @@ impl Worker {
                 (Ok(JobOutcome::Failed | JobOutcome::Retrying), Some(error)) => {
                     crate::foundation::telemetry::fail(&tracing::Span::current(), error);
                 }
-                (Ok(JobOutcome::Failed | JobOutcome::Retrying), None) => {
-                    tracing::Span::current().record("otel.status_code", "error");
-                }
+                (Ok(JobOutcome::Failed | JobOutcome::Retrying), None) => crate::foundation::telemetry::fail(
+                    &tracing::Span::current(),
+                    &crate::foundation::telemetry::Summary::new("_OTHER", "the job failed"),
+                ),
                 _ => {}
             }
             let outcome = outcome?;
@@ -124,7 +125,7 @@ impl Worker {
                 name: payload.display_name.clone().unwrap_or_else(|| payload.job.clone()),
                 outcome,
                 duration,
-                error,
+                error: error.map(|error| error.to_string()),
             })
         }
         .instrument(span)
@@ -215,7 +216,10 @@ struct Run<'a> {
 
 impl Run<'_> {
     async fn attempt(&self) -> (Outcome, Option<ContextValues>) {
-        if let Some(error) = exhausted(self.job, self.payload, &self.options, self.errors.as_ref()).await {
+        if let Some(error) = exhausted(self.job, self.payload, &self.options, self.errors.as_ref())
+            .instrument(crate::foundation::telemetry::untraced())
+            .await
+        {
             return (Outcome::Failed { error, retry: false }, None);
         }
         let renewals = heartbeat(Arc::clone(self.job)).instrument(crate::foundation::telemetry::untraced());
@@ -249,7 +253,10 @@ impl Run<'_> {
         };
         drop(heartbeat);
         if let Some(errors) = &self.errors {
-            errors.finished().await;
+            errors
+                .finished()
+                .instrument(crate::foundation::telemetry::untraced())
+                .await;
         }
 
         ran
@@ -263,7 +270,12 @@ impl Run<'_> {
             Outcome::Debounced => self.delete(JobOutcome::Debounced).await?,
             Outcome::Settled(_) => self.delete(JobOutcome::Failed).await?,
             Outcome::Released(delay) => {
-                self.worker.finish(self.job.release(delay).await?);
+                self.worker.finish(
+                    self.job
+                        .release(delay)
+                        .instrument(crate::foundation::telemetry::untraced())
+                        .await?,
+                );
                 return Ok(JobOutcome::Released);
             }
             Outcome::Failed { error, retry: true } if error.is::<TooManyAttempts>() => {
@@ -273,7 +285,12 @@ impl Run<'_> {
                 if expires_within(self.payload, &self.options, delay) {
                     self.fail(error, context).await?
                 } else {
-                    self.worker.finish(self.job.release(delay).await?);
+                    self.worker.finish(
+                        self.job
+                            .release(delay)
+                            .instrument(crate::foundation::telemetry::untraced())
+                            .await?,
+                    );
                     return Ok(JobOutcome::Released);
                 }
             }
@@ -291,7 +308,12 @@ impl Run<'_> {
                         context,
                     )
                     .await?
-                } else if !retry || self.out_of_retries().await {
+                } else if !retry
+                    || self
+                        .out_of_retries()
+                        .instrument(crate::foundation::telemetry::untraced())
+                        .await
+                {
                     self.fail(error, context).await?
                 } else {
                     let (job, attempt) = (&self.payload.job, self.job.attempts());
@@ -299,30 +321,45 @@ impl Run<'_> {
                     self.payload
                         .in_context_with(context, async {
                             crate::errors::report::log_rendered(|| {
-                                tracing::warn!(
-                                    target: "laravel::queue",
-                                    job = %job,
-                                    attempt,
-                                    retry_in_ms,
-                                    "The job failed and will be retried: {error}"
-                                );
+                                crate::foundation::telemetry::logging(&error, || {
+                                    tracing::warn!(
+                                        target: "laravel::queue",
+                                        job = %job,
+                                        attempt,
+                                        retry_in_ms,
+                                        "The job failed and will be retried: {error}"
+                                    );
+                                });
                             });
                         })
                         .await;
-                    self.worker.finish(self.job.release(delay).await?);
+                    self.worker.finish(
+                        self.job
+                            .release(delay)
+                            .instrument(crate::foundation::telemetry::untraced())
+                            .await?,
+                    );
                     return Ok(JobOutcome::Retrying);
                 }
             }
         };
         if let Some(errors) = &self.errors {
-            errors.forget().await;
+            errors
+                .forget()
+                .instrument(crate::foundation::telemetry::untraced())
+                .await;
         }
 
         Ok(outcome)
     }
 
     async fn delete(&self, outcome: JobOutcome) -> Result<JobOutcome> {
-        self.worker.finish(self.job.delete().await?);
+        self.worker.finish(
+            self.job
+                .delete()
+                .instrument(crate::foundation::telemetry::untraced())
+                .await?,
+        );
 
         Ok(outcome)
     }
@@ -344,12 +381,21 @@ impl Run<'_> {
 
     async fn fail(&self, error: Error, context: Option<&ContextValues>) -> Result<JobOutcome> {
         let (job, payload, place) = (self.job, self.payload, self.place);
-        match job.fail(&error).await? {
+        match job
+            .fail(&error)
+            .instrument(crate::foundation::telemetry::untraced())
+            .await?
+        {
             Failed::Lost => {
                 self.worker.finish(Reservation::Lost);
                 return Ok(JobOutcome::Failed);
             }
-            Failed::Removed => self.worker.record(job, payload.id, &error).await,
+            Failed::Removed => {
+                self.worker
+                    .record(job, payload.id, &error)
+                    .instrument(crate::foundation::telemetry::untraced())
+                    .await;
+            }
             Failed::Kept => {}
         }
         if tokio::time::timeout(self.timeout, payload.run_failed_hook(place, &error, context))
@@ -386,9 +432,10 @@ async fn heartbeat(job: Reserved) {
                 );
                 return;
             }
-            Err(error) => {
-                tracing::warn!(target: "laravel::queue", %error, "The job's reservation couldn't be renewed")
-            }
+            Err(error) => crate::foundation::telemetry::logging(
+                &error,
+                || tracing::warn!(target: "laravel::queue", %error, "The job's reservation couldn't be renewed"),
+            ),
         }
     }
 }
@@ -511,7 +558,10 @@ impl Errors {
 }
 
 fn cache_failed(error: &Error) {
-    tracing::warn!(target: "laravel::queue", %error, "A job's errors couldn't be counted in the cache");
+    crate::foundation::telemetry::logging(
+        error,
+        || tracing::warn!(target: "laravel::queue", %error, "A job's errors couldn't be counted in the cache"),
+    );
 }
 
 fn backoff(delays: &[crate::time::ExactDuration], attempt: u32) -> Duration {

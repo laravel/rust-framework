@@ -576,7 +576,7 @@ If your tests need a Laravel feature your package does not enable in `[dependenc
 laravel-rust = { version = "0.1", default-features = false, features = ["minijinja"] }
 ```
 
-Unlike an application, a package does not have a `src/app.rs`. Instead, define a helper in `tests/package.rs` that builds a minimal test application with `for_testing(env!("CARGO_MANIFEST_DIR"))` and registers your service provider, then pass it to `#[laravel::test(app = app)]`:
+Unlike an application, a package does not have a `src/app.rs` or `src/testing.rs`. Instead, define `configure` and `create` helpers in `tests/package.rs` that build a minimal test application with `for_testing(env!("CARGO_MANIFEST_DIR"))` and register your service provider, then pass `create` to `#[laravel::test(app = create)]`:
 
 ```rust
 // tests/package.rs
@@ -584,7 +584,7 @@ use example_package::{InspireConfig, InspireServiceProvider};
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
 
-fn installed() -> ApplicationBuilder {
+fn configure() -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_providers(|providers| {
@@ -592,11 +592,11 @@ fn installed() -> ApplicationBuilder {
         })
 }
 
-fn app() -> Application {
-    installed().create()
+fn create() -> Application {
+    configure().create()
 }
 
-#[laravel::test(app = app)]
+#[laravel::test(app = create)]
 async fn the_package_route_and_assets_work(app: Application) {
     let response = app.get("/inspire").await;
 
@@ -610,14 +610,55 @@ async fn the_package_route_and_assets_work(app: Application) {
 }
 ```
 
-`#[laravel::test(app = app)]` boots the test application in the `testing` environment with a fresh encryption key and in-memory fallbacks for unset settings. The helper functions above are ordinary Rust functions that you can name however you like.
+`#[laravel::test(app = create)]` calls `create()` for every test so each test boots an isolated application in the `testing` environment with a fresh encryption key and in-memory fallbacks for unset settings. Extract the helper rather than sharing a single booted `Application` across tests: giving each test its own application keeps sessions, caches, clocks, fakes, and configuration overrides isolated so tests run safely in parallel.
 
-Returning an `ApplicationBuilder` from a builder helper (such as `installed()` above) lets you set shared test defaults like `.with_envs(..)` inside the helper itself. When a test needs custom environment variables or configuration overrides, omit the `Application` argument on `#[laravel::test]` and build the customized application inside the test:
+Returning an `ApplicationBuilder` from `configure()` gives you one place to set shared test defaults, such as `.with_envs(..)` for test environment variables, `.refresh_database()` for packages that ship [migrations](#migrations), or host application routes via `.with_routing(..)` to verify package middleware and injected services:
+
+```rust
+use example_package::{InspireServiceProvider, Quotes};
+use laravel::container::Inject;
+use laravel::foundation::ApplicationBuilder;
+use laravel::testing::prelude::*;
+
+fn configure() -> ApplicationBuilder {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_providers(|providers| {
+            providers.add(InspireServiceProvider);
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/host", async |quotes: Inject<Quotes>| {
+                    quotes.all().join("\n")
+                });
+            });
+        })
+}
+```
+
+When your test suite grows across multiple files under `tests/`, Cargo compiles each file as its own crate. Move `configure()` and `create()` into `tests/common/mod.rs` as `pub` functions, declare `mod common;` in each test file, and pass `common::create` to `#[laravel::test]`:
+
+```rust
+// tests/middleware.rs
+mod common;
+
+use laravel::testing::prelude::*;
+
+#[laravel::test(app = common::create)]
+async fn web_responses_include_the_inspiration_header(app: Application) {
+    let response = app.get("/host").await;
+
+    response.assert_ok();
+    assert!(response.header("x-inspiration").is_some());
+}
+```
+
+When a single test needs custom environment variables or configuration overrides, omit the `Application` argument on `#[laravel::test]` and build the customized application from `configure()` inside the test:
 
 ```rust
 #[laravel::test]
 async fn disabling_the_header_skips_the_middleware() {
-    let response = installed()
+    let response = configure()
         .with_envs([("INSPIRE_HEADER", "false")])
         .create()
         .get("/inspire")
@@ -633,7 +674,7 @@ Similarly, to test a [boot check](#checks-at-boot) that should reject invalid co
 ```rust
 #[laravel::test]
 async fn invalid_quotes_stop_the_application_from_booting() {
-    let error = installed()
+    let error = configure()
         .with_config(|config, _| {
             config.set(InspireConfig {
                 header: true,

@@ -19,7 +19,7 @@ use laravel::str::Uuid;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 
-use crate::search::Author;
+use crate::search::{Author, SearchTerms};
 use crate::search_semantic::Memo;
 
 #[model(searchable)]
@@ -144,6 +144,16 @@ async fn app_with(directory: &crate::support::TempDir, search: SearchConfig) -> 
     app_on(ConnectionConfig::new(url), search).await
 }
 
+/// The query string of `/api/articles/one`: its terms, and whether to sort by key or find only
+/// published articles.
+#[laravel::query]
+struct ArticleSearch {
+    #[default]
+    q: String,
+    order: Option<String>,
+    published: Option<String>,
+}
+
 async fn app_on(connection: ConnectionConfig, search: SearchConfig) -> Application {
     let app = Application::configure()
         .replace_env(Env::default())
@@ -163,22 +173,18 @@ async fn app_on(connection: ConnectionConfig, search: SearchConfig) -> Applicati
         .with_routing(|routing, _| {
             routing.api(|route| {
                 route.get("/articles", |request: HttpRequest| async move {
-                    let terms = request.query("q").unwrap_or_default();
+                    let SearchTerms { q: terms } = request.query().await?;
                     Ok::<_, laravel::Error>(Json(Article::search(terms).paginate(1000).await?))
                 });
                 route.get("/articles/one", |request: HttpRequest| async move {
-                    let terms = request.query("q").unwrap_or_default();
-                    let search = Article::search(terms)
-                        .when(request.query("order").is_some(), |search| {
-                            search.order_by(Article::id.asc())
-                        })
-                        .when(request.query("published").is_some(), |search| {
-                            search.filter(Article::published.eq(true))
-                        });
+                    let ArticleSearch { q, order, published } = request.query().await?;
+                    let search = Article::search(q)
+                        .when(order.is_some(), |search| search.order_by(Article::id.asc()))
+                        .when(published.is_some(), |search| search.filter(Article::published.eq(true)));
                     Ok::<_, laravel::Error>(Json(search.paginate(1).await?))
                 });
                 route.get("/memos", |request: HttpRequest| async move {
-                    let terms = request.query("q").unwrap_or_default();
+                    let SearchTerms { q: terms } = request.query().await?;
                     Ok::<_, laravel::Error>(Json(Memo::search(terms).semantic().paginate(1).await?))
                 });
             });

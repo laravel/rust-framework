@@ -172,16 +172,20 @@ struct Webhook {
     channel_id: String,
 }
 
+#[laravel::query]
+struct Callback {
+    code: String,
+    state: String,
+}
+
 pub async fn callback(
     app: Section<SlackApp>,
     user: Authenticated<User>,
-    request: Request,
+    session: Session,
+    Query(Callback { code, state: sent }): Query<Callback>,
 ) -> laravel::Result<Redirect> {
-    let state = request.session()?.pull::<String>("slack_state");
-
-    laravel::abort_unless(state.is_some() && state == request.query("state"), 403)?;
-
-    let code = request.query("code").or_abort(400)?;
+    let state = session.pull::<String>("slack_state");
+    laravel::abort_unless(state.as_deref() == Some(sent.as_str()), 403)?;
 
     let installed: Installed = client::post("https://slack.com/api/oauth.v2.access")
         .form([

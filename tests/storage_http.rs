@@ -9,6 +9,13 @@ use laravel::routing::Params;
 use laravel::storage;
 use laravel::testing::MakesHttpRequests;
 
+#[derive(serde::Deserialize, laravel::validation::Validate)]
+#[validate(anyone)]
+struct Avatar {
+    #[validate(required)]
+    avatar: laravel::http::UploadedFile,
+}
+
 fn app(root: &std::path::Path) -> Application {
     let root = root.to_owned();
     Application::configure()
@@ -34,13 +41,13 @@ fn app(root: &std::path::Path) -> Application {
         .with_routing(|routing, _| {
             routing.web(|route| {
                 route.post("/avatar", |request: Request| async move {
-                    let avatar = request.file("avatar").unwrap();
+                    let avatar = request.validate::<Avatar>().await?.avatar;
                     let generated = avatar.store("avatars").disk("public").await?;
                     avatar.store_as("avatars", "chosen.png").disk("public").await?;
                     Ok::<_, laravel::Error>(generated)
                 });
                 route.post("/avatar/outside", |request: Request| async move {
-                    let avatar = request.file("avatar").unwrap();
+                    let avatar = request.validate::<Avatar>().await.unwrap().avatar;
                     let line = line!() + 1;
                     let error = avatar.store("../outside").disk("public").await.unwrap_err();
                     let location = error.location().map(|location| (location.file(), location.line()));

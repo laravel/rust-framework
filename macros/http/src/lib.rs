@@ -13,6 +13,7 @@ mod debug_handler;
 mod input;
 mod middleware;
 mod policy;
+mod query;
 mod resource;
 
 use laravel_rust_macro_support::{self as syntax, NoArguments, attribute, expand};
@@ -45,6 +46,16 @@ pub fn input(args: TokenStream, input: TokenStream) -> TokenStream {
         input,
         "`#[laravel::input]` goes on a struct with named fields",
         input::expand,
+    )
+}
+
+#[proc_macro_attribute]
+pub fn query(args: TokenStream, input: TokenStream) -> TokenStream {
+    attribute(
+        args,
+        input,
+        "`#[laravel::query]` goes on a struct with named fields",
+        query::expand,
     )
 }
 

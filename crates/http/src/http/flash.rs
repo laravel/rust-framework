@@ -14,7 +14,10 @@ impl Flash {
 
         match serde_json::to_value(value) {
             Ok(value) => self.0.push((key, value)),
-            Err(error) => tracing::error!(%error, key, "failed to serialize data flashed with a response"),
+            Err(error) => crate::foundation::telemetry::logging(
+                &error,
+                || tracing::error!(%error, key, "failed to serialize data flashed with a response"),
+            ),
         }
     }
 }

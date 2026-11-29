@@ -14,7 +14,7 @@ use tracing::{Instrument, Span};
 
 use super::telemetry::REQUEST_TARGET;
 use crate::context::{App, Context, InContext, Internals, RequestState};
-use crate::errors::ResponseBoundary;
+use crate::errors::{Handled, ResponseBoundary};
 use crate::http::RequestId;
 use crate::http::middleware::TrustProxies;
 use crate::http::request::origin;
@@ -69,35 +69,46 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
 
     let origin = origin(request.headers(), request.uri());
 
-    let span = tracing::info_span!(
-        target: REQUEST_TARGET,
-        "request",
-        id = %id,
-        method = %method,
-        path = %path,
-        route = tracing::field::Empty,
-        otel.name = %method,
-        otel.kind = "server",
-        otel.status_code = tracing::field::Empty,
-        http.request.method = %method,
-        http.route = tracing::field::Empty,
-        http.response.status_code = tracing::field::Empty,
-        url.path = %path,
-        url.scheme = origin.split_once("://").map(|(scheme, _)| scheme),
-    );
-    #[cfg(feature = "opentelemetry")]
-    super::telemetry::continue_trace(&span, request.headers());
+    let is_health_check =
+        (method == Method::GET || method == Method::HEAD) && kernel.health.as_deref() == Some(path.as_str());
+
+    let is_reload_stream = kernel.app.config.app.debug && method == Method::GET && path == crate::view::reload::PATH;
+
+    let otel_method = super::telemetry::http_method(method.as_str());
+    // Load balancers poll the health check, and the reload stream stays open, so neither is worth a span...
+    let span = if is_health_check || is_reload_stream {
+        tracing::Span::none()
+    } else {
+        let span = tracing::info_span!(
+            target: REQUEST_TARGET,
+            "request",
+            id = %id,
+            method = %method,
+            path = %path,
+            route = tracing::field::Empty,
+            otel.name = otel_method.name,
+            otel.kind = "server",
+            otel.status_code = tracing::field::Empty,
+            http.request.method = otel_method.attribute,
+            http.request.method_original = otel_method.original,
+            http.route = tracing::field::Empty,
+            http.response.status_code = tracing::field::Empty,
+            url.path = %path,
+            url.scheme = origin.split_once("://").map(|(scheme, _)| scheme),
+        );
+        #[cfg(feature = "opentelemetry")]
+        super::telemetry::continue_trace(&span, request.headers());
+        request
+            .extensions_mut()
+            .insert(super::telemetry::RequestSpan(span.clone()));
+        span
+    };
 
     if let Some(RecordRoot(recorded)) = request.extensions().get::<RecordRoot>() {
         let _ = recorded.set(origin.clone());
     }
 
     let context = Context::new(Arc::clone(&kernel.app), Some(RequestState::new(&request, origin)));
-
-    let is_health_check =
-        (method == Method::GET || method == Method::HEAD) && kernel.health.as_deref() == Some(path.as_str());
-
-    let is_reload_stream = kernel.app.config.app.debug && method == Method::GET && path == crate::view::reload::PATH;
 
     // Outside local development, the platform's access logs already record each request...
     let mut line = RequestLine {
@@ -151,7 +162,10 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     let status = response.status().as_u16();
     span.record("http.response.status_code", i64::from(status));
     if response.status().is_server_error() {
-        span.record("otel.status_code", "error");
+        match response.extensions().get::<Handled>() {
+            Some(handled) => super::telemetry::fail(&span, &*handled.error),
+            None => super::telemetry::fail(&span, &super::telemetry::Summary::server_status(response.status())),
+        }
     }
 
     // The server drops the body of a response that can't have one unread...
@@ -194,6 +208,10 @@ impl Drop for RequestLine {
                 tracing::info!(target: REQUEST_TARGET, status, duration_ms, "{method} {path} {status} {elapsed}");
             }
         });
+        drop(_entered);
+        // End the OpenTelemetry span now so detached `task::background` work holding a parent
+        // handle doesn't inflate the HTTP request span's duration.
+        super::telemetry::end_now(&self.span);
     }
 }
 
@@ -280,7 +298,10 @@ async fn health(app: &App) -> Response {
     match app.part::<super::Boot>().run().await {
         Ok(()) => Html(HEALTHY).into_response(),
         Err(error) => {
-            tracing::error!(target: REQUEST_TARGET, %error, "the health check failed: the application can't boot");
+            crate::foundation::telemetry::logging(
+                &error,
+                || tracing::error!(target: REQUEST_TARGET, %error, "the health check failed: the application can't boot"),
+            );
             (StatusCode::SERVICE_UNAVAILABLE, Html(UNHEALTHY)).into_response()
         }
     }

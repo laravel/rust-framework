@@ -6,7 +6,9 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::{Json, Request};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationError, ValidationRule};
+use laravel::validation::{
+    Field, InputValue, Rule, RuleError, Rules, Valid, Validate, ValidationError, ValidationRule,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -19,7 +21,7 @@ mod package {
 
     impl ValidationRule for Slug {
         async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
-            match field.value.and_then(Value::as_str) {
+            match field.value.and_then(InputValue::as_str) {
                 Some(value) if value.chars().all(|c| c.is_ascii_lowercase() || c == '-') => Ok(()),
                 _ => Err(RuleError::invalid(format!("The {} field must be a slug.", field.name))),
             }
@@ -43,7 +45,7 @@ mod package {
         async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
             if field
                 .value
-                .and_then(Value::as_str)
+                .and_then(InputValue::as_str)
                 .is_some_and(|value| value.starts_with(self.0))
             {
                 Ok(())
@@ -267,7 +269,7 @@ async fn malformed_lists_and_items_report_shapes_without_descendant_errors() {
     );
 }
 
-type RecordedValues = Arc<Mutex<Vec<(String, Option<Value>)>>>;
+type RecordedValues = Arc<Mutex<Vec<(String, Option<InputValue>)>>>;
 
 struct Recording {
     seen: RecordedValues,
@@ -384,7 +386,12 @@ async fn custom_rule_execution_and_list_paths_match_classic_fixtures() {
         );
         if fixture["kind"] == "custom" {
             for (name, value) in seen.lock().unwrap().iter() {
-                assert_eq!(value.as_ref(), fixture["input"].get(name), "{}", fixture["name"]);
+                assert_eq!(
+                    value,
+                    &fixture["input"].get(name).cloned().map(InputValue::from),
+                    "{}",
+                    fixture["name"]
+                );
             }
             let calls: Vec<_> = seen.lock().unwrap().iter().map(|(name, _)| name.clone()).collect();
             assert_eq!(

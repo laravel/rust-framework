@@ -114,14 +114,21 @@ pub struct ResetPassword {
     password: Password,
 }
 
+#[laravel::query]
+pub struct ResetLink {
+    #[default]
+    email: String,
+}
+
 #[laravel::auth::page(reset_password)]
 pub async fn show_reset_password(
     Params(token): Params<String>,
-    request: Request,
+    Query(ResetLink { email }): Query<ResetLink>,
 ) -> Page {
-    let email = request.query("email").unwrap_or_default();
-
-    inertia::render("auth/ResetPassword", props! { "token" => token, "email" => email })
+    inertia::render(
+        "auth/ResetPassword",
+        props! { "token" => token, "email" => email },
+    )
 }
 
 pub async fn reset_password(
@@ -174,15 +181,16 @@ use laravel::prelude::*;
 pub async fn show_reset_password(
     passwords: Passwords<User>,
     Params(token): Params<String>,
-    request: Request,
+    Query(ResetLink { email }): Query<ResetLink>,
 ) -> laravel::Result<Page> {
-    let email = request.query("email").unwrap_or_default();
-
     if passwords.validate(&email, &token).await?.is_none() {
         return Ok(inertia::render("auth/ResetLinkExpired", props! {}));
     }
 
-    Ok(inertia::render("auth/ResetPassword", props! { "token" => token, "email" => email }))
+    Ok(inertia::render(
+        "auth/ResetPassword",
+        props! { "token" => token, "email" => email },
+    ))
 }
 ```
 

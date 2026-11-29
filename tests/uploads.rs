@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 
-fn describe(request: &Request, name: &str) -> Value {
-    match request.file(name) {
+fn describe(file: Option<&UploadedFile>) -> Value {
+    match file {
         Some(file) => json!({
             "client_name": file.client_name(),
             "client_extension": file.client_extension(),
@@ -31,13 +31,46 @@ struct SeesUploads;
 impl Middleware for SeesUploads {
     async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
         request.load_input().await?;
-        let seen = request.has_file("avatar").to_string();
+        let seen = request.validate::<AvatarForm>().await?.avatar.is_some().to_string();
         let mut response = next.run(request).await;
         response
             .headers_mut()
             .insert("x-middleware-saw-file", HeaderValue::from_str(&seen).unwrap());
         Ok(response)
     }
+}
+
+#[derive(serde::Deserialize, Validate)]
+#[validate(anyone)]
+struct AvatarForm {
+    avatar: Option<UploadedFile>,
+    name: Option<String>,
+}
+
+#[derive(serde::Deserialize, Validate)]
+#[validate(anyone)]
+struct NoteForm {
+    note: Option<String>,
+}
+
+#[derive(serde::Deserialize, Validate)]
+#[validate(anyone)]
+struct VideoForm {
+    video: Option<UploadedFile>,
+}
+
+#[derive(serde::Deserialize, Validate)]
+#[validate(anyone)]
+struct GalleryForm {
+    #[serde(default)]
+    photos: Vec<UploadedFile>,
+    user: Option<UserAvatar>,
+    captions: Option<Vec<String>>,
+}
+
+#[derive(serde::Deserialize, Validate)]
+struct UserAvatar {
+    avatar: Option<UploadedFile>,
 }
 
 #[derive(serde::Deserialize, Validate)]
@@ -75,6 +108,49 @@ struct AvatarChoice {
     attachment: Option<UploadedFile>,
 }
 
+#[derive(serde::Deserialize, Validate)]
+#[validate(anyone)]
+struct Attachments {
+    #[validate(required, each(max_kilobytes = 1))]
+    files: Vec<UploadedFile>,
+}
+
+#[derive(serde::Deserialize, Validate)]
+#[validate(anyone)]
+struct Listing {
+    cover: Cover,
+    gallery: Vec<Cover>,
+}
+
+#[derive(serde::Deserialize, Validate)]
+#[validate(anyone)]
+struct Album {
+    #[validate(min_items = 2)]
+    items: Vec<AlbumItem>,
+}
+
+#[derive(serde::Deserialize, Validate)]
+struct AlbumItem {
+    caption: Option<String>,
+    photo: Option<UploadedFile>,
+}
+
+#[derive(serde::Deserialize, Validate)]
+#[validate(anyone)]
+struct Portrait {
+    #[serde(alias = "picture")]
+    #[validate(image)]
+    photo: Option<UploadedFile>,
+}
+
+#[derive(serde::Deserialize, Validate)]
+struct Cover {
+    #[validate(required, image)]
+    photo: UploadedFile,
+    #[validate(max_length = 5)]
+    caption: Option<String>,
+}
+
 fn png(size: usize) -> Vec<u8> {
     [PNG, &vec![0; size - PNG.len()]].concat()
 }
@@ -101,6 +177,31 @@ fn app_with(configure: impl FnOnce(&mut laravel::config::Config) + 'static) -> A
                     let contacts = import.contacts.as_ref().map(|contacts| contacts.client_name());
                     format!("{} {}", photos.join(" "), contacts.unwrap_or("no contacts"))
                 });
+                route.post("/attachments", async |Valid(attachments): Valid<Attachments>| {
+                    let names: Vec<_> = attachments.files.iter().map(UploadedFile::client_name).collect();
+                    names.join(" ")
+                });
+                route.post("/listing", async |Valid(listing): Valid<Listing>| {
+                    let gallery: Vec<_> = listing
+                        .gallery
+                        .iter()
+                        .map(|cover| cover.caption.as_deref().unwrap_or(cover.photo.client_name()))
+                        .collect();
+                    format!("{} {}", listing.cover.photo.client_name(), gallery.join(" "))
+                });
+                route.post("/album", async |Valid(album): Valid<Album>| {
+                    let items = album.items.iter().map(|item| match (&item.caption, &item.photo) {
+                        (Some(caption), None) => caption.clone(),
+                        (None, Some(photo)) => photo.client_name().to_owned(),
+                        _ => "?".to_owned(),
+                    });
+                    items.collect::<Vec<_>>().join(" ")
+                });
+                route.post("/portrait", async |Valid(portrait): Valid<Portrait>| {
+                    portrait
+                        .photo
+                        .map_or("no photo".to_owned(), |photo| photo.client_name().to_owned())
+                });
                 route.post("/attachment", async |Valid(document): Valid<Document>| {
                     document.file.client_name().to_owned()
                 });
@@ -109,55 +210,49 @@ fn app_with(configure: impl FnOnce(&mut laravel::config::Config) + 'static) -> A
                     let attachment = choice.attachment.as_ref().map(UploadedFile::client_name);
                     format!("{avatar:?} {:?} {attachment:?}", choice.avatar_url)
                 });
-                route.post("/avatar", |request: Request| async move {
+                route.post("/avatar", async |Valid(form): Valid<AvatarForm>| {
                     Json(json!({
-                        "avatar": describe(&request, "avatar"),
-                        "name": request.string("name"),
-                        "has_avatar": request.has_file("avatar"),
+                        "avatar": describe(form.avatar.as_ref()),
+                        "name": form.name,
+                        "has_avatar": form.avatar.is_some(),
                     }))
                 });
-                route.put("/avatar", |request: Request| async move {
-                    Json(json!({ "method": "PUT", "avatar": describe(&request, "avatar") }))
+                route.put("/avatar", async |Valid(form): Valid<AvatarForm>| {
+                    Json(json!({ "method": "PUT", "avatar": describe(form.avatar.as_ref()) }))
                 });
-                route.post("/gallery", |request: Request| async move {
-                    let names = |name: &str| -> Vec<String> {
-                        request
-                            .files(name)
-                            .iter()
-                            .map(|file| file.client_name().to_owned())
-                            .collect()
-                    };
+                route.post("/gallery", async |Valid(gallery): Valid<GalleryForm>| {
+                    let name = |file: &UploadedFile| file.client_name().to_owned();
+                    let user_avatar = gallery.user.as_ref().and_then(|user| user.avatar.as_ref());
                     Json(json!({
-                        "photos": names("photos"),
-                        "second": request.file("photos.1").map(|file| file.client_name().to_owned()),
-                        "user_avatar": request.file("user.avatar").map(|file| file.client_name().to_owned()),
-                        "all": request.all_files().map(|(name, _)| name.to_owned()).collect::<Vec<_>>(),
-                        "caption": request.input("captions"),
+                        "photos": gallery.photos.iter().map(name).collect::<Vec<_>>(),
+                        "second": gallery.photos.get(1).map(name),
+                        "user_avatar": user_avatar.map(name),
+                        "caption": gallery.captions,
                     }))
                 });
-                route.post("/temporary", |request: Request| async move {
-                    let file = request.file("avatar").unwrap();
+                route.post("/temporary", async |Valid(form): Valid<AvatarForm>| {
+                    let file = form.avatar.unwrap();
                     let contents = file.bytes().await.unwrap();
                     json!({ "path": file.path(), "length": contents.len() }).to_string()
                 });
                 route
-                    .post("/small", |request: Request| async move {
-                        request.has_file("avatar").to_string()
+                    .post("/small", async |Valid(form): Valid<AvatarForm>| {
+                        form.avatar.is_some().to_string()
                     })
                     .middleware(LimitUploads::bytes(100));
                 route
-                    .post("/seen", |request: Request| async move {
-                        request.has_file("avatar").to_string()
+                    .post("/seen", async |Valid(form): Valid<AvatarForm>| {
+                        form.avatar.is_some().to_string()
                     })
                     .middleware(SeesUploads);
                 route
-                    .put("/large", |request: Request| async move {
-                        request.file("video").map_or(0, |file| file.size()).to_string()
+                    .put("/large", async |Valid(form): Valid<VideoForm>| {
+                        form.video.map_or(0, |video| video.size()).to_string()
                     })
                     .middleware(LimitUploads::bytes(10_000));
                 route
-                    .post("/notes", |request: Request| async move {
-                        request.string("note").map_or(0, str::len).to_string()
+                    .post("/notes", async |Valid(form): Valid<NoteForm>| {
+                        form.note.map_or(0, |note| note.len()).to_string()
                     })
                     .middleware(LimitUploads::bytes(10_000))
                     .middleware(LimitBody::bytes(100));
@@ -235,7 +330,6 @@ async fn lists_and_nested_names_are_dot_paths() {
         "photos": ["one.png", "two.png"],
         "second": "two.png",
         "user_avatar": "me.png",
-        "all": ["photos.0", "photos.1", "user.avatar"],
         "caption": ["First", "Second"],
     }));
 }
@@ -569,6 +663,11 @@ async fn file_rules_check_every_file_of_a_list_and_skip_a_missing_optional_file(
         .await
         .assert_invalid_messages(&[("photos", "The photos field must be a file of type: jpg, png.")]);
     app.post("/import")
+        .attach("photos[0]", Attachment::from_data(PNG, "one.png"))
+        .attach("photos[+1]", Attachment::from_data("Just text", "two.png"))
+        .await
+        .assert_invalid_messages(&[("photos", "The photos field must be a file of type: jpg, png.")]);
+    app.post("/import")
         .attach("photos[]", Attachment::from_data(PNG, "one.png"))
         .attach("contacts", Attachment::from_data("a@example.com", "list.CSV"))
         .await
@@ -582,6 +681,76 @@ async fn file_rules_check_every_file_of_a_list_and_skip_a_missing_optional_file(
             "contacts",
             "The contacts field must have one of the following extensions: csv.",
         )]);
+}
+
+#[tokio::test]
+async fn each_checks_every_file_of_a_list() {
+    let app = app();
+
+    app.post("/attachments")
+        .attach("files[]", Attachment::from_data(vec![b'a'; 10], "small.txt"))
+        .attach("files[]", Attachment::from_data(vec![b'a'; 1025], "large.txt"))
+        .await
+        .assert_invalid_messages(&[("files.1", "The files.1 field must not be greater than 1 kilobytes.")]);
+    app.post("/attachments")
+        .attach("files[]", Attachment::from_data(vec![b'a'; 1024], "one.txt"))
+        .attach("files[]", Attachment::from_data(vec![b'a'; 100], "two.txt"))
+        .await
+        .assert_ok()
+        .assert_see("one.txt two.txt");
+}
+
+#[tokio::test]
+async fn text_under_a_file_lists_name_doesnt_skip_its_files_rules() {
+    let app = app();
+
+    // Text in the same multipart body under the file list's name conflicts with the uploads.
+    for field in ["files[]", "files[0]"] {
+        app.post("/attachments")
+            .form([("files", "x")])
+            .attach(field, Attachment::from_data(vec![b'a'; 1100], "large.txt"))
+            .await
+            .assert_invalid_messages(&[("files", "The files field must be an array.")]);
+    }
+    // Query parameters never bleed into body validation, so ?files=x doesn't collide with uploads
+    // and the file's own rules still run.
+    for (query, field) in [
+        ("?files=x", "files[]"),
+        ("?files=x", "files[0]"),
+        ("?files[]=x", "files[]"),
+    ] {
+        app.post(format!("/attachments{query}"))
+            .attach(field, Attachment::from_data(vec![b'a'; 1100], "large.txt"))
+            .await
+            .assert_invalid_messages(&[("files.0", "The files.0 field must not be greater than 1 kilobytes.")]);
+    }
+}
+
+#[tokio::test]
+async fn nested_structs_and_lists_that_hold_only_files_check_their_rules() {
+    let app = app();
+
+    app.post("/listing")
+        .attach("cover[photo]", Attachment::from_data(PNG, "cover.png"))
+        .attach("gallery[0][photo]", Attachment::from_data(PNG, "one.png"))
+        .attach("gallery[1][photo]", Attachment::from_data(PNG, "two.png"))
+        .await
+        .assert_ok()
+        .assert_see("cover.png one.png two.png");
+    app.post("/listing")
+        .form([("gallery[0][caption]", "Lakeside")])
+        .attach("cover[photo]", Attachment::from_data("Just text", "cover.png"))
+        .attach("gallery[0][photo]", Attachment::from_data(PNG, "one.png"))
+        .attach("gallery[1][photo]", Attachment::from_data("Just text", "two.png"))
+        .await
+        .assert_invalid_messages(&[
+            ("cover.photo", "The cover.photo field must be an image."),
+            (
+                "gallery.0.caption",
+                "The gallery.0.caption field must not be greater than 5 characters.",
+            ),
+            ("gallery.1.photo", "The gallery.1.photo field must be an image."),
+        ]);
 }
 
 #[tokio::test]
@@ -608,13 +777,188 @@ async fn presence_rules_count_an_upload_as_a_submitted_value() {
 }
 
 #[tokio::test]
-async fn a_text_field_cant_claim_another_fields_upload() {
+async fn a_text_field_in_a_file_list_is_invalid() {
     app()
         .post("/import")
-        .form([("photos[1]", "\0laravel-upload:payload")])
+        .form([("photos[1]", "not-a-file")])
         .attach("photos[0]", Attachment::from_data(PNG, "one.png"))
         .attach("payload", Attachment::from_data(vec![b'A'; 1500], "evil.exe"))
         .await
         .assert_redirect()
         .assert_invalid_messages(&[("photos.1", "The photos.1 field is invalid.")]);
+}
+
+#[tokio::test]
+async fn a_file_under_a_fields_alias_checks_the_fields_rules() {
+    let app = app();
+
+    app.post("/portrait")
+        .attach("picture", Attachment::from_data("Just text", "evil.png"))
+        .await
+        .assert_invalid_messages(&[("picture", "The picture field must be an image.")]);
+    app.post("/portrait")
+        .attach("picture", Attachment::from_data(PNG, "me.png"))
+        .await
+        .assert_ok()
+        .assert_see("me.png");
+}
+
+#[tokio::test]
+async fn text_entries_of_a_list_with_a_file_reach_the_handler() {
+    app()
+        .post("/album")
+        .form([("items[][caption]", "Lakeside")])
+        .attach("items[1][photo]", Attachment::from_data(PNG, "one.png"))
+        .await
+        .assert_ok()
+        .assert_see("Lakeside one.png");
+}
+
+#[tokio::test]
+async fn an_upload_doesnt_decode_as_a_text_field() {
+    let app = app();
+
+    app.post("/profile")
+        .attach("name", Attachment::from_data(PNG, "name.png"))
+        .attach("avatar", Attachment::from_data(PNG, "me.png"))
+        .await
+        .assert_invalid_messages(&[("name", "The name field must be a string.")]);
+    app.post("/profile")
+        .form([("name", "Taylor")])
+        .attach("name", Attachment::from_data(PNG, "name.png"))
+        .attach("avatar", Attachment::from_data(PNG, "me.png"))
+        .await
+        .assert_invalid_messages(&[("name", "The name field is invalid.")]);
+}
+
+#[tokio::test]
+async fn an_upload_and_other_input_at_overlapping_paths_are_invalid() {
+    let app = app();
+
+    app.post("/avatar-choice")
+        .form([("avatar_url", "")])
+        .attach("avatar_url", Attachment::from_data(PNG, "me.png"))
+        .await
+        .assert_invalid_messages(&[("avatar_url", "The avatar url field is invalid.")]);
+    app.post("/avatar-choice")
+        .form([("avatar_url", "https://example.com/me.png")])
+        .attach("avatar_url[0]", Attachment::from_data(PNG, "me.png"))
+        .await
+        .assert_invalid_messages(&[("avatar_url", "The avatar url field is invalid.")]);
+    // A query parameter with the same name as a multipart upload never collides with the body.
+    app.post("/profile?avatar=evil")
+        .form([("name", "Taylor")])
+        .attach("avatar", Attachment::from_data(PNG, "me.png"))
+        .await
+        .assert_ok();
+    app.post("/attachments")
+        .attach("files[0]", Attachment::from_data(vec![b'a'; 10], "small.txt"))
+        .attach("files", Attachment::from_data(vec![b'a'; 1100], "large.txt"))
+        .await
+        .assert_invalid_messages(&[("files", "The files field is invalid.")]);
+}
+
+#[tokio::test]
+async fn files_without_a_name_are_dropped_as_text_fields_are() {
+    app()
+        .post("/gallery")
+        .attach("", Attachment::from_data(PNG, "a.png"))
+        .attach("[]", Attachment::from_data(PNG, "b.png"))
+        .attach("[x]", Attachment::from_data(PNG, "c.png"))
+        .attach("photos[]", Attachment::from_data(PNG, "one.png"))
+        .await
+        .assert_ok()
+        .assert_json_path("photos", json!(["one.png"]));
+}
+
+#[tokio::test]
+async fn custom_rules_and_dotted_map_keys_inspect_uploaded_files_through_input_value() {
+    use std::collections::BTreeMap;
+
+    use laravel::validation::{Field, InputValue, RuleError, ValidationRule};
+
+    struct NamedPng;
+    impl ValidationRule for NamedPng {
+        async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+            let Some(file) = field.value.and_then(InputValue::as_file) else {
+                return Err(field.reject("The :attribute field must be an uploaded file."));
+            };
+            if file.client_name().ends_with(".png") {
+                Ok(())
+            } else {
+                Err(field.reject("The :attribute file must end with .png."))
+            }
+        }
+    }
+
+    struct MatchesAvatarName;
+    impl ValidationRule for MatchesAvatarName {
+        async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+            let avatar_name = field
+                .get("avatar")
+                .and_then(InputValue::as_file)
+                .map(UploadedFile::client_name);
+            if field.value.and_then(InputValue::as_str) == avatar_name {
+                Ok(())
+            } else {
+                Err(field.reject("The :attribute must match the avatar filename."))
+            }
+        }
+    }
+
+    #[derive(Debug, serde::Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validated")]
+    struct CustomUploads {
+        #[validate(required, NamedPng)]
+        avatar: UploadedFile,
+        #[validate(MatchesAvatarName)]
+        expected_name: Option<String>,
+        #[validate(each(NamedPng))]
+        gallery: Vec<UploadedFile>,
+        #[validate(image)]
+        documents: BTreeMap<String, UploadedFile>,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/custom-uploads", |Valid(form): Valid<CustomUploads>| async move {
+                    let docs: Vec<_> = form
+                        .documents
+                        .into_iter()
+                        .map(|(k, f)| (k, f.client_name().to_owned()))
+                        .collect();
+                    Json(json!({ "avatar": form.avatar.client_name(), "docs": docs }))
+                });
+            });
+        })
+        .create();
+
+    app.post("/api/custom-uploads")
+        .form([("expected_name", "me.png")])
+        .attach("avatar", Attachment::from_data(PNG, "me.png"))
+        .attach("gallery[]", Attachment::from_data(PNG, "one.png"))
+        .attach("documents[a.b]", Attachment::from_data(PNG, "doc.png"))
+        .await
+        .assert_ok()
+        .assert_json(json!({ "avatar": "me.png", "docs": [["a.b", "doc.png"]] }));
+
+    app.post("/api/custom-uploads")
+        .form([("expected_name", "other.png")])
+        .attach("avatar", Attachment::from_data(PNG, "me.jpg"))
+        .attach("gallery[]", Attachment::from_data(PNG, "bad.gif"))
+        .attach("documents[a.b]", Attachment::from_data("not an image", "doc.txt"))
+        .await
+        .assert_status(422)
+        .assert_json_path(
+            "errors",
+            json!({
+                "avatar": ["The avatar file must end with .png."],
+                "expected_name": ["The expected name must match the avatar filename."],
+                "gallery.0": ["The gallery.0 file must end with .png."],
+                "documents": ["The documents field must be an image."],
+            }),
+        );
 }

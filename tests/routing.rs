@@ -698,7 +698,10 @@ async fn methods_and_limits_survive_domain_dispatch() {
             route.delete("/users", || async { "deleted" });
             route
                 .post("/tiny/{id?}", |request: Request| async move {
-                    request.all().len().to_string()
+                    request
+                        .parse::<serde_json::Map<String, serde_json::Value>>()
+                        .map_or(0, |input| input.len())
+                        .to_string()
                 })
                 .middleware(LimitBody::bytes(10));
         });
@@ -1194,6 +1197,12 @@ async fn params_that_dont_fit_the_route_are_server_errors() {
 
 #[tokio::test]
 async fn request_route_helpers_keep_route_parameters_separate_from_input() {
+    #[derive(serde::Deserialize)]
+    struct Submitted {
+        account: Option<String>,
+        user: Option<i64>,
+    }
+
     struct BeforeRouting;
     impl Middleware for BeforeRouting {
         async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
@@ -1216,8 +1225,8 @@ async fn request_route_helpers_keep_route_parameters_separate_from_input() {
                         "route_account": request.route("account"),
                         "route_user": request.route("user"),
                         "missing": request.route("missing"),
-                        "input_account": request.string("account"),
-                        "input_user": request.integer("user"),
+                        "input_account": request.parse::<Submitted>().ok().and_then(|input| input.account),
+                        "input_user": request.parse::<Submitted>().ok().and_then(|input| input.user),
                         "uri": route.uri(),
                         "domain": route.domain(),
                     }))

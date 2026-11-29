@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::messages::Message;
-use super::{DatabaseRule, Field, Rule};
+use super::{DatabaseRule, Field, InputValue, Rule};
 use crate::db::identifier::{is_identifier_path, quote};
 use crate::db::sqlx::AssertSqlSafe;
 use crate::db::{self, Condition, Driver, Expr, IntoCondition, IntoExpr, col};
@@ -62,7 +62,7 @@ struct Lookup {
     filters: Vec<Condition>,
     /// The conditions that read route parameters, built for each request.
     route_filters: Vec<RouteCondition>,
-    bind: fn(&Value) -> Option<db::Value<'static>>,
+    bind: fn(&InputValue) -> Option<db::Value<'static>>,
     /// Where the application declared the rule, which its errors point to.
     declared: &'static Location<'static>,
 }

@@ -55,7 +55,13 @@ async fn spoofed(request: &mut Request) -> Result<Option<Method>> {
         request.load_input().await?;
     }
 
-    Ok(request.string("_method").and_then(spoofable))
+    let method = request
+        .input("_method")
+        .and_then(crate::http::input::InputValue::as_str)
+        .map(str::to_owned)
+        .or_else(|| request.query_param("_method"));
+
+    Ok(method.as_deref().and_then(spoofable))
 }
 
 fn is_within_limit(request: &Request) -> bool {

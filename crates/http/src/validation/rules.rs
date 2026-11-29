@@ -1588,7 +1588,7 @@ impl Kind {
                 presence::with_others(field, "missing_with_all", others, all_present, missing)
             }
 
-            Self::String => (!field.value.is_some_and(Value::is_string)).then(|| Message::rule("string")),
+            Self::String => (!field.value.is_some_and(super::InputValue::is_string)).then(|| Message::rule("string")),
             Self::StringType => text::string_type(field).map(Message::implied_by_type),
             Self::Password => text::string_type(field).or_else(|| text::password(field)),
             Self::MinLength(min) => text::min_length(field, *min),
@@ -1668,12 +1668,12 @@ impl Kind {
             Self::DoesntContain(values) => collections::doesnt_contain(field, values),
             Self::Distinct => collections::distinct(field),
 
-            Self::File => files::file(field)?,
-            Self::Image => files::image(field)?,
-            Self::Mimes(extensions) => files::mimes(field, extensions)?,
-            Self::Extensions(extensions) => files::extensions(field, extensions)?,
-            Self::MinKilobytes(min) => files::min_kilobytes(field, *min)?,
-            Self::MaxKilobytes(max) => files::max_kilobytes(field, *max)?,
+            Self::File => files::file(field),
+            Self::Image => files::image(field),
+            Self::Mimes(extensions) => files::mimes(field, extensions),
+            Self::Extensions(extensions) => files::extensions(field, extensions),
+            Self::MinKilobytes(min) => files::min_kilobytes(field, *min),
+            Self::MaxKilobytes(max) => files::max_kilobytes(field, *max),
         };
         failure.map_or(Ok(()), |failure| Err(RuleError::invalid(field.message(&failure))))
     }

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use laravel::Application;
 use laravel::config::Env;
@@ -126,6 +126,25 @@ struct Gallery {
     photos: Vec<UploadedFile>,
 }
 
+#[derive(Deserialize, Validate)]
+struct Line {
+    #[validate(required, max_length = 3)]
+    sku: String,
+}
+
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
+struct Catalog {
+    #[serde(default)]
+    lines: BTreeMap<String, Line>,
+    #[serde(default)]
+    #[validate(each(max_length = 5))]
+    labels: HashMap<String, String>,
+    #[serde(default)]
+    #[validate(each(image))]
+    documents: BTreeMap<String, UploadedFile>,
+}
+
 fn app() -> Application {
     Application::configure()
         .replace_env(Env::default())
@@ -137,6 +156,15 @@ fn app() -> Application {
                 route.post("/groups", |Valid(input): Valid<Groups>| async { Json(input) });
                 route.post("/buckets", |Valid(input): Valid<Buckets>| async { Json(input) });
                 route.post("/users", |Valid(input): Valid<UserInput>| async { Json(input) });
+                route.post("/catalog", |Valid(input): Valid<Catalog>| async move {
+                    let documents: Vec<_> = input
+                        .documents
+                        .iter()
+                        .map(|(key, file)| format!("{key}={}", file.client_name()))
+                        .collect();
+                    let skus: Vec<_> = input.lines.values().map(|line| line.sku.as_str()).collect();
+                    format!("{} {} {}", skus.join(","), input.labels.len(), documents.join(","))
+                });
                 route.post("/gallery", |Valid(input): Valid<Gallery>| async move {
                     input.photos.len().to_string()
                 });
@@ -392,4 +420,38 @@ async fn item_counts_apply_to_a_list_of_uploaded_files() {
         .await
         .assert_status(422)
         .assert_json(json!({"errors": {"photos": ["The photos field must not have more than 3 items."]}}));
+}
+
+#[tokio::test]
+async fn map_fields_check_the_rules_of_every_entry() {
+    let app = app();
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+
+    app.post("/api/catalog")
+        .json(json!({"lines": {"a": {"sku": "toolong"}, "b": {"sku": "ok"}, "0": {}}}))
+        .await
+        .assert_status(422)
+        .assert_json(json!({"errors": {
+            "lines.a.sku": ["The lines.a.sku field must not be greater than 3 characters."],
+            "lines.0.sku": ["The lines.0.sku field is required."],
+        }}));
+    app.post("/api/catalog")
+        .form([("labels[home]", "toolong"), ("labels[work]", "desk")])
+        .await
+        .assert_status(422)
+        .assert_json(json!({"errors": {
+            "labels.home": ["The labels.home field must not be greater than 5 characters."],
+        }}));
+    app.post("/api/catalog")
+        .attach("documents[passport]", Attachment::from_data(PNG, "passport.png"))
+        .attach("documents[license]", Attachment::from_data("Just text", "license.png"))
+        .await
+        .assert_status(422)
+        .assert_json(json!({"errors": {"documents.license": ["The documents.license field must be an image."]}}));
+    app.post("/api/catalog")
+        .form([("lines[a][sku]", "abc"), ("labels[home]", "desk")])
+        .attach("documents[passport]", Attachment::from_data(PNG, "passport.png"))
+        .await
+        .assert_ok()
+        .assert_see("abc 1 passport=passport.png");
 }

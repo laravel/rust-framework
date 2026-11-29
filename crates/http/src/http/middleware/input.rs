@@ -9,8 +9,9 @@ use crate::http::input::PASSWORD_FIELDS;
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
 
-/// Trims leading and trailing whitespace from string input, except passwords and the fields you
-/// name.
+/// Trims leading and trailing whitespace and NUL bytes from string input, except passwords and the
+/// fields you name. Validation skips most rules on a string of only those characters, as Laravel
+/// does, so trimming them keeps such a string from reaching a handler unchecked.
 ///
 /// `TrimStrings` is in the default global middleware. It trims the input when the handler reads
 /// it, including strings inside arrays and nested objects, and it never reads the body only to
@@ -56,7 +57,7 @@ impl TrimStrings {
                 if let Value::String(string) = value
                     && !except.iter().any(|field| field == path)
                 {
-                    let trimmed = string.trim();
+                    let trimmed = string.trim_matches(|c: char| c.is_whitespace() || c == '\0');
                     if trimmed.len() != string.len() {
                         *string = trimmed.to_owned();
                     }

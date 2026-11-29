@@ -1,26 +1,27 @@
 use super::Field;
 use super::messages::Message;
 use crate::http::UploadedFile;
+use crate::http::input::InputValue;
 
 /// The formats that the `image` rule accepts, detected by content. SVG isn't one, because an SVG
 /// file can carry scripts.
 const IMAGES: [&str; 5] = ["jpg", "png", "gif", "bmp", "webp"];
 
-pub(super) fn file(field: &Field<'_>) -> crate::Result<Option<Message>> {
-    every(field, "file", Message::rule("file"), |_| true)
+pub(super) fn file(field: &Field<'_>) -> Option<Message> {
+    every(field, Message::rule("file"), |_| true)
 }
 
-pub(super) fn image(field: &Field<'_>) -> crate::Result<Option<Message>> {
-    every(field, "image", Message::rule("image"), |file| {
+pub(super) fn image(field: &Field<'_>) -> Option<Message> {
+    every(field, Message::rule("image"), |file| {
         file.extension().is_some_and(|extension| IMAGES.contains(&extension))
     })
 }
 
 /// Checks that the file's content is one of `types`. Each type is an extension such as `pdf`, a
 /// MIME type such as `application/pdf`, or a family of MIME types such as `video/*`.
-pub(super) fn mimes(field: &Field<'_>, types: &[String]) -> crate::Result<Option<Message>> {
+pub(super) fn mimes(field: &Field<'_>, types: &[String]) -> Option<Message> {
     let failure = Message::rule("mimes").with("values", types.join(", "));
-    every(field, "mimes", failure, |file| {
+    every(field, failure, |file| {
         types.iter().any(|kind| {
             if !kind.contains('/') {
                 return file
@@ -39,9 +40,9 @@ pub(super) fn mimes(field: &Field<'_>, types: &[String]) -> crate::Result<Option
     })
 }
 
-pub(super) fn extensions(field: &Field<'_>, extensions: &[String]) -> crate::Result<Option<Message>> {
+pub(super) fn extensions(field: &Field<'_>, extensions: &[String]) -> Option<Message> {
     let failure = Message::rule("extensions").with("values", extensions.join(", "));
-    every(field, "extensions", failure, |file| {
+    every(field, failure, |file| {
         file.client_extension().is_some_and(|client| {
             extensions
                 .iter()
@@ -50,28 +51,31 @@ pub(super) fn extensions(field: &Field<'_>, extensions: &[String]) -> crate::Res
     })
 }
 
-pub(super) fn min_kilobytes(field: &Field<'_>, min: usize) -> crate::Result<Option<Message>> {
+pub(super) fn min_kilobytes(field: &Field<'_>, min: usize) -> Option<Message> {
     let failure = Message::rule("min_kilobytes").with("min", min.to_string());
-    every(field, "min_kilobytes", failure, |file| file.size() >= kilobytes(min))
+    every(field, failure, |file| file.size() >= kilobytes(min))
 }
 
-pub(super) fn max_kilobytes(field: &Field<'_>, max: usize) -> crate::Result<Option<Message>> {
+pub(super) fn max_kilobytes(field: &Field<'_>, max: usize) -> Option<Message> {
     let failure = Message::rule("max_kilobytes").with("max", max.to_string());
-    every(field, "max_kilobytes", failure, |file| file.size() <= kilobytes(max))
+    every(field, failure, |file| file.size() <= kilobytes(max))
 }
 
-/// Whether the field has a file and every file under its name passes. For a list such as
-/// `photos[]`, each file must pass.
-fn every(
-    field: &Field<'_>,
-    rule: &str,
-    failure: Message,
-    valid: impl Fn(&UploadedFile) -> bool,
-) -> crate::Result<Option<Message>> {
-    let files = field.request(rule)?.files(field.name);
-    let passes = !files.is_empty() && files.into_iter().all(valid);
+/// Whether the field holds an uploaded file, or a non-empty list/map of uploaded files, and every
+/// file passes.
+fn every(field: &Field<'_>, failure: Message, valid: impl Fn(&UploadedFile) -> bool) -> Option<Message> {
+    let passes = match field.value {
+        Some(InputValue::File(file)) => valid(file),
+        Some(InputValue::Array(items)) => {
+            !items.is_empty() && items.iter().all(|item| item.as_file().is_some_and(&valid))
+        }
+        Some(InputValue::Object(items)) => {
+            !items.is_empty() && items.values().all(|item| item.as_file().is_some_and(&valid))
+        }
+        _ => false,
+    };
 
-    Ok((!passes).then_some(failure))
+    (!passes).then_some(failure)
 }
 
 fn kilobytes(count: usize) -> u64 {

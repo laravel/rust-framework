@@ -300,13 +300,13 @@ async fn check_database_rules(app: Application) -> laravel::Result<()> {
             db::Driver::Postgres => Ok(false),
             _ => {
                 db::table("teams")
-                    .filter(db::col("slug").eq("laravel\0"))
+                    .filter(db::col("slug").eq("lara\0vel"))
                     .exists()
                     .await
             }
         })
         .await?;
-    let response = app.post("/register").json(register(u64::MAX, "laravel\0")).await;
+    let response = app.post("/register").json(register(u64::MAX, "lara\0vel")).await;
     response.assert_status(422);
     let mut errors = json!({ "owner_id": ["The selected owner id is invalid."] });
     if !nul_matches {

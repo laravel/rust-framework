@@ -21,15 +21,34 @@ async fn home() -> &'static str {
     "home"
 }
 
-async fn echo(request: Request) -> String {
-    format!("{} {}", request.method(), request.string("title").unwrap_or_default())
+#[derive(serde::Deserialize)]
+struct Title {
+    #[serde(default)]
+    title: String,
 }
 
-async fn upload(request: Request) -> Json<Value> {
-    Json(json!({
-        "file": request.file("avatar").map(|file| file.client_name().to_owned()),
-        "input": request.all(),
-    }))
+#[derive(serde::Deserialize)]
+struct Name {
+    #[serde(default)]
+    name: String,
+}
+
+async fn echo(request: Request) -> laravel::Result<String> {
+    Ok(format!("{} {}", request.method(), request.parse::<Title>()?.title))
+}
+
+#[derive(serde::Deserialize, laravel::validation::Validate)]
+#[validate(anyone)]
+struct Avatar {
+    avatar: Option<laravel::http::UploadedFile>,
+}
+
+async fn upload(request: Request) -> laravel::Result<Json<Value>> {
+    let avatar = request.validate::<Avatar>().await?.avatar;
+    Ok(Json(json!({
+        "file": avatar.map(|file| file.client_name().to_owned()),
+        "input": request.parse::<serde_json::Map<String, Value>>()?,
+    })))
 }
 
 async fn created(request: Request) -> laravel::Result<String> {
@@ -112,12 +131,21 @@ fn app() -> Application {
                             .join(" ")
                     });
                     route.post("/back", || async { Redirect::back() });
+                    route.post("/back/invalid/account", |request: Request| async move {
+                        let _: ChangePassword = request.validate().await?;
+
+                        Ok::<_, laravel::Error>(
+                            Redirect::back()
+                                .with_errors(InvalidInput::new().with("account.name", "That name is taken."))
+                                .with_input(&request),
+                        )
+                    });
                     route.post("/back/invalid", |request: Request| async move {
                         Redirect::back()
                             .with_errors(
                                 InvalidInput::new().with("email", "The email field must be a valid email address."),
                             )
-                            .with_input(request.all())
+                            .with_input(&request)
                     });
                     route.get("/redirect/signed", || async {
                         laravel::Result::<_>::Ok(Redirect::to(laravel::url::signed_route(home, ())?))
@@ -191,7 +219,7 @@ fn app() -> Application {
                             "{} {} {}",
                             request.header("content-type").unwrap_or_default(),
                             request.header("accept").unwrap_or_default(),
-                            request.input("name").and_then(Value::as_str).unwrap_or_default()
+                            request.parse::<Name>().map(|input| input.name).unwrap_or_default()
                         )
                     });
                     route.get("/plain/long", || async { format!("a{}", "é".repeat(2000)) });
@@ -1235,6 +1263,39 @@ async fn redirects_back_go_to_the_page_the_request_came_from() {
     );
     assert!(unknown.contains("send it `from` the page"), "{unknown}");
     assert!(not_containing.contains("a URL containing `edit`"), "{not_containing}");
+}
+
+#[derive(serde::Deserialize, laravel::validation::Validate)]
+#[expect(dead_code, reason = "only validated")]
+#[validate(anyone)]
+struct ChangePassword {
+    account: Account,
+}
+
+#[derive(serde::Deserialize, laravel::validation::Validate)]
+#[expect(dead_code, reason = "only validated")]
+struct Account {
+    #[validate(required)]
+    name: String,
+    #[validate(required, confirmed)]
+    new_password: laravel::hash::Password,
+}
+
+#[tokio::test]
+async fn redirecting_back_with_the_input_leaves_out_nested_passwords() {
+    app()
+        .post("/back/invalid/account")
+        .from("/account")
+        .form([
+            ("account[name]", "Taylor"),
+            ("account[new_password]", "hunter22"),
+            ("account[new_password_confirmation]", "hunter22"),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["account.name"])
+        .assert_session_has_input("account.name", "Taylor")
+        .assert_session_missing_input("account.new_password")
+        .assert_session_missing_input("account.new_password_confirmation");
 }
 
 #[tokio::test]

@@ -41,7 +41,8 @@ pub struct QueryInfo {
     pub joined_transaction: bool,
     /// How long the database took to run the query, not counting the wait for a pooled connection.
     pub elapsed: ExactDuration,
-    /// Where the application built the query, such as its `db::query!` call.
+    /// Where the application built the query, such as its `db::query!` call. A transaction's begin,
+    /// commit, rollback, or savepoint points inside Laravel.
     pub location: &'static Location<'static>,
 }
 
@@ -116,6 +117,29 @@ impl std::fmt::Display for QueryError {
 }
 
 impl std::error::Error for QueryError {}
+
+/// What a failed query's span exports: the database's code for the error, never its message, which
+/// can quote a bound value.
+fn summary(error: &(dyn std::error::Error + 'static)) -> Option<crate::foundation::telemetry::Summary> {
+    use crate::foundation::telemetry::Summary;
+
+    let error = error.downcast_ref::<sqlx::Error>()?;
+    let Some(database) = error.as_database_error() else {
+        return Some(Summary::new("_OTHER", "database error"));
+    };
+    #[cfg(feature = "database-mysql")]
+    if let Some(mysql) = database.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
+        let number = mysql.number().to_string();
+        return Some(Summary::new(&number, format!("database error {number}")).with_response_status_code(number));
+    }
+
+    Some(match database.code() {
+        Some(code) => Summary::new(&*code, format!("database error {code}")).with_response_status_code(code),
+        None => Summary::new("_OTHER", "database error"),
+    })
+}
+
+inventory::submit! { crate::foundation::telemetry::Summarizer(summary) }
 
 type Listener = Arc<dyn Fn(&QueryInfo) + Send + Sync>;
 type Before = Arc<dyn Fn(&QueryInfo) -> Result<()> + Send + Sync>;

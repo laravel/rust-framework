@@ -105,6 +105,8 @@ pub struct ConnectionError {
     url: String,
     reason: String,
     timeout: bool,
+    /// The failure's `error.type` in traces: `timeout`, `connection_refused`, `tls`, `dns`, or `_OTHER`.
+    kind: &'static str,
     source: Option<Arc<dyn StdError + Send + Sync>>,
 }
 
@@ -119,6 +121,7 @@ impl ConnectionError {
             url: redact(url),
             reason: reason.to_string(),
             timeout: error.is_timeout(),
+            kind: connection_kind(&error),
             // Its own message would repeat the URL with its query string...
             source: Some(Arc::new(error.without_url())),
         }
@@ -129,6 +132,7 @@ impl ConnectionError {
             url: redact(url),
             reason: "the connection failed (faked)".to_owned(),
             timeout: false,
+            kind: "_OTHER",
             source: None,
         }
     }
@@ -138,6 +142,7 @@ impl ConnectionError {
             url: redact(url),
             reason: "operation timed out".to_owned(),
             timeout: true,
+            kind: "timeout",
             source: None,
         }
     }
@@ -152,6 +157,50 @@ impl ConnectionError {
         &self.url
     }
 }
+
+/// Why a request got no response, as a trace's `error.type` names it.
+fn connection_kind(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        return "timeout";
+    }
+    let mut source: Option<&(dyn StdError + 'static)> = Some(error);
+    while let Some(cause) = source {
+        if cause.is::<rustls::Error>() {
+            return "tls";
+        }
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            match io.kind() {
+                std::io::ErrorKind::ConnectionRefused => return "connection_refused",
+                std::io::ErrorKind::TimedOut => return "timeout",
+                _ => {}
+            }
+        }
+        // Hyper's connector names a failed lookup only in its message...
+        if cause.to_string().starts_with("dns error") {
+            return "dns";
+        }
+        source = cause.source();
+    }
+
+    "_OTHER"
+}
+
+/// What a failed request's span exports: its status, or why no response arrived, never its body or URL.
+fn summary(error: &(dyn StdError + 'static)) -> Option<crate::foundation::telemetry::Summary> {
+    use crate::foundation::telemetry::Summary;
+
+    let summary = match error.downcast_ref::<Error>()? {
+        Error::Status(response) => Summary::status(response.status().as_u16()),
+        Error::Connection(connection) => Summary::new(connection.kind, connection.kind),
+        Error::Decode(_) => Summary::new("decode", "HTTP response decode failed"),
+        Error::Invalid(invalid) if invalid.is_stray() => Summary::new("stray", "no fake answers the HTTP request"),
+        Error::Invalid(_) => Summary::new("invalid", "the HTTP request is invalid"),
+    };
+
+    Some(summary)
+}
+
+inventory::submit! { crate::foundation::telemetry::Summarizer(summary) }
 
 impl fmt::Display for ConnectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -291,6 +340,28 @@ pub(super) fn redact(url: impl AsRef<str>) -> String {
     }
 }
 
+/// The URL for a span's `url.full`: without credentials or a fragment, and with each query value
+/// replaced by `REDACTED`, keeping the parameter names.
+pub(super) fn full_url(url: &Url) -> String {
+    let mut full = url.clone();
+    let _ = full.set_username("");
+    let _ = full.set_password(None);
+    full.set_fragment(None);
+    let query = url.query().map(|query| {
+        query
+            .split('&')
+            .map(|pair| match pair.split_once('=') {
+                Some((name, _)) => format!("{name}=REDACTED"),
+                None => pair.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("&")
+    });
+    full.set_query(query.as_deref());
+
+    full.into()
+}
+
 pub(super) fn summarize(body: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(body);
     let text = text.trim();
@@ -318,6 +389,20 @@ mod tests {
             "https://example.com/users/@taylor"
         );
         assert_eq!(redact("/users?token=secret"), "/users");
+    }
+
+    #[test]
+    fn full_urls_keep_query_names_and_redact_their_values() {
+        let url = Url::parse("https://user:secret@example.com/search?q=taylor&flag&page=2#top").unwrap();
+
+        assert_eq!(
+            full_url(&url),
+            "https://example.com/search?q=REDACTED&flag&page=REDACTED"
+        );
+        assert_eq!(
+            full_url(&Url::parse("https://example.com/orders").unwrap()),
+            "https://example.com/orders"
+        );
     }
 
     #[test]

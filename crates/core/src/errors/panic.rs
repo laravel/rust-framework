@@ -158,7 +158,13 @@ pub struct PanicLocation {
 
 impl fmt::Display for PanicLocation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}:{}", self.file, self.line, self.column)
+        write!(
+            f,
+            "{}:{}:{}",
+            crate::error::source_path(&self.file),
+            self.line,
+            self.column
+        )
     }
 }
 

@@ -399,9 +399,12 @@ impl Store {
 
 fn to_json(key: &str, value: impl Serialize) -> Option<Value> {
     serde_json::to_value(value)
-        .inspect_err(
-            |error| tracing::error!(key, %error, "the session value can't be serialized as JSON, so it wasn't stored"),
-        )
+        .inspect_err(|error| {
+            crate::foundation::telemetry::logging(
+                error,
+                || tracing::error!(key, %error, "the session value can't be serialized as JSON, so it wasn't stored"),
+            )
+        })
         .ok()
 }
 

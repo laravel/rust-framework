@@ -68,6 +68,7 @@ pub fn view(name: impl Into<String>, data: impl IntoViewData) -> View {
         name: name.into(),
         data: data.into_view_data(),
         markup: Vec::new(),
+        old_input: None,
         block: None,
         headers: PendingHeaders::default(),
         location: Location::caller(),
@@ -100,6 +101,7 @@ pub struct View {
     name: String,
     pub(crate) data: ViewData,
     markup: Vec<(String, Html)>,
+    old_input: Option<Map<String, Value>>,
     block: Option<String>,
     headers: PendingHeaders,
     location: &'static Location<'static>,
@@ -107,6 +109,10 @@ pub struct View {
 
 impl View {
     crate::http::response_headers::header_methods!(headers);
+
+    pub(crate) fn set_old_input(&mut self, input: Map<String, Value>) {
+        self.old_input = Some(input);
+    }
 
     /// Gives the view markup to display without escaping, such as HTML rendered from trusted
     /// Markdown. The markup replaces any data with the same name.
@@ -214,6 +220,7 @@ impl View {
             request,
             data,
             markup: &self.markup,
+            old_input: self.old_input.as_ref(),
             block: self.block.as_deref(),
             format,
             finder: &views.finder,

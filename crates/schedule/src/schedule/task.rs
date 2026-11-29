@@ -612,11 +612,7 @@ impl Task {
             Ok(code) => {
                 result.exit_code = code;
                 if code != Some(0) {
-                    let message = code.map_or_else(
-                        || "the process exited with a signal".to_owned(),
-                        |code| format!("the process exited with status {code}"),
-                    );
-                    let error = crate::error::fail(message);
+                    let error = crate::Error::from(ProcessExited(code));
                     Context::expect("scheduled process failure").report_rendered(&error);
                     result.error = Some(error);
                 }
@@ -776,4 +772,30 @@ async fn output_file(path: &Path, mode: OutputMode) -> Result<tokio::fs::File> {
         .open(path)
         .await
         .map_err(|error| crate::Error::from(error).context(format!("can't open the output file `{}`", path.display())))
+}
+
+/// A scheduled process that exited with a failing status, or with `None` when a signal killed it.
+#[derive(Debug)]
+struct ProcessExited(Option<i32>);
+
+impl std::fmt::Display for ProcessExited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(code) => write!(f, "the process exited with status {code}"),
+            None => f.write_str("the process exited with a signal"),
+        }
+    }
+}
+
+impl std::error::Error for ProcessExited {}
+
+inventory::submit! {
+    crate::foundation::telemetry::Summarizer(|error| {
+        use crate::foundation::telemetry::Summary;
+
+        Some(match error.downcast_ref::<ProcessExited>()?.0 {
+            Some(code) => Summary::exit_code(i64::from(code)),
+            None => Summary::new("signal", "the process exited with a signal"),
+        })
+    })
 }

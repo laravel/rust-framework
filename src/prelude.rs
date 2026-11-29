@@ -3,8 +3,13 @@
 //! ```
 //! use laravel::prelude::*;
 //!
+//! #[derive(serde::Deserialize)]
+//! struct Profile {
+//!     name: Option<String>,
+//! }
+//!
 //! async fn show(request: Request) -> laravel::Result<Redirect> {
-//!     let name = request.string("name").or_abort(422)?;
+//!     let name = request.parse::<Profile>()?.name.or_abort(422)?;
 //!     # let _ = name;
 //!     Ok(Redirect::back())
 //! }
@@ -28,7 +33,7 @@ pub use crate::auth::{Authenticated, Authorizable};
 pub use crate::container::Inject;
 pub use crate::feature::{HasFeatures, OptionalFeatures as _};
 pub use crate::foundation::Application;
-pub use crate::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode, redirect};
+pub use crate::http::{IntoResponse, Json, Query, Redirect, Request, Response, StatusCode, redirect};
 #[cfg(feature = "database")]
 pub use crate::model::{ModelList as _, MorphRelation as _, Relation as _};
 pub use crate::routing::{Params, Router};

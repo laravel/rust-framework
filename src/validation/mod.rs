@@ -68,23 +68,21 @@
 //!
 //! # Old input
 //!
-//! When a failed validation or [`invalid!`] redirects back, the old input leaves out these values:
+//! When a failed validation or [`invalid!`] redirects back, or when a handler calls
+//! [`Redirect::with_input`](crate::http::Redirect::with_input) or
+//! [`View::with_input`](crate::view::View::with_input), the old input leaves out these values:
 //!
 //! - The top-level `password`, `password_confirmation`, and `current_password` fields.
 //! - Uploaded files.
 //! - Every `Password` field of the validated type, at any depth, and its `_confirmation` field.
 //!
-//! [`Redirect::with_input`](crate::http::Redirect::with_input) doesn't know the validated type, so
-//! it leaves out only the three top-level fields.
-//!
 //! # Rules that read the request
 //!
-//! These rules read the request, such as its route parameters, its logged-in user, or its files:
+//! These rules read the request, such as its route parameters or its logged-in user:
 //!
 //! - `unique` with `ignore = user` or `ignore = route::<Team>("team")`.
 //! - `unique` and `exists` with a `filter` that reads `route::<Project>("project")`.
 //! - `current_password`.
-//! - The file rules.
 //!
 //! [`Rules::validate`] has no request, so these rules fail there with a `500`. `ignore = user` and
 //! `current_password` read the session guard's user. On a route that has neither a session nor a
@@ -99,23 +97,23 @@ pub use laravel_http::validation::invalid;
 pub(crate) use laravel_http::validation::*;
 #[doc(inline)]
 pub use laravel_http::validation::{
-    Field, IntoRules, InvalidInput, Message, Number, PasswordRule, Rule, RuleError, RuleValue, Rules, Sometimes, Valid,
-    ValidRequest, Validate, ValidatesRequest, ValidationError, ValidationRule, regex,
+    Field, InputObject, InputValue, IntoRules, InvalidInput, Message, Number, PasswordRule, Rule, RuleError, RuleValue,
+    Rules, Sometimes, Valid, ValidRequest, Validate, ValidatesRequest, ValidationError, ValidationRule, regex,
 };
 
 /// Derives [`Validate`] from `#[validate(..)]` attributes on a named struct's fields.
 ///
 /// A `String` field accepts only strings, and an `Option` field accepts null. The derive reads
 /// serde's field names and aliases, and a field attribute may name a custom rule expression. A
-/// field whose type implements `Validate`, or a `Vec` of that type, also applies that type's
-/// rules. `#[laravel::input]` derives `Validate` together with `Deserialize`.
+/// field whose type implements `Validate` (including nested structs, `Option`, `Box`, `Vec`,
+/// `HashMap`, `BTreeMap`, `IndexMap`, and type aliases of them) applies that type's rules
+/// recursively. `#[laravel::input]` derives `Validate` together with `Deserialize`.
 ///
 /// These attributes go on the struct itself:
 ///
 /// - `#[validate(anyone)]`, `#[validate(authenticated)]`, and `#[validate(authorize(..))]`
 ///   implement [`ValidatesRequest`].
 /// - `#[validate(form = "login")]` sets [`Validate::form`].
-/// - `#[validate(lenient)]` sets [`Validate::lenient`].
 ///
 /// ```
 /// use laravel::validation::Validate;
@@ -178,6 +176,8 @@ pub use self::database::{DatabaseRules, Exists, Unique};
 #[doc(hidden)]
 pub mod __private {
     pub use laravel_http::validation::__private::{Children, UnvalidatedChildren, ValidatedChildren, serde, value};
+    pub use laravel_http::validation::Lenient;
+    pub use laravel_rust_validation_macros::QueryInput;
 
     #[cfg(feature = "database")]
     pub use super::database::{RouteCondition, route_key};

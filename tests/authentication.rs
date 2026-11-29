@@ -190,7 +190,19 @@ async fn send_reset_link_while_mail_is_down(
 /// Shows the token and the email from a reset link, as a reset form would fill them in.
 #[auth::page(reset_password)]
 async fn show_reset_password(Params(token): Params<String>, request: Request) -> String {
-    format!("{token} {}", request.query("email").unwrap_or_default())
+    #[laravel::query]
+    struct Email {
+        #[default]
+        email: String,
+    }
+    format!(
+        "{token} {}",
+        request
+            .query::<Email>()
+            .await
+            .map(|query| query.email)
+            .unwrap_or_default()
+    )
 }
 
 async fn reset_password(passwords: Passwords<User>, Valid(form): Valid<ResetPassword>) -> laravel::Result<Redirect> {

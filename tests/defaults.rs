@@ -32,10 +32,12 @@ fn app_with(env: &[(&str, &str)], configure: impl FnOnce(&mut laravel::config::C
                 route.post("/posts/1", || async { "posted" });
                 route.post("/echo", |Json(body): Json<Value>| async move { Json(body) });
                 route
-                    .post(
-                        "/tiny",
-                        |request: Request| async move { request.all().len().to_string() },
-                    )
+                    .post("/tiny", |request: Request| async move {
+                        request
+                            .parse::<serde_json::Map<String, serde_json::Value>>()
+                            .map_or(0, |input| input.len())
+                            .to_string()
+                    })
                     .middleware(LimitBody::bytes(10));
                 route
                     .post("/tiny-json", |Json(body): Json<Value>| async move { Json(body) })
@@ -319,7 +321,12 @@ impl Middleware for ReadsInput {
 }
 
 fn limited_app(configure: impl FnOnce(&mut laravel::http::MiddlewareConfig) + 'static) -> Application {
-    let echo = |request: Request| async move { request.all().len().to_string() };
+    let echo = |request: Request| async move {
+        request
+            .parse::<serde_json::Map<String, serde_json::Value>>()
+            .map_or(0, |input| input.len())
+            .to_string()
+    };
 
     Application::configure()
         .replace_env(Env::default())
@@ -395,8 +402,19 @@ async fn bodies_within_the_default_limit_are_read() {
 
 const MB: usize = 1024 * 1024;
 
+#[derive(serde::Deserialize, laravel::validation::Validate)]
+#[validate(anyone)]
+struct Video {
+    video: Option<laravel::http::UploadedFile>,
+}
+
 fn sized_app() -> Application {
-    let count = |request: Request| async move { request.all().len().to_string() };
+    let count = |request: Request| async move {
+        request
+            .parse::<serde_json::Map<String, serde_json::Value>>()
+            .map_or(0, |input| input.len())
+            .to_string()
+    };
 
     Application::configure()
         .replace_env(Env::default())
@@ -405,8 +423,9 @@ fn sized_app() -> Application {
                 route.post("/default", count);
                 route.post("/ignores-input", || async { "ignored" });
                 route.post("/imports", count).middleware(LimitBody::megabytes(10));
-                let video =
-                    |request: Request| async move { request.file("video").map_or(0, |video| video.size()).to_string() };
+                let video = async |laravel::validation::Valid(form): laravel::validation::Valid<Video>| {
+                    form.video.map_or(0, |video| video.size()).to_string()
+                };
                 route.post("/videos", video);
                 route.post("/films", video).middleware(LimitUploads::megabytes(32));
             });

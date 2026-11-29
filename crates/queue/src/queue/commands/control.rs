@@ -228,9 +228,11 @@ impl Signals {
 }
 
 fn unreadable(error: &Error) {
-    tracing::warn!(
-        target: "laravel::queue",
-        %error,
-        "The worker couldn't read the restart signal and paused queues from the cache"
-    );
+    crate::foundation::telemetry::logging(error, || {
+        tracing::warn!(
+            target: "laravel::queue",
+            %error,
+            "The worker couldn't read the restart signal and paused queues from the cache"
+        )
+    });
 }

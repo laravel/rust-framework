@@ -108,6 +108,7 @@ These are the arguments handlers take most often:
 | `Authenticated<User>` | The [logged-in user](authentication.md#retrieving-the-logged-in-user). It redirects guests to your login page. |
 | `Auth<User>` | The [authentication](authentication.md) state, for logging users in and out, and for pages that guests see too. |
 | `Valid<T>` | The request's input, [validated](validation.md) into `T`. |
+| `Query<T>` | The [query string](requests.md#query-string-input), parsed into a `#[laravel::query]` struct `T`. |
 | `Request` | The [request](requests.md), with its input, its [session](session.md) through `request.session()`, and the logged-in user through `request.user()`. |
 | `Session` | The request's [session](session.md), on routes in the `web` group. |
 | `Params<T>` | The [route parameters](routing.md#route-parameters). |
@@ -140,7 +141,7 @@ pub async fn update(
 }
 ```
 
-A handler may also take any Axum extractor. However, prefer the arguments above to Axum's `Query` and `Form` extractors. When the input is invalid, `Query` and `Form` respond with plain text and skip your application's [error handling](errors.md), so the user never sees their errors. To read query string or form input, take `Valid<T>`, or take `Request` and call `request.parse()` or `request.get(..)`. Then a form gets its errors back after a redirect, and a JSON client gets them as JSON.
+A handler may also take any Axum extractor. However, prefer Laravel's `Query<T>` and `Valid<T>` to Axum's `Query` and `Form` extractors. When the input is invalid, Axum's `Query` and `Form` respond with plain text and skip your application's [error handling](errors.md), so the user never sees their errors. With Laravel's `Query<T>`, `Valid<T>`, and `Request::parse`, forms get their errors back after a redirect, JSON clients get structured JSON errors, and query structs drop bad optional filters cleanly.
 
 <a name="when-a-function-cant-handle-requests"></a>
 ### When a function can't handle requests

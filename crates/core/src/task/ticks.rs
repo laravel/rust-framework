@@ -221,14 +221,21 @@ impl Tick {
     }
 
     async fn run(&self, app: &Arc<App>) -> Result<()> {
-        Context::new(Arc::clone(app), None)
+        let span = self.span();
+        let outcome = Context::new(Arc::clone(app), None)
             .scope(self.invoke())
-            .instrument(self.span())
-            .await
+            .instrument(span.clone())
+            .await;
+        if let Err(error) = &outcome {
+            crate::foundation::telemetry::fail(&span, error);
+        }
+
+        outcome
     }
 
     async fn run_and_report(&self, app: &Arc<App>, host: &Host) {
         let context = Context::new(Arc::clone(app), None);
+        let span = self.span();
 
         context
             .clone()
@@ -241,10 +248,11 @@ impl Tick {
                     }
                 });
                 if let Err(error) = run.await {
+                    crate::foundation::telemetry::fail(&tracing::Span::current(), &error);
                     context.report(error);
                 }
             })
-            .instrument(self.span())
+            .instrument(span)
             .await;
     }
 
@@ -253,7 +261,14 @@ impl Tick {
     }
 
     fn span(&self) -> tracing::Span {
-        tracing::info_span!(target: crate::foundation::telemetry::TICK_TARGET, "tick", tick = self.label())
+        let label = self.label();
+        tracing::info_span!(
+            target: crate::foundation::telemetry::TICK_TARGET,
+            "tick",
+            tick = label,
+            otel.name = label,
+            otel.status_code = tracing::field::Empty,
+        )
     }
 }
 

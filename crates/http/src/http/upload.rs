@@ -19,21 +19,26 @@ use super::request::{BodyKind, is_over_limit};
 use crate::error::{Error, Result};
 use crate::http::client::Attachment;
 
-/// A file uploaded with a `multipart/form-data` form. You get one from
-/// [`Request::file`](crate::http::Request::file), or as a field of a validated struct.
+/// A file uploaded with a `multipart/form-data` form. You get one as a field of a
+/// [validated struct](crate::validation), with the file's validation rules on that field.
 ///
 /// ```no_run
-/// use laravel::http::Request;
+/// use laravel::http::UploadedFile;
+/// use laravel::validation::{Valid, Validate};
 ///
-/// async fn update_avatar(request: Request) -> laravel::Result<String> {
-///     let Some(avatar) = request.file("avatar") else {
-///         return Err(laravel::abort_with(422, "Choose an avatar."));
-///     };
+/// #[derive(serde::Deserialize, Validate)]
+/// #[validate(anyone)]
+/// struct UpdateAvatar {
+///     #[validate(required, max_kilobytes = 2048)]
+///     avatar: UploadedFile,
+/// }
 ///
+/// async fn update_avatar(Valid(form): Valid<UpdateAvatar>) -> String {
+///     let avatar = form.avatar;
 ///     let image = avatar.content_type().is_some_and(|kind| kind.starts_with("image/"));
 ///     let name = avatar.client_name();
 ///
-///     Ok(format!("{name} ({} bytes, an image: {image})", avatar.size()))
+///     format!("{name} ({} bytes, an image: {image})", avatar.size())
 /// }
 /// ```
 ///
@@ -44,9 +49,6 @@ use crate::http::client::Attachment;
 /// Temporary files go in the system's temporary directory, which you may change with the `TMPDIR`
 /// environment variable. Some containers keep that directory in memory, so make sure it has room
 /// for the largest uploads.
-///
-/// A [validated struct](crate::validation) may also hold an `UploadedFile` field, with the file's
-/// validation rules on that field.
 #[derive(Clone)]
 pub struct UploadedFile(Arc<Stored>);
 
@@ -66,12 +68,9 @@ impl UploadedFile {
     /// relative to the disk's root, such as `avatars/7kQ2...x9.png`.
     ///
     /// ```no_run
-    /// use laravel::http::Request;
-    /// use laravel::OrAbort;
+    /// use laravel::http::UploadedFile;
     ///
-    /// async fn update_avatar(request: Request) -> laravel::Result<String> {
-    ///     let avatar = request.file("avatar").or_abort(422)?;
-    ///
+    /// async fn store_avatar(avatar: &UploadedFile) -> laravel::Result<String> {
     ///     avatar.store("avatars").disk("public").await
     /// }
     /// ```
@@ -172,6 +171,10 @@ impl UploadedFile {
     pub async fn bytes(&self) -> std::io::Result<Vec<u8>> {
         tokio::fs::read(&self.0.path).await
     }
+
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// An upload waiting to be copied to a storage disk, from [`UploadedFile::store`] or
@@ -195,7 +198,7 @@ impl PendingStore<'_> {
 }
 
 /// Only [`Request::validate`](crate::http::Request::validate) and the extractors that call it can
-/// decode a file, because files aren't part of the input.
+/// decode a file, directly from an [`InputValue::File`](super::input::InputValue::File) node.
 impl<'de> serde::Deserialize<'de> for UploadedFile {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         struct FileVisitor;
@@ -207,12 +210,12 @@ impl<'de> serde::Deserialize<'de> for UploadedFile {
                 formatter.write_str("an uploaded file")
             }
 
-            fn visit_str<E: serde::de::Error>(self, token: &str) -> std::result::Result<UploadedFile, E> {
-                decoded(token).ok_or_else(|| E::custom("expected an uploaded file"))
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<UploadedFile, E> {
+                take_decoding_file().ok_or_else(|| E::custom("expected an uploaded file"))
             }
         }
 
-        deserializer.deserialize_str(FileVisitor)
+        deserializer.deserialize_newtype_struct(UPLOADED_FILE_NEWTYPE, FileVisitor)
     }
 }
 
@@ -230,109 +233,48 @@ fn base_name(name: &str) -> String {
     name.rsplit(['/', '\\']).next().unwrap_or_default().to_owned()
 }
 
-/// A request's uploaded files, by their input path, such as `avatar`, or `photos.0` for the first
-/// file of `photos[]`.
-#[derive(Debug, Clone, Default)]
-pub struct Files(Arc<Vec<(String, UploadedFile)>>);
-
-impl Files {
-    pub(crate) fn get(&self, path: &str) -> Option<&UploadedFile> {
-        self.0.iter().find(|(name, _)| name == path).map(|(_, file)| file)
-    }
-
-    pub(crate) fn list(&self, path: &str) -> Vec<&UploadedFile> {
-        self.0
-            .iter()
-            .filter(|(name, _)| {
-                name == path
-                    || name
-                        .strip_prefix(path)
-                        .and_then(|rest| rest.strip_prefix('.'))
-                        .is_some_and(|index| !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()))
-            })
-            .map(|(_, file)| file)
-            .collect()
-    }
-
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &UploadedFile)> {
-        self.0.iter().map(|(name, file)| (name.as_str(), file))
-    }
-
-    /// Decode `input` with each file in it, for `UploadedFile` fields of validated structs.
-    /// Each file's path holds a token naming it, which `UploadedFile` exchanges for the file while
-    /// `decode` runs. Tokens start with a random key chosen for this decode, so text that a client
-    /// submits can't name a file, not even one of this request's files under another field.
-    pub(crate) fn decode<T>(&self, input: &Map<String, Value>, decode: impl FnOnce(&Map<String, Value>) -> T) -> T {
-        if self.0.is_empty() {
-            return decode(input);
-        }
-
-        let mut key = [0; 16];
-        getrandom::fill(&mut key).expect("the operating system couldn't provide random bytes");
-        let prefix = format!("{UPLOAD_TOKEN}{}:", hex::encode(key));
-
-        let mut input = input.clone();
-        for (path, _) in self.0.iter() {
-            let mut segments = path.split('.');
-            let first = segments.next().unwrap_or_default();
-            let mut target = input.entry(first).or_insert(Value::Null);
-            for segment in segments {
-                if !target.is_object() {
-                    *target = Value::Object(Map::new());
-                }
-                let Value::Object(object) = target else { unreachable!() };
-                target = object.entry(segment).or_insert(Value::Null);
-            }
-            *target = Value::String(format!("{prefix}{path}"));
-        }
-
-        let _decoding = Decoding(DECODING.replace(Some((prefix, self.clone()))));
-        decode(&input)
-    }
-}
-
-/// Restores the files that were decoding, even when decoding panics, so a later decode on this
-/// thread can't see this request's files.
-struct Decoding(Option<(String, Files)>);
-
-impl Drop for Decoding {
-    fn drop(&mut self) {
-        DECODING.set(self.0.take());
-    }
-}
-
-const UPLOAD_TOKEN: &str = "\0laravel-upload:";
+pub(crate) const UPLOADED_FILE_NEWTYPE: &str = "__laravel_uploaded_file";
 
 std::thread_local! {
-    static DECODING: std::cell::RefCell<Option<(String, Files)>> = const { std::cell::RefCell::new(None) };
+    static DECODING_FILE: std::cell::Cell<Option<UploadedFile>> = const { std::cell::Cell::new(None) };
 }
 
-/// The file a token from [`Files::decode`] names, while it decodes.
-fn decoded(token: &str) -> Option<UploadedFile> {
-    DECODING.with_borrow(|decoding| {
-        let (prefix, files) = decoding.as_ref()?;
-        files.get(token.strip_prefix(prefix.as_str())?).cloned()
-    })
+struct DecodingFile(Option<UploadedFile>);
+
+impl Drop for DecodingFile {
+    fn drop(&mut self) {
+        DECODING_FILE.set(self.0.take());
+    }
+}
+
+pub(crate) fn with_decoding_file<T>(file: UploadedFile, decode: impl FnOnce() -> T) -> T {
+    let _guard = DecodingFile(DECODING_FILE.replace(Some(file)));
+    decode()
+}
+
+fn take_decoding_file() -> Option<UploadedFile> {
+    DECODING_FILE.take()
 }
 
 const SNIFFED: usize = 8192;
 
 /// Read a `multipart/form-data` body. Its text fields become input, as a form's fields do, up to
-/// `text_limit` bytes together, and its files are written to temporary files.
+/// `text_limit` bytes together, and its files are written to temporary files with their parsed
+/// bracket-notation path segments.
 pub async fn read(
     body: Body,
     content_type: &str,
     limit: usize,
     text_limit: usize,
     server: &crate::config::server::Server,
-) -> Result<(Map<String, Value>, Files, usize)> {
+) -> Result<(Map<String, Value>, Vec<(Vec<String>, UploadedFile)>, usize)> {
     let boundary = multer::parse_boundary(content_type)
         .map_err(|error| crate::abort_with(StatusCode::BAD_REQUEST, format!("Invalid multipart body: {error}")))?;
     let stream = http_body_util::BodyExt::into_data_stream(http_body_util::Limited::new(body, limit));
     let mut multipart = multer::Multipart::new(stream, boundary);
 
     let mut fields = Vec::new();
-    let mut files: Vec<(String, UploadedFile)> = Vec::new();
+    let mut files: Vec<(Vec<String>, UploadedFile)> = Vec::new();
     let mut read = 0;
     let mut text_read = 0;
 
@@ -361,6 +303,10 @@ pub async fn read(
             fields.push((name, String::from_utf8_lossy(&text).into_owned()));
             continue;
         };
+        // As with a text field, a file without a name, such as `[x]`, or nested too deeply is dropped...
+        let Some(segments) = input::key_segments(&name).filter(|segments| !segments[0].is_empty()) else {
+            continue;
+        };
         let first_chunk = next_chunk(&mut field, limit).await?;
 
         // A file input left empty still sends a part, without a name or content...
@@ -378,10 +324,10 @@ pub async fn read(
 
         let file = store(field, first_chunk, client_name, limit).await?;
         read += file.0.size as usize;
-        files.push((file_path(&name, &files), file));
+        files.push((segments, file));
     }
 
-    Ok((input::parse_pairs(fields), Files(Arc::new(files)), read))
+    Ok((input::parse_pairs(fields), files, read))
 }
 
 async fn store(
@@ -428,32 +374,6 @@ async fn next_chunk(field: &mut multer::Field<'_>, limit: usize) -> Result<Optio
             chunk => return Ok(chunk),
         }
     }
-}
-
-fn file_path(name: &str, files: &[(String, UploadedFile)]) -> String {
-    let mut path = String::new();
-
-    for segment in input::key_segments(name).unwrap_or_else(|| vec![name.to_owned()]) {
-        let segment = if segment.is_empty() {
-            let prefix = format!("{path}.");
-            let count = files
-                .iter()
-                .filter_map(|(existing, _)| existing.strip_prefix(&prefix))
-                .filter_map(|rest| rest.split('.').next())
-                .collect::<std::collections::HashSet<_>>()
-                .len();
-            count.to_string()
-        } else {
-            segment
-        };
-
-        if !path.is_empty() {
-            path.push('.');
-        }
-        path.push_str(&segment);
-    }
-
-    path
 }
 
 fn multipart_error(error: &multer::Error, limit: usize) -> Error {
@@ -556,12 +476,9 @@ impl Peeking {
 /// client also sends the content type detected from them.
 ///
 /// ```no_run
-/// use laravel::OrAbort;
-/// use laravel::http::{Request, client};
+/// use laravel::http::{UploadedFile, client};
 ///
-/// async fn store(request: Request) -> laravel::Result<&'static str> {
-///     let photo = request.file("photo").or_abort(422)?;
-///
+/// async fn forward(photo: &UploadedFile) -> laravel::Result<&'static str> {
 ///     client::post("https://example.com/photos")
 ///         .attach("photo", photo)
 ///         .ensure_successful()

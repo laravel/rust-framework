@@ -463,18 +463,24 @@ let (projects, teammates) = task::try_join!(
 )?;
 ```
 
-To fan work out across multiple queue workers and wait for all of it to finish, dispatch a [job batch](queues.md#job-batches) inside a step whose `then` callback calls [`workflow::resume`](#waiting-and-resuming), and pause the workflow with `run.wait_for`:
+To fan work out across multiple queue workers and wait for all of it to finish, [claim](#early-resumes) the completion token when you start the workflow so a fast batch can't finish before `wait_for` runs, dispatch a [job batch](queues.md#job-batches) whose `finally` callback calls [`workflow::resume`](#waiting-and-resuming) with whether the batch succeeded, and pause the workflow with `run.wait_for`:
 
 ```rust
-use laravel::queue::{self, callback};
+use laravel::queue::{self, Batch, callback};
 use laravel::workflow::{self, Run};
 
 #[callback]
-async fn batch_finished(token: String) -> laravel::Result<()> {
-    workflow::resume(token, ()).await?;
+async fn batch_finished(token: String, batch: &Batch) -> laravel::Result<()> {
+    workflow::resume(token, batch.failed_jobs() == 0).await?;
 
     Ok(())
 }
+
+// Claim the token before starting so early completions are buffered:
+// ImportContacts { import_id, chunks }
+//     .start()
+//     .claim(format!("imports.{import_id}.done"))
+//     .await?;
 
 async fn handle(self, run: &Run) -> laravel::Result<()> {
     let token = format!("imports.{}.done", self.import_id);
@@ -482,13 +488,17 @@ async fn handle(self, run: &Run) -> laravel::Result<()> {
     run.step("dispatch batch", async {
         let jobs = self.chunks.iter().cloned().map(|rows| ImportCsv { rows });
 
-        queue::batch(jobs).then(batch_finished(token.clone())).await?;
+        queue::batch(jobs).finally(batch_finished(token.clone())).await?;
 
         Ok(())
     })
     .await?;
 
-    run.wait_for::<()>(&token).await?;
+    let succeeded = run.wait_for::<bool>(&token).await?;
+
+    if !succeeded {
+        return Err(laravel::Error::msg("one or more import jobs failed"));
+    }
 
     run.step("mark import complete", self.mark_complete()).await?;
 

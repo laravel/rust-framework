@@ -42,20 +42,22 @@ pub(crate) fn log(error: &Error, console_rendered: bool) {
         .map(|cause| crate::error::message(cause).into())
         .collect();
     // A panic has no caller location of its own, so its location is where it panicked...
-    let location = error.location().map(ToString::to_string).or_else(|| {
+    let location = error.location().map(crate::error::display_location).or_else(|| {
         error
             .downcast_ref::<panic::Panic>()?
             .location()
             .map(ToString::to_string)
     });
     let log = || {
-        tracing::error!(
-            target: "laravel::errors",
-            r#type = error.type_name(),
-            location = location.map(tracing::field::display),
-            causes = (!causes.is_empty()).then(|| tracing::field::display(serde_json::Value::Array(causes))),
-            "{error}"
-        );
+        crate::foundation::telemetry::logging(error, || {
+            tracing::error!(
+                target: "laravel::errors",
+                r#type = error.type_name(),
+                location = location.map(tracing::field::display),
+                causes = (!causes.is_empty()).then(|| tracing::field::display(serde_json::Value::Array(causes))),
+                "{error}"
+            )
+        });
     };
     if console_rendered { log_rendered(log) } else { log() }
 }

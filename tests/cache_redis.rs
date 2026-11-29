@@ -264,3 +264,91 @@ async fn failures_name_the_redis_connection_that_failed() -> laravel::Result<()>
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
+async fn the_schedulers_locks_are_untraced_but_its_filters_are_not() {
+    use std::sync::{Arc, Mutex};
+
+    use laravel::testing::MakesConsoleRequests;
+    use tracing_subscriber::layer::{Context, SubscriberExt};
+    use tracing_subscriber::registry::LookupSpan;
+
+    /// Each Redis command's span, its command, and whether it runs inside an untraced span.
+    #[derive(Clone, Default)]
+    struct Commands(Arc<Mutex<Vec<(tracing::span::Id, String, bool)>>>);
+
+    impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> tracing_subscriber::Layer<S> for Commands {
+        fn on_new_span(&self, attrs: &tracing::span::Attributes<'_>, id: &tracing::span::Id, ctx: Context<'_, S>) {
+            if attrs.metadata().target() == "laravel::redis" {
+                let span = ctx.span(id).unwrap();
+                let untraced = span.scope().skip(1).any(|ancestor| ancestor.name() == "untraced");
+                self.0.lock().unwrap().push((id.clone(), String::new(), untraced));
+            }
+        }
+
+        fn on_record(&self, id: &tracing::span::Id, values: &tracing::span::Record<'_>, _: Context<'_, S>) {
+            let mut commands = self.0.lock().unwrap();
+            if let Some((_, name, _)) = commands.iter_mut().find(|(span, ..)| span == id) {
+                values.record(&mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    if field.name() == "db.operation.name" {
+                        *name = format!("{value:?}").trim_matches('"').to_owned();
+                    }
+                });
+            }
+        }
+    }
+
+    let (url, prefix) = (server(), key("schedule"));
+    let flag = format!("{prefix}:flag");
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("CACHE_STORE", "redis")]))
+        .with_config(move |config, _| {
+            config.cache.prefix = prefix;
+            config
+                .redis
+                .add_connection("default", ConnectionConfig::new(url.clone()).database(14));
+            config
+                .redis
+                .add_connection("cache", ConnectionConfig::new(url).database(13));
+        })
+        .with_schedule(move |schedule, _| {
+            schedule
+                .call(|| async {})
+                .name("locked")
+                .without_overlapping()
+                .on_one_runner()
+                .when(move || {
+                    let flag = flag.clone();
+                    async move {
+                        let flagged: Option<String> = laravel::redis::get(flag).await?;
+                        Ok(flagged.is_none())
+                    }
+                });
+        })
+        .create();
+
+    // `Lines` registers a second subscriber, so other tests' threads don't cache Redis's spans as disabled...
+    let (_lines, _capture) = crate::logging::Lines::capture();
+    let commands = Commands::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(commands.clone()));
+    app.command("schedule:run").await.assert_successful();
+
+    let commands: Vec<_> = commands
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, name, untraced)| (name.clone(), *untraced))
+        .collect();
+    let traced: Vec<_> = commands
+        .iter()
+        .filter(|(_, untraced)| !untraced)
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(traced, ["GET"], "only the filter's command is traced: {commands:?}");
+    assert!(
+        commands.iter().filter(|(_, untraced)| *untraced).count() >= 3,
+        "the claim, the lock, and its release ran: {commands:?}"
+    );
+}

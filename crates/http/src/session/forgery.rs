@@ -111,7 +111,10 @@ impl PreventRequestForgery {
             if may_read_body && request.body_kind() != BodyKind::Other {
                 request.load_input().await?;
             }
-            request.string("_token").map(str::to_owned)
+            request
+                .input("_token")
+                .and_then(crate::http::input::InputValue::as_str)
+                .map(str::to_owned)
         };
 
         if let Some(token) = field.filter(|token| !token.is_empty()) {
@@ -126,7 +129,10 @@ impl PreventRequestForgery {
 
         if is_unread_multipart && may_read_body {
             request.load_input().await?;
-            return Ok(request.string("_token").map(str::to_owned));
+            return Ok(request
+                .input("_token")
+                .and_then(crate::http::input::InputValue::as_str)
+                .map(str::to_owned));
         }
 
         Ok(None)

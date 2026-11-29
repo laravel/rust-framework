@@ -42,9 +42,14 @@ fn application(prefix: &str) -> Application {
         })
         .with_routing(|routing, _| {
             routing.web(|route| {
+                #[derive(serde::Deserialize)]
+                struct Remembered {
+                    #[serde(default)]
+                    name: String,
+                }
                 route.post("/remember", |request: Request| async move {
                     let session = request.session()?;
-                    session.put("name", request.string("name").unwrap_or_default());
+                    session.put("name", request.parse::<Remembered>()?.name);
                     Ok::<_, laravel::Error>(session.id())
                 });
                 route.get("/show", |request: Request| async move {

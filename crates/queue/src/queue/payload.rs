@@ -274,6 +274,7 @@ impl Payload {
             otel.kind = "consumer",
             otel.status_code = tracing::field::Empty,
             messaging.system = manager.as_ref().and_then(|manager| manager.messaging_system(place.connection)),
+            messaging.operation.name = "process",
             messaging.operation.type = "process",
             messaging.destination.name = place.queue,
             messaging.message.id = %self.id,
@@ -347,7 +348,10 @@ impl Payload {
 /// and retried when a query failed.
 fn unrestorable(registered: &__Registration, error: Error) -> Outcome {
     if error.is::<MissingModels>() && !registered.options().fail_when_missing_models {
-        tracing::info!(target: "laravel::queue", job = registered.name(), %error, "Deleted a job whose models are gone");
+        crate::foundation::telemetry::logging(
+            &error,
+            || tracing::info!(target: "laravel::queue", job = registered.name(), %error, "Deleted a job whose models are gone"),
+        );
 
         return Outcome::MissingModels;
     }

@@ -9,7 +9,7 @@ use syn::{Expr, LitStr, Token, Type};
 use super::builtins::{Arguments, BUILTINS, Builtin, check_identifier};
 use super::optional;
 use super::settings::STRUCT_SETTINGS;
-use crate::syntax::{is_named, type_argument};
+use crate::syntax::is_named;
 
 /// Whether rules check a field or each item of a list field.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -157,8 +157,8 @@ impl Entry {
                 if !bare(input) && !input.peek(syn::token::Paren) {
                     return Err(usage("expected `each` or `each(rule, ...)`"));
                 }
-                let item = type_argument(target.ty, "Vec")
-                    .ok_or_else(|| syn::Error::new_spanned(target.field, "`each` requires a `Vec` field"))?;
+                let (_, item) = super::collection_item(target.ty)
+                    .ok_or_else(|| syn::Error::new_spanned(target.field, "`each` requires a `Vec` or map field"))?;
                 if bare(input) {
                     return Ok(Some(Self::Children(ident.span(), Children::Each)));
                 }

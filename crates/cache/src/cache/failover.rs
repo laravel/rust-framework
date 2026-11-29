@@ -62,13 +62,15 @@ impl FailoverStore {
                 }
                 Err(error) => {
                     if member.started_failing() {
-                        tracing::warn!(
-                            target: "laravel::cache",
-                            store = %self.name,
-                            failed_store = %member.name,
-                            %error,
-                            "The cache failed over to its next store",
-                        );
+                        crate::foundation::telemetry::logging(&error, || {
+                            tracing::warn!(
+                                target: "laravel::cache",
+                                store = %self.name,
+                                failed_store = %member.name,
+                                %error,
+                                "The cache failed over to its next store",
+                            )
+                        });
                     }
                     last_error = Some(error);
                 }

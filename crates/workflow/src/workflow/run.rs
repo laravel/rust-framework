@@ -637,15 +637,17 @@ where
                     Some(RetryAfter { at, .. }) => Timestamp::try_from(at.time()).unwrap_or(Timestamp::MAX),
                     None => later(now(), backoff_after(&backoff, tries)),
                 };
-                tracing::warn!(
-                    target: crate::foundation::telemetry::WORKFLOW_TARGET,
-                    run = %run.id,
-                    workflow = run.workflow,
-                    step = %name,
-                    attempt = tries,
-                    error = %message,
-                    "A workflow step failed, and will be tried again",
-                );
+                crate::foundation::telemetry::logging(&error, || {
+                    tracing::warn!(
+                        target: crate::foundation::telemetry::WORKFLOW_TARGET,
+                        run = %run.id,
+                        workflow = run.workflow,
+                        step = %name,
+                        attempt = tries,
+                        error = %message,
+                        "A workflow step failed, and will be tried again",
+                    )
+                });
                 entry.status = EntryStatus::Pending;
                 entry.wake_at = Some(wake_at);
                 run.record(entry).await?;
@@ -676,10 +678,10 @@ where
     let span = tracing::info_span!(
         target: crate::foundation::telemetry::WORKFLOW_TARGET,
         "step",
-        run = %run.id,
-        workflow = run.workflow,
-        step = %name,
-        attempt = i64::from(tries),
+        workflow.run = %run.id,
+        workflow.name = run.workflow,
+        workflow.step = %name,
+        workflow.attempt = i64::from(tries),
         otel.name = %format_args!("step {name}"),
         otel.status_code = tracing::field::Empty,
     );

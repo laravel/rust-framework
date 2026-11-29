@@ -82,8 +82,8 @@ pub async fn advance(id: RunId, replacements: HashMap<String, String>) -> Result
     let span = tracing::info_span!(
         target: crate::foundation::telemetry::WORKFLOW_TARGET,
         "workflow",
-        run = %id,
-        workflow = %record.workflow,
+        workflow.run = %id,
+        workflow.name = %record.workflow,
         otel.name = %format_args!("workflow {}", record.workflow),
         otel.status_code = tracing::field::Empty,
     );

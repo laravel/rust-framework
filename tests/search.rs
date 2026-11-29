@@ -44,6 +44,13 @@ impl Searchable for Post {
     }
 }
 
+/// The search terms a test route reads from its query string.
+#[laravel::query]
+pub(crate) struct SearchTerms {
+    #[default]
+    pub(crate) q: String,
+}
+
 fn app(connection: ConnectionConfig) -> Application {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -54,12 +61,12 @@ fn app(connection: ConnectionConfig) -> Application {
         .with_routing(|routing, _| {
             routing.web(|route| {
                 route.get("/posts", |request: Request| async move {
-                    let terms = request.query("q").unwrap_or_default();
+                    let SearchTerms { q: terms } = request.query().await?;
                     let posts = Post::search(terms).order_by(Post::rank.asc()).paginate(2).await?;
                     Ok::<_, laravel::Error>(Json(posts))
                 });
                 route.get("/posts/simple", |request: Request| async move {
-                    let terms = request.query("q").unwrap_or_default();
+                    let SearchTerms { q: terms } = request.query().await?;
                     let posts = Post::search(terms)
                         .order_by(Post::rank.asc())
                         .simple_paginate(2)
@@ -497,6 +504,13 @@ on_each_database! {
 /// The scenarios that read what each sync sends, on the `memory` engine.
 mod synced {
     use super::*;
+
+    /// The search terms a test route reads from its query string.
+    #[laravel::query]
+    pub(crate) struct SearchTerms {
+        #[default]
+        pub(crate) q: String,
+    }
 
     fn app(connection: ConnectionConfig) -> Application {
         let builder = Application::configure()

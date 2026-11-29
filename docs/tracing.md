@@ -76,6 +76,8 @@ OTEL_TRACES_SAMPLER_ARG=0.1
 
 With these settings, Laravel keeps 10% of traces that originate in your service. When a request continues an existing trace from another service, Laravel follows that upstream sampling decision instead so traces are never split in half.
 
+`OTEL_TRACES_SAMPLER` accepts `always_on`, `always_off`, `traceidratio`, `parentbased_always_on` (the default), `parentbased_always_off`, and `parentbased_traceidratio`.
+
 <a name="whats-traced"></a>
 ## What's traced
 
@@ -83,20 +85,32 @@ Laravel names each span and attaches attributes following OpenTelemetry's semant
 
 | Span | Name |
 | --- | --- |
-| Each HTTP request | The method and route, such as `GET /users/{user}` |
+| Each HTTP request, except the [health route](routing.md#the-health-route) | The method and route, such as `GET /users/{user}`, with `HTTP` in place of a non-standard method such as `PURGE` |
 | Each [console command](console.md), except [long-running commands](console.md#long-running-commands) | The command's name, such as `reports:generate` |
 | Each attempt of a [queued job](queues.md) | The job's name |
 | Each [scheduled task](scheduling.md) | The task's description |
+| Each [tick](tasks.md#ticks) | The tick's name |
+| Each [background task](tasks.md#background-work) started with `task::background` | `background` |
 | Each advance of a [workflow run](workflows.md#events) | `workflow` and the workflow's name, such as `workflow users.onboard` |
 | Each attempt of a [workflow step](workflows.md#steps) | `step` and the step's name, such as `step charge card` |
-| Each [outgoing HTTP request](http-client.md) | The HTTP method, such as `GET` |
+| Each attempt of an [outgoing HTTP request](http-client.md) | The HTTP method, such as `GET`, or `HTTP` for a non-standard method |
 | Each [database](database.md) query | The SQL operation and table, such as `SELECT orders`, or the operation alone when no table applies |
+| Each [database transaction](database.md#transactions) begun, committed, or rolled back | `BEGIN`, `COMMIT`, or `ROLLBACK`, and `SAVEPOINT` or `RELEASE` for a nested transaction |
 | Each [cache](cache.md) operation | The operation name, such as `cache.get` |
-| Each [Redis](redis.md) command | The command name, such as `GET` |
+| Each [Redis](redis.md) command or pipeline | The command name, such as `GET`, or `PIPELINE` |
 | Each [email](mail.md#tracing-and-logging) rendered and sent | `mail.render` or `mail.send` |
 | Each [SMS](sms.md) sent | `sms.send` |
 
-Laravel marks a span as failed when a request returns a `5xx` status, a command exits with an error, a job attempt, scheduled task, workflow run, or workflow step fails, or a database query, Redis command, outgoing request, mail send, or SMS send fails. When a span fails due to an error, Laravel attaches the error message (such as `the payment gateway timed out`) so your tracing tool shows why it failed. Spans never include bound query parameters, Redis command arguments, phone numbers, or email addresses and bodies.
+Laravel marks a span as failed when a request returns a `5xx` status, a command exits with an error, a job attempt, scheduled task, tick, background task, workflow run, or workflow step fails, or a database query, cache operation, Redis command, outgoing request, mail send, or SMS send fails.
+
+When your own code fails a span, such as a handler returning `laravel::Error::msg("the payment gateway timed out")`, the span shows your error's message, so your tracing tool tells you why it failed. When the error came from Laravel, the span shows a short summary instead, because the error's message can quote your users' data. For example, a PostgreSQL error that quotes the value it couldn't cast shows `database error 22P02`, a rejected outgoing request shows `HTTP 404` without the response body, and a Resend rejection shows `Resend rejected the email with HTTP 422` without Resend's message, and a value Laravel couldn't decode or encode as JSON shows `JSON error` without quoting the value. The summary wins even when your code adds context to Laravel's error. Every failed span also records `error.type`, such as `22P02`, `404`, or `timeout`, so you can group failures in your tracing tool. Your logs and error reports still receive the full error.
+
+Spans never include bound query parameters, Redis command arguments, phone numbers, or email addresses, subjects, and bodies. Laravel replaces every literal in a query's SQL with `?`, so `where email = 'taylor@laravel.com'` is exported as `where email = ?`. An outgoing request's URL keeps its query string's parameter names but replaces their values with `REDACTED`.
+
+When the HTTP client retries a request, each attempt is a span of its own, and each retry records `http.request.resend_count`. A request that gets a `503` and then succeeds shows as one failed span followed by one successful span.
+
+> [!WARNING]
+> Laravel exports a request's path, such as `/reset-password/8f2c...`, and each cache key as written, and it exports the messages you log inside a span as they are. Don't put secrets in paths, cache keys, or your own log messages.
 
 When OpenTelemetry tracing is enabled, JSON log lines also include the active span's `trace_id` and `span_id` so log tools can link directly to the trace.
 
@@ -137,7 +151,7 @@ let posts = load_posts(&user)
     .await?;
 ```
 
-Laravel exports spans at the `debug` level and above, so `trace_span!` stays out of exported traces. Any messages you [log](logging.md) inside a span at or above your configured log level are attached to that span as events.
+Laravel exports spans at the `debug` level and above, so `trace_span!` stays out of exported traces. Any messages you [log](logging.md) inside a span at or above your configured log level are attached to that span as events. Laravel's own log lines are attached with only their IDs, counts, durations, and names, and a line about an error shows the error's summary, as a failed span does. The `log` mailer's and SMS sender's previews of a message stay in your local log, and so do lines that other libraries log, such as SQLx's statement lines, which quote your SQL with its values.
 
 A background task spawned with [`task::spawn`](tasks.md) inherits the active span automatically. A task spawned with `tokio::spawn` does not, so its queries appear in separate traces.
 

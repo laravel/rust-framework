@@ -19,6 +19,8 @@ opentelemetry = ["laravel_core/opentelemetry"]
 
 [dependencies]
 laravel_core.workspace = true
+inventory.workspace = true
+rustls.workspace = true
 base64.workspace = true
 bytes.workspace = true
 futures-util.workspace = true

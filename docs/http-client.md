@@ -178,14 +178,19 @@ Attachment::from_path("storage/app/exports/1234.tmp")
 You can also forward an incoming `UploadedFile` directly from a handler:
 
 ```rust
-use laravel::http::client;
+use laravel::http::{UploadedFile, client};
 use laravel::prelude::*;
 
-pub async fn store(request: Request) -> laravel::Result<Redirect> {
-    let photo = request.file("photo").or_abort(422)?;
+#[laravel::input]
+#[validate(authenticated)]
+pub struct StorePhoto {
+    #[validate(required, image)]
+    photo: UploadedFile,
+}
 
+pub async fn store(Valid(form): Valid<StorePhoto>) -> laravel::Result<Redirect> {
     client::post("https://storage.example.com/photos")
-        .attach("photo", photo)
+        .attach("photo", &form.photo)
         .await?;
 
     Ok(Redirect::back())
@@ -715,7 +720,7 @@ Even when requests are sent through a dedicated `Client`, `client::fake()` still
 
 The HTTP client emits a `debug` log entry on the `laravel::http::client` target for every outgoing request, recording the method, URL, status, and `duration_ms` (or failure reason). Enable it with `LOG_LEVEL=info,laravel::http::client=debug`. Credentials and query strings are automatically stripped from logged URLs and error messages so API keys are never leaked.
 
-When [distributed tracing](tracing.md#traces-across-services) is enabled, every request creates an `http_client` span and propagates the W3C `traceparent` header automatically.
+When [distributed tracing](tracing.md#traces-across-services) is enabled, each attempt of a request creates a span of its own and sends its own W3C `traceparent` header, so a retried request shows one span per attempt.
 
 <a name="testing"></a>
 ## Testing

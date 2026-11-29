@@ -88,13 +88,15 @@ impl Mailer {
         .await;
         finish(&span, &sent);
         if let Ok(sent) = &sent {
-            tracing::debug!(
-                target: MAIL_TARGET,
-                mailer = %self.name,
-                id = email.id(),
-                provider_id = sent.id(),
-                "Mail sent",
-            );
+            span.in_scope(|| {
+                tracing::debug!(
+                    target: MAIL_TARGET,
+                    mailer = %self.name,
+                    id = email.id(),
+                    provider_id = sent.id(),
+                    "Mail sent",
+                );
+            });
         }
 
         sent
@@ -114,6 +116,7 @@ impl Mailer {
             target: MAIL_TARGET,
             "mail",
             otel.name = "mail.send",
+            otel.kind = "client",
             otel.status_code = tracing::field::Empty,
             mail.mailer = %self.name,
             mail.transport = %self.driver,
@@ -202,13 +205,15 @@ impl Transport for FailoverTransport {
             match mailer.send(email).await {
                 Ok(sent) => return Ok(sent),
                 Err(error) => {
-                    tracing::warn!(
-                        target: MAIL_TARGET,
-                        failover = %self.name,
-                        mailer = %mailer.name,
-                        error = %error,
-                        "Mailer failed, trying the next one",
-                    );
+                    crate::foundation::telemetry::logging(&error, || {
+                        tracing::warn!(
+                            target: MAIL_TARGET,
+                            failover = %self.name,
+                            mailer = %mailer.name,
+                            error = %error,
+                            "Mailer failed, trying the next one",
+                        )
+                    });
                     failure = Some(error);
                 }
             }

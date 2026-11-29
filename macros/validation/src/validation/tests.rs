@@ -231,17 +231,22 @@ fn database_rules_need_a_column_name_the_database_accepts() {
 }
 
 #[test]
-fn database_rules_on_a_list_point_to_each() {
+fn database_rules_on_a_list_or_map_point_to_each() {
     for (attribute, ty, expected) in [
         (
             quote!(#[validate(exists("tags", "id"))]),
             quote!(Vec<i64>),
-            "`exists` checks one value; check each item of a list with `each(exists(..))`",
+            "`exists` checks one value; check each entry of a list or map with `each(exists(..))`",
         ),
         (
             quote!(#[validate(required, unique("tags", "name"))]),
             quote!(Option<Vec<String>>),
-            "`unique` checks one value; check each item of a list with `each(unique(..))`",
+            "`unique` checks one value; check each entry of a list or map with `each(unique(..))`",
+        ),
+        (
+            quote!(#[validate(exists("tags", "id"))]),
+            quote!(BTreeMap<String, i64>),
+            "`exists` checks one value; check each entry of a list or map with `each(exists(..))`",
         ),
     ] {
         let error = expand(syn::parse2(quote!(struct Input { #attribute value: #ty })).unwrap())
@@ -438,9 +443,8 @@ fn struct_level_misuse_names_the_struct_settings() {
         ),
         (
             quote!(#[validate(trusted)]),
-            "unknown struct setting `trusted`; the struct takes `form = \"...\"`, `anyone`, `authenticated`, `authorize(...)`, or `lenient`",
+            "unknown struct setting `trusted`; the struct takes `form = \"...\"`, `anyone`, `authenticated`, or `authorize(...)`",
         ),
-        (quote!(#[validate(lenient, lenient)]), "the input is already lenient"),
         (quote!(#[validate(required)]), "validation rules belong on input fields"),
         (quote!(#[validate(nested)]), "validation rules belong on input fields"),
         (quote!(#[validate(Slug)]), "validation rules belong on input fields"),
@@ -455,51 +459,52 @@ fn struct_level_misuse_names_the_struct_settings() {
 }
 
 #[test]
-fn a_lenient_input_needs_every_field_to_be_able_to_be_left_out() {
-    let accepted = expand(
+fn query_input_marks_fields_with_fallbacks_lenient_and_rejects_form_settings() {
+    let expanded = expand_query(
         syn::parse2(quote!(
-            #[validate(anyone, lenient)]
+            #[serde(rename_all = "camelCase")]
             struct Filters {
                 status: Option<Status>,
                 assignee: Sometimes<Option<i64>>,
                 #[serde(default)]
-                labels: Vec<i64>,
+                max_price: u32,
                 #[serde(skip)]
                 page_size: u32,
+                code: String,
             }
         ))
         .unwrap(),
     )
-    .is_ok();
-    assert!(accepted);
-
-    let defaulted = quote!(
-        #[validate(lenient)]
-        #[serde(default)]
-        struct Filters {
-            labels: Vec<i64>,
-        }
+    .unwrap()
+    .to_string();
+    assert!(
+        expanded.contains("Lenient :: Fields (& [\"status\" , \"assignee\" , \"maxPrice\"])"),
+        "{expanded}"
     );
-    assert!(expand(syn::parse2(defaulted).unwrap()).is_ok());
 
-    let error = expand(
+    let all = expand_query(
         syn::parse2(quote!(
-            #[validate(lenient)]
+            #[serde(default)]
             struct Filters {
                 labels: Vec<i64>,
             }
         ))
         .unwrap(),
     )
-    .err()
-    .map(|error| error.to_string());
-    assert_eq!(
-        error.as_deref(),
-        Some(
-            "a lenient input leaves out a field that fails, so `labels` must be an `Option` or a `Sometimes`, or \
-             have `#[serde(default)]`"
-        )
-    );
+    .unwrap()
+    .to_string();
+    assert!(all.contains("Lenient :: All"), "{all}");
+
+    for attr in [quote!(#[validate(anyone)]), quote!(#[validate(form = "search")])] {
+        let error = expand_query(syn::parse2(quote!(#attr struct Filters { q: Option<String> })).unwrap())
+            .err()
+            .map(|error| error.to_string());
+        assert_eq!(
+            error.as_deref(),
+            Some("query structs don't use form authorization or form names"),
+            "{attr}"
+        );
+    }
 }
 
 #[test]
@@ -836,7 +841,10 @@ fn rejects_rules_it_cannot_apply_reliably() {
             quote!(#[validate(max_length = -1)] name: String),
             "expected `max_length = 10`",
         ),
-        (quote!(#[validate(each)] value: String), "`each` requires a `Vec` field"),
+        (
+            quote!(#[validate(each)] value: String),
+            "`each` requires a `Vec` or map field",
+        ),
         (
             quote!(#[validate(each, each)] values: Vec<Item>),
             "a field takes one `nested`, `each`, or bare `#[validate]`",

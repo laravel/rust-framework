@@ -625,13 +625,12 @@ let guide = Attachment::from_url("https://acme.test/guides/onboarding.pdf")
 
 #### Attaching in-memory bytes and uploads
 
-Use `Attachment::from_bytes` when you already have the file's contents in memory (such as a generated `Vec<u8>` or `String`), or `Attachment::from_upload` to attach an [uploaded file](requests.md) from the current request:
+Use `Attachment::from_bytes` when you already have the file's contents in memory (such as a generated `Vec<u8>` or `String`), or `Attachment::from_upload` to attach an [uploaded file](requests.md#files), such as the `receipt` field of a validated form:
 
 ```rust
 let invoice = Attachment::from_bytes(pdf, format!("Invoice-{number}.pdf"));
 
-let upload = request.file("receipt").or_abort(422)?;
-let receipt = Attachment::from_upload(&upload);
+let receipt = Attachment::from_upload(&form.receipt).await?;
 ```
 
 #### Attaching files from storage
@@ -642,6 +641,7 @@ Whereas `from_bytes` and `from_upload` serialize the full file bytes into a queu
 
 ```rust
 use laravel::auth::Authenticated;
+use laravel::http::UploadedFile;
 use laravel::mail::{self, Attachment, Mailable};
 use laravel::prelude::*;
 
@@ -651,10 +651,18 @@ pub struct ContractReceived {
     pub contract: Attachment,
 }
 
-pub async fn store(user: Authenticated<User>, request: Request) -> laravel::Result<Redirect> {
-    let contract = request.file("contract").or_abort(422)?;
+#[laravel::input]
+#[validate(authenticated)]
+pub struct StoreContract {
+    #[validate(required, mimes("pdf"))]
+    contract: UploadedFile,
+}
 
-    let path = contract.store("mail-attachments").disk("s3").await?;
+pub async fn store(
+    user: Authenticated<User>,
+    Valid(form): Valid<StoreContract>,
+) -> laravel::Result<Redirect> {
+    let path = form.contract.store("mail-attachments").disk("s3").await?;
 
     mail::to(&user)
         .queue(ContractReceived {

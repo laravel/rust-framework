@@ -357,7 +357,10 @@ async fn the_logger_writes_to_every_channel_and_layer() {
     let writer = layer.clone();
 
     let app = Application::configure()
-        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .replace_env(Env::from_iter([
+            ("APP_BASE_PATH", root.to_str().unwrap()),
+            ("WORKFLOW_STORE", "memory"),
+        ]))
         .with_config(|config, _| {
             config.logging.channels = vec![LogChannel::daily().level("warn"), LogChannel::stderr()];
         })
@@ -398,6 +401,9 @@ async fn the_logger_writes_to_every_channel_and_layer() {
         })
         .await;
     }
+    app.scope(async || ShipOrder.start().on_connection("sync").await)
+        .await
+        .unwrap();
     drop(guard);
 
     let file = daily_log(&root);
@@ -406,11 +412,44 @@ async fn the_logger_writes_to_every_channel_and_layer() {
 
     layer.find("an info line");
     layer.find("a warning");
-    for message in ["async task log", "blocking task log", "background task log"] {
+    for message in ["async task log", "blocking task log"] {
         assert_eq!(layer.find(message)["span"]["name"], "task_parent");
         let line = file.lines().find(|line| line.contains(message)).unwrap();
         assert!(line.contains("task_tenant"));
         assert!(line.contains("acme"));
+    }
+    let background = layer.find("background task log");
+    assert_eq!(background["span"]["name"], "background");
+    assert!(
+        background["spans"]
+            .as_array()
+            .is_some_and(|spans| spans.iter().any(|span| span["name"] == "task_parent")),
+        "{background}",
+    );
+    let bg_line = file.lines().find(|line| line.contains("background task log")).unwrap();
+    assert!(bg_line.contains("task_tenant"));
+    assert!(bg_line.contains("acme"));
+
+    let label = layer.find("label printed");
+    let step = &label["span"];
+    assert_eq!(step["workflow.name"], "orders.ship", "{label}");
+    assert_eq!(step["workflow.step"], "print label", "{label}");
+    assert_eq!(step["workflow.attempt"], 1, "{label}");
+    for short in ["run", "workflow", "step", "attempt"] {
+        assert!(
+            step.get(short).is_none(),
+            "the step's span doesn't repeat `{short}`: {label}"
+        );
+    }
+    let run = step["workflow.run"].as_str().expect("the run's ID");
+    let label_line = file.lines().find(|line| line.contains("label printed")).unwrap();
+    for field in [
+        format!("workflow.run={run}"),
+        "workflow.name=\"orders.ship\"".to_owned(),
+        "workflow.step=\"print label\"".to_owned(),
+        "workflow.attempt=1".to_owned(),
+    ] {
+        assert!(label_line.contains(&field), "text lines show `{field}`: {label_line}");
     }
 }
 
@@ -462,7 +501,13 @@ async fn commands_run_in_a_span_that_holds_their_lines_and_failures() {
 
     let spans = |line: &Value| line["spans"].clone();
     let command = serde_json::json!([{ "name": "command", "command": "cache:clear", "otel.name": "cache:clear" }]);
-    assert_eq!(spans(&lines.find("Cache flushed")), command);
+    assert_eq!(
+        spans(&lines.find("Cache flushed")),
+        serde_json::json!([
+            { "name": "command", "command": "cache:clear", "otel.name": "cache:clear" },
+            { "name": "cache", "cache.store": "memory", "otel.kind": "client", "otel.name": "cache.flush" },
+        ]),
+    );
     assert_eq!(spans(&lines.find("cache store `missing-store` isn't defined")), command);
 
     let finished: Vec<_> = lines
@@ -1038,4 +1083,35 @@ fn laravel_cloud_socket_sends_json_lines_for_requests_and_failed_commands() {
     assert_eq!(command_error["message"], "cache store `missing-store` isn't defined");
     assert_eq!(command_error["command"], serde_json::json!({ "name": "cache:clear" }));
     assert!(command_error["error"]["type"].is_string(), "{command_error}");
+}
+
+#[derive(laravel::queue::Queueable)]
+struct ShipOrder;
+
+#[laravel::workflow::workflow(name = "orders.ship")]
+impl ShipOrder {
+    async fn handle(self, run: &laravel::workflow::Run) -> laravel::Result<()> {
+        run.step("print label", async {
+            tracing::warn!("label printed");
+            Ok(())
+        })
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_sent_mails_line_is_in_its_send_span() {
+    let (lines, _guard) = Lines::capture();
+    let app = app(Env::default());
+
+    app.scope(async || {
+        laravel::mail::to("taylor@laravel.com")
+            .send(laravel::mail::Message::new().subject("Receipt").text("Paid"))
+            .await
+    })
+    .await
+    .unwrap();
+
+    let sent = lines.find("Mail sent");
+    assert_eq!(sent["span"]["otel.name"], "mail.send", "{sent}");
 }
