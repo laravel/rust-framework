@@ -222,7 +222,7 @@ pub struct Rendered {
 impl Rendered {
     /// Send the message through its sender now, or record it in the active fake.
     pub(crate) async fn send(self, context: &Context) -> Result<SentSms> {
-        if let Some(recording) = Fakes::of(context).active() {
+        if let Some(recording) = context.part::<Fakes>().active() {
             recording.record(self.sender, Delivery::Sent(self.sms));
             return Ok(SentSms::default());
         }
@@ -242,7 +242,7 @@ impl Rendered {
     ) -> Result<()> {
         let (connection, queue) = queue_placement(context, placement)?;
 
-        if let Some(recording) = Fakes::of(context).active() {
+        if let Some(recording) = context.part::<Fakes>().active() {
             let delay = placement.delay.map_or(Duration::ZERO, |delay| delay.remaining());
             let record = move || async move {
                 let queued = QueuedSms::new(self.sms, connection, queue, delay);

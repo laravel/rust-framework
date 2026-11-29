@@ -52,7 +52,7 @@ use crate::testing::fake_stack::{FakeGuard, FakeStack};
 #[track_caller]
 pub fn fake() -> NotificationFake {
     let context = Context::expect("laravel::notification::fake()");
-    let fakes = Fakes::of(&context);
+    let fakes = context.part::<Fakes>();
 
     NotificationFake {
         recording: fakes.push(),
@@ -365,22 +365,7 @@ impl<T> Clone for SentNotification<T> {
 }
 
 /// The application's active notification fakes, newest last.
-#[derive(Debug, Default)]
-pub struct Fakes(FakeStack<Recording>);
-
-impl std::ops::Deref for Fakes {
-    type Target = FakeStack<Recording>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl Fakes {
-    pub(super) fn of(context: &Context) -> &Self {
-        context.part()
-    }
-}
+pub type Fakes = FakeStack<Recording>;
 
 #[derive(Debug, Default)]
 pub struct Recording(Mutex<Vec<Record>>);
