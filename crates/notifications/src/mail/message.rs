@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::{Address, Attachment, Email, Recipients, TransportOption};
 use crate::http::{IntoResponse, Response};
-use crate::view::{Format, Html, View};
+use crate::view::{Format, Html, View, ViewInternals as _};
 use crate::{Error, Result};
 
 /// An email the application sends, defined as a type that builds a [`Message`].

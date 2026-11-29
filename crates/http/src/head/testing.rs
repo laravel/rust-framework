@@ -55,45 +55,6 @@ impl Tag {
     reason = "an assertion often ends its statement, so its result goes unused"
 )]
 impl AssertableHead {
-    /// Reads the head of an HTML document, or a list of head elements such as an Inertia page's.
-    #[doc(hidden)]
-    pub fn from_markup(markup: &str) -> Self {
-        let markup = head_section(markup);
-        let mut tags = Vec::new();
-
-        let mut rest = markup;
-        while let Some(start) = rest.find('<') {
-            let (element, after) = start_tag(&rest[start + 1..]);
-            rest = after;
-
-            let text = if matches!(element.name.as_str(), "title" | "script") {
-                let closing = format!("</{}", element.name);
-                let end = after.to_ascii_lowercase().find(&closing).unwrap_or(after.len());
-                rest = &after[end..];
-                if element.name == "title" {
-                    decode(&after[..end])
-                } else {
-                    after[..end].to_owned()
-                }
-            } else {
-                String::new()
-            };
-
-            if matches!(element.name.as_str(), "title" | "meta" | "link" | "script") {
-                tags.push(Tag {
-                    name: element.name,
-                    attributes: element.attributes,
-                    text,
-                });
-            }
-        }
-
-        Self {
-            tags,
-            markup: markup.trim().to_owned(),
-        }
-    }
-
     /// Asserts that the head has exactly one `<title>`, with this text.
     ///
     /// # Panics
@@ -195,6 +156,53 @@ impl AssertableHead {
 
     fn named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Tag> {
         self.tags.iter().filter(move |tag| tag.name == name)
+    }
+}
+
+/// What Laravel's own crates do with an [`AssertableHead`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait AssertableHeadInternals {
+    /// Reads the head of an HTML document, or a list of head elements such as an Inertia page's.
+    fn from_markup(markup: &str) -> Self;
+}
+
+impl AssertableHeadInternals for AssertableHead {
+    fn from_markup(markup: &str) -> Self {
+        let markup = head_section(markup);
+        let mut tags = Vec::new();
+
+        let mut rest = markup;
+        while let Some(start) = rest.find('<') {
+            let (element, after) = start_tag(&rest[start + 1..]);
+            rest = after;
+
+            let text = if matches!(element.name.as_str(), "title" | "script") {
+                let closing = format!("</{}", element.name);
+                let end = after.to_ascii_lowercase().find(&closing).unwrap_or(after.len());
+                rest = &after[end..];
+                if element.name == "title" {
+                    decode(&after[..end])
+                } else {
+                    after[..end].to_owned()
+                }
+            } else {
+                String::new()
+            };
+
+            if matches!(element.name.as_str(), "title" | "meta" | "link" | "script") {
+                tags.push(Tag {
+                    name: element.name,
+                    attributes: element.attributes,
+                    text,
+                });
+            }
+        }
+
+        Self {
+            tags,
+            markup: markup.trim().to_owned(),
+        }
     }
 }
 

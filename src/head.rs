@@ -47,3 +47,4 @@ pub use laravel_http::head::{
     AssertableHead, Feed, Head, HeadConfig, Icon, ImagePreview, ImageType, Link, Media, Meta, OgAudio, OgImage, OgType,
     OgVideo, Paginated, Preload, Robots, TwitterCard, TwitterImage, merge, render, schema,
 };
+pub(crate) use laravel_http::head::{AssertableHeadInternals, HeadConfigInternals};
