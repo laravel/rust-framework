@@ -481,11 +481,6 @@ a search of `Post` can't filter on `views`, which isn't marked `#[search(filter)
 
 Conditions combined with `&`, `|`, or `!`, and conditions that only SQL can evaluate, such as `like`, a relationship's `has`, and `db::raw!`, also fail with an error listing the supported comparisons. To narrow searchable rows with a SQL condition, put it in [`indexed`](#choosing-which-rows-are-searchable) instead.
 
-Typesense has its own limits on filtering and ordering:
-
-- Typesense stores each row's key as the document's text `id`. A search on Typesense may filter the key only with `eq`, `ne`, `is_in`, and `is_not_in`, and can't order by the key. Mark another field `sort`, such as `created_at`, and order by that field instead.
-- Typesense compares only numbers, timestamps, and dates with `lt`, `le`, `gt`, and `ge`. A range of a text field, such as `Post::category.lt("m")`, fails there, while the `database` engine and Meilisearch compare the text.
-
 <a name="loading-relationships"></a>
 ### Loading relationships
 
@@ -549,8 +544,6 @@ let response = Post::search(terms)
     .raw()
     .await?;
 ```
-
-Typesense's hits hold only each post's `id` unless you name more fields with `include_fields`, such as `options(json!({ "include_fields": "id,title" }))`.
 
 An option with the same name as a parameter Laravel sets replaces Laravel's value, so an engine's filter option, such as Meilisearch's `filter`, replaces the search's own filters, and a paging option, such as `limit`, replaces the page that Laravel asks for.
 
@@ -932,7 +925,7 @@ laravel search:import Post --fresh
 laravel search:flush Post
 ```
 
-Meilisearch flushes an index by deleting all of its documents, while Typesense and Turbopuffer delete the collection or namespace, which the next write or `search:index` recreates. The `database` and `discard` engines keep no indexes, so on them `search:flush` reports that there's nothing to do, and so does `search:import`, except for a model that declares its embeddings on the `database` engine.
+The `database` and `discard` engines keep no indexes, so on them `search:flush` reports that there's nothing to do, and so does `search:import`, except for a model that declares its embeddings on the `database` engine.
 
 For a model that [declares its embeddings](#embedding-your-models), `search:import` embeds every row again, on every engine but `discard`, and stores the embeddings in the `embedding` column on the `database` engine. Run it after you switch embedding models or change the text a model embeds, such as its `#[search]`, `prefix`, and `full_text` marks or its `embedding_input`. Embedding every row calls your embedding provider once per 100 rows, so expect it to take a while on a large table.
 
