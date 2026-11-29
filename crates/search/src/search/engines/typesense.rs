@@ -13,7 +13,7 @@ use super::{
 use crate::Result;
 use crate::http::client::{self, PendingRequest};
 use crate::search::config::TypesenseEngine as Settings;
-use crate::search::engine::{Engine, Hits, Search, SyncedIndex};
+use crate::search::engine::{Engine, Hits, Search};
 use crate::search::filter::{Filter, Operator};
 use crate::search::index::{Document, EMBEDDING_COLUMN, Field, Index, Kind};
 
@@ -163,59 +163,30 @@ impl Engine for Typesense {
         self.delete_index(&index.name).await
     }
 
-    /// Alter the collection's fields in place: a field whose settings differ is dropped and
-    /// added again, which Typesense reindexes, and a field the marks no longer name is dropped.
-    /// Typesense refuses a change its documents can't take, such as text into a number.
-    async fn sync_index(&self, index: &Index) -> Result<SyncedIndex> {
+    /// Create the collection when it's missing. When it exists, add the fields of the marks'
+    /// schema that the collection doesn't have, and leave the others as they are, so a field whose
+    /// type changed fails Typesense's next write of it.
+    async fn sync_index(&self, index: &Index) -> Result<()> {
         let request = client::get(self.collection(&index.name, ""));
         let Some(response) = found(self.request(request).send().await)? else {
-            self.create(index).await?;
-            return Ok(SyncedIndex::Created);
+            return self.create(index).await;
         };
         let existing: Json = response.json()?;
         let existing = existing["fields"].as_array().cloned().unwrap_or_default();
-        let schema = self.schema(index);
-        let wanted = schema["fields"].as_array().cloned().unwrap_or_default();
-        let mut changes = Vec::new();
-        let mut retyped = Vec::new();
-        for field in &wanted {
-            let current = existing.iter().find(|current| current["name"] == field["name"]);
-            if let Some(current) = current.filter(|current| current["type"] != field["type"]) {
-                retyped.push(format!(
-                    "the type of `{}` changes from `{}` to `{}`",
-                    field["name"].as_str().unwrap_or_default(),
-                    current["type"].as_str().unwrap_or_default(),
-                    field["type"].as_str().unwrap_or_default()
-                ));
-            }
-            let same = current.is_some_and(|current| {
-                ["type", "facet", "sort", "optional", "num_dim", "embed"]
-                    .iter()
-                    .all(|attribute| current[attribute] == field[attribute] || field[attribute].is_null())
-            });
-            if same {
-                continue;
-            }
-            if current.is_some() {
-                changes.push(json!({ "name": field["name"], "drop": true }));
-            }
-            changes.push(field.clone());
+        let missing: Vec<Json> = self.schema(index)["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|field| !existing.iter().any(|current| current["name"] == field["name"]))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
         }
-        for current in &existing {
-            if !wanted.iter().any(|field| field["name"] == current["name"]) {
-                changes.push(json!({ "name": current["name"], "drop": true }));
-            }
-        }
-        if changes.is_empty() {
-            return Ok(SyncedIndex::UpToDate);
-        }
-        let request = client::patch(self.collection(&index.name, "")).json(json!({ "fields": changes }));
-        // A new type is the change that Typesense refuses for the documents it holds, so the
-        // error names those fields rather than Typesense's whole answer...
-        let reason = (!retyped.is_empty()).then(|| retyped.join(", and "));
-        super::changed("Typesense", index, self.request(request).send().await, reason)?;
+        let request = client::patch(self.collection(&index.name, "")).json(json!({ "fields": missing }));
+        successful(self.request(request).send().await)?;
 
-        Ok(SyncedIndex::Updated)
+        Ok(())
     }
 
     async fn delete_index(&self, name: &str) -> Result<()> {

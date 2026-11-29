@@ -176,7 +176,7 @@ pub use laravel_search::search::{
 #[doc(inline)]
 pub use laravel_search::search::{
     Document, Drivers, EMBEDDING_COLUMN, Engine, EngineDefinition, Field, Filter, Hits, Index, IntoSync, Kind,
-    Operator, Query, Ranking, Search, Searchable, Sort, SyncedIndex, Text, sync, without_syncing,
+    Operator, Query, Ranking, Search, Searchable, Sort, Text, sync, without_syncing,
 };
 
 pub(crate) struct SearchServiceProvider;

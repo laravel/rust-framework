@@ -331,10 +331,12 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
                         "filterableAttributes": ["rank", "id", "published"],
                         "sortableAttributes": ["rank", "id"],
                         "rankingRules": ["sort", "words", "typo", "proximity", "attributeRank", "wordPosition", "exactness"],
-                    })),
+                    }))
+                    .push(json!({ "taskUid": 3 })),
             )
             .with("meili.test/tasks/1", json!({ "uid": 1, "status": "succeeded" }))
             .with("meili.test/tasks/2", json!({ "uid": 2, "status": "succeeded" }))
+            .with("meili.test/tasks/3", json!({ "uid": 3, "status": "succeeded" }))
             .with("*", json!({ "taskUid": 1 }))
             .prevent_stray_requests();
 
@@ -360,12 +362,12 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
         app.command("search:index Article")
             .await
             .assert_successful()
-            .assert_error_output_contains("Index `articles` created.");
-        // The settings already match, so the second run updates nothing.
+            .assert_error_output_contains("Index `articles` synced.");
+        // Running it again sends the settings again.
         app.command("search:index Article")
             .await
             .assert_successful()
-            .assert_error_output_contains("Index `articles` is up to date.");
+            .assert_error_output_contains("Index `articles` synced.");
 
         let sent = http.sent();
         let summary: Vec<String> = sent.iter().map(path).collect();
@@ -384,6 +386,8 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
                 "GET /tasks/2",
                 "GET /indexes/articles",
                 "GET /indexes/articles/settings",
+                "PATCH /indexes/articles/settings",
+                "GET /tasks/3",
             ]
         );
         assert!(
@@ -425,6 +429,7 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
                 "rankingRules": ["sort", "words", "typo", "proximity", "attributeRank", "wordPosition", "exactness"],
             })
         );
+        assert_eq!(sent[8].json::<Value>()?, sent[12].json::<Value>()?, "each run sends every setting");
         Ok::<_, laravel::Error>(())
     })
     .await
@@ -433,7 +438,7 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
 
 /// `search:index` sets up the configured OpenAI embedder as `laravel`, with the text fields in
 /// field order as its template. Meilisearch masks the API key in its settings, so the key isn't
-/// compared, and a second run with the same source, model, and template sends no settings,
+/// compared, and a second run with the same source, model, and template sends no embedder,
 /// because a changed embedder embeds every document again.
 #[tokio::test]
 async fn meilisearch_sets_up_its_own_embedder_once() {
@@ -483,20 +488,21 @@ async fn meilisearch_sets_up_its_own_embedder_once() {
                             "documentTemplateMaxBytes": 400,
                             "dimensions": 1536,
                         } },
-                    })),
+                    }))
+                    .push(json!({ "taskUid": 2 })),
             )
             .with("meili.test/tasks/2", json!({ "uid": 2, "status": "succeeded" }))
             .prevent_stray_requests();
 
-        // The first run changes the settings, and the second finds them up to date.
+        // Each run sends the settings.
         app.command("search:index Article")
             .await
             .assert_successful()
-            .assert_error_output_contains("Index `articles` updated.");
+            .assert_error_output_contains("Index `articles` synced.");
         app.command("search:index Article")
             .await
             .assert_successful()
-            .assert_error_output_contains("Index `articles` is up to date.");
+            .assert_error_output_contains("Index `articles` synced.");
         Article::search("pasta").semantic().get().await?;
 
         let sent = http.sent();
@@ -510,11 +516,16 @@ async fn meilisearch_sets_up_its_own_embedder_once() {
                 "GET /tasks/2",
                 "GET /indexes/articles",
                 "GET /indexes/articles/settings",
+                "PATCH /indexes/articles/settings",
+                "GET /tasks/2",
                 "POST /indexes/articles/search",
             ]
         );
         assert_eq!(sent[2].json::<Value>()?["embedders"], json!({ "laravel": embedder }));
-        let search = sent[6].json::<Value>()?;
+        let second = sent[6].json::<Value>()?;
+        assert_eq!(second["embedders"], Value::Null, "the embedder is set up, so it isn't sent");
+        assert_eq!(second["searchableAttributes"], json!(["title", "body"]));
+        let search = sent[8].json::<Value>()?;
         assert_eq!(search["hybrid"], json!({ "embedder": "laravel", "semanticRatio": 1.0 }));
         assert_eq!(search["vector"], Value::Null, "Meilisearch embeds the terms");
         Ok::<_, laravel::Error>(())
@@ -859,59 +870,41 @@ async fn turbopuffer_ranks_by_weighted_bm25_and_orders_only_a_search_without_ter
     .unwrap();
 }
 
-/// `search:index` says whether it created an index, changed it, or found it up to date. It
-/// changes an existing index in place, and a change the engine refuses fails with the commands
-/// that build the index again.
+/// `search:index` adds the fields a Typesense collection is missing and leaves the others, sends
+/// Turbopuffer's schema through a write, and sends Meilisearch every setting.
 #[tokio::test]
-async fn search_index_changes_an_index_in_place_or_says_how_to_rebuild_it() {
+async fn search_index_creates_missing_indexes_and_sends_the_settings() {
     let directory = crate::support::TempDir::new("search-index-typesense");
     let typesense = app(&directory, typesense()).await;
     typesense
         .scope(async || {
-            // `rank` lost its `sort`, and `legacy` is a field no mark names any more.
+            // `rank` lost its `sort`, `published` is missing, and `legacy` is a field no mark
+            // names any more.
             let fields = json!([
                 { "name": "title", "type": "string", "facet": false, "optional": false, "sort": false },
                 { "name": "body", "type": "string", "facet": false, "optional": false, "sort": false },
-                { "name": "published", "type": "bool", "facet": true, "optional": false, "sort": false },
                 { "name": "rank", "type": "int64", "facet": true, "optional": false, "sort": false },
                 { "name": "legacy", "type": "string", "facet": false, "optional": true, "sort": false },
             ]);
-            // `rank` held text, which Typesense can't turn into numbers.
-            let mut retyped = fields.clone();
-            retyped[3]["type"] = json!("string");
             let http = client::fake()
                 .with(
                     "typesense.test:8108/collections/articles",
                     client::sequence()
                         .push(json!({ "name": "articles", "fields": fields }))
-                        .push(json!({}))
-                        .push(json!({ "name": "articles", "fields": retyped }))
-                        .push(client::response().status(400).json(json!({
-                            "message": "Existing data for field `rank` cannot be coerced into an int64."
-                        }))),
+                        .push(json!({})),
                 )
                 .prevent_stray_requests();
             typesense
                 .command("search:index Article")
                 .await
                 .assert_successful()
-                .assert_error_output_contains("Index `articles` updated.");
+                .assert_error_output_contains("Index `articles` synced.");
             assert_eq!(
                 http.sent()[1].json::<Value>()?,
                 json!({ "fields": [
-                    { "name": "rank", "drop": true },
-                    { "name": "rank", "type": "int64", "facet": true, "optional": false, "sort": true },
-                    { "name": "legacy", "drop": true },
+                    { "name": "published", "type": "bool", "facet": true, "optional": false, "sort": false },
                 ] })
             );
-            typesense
-                .command("search:index Article")
-                .await
-                .assert_failed()
-                .assert_error_output_contains(
-                    "Typesense can't change index `articles` in place: the type of `rank` changes from `string` to \
-                     `int64`; run `search:delete-index articles`, then `search:index` and `search:import Article`",
-                );
             Ok::<_, laravel::Error>(())
         })
         .await
@@ -921,49 +914,27 @@ async fn search_index_changes_an_index_in_place_or_says_how_to_rebuild_it() {
     let turbopuffer = app(&directory, turbopuffer()).await;
     turbopuffer
         .scope(async || {
-            let text = json!({ "type": "string", "filterable": false, "full_text_search": { "k1": 1.2 } });
-            let current = json!({ "schema": {
-                "id": { "type": "uint" },
-                "title": text,
-                "body": text,
-                "published": { "type": "bool", "filterable": true },
-                "rank": { "type": "int", "filterable": true },
-            } });
-            let mut stale = current.clone();
-            stale["schema"]["rank"] = json!({ "type": "string", "filterable": true });
             let http = client::fake()
                 .with(
-                    "gcp-us-central1.turbopuffer.com/v1/namespaces/articles/metadata",
-                    client::sequence().push(current).push(stale),
-                )
-                .with(
                     "gcp-us-central1.turbopuffer.com/v2/namespaces/articles",
-                    client::response().status(400).json(json!({
-                        "status": "error",
-                        "error": "invalid schema update for attribute 'rank': cannot change attribute type from string to int",
-                    })),
+                    json!({ "status": "OK" }),
                 )
                 .prevent_stray_requests();
             turbopuffer
                 .command("search:index Article")
                 .await
                 .assert_successful()
-                .assert_error_output_contains("Index `articles` is up to date.");
-            assert_eq!(http.sent().len(), 1, "an index that's up to date gets no write");
-            turbopuffer
-                .command("search:index Article")
-                .await
-                .assert_failed()
-                .assert_error_output_contains(
-                    "Turbopuffer can't change index `articles` in place: invalid schema update for attribute 'rank': \
-                     cannot change attribute type from string to int; run `search:delete-index articles`",
-                );
+                .assert_error_output_contains("Index `articles` synced.");
+            let sent = http.sent();
+            assert_eq!(sent.len(), 1);
+            let write = sent[0].json::<Value>()?;
+            assert_eq!(write["create_namespace"], json!(true));
+            assert_eq!(write["schema"]["rank"], json!("int"));
             Ok::<_, laravel::Error>(())
         })
         .await
         .unwrap();
 
-    // Laravel owns the `laravel` embedder, so it goes once `MEILISEARCH_EMBEDDING_SOURCE` does.
     let directory = crate::support::TempDir::new("search-index-meilisearch");
     let meilisearch = app(&directory, meilisearch()).await;
     meilisearch
@@ -988,10 +959,16 @@ async fn search_index_changes_an_index_in_place_or_says_how_to_rebuild_it() {
                 .command("search:index Article")
                 .await
                 .assert_successful()
-                .assert_error_output_contains("Index `articles` updated.");
+                .assert_error_output_contains("Index `articles` synced.");
             assert_eq!(
                 http.sent()[2].json::<Value>()?,
-                json!({ "embedders": { "laravel": null } })
+                json!({
+                    "searchableAttributes": ["title", "body"],
+                    "filterableAttributes": ["id", "published", "rank"],
+                    "sortableAttributes": ["id", "rank"],
+                    "rankingRules": ["sort", "words"],
+                    "embedders": { "laravel": null },
+                })
             );
             Ok::<_, laravel::Error>(())
         })
@@ -1852,14 +1829,14 @@ async fn the_discard_engine_keeps_and_finds_nothing() {
     app.command("search:index Article")
         .await
         .assert_successful()
-        .assert_error_output_contains("The `discard` engine keeps no indexes, so there's no index to create.");
+        .assert_error_output_contains("The `discard` engine keeps no indexes, so there's nothing to do.");
 }
 
 mod custom {
     use std::sync::{Arc, Mutex};
 
     use laravel::foundation::StartupError;
-    use laravel::search::{Document, Engine, Hits, Index, Search, SyncedIndex};
+    use laravel::search::{Document, Engine, Hits, Index, Search};
 
     use super::*;
 
@@ -1901,9 +1878,9 @@ mod custom {
             Ok(())
         }
 
-        async fn sync_index(&self, index: &Index) -> laravel::Result<SyncedIndex> {
+        async fn sync_index(&self, index: &Index) -> laravel::Result<()> {
             self.written.lock().unwrap().push(format!("index {}", index.name));
-            Ok(SyncedIndex::UpToDate)
+            Ok(())
         }
 
         async fn delete_index(&self, name: &str) -> laravel::Result<()> {
@@ -2012,7 +1989,7 @@ mod custom {
             app.command(&format!("search:index {name}"))
                 .await
                 .assert_successful()
-                .assert_error_output_contains("Index `demo_articles` is up to date.");
+                .assert_error_output_contains("Index `demo_articles` synced.");
             app.command(&format!("search:import {name}"))
                 .await
                 .assert_successful()
@@ -2553,7 +2530,7 @@ mod live {
             app.command("search:index Article")
                 .await
                 .assert_successful()
-                .assert_error_output_contains("is up to date.");
+                .assert_error_output_contains("synced.");
         })
         .await;
     }

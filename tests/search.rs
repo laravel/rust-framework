@@ -8,7 +8,7 @@ use laravel::db::{self, Builder, Driver};
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::{Json, Request};
 use laravel::model::{self, BelongsTo, Fill, create, model, update};
-use laravel::search::{self, Document, Engine, Hits, Index, Search, Searchable, SyncedIndex};
+use laravel::search::{self, Document, Engine, Hits, Index, Search, Searchable};
 use laravel::testing::prelude::*;
 use serde_json::Value;
 
@@ -128,8 +128,8 @@ impl Engine for Memory {
         Ok(())
     }
 
-    async fn sync_index(&self, _index: &Index) -> laravel::Result<SyncedIndex> {
-        Ok(SyncedIndex::UpToDate)
+    async fn sync_index(&self, _index: &Index) -> laravel::Result<()> {
+        Ok(())
     }
 
     async fn delete_index(&self, name: &str) -> laravel::Result<()> {
@@ -655,7 +655,7 @@ async fn the_database_engine_has_no_index_to_import() {
     app.command("search:index")
         .await
         .assert_successful()
-        .assert_error_output_contains("The `database` engine keeps no indexes, so there's no index to create.");
+        .assert_error_output_contains("The `database` engine keeps no indexes, so there's nothing to do.");
     // `search:index` still fails for a model that doesn't exist.
     app.command("search:index Nope")
         .await

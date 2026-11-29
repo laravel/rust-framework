@@ -134,13 +134,13 @@ TURBOPUFFER_REGION=gcp-us-central1
 <a name="creating-indexes"></a>
 ### Creating indexes
 
-Meilisearch, Typesense, and Turbopuffer each require an index per searchable model with settings that declare which fields to search, filter, and sort. Laravel derives those settings from your [field marks](#marking-fields). Run `search:index` after deploying, or whenever you change a model's marks, to create missing indexes and bring their settings up to date:
+Meilisearch, Typesense, and Turbopuffer each require an index per searchable model with settings that declare which fields to search, filter, and sort. Laravel derives those settings from your [field marks](#marking-fields). Run `search:index` after deploying, or whenever you change a model's marks, to create missing indexes and send the settings your marks derive:
 
 ```shell
 laravel search:index
 ```
 
-The command prints ``Index `posts` created.`` for a new index, ``Index `posts` updated.`` when it changed an index's settings, and ``Index `posts` is up to date.`` when an index already matches your marks. It waits until the engine finishes applying the new settings, so searches that run right after a deploy use them. Running the command again changes nothing, so you may run it on every deploy before `search:import`.
+The command prints ``Index `posts` synced.`` for each index. It creates each missing index, then sends the settings your marks derive. On Meilisearch, it sends every setting and waits until Meilisearch applies them, so searches that run right after a deploy use them. On Typesense, it adds the fields your marks added, and on Turbopuffer, it sends the namespace's schema. Neither Typesense nor Turbopuffer can change the type of a field an index already has, so after you change a marked field's Rust type, run `search:delete-index`, then `search:index` and `search:import` to rebuild the index. Running `search:index` again leaves your indexes as they are, so you may run it on every deploy before `search:import`.
 
 To create or update a single model's index, pass its struct name or its index name:
 
@@ -148,15 +148,9 @@ To create or update a single model's index, pass its struct name or its index na
 laravel search:index Post
 ```
 
-You may pass the index name with or without `SEARCH_PREFIX`. With a prefix of `staging_`, both `laravel search:index staging_posts` and `laravel search:index posts` match `Post`. Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` and `discard` engines, which keep no indexes, `search:index` reports that there's no index to create, and `search:delete-index` that there's nothing to do.
+You may pass the index name with or without `SEARCH_PREFIX`. With a prefix of `staging_`, both `laravel search:index staging_posts` and `laravel search:index posts` match `Post`. Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` and `discard` engines, which keep no indexes, `search:index` and `search:delete-index` report that there's nothing to do.
 
 A search of an index that doesn't exist finds nothing rather than failing, and its `raw` is `null`, so a page keeps working before its first import. If searches on a new server find nothing at all, check that its `SEARCH_PREFIX` matches the prefix you created the indexes with.
-
-Some changes can't be made to an index that already holds documents. For example, Typesense refuses to turn a text field into a number when you change a field's type. When the engine refuses a change, `search:index` fails with the engine's reason and the commands that rebuild the index:
-
-```text
-Typesense can't change index `posts` in place: the type of `rank` changes from `string` to `int64`; run `search:delete-index posts`, then `search:index` and `search:import Post`
-```
 
 To delete an index along with all of its documents and settings, such as after renaming an index with `searchable(index = "..")`, run `search:delete-index` with the model's name or the index's name. `SEARCH_PREFIX` is added automatically unless the name already starts with it:
 
@@ -948,7 +942,7 @@ For a model that [declares its embeddings](#embedding-your-models), `search:impo
 If you want to use a search service that Laravel doesn't ship with, such as Algolia, implement `search::Engine` for your own type. An engine stores the documents Laravel sends and answers searches with the keys of matching rows. Laravel validates filters and orders against your marks before calling the engine, then loads the models for the returned keys:
 
 ```rust
-use laravel::search::{Document, Engine, Hits, Index, Search, SyncedIndex};
+use laravel::search::{Document, Engine, Hits, Index, Search};
 use serde_json::Value;
 
 pub struct Algolia {
@@ -976,8 +970,8 @@ impl Engine for Algolia {
         todo!()
     }
 
-    async fn sync_index(&self, index: &Index) -> laravel::Result<SyncedIndex> {
-        // Create the index or update its settings, and say which you did...
+    async fn sync_index(&self, index: &Index) -> laravel::Result<()> {
+        // Create the index when it's missing, and send its settings...
         todo!()
     }
 

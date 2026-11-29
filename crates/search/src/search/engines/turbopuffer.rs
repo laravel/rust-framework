@@ -10,7 +10,7 @@ use super::{found, meaning, merge, missing, needs_embeddings, segment, successfu
 use crate::Result;
 use crate::http::client::{self, Error as HttpError, PendingRequest, Response};
 use crate::search::config::TurbopufferEngine as Settings;
-use crate::search::engine::{Engine, Hits, Search, SyncedIndex};
+use crate::search::engine::{Engine, Hits, Search};
 use crate::search::filter::{Filter, Operator};
 use crate::search::index::{Document, EMBEDDING_COLUMN, Field, Index, Kind};
 
@@ -248,35 +248,12 @@ impl Engine for Turbopuffer {
         self.delete_index(&index.name).await
     }
 
-    async fn sync_index(&self, index: &Index) -> Result<SyncedIndex> {
-        let metadata = format!(
-            "{}/v1/namespaces/{}/metadata",
-            self.settings.url().trim_end_matches('/'),
-            segment(&index.name)
-        );
-        let synced = match found(self.request(client::get(metadata)).send().await)? {
-            Some(metadata) => {
-                let current: Json = metadata.json()?;
-                let wanted = self.schema(index);
-                let same = wanted
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .all(|(name, attribute)| same_attribute(attribute, &current["schema"][name]));
-                if same {
-                    return Ok(SyncedIndex::UpToDate);
-                }
-                SyncedIndex::Updated
-            }
-            None => SyncedIndex::Created,
-        };
+    /// Send the marks' schema through a write, which creates the namespace when it's missing.
+    /// Turbopuffer adds attributes and changes their indexes in place, and refuses another type.
+    async fn sync_index(&self, index: &Index) -> Result<()> {
         let mut body = Map::new();
         body.insert("create_namespace".into(), json!(true));
-        // Turbopuffer adds attributes and changes their indexes in place, and refuses another
-        // type or embedding model...
-        super::changed("Turbopuffer", index, self.send(index, body).await?, None)?;
-
-        Ok(synced)
+        self.write(index, body).await
     }
 
     async fn delete_index(&self, name: &str) -> Result<()> {
@@ -448,24 +425,6 @@ fn schema(index: &Index) -> Json {
     }
 
     Json::Object(schema)
-}
-
-/// Whether the namespace's `current` attribute, as its metadata describes it, already is
-/// `wanted`, as the schema sends it: `"int"`, or an object such as
-/// `{ "type": "string", "full_text_search": true }`. The metadata spells out each index's
-/// settings, so only whether it has one is compared.
-fn same_attribute(wanted: &Json, current: &Json) -> bool {
-    let Json::Object(wanted) = wanted else {
-        return current["type"] == *wanted;
-    };
-    wanted.iter().all(|(setting, value)| match setting.as_str() {
-        "full_text_search" | "ann" => match value {
-            Json::Object(settings) => settings.iter().all(|(name, value)| current[setting][name] == *value),
-            value => current[setting].is_object() == (*value == Json::Bool(true)),
-        },
-        "embed" => current["embed"]["model"] == *value,
-        _ => current[setting] == *value,
-    })
 }
 
 /// Turbopuffer names a namespace with up to 128 letters, digits, `_`, `.`, and `-`.

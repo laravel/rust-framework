@@ -11,7 +11,7 @@ mod semantic;
 mod sync;
 
 pub use self::commands::register as register_commands;
-pub use self::engine::{Drivers, Engine, EngineDefinition, Engines, Hits, Ranking, Search, SyncedIndex, engines};
+pub use self::engine::{Drivers, Engine, EngineDefinition, Engines, Hits, Ranking, Search, engines};
 pub use self::filter::{Filter, Operator, Sort};
 #[doc(hidden)]
 pub use self::index::{

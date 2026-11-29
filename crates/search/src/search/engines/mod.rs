@@ -12,7 +12,7 @@ use serde_json::Value as Json;
 pub(crate) use self::meilisearch::Meilisearch;
 pub(crate) use self::turbopuffer::Turbopuffer;
 pub(crate) use self::typesense::Typesense;
-use super::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
+use super::engine::{Engine, Hits, Ranking, Search};
 use super::index::{Document, Field, Index};
 use crate::Result;
 use crate::db::Vector;
@@ -41,8 +41,8 @@ impl Engine for Discard {
         Ok(())
     }
 
-    async fn sync_index(&self, _index: &Index) -> Result<SyncedIndex> {
-        Ok(SyncedIndex::UpToDate)
+    async fn sync_index(&self, _index: &Index) -> Result<()> {
+        Ok(())
     }
 
     async fn delete_index(&self, _name: &str) -> Result<()> {
@@ -118,39 +118,6 @@ fn found(response: Result<Response, HttpError>) -> Result<Option<Response>> {
         Ok(response) => Ok(Some(response.ensure_successful()?)),
         Err(error) => Err(error.into()),
     }
-}
-
-/// The response to a change of `index`'s settings, failing for a status outside `2xx`. When the
-/// engine refuses the change with a `4xx`, the error gives `reason`, or the engine's own reason
-/// without one, and the commands that build the index again.
-fn changed(
-    engine: &str,
-    index: &Index,
-    response: Result<Response, HttpError>,
-    reason: Option<String>,
-) -> Result<Response> {
-    let response = response?;
-    if !response.status().is_client_error() {
-        return Ok(response.ensure_successful()?);
-    }
-    let body: Json = response.json().unwrap_or_default();
-    let reason = reason.unwrap_or_else(|| match [&body["message"], &body["error"]] {
-        [Json::String(reason), _] | [_, Json::String(reason)] => reason.clone(),
-        _ => response.text().into_owned(),
-    });
-
-    // The reason ends the clause, so its own final period goes...
-    Err(rebuild(engine, index, reason.trim_end().trim_end_matches('.')))
-}
-
-/// The error of a change to `index`'s settings that `engine` can't make in place, for `reason`.
-fn rebuild(engine: &str, index: &Index, reason: &str) -> crate::Error {
-    crate::error::fail(format!(
-        "{engine} can't change index `{name}` in place: {reason}; run `search:delete-index {name}`, then \
-         `search:index` and `search:import {model}`",
-        name = index.name,
-        model = index.model,
-    ))
 }
 
 /// The response, failing for a status outside `2xx`.

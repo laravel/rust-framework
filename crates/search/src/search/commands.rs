@@ -1,7 +1,7 @@
 //! The `search:import`, `search:flush`, `search:index`, and `search:delete-index` commands.
 
 use super::config::Search as Settings;
-use super::engine::{self, SyncedIndex};
+use super::engine;
 use super::sync::{__Registration, Imported};
 use crate::Result;
 use crate::console::{Commands, Console, clap};
@@ -79,8 +79,8 @@ impl Flush {
 
 /// Create each searchable model's index and update its settings.
 ///
-/// Creates an index that's missing, and brings each index's settings up to date with the model's
-/// `#[search]` marks. Run it on every deploy.
+/// Creates an index that's missing, and sends the settings the model's `#[search]` marks derive.
+/// Run it on every deploy.
 #[derive(clap::Parser)]
 #[command(name = "search:index")]
 struct SyncIndex {
@@ -98,9 +98,7 @@ impl SyncIndex {
             None => __Registration::all().collect(),
         };
         if let Some(engine) = indexless().await? {
-            console.info(format!(
-                "The `{engine}` engine keeps no indexes, so there's no index to create."
-            ));
+            console.info(no_indexes(engine));
             return Ok(());
         }
         let Some(engine) = engine::current().await? else {
@@ -111,11 +109,8 @@ impl SyncIndex {
         }
         for registration in registrations {
             let index = registration.index_of();
-            match engine.sync_index(&index).await? {
-                SyncedIndex::Created => console.success(format!("Index `{}` created.", index.name)),
-                SyncedIndex::Updated => console.success(format!("Index `{}` updated.", index.name)),
-                SyncedIndex::UpToDate => console.success(format!("Index `{}` is up to date.", index.name)),
-            }
+            engine.sync_index(&index).await?;
+            console.success(format!("Index `{}` synced.", index.name));
         }
 
         Ok(())

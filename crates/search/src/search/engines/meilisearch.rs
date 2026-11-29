@@ -7,7 +7,7 @@ use super::{found, meaning, merge, missing, needs_embeddings, segment as encode,
 use crate::Result;
 use crate::http::client::{self, PendingRequest};
 use crate::search::config::{MeilisearchEmbedder, MeilisearchEngine as Settings};
-use crate::search::engine::{Engine, Hits, Search, SyncedIndex};
+use crate::search::engine::{Engine, Hits, Search};
 use crate::search::filter::{Filter, Operator};
 use crate::search::index::{Document, EMBEDDING_COLUMN, Field, Index};
 
@@ -131,27 +131,24 @@ impl Engine for Meilisearch {
         Ok(())
     }
 
-    async fn sync_index(&self, index: &Index) -> Result<SyncedIndex> {
+    /// Create the index when it's missing, and send the settings the marks derive, as Scout does.
+    /// `sort` moves ahead of the index's other ranking rules, so `order_by` decides the order and
+    /// relevance only breaks ties. An embedder goes only when it differs from the index's, so
+    /// changing only its API key doesn't embed the documents again. The command waits for each
+    /// task, so searches after a deploy see the new settings.
+    async fn sync_index(&self, index: &Index) -> Result<()> {
         let existing = client::get(self.index_url(&index.name, ""));
-        let synced = if found(self.request(existing).send().await)?.is_none() {
+        if found(self.request(existing).send().await)?.is_none() {
             let create = client::post(self.url("/indexes")).json(json!({ "uid": index.name, "primaryKey": index.key }));
             let task: Json = successful(self.request(create).send().await)?.json()?;
             // The index exists once Meilisearch runs the task that creates it, and the settings
             // below are the new index's...
             self.finished(&task["taskUid"], &format!("create index `{}`", index.name))
                 .await?;
-            Some(SyncedIndex::Created)
-        } else {
-            None
-        };
+        }
         let current = client::get(self.index_url(&index.name, "/settings"));
-        let current: Json = match found(self.request(current).send().await)? {
-            Some(response) => response.json()?,
-            None => Json::Null,
-        };
+        let current: Json = successful(self.request(current).send().await)?.json()?;
 
-        // `sort` comes first, so `order_by` decides the order and relevance only breaks ties. The
-        // other rules stay as the server has them, including custom ones.
         let rules: Vec<Json> = match current["rankingRules"].as_array() {
             Some(rules) => rules.clone(),
             None => DEFAULT_RULES.iter().map(|rule| json!(rule)).collect(),
@@ -167,20 +164,17 @@ impl Engine for Meilisearch {
                 embedders[LARAVEL_EMBEDDER] = Json::Null;
             }
         }
-
-        // Each settings update is a task that reindexes, so only the settings that differ go. The
-        // command waits for it, so searches after a deploy see the new settings, and a setting
-        // Meilisearch rejects fails the command.
-        wanted.retain(|name, value| !same(name, value, &current[name]));
-        if wanted.is_empty() {
-            return Ok(synced.unwrap_or(SyncedIndex::UpToDate));
+        if let Some(Json::Object(embedders)) = wanted.get_mut("embedders") {
+            embedders.retain(|name, embedder| !same_embedder(embedder, &current["embedders"][name]));
+            if embedders.is_empty() {
+                wanted.remove("embedders");
+            }
         }
-        let request = client::patch(self.index_url(&index.name, "/settings")).json(wanted);
-        let task: Json = super::changed("Meilisearch", index, self.request(request).send().await, None)?.json()?;
-        let what = format!("update the settings of index `{}`", index.name);
-        self.finished(&task["taskUid"], &what).await?;
 
-        Ok(synced.unwrap_or(SyncedIndex::Updated))
+        let request = client::patch(self.index_url(&index.name, "/settings")).json(wanted);
+        let task: Json = successful(self.request(request).send().await)?.json()?;
+        let what = format!("update the settings of index `{}`", index.name);
+        self.finished(&task["taskUid"], &what).await
     }
 
     async fn delete_index(&self, name: &str) -> Result<()> {
@@ -314,35 +308,15 @@ fn settings(index: &Index, embedder: Option<&MeilisearchEmbedder>) -> Map<String
     settings
 }
 
-/// Whether the index's `current` setting `name` already is `wanted`. Meilisearch returns the
-/// attributes to filter and sort by as sets in its own order, and an embedder with the defaults
-/// of the fields Laravel leaves out and its `apiKey` masked, so the key isn't compared: changing
-/// only the key doesn't re-embed the index.
-fn same(name: &str, wanted: &Json, current: &Json) -> bool {
-    match name {
-        "filterableAttributes" | "sortableAttributes" => {
-            let set = |value: &Json| {
-                value.as_array().map(|names| {
-                    names
-                        .iter()
-                        .map(Json::to_string)
-                        .collect::<std::collections::BTreeSet<_>>()
-                })
-            };
-            set(current).is_some() && set(wanted) == set(current)
-        }
-        "embedders" => wanted.as_object().is_some_and(|embedders| {
-            embedders.iter().all(|(embedder, fields)| {
-                // A removed embedder is `null`, which differs from any embedder...
-                fields.as_object().is_some_and(|fields| {
-                    fields
-                        .iter()
-                        .all(|(field, value)| field == "apiKey" || current[embedder][field] == *value)
-                })
-            })
-        }),
-        _ => wanted == current,
-    }
+/// Whether the index's `current` embedder already is `wanted`. Meilisearch answers with the
+/// defaults of the fields Laravel leaves out and its `apiKey` masked, so only the fields Laravel
+/// sends are compared, without the key. A removed embedder is `null`, which differs from any.
+fn same_embedder(wanted: &Json, current: &Json) -> bool {
+    wanted.as_object().is_some_and(|fields| {
+        fields
+            .iter()
+            .all(|(field, value)| field == "apiKey" || current[field] == *value)
+    })
 }
 
 /// The filters as a Meilisearch filter expression, such as `published = true AND rank > 2`.
