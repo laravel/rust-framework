@@ -8,10 +8,8 @@ use bytes::Bytes;
 use http::Method;
 use http::header::{self, HeaderValue};
 use jiff::ZonedDateTimeArithmetic;
-use tracing::Instrument;
 
 use super::body::Outgoing;
-use super::error::redact;
 use super::request::SentBody;
 use super::sending::Prepared;
 use super::stream::StreamedResponse;
@@ -274,62 +272,9 @@ impl Client {
         streaming: bool,
     ) -> Result<StreamedResponse, Error> {
         let pending = self.before_sending.iter().fold(pending, |pending, hook| hook(pending));
-        #[cfg_attr(
-            not(feature = "opentelemetry"),
-            expect(unused_mut, reason = "only propagating traces changes it")
-        )]
-        let mut request = self.prepare(pending, &context.config().app.base_path, streaming)?;
-        let (method, url) = (&request.head.method, &request.head.url);
-        let otel_method = crate::foundation::telemetry::http_method(method.as_str());
-        let span = tracing::info_span!(
-            target: "laravel::http::client",
-            "http_client",
-            method = %method,
-            url = %redact(url),
-            status = tracing::field::Empty,
-            otel.name = otel_method.name,
-            otel.kind = "client",
-            otel.status_code = tracing::field::Empty,
-            http.request.method = otel_method.attribute,
-            http.request.method_original = otel_method.original,
-            http.response.status_code = tracing::field::Empty,
-            http.request.resend_count = tracing::field::Empty,
-            url.full = %redact(url),
-            server.address = url.host_str(),
-            server.port = url.port_or_known_default().map(i64::from),
-        );
-        #[cfg(feature = "opentelemetry")]
-        crate::foundation::telemetry::propagate(&span, &mut request.head.headers);
+        let request = self.prepare(pending, &context.config().app.base_path, streaming)?;
 
-        let mut outcome = request
-            .send(self, context.part::<crate::http::client::Fakes>())
-            .instrument(span.clone())
-            .await;
-        // Record the final attempt's status once so an earlier retried status isn't left stale
-        // when the final attempt fails without a response.
-        match &mut outcome {
-            Err(error) => {
-                if let Some(response) = error.response() {
-                    let status = response.status().as_u16();
-                    span.record("status", status);
-                    span.record("http.response.status_code", i64::from(status));
-                }
-                crate::foundation::telemetry::fail(&span, error);
-            }
-            Ok(response) => {
-                let status = response.status().as_u16();
-                span.record("status", status);
-                span.record("http.response.status_code", i64::from(status));
-                if response.failed() {
-                    span.record("otel.status_code", "error");
-                }
-                if streaming {
-                    response.attach_span(span);
-                }
-            }
-        }
-
-        outcome
+        request.send(self, context.part::<crate::http::client::Fakes>()).await
     }
 
     fn prepare(&self, pending: PendingRequest, base_path: &Path, streaming: bool) -> Result<Prepared, Error> {

@@ -91,7 +91,7 @@ impl Worker {
         async {
             let (outcome, context) = run.attempt().await;
             let error = match &outcome {
-                Outcome::Failed { error, .. } | Outcome::Settled(error) => Some(error.to_string()),
+                Outcome::Failed { error, .. } | Outcome::Settled(error) => Some(error.clone()),
                 _ => None,
             };
             let outcome = run.settle(outcome, context.as_ref()).await;
@@ -100,9 +100,10 @@ impl Worker {
                 (Ok(JobOutcome::Failed | JobOutcome::Retrying), Some(error)) => {
                     crate::foundation::telemetry::fail(&tracing::Span::current(), error);
                 }
-                (Ok(JobOutcome::Failed | JobOutcome::Retrying), None) => {
-                    tracing::Span::current().record("otel.status_code", "error");
-                }
+                (Ok(JobOutcome::Failed | JobOutcome::Retrying), None) => crate::foundation::telemetry::fail(
+                    &tracing::Span::current(),
+                    &crate::foundation::telemetry::Summary::new("_OTHER", "the job failed"),
+                ),
                 _ => {}
             }
             let outcome = outcome?;
@@ -124,7 +125,7 @@ impl Worker {
                 name: payload.display_name.clone().unwrap_or_else(|| payload.job.clone()),
                 outcome,
                 duration,
-                error,
+                error: error.map(|error| error.to_string()),
             })
         }
         .instrument(span)
@@ -407,9 +408,10 @@ async fn heartbeat(job: Reserved) {
                 );
                 return;
             }
-            Err(error) => {
-                tracing::warn!(target: "laravel::queue", %error, "The job's reservation couldn't be renewed")
-            }
+            Err(error) => crate::foundation::telemetry::logging(
+                &error,
+                || tracing::warn!(target: "laravel::queue", %error, "The job's reservation couldn't be renewed"),
+            ),
         }
     }
 }
@@ -532,7 +534,10 @@ impl Errors {
 }
 
 fn cache_failed(error: &Error) {
-    tracing::warn!(target: "laravel::queue", %error, "A job's errors couldn't be counted in the cache");
+    crate::foundation::telemetry::logging(
+        error,
+        || tracing::warn!(target: "laravel::queue", %error, "A job's errors couldn't be counted in the cache"),
+    );
 }
 
 fn backoff(delays: &[crate::time::ExactDuration], attempt: u32) -> Duration {

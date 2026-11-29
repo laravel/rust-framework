@@ -15,6 +15,7 @@ pub mod migrations;
 mod neutral;
 mod pools;
 mod query;
+mod sanitize;
 pub(crate) use laravel_core::db::routing;
 pub mod schema;
 #[doc(hidden)]

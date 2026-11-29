@@ -935,6 +935,7 @@ fn is_telemetry_field(name: &str) -> bool {
             | "server.port"
             | "process.exit.code"
             | "messaging.system"
+            | "messaging.operation.name"
             | "messaging.operation.type"
             | "messaging.destination.name"
             | "messaging.message.id"

@@ -12,6 +12,7 @@ use tracing_subscriber::filter::{FilterExt, filter_fn};
 
 use super::logging::{BoxedLayer, LoggingError};
 use crate::config::{self, Config};
+use crate::foundation::telemetry;
 
 /// The provider for the exporter that the `OTEL_*` variables configure, if they
 /// set an endpoint. Transport variables that the framework doesn't model itself,
@@ -87,11 +88,14 @@ fn sampler(sampler: config::opentelemetry::Sampler) -> Sampler {
 
 pub(super) fn layer(provider: &SdkTracerProvider, config: &Config) -> BoxedLayer {
     let spans = filter_fn(|metadata| metadata.is_span() && *metadata.level() <= Level::DEBUG);
-    let events = config
-        .logging
-        .level
-        .filter()
-        .and(filter_fn(|metadata| metadata.is_event()));
+    let events = config.logging.level.filter().and(filter_fn(|metadata| {
+        metadata.is_event() && exports_as_written(metadata)
+    }));
+    let framework_events = config.logging.level.filter().and(filter_fn(|metadata| {
+        metadata.is_event() && is_framework(metadata.target())
+    }));
+    // A filtered layer looks up only the spans its filter enables, so this one enables them too...
+    let framework_spans = filter_fn(|metadata| metadata.is_span() && *metadata.level() <= Level::DEBUG);
     // The SDK logs its own failures with `tracing`, so exporting those would loop...
     let not_the_sdk = filter_fn(|metadata| !metadata.target().starts_with("opentelemetry"));
 
@@ -100,7 +104,169 @@ pub(super) fn layer(provider: &SdkTracerProvider, config: &Config) -> BoxedLayer
         .with_threads(false)
         .with_tracked_inactivity(false)
         .with_filter(spans.or(events).and(not_the_sdk))
+        .and_then(FrameworkEvents.with_filter(framework_spans.or(framework_events)))
         .boxed()
+}
+
+/// Whether a log line inside a span goes to OpenTelemetry's layer as it is: the application's own
+/// lines and other libraries' lines do, as their authors wrote them, but SQLx's statement lines
+/// quote the SQL with its literals, and [`FrameworkEvents`] exports Laravel's own lines.
+fn exports_as_written(metadata: &tracing::Metadata<'_>) -> bool {
+    let target = metadata.target();
+
+    !is_framework(target) && target != "sqlx" && !target.starts_with("sqlx::")
+}
+
+fn is_framework(target: &str) -> bool {
+    target == "laravel" || target.starts_with("laravel::")
+}
+
+/// The only fields a framework log line exports as a span event, shared with Laravel for Go.
+const EXPORTED_FIELDS: [&str; 34] = [
+    "action",
+    "asset",
+    "attachments",
+    "attempt",
+    "batch",
+    "callback",
+    "channel",
+    "channels",
+    "dialect",
+    "duration_ms",
+    "error",
+    "event",
+    "exit_code",
+    "id",
+    "job",
+    "key",
+    "location",
+    "mailable",
+    "mailer",
+    "method",
+    "path",
+    "program",
+    "queue",
+    "reason",
+    "route",
+    "sender",
+    "socket",
+    "socket_id",
+    "spans",
+    "sql",
+    "stack",
+    "status",
+    "step",
+    "store",
+];
+
+/// The fields of the lines whose purpose is to show a message's content, such as the `log`
+/// mailer's preview of an email, which stay in the local log.
+const CONTENT_FIELDS: [&str; 7] = ["to", "from", "cc", "bcc", "subject", "html", "text"];
+
+/// Exports Laravel's own log lines as events of the span they're in, with only the
+/// [`EXPORTED_FIELDS`]. A line about a failure, emitted within [`telemetry::logging`], exports
+/// the failure's summary as its `error` and in place of the failure's text in its message.
+struct FrameworkEvents;
+
+impl<S> Layer<S> for FrameworkEvents
+where
+    S: tracing::Subscriber + for<'lookup> tracing_subscriber::registry::LookupSpan<'lookup>,
+{
+    fn on_event(&self, event: &tracing::Event<'_>, ctx: tracing_subscriber::layer::Context<'_, S>) {
+        use opentelemetry::trace::TraceContextExt as _;
+
+        let metadata = event.metadata();
+        if metadata
+            .fields()
+            .iter()
+            .any(|field| CONTENT_FIELDS.contains(&field.name()))
+        {
+            return;
+        }
+        let Some(span) = ctx.event_span(event) else {
+            return;
+        };
+
+        let logged = telemetry::logged();
+        let mut visitor = EventFields {
+            message: String::new(),
+            attributes: vec![
+                KeyValue::new("level", metadata.level().as_str()),
+                KeyValue::new("target", metadata.target()),
+            ],
+            logged: logged.as_ref(),
+        };
+        event.record(&mut visitor);
+        let mut message = visitor.message;
+        if let Some(logged) = &logged {
+            for text in logged.texts.iter().filter(|text| !text.is_empty()) {
+                message = message.replace(text.as_str(), &logged.summary.description);
+            }
+        }
+        let name = if message.is_empty() {
+            metadata.name().to_owned()
+        } else {
+            message
+        };
+
+        let id = span.id();
+        let attributes = visitor.attributes;
+        let context =
+            tracing::dispatcher::get_default(|dispatch| tracing_opentelemetry::get_otel_context(&id, dispatch));
+        if let Some(context) = context {
+            context.span().add_event(name, attributes);
+        }
+    }
+}
+
+struct EventFields<'a> {
+    message: String,
+    attributes: Vec<KeyValue>,
+    logged: Option<&'a telemetry::Logged>,
+}
+
+impl EventFields<'_> {
+    fn push(&mut self, field: &tracing::field::Field, value: impl Into<opentelemetry::Value>) {
+        if EXPORTED_FIELDS.contains(&field.name()) {
+            self.attributes.push(KeyValue::new(field.name(), value));
+        }
+    }
+}
+
+impl tracing::field::Visit for EventFields<'_> {
+    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+        self.push(field, value);
+    }
+
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        self.push(field, i64::try_from(value).unwrap_or(i64::MAX));
+    }
+
+    fn record_f64(&mut self, field: &tracing::field::Field, value: f64) {
+        self.push(field, value);
+    }
+
+    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        self.push(field, value);
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.record_debug(field, &format_args!("{value}"));
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        match field.name() {
+            "message" => self.message = format!("{value:?}"),
+            // An error's text can quote anything, so only its summary leaves...
+            "error" => {
+                if let Some(logged) = self.logged {
+                    let description = logged.summary.description.clone();
+                    self.push(field, description);
+                }
+            }
+            _ => self.push(field, format!("{value:?}")),
+        }
+    }
 }
 
 pub(super) fn shut_down(provider: &SdkTracerProvider) {

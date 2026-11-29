@@ -3,9 +3,10 @@ use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
 use http::StatusCode;
+use tracing::Instrument as _;
 
 use super::body::Outgoing;
-use super::error::redact;
+use super::error::{full_url, redact};
 use super::fake::{Answer, Fakes, Recording};
 use super::retry::{Retry, RetryWhen, retry_after};
 use super::service::ConfigureTransport;
@@ -37,16 +38,12 @@ impl Prepared {
         let mut attempt = 1;
         loop {
             let limit = self.attempt_timeout(deadline);
-            let (outcome, faked) = self.attempt(client, limit, fakes.active().as_deref()).await;
+            let (outcome, faked) = self.attempt(client, limit, fakes.active().as_deref(), attempt).await;
             let Some(wait) = outcome
                 .as_ref()
                 .err()
                 .and_then(|error| self.retry_wait(error, attempt, deadline))
             else {
-                // Recorded once, since a span exports each recording of a field as another attribute...
-                if attempt > 1 {
-                    tracing::Span::current().record("http.request.resend_count", i64::from(attempt - 1));
-                }
                 return outcome;
             };
 
@@ -102,24 +99,89 @@ impl Prepared {
         fits.then_some(wait)
     }
 
-    /// Send one attempt, and say whether a fake answered it rather than the network.
+    /// Send one attempt in a span of its own, which sends its own `traceparent`, and say whether a
+    /// fake answered it rather than the network.
     async fn attempt(
         &self,
         client: &Client,
         limit: Duration,
         fake: Option<&Recording>,
+        attempt: u32,
+    ) -> (Result<StreamedResponse, Error>, bool) {
+        let (method, url) = (&self.head.method, &self.head.url);
+        let otel_method = crate::foundation::telemetry::http_method(method.as_str());
+        let span = tracing::info_span!(
+            target: "laravel::http::client",
+            "http_client",
+            method = %method,
+            url = %redact(url),
+            status = tracing::field::Empty,
+            otel.name = otel_method.name,
+            otel.kind = "client",
+            otel.status_code = tracing::field::Empty,
+            http.request.method = otel_method.attribute,
+            http.request.method_original = otel_method.original,
+            http.response.status_code = tracing::field::Empty,
+            http.request.resend_count = (attempt > 1).then(|| i64::from(attempt - 1)),
+            url.full = %full_url(url),
+            server.address = url.host_str(),
+            server.port = url.port_or_known_default().map(i64::from),
+        );
+        #[cfg_attr(
+            not(feature = "opentelemetry"),
+            expect(unused_mut, reason = "only propagating traces changes it")
+        )]
+        let mut head = self.head.clone();
+        #[cfg(feature = "opentelemetry")]
+        crate::foundation::telemetry::propagate(&span, &mut head.headers);
+
+        let (mut outcome, faked) = self
+            .send_once(client, &head, limit, fake)
+            .instrument(span.clone())
+            .await;
+        match &mut outcome {
+            Err(error) => {
+                if let Some(response) = error.response() {
+                    let status = response.status().as_u16();
+                    span.record("status", status);
+                    span.record("http.response.status_code", i64::from(status));
+                }
+                crate::foundation::telemetry::fail(&span, &*error);
+            }
+            Ok(response) => {
+                let status = response.status.as_u16();
+                span.record("status", status);
+                span.record("http.response.status_code", i64::from(status));
+                if response.failed() {
+                    crate::foundation::telemetry::fail(&span, &crate::foundation::telemetry::Summary::status(status));
+                }
+                if self.streaming {
+                    response.attach_span(span);
+                }
+            }
+        }
+
+        (outcome, faked)
+    }
+
+    async fn send_once(
+        &self,
+        client: &Client,
+        head: &Request,
+        limit: Duration,
+        fake: Option<&Recording>,
     ) -> (Result<StreamedResponse, Error>, bool) {
         let started = Instant::now();
         let (outcome, faked, sent) = match fake {
-            None => (self.dispatch(client, limit).await, false, None),
+            None => (self.dispatch(client, head, limit).await, false, None),
             Some(recording) => {
-                let sent = match self.body.snapshot(self.head.clone()).await {
+                let sent = match self.body.snapshot(head.clone()).await {
                     Ok(sent) => sent,
                     Err(error) => return (Err(error), true),
                 };
                 let (outcome, faked) = match recording.answer(&sent) {
                     Answer::Faked(outcome) => (outcome.map(StreamedResponse::from), true),
-                    Answer::Allowed => (self.dispatch(client, limit).await, false),
+                    Answer::Allowed => (self.dispatch(client, head, limit).await, false),
                     Answer::Stray(error) => return (Err(error), true),
                 };
                 (outcome, faked, Some((recording, sent)))
@@ -132,7 +194,7 @@ impl Prepared {
         if let Some((recording, sent)) = sent {
             recording.record(&sent, outcome.as_ref().ok().map(StreamedResponse::so_far));
         }
-        log(&self.head, outcome.as_ref().map(|response| response.status), started);
+        log(head, outcome.as_ref().map(|response| response.status), started);
 
         if let Ok(response) = &outcome
             && !client.after_response.is_empty()
@@ -152,16 +214,16 @@ impl Prepared {
     }
 
     /// Send the request over the network, waiting up to `limit` for the response, or for a streamed one to begin.
-    async fn dispatch(&self, client: &Client, limit: Duration) -> Result<StreamedResponse, Error> {
-        let (url, timeout) = (&self.head.url, self.timeout);
+    async fn dispatch(&self, client: &Client, head: &Request, limit: Duration) -> Result<StreamedResponse, Error> {
+        let (url, timeout) = (&head.url, self.timeout);
         let transport = client
             .transport(self)
             .map_err(|invalid| Error::Invalid(invalid.clone()))?;
 
         let builder = transport
-            .request(self.head.method.clone(), url.clone())
-            .headers(self.head.headers.clone());
-        let builder = self.body.apply(&self.head, builder).await?;
+            .request(head.method.clone(), url.clone())
+            .headers(head.headers.clone());
+        let builder = self.body.apply(head, builder).await?;
 
         // A stream's body is handed over unread, and its timeout limits each wait for more...
         within(limit, url, async {
@@ -227,7 +289,10 @@ fn log(request: &Request, outcome: Result<StatusCode, &Error>, started: Instant)
             tracing::debug!(target: "laravel::http::client", status, duration_ms, "{method} {url} {status} {elapsed:.1?}");
         }
         Err(error) => {
-            tracing::debug!(target: "laravel::http::client", %error, duration_ms, "{method} {url} failed {elapsed:.1?}");
+            crate::foundation::telemetry::logging(
+                error,
+                || tracing::debug!(target: "laravel::http::client", %error, duration_ms, "{method} {url} failed {elapsed:.1?}"),
+            );
         }
     }
 }

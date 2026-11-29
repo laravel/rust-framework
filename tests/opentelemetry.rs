@@ -391,7 +391,7 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     assert_eq!(attributes_of(workflow)["workflow.name"], Value::from("orders.fulfil"));
     assert_eq!(
         keys_of(workflow),
-        ["workflow.name", "workflow.run"],
+        ["error.type", "workflow.name", "workflow.run"],
         "a run's span exports each value once"
     );
     assert_eq!(
@@ -422,7 +422,7 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         let query = spans
             .iter()
             .find(|span| {
-                span.name == "SELECT" && attributes_of(span).get("db.query.text") == Some(&Value::from("select 1"))
+                span.name == "SELECT" && attributes_of(span).get("db.query.text") == Some(&Value::from("select ?"))
             })
             .expect("the succeeding SELECT span");
         assert_eq!(query.span_kind, SpanKind::Client);
@@ -432,7 +432,11 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         assert_eq!(attributes["db.system.name"], Value::from("sqlite"));
         assert_eq!(attributes["db.operation.name"], Value::from("SELECT"));
         assert!(!attributes.contains_key("db.collection.name"));
-        assert_eq!(attributes["db.query.text"], Value::from("select 1"));
+        assert_eq!(
+            attributes["db.query.text"],
+            Value::from("select ?"),
+            "literals are replaced"
+        );
 
         for (span_name, operation, table) in [
             ("CREATE orders", "CREATE", "orders"),
@@ -481,20 +485,26 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         "a streamed request's span lasts until its body is read, not {open:?}"
     );
 
-    let retried = spans
+    let attempts: Vec<_> = spans
         .iter()
-        .find(|span| attributes_of(span).get("url.full") == Some(&Value::from("https://flaky.test/charge")))
-        .expect("the retried request's span");
-    let resends: Vec<_> = retried
-        .attributes
-        .iter()
-        .filter(|attribute| attribute.key.as_str() == "http.request.resend_count")
-        .map(|attribute| attribute.value.clone())
+        .filter(|span| attributes_of(span).get("url.full") == Some(&Value::from("https://flaky.test/charge")))
+        .map(|span| {
+            let attributes = attributes_of(span);
+            (
+                attributes["http.response.status_code"].clone(),
+                attributes.get("http.request.resend_count").cloned(),
+                span.parent_span_id,
+            )
+        })
         .collect();
     assert_eq!(
-        resends,
-        [Value::I64(2)],
-        "a retried request records its resend count once"
+        attempts,
+        [
+            (Value::I64(503), None, request.span_context.span_id()),
+            (Value::I64(503), Some(Value::I64(1)), request.span_context.span_id()),
+            (Value::I64(200), Some(Value::I64(2)), request.span_context.span_id()),
+        ],
+        "each attempt of a retried request is a span of its own under the caller"
     );
 
     let purge = find(&spans, "HTTP");
@@ -517,7 +527,10 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     assert_eq!(outgoing.span_kind, SpanKind::Client);
     assert_eq!(outgoing.parent_span_id, request.span_context.span_id());
     let attributes = attributes_of(outgoing);
-    assert_eq!(attributes["url.full"], Value::from("https://payments.test/charges"));
+    assert_eq!(
+        attributes["url.full"],
+        Value::from("https://payments.test/charges?token=REDACTED")
+    );
     assert_eq!(attributes["server.address"], Value::from("payments.test"));
     assert_eq!(attributes["server.port"], Value::from(443));
     assert_eq!(attributes["http.response.status_code"], Value::from(200));

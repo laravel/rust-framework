@@ -132,7 +132,10 @@ impl Application {
                 let code = match result {
                     Ok(code) => {
                         if code != 0 {
-                            span.record("otel.status_code", "error");
+                            crate::foundation::telemetry::fail(
+                                &span,
+                                &crate::foundation::telemetry::Summary::exit_code(i64::from(code)),
+                            );
                         }
                         code
                     }

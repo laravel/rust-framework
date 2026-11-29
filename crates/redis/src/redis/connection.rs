@@ -18,6 +18,7 @@ use super::pending::{PendingCommand, PendingScript};
 use super::subscription::{Subscription, Topics};
 use crate::Result;
 use crate::config::redis::{ConnectionConfig, Source};
+use crate::foundation::telemetry::Summary;
 
 /// A named Redis connection: one server, or a cluster.
 ///
@@ -308,8 +309,8 @@ impl ConnectionLike for Connection {
                 reply => reply,
             };
             let error = error_of(&reply);
-            if let Some(error) = &error {
-                crate::foundation::telemetry::fail(&recorded, error);
+            if let Some((summary, _)) = &error {
+                crate::foundation::telemetry::fail(&recorded, summary);
             }
             self.log(Some(cmd), 1, || error, started);
 
@@ -332,10 +333,10 @@ impl ConnectionLike for Connection {
             let replies = self.0.target.send_pipeline(pipeline, offset, count).await;
             let error = match &replies {
                 Ok(replies) => replies.iter().find_map(server_error),
-                Err(error) => Some(error.to_string()),
+                Err(error) => Some(failure(error)),
             };
-            if let Some(error) = &error {
-                crate::foundation::telemetry::fail(&recorded, error);
+            if let Some((summary, _)) = &error {
+                crate::foundation::telemetry::fail(&recorded, summary);
             }
             self.log(None, pipeline.len(), || error, started);
 
@@ -385,7 +386,13 @@ impl Connection {
 
     /// Log a command, or a pipeline when there's no command, at `debug`. Arguments are left out, since they may
     /// hold secrets.
-    fn log(&self, cmd: Option<&Cmd>, commands: usize, error: impl FnOnce() -> Option<String>, started: Instant) {
+    fn log(
+        &self,
+        cmd: Option<&Cmd>,
+        commands: usize,
+        error: impl FnOnce() -> Option<(Summary, String)>,
+        started: Instant,
+    ) {
         if !tracing::enabled!(target: crate::foundation::telemetry::REDIS_TARGET, tracing::Level::DEBUG) {
             return;
         }
@@ -401,15 +408,19 @@ impl Connection {
                 duration_ms,
                 "Redis command executed",
             ),
-            Some(error) => tracing::debug!(
-                target: crate::foundation::telemetry::REDIS_TARGET,
-                connection = %self.0.name,
-                command,
-                commands,
-                duration_ms,
-                error,
-                "Redis command failed",
-            ),
+            Some((summary, error)) => {
+                crate::foundation::telemetry::logging_text(error.clone(), error.clone(), summary, || {
+                    tracing::debug!(
+                        target: crate::foundation::telemetry::REDIS_TARGET,
+                        connection = %self.0.name,
+                        command,
+                        commands,
+                        duration_ms,
+                        error,
+                        "Redis command failed",
+                    );
+                });
+            }
         }
     }
 }
@@ -421,17 +432,35 @@ fn command_name(cmd: &Cmd) -> String {
     }
 }
 
-fn error_of(reply: &RedisResult<Value>) -> Option<String> {
+/// A failed reply's summary for its span, which never holds the error's message, since Redis can
+/// quote a command's arguments in it, and the message for the log.
+fn error_of(reply: &RedisResult<Value>) -> Option<(Summary, String)> {
     match reply {
         Ok(value) => server_error(value),
-        Err(error) => Some(error.to_string()),
+        Err(error) => Some(failure(error)),
     }
 }
 
-fn server_error(value: &Value) -> Option<String> {
+fn server_error(value: &Value) -> Option<(Summary, String)> {
     match value {
-        Value::ServerError(error) => Some(error.to_string()),
+        Value::ServerError(error) => Some((summary(Some(error.code())), error.to_string())),
         _ => None,
+    }
+}
+
+fn failure(error: &RedisError) -> (Summary, String) {
+    (summary(error.code()), error.to_string())
+}
+
+inventory::submit! {
+    crate::foundation::telemetry::Summarizer(|error| error.downcast_ref::<RedisError>().map(|error| summary(error.code())))
+}
+
+/// The summary for an error with Redis's code, such as `WRONGTYPE`, or with none.
+fn summary(code: Option<&str>) -> Summary {
+    match code.filter(|code| !code.is_empty()) {
+        Some(code) => Summary::new(code, format!("redis error {code}")).with_response_status_code(code),
+        None => Summary::new("_OTHER", "redis error"),
     }
 }
 

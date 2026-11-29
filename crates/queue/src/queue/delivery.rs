@@ -60,6 +60,9 @@ pub fn refused(error: &Error) -> bool {
     error.chain().any(|source| {
         source.is::<Refused>()
             || source
+                .downcast_ref::<Rejection>()
+                .is_some_and(|rejection| rejection.refused)
+            || source
                 .downcast_ref::<crate::http::client::Error>()
                 .is_some_and(crate::http::client::Error::is_permanent)
     })
@@ -78,6 +81,85 @@ impl fmt::Display for Refused {
 }
 
 impl std::error::Error for Refused {}
+
+/// A provider's error response to a message, such as Resend's to an email. Its message quotes the
+/// provider's, which can repeat an address or a number, so a span exports only its
+/// [summary](crate::foundation::telemetry::Summary): the provider and the status.
+#[derive(Debug)]
+pub struct Rejection {
+    provider: &'static str,
+    message_kind: &'static str,
+    message: String,
+    response: crate::http::client::Error,
+    refused: bool,
+}
+
+impl Rejection {
+    /// The rejection of a `message_kind`, such as `email`, in `response`, with the provider's
+    /// `message`.
+    pub fn new(
+        provider: &'static str,
+        message_kind: &'static str,
+        response: crate::http::client::Response,
+        message: String,
+    ) -> Self {
+        Self {
+            provider,
+            message_kind,
+            message,
+            response: crate::http::client::Error::Status(Box::new(response)),
+            refused: false,
+        }
+    }
+
+    /// Marks the rejection as one that sending again can't change, whatever its status.
+    #[must_use]
+    pub fn refused(mut self) -> Self {
+        self.refused = true;
+        self
+    }
+
+    fn status(&self) -> u16 {
+        self.response
+            .response()
+            .map_or(0, |response| response.status().as_u16())
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "{} rejected the {} with HTTP {}",
+            self.provider,
+            self.message_kind,
+            self.status()
+        )
+    }
+}
+
+impl fmt::Display for Rejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.summary(), self.message)
+    }
+}
+
+impl std::error::Error for Rejection {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.response)
+    }
+}
+
+inventory::submit! {
+    crate::foundation::telemetry::Summarizer(|error| {
+        use crate::foundation::telemetry::Summary;
+
+        if let Some(rejection) = error.downcast_ref::<Rejection>() {
+            return Some(Summary::new(rejection.status().to_string(), rejection.summary()));
+        }
+        // A refusal's reason can quote the provider, so its span says only that it was refused...
+        error
+            .is::<Refused>()
+            .then(|| Summary::new("refused", "the provider refused the message"))
+    })
+}
 
 /// Push a delivery job to `connection` and `queue`, after `delay`, shown as what it delivers.
 pub async fn dispatch<J: Job>(

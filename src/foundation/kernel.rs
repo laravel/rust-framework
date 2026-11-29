@@ -163,10 +163,8 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     span.record("http.response.status_code", i64::from(status));
     if response.status().is_server_error() {
         match response.extensions().get::<Handled>() {
-            Some(handled) => super::telemetry::fail(&span, &handled.error),
-            None => {
-                span.record("otel.status_code", "error");
-            }
+            Some(handled) => super::telemetry::fail(&span, &*handled.error),
+            None => super::telemetry::fail(&span, &super::telemetry::Summary::server_status(response.status())),
         }
     }
 
@@ -300,7 +298,10 @@ async fn health(app: &App) -> Response {
     match app.part::<super::Boot>().run().await {
         Ok(()) => Html(HEALTHY).into_response(),
         Err(error) => {
-            tracing::error!(target: REQUEST_TARGET, %error, "the health check failed: the application can't boot");
+            crate::foundation::telemetry::logging(
+                &error,
+                || tracing::error!(target: REQUEST_TARGET, %error, "the health check failed: the application can't boot"),
+            );
             (StatusCode::SERVICE_UNAVAILABLE, Html(UNHEALTHY)).into_response()
         }
     }

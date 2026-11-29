@@ -2542,6 +2542,7 @@ dependencies = [
  "hex",
  "hmac",
  "http",
+ "inventory",
  "jiff 1.0.0",
  "laravel-rust",
  "laravel-rust-core",
@@ -2549,6 +2550,7 @@ dependencies = [
  "percent-encoding",
  "reqwest",
  "rstest",
+ "rustls",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -2955,6 +2957,7 @@ name = "laravel-rust-redis"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "inventory",
  "laravel-rust",
  "laravel-rust-core",
  "redis",

@@ -286,12 +286,16 @@ impl<'c, DB: Backend> Query<'c, DB> {
             db.system.name = system,
             db.operation.name = tracing::field::Empty,
             db.collection.name = tracing::field::Empty,
-            db.query.text = self.sql.as_str(),
+            db.query.text = tracing::field::Empty,
         );
 
-        if !span.is_disabled()
-            && let Some((operation, collection)) = statement_target(self.sql.as_str())
-        {
+        if span.is_disabled() {
+            return span;
+        }
+        if let Some(text) = super::sanitize::sanitize(self.sql.as_str(), self.source.entry().driver::<DB>()) {
+            span.record("db.query.text", text.as_str());
+        }
+        if let Some((operation, collection)) = statement_target(self.sql.as_str()) {
             span.record("db.operation.name", operation.as_str());
             if let Some(collection) = collection {
                 let name = format!("{operation} {collection}");

@@ -119,5 +119,8 @@ fn store() -> crate::Result<Repository> {
 }
 
 fn cache_failed(error: &Error) {
-    tracing::warn!(target: "laravel::queue", %error, "A debounced job couldn't be checked in the cache");
+    crate::foundation::telemetry::logging(
+        error,
+        || tracing::warn!(target: "laravel::queue", %error, "A debounced job couldn't be checked in the cache"),
+    );
 }

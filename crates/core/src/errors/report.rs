@@ -49,13 +49,15 @@ pub(crate) fn log(error: &Error, console_rendered: bool) {
             .map(ToString::to_string)
     });
     CONSOLE_RENDERED.set(console_rendered);
-    tracing::error!(
-        target: "laravel::errors",
-        r#type = error.type_name(),
-        location = location.map(tracing::field::display),
-        causes = (!causes.is_empty()).then(|| tracing::field::display(serde_json::Value::Array(causes))),
-        "{error}"
-    );
+    crate::foundation::telemetry::logging(error, || {
+        tracing::error!(
+            target: "laravel::errors",
+            r#type = error.type_name(),
+            location = location.map(tracing::field::display),
+            causes = (!causes.is_empty()).then(|| tracing::field::display(serde_json::Value::Array(causes))),
+            "{error}"
+        )
+    });
     CONSOLE_RENDERED.set(false);
 }
 

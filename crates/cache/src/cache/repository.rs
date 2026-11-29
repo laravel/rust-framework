@@ -115,11 +115,20 @@ impl Repository {
     ///
     /// Panics outside an application context.
     pub async fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        let Some(value) = self.read(key).await? else {
+        let (value, span) = self.read(key).await?;
+        let Some(value) = value else {
             return Ok(None);
         };
 
-        Ok(Some(self.decode(key, &value)?))
+        let decoded = self.decode(key, &value);
+        if decoded.is_err() {
+            crate::foundation::telemetry::fail(
+                &span,
+                &crate::foundation::telemetry::Summary::new("decode", "cache decode failed"),
+            );
+        }
+
+        Ok(Some(decoded?))
     }
 
     /// Whether a key has a value that hasn't expired.
@@ -132,7 +141,7 @@ impl Repository {
     ///
     /// Panics outside an application context.
     pub async fn has(&self, key: &str) -> Result<bool> {
-        Ok(self.read(key).await?.is_some())
+        Ok(self.read(key).await?.0.is_some())
     }
 
     /// The values of several keys, in the order of `keys`, with `None` for each key that's missing
@@ -517,7 +526,7 @@ impl Repository {
         Fut: Future<Output = Result<T>>,
     {
         let ttl = exact_duration(ttl);
-        if let Some(value) = self.read(key).await?
+        if let (Some(value), _) = self.read(key).await?
             && let Ok(value) = serde_json::from_str(&value)
         {
             return Ok(value);
@@ -700,14 +709,15 @@ impl Repository {
         })
     }
 
-    async fn read(&self, key: &str) -> Result<Option<String>> {
+    /// The key's value, and the span of the read, which a memoized value doesn't have.
+    async fn read(&self, key: &str) -> Result<(Option<String>, tracing::Span)> {
         let prefixed = self.key(key);
         let memos = self.memos(context());
         if let Some(value) = memos
             .as_ref()
             .and_then(|context| context.local::<crate::cache::Memos>().get(self.id, &prefixed))
         {
-            return Ok(value);
+            return Ok((value, tracing::Span::none()));
         }
 
         let started = Instant::now();
@@ -722,7 +732,7 @@ impl Repository {
                 .remember(self.id, prefixed, value.clone());
         }
 
-        Ok(value)
+        Ok((value, span))
     }
 
     async fn read_many(&self, keys: &[String], logged: impl Fn(&str) -> bool) -> Result<Vec<Option<String>>> {

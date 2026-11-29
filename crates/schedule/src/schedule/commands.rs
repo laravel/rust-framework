@@ -99,11 +99,13 @@ impl InterruptSignal {
             (Ok(value), None) => self.started_with = Some(value),
             // Only a new signal interrupts, not one that expired or `cache:clear` removed.
             (Ok(value), Some(started_with)) => self.received |= value.is_some() && value != *started_with,
-            (Err(error), _) => tracing::warn!(
-                target: crate::foundation::telemetry::SCHEDULE_TARGET,
-                %error,
-                "The scheduler couldn't read the interrupt signal from the cache"
-            ),
+            (Err(error), _) => crate::foundation::telemetry::logging(&error, || {
+                tracing::warn!(
+                    target: crate::foundation::telemetry::SCHEDULE_TARGET,
+                    %error,
+                    "The scheduler couldn't read the interrupt signal from the cache"
+                )
+            }),
         }
     }
 }
@@ -376,9 +378,10 @@ impl Invocation {
                 match &outcome {
                     Err(error) => crate::foundation::telemetry::fail(&span, error),
                     // A failed task already gave its reason, and a failed listener has none of its own...
-                    Ok((_, true)) if !described.load(Ordering::Relaxed) => {
-                        span.record("otel.status_code", "error");
-                    }
+                    Ok((_, true)) if !described.load(Ordering::Relaxed) => crate::foundation::telemetry::fail(
+                        &span,
+                        &crate::foundation::telemetry::Summary::new("_OTHER", "a listener of the task failed"),
+                    ),
                     _ => {}
                 }
 

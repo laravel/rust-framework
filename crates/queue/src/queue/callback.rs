@@ -214,7 +214,10 @@ async fn restore_unless_missing<C: Callback>(data: Value) -> Result<Option<C>> {
     match restore::<C>(data).await {
         Ok(callback) => Ok(Some(callback)),
         Err(error) if error.is::<MissingModels>() && !C::FAIL_WHEN_MISSING_MODELS => {
-            tracing::info!(target: "laravel::queue", callback = C::NAME, %error, "Skipped a callback whose models are gone");
+            crate::foundation::telemetry::logging(
+                &error,
+                || tracing::info!(target: "laravel::queue", callback = C::NAME, %error, "Skipped a callback whose models are gone"),
+            );
 
             Ok(None)
         }
