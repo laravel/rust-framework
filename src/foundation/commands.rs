@@ -88,7 +88,31 @@ struct RouteList {
 #[crate::console::command]
 impl RouteList {
     async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<()> {
-        route_list(app, &self, console)
+        let routes: Vec<&RouteInfo> = app
+            .routes()
+            .iter()
+            .filter(|route| {
+                self.handler
+                    .as_ref()
+                    .is_none_or(|handler| route.handler.contains(handler.as_str()))
+            })
+            .filter(|route| self.path.as_ref().is_none_or(|path| route.uri.contains(path.as_str())))
+            .collect();
+
+        if self.json {
+            console.line(serde_json::to_string(&routes)?);
+            return Ok(());
+        }
+
+        if routes.is_empty() {
+            console.info("No routes found.");
+            return Ok(());
+        }
+
+        let (headers, rows) = route_rows(&routes, console);
+        console.listing(headers, rows);
+
+        Ok(())
     }
 }
 
@@ -228,31 +252,7 @@ fn with_key(contents: &str, key: &str, force: bool) -> Result<String, String> {
     }
 }
 
-fn route_list(application: &Application, options: &RouteList, console: &mut Console) -> crate::Result<()> {
-    let handler = &options.handler;
-    let path = &options.path;
-
-    let routes: Vec<&RouteInfo> = application
-        .routes()
-        .iter()
-        .filter(|route| {
-            handler
-                .as_ref()
-                .is_none_or(|handler| route.handler.contains(handler.as_str()))
-        })
-        .filter(|route| path.as_ref().is_none_or(|path| route.uri.contains(path.as_str())))
-        .collect();
-
-    if options.json {
-        console.line(serde_json::to_string(&routes)?);
-        return Ok(());
-    }
-
-    if routes.is_empty() {
-        console.info("No routes found.");
-        return Ok(());
-    }
-
+fn route_rows(routes: &[&RouteInfo], console: &Console) -> (Vec<&'static str>, Vec<Vec<Cell>>) {
     let domains = routes.iter().any(|route| route.domain.is_some());
     let full_paths = console.verbosity() >= Verbosity::VeryVerbose;
     let handlers: Vec<_> = routes.iter().map(|route| route.handler.as_str()).collect();
@@ -294,10 +294,9 @@ fn route_list(application: &Application, options: &RouteList, console: &mut Cons
             row.extend([Cell::new(&route.uri), Cell::new(handler)]);
             row
         })
-        .collect::<Vec<_>>();
-    console.listing(headers, rows);
+        .collect();
 
-    Ok(())
+    (headers, rows)
 }
 
 fn handler_label(handler: &str, handlers: &[&str]) -> String {
