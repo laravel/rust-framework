@@ -99,37 +99,13 @@ where
     type Rejection = crate::Error;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> crate::Result<Self> {
-        // Move `parts` into a temporary body-less `Request` so `Query<T>` shares the exact same
-        // implementation as `Request::query::<T>()` (including route/user rules), and always
-        // restore `parts` on completion or cancellation.
-        struct RestoreParts<'a> {
-            slot: &'a mut Parts,
-            request: Option<Request>,
-        }
-
-        impl Drop for RestoreParts<'_> {
-            fn drop(&mut self) {
-                if let Some(request) = self.request.take() {
-                    let (restored, _) = request.into_http().into_parts();
-                    *self.slot = restored;
-                }
-            }
-        }
-
+        // Borrow `parts` as a body-less `Request` so route and user rules work as in `Request::query`...
         let placeholder = http::Request::new(()).into_parts().0;
         let owned = std::mem::replace(parts, placeholder);
-        let guard = RestoreParts {
-            slot: parts,
-            request: Some(Request::from_http(http::Request::from_parts(owned, Body::empty()))),
-        };
-        let query = guard
-            .request
-            .as_ref()
-            .expect("request stays present until drop")
-            .query::<T>()
-            .await?;
-        drop(guard);
+        let request = Request::from_http(http::Request::from_parts(owned, Body::empty()));
+        let query = request.query::<T>().await;
+        *parts = request.into_http().into_parts().0;
 
-        Ok(Self(query))
+        query.map(Self)
     }
 }

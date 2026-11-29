@@ -1088,6 +1088,30 @@ struct SchemaContext<'a> {
     request: Option<&'a Request>,
 }
 
+impl<'a> SchemaContext<'a> {
+    fn field(
+        &self,
+        name: &'a str,
+        value: &'a InputValue,
+        key: Option<&'a str>,
+        presentation: &'a Presentation,
+    ) -> Field<'a> {
+        Field {
+            name,
+            value: Some(value),
+            input: self.input,
+            object: self.object,
+            key,
+            scope: self.scope,
+            rules: self.rules,
+            presentation,
+            request: self.request,
+            message_key: None,
+            from_type: false,
+        }
+    }
+}
+
 impl Schema {
     #[expect(clippy::too_many_arguments, reason = "recursive schema walker carries field context")]
     fn validate_value<'a>(
@@ -1105,19 +1129,7 @@ impl Schema {
                 Self::Nullable(inner) => {
                     if value.is_null() {
                         if let Self::Values(rules) = &**inner {
-                            let item = Field {
-                                name: path,
-                                value: Some(value),
-                                input: context.input,
-                                object: context.object,
-                                key,
-                                scope: context.scope,
-                                rules: context.rules,
-                                presentation,
-                                request: context.request,
-                                message_key: None,
-                                from_type: false,
-                            };
+                            let item = context.field(path, value, key, presentation);
                             validate_rules(rules, true, &item, validation).await?;
                         }
                         return Ok(());
@@ -1141,8 +1153,13 @@ impl Schema {
                     }
                     Ok(())
                 }
-                Self::List(inner) => {
-                    let Some(entries) = list_entries(value) else {
+                Self::List(inner) | Self::Map(inner) => {
+                    let entries = match value {
+                        InputValue::Object(items) if matches!(self, Self::Map(_)) => Some(object_entries(items)),
+                        _ if matches!(self, Self::List(_)) => list_entries(value),
+                        _ => None,
+                    };
+                    let Some(entries) = entries else {
                         add_error(
                             &mut validation.errors,
                             path,
@@ -1172,68 +1189,13 @@ impl Schema {
                     }
                     Ok(())
                 }
-                Self::Map(inner) => {
-                    let InputValue::Object(items) = value else {
-                        add_error(
-                            &mut validation.errors,
-                            path,
-                            shape_message(value).render(path, presentation, None),
-                        );
-                        return Ok(());
-                    };
-                    let default = Presentation::default();
-                    let entry_presentation = item_presentation.unwrap_or(&default);
-                    for (entry_key, entry_value) in items {
-                        if validation.errors.is_full() {
-                            return Ok(());
-                        }
-                        let entry_path = format!("{path}.{entry_key}");
-                        validation.remember_presentation(&entry_path, entry_presentation);
-                        inner
-                            .validate_value(
-                                entry_value,
-                                &entry_path,
-                                None,
-                                entry_presentation,
-                                None,
-                                context,
-                                validation,
-                            )
-                            .await?;
-                    }
-                    Ok(())
-                }
                 Self::Values(rules) => {
-                    let item = Field {
-                        name: path,
-                        value: Some(value),
-                        input: context.input,
-                        object: context.object,
-                        key,
-                        scope: context.scope,
-                        rules: context.rules,
-                        presentation,
-                        request: context.request,
-                        message_key: None,
-                        from_type: false,
-                    };
+                    let item = context.field(path, value, key, presentation);
                     validate_rules(rules, false, &item, validation).await?;
                     Ok(())
                 }
                 Self::Password => {
-                    let item = Field {
-                        name: path,
-                        value: Some(value),
-                        input: context.input,
-                        object: context.object,
-                        key,
-                        scope: context.scope,
-                        rules: context.rules,
-                        presentation,
-                        request: context.request,
-                        message_key: None,
-                        from_type: false,
-                    };
+                    let item = context.field(path, value, key, presentation);
                     validate_rules(&[Rule::__password()], false, &item, validation).await?;
                     Ok(())
                 }
@@ -1262,35 +1224,24 @@ impl Schema {
                     rules.collect_password_paths(object, segments, paths);
                 }
             }
-            Self::List(inner) => match value {
-                InputValue::Array(items) => {
-                    for (index, item) in items.iter().enumerate() {
-                        segments.push(index.to_string());
-                        inner.collect_password_paths(item, segments, paths);
-                        segments.pop();
+            Self::List(inner) | Self::Map(inner) => {
+                let entries = match value {
+                    InputValue::Array(items) if matches!(self, Self::List(_)) => Some(array_entries(items)),
+                    InputValue::Object(items) => Some(object_entries(items)),
+                    _ => None,
+                };
+                match entries {
+                    Some(entries) => {
+                        for (key, item) in entries {
+                            segments.push(key);
+                            inner.collect_password_paths(item, segments, paths);
+                            segments.pop();
+                        }
                     }
+                    None if inner.contains_password() => paths.push(segments.clone()),
+                    None => {}
                 }
-                InputValue::Object(items) => {
-                    for (key, item) in items {
-                        segments.push(key.clone());
-                        inner.collect_password_paths(item, segments, paths);
-                        segments.pop();
-                    }
-                }
-                _ if inner.contains_password() => paths.push(segments.clone()),
-                _ => {}
-            },
-            Self::Map(inner) => match value {
-                InputValue::Object(items) => {
-                    for (key, item) in items {
-                        segments.push(key.clone());
-                        inner.collect_password_paths(item, segments, paths);
-                        segments.pop();
-                    }
-                }
-                _ if inner.contains_password() => paths.push(segments.clone()),
-                _ => {}
-            },
+            }
             Self::Values(rules) => {
                 if rules.iter().any(Rule::is_password) {
                     paths.push(segments.clone());
@@ -1494,18 +1445,24 @@ fn child_path(prefix: &str, name: &str) -> String {
 /// indexes.
 fn list_entries(value: &InputValue) -> Option<Vec<(String, &InputValue)>> {
     match value {
-        InputValue::Array(items) => Some(
-            items
-                .iter()
-                .enumerate()
-                .map(|(i, value)| (i.to_string(), value))
-                .collect(),
-        ),
+        InputValue::Array(items) => Some(array_entries(items)),
         InputValue::Object(items) if items.keys().all(|key| key.parse::<usize>().is_ok()) => {
-            Some(items.iter().map(|(key, value)| (key.clone(), value)).collect())
+            Some(object_entries(items))
         }
         _ => None,
     }
+}
+
+fn array_entries(items: &[InputValue]) -> Vec<(String, &InputValue)> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| (index.to_string(), item))
+        .collect()
+}
+
+fn object_entries(items: &InputObject) -> Vec<(String, &InputValue)> {
+    items.iter().map(|(key, value)| (key.clone(), value)).collect()
 }
 
 fn shape_message(value: &InputValue) -> Message {
