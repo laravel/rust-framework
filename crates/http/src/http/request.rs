@@ -9,7 +9,6 @@ use bytes::Bytes;
 use http::request::Parts;
 use http::{HeaderMap, Method, StatusCode, Uri, header};
 use http_body_util::LengthLimitError;
-use serde::Serialize;
 use serde_json::{Map, Value};
 use sync_wrapper::SyncWrapper;
 
@@ -25,15 +24,15 @@ use crate::str::Str;
 
 /// An incoming request: its URL, headers, cookies, input, uploaded files, session, and route.
 ///
-/// As a handler argument, `Request` reads the body before the handler runs, so the input is ready
-/// right away. The input is the query string parameters merged with a JSON or form body, and a
-/// body value wins over a query parameter with the same name. Because it reads the body, `Request`
-/// must be the handler's last argument. Reading the body fails as
-/// [`load_input`](Self::load_input) does, and the error becomes the response.
+/// As a handler argument, `Request` reads the body before the handler runs, so the body input is
+/// ready right away. Because it reads the body, `Request` must be the handler's last argument.
+/// Reading the body fails as [`load_input`](Self::load_input) does, and the error becomes the
+/// response.
 ///
-/// You read the input as a type, with [`validate`](Self::validate), [`parse`](Self::parse),
-/// [`query`](Self::query), or [`json`](Self::json), so a handler sees only the input the type
-/// describes. Uploaded files arrive as `UploadedFile` fields of a validated type:
+/// You read body input as a type with [`validate`](Self::validate), [`parse`](Self::parse), or
+/// [`json`](Self::json), and read query string parameters with [`query`](Self::query), so a
+/// handler sees only the input the type describes and query parameters never bleed into form or
+/// JSON bodies. Uploaded files arrive as `UploadedFile` fields of a validated type:
 ///
 /// ```no_run
 /// #[derive(serde::Deserialize)]
@@ -163,11 +162,7 @@ impl Request {
         let (input, loaded, conflicts) = if let Some(loaded) = parts.extensions.remove::<LoadedInput>() {
             (loaded.input, Some(loaded.body), loaded.conflicts)
         } else {
-            let mut input = parts.uri.query().map(input::parse_form).unwrap_or_default();
-            if let Some(transforms) = Transforms::of(&parts.extensions) {
-                transforms.apply(&mut input);
-            }
-            (Arc::new(input::from_json_map(input)), None, Vec::new())
+            (Arc::new(InputObject::new()), None, Vec::new())
         };
         let passwords = parts
             .extensions
@@ -307,8 +302,7 @@ impl Request {
         limits::max_body(&self.parts.extensions, &self.parts.headers)
     }
 
-    /// Read the body and merge its JSON or form input into the query input. A body value wins
-    /// over a query parameter with the same name, and a multipart form's files become available to
+    /// Read the body's JSON or form input, and make a multipart form's files available to
     /// [`validate`](Self::validate). Once the body is read, later calls do nothing.
     ///
     /// # Errors
@@ -406,47 +400,6 @@ impl Request {
             .extensions
             .get_or_insert_default::<Transforms>()
             .push(Arc::new(transform));
-    }
-
-    /// Add input, replacing any top-level keys with the same names. If the body hasn't been read
-    /// yet, `merge` reads it first.
-    ///
-    /// ```
-    /// # async fn handle(mut request: laravel::http::Request) -> laravel::Result<()> {
-    /// request.merge(serde_json::json!({ "source": "import" })).await?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Fails as [`load_input`](Self::load_input) does, or with a `500` when the value doesn't
-    /// serialize to a JSON object or `null`.
-    pub async fn merge(&mut self, input: impl Serialize) -> Result<()> {
-        let input = object(input)?;
-        self.load_input().await?;
-        let merged = input::from_json_map(input);
-        self.conflicts
-            .retain(|path| path.first().is_none_or(|first| !merged.contains_key(first)));
-        Arc::make_mut(&mut self.input).extend(merged);
-        self.publish_form_input();
-        Ok(())
-    }
-
-    /// Replace all input. If the body hasn't been read yet, `replace` reads it first, so a later
-    /// read can't add the body's input back.
-    ///
-    /// # Errors
-    ///
-    /// Fails as [`load_input`](Self::load_input) does, or with a `500` when the value doesn't
-    /// serialize to a JSON object or `null`.
-    pub async fn replace(&mut self, input: impl Serialize) -> Result<()> {
-        let input = object(input)?;
-        self.load_input().await?;
-        self.input = Arc::new(input::from_json_map(input));
-        self.conflicts.clear();
-        self.publish_form_input();
-        Ok(())
     }
 
     /// The request method.
@@ -796,7 +749,7 @@ impl Request {
         Ok(value)
     }
 
-    /// All input, including uploaded files: the query string merged with the body's input.
+    /// All body input, including uploaded files.
     pub(crate) fn input_tree(&self) -> &InputObject {
         &self.input
     }
@@ -806,14 +759,22 @@ impl Request {
         &self.conflicts
     }
 
-    /// All non-file input, as an [`InputObject`], for unvalidated [`parse`](Self::parse).
+    /// All non-file body input, as an [`InputObject`], for unvalidated [`parse`](Self::parse).
     pub(crate) fn non_file_input(&self) -> InputObject {
         input::from_json_map(input::to_json_map(&self.input))
     }
 
-    /// An input value by its dot-notation path.
+    /// A body input value by its dot-notation path.
     pub(crate) fn input(&self, path: &str) -> Option<&InputValue> {
         input::get_input(&self.input, path)
+    }
+
+    /// The last value of a raw query parameter by exact key name.
+    pub(crate) fn query_param(&self, name: &str) -> Option<String> {
+        self.query_pairs()
+            .into_iter()
+            .rfind(|(key, _)| key == name)
+            .map(|(_, value)| value)
     }
 
     /// The query string's parameters alone, with the request's input transforms applied.
@@ -875,16 +836,6 @@ fn matches_type(accept: &str, kind: &str) -> bool {
     let (kind_type, kind_subtype) = kind.split_once('/').unwrap_or((kind, ""));
 
     accept_type == kind_type && (accept_subtype == "*" || kind_subtype.ends_with(&format!("+{accept_subtype}")))
-}
-
-fn object(value: impl Serialize) -> Result<Map<String, Value>> {
-    match serde_json::to_value(value)? {
-        Value::Object(object) => Ok(object),
-        Value::Null => Ok(Map::new()),
-        other => Err(crate::error::fail(format!(
-            "input must be a JSON object, not `{other}`"
-        ))),
-    }
 }
 
 /// The scheme and host a request was made to, such as `https://example.com`.
@@ -1019,12 +970,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn transforms_apply_to_input_read_now_and_later() {
+    async fn transforms_apply_to_query_and_body_separately() {
         let mut request = request_with_body();
         request.transform_input(exclaim);
-        assert_eq!(request.input("name").and_then(InputValue::as_str), Some("Taylor!"));
+        let query = request.query_input();
+        assert_eq!(
+            input::get_input(&query, "name").and_then(InputValue::as_str),
+            Some("Taylor!")
+        );
+        assert_eq!(request.input("name"), None);
 
         request.load_input().await.unwrap();
+        assert_eq!(request.input("name"), None);
         assert_eq!(request.input("bio").and_then(InputValue::as_str), Some("Hi!"));
     }
 
@@ -1036,29 +993,12 @@ mod tests {
         let mut request = Request::from_http(Request::from_http(request.into_http()).into_http());
         request.load_input().await.unwrap();
 
-        assert_eq!(request.input("name").and_then(InputValue::as_str), Some("Taylor!"));
-        assert_eq!(request.input("bio").and_then(InputValue::as_str), Some("Hi!"));
-    }
-
-    #[tokio::test]
-    async fn replaced_input_keeps_out_the_body() {
-        let mut request = request_with_body();
-        request.replace(serde_json::json!({ "only": true })).await.unwrap();
-
-        let mut request = Request::from_http(request.into_http());
-        request.load_input().await.unwrap();
-
+        let query = request.query_input();
         assert_eq!(
-            Value::Object(input::to_json_map(request.input_tree())),
-            serde_json::json!({ "only": true })
+            input::get_input(&query, "name").and_then(InputValue::as_str),
+            Some("Taylor!")
         );
-    }
-
-    #[tokio::test]
-    async fn merging_something_other_than_an_object_fails() {
-        let error = request_with_body().merge([1, 2]).await.unwrap_err();
-
-        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(request.input("bio").and_then(InputValue::as_str), Some("Hi!"));
     }
 
     #[test]

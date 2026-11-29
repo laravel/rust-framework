@@ -125,8 +125,10 @@ fn routes(route: &mut Router) {
     });
     route.get("/forget", || async { Response::new("deleted").without_cookie("theme") });
     route.post("/echo", echo);
-    route.post("/merge-then-validate", |mut request: Request| async move {
-        request.merge(json!({ "nickname": "merged" })).await?;
+    route.post("/transform-then-validate", |mut request: Request| async move {
+        request.transform_input(|input| {
+            input.insert("nickname".to_owned(), json!("transformed"));
+        });
         let _: Remember = request.validate().await?;
         Ok::<_, laravel::Error>("valid")
     });
@@ -518,15 +520,15 @@ async fn redirects_flash_data_to_the_next_request(#[case] driver: Driver) {
 }
 
 #[tokio::test]
-async fn input_a_handler_merges_is_flashed_when_validation_fails() {
+async fn input_a_handler_transforms_is_flashed_when_validation_fails() {
     app(Driver::Memory)
-        .post("/merge-then-validate")
+        .post("/transform-then-validate")
         .header("referer", "/form")
         .form([("email", "taylor@laravel.com"), ("password", "secret")])
         .await
         .assert_redirect_to("/form")
         .assert_session_has("_old_input.email", "taylor@laravel.com")
-        .assert_session_has("_old_input.nickname", "merged")
+        .assert_session_has("_old_input.nickname", "transformed")
         .assert_session_missing("_old_input.password");
 }
 
@@ -817,8 +819,16 @@ fn cross_site(app: &Application) -> TestRequest {
 #[tokio::test]
 async fn cross_site_writes_without_the_csrf_token_are_rejected() {
     let app = app(Driver::Memory);
+    let page = app.get("/token").await;
+    let token = page.text();
 
     cross_site(&app).await.assert_status(419).assert_see("Page Expired");
+    // A CSRF token in the query string is never accepted.
+    app.post(format!("/echo?_token={token}"))
+        .with_cookies_from(&page)
+        .header("sec-fetch-site", "cross-site")
+        .await
+        .assert_status(419);
     cross_site(&app)
         .header("accept", "application/json")
         .await

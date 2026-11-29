@@ -17,7 +17,6 @@
     - [File names, types, and extensions](#file-names-types-and-extensions)
     - [Keeping uploaded files](#keeping-uploaded-files)
 - [Input in middleware](#input-in-middleware)
-    - [Changing input](#changing-input)
     - [Transforming input](#transforming-input)
 
 <a name="introduction"></a>
@@ -227,7 +226,7 @@ To learn more about setting and deleting cookies, check out the cookies guide's 
 <a name="retrieving-input"></a>
 ### Retrieving input
 
-A request's input combines the query string with the fields of a JSON, URL-encoded, or `multipart/form-data` body. You read input by defining a struct for the fields you expect, so your handler only sees what it asks for. When those fields need validation rules such as a maximum length, use [`Valid<T>`](#typed-validated-input). When you don't need validation rules, deserialize the input directly with `parse`:
+A request's body input comes from a JSON object, a URL-encoded form, or a `multipart/form-data` body. You read body input by defining a struct for the fields you expect, so your handler only sees what it asks for and query string parameters can't bleed into form or JSON bodies. When those fields need validation rules such as a maximum length, use [`Valid<T>`](#typed-validated-input). When you don't need validation rules, deserialize the body directly with `parse`:
 
 ```rust
 use laravel::prelude::*;
@@ -459,7 +458,7 @@ To learn more about storing uploads, such as validating an upload first, check o
 <a name="input-in-middleware"></a>
 ## Input in middleware
 
-[Middleware](middleware.md) receive a `Request` too, and its input already holds the query string. However, the request doesn't read its body until something asks for it, so a middleware won't see the fields of a form or JSON body at first. To read body input in a middleware, call `load_input` first and then deserialize the fields you need with `parse`. For example, this middleware logs the email address of every login attempt:
+[Middleware](middleware.md) receive a `Request` too. The request doesn't read its body until something asks for it, so a middleware won't see the fields of a form or JSON body at first. To read body input in a middleware, call `load_input` first and then deserialize the fields you need with `parse`. For example, this middleware logs the email address of every login attempt:
 
 ```rust
 use laravel::http::{Next, Request, Response, middleware};
@@ -484,21 +483,10 @@ pub async fn log_login_attempts(
 }
 ```
 
-<a name="changing-input"></a>
-### Changing input
-
-A middleware may change the input that the rest of your application sees, such as to add a field that every handler behind it reads. Use `merge` to add fields, which replaces any fields with the same names, or `replace` to replace all of the input. Both read the body first, so you need to `.await` them:
-
-```rust
-request.merge(json!({ "source": "api" })).await?;
-
-request.replace(json!({ "source": "api" })).await?;
-```
-
 <a name="transforming-input"></a>
 ### Transforming input
 
-Sometimes a middleware should change a field whenever it's read, without forcing the body to load. For that, use `transform_input`. Laravel runs your transform on the input the request has so far, and again on the body's fields once the request reads them. Laravel's own `TrimStrings` and `ConvertEmptyStringsToNull` middleware work this way. For example, this middleware lowercases the `email` field:
+Sometimes a middleware should change a field whenever it's read, without forcing the body to load. For that, use `transform_input`. Laravel runs your transform on the query string and on the body's fields once the request reads them. Laravel's own `TrimStrings` and `ConvertEmptyStringsToNull` middleware work this way. For example, this middleware lowercases the `email` field:
 
 ```rust
 use laravel::http::{Next, Request, Response, middleware};

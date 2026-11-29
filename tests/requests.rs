@@ -110,14 +110,22 @@ async fn floats_that_overflow_the_requested_type_are_bad_requests() {
     assert_eq!(request.query::<Value<f64>>().await.unwrap().value, 1e100);
 }
 
-#[test]
-fn a_huge_list_of_mistyped_items_reports_only_the_first_thousand_fields() {
+#[tokio::test]
+async fn a_huge_list_of_mistyped_items_reports_only_the_first_thousand_fields() {
     #[derive(Debug, Deserialize)]
     #[expect(dead_code, reason = "only deserialized")]
     struct Order {
         ids: Vec<u32>,
     }
-    let request = request(&format!("/orders?{}", "ids[]=a&".repeat(5_000)), &[]);
+    let mut request = Request::from_http(
+        http::Request::post("/orders")
+            .header("content-type", "application/json")
+            .body(laravel::axum::body::Body::from(
+                serde_json::json!({ "ids": vec!["a"; 5_000] }).to_string(),
+            ))
+            .unwrap(),
+    );
+    request.load_input().await.unwrap();
 
     let error = request.parse::<Order>().unwrap_err();
 
@@ -513,16 +521,20 @@ async fn handlers_can_await_helpers_that_borrow_the_request() {
     app.get("/api/greet?value=Taylor").await.assert_see("Hello, Taylor");
 }
 
-#[test]
-fn debug_output_redacts_credentials_and_passwords() {
-    let request = laravel::http::Request::from_http(
-        http::Request::get("/login?name=Taylor&password=hunter2&current_password=swordfish")
+#[tokio::test]
+async fn debug_output_redacts_credentials_and_passwords() {
+    let mut request = laravel::http::Request::from_http(
+        http::Request::post("/login")
+            .header("content-type", "application/x-www-form-urlencoded")
             .header("cookie", "laravel_session=session-id")
             .header("authorization", "Bearer api-token")
             .header("accept", "text/html")
-            .body(laravel::axum::body::Body::empty())
+            .body(laravel::axum::body::Body::from(
+                "name=Taylor&password=hunter2&current_password=swordfish",
+            ))
             .unwrap(),
     );
+    request.load_input().await.unwrap();
 
     let debug = format!("{request:?}");
 
@@ -536,8 +548,8 @@ fn debug_output_redacts_credentials_and_passwords() {
     }
 }
 
-#[test]
-fn numbered_input_decodes_into_a_list_in_index_order() {
+#[tokio::test]
+async fn numbered_input_decodes_into_a_list_in_index_order() {
     #[derive(Debug, PartialEq, Deserialize)]
     struct Item {
         name: String,
@@ -549,10 +561,15 @@ fn numbered_input_decodes_into_a_list_in_index_order() {
         items: Vec<Item>,
     }
 
-    let request = request(
-        "/orders?tags[10]=c&tags[2]=b&tags[0]=a&items[1][name]=second&items[0][name]=first",
-        &[],
+    let mut request = Request::from_http(
+        http::Request::post("/orders")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(laravel::axum::body::Body::from(
+                "tags[10]=c&tags[2]=b&tags[0]=a&items[1][name]=second&items[0][name]=first",
+            ))
+            .unwrap(),
     );
+    request.load_input().await.unwrap();
     let order: Order = request.parse().unwrap();
 
     assert_eq!(order.tags, ["a", "b", "c"]);

@@ -704,21 +704,26 @@ async fn each_checks_every_file_of_a_list() {
 async fn text_under_a_file_lists_name_doesnt_skip_its_files_rules() {
     let app = app();
 
-    for (query, field) in [("?files=x", "files[]"), ("?files=x", "files[0]"), ("", "files[]")] {
-        let mut request = app
-            .post(format!("/attachments{query}"))
-            .attach(field, Attachment::from_data(vec![b'a'; 1100], "large.txt"));
-        if query.is_empty() {
-            request = request.form([("files", "x")]);
-        }
-        request
+    // Text in the same multipart body under the file list's name conflicts with the uploads.
+    for field in ["files[]", "files[0]"] {
+        app.post("/attachments")
+            .form([("files", "x")])
+            .attach(field, Attachment::from_data(vec![b'a'; 1100], "large.txt"))
             .await
             .assert_invalid_messages(&[("files", "The files field must be an array.")]);
     }
-    app.post("/attachments?files[]=x")
-        .attach("files[]", Attachment::from_data(vec![b'a'; 1100], "large.txt"))
-        .await
-        .assert_invalid_messages(&[("files.0", "The files.0 field must not be greater than 1 kilobytes.")]);
+    // Query parameters never bleed into body validation, so ?files=x doesn't collide with uploads
+    // and the file's own rules still run.
+    for (query, field) in [
+        ("?files=x", "files[]"),
+        ("?files=x", "files[0]"),
+        ("?files[]=x", "files[]"),
+    ] {
+        app.post(format!("/attachments{query}"))
+            .attach(field, Attachment::from_data(vec![b'a'; 1100], "large.txt"))
+            .await
+            .assert_invalid_messages(&[("files.0", "The files.0 field must not be greater than 1 kilobytes.")]);
+    }
 }
 
 #[tokio::test]
@@ -835,10 +840,17 @@ async fn an_upload_and_other_input_at_overlapping_paths_are_invalid() {
         .attach("avatar_url", Attachment::from_data(PNG, "me.png"))
         .await
         .assert_invalid_messages(&[("avatar_url", "The avatar url field is invalid.")]);
-    app.post("/avatar-choice?avatar_url=https://example.com/me.png")
+    app.post("/avatar-choice")
+        .form([("avatar_url", "https://example.com/me.png")])
         .attach("avatar_url[0]", Attachment::from_data(PNG, "me.png"))
         .await
         .assert_invalid_messages(&[("avatar_url", "The avatar url field is invalid.")]);
+    // A query parameter with the same name as a multipart upload never collides with the body.
+    app.post("/profile?avatar=evil")
+        .form([("name", "Taylor")])
+        .attach("avatar", Attachment::from_data(PNG, "me.png"))
+        .await
+        .assert_ok();
     app.post("/attachments")
         .attach("files[0]", Attachment::from_data(vec![b'a'; 10], "small.txt"))
         .attach("files", Attachment::from_data(vec![b'a'; 1100], "large.txt"))

@@ -130,17 +130,18 @@ async fn typed_input_normalizes_and_accepts_unicode_and_nullable_fields() {
 }
 
 #[tokio::test]
-async fn query_and_form_input_use_the_same_typed_rules() {
+async fn valid_reads_only_the_body_and_ignores_query_parameters() {
     let app = app();
     app.get("/api/users?name=Alice&email=alice&nickname=")
         .await
-        .assert_ok()
-        .assert_json(json!({ "name": "Alice", "email": "alice", "nickname": null }));
-    app.post("/api/users")
+        .assert_status(422)
+        .assert_invalid(&["name", "email"]);
+    app.post("/api/users?nickname=from_query")
         .form([("name", "Alice"), ("email", "alice")])
         .await
         .assert_ok()
-        .assert_valid(&[]);
+        .assert_valid(&[])
+        .assert_json(json!({ "name": "Alice", "email": "alice", "nickname": null }));
 }
 
 #[tokio::test]
@@ -387,21 +388,25 @@ struct Renamed {
 
 #[tokio::test]
 async fn rules_use_serde_names_aliases_and_submitted_values_before_defaults() {
-    let request = Request::from_http(
-        http::Request::get("/?firstName=long&label=&defaulted=x")
-            .body(laravel::axum::body::Body::empty())
+    let mut request = Request::from_http(
+        http::Request::post("/")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(laravel::axum::body::Body::from("firstName=long&label=&defaulted=x"))
             .unwrap(),
     );
+    request.load_input().await.unwrap();
     let ValidationError::Invalid(errors) = request.validate::<Renamed>().await.unwrap_err() else {
         panic!("expected field errors");
     };
     assert!(errors.errors().contains_key("firstName"));
     assert_eq!(errors.errors()["label"], ["The label field is required."]);
-    let request = Request::from_http(
-        http::Request::get("/?firstName=ok&display=x")
-            .body(laravel::axum::body::Body::empty())
+    let mut request = Request::from_http(
+        http::Request::post("/")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(laravel::axum::body::Body::from("firstName=ok&display=x"))
             .unwrap(),
     );
+    request.load_input().await.unwrap();
     let ValidationError::Invalid(errors) = request.validate::<Renamed>().await.unwrap_err() else {
         panic!("expected field errors");
     };
@@ -1141,7 +1146,7 @@ fn filters_app() -> Application {
                 route.get("/lenient", |Query(filters): Query<LenientFilters>| async move {
                     Json(json!({ "filters": filters, "status": filters.status.present() }))
                 });
-                route.get("/strict", |Valid(filters): Valid<StrictFilters>| async move {
+                route.post("/strict", |Valid(filters): Valid<StrictFilters>| async move {
                     Json(filters)
                 });
                 route.get("/tagged", |Query(filters): Query<TaggedFilters>| async move {
@@ -1221,8 +1226,9 @@ async fn a_query_struct_leaves_out_a_failed_field_under_every_name() {
 async fn a_query_struct_requires_fields_without_a_fallback_and_works_before_valid() {
     let app = filters_app();
 
-    app.get("/strict?priority=bogus&assignee=7")
+    app.post("/strict")
         .header("referer", "/projects")
+        .form([("priority", "bogus"), ("assignee", "7")])
         .await
         .assert_redirect_to("/projects")
         .assert_invalid(&["priority"]);
