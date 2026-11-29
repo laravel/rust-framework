@@ -199,7 +199,7 @@ impl __Flag for &AnyFlag {
     async fn __write_everyone(self, value: Option<Json>) -> Result<()> {
         match &self.0 {
             Kind::Defined(flag) => (flag.write_everyone)(value).await,
-            Kind::External(name) => check::external_write_everyone(name, value).await,
+            Kind::External(name) => check::write_everyone_json(name, value).await,
         }
     }
 }
@@ -216,13 +216,18 @@ impl<S: HasFeatures> __For<S> for AnyFlag {
 
 impl<S: HasFeatures> __For<S> for &AnyFlag {
     async fn __value(self, scope: Option<&S>) -> Result<Json> {
-        match &self.0 {
+        let (features, externals) = match &self.0 {
             Kind::Defined(flag) => {
                 AnyFlag::expect_scope::<S>(flag)?;
-                (flag.value)(erase(scope)).await
+                (vec![(*flag, erase(scope))], Vec::new())
             }
-            Kind::External(name) => check::external_value(name, check::key_of(scope)).await,
-        }
+            Kind::External(name) => (Vec::new(), vec![(name.to_string(), check::key_of(scope))]),
+        };
+
+        let mut values = check::values(features, externals).await?;
+        Ok(values
+            .remove(self.name())
+            .expect("`values` returns a value for every flag"))
     }
 
     async fn __write(self, scope: Option<&S>, value: Option<Json>) -> Result<()> {
@@ -231,7 +236,7 @@ impl<S: HasFeatures> __For<S> for &AnyFlag {
                 AnyFlag::expect_scope::<S>(flag)?;
                 (flag.write)(erase(scope), value).await
             }
-            Kind::External(name) => check::external_write(name, check::key_of(scope), value).await,
+            Kind::External(name) => check::write_json(name, check::key_of(scope), value).await,
         }
     }
 }

@@ -153,17 +153,16 @@ impl TooManyAttempts {
     /// The headers of the error's response.
     #[doc(hidden)]
     pub fn headers(&self) -> HeaderMap {
-        let seconds = self.retry_after.as_millis().div_ceil(1_000).max(1);
+        let seconds = u64::try_from(self.retry_after.as_millis().div_ceil(1_000))
+            .unwrap_or(u64::MAX)
+            .max(1);
         let now = crate::clock::system_now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        let reset = now.as_secs() + u64::try_from(seconds).unwrap_or(u64::MAX);
+        let reset = now.as_secs().saturating_add(seconds);
 
         let mut headers = HeaderMap::new();
-        headers.insert(
-            http::header::RETRY_AFTER,
-            HeaderValue::from(u64::try_from(seconds).unwrap_or(u64::MAX)),
-        );
+        headers.insert(http::header::RETRY_AFTER, HeaderValue::from(seconds));
         headers.insert("x-ratelimit-limit", HeaderValue::from(self.limit));
         headers.insert("x-ratelimit-remaining", HeaderValue::from(0));
         headers.insert("x-ratelimit-reset", HeaderValue::from(reset));
@@ -293,42 +292,21 @@ impl Bucket {
     }
 
     async fn take(&self, take: Take) -> Result<Result<Quota, TooManyAttempts>> {
-        let cache = cache::manager().default_store()?;
-
-        for lost in 0..TRIES {
-            let now = now();
-            let stored = cache.get::<u64>(&self.key).await?;
+        self.update(|stored, now| {
             let decision = self.rate.decide(stored, now);
             let taken = match take {
                 Take::IfAllowed => decision.is_ok(),
                 Take::Never => false,
                 Take::Always => true,
             };
-            if !taken {
-                return Ok(decision
-                    .map(|_| self.rate.quota(stored, now))
-                    .map_err(|wait| self.too_many(wait)));
-            }
+            let full_at = taken.then(|| self.rate.after_taking(stored, now));
+            let outcome = decision
+                .map(|()| self.rate.quota(full_at.or(stored), now))
+                .map_err(|wait| self.too_many(wait));
 
-            let full_at = self.rate.after_taking(stored, now);
-            let current = stored.map(|stored| stored.to_string());
-            if cache
-                .compare_and_swap(
-                    &self.key,
-                    current.as_deref(),
-                    full_at.to_string(),
-                    lifetime(full_at, now),
-                )
-                .await?
-            {
-                return Ok(decision
-                    .map(|_| self.rate.quota(Some(full_at), now))
-                    .map_err(|wait| self.too_many(wait)));
-            }
-            back_off(lost).await;
-        }
-
-        Err(self.contended())
+            (full_at, outcome)
+        })
+        .await
     }
 
     /// Give back an attempt that [`attempt`](Self::attempt) took.
@@ -338,29 +316,42 @@ impl Bucket {
     /// Fails when the default cache store is unavailable, or when other attempts keep changing the
     /// bucket after 100 tries.
     pub async fn give_back(&self) -> Result<()> {
+        self.update(|stored, now| {
+            let full_at = stored.map(|stored| stored.saturating_sub(self.rate.interval).max(now));
+
+            (full_at, ())
+        })
+        .await
+    }
+
+    /// Read the bucket, and swap in the time `change` says it's full again, or leave it when that's
+    /// `None`. Reads and swaps again when another attempt changed the bucket in between...
+    async fn update<T>(&self, mut change: impl FnMut(Option<u64>, u64) -> (Option<u64>, T)) -> Result<T> {
         let cache = cache::manager().default_store()?;
 
         for lost in 0..TRIES {
             let now = now();
-            let Some(stored) = cache.get::<u64>(&self.key).await? else {
-                return Ok(());
+            let stored = cache.get::<u64>(&self.key).await?;
+            let (full_at, outcome) = change(stored, now);
+            let Some(full_at) = full_at else {
+                return Ok(outcome);
             };
-            let full_at = stored.saturating_sub(self.rate.interval).max(now);
+
+            let current = stored.map(|stored| stored.to_string());
+            let new = full_at.to_string();
             if cache
-                .compare_and_swap(
-                    &self.key,
-                    Some(&stored.to_string()),
-                    full_at.to_string(),
-                    lifetime(full_at, now),
-                )
+                .compare_and_swap(&self.key, current.as_deref(), new, lifetime(full_at, now))
                 .await?
             {
-                return Ok(());
+                return Ok(outcome);
             }
             back_off(lost).await;
         }
 
-        Err(self.contended())
+        Err(crate::error::fail(format!(
+            "the rate limit `{}` kept changing while it was counted",
+            self.key
+        )))
     }
 
     fn too_many(&self, wait: u64) -> TooManyAttempts {
@@ -368,13 +359,6 @@ impl Bucket {
             limit: self.rate.max,
             retry_after: Duration::from_nanos(wait),
         }
-    }
-
-    fn contended(&self) -> crate::Error {
-        crate::error::fail(format!(
-            "the rate limit `{}` kept changing while it was counted",
-            self.key
-        ))
     }
 }
 

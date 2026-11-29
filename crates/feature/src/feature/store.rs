@@ -275,9 +275,28 @@ type Factory = Arc<dyn Fn(Container) -> BoxFuture<'static, Result<Store>> + Send
 ///     app.features().extend("local", |_app| async { Ok(LocalStore::default()) });
 /// });
 /// ```
-#[derive(Default)]
 pub struct Drivers {
     factories: HashMap<String, Factory>,
+}
+
+impl Default for Drivers {
+    fn default() -> Self {
+        let mut drivers = Self {
+            factories: HashMap::new(),
+        };
+        drivers.extend("memory", |_app| async { Ok(MemoryStore::default()) });
+        #[cfg(feature = "database")]
+        drivers.extend("database", |app| async move {
+            let config = &app.config().features;
+
+            Ok(DatabaseStore {
+                connection: config.connection.clone(),
+                table: config.table.clone(),
+            })
+        });
+
+        drivers
+    }
 }
 
 impl fmt::Debug for Drivers {
@@ -319,40 +338,16 @@ impl Drivers {
             StoreKind::Custom(name) => name,
         };
 
-        if let Some(factory) = self.factories.remove(&name.to_ascii_lowercase()) {
-            app.singleton(move |app| factory(app));
-            return Ok(());
-        }
-
-        match &config.store {
-            StoreKind::Memory => {
-                app.instance(Store(Box::new(MemoryStore::default())));
-            }
-            #[cfg(feature = "database")]
-            StoreKind::Database => {
-                app.instance(Store(Box::new(DatabaseStore {
-                    connection: config.connection.clone(),
-                    table: config.table.clone(),
-                })));
-            }
-            #[cfg(not(feature = "database"))]
-            StoreKind::Database => {
-                return Err(crate::Error::msg(
-                    "the `database` feature store needs a database driver feature: `database-sqlite`, \
-                     `database-postgres` or `database-mysql`",
-                ));
-            }
-            StoreKind::Custom(name) if name == "array" => {
-                return Err(crate::Error::msg(
-                    "the feature store `array` isn't registered: the in-memory store is `memory`",
-                ));
-            }
-            StoreKind::Custom(name) => {
-                return Err(crate::Error::msg(format!(
-                    "the feature store `{name}` isn't registered"
-                )));
-            }
-        }
+        let Some(factory) = self.factories.remove(&name.to_ascii_lowercase()) else {
+            return Err(crate::Error::msg(match name {
+                "database" => "the `database` feature store needs a database driver feature: `database-sqlite`, \
+                               `database-postgres` or `database-mysql`"
+                    .to_owned(),
+                "array" => "the feature store `array` isn't registered: the in-memory store is `memory`".to_owned(),
+                name => format!("the feature store `{name}` isn't registered"),
+            }));
+        };
+        app.singleton(move |app| factory(app));
 
         Ok(())
     }

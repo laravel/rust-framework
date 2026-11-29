@@ -1142,7 +1142,6 @@ pub struct __Registration {
     pub(crate) rich: bool,
     pub(crate) lookup: fn(&Context, Erased<'_>) -> Result<check::Lookup<serde_json::Value>>,
     pub(crate) settle: Settle,
-    pub(crate) value: for<'a> fn(Erased<'a>) -> BoxFuture<'a, Result<serde_json::Value>>,
     pub(crate) write: for<'a> fn(Erased<'a>, Option<serde_json::Value>) -> BoxFuture<'a, Result<()>>,
     pub(crate) write_everyone: fn(Option<serde_json::Value>) -> BoxFuture<'static, Result<()>>,
 }
@@ -1167,7 +1166,6 @@ impl __Registration {
             rich: <F::Value as sealed::Sealed>::RICH,
             lookup: lookup_json::<F>,
             settle: settle_json::<F>,
-            value: value_json::<F>,
             write: write_json::<F>,
             write_everyone: write_everyone_json::<F>,
         }
@@ -1195,10 +1193,6 @@ fn settle_json<'a, F: Feature>(
 
         sealed::Sealed::to_json(&value)
     })
-}
-
-fn value_json<F: Feature>(scope: Erased<'_>) -> BoxFuture<'_, Result<serde_json::Value>> {
-    Box::pin(async move { sealed::Sealed::to_json(&check::value::<F>(downcast::<F>(scope)).await?) })
 }
 
 fn write_json<F: Feature>(scope: Erased<'_>, value: Option<serde_json::Value>) -> BoxFuture<'_, Result<()>> {
