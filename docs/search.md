@@ -266,7 +266,7 @@ tx.schema()
     .await?;
 ```
 
-Text marks apply to `String` fields. Putting `#[search]` on another type, such as a `bool`, produces a compile error suggesting `filter` or `sort` instead. The model's primary key is always stored in the index, and a search may filter on it or order by it without a mark.
+Text marks apply to `String` fields. Putting `#[search]` on another type, such as a `bool`, produces a compile error suggesting `filter` or `sort` instead. The model's primary key is always stored in the index, and a search may filter on it or order by it without a mark. Marking the key `#[search]`, `prefix`, or `full_text` is a compile error, because a search doesn't match keys as text. When a query may be an ID, look the row up by its key in your handler instead.
 
 <a name="naming-the-index"></a>
 ### Naming the index
@@ -483,8 +483,6 @@ Two engines have their own limits on filtering and ordering:
 - Typesense compares only numbers, timestamps, and dates with `lt`, `le`, `gt`, `ge`, and `between`. A range of a text field, such as `Post::category.lt("m")`, fails there, while the `database` engine and Meilisearch compare the text.
 - Turbopuffer ranks a query either by text relevance or by one field, never both, and every search has terms. Calling `order_by`, `latest`, or `oldest` on Turbopuffer fails with an error explaining why. Let Turbopuffer rank results by relevance, or use a model query when you need rows in a fixed order.
 
-Rows without a value in the field you order by come in a different place on each engine. PostgreSQL puts them last in an ascending order and first in a descending one. MySQL, MariaDB, and SQLite do the reverse, and Meilisearch and Typesense put them last in both. If the order of those rows matters, such as posts that were never published in a list ordered by `published_at`, order by a field that always has a value.
-
 <a name="loading-relationships"></a>
 ### Loading relationships
 
@@ -634,7 +632,7 @@ An option with the same name as a parameter Laravel sets replaces Laravel's valu
 
 On Typesense, a `query_by` option chooses which fields to search. Laravel's `query_by_weights`, `prefix`, and `num_typos` name Laravel's fields, so Laravel leaves them out unless your options set them too.
 
-The `database` engine sends no HTTP request, so it ignores `options` and fails if you call `raw`. A filter passed in `options` doesn't narrow a search there either. The paging options are the exception: a search whose options set `limit` or `page` fails on every engine, the `database` engine included, so the search fails in your tests too. To combine conditions in a way that works on every engine, pass them to `filter` and group them with `|` and `&`. For example, this search finds published posts in either of two categories:
+The `database` engine sends no HTTP request, so it ignores `options` and fails if you call `raw`. A filter passed in `options` doesn't narrow a search there either. The paging options are the exception: a search whose options set `page`, `hitsPerPage`, `per_page`, `offset`, `limit`, or `top_k` fails on every engine, the `database` engine included, so the search fails in your tests too. To combine conditions in a way that works on every engine, pass them to `filter` and group them with `|` and `&`. For example, this search finds published posts in either of two categories:
 
 ```rust
 let posts = Post::search(terms)
@@ -766,7 +764,7 @@ use crate::services::openai;
 })
 ```
 
-Once registered, Laravel embeds a post whenever it [syncs](#keeping-the-index-in-sync), at most 100 posts per call, and saves each embedding to the `embedding` column with a query that doesn't trigger another sync. That includes the `database` engine, which maintains no separate index but still embeds posts after `create!` and after any `update!` that changes a marked field. To embed posts that already exist in your database, run [`search:import`](#importing-and-flushing).
+Once registered, Laravel embeds a post whenever it [syncs](#keeping-the-index-in-sync), at most 100 posts per call, and saves each embedding to the `embedding` column with a query that doesn't trigger another sync. That includes the `database` engine, which maintains no separate index but still embeds posts after `create!` and after any `update!` that changes a marked field. A sync that retries, such as after the search service failed, calls your embedder again, so an embedder that caches embeddings by their text saves those calls too. To embed posts that already exist in your database, run [`search:import`](#importing-and-flushing).
 
 By default, Laravel embeds only the text fields marked for search: the model's fields marked `#[search]`, `prefix`, `full_text`, or `weight`, or the text fields of its [document struct](#documents-with-other-fields), such as an author's name. It joins the ones that aren't empty with blank lines. A field you don't mark, such as a password hash, is never embedded or sent to the index. If you want to embed different text, such as only the title when a post body exceeds your embedding model's token limit, implement `embedding_input`. Because Laravel can't tell which columns `embedding_input` reads, returning `Some` causes the model to sync on every update:
 
@@ -782,7 +780,7 @@ impl Searchable for Post {
 
 When the text to embed is blank, Laravel skips calling your embedder and stores `NULL`, so semantic searches don't return that post.
 
-On the `database` engine, semantic search requires PostgreSQL with the pgvector extension or MariaDB 11.7 or later. On Meilisearch, Typesense, and Turbopuffer, run `search:index` after adding the embedding mark so the index includes the vector field, then run `search:import` to send your posts' embeddings to the index.
+Laravel stores each embedding in the model's vector column, which only PostgreSQL with the pgvector extension and MariaDB 11.7 or later can hold. On MySQL and SQLite, the migration's `table.vector` returns an error, so a model with an embedding field needs PostgreSQL or MariaDB on every engine, including `discard`, and in your tests. On Meilisearch, Typesense, and Turbopuffer, run `search:index` after adding the embedding mark so the index includes the vector field, then run `search:import` to send your posts' embeddings to the index.
 
 <a name="searching-by-meaning"></a>
 ### Searching by meaning
@@ -807,7 +805,7 @@ let posts = Post::search(terms)
     .await?;
 ```
 
-Because each embedding model distributes cosine similarity scores differently, you may need to tune `min_similarity` for your model. For example, Typesense's built-in `ts/all-MiniLM-L12-v2` often scores even closely related posts below `0.56`, so the `0.6` default returns nothing there, while `BAAI/bge-small-en-v1.5` scores most posts between `0.47` and `0.74`. Scores also vary with your text. In one set of short posts, Turbopuffer's `nvidia/nemotron-3-embed-8b` scored the right post between `0.44` and `0.56` and the wrong ones between `0.06` and `0.28`, and OpenAI's `text-embedding-3-small` rarely scores a post above `0.54`. Short texts score lower than long ones. In a set of one-sentence tips, `nvidia/nemotron-3-embed-8b` scored the right tip between `0.20` and `0.35` and the wrong ones between `0.07` and `0.17`, so a cutoff of `0.4` returned nothing. Measure your own data: run a few sample queries with a low threshold, inspect where irrelevant posts begin, and pass a cutoff above that point:
+Because each embedding model distributes cosine similarity scores differently, and scores also vary with your text, you may need to tune `min_similarity` for your model. Measure your own data: run a few sample queries with a low threshold, inspect where irrelevant posts begin, and pass a cutoff above that point:
 
 ```rust
 let posts = Post::search(terms)
@@ -1036,7 +1034,7 @@ laravel search:flush Post
 
 Meilisearch flushes an index by deleting all of its documents, while Typesense and Turbopuffer delete the collection or namespace, which the next write or `search:index` recreates. If the index doesn't exist, `search:flush` reports that there's nothing to flush. The `database` and `discard` engines keep no indexes, so on them `search:import` and `search:flush` report that there is nothing to do.
 
-For a model with an [embedding field](#embedding-your-models), `search:import` embeds only rows whose embedding column is `NULL` and sends existing stored embeddings for all other rows without re-embedding them. On the `database` engine, `search:import` reads only the rows missing an embedding and embeds them. To embed every row again on any engine, such as after you switch embedding models, pass `--fresh`.
+For a model with an [embedding field](#embedding-your-models), `search:import` embeds only rows whose embedding column is `NULL` and sends existing stored embeddings for all other rows without re-embedding them. On the `database` engine, `search:import` reads only the rows missing an embedding and embeds them. After you switch embedding models, change the text a model embeds, such as its `#[search]`, `prefix`, and `full_text` marks or its `embedding_input`, or when a failed sync left some rows with stale embeddings, pass `--fresh` to embed every row again, on every engine.
 
 <a name="custom-engines"></a>
 ## Custom engines
@@ -1187,23 +1185,6 @@ async fn typesense_tolerates_typos(app: Application) -> laravel::Result<()> {
 
     Ok(())
 }
-```
-
-Typesense indexes a post before `create!` returns, but Meilisearch indexes it in the background, so a search that runs right away may not find it yet. On Meilisearch, retry the search for a few seconds before failing the test:
-
-```rust
-use std::time::Duration;
-
-let mut found = Vec::new();
-for _ in 0..50 {
-    found = Post::search("carbonra").keys().await?;
-    if !found.is_empty() {
-        break;
-    }
-    tokio::time::sleep(Duration::from_millis(100)).await;
-}
-
-assert_eq!(found, [post.id]);
 ```
 
 To run only this group, pass `--ignored`, and add `--test search_engines` to run only the tests in that file:
