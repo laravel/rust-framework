@@ -442,7 +442,7 @@ impl Default for RedisQueue {
 /// more or once less than its allowed tries. A release or backoff ends at most 12 hours after the
 /// worker took the job. The `queue:clear` command purges the queue, which SQS allows once a minute
 /// per queue.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SqsQueue {
     /// The AWS region, or `None` for the region that the AWS SDK finds, such as from
     /// `AWS_REGION`.
@@ -577,20 +577,6 @@ impl Default for SqsQueue {
     }
 }
 
-impl fmt::Debug for SqsQueue {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SqsQueue")
-            .field("region", &self.region)
-            .field("prefix", &self.prefix)
-            .field("suffix", &self.suffix)
-            .field("queue", &self.queue)
-            .field("endpoint", &self.endpoint)
-            .field("credentials", &self.credentials)
-            .field("overflow", &self.overflow)
-            .finish()
-    }
-}
-
 /// The cache store where an SQS connection keeps payloads that are too large for an SQS message.
 ///
 /// An SQS message holds at most 1 MiB. A larger payload goes into the cache, and the message
@@ -684,13 +670,11 @@ pub struct CloudQueue {
 #[derive(Deserialize)]
 struct CloudConfig {
     connection: CloudConnection,
-    #[serde(default)]
     agent: Option<CloudAgent>,
 }
 
 #[derive(Deserialize)]
 struct CloudConnection {
-    #[serde(default)]
     region: Option<String>,
     #[serde(default)]
     prefix: String,
@@ -698,13 +682,9 @@ struct CloudConnection {
     suffix: String,
     #[serde(default = "default_queue")]
     queue: String,
-    #[serde(default)]
     key: Option<String>,
-    #[serde(default)]
     secret: Option<String>,
-    #[serde(default)]
     token: Option<String>,
-    #[serde(default)]
     overflow: Option<CloudOverflow>,
 }
 
@@ -712,7 +692,6 @@ struct CloudConnection {
 struct CloudOverflow {
     #[serde(default)]
     enabled: bool,
-    #[serde(default)]
     store: Option<String>,
     #[serde(default)]
     always: bool,
@@ -722,7 +701,6 @@ struct CloudOverflow {
 struct CloudAgent {
     #[serde(default)]
     enabled: bool,
-    #[serde(default)]
     socket: Option<PathBuf>,
 }
 

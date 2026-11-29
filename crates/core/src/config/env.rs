@@ -64,11 +64,7 @@ impl Env {
     /// variables.
     #[must_use]
     pub fn from_process() -> Self {
-        Self::from_process_and(Path::new(".env"))
-    }
-
-    fn from_process_and(dotenv: &Path) -> Self {
-        Self::from_process_and_files(&[(".env", dotenv.to_path_buf())], true)
+        Self::from_process_and_files(&[(".env", PathBuf::from(".env"))], true)
     }
 
     fn from_process_and_files(files: &[(&str, PathBuf)], keep_dotenv: bool) -> Self {
@@ -458,7 +454,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("laravel-env-{}", std::process::id()));
         std::fs::write(&path, "LARAVEL_ENV_TEST_NAME=Laravel\nPATH=/from/dotenv\n").unwrap();
 
-        let mut env = Env::from_process_and(&path);
+        let mut env = Env::from_process_and_files(&[(".env", path.clone())], true);
         let _ = std::fs::remove_file(&path);
 
         assert_eq!(env.get::<String>("LARAVEL_ENV_TEST_NAME").as_deref(), Some("Laravel"));

@@ -115,30 +115,19 @@ impl Database {
                 }
             }
         }
-        if let Some(max_connections) = env.get("DB_MAX_CONNECTIONS")
-            && let Some(connection) = self.connections.get_mut(&self.default)
-        {
-            connection.max_connections = max_connections;
-        }
-        if let Some(time_precision) = env.get("DB_TIME_PRECISION")
-            && let Some(connection) = self.connections.get_mut(&self.default)
-        {
-            connection.time_precision = time_precision;
-        }
-        if let Some(read) = env.get("DB_READ_HOSTS")
-            && let Some(connection) = self.connections.get_mut(&self.default)
-        {
-            connection.read = Some(read);
-        }
-        if let Some(url) = env.get::<String>("DB_WRITE_URL")
-            && let Some(connection) = self.connections.get_mut(&self.default)
-        {
-            connection.write = Some(Endpoint::new(url));
-        }
-        if let Some(sticky) = env.get("DB_STICKY")
-            && let Some(connection) = self.connections.get_mut(&self.default)
-        {
-            connection.sticky = sticky;
+        // Read every variable first, so an invalid value is reported even without a default connection...
+        let max_connections = env.get("DB_MAX_CONNECTIONS");
+        let time_precision = env.get("DB_TIME_PRECISION");
+        let read = env.get("DB_READ_HOSTS");
+        let write = env.get::<String>("DB_WRITE_URL");
+        let sticky = env.get("DB_STICKY");
+
+        if let Some(connection) = self.connections.get_mut(&self.default) {
+            connection.max_connections = max_connections.unwrap_or(connection.max_connections);
+            connection.time_precision = time_precision.unwrap_or(connection.time_precision);
+            connection.read = read.or(connection.read.take());
+            connection.write = write.map(Endpoint::new).or(connection.write.take());
+            connection.sticky = sticky.unwrap_or(connection.sticky);
         }
 
         self
@@ -555,7 +544,7 @@ impl fmt::Debug for Source {
 /// let mixed: Endpoint = "replica-1:5432,postgres://reader:secret@replica-2/app".parse().unwrap();
 /// assert!(matches!(mixed.hosts[1], Host::Url(_)));
 /// ```
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Endpoint {
     /// The hosts to connect to, tried in random order.
     pub hosts: Vec<Host>,
@@ -603,12 +592,6 @@ impl FromStr for Endpoint {
             .collect();
 
         Ok(Self { hosts })
-    }
-}
-
-impl fmt::Debug for Endpoint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Endpoint").field("hosts", &self.hosts).finish()
     }
 }
 
