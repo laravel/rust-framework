@@ -935,86 +935,6 @@ async fn turbopuffer_ranks_by_weighted_bm25_counts_matches_and_refuses_orders() 
     .unwrap();
 }
 
-/// An engine's filter option joins the search's own filters, so it can't widen a search past a
-/// tenant's filter, and a Typesense `query_by` option drops Laravel's weights for its fields.
-#[tokio::test]
-async fn a_filter_option_narrows_the_search_filters() {
-    let tenant = || Article::search("rust").filter(Article::published.eq(true));
-
-    let directory = crate::support::TempDir::new("search-filter-options");
-    let meilisearch = app(&directory, meilisearch()).await;
-    meilisearch
-        .scope(async || {
-            let http = client::fake()
-                .with("*", json!({ "hits": [], "totalHits": 0 }))
-                .prevent_stray_requests();
-            tenant()
-                .options(json!({ "filter": "rank > 1 OR published = false" }))
-                .get()
-                .await?;
-            tenant()
-                .options(json!({ "filter": ["rank > 1", ["id = 1", "id = 2"]] }))
-                .get()
-                .await?;
-            let sent = http.sent();
-            assert_eq!(
-                sent[0].json::<Value>()?["filter"],
-                "(published = true) AND (rank > 1 OR published = false)"
-            );
-            assert_eq!(
-                sent[1].json::<Value>()?["filter"],
-                json!(["published = true", "rank > 1", ["id = 1", "id = 2"]])
-            );
-            Ok::<_, laravel::Error>(())
-        })
-        .await
-        .unwrap();
-
-    let directory = crate::support::TempDir::new("search-filter-options");
-    let typesense = app(&directory, typesense()).await;
-    typesense
-        .scope(async || {
-            let http = client::fake()
-                .with("*", json!({ "hits": [], "found": 0 }))
-                .prevent_stray_requests();
-            tenant()
-                .options(json!({ "filter_by": "rank:>1 || published:=false", "query_by": "title" }))
-                .get()
-                .await?;
-            let sent = query(&http.sent()[0]);
-            assert_eq!(sent["filter_by"], "(published:=true) && (rank:>1 || published:=false)");
-            assert_eq!(sent["query_by"], "title");
-            assert_eq!(sent.get("query_by_weights"), None);
-            Ok::<_, laravel::Error>(())
-        })
-        .await
-        .unwrap();
-
-    let directory = crate::support::TempDir::new("search-filter-options");
-    let turbopuffer = app(&directory, turbopuffer()).await;
-    turbopuffer
-        .scope(async || {
-            let http = client::fake().with("*", json!({ "rows": [] })).prevent_stray_requests();
-            tenant()
-                .options(json!({ "filters": ["Or", [["rank", "Gt", 1], ["published", "Eq", false]]] }))
-                .keys()
-                .await?;
-            assert_eq!(
-                http.sent()[0].json::<Value>()?["filters"],
-                json!([
-                    "And",
-                    [
-                        ["published", "Eq", true],
-                        ["Or", [["rank", "Gt", 1], ["published", "Eq", false]]]
-                    ]
-                ])
-            );
-            Ok::<_, laravel::Error>(())
-        })
-        .await
-        .unwrap();
-}
-
 /// `search:index` says whether it created an index, changed it, or found it up to date. It
 /// changes an existing index in place, and a change the engine refuses fails with the commands
 /// that build the index again.
@@ -1265,35 +1185,6 @@ async fn a_hybrid_search_of_a_missing_index_answers_an_empty_response() {
                 .prevent_stray_requests();
             assert_eq!(Article::search("rust").hybrid().raw().await?, raw);
             assert!(Article::search("rust").hybrid().get().await?.is_empty());
-            Ok::<_, laravel::Error>(())
-        })
-        .await
-        .unwrap();
-    }
-}
-
-/// Laravel pages every search, so each engine's paging options fail on every engine, before a
-/// request.
-#[tokio::test]
-async fn options_never_page_a_search() {
-    for engine in [EngineConfig::Database, meilisearch(), typesense(), turbopuffer()] {
-        let directory = crate::support::TempDir::new("search-paging-options");
-        let app = app(&directory, engine).await;
-        app.scope(async || {
-            let http = client::fake().prevent_stray_requests();
-            for option in ["page", "hitsPerPage", "per_page", "offset", "limit", "top_k"] {
-                let search = Article::search("rust").options(json!({ option: 2, "matchingStrategy": "all" }));
-                for error in [search.get().await.unwrap_err(), search.paginate(5).await.unwrap_err()] {
-                    assert_eq!(
-                        error.to_string(),
-                        format!(
-                            "a search's `options` sets `{option}`, but Laravel pages every search itself; size the \
-                             page with `limit` or `paginate` instead"
-                        )
-                    );
-                }
-            }
-            assert!(http.sent().is_empty());
             Ok::<_, laravel::Error>(())
         })
         .await

@@ -148,7 +148,7 @@ impl Engine for Typesense {
                 page.insert("offset".into(), json!(start));
                 page.insert("limit".into(), json!(wanted));
             }
-            options(&mut page, search);
+            merge(&mut page, search);
             start += wanted;
             let Some(raw) = self.page(index, page, vector).await? else {
                 return Ok(missing(&["hits"]));
@@ -335,7 +335,7 @@ impl Typesense {
                 let mut one = parameters.clone();
                 one.insert("page".into(), json!(page));
                 one.insert("per_page".into(), json!(MAX_PER_PAGE));
-                options(&mut one, search);
+                merge(&mut one, search);
                 searched(index, one)
             })
             .collect();
@@ -388,7 +388,7 @@ impl Typesense {
                 let mut one = parameters.clone();
                 one.insert("page".into(), json!(page));
                 one.insert("per_page".into(), json!(MAX_PER_PAGE));
-                options(&mut one, search);
+                merge(&mut one, search);
                 searches.push(searched(index, one));
             }
         }
@@ -538,22 +538,6 @@ fn text_parameters(index: &Index, search: &Search) -> Result<Map<String, Json>> 
     parameters.insert("include_fields".into(), json!("id"));
 
     Ok(parameters)
-}
-
-/// Merge the search's options into a request's parameters, joining a `filter_by` option with
-/// Laravel's. A `query_by` option chooses other fields, so Laravel's `query_by_weights`, one for
-/// each of its own fields, goes, unless the options set it too.
-fn options(parameters: &mut Map<String, Json>, search: &Search) {
-    if search.options.contains_key("query_by") && !search.options.contains_key("query_by_weights") {
-        parameters.remove("query_by_weights");
-    }
-    let text = |value: Json| match value {
-        Json::String(text) => text,
-        other => other.to_string(),
-    };
-    merge(parameters, search, "filter_by", |laravel, option| {
-        json!(format!("({}) && ({})", text(laravel), text(option)))
-    });
 }
 
 /// The text fields that a search queries: the text fields other than `id`, highest weight first.

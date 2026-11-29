@@ -108,7 +108,7 @@ impl Engine for Meilisearch {
             body.insert("limit".into(), json!(limit));
         }
         body.insert("attributesToRetrieve".into(), json!([index.key]));
-        merge(&mut body, search, "filter", and);
+        merge(&mut body, search);
 
         let request = client::post(self.index_url(&index.name, "/search")).json(body);
         let Some(response) = found(self.request(request).send().await)? else {
@@ -221,7 +221,7 @@ impl Meilisearch {
         body.insert("limit".into(), json!(FUSED));
         body.insert("attributesToRetrieve".into(), json!([index.key]));
         self.semantic(index, search, &mut body)?;
-        merge(&mut body, search, "filter", and);
+        merge(&mut body, search);
 
         let request = client::post(self.index_url(&index.name, "/search")).json(body);
         let Some(response) = found(self.request(request).send().await)? else {
@@ -245,7 +245,7 @@ impl Meilisearch {
         }
         text.insert("limit".into(), json!(FUSED));
         text.insert("attributesToRetrieve".into(), json!([index.key]));
-        merge(&mut text, search, "filter", and);
+        merge(&mut text, search);
         let mut semantic = text.clone();
         self.semantic(index, search, &mut semantic)?;
 
@@ -516,17 +516,6 @@ fn join(index: &Index, filters: &[Filter], separator: &str) -> Result<String> {
         .collect::<Result<Vec<_>>>()?;
 
     Ok(filters.join(separator))
-}
-
-/// Laravel's filter and the `filter` option, which is an expression or an array of them, both of
-/// which must hold.
-fn and(laravel: Json, option: Json) -> Json {
-    match (laravel, option) {
-        (Json::String(laravel), Json::String(option)) => json!(format!("({laravel}) AND ({option})")),
-        (laravel, Json::Array(option)) => Json::Array([laravel].into_iter().chain(option).collect()),
-        // Meilisearch rejects another type of filter...
-        (laravel, option) => json!([laravel, option]),
-    }
 }
 
 /// A value in a filter expression. Text is quoted, with `"` and `\` escaped.

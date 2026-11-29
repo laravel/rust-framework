@@ -160,9 +160,7 @@ impl Engine for Turbopuffer {
             }
             body.insert("offset".into(), json!(offset));
             body.insert("limit".into(), json!(limit.min(MAX_WINDOW - offset)));
-            merge(&mut body, search, "filters", |laravel, option| {
-                json!(["And", [laravel, option]])
-            });
+            merge(&mut body, search);
             let Some(found) = self.query(index, Json::Object(body)).await? else {
                 return Ok(missing(&["rows"]));
             };
@@ -282,9 +280,7 @@ impl Turbopuffer {
                 query.insert("filters".into(), filters.clone());
             }
             query.insert("limit".into(), json!(limit));
-            merge(&mut query, search, "filters", |laravel, option| {
-                json!(["And", [laravel, option]])
-            });
+            merge(&mut query, search);
             Ok(query)
         };
         let body = if hybrid {

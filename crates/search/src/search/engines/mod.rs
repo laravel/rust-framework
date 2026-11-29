@@ -201,17 +201,9 @@ const fn window(search: &Search) -> (u64, u64) {
     )
 }
 
-/// Merge the search's options into `body`: an option replaces Laravel's value of the same name,
-/// except Laravel's filter, named `filter`, which `and` joins with the option's, so an option
-/// narrows a search and never widens it, such as past a tenant's filter.
-fn merge(body: &mut serde_json::Map<String, Json>, search: &Search, filter: &str, and: impl Fn(Json, Json) -> Json) {
-    for (name, option) in &search.options {
-        let value = match body.remove(name) {
-            Some(laravel) if name == filter => and(laravel, option.clone()),
-            _ => option.clone(),
-        };
-        body.insert(name.clone(), value);
-    }
+/// Merge the search's options into `body`, each replacing Laravel's value of the same name.
+fn merge(body: &mut serde_json::Map<String, Json>, search: &Search) {
+    body.extend(search.options.clone());
 }
 
 /// An index name as a URL path segment.

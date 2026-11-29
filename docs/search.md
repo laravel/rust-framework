@@ -628,11 +628,9 @@ let semantic_hits = &response["results"][1]["hits"];
 
 Typesense answers each query in four pages of 250 hits, so its hybrid `raw` holds eight answers: the four text pages, then the four semantic pages.
 
-An option with the same name as a parameter Laravel sets replaces Laravel's value, with two exceptions. An engine's filter option, which is Meilisearch's `filter`, Typesense's `filter_by`, or Turbopuffer's `filters`, joins the search's own filters with `and`, so an option can never widen a search past a filter such as a tenant's. And Laravel pages every search itself, so a search whose options set `page`, `hitsPerPage`, `per_page`, `offset`, `limit`, or `top_k` fails when it runs. Size the results with `limit` or `paginate` instead.
+An option with the same name as a parameter Laravel sets replaces Laravel's value, so an engine's filter option, such as Meilisearch's `filter`, replaces the search's own filters, and a paging option, such as `limit`, replaces the page that Laravel asks for.
 
-On Typesense, a `query_by` option chooses which fields to search. Laravel's `query_by_weights`, `prefix`, and `num_typos` name Laravel's fields, so Laravel leaves them out unless your options set them too.
-
-The `database` engine sends no HTTP request, so it ignores `options` and fails if you call `raw`. A filter passed in `options` doesn't narrow a search there either. The paging options are the exception: a search whose options set `page`, `hitsPerPage`, `per_page`, `offset`, `limit`, or `top_k` fails on every engine, the `database` engine included, so the search fails in your tests too. To combine conditions in a way that works on every engine, pass them to `filter` and group them with `|` and `&`. For example, this search finds published posts in either of two categories:
+The `database` engine sends no HTTP request, so it ignores `options` and fails if you call `raw`. A filter passed in `options` doesn't narrow a search there either. To combine conditions in a way that works on every engine, pass them to `filter` and group them with `|` and `&`. For example, this search finds published posts in either of two categories:
 
 ```rust
 let posts = Post::search(terms)
