@@ -742,17 +742,12 @@ pub async fn user_id(request: &Request) -> Result<Option<(serde_json::Value, &'s
     Ok(guard.user_id(request).await?.map(|id| (id, guard.id_column())))
 }
 
-/// The request's user's type and ID, or `None` for a guest. See [`Identify::user_key`].
-pub(crate) async fn request_user_id(request: &Request) -> Result<Option<String>> {
-    crate::http::identity::user_key(request).await
-}
-
 /// Returns `Ok(true)` when the request has a logged-in user, for `#[validate(authenticated)]`. A
 /// guest gets the error that [`Authenticate`] gives one, which renders as a redirect to the login
 /// page or a `401`.
 #[doc(hidden)]
 pub async fn __authenticated(request: &Request) -> Result<bool> {
-    match request_user_id(request).await? {
+    match crate::http::identity::user_key(request).await? {
         Some(_) => Ok(true),
         None => Err(middleware::unauthenticated()),
     }

@@ -44,7 +44,7 @@ impl Request {
     ///
     /// Fails when the session guard can't load the user, such as when its provider's query fails.
     pub async fn authenticated(&self) -> Result<bool> {
-        Ok(super::request_user_id(self).await?.is_some())
+        Ok(crate::http::identity::user_key(self).await?.is_some())
     }
 
     /// Whether the policy method allows the request's user to perform the action, checked the way
