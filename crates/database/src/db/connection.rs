@@ -178,18 +178,12 @@ impl<DB: Backend> Connection<DB> {
                 self.entry.name
             )));
         }
-        Ok(self.acquire_from(Side::Writer).await?.into_native())
+        Ok(self.lease().await?.into_native())
     }
 
-    /// Lease a writer connection for the framework's own queries and transactions.
+    /// Lease a writer connection for the framework's own queries and transactions, which decide
+    /// whether to join an open transaction before they lease.
     pub(super) async fn lease(&self) -> Result<Lease<DB>> {
-        if self.joined(None)?.is_some() {
-            return Err(crate::error::fail(format!(
-                "database connection `{}` has a transaction open, and a connection from its pool would work \
-                 outside it",
-                self.entry.name
-            )));
-        }
         self.acquire_from(Side::Writer).await
     }
 
