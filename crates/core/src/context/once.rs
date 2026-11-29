@@ -9,6 +9,7 @@ use futures_util::future::{BoxFuture, Shared, WeakShared};
 
 use super::Context;
 use crate::context::Internals;
+use crate::errors::panic;
 
 /// Computes a value once per [context](Context) and returns a clone of it.
 ///
@@ -203,7 +204,7 @@ impl Memos {
         // Start the computation outside the lock, since the closure is application code...
         let started = AssertUnwindSafe(compute())
             .catch_unwind()
-            .map(|computed| computed.map_err(|panic| panic_message(&*panic)))
+            .map(|computed| computed.map_err(|panic| panic::message(&*panic).unwrap_or("it panicked").into()))
             .boxed()
             .shared();
         let memo = Memo::Computing(
@@ -260,15 +261,6 @@ fn current(memo: &Memo) -> Option<Lookup> {
         Memo::Done(value) => Some(Lookup::Done(Arc::clone(value))),
         Memo::Computing(computation) => computation.upgrade().map(Lookup::Computing),
     }
-}
-
-fn panic_message(panic: &(dyn Any + Send)) -> Arc<str> {
-    panic
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| panic.downcast_ref::<&str>().copied())
-        .unwrap_or("it panicked")
-        .into()
 }
 
 /// A 128-bit hash identifies each key. The
