@@ -25,9 +25,10 @@
 //! A local write replaces its file only after every byte is written. On Unix, it creates files
 //! with mode `0644` on public disks and `0600` on others. Once a local operation starts,
 //! cancelling its caller doesn't stop it, so a directory deletion can finish after the caller
-//! stops waiting. S3 writes upload large files in 8 MiB parts, at most 10,000 of them, which
-//! limits a streamed upload to about 78 GiB. A failed upload is aborted, but a crashed process can
-//! leave an unfinished upload in the bucket, which a bucket lifecycle rule can remove.
+//! stops waiting. S3 and Laravel Cloud writes upload large files in 8 MiB parts, at most 10,000
+//! of them, which limits a streamed upload to about 78 GiB. A failed upload is aborted, but a
+//! crashed process can leave an unfinished upload in the bucket, which a bucket lifecycle rule can
+//! remove.
 //!
 //! Moving a file within a local disk renames it and keeps its metadata. Other transfers copy the
 //! bytes and may not keep all of the metadata. A local disk from [`build`] isn't mounted, so it

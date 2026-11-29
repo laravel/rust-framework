@@ -1,5 +1,6 @@
 //! `laravel::storage`, which the `laravel-rust` package documents.
 
+mod bucket;
 mod disk;
 mod error;
 mod laravel_cloud;
@@ -150,13 +151,7 @@ impl StorageManager {
                 if config.bucket.is_empty() || config.region.is_empty() {
                     return Err(error::config("S3 disks need a bucket and a region"));
                 }
-                for url in [&config.endpoint, &config.public_url].into_iter().flatten() {
-                    let parsed = url::Url::parse(url)
-                        .map_err(|parse| error::config(format!("the S3 URL `{url}` isn't valid: {parse}")))?;
-                    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-                        return Err(error::config(format!("the S3 URL `{url}` isn't an HTTP or HTTPS URL")));
-                    }
-                }
+                require_http_urls("S3", [&config.endpoint, &config.public_url].into_iter().flatten())?;
                 #[cfg(feature = "s3")]
                 {
                     Backend::Store(Store::S3(s3::S3::new(config.clone())))
@@ -170,16 +165,10 @@ impl StorageManager {
                 if config.bucket.is_empty() {
                     return Err(error::config("Laravel Cloud disks need a bucket"));
                 }
-                for url in std::iter::once(&config.endpoint).chain(&config.public_url) {
-                    let parsed = url::Url::parse(url).map_err(|parse| {
-                        error::config(format!("the Laravel Cloud URL `{url}` isn't valid: {parse}"))
-                    })?;
-                    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-                        return Err(error::config(format!(
-                            "the Laravel Cloud URL `{url}` isn't an HTTP or HTTPS URL"
-                        )));
-                    }
-                }
+                require_http_urls(
+                    "Laravel Cloud",
+                    std::iter::once(&config.endpoint).chain(&config.public_url),
+                )?;
                 Backend::Store(Store::LaravelCloud(laravel_cloud::LaravelCloud::new(config.clone())))
             }
             DiskConfig::ReadThrough(config) => Backend::ReadThrough {
@@ -218,6 +207,21 @@ impl StorageManager {
         registry.disks.insert(name.into(), disk.clone());
         Ok(FakeDisk(disk))
     }
+}
+
+/// Fails unless every one of a disk's URLs is an HTTP or HTTPS URL with a host.
+fn require_http_urls<'a>(driver: &str, urls: impl IntoIterator<Item = &'a String>) -> Result<()> {
+    for url in urls {
+        let parsed = url::Url::parse(url)
+            .map_err(|parse| error::config(format!("the {driver} URL `{url}` isn't valid: {parse}")))?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err(error::config(format!(
+                "the {driver} URL `{url}` isn't an HTTP or HTTPS URL"
+            )));
+        }
+    }
+
+    Ok(())
 }
 
 /// Resolves the application's storage manager from the application context.
