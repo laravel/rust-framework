@@ -9,8 +9,15 @@ use crate::Result;
 
 pub use channels::{ChannelHandler, Channels, Member};
 
+/// What `#[derive(Broadcast)]` expands to: `serde_json`, with serialization marked as encoding.
 #[doc(hidden)]
-pub use serde_json as __serde_json;
+pub mod __serde_json {
+    pub use serde_json::{Map, Value};
+
+    pub fn to_value(value: impl serde::Serialize) -> Result<Value, crate::foundation::telemetry::Encoding> {
+        Ok(serde_json::to_value(value)?)
+    }
+}
 
 /// How `#[event(broadcast(..))]` fills a channel placeholder. A model fills it with its route key,
 /// so that a channel handler can bind the model again, and any other field fills it with its

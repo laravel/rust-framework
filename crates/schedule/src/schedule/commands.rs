@@ -467,7 +467,7 @@ impl List {
             let tasks = tasks
                 .map(|(task, has_mutex)| JsonListing::new(task, now, has_mutex))
                 .collect::<Result<Vec<_>>>()?;
-            console.line(serde_json::to_string(&tasks)?);
+            console.line(serde_json::to_string(&tasks).map_err(crate::foundation::telemetry::Encoding::from)?);
         } else if schedule.tasks.is_empty() {
             console.info("No scheduled tasks found.");
         } else {

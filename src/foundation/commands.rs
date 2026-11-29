@@ -244,7 +244,7 @@ fn route_list(application: &Application, options: &RouteList, console: &mut Cons
         .collect();
 
     if options.json {
-        console.line(serde_json::to_string(&routes)?);
+        console.line(serde_json::to_string(&routes).map_err(crate::foundation::telemetry::Encoding::from)?);
         return Ok(());
     }
 

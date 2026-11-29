@@ -686,7 +686,7 @@ impl Repository {
 
     fn encode(&self, key: &str, value: impl Serialize) -> Result<String> {
         serde_json::to_string(&value).map_err(|error| {
-            Error::from(error).context(format!(
+            Error::from(crate::foundation::telemetry::Encoding::from(error)).context(format!(
                 "the value for `{key}` in cache store `{}` can't be cached",
                 self.name
             ))

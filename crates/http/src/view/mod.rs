@@ -537,7 +537,7 @@ pub fn vite_react_refresh() -> Html {
 ///
 /// Fails with a `500` when the value can't be serialized as JSON.
 pub fn js(value: impl Serialize) -> Result<Html> {
-    let json = serde_json::to_string(&value)?;
+    let json = serde_json::to_string(&value).map_err(crate::foundation::telemetry::Encoding::from)?;
 
     // Template literals work in quoted attributes and scripts, where HTML entities are not decoded...
     let mut script = String::with_capacity(json.len() + 16);

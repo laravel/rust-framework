@@ -86,6 +86,7 @@ pub mod __queueable {
         __assemble, __default, __default_with, __restore, __undecodable, Collect, DefaultKind, DefaultWith, Field,
         Fields, Map, ModelField, ModelKind, ModelRows, Pending, SerdeField, SerdeKind, Value,
     };
+    pub use crate::foundation::telemetry::Encoding;
 }
 
 /// Make a [`Queueable`](derive@Queueable) struct a queued job.

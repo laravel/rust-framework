@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::Arc;
 
 use jiff::civil::{Date, DateTime, Time};
 use jiff::{Timestamp, ZonedDateTime};
@@ -87,17 +86,23 @@ impl Value<'_> {
     /// that doesn't derive `db::Json`. If serialization fails, the query returns the error when it
     /// runs.
     pub fn json(value: impl serde::Serialize) -> Self {
-        Self::Json(Some(EncodedJson(serde_json::to_value(value).map_err(Arc::new))))
+        Self::Json(Some(EncodedJson(
+            serde_json::to_value(value).map_err(crate::foundation::telemetry::Encoding::from),
+        )))
     }
 
     #[doc(hidden)]
     pub fn __enum(value: impl serde::Serialize) -> Self {
         match serde_json::to_value(value) {
             Ok(serde_json::Value::String(value)) => Self::Text(Some(Cow::Owned(value))),
-            Ok(_) => Self::Json(Some(EncodedJson(Err(Arc::new(serde::ser::Error::custom(
-                "db::Enum requires a Serde string representation; use db::Json for other representations",
-            )))))),
-            Err(error) => Self::Json(Some(EncodedJson(Err(Arc::new(error))))),
+            Ok(_) => Self::Json(Some(EncodedJson(Err(crate::foundation::telemetry::Encoding::from(
+                <serde_json::Error as serde::ser::Error>::custom(
+                    "db::Enum requires a Serde string representation; use db::Json for other representations",
+                ),
+            ))))),
+            Err(error) => Self::Json(Some(EncodedJson(Err(crate::foundation::telemetry::Encoding::from(
+                error,
+            ))))),
         }
     }
 
@@ -170,14 +175,14 @@ impl Value<'_> {
             Self::Ulid(value) => serde_json::to_value(value),
         };
 
-        Ok(json?)
+        Ok(json.map_err(crate::foundation::telemetry::Encoding::from)?)
     }
 }
 
 /// The JSON that a [`Value::Json`] binds, or the error from serializing it. The query returns
 /// that error when it executes.
 #[derive(Clone, Debug)]
-pub struct EncodedJson(pub(crate) Result<serde_json::Value, Arc<serde_json::Error>>);
+pub struct EncodedJson(pub(crate) Result<serde_json::Value, crate::foundation::telemetry::Encoding>);
 
 /// Equal when both hold the same JSON. A serialization error equals nothing.
 impl PartialEq for EncodedJson {

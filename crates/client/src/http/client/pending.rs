@@ -376,7 +376,10 @@ impl PendingRequest {
         match serde_json::to_vec(&body) {
             Ok(json) => self.body(json, "application/json"),
             Err(error) => {
-                self.invalidate(InvalidRequest::new("the JSON body can't be serialized").with_source(error));
+                self.invalidate(
+                    InvalidRequest::new("the JSON body can't be serialized")
+                        .with_source(crate::foundation::telemetry::Encoding::from(error)),
+                );
                 self
             }
         }

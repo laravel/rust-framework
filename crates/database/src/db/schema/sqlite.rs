@@ -229,7 +229,7 @@ async fn drop_columns(
         .bind(name)
         .bind(schema)
         .bind(schema)
-        .bind(serde_json::to_string(columns)?)
+        .bind(serde_json::to_string(columns).map_err(crate::foundation::telemetry::Encoding::from)?)
         .select_as()
         .await?;
     for index in covering {

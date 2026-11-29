@@ -226,7 +226,7 @@ impl<W: Workflow, S> PendingStart<W, S> {
         let run = NewRun {
             id,
             workflow: W::NAME.to_owned(),
-            input: serde_json::to_string(&input)?,
+            input: serde_json::to_string(&input).map_err(crate::foundation::telemetry::Encoding::from)?,
             context: encode_context(&context)?,
             connection,
             queue,

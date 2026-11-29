@@ -191,7 +191,10 @@ async fn payload(email: &Email) -> Result<Value> {
                 "a Resend template supplies the email's body, so the message can't set `html` or `text`",
             ));
         }
-        fields.insert("template".into(), serde_json::to_value(template)?);
+        fields.insert(
+            "template".into(),
+            serde_json::to_value(template).map_err(crate::foundation::telemetry::Encoding::from)?,
+        );
     }
     if let Some(topic) = email.option::<Topic>()? {
         fields.insert("topic_id".into(), topic.id.into());

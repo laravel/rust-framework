@@ -82,7 +82,11 @@ impl<T: Serialize> IntoResponse for Json<T> {
                 body,
             )
                 .into_response(),
-            Err(error) => Error::new(StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
+            Err(error) => Error::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::foundation::telemetry::Encoding::from(error),
+            )
+            .into_response(),
         }
     }
 }

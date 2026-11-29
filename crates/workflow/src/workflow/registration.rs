@@ -151,7 +151,7 @@ fn advance<W: Workflow>(input: Value, run: Arc<Run>) -> BoxFuture<'static, Resul
         Ok(Box::pin(crate::errors::panic::catch(async move {
             let output = workflow.handle(&run).await?;
 
-            Ok(serde_json::to_string(&output)?)
+            Ok(serde_json::to_string(&output).map_err(crate::foundation::telemetry::Encoding::from)?)
         })) as BoxFuture<'static, Result<String>>)
     })
 }
