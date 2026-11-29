@@ -100,18 +100,11 @@ impl Decimal {
             (true, true) => Ordering::Equal,
             (true, false) => Ordering::Less,
             (false, true) => Ordering::Greater,
-            (false, false) => self.magnitude.cmp(&other.magnitude).then_with(|| {
-                (0..self.digits.len().max(other.digits.len()))
-                    .map(|index| {
-                        self.digits
-                            .as_bytes()
-                            .get(index)
-                            .unwrap_or(&b'0')
-                            .cmp(other.digits.as_bytes().get(index).unwrap_or(&b'0'))
-                    })
-                    .find(|order| *order != Ordering::Equal)
-                    .unwrap_or(Ordering::Equal)
-            }),
+            // Digits have no trailing zeros, so text order matches numeric order at equal magnitude...
+            (false, false) => self
+                .magnitude
+                .cmp(&other.magnitude)
+                .then_with(|| self.digits.cmp(&other.digits)),
         };
         if self.negative { absolute.reverse() } else { absolute }
     }
@@ -229,15 +222,9 @@ fn numeric(field: &Field<'_>, check: impl FnOnce(Decimal) -> Option<Message>) ->
 }
 
 fn at_least(value: &Decimal, bound: &Number) -> bool {
-    bound
-        .decimal
-        .as_ref()
-        .is_some_and(|bound| value.compare(bound) != Ordering::Less)
+    bound.decimal.as_ref().is_some_and(|bound| value.compare(bound).is_ge())
 }
 
 fn at_most(value: &Decimal, bound: &Number) -> bool {
-    bound
-        .decimal
-        .as_ref()
-        .is_some_and(|bound| value.compare(bound) != Ordering::Greater)
+    bound.decimal.as_ref().is_some_and(|bound| value.compare(bound).is_le())
 }
