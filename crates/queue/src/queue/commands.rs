@@ -243,6 +243,14 @@ fn report(processed: &Processed, console: &mut Console) {
     }
 }
 
+/// The time `hours` ago, which `queue:flush` and `queue:prune-batches` delete records from before.
+#[cfg(feature = "database")]
+fn hours_ago(hours: u32) -> jiff::Timestamp {
+    crate::clock::system_timestamp()
+        .checked_sub(Duration::from_secs(u64::from(hours) * 3600))
+        .unwrap_or(jiff::Timestamp::MIN)
+}
+
 /// Delete all jobs on a queue.
 #[derive(clap::Parser)]
 #[command(name = "queue:clear")]

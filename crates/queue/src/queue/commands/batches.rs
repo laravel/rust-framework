@@ -95,10 +95,7 @@ impl PruneBatches {
             let Some(hours) = hours else {
                 continue;
             };
-            let before = crate::clock::system_timestamp()
-                .checked_sub(std::time::Duration::from_secs(u64::from(hours) * 3600))
-                .unwrap_or(jiff::Timestamp::MIN);
-            let deleted = store.prune(prune, before).await?;
+            let deleted = store.prune(prune, super::hours_ago(hours)).await?;
             match deleted {
                 0 => console.info(format!("No {kind} batches found.")),
                 1 => console.success(format!("1 {kind} batch deleted.")),
