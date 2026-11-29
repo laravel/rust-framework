@@ -1117,42 +1117,7 @@ impl<M> Builder<M> {
                 || !query.having.is_empty()
                 || query.limit.is_some()
                 || query.offset.is_some();
-            if let SourceKind::Union { queries, .. } = &mut query.from.0
-                && let Some((first, rest)) = queries.split_first_mut()
-            {
-                for member in std::iter::once(&mut *first).chain(rest.iter_mut()) {
-                    if has_wildcard(member) && (!member.joins.is_empty() || member.from.qualifier().is_some()) {
-                        Arc::make_mut(member).columns = execution.expanded_columns(member).await?;
-                    }
-                }
-                unique_output_names(&mut Arc::make_mut(first).columns);
-                if query.joins.is_empty() {
-                    let source = super::expr::union_alias(std::slice::from_ref(first));
-                    let resolve = |column: &mut ColumnRef| {
-                        if column.qualifiers.is_empty() {
-                            return;
-                        }
-                        let position = std::iter::once(&*first)
-                            .chain(rest.iter())
-                            .find_map(|member| selected_column(&member.columns, column));
-                        if let Some(name) = position.and_then(|index| first.columns.get(index)?.output_name()) {
-                            column.name = ColumnName::Named(name.to_owned());
-                            column.qualifiers = vec![source.to_owned()];
-                        }
-                    };
-                    map_columns(&mut expr, &resolve);
-                    for item in &mut query.columns {
-                        let name = item.output_name().map(str::to_owned);
-                        map_columns(&mut item.expr, &resolve);
-                        if item.output_name() != name.as_deref() {
-                            item.alias = name;
-                        }
-                    }
-                    for order in &mut query.order_by {
-                        map_columns(&mut order.expr, &resolve);
-                    }
-                }
-            }
+            resolve_union_columns(&execution, &mut query, &mut expr).await?;
             if derived {
                 // A model query returns its table's columns, so distinct rows are distinct models...
                 if query.distinct
@@ -1196,6 +1161,51 @@ impl<M> Builder<M> {
             Ok(execution.query(Statement::Select(&query)))
         }
     }
+}
+
+/// When `query` reads a union, give the union's rows unique column names, and point the qualified
+/// columns of `query` and `expr` at them.
+async fn resolve_union_columns(execution: &Execution, query: &mut Select, expr: &mut Expr) -> Result<()> {
+    let SourceKind::Union { queries, .. } = &mut query.from.0 else {
+        return Ok(());
+    };
+    let Some((first, rest)) = queries.split_first_mut() else {
+        return Ok(());
+    };
+    for member in std::iter::once(&mut *first).chain(rest.iter_mut()) {
+        if has_wildcard(member) && (!member.joins.is_empty() || member.from.qualifier().is_some()) {
+            Arc::make_mut(member).columns = execution.expanded_columns(member).await?;
+        }
+    }
+    unique_output_names(&mut Arc::make_mut(first).columns);
+    if query.joins.is_empty() {
+        let source = super::expr::union_alias(std::slice::from_ref(first));
+        let resolve = |column: &mut ColumnRef| {
+            if column.qualifiers.is_empty() {
+                return;
+            }
+            let position = std::iter::once(&*first)
+                .chain(rest.iter())
+                .find_map(|member| selected_column(&member.columns, column));
+            if let Some(name) = position.and_then(|index| first.columns.get(index)?.output_name()) {
+                column.name = ColumnName::Named(name.to_owned());
+                column.qualifiers = vec![source.to_owned()];
+            }
+        };
+        map_columns(expr, &resolve);
+        for item in &mut query.columns {
+            let name = item.output_name().map(str::to_owned);
+            map_columns(&mut item.expr, &resolve);
+            if item.output_name() != name.as_deref() {
+                item.alias = name;
+            }
+        }
+        for order in &mut query.order_by {
+            map_columns(&mut order.expr, &resolve);
+        }
+    }
+
+    Ok(())
 }
 
 fn has_wildcard(query: &Select) -> bool {
