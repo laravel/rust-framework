@@ -197,7 +197,7 @@ impl Registrar {
     /// #   async fn search(&self, _: &Index, _: &Search) -> laravel::Result<Hits> { Ok(Hits::new(Vec::new(), 0)) }
     /// #   async fn flush(&self, _: &Index) -> laravel::Result<()> { Ok(()) }
     /// #   async fn sync_index(&self, _: &Index) -> laravel::Result<()> { Ok(()) }
-    /// #   async fn delete_index(&self, _: &str) -> laravel::Result<()> { Ok(()) }
+    /// #   async fn delete_index(&self, _: &str) -> laravel::Result<bool> { Ok(false) }
     /// # }
     ///
     /// struct Package;

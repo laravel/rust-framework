@@ -1134,10 +1134,13 @@ mod meaning {
                 .await?;
             assert_eq!(stored, Some(vec![1.0, 0.0, 0.0, 1.0].into()));
             assert_eq!(
-                dish_titles(Dish::search("pasta grannies").semantic()).await?,
+                dish_titles(Dish::search("pasta grannies").semantic().min_similarity(0.6)).await?,
                 ["Sunday lunch"]
             );
-            assert_eq!(dish_titles(Dish::search("sweet").semantic()).await?, ["Sunday baking"]);
+            assert_eq!(
+                dish_titles(Dish::search("sweet").semantic().min_similarity(0.6)).await?,
+                ["Sunday baking"]
+            );
             Ok::<_, laravel::Error>(())
         })
         .await
@@ -1816,7 +1819,7 @@ async fn the_database_engine_rejects_a_document_field_that_isnt_a_column() {
 
 /// `search:delete-index` deletes an index that no model uses by exactly its name, with the
 /// prefix added unless the name starts with it, on each remote engine, and succeeds for a
-/// missing index of any name with the same line.
+/// missing index of any name, saying there's nothing to delete.
 #[tokio::test]
 async fn deleting_an_index_no_model_uses() {
     for (engine, route) in [
@@ -1850,15 +1853,15 @@ async fn deleting_an_index_no_model_uses() {
         assert!(http.sent().iter().map(path).any(|sent| sent == deleted));
 
         // A missing index succeeds too, whether a model uses its name or not, so the command runs
-        // again.
+        // again, but it doesn't claim a deletion.
         app.command("search:delete-index Article")
             .await
             .assert_successful()
-            .assert_error_output_contains("Index `demo_articles` deleted.");
+            .assert_error_output_contains("Index `demo_articles` doesn't exist, so there's nothing to delete.");
         app.command("search:delete-index Articles")
             .await
             .assert_successful()
-            .assert_error_output_contains("Index `demo_Articles` deleted.");
+            .assert_error_output_contains("Index `demo_Articles` doesn't exist, so there's nothing to delete.");
     }
 }
 
@@ -1951,9 +1954,9 @@ mod custom {
             Ok(())
         }
 
-        async fn delete_index(&self, name: &str) -> laravel::Result<()> {
+        async fn delete_index(&self, name: &str) -> laravel::Result<bool> {
             self.written.lock().unwrap().push(format!("delete {name}"));
-            Ok(())
+            Ok(true)
         }
     }
 

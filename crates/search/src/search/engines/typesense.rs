@@ -209,11 +209,10 @@ impl Engine for Typesense {
         Ok(())
     }
 
-    async fn delete_index(&self, name: &str) -> Result<()> {
+    async fn delete_index(&self, name: &str) -> Result<bool> {
         let request = client::delete(self.collection(name, ""));
-        found(self.request(request).send().await)?;
 
-        Ok(())
+        Ok(found(self.request(request).send().await)?.is_some())
     }
 }
 

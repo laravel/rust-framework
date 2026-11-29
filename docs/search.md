@@ -165,7 +165,7 @@ laravel search:delete-index Post
 laravel search:delete-index old_posts
 ```
 
-The command succeeds when the index doesn't exist, on every engine and for any name, so a deploy script that deletes an old index may run again.
+When the index doesn't exist, the command says there's nothing to delete and still succeeds, on every engine and for any name, so a deploy script that deletes an old index may run again.
 
 <a name="making-models-searchable"></a>
 ## Making models searchable
@@ -492,7 +492,7 @@ pub async fn index(
 <a name="engine-options"></a>
 ### Engine options
 
-Each search service offers settings that Laravel doesn't wrap, such as Meilisearch's `matchingStrategy` or Typesense's `num_typos`. Pass them to `options` as JSON, and Laravel merges them into the outgoing request:
+Each search service offers settings that Laravel doesn't wrap, such as Meilisearch's `matchingStrategy` or Typesense's `num_typos`. Pass them to `options` as JSON, and Laravel merges them into the outgoing request. The `database` engine sends no request, so a search with `options` or `raw` fails there:
 
 ```rust
 use serde_json::json;
@@ -642,12 +642,12 @@ let posts = Post::search("pasta recipes")
     .await?;
 ```
 
-Closeness is measured by cosine similarity, where 1 represents identical meaning and values fall toward 0 for unrelated text. On the `database` engine, a semantic search keeps posts whose similarity is at least `0.6` by default. Meilisearch, Typesense, and Turbopuffer rank every post by similarity, with no cutoff. Pass `min_similarity` to set the cutoff yourself:
+Closeness is measured by cosine similarity, where 1 represents identical meaning and values fall toward 0 for unrelated text. On the `database` engine, a semantic search keeps posts whose similarity is at least `0.4` by default. Meilisearch, Typesense, and Turbopuffer rank every post by similarity, with no cutoff. Pass `min_similarity` to set the cutoff yourself:
 
 ```rust
 let posts = Post::search(terms)
     .semantic()
-    .min_similarity(0.75)
+    .min_similarity(0.5)
     .paginate(15)
     .await?;
 ```
@@ -924,8 +924,8 @@ impl Engine for Algolia {
         todo!()
     }
 
-    async fn delete_index(&self, name: &str) -> laravel::Result<()> {
-        // Delete the index, if it exists...
+    async fn delete_index(&self, name: &str) -> laravel::Result<bool> {
+        // Delete the index, returning whether it existed...
         todo!()
     }
 }

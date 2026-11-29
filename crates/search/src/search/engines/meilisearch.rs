@@ -180,11 +180,17 @@ impl Engine for Meilisearch {
         self.finished(&task["taskUid"], &what).await
     }
 
-    async fn delete_index(&self, name: &str) -> Result<()> {
+    async fn delete_index(&self, name: &str) -> Result<bool> {
+        // Meilisearch accepts the deletion of a missing index as a task that fails later, so ask
+        // first.
+        let existing = client::get(self.index_url(name, ""));
+        if found(self.request(existing).send().await)?.is_none() {
+            return Ok(false);
+        }
         let request = client::delete(self.index_url(name, ""));
         found(self.request(request).send().await)?;
 
-        Ok(())
+        Ok(true)
     }
 }
 

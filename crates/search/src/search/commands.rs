@@ -149,8 +149,11 @@ impl DeleteIndex {
         let Some(engine) = indexed_engine(console).await? else {
             return Ok(());
         };
-        engine.delete_index(&name).await?;
-        console.success(format!("Index `{name}` deleted."));
+        if engine.delete_index(&name).await? {
+            console.success(format!("Index `{name}` deleted."));
+        } else {
+            console.info(format!("Index `{name}` doesn't exist, so there's nothing to delete."));
+        }
 
         Ok(())
     }

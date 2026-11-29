@@ -182,14 +182,14 @@ impl<M: Searchable> Query<M> {
     /// # }
     /// # impl Searchable for Post {}
     /// # async fn example() -> laravel::Result<()> {
-    /// let posts = Post::search("pasta recipes").semantic().min_similarity(0.7).limit(10).get().await?;
+    /// let posts = Post::search("pasta recipes").semantic().min_similarity(0.5).limit(10).get().await?;
     /// # Ok(()) }
     /// ```
     ///
     /// The model needs `#[model(searchable(embedding(dimensions = N)))]`, and the application an
     /// embedder from `app.search().embed_with(..)`, or the engine its own embedding model. On the
     /// `database` engine, the results are the rows whose similarity is at least
-    /// [`min_similarity`](Query::min_similarity), 0.6 by default. Meilisearch and Typesense apply
+    /// [`min_similarity`](Query::min_similarity), 0.4 by default. Meilisearch and Typesense apply
     /// no cutoff without `min_similarity`, and Turbopuffer has none. Similarity is the order, so a
     /// search that already has an order fails when it runs.
     pub const fn semantic(mut self) -> Self {
@@ -210,7 +210,7 @@ impl<M: Searchable> Query<M> {
     }
 
     /// Keep the results of a semantic search, or the semantic matches of a hybrid one, whose
-    /// cosine similarity to the terms is at least `similarity`, from 0 to 1. It's 0.6 by default
+    /// cosine similarity to the terms is at least `similarity`, from 0 to 1. It's 0.4 by default
     /// on the `database` engine. Meilisearch takes it as a ranking score threshold, and Typesense
     /// as a distance threshold of `1 - similarity`. Turbopuffer has no similarity cutoff, so a
     /// search there with `min_similarity` fails when it runs.
@@ -297,7 +297,9 @@ impl<M: Searchable> Query<M> {
     /// Merge `options` into the request that the engine sends, such as
     /// `json!({ "matchingStrategy": "all" })` for Meilisearch or `json!({ "num_typos": 0 })` for
     /// Typesense. An option replaces Laravel's value of the same name, and each call adds to the
-    /// earlier options. The `database` engine has no request, so it ignores them.
+    /// earlier options.
+    ///
+    /// The search fails on the `database` engine, which runs a query rather than sending a request.
     ///
     /// # Panics
     ///
@@ -606,6 +608,13 @@ impl<M: Searchable> Query<M> {
     /// What answers `request` on the `database` engine: a model query for a text or a semantic
     /// search, and the fused keys of a hybrid search.
     async fn on_database(&self, index: &Index, request: Search) -> Result<Prepared<M>> {
+        if !request.options.is_empty() {
+            return Err(crate::error::fail(format!(
+                "the `database` engine runs a search of `{}` as a query, so it has no request for `options`; use \
+                 `filter` and `limit`, or set `SEARCH_ENGINE` to an engine that keeps an index",
+                M::META.name
+            )));
+        }
         let base = self.base.clone();
         Ok(match &request.ranking {
             Ranking::Semantic {

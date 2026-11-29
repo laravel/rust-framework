@@ -45,8 +45,8 @@ impl Engine for Discard {
         Ok(())
     }
 
-    async fn delete_index(&self, _name: &str) -> Result<()> {
-        Ok(())
+    async fn delete_index(&self, _name: &str) -> Result<bool> {
+        Ok(false)
     }
 }
 

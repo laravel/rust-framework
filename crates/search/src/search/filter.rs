@@ -87,8 +87,8 @@ impl<'a, M: Searchable> Rules<'a, M> {
             return Err(crate::error::fail(format!(
                 "a search of `{}` filters on one field per `filter`, with `eq`, `ne`, `lt`, `le`, `gt`, `ge`, \
                  `is_in`, or `is_not_in` and a value; call `filter` once for each condition, put a condition that \
-                 only SQL can run, such as `like`, a relationship's `has`, or `db::raw!`, in `indexed`, or pass the \
-                 engine's own filter to `options`",
+                 only SQL can run, such as `like`, a relationship's `has`, or `db::raw!`, in `indexed`, or, on \
+                 Meilisearch, Typesense, or Turbopuffer, pass the engine's own filter to `options`",
                 M::META.name
             )));
         };

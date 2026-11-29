@@ -139,9 +139,8 @@ impl Engine for Memory {
         Ok(())
     }
 
-    async fn delete_index(&self, name: &str) -> laravel::Result<()> {
-        self.indexes().remove(name);
-        Ok(())
+    async fn delete_index(&self, name: &str) -> laravel::Result<bool> {
+        Ok(self.indexes().remove(name).is_some())
     }
 }
 
@@ -439,7 +438,8 @@ async fn a_search_rejects_what_only_sql_can_run(app: Application) -> laravel::Re
         let combined = "a search of `Post` filters on one field per `filter`, with `eq`, `ne`, `lt`, `le`, `gt`, \
                         `ge`, `is_in`, or `is_not_in` and a value; call `filter` once for each condition, put a \
                         condition that only SQL can run, such as `like`, a relationship's `has`, or `db::raw!`, in \
-                        `indexed`, or pass the engine's own filter to `options`";
+                        `indexed`, or, on Meilisearch, Typesense, or Turbopuffer, pass the engine's own filter to \
+                        `options`";
         for condition in [
             Post::published.eq(true) | Post::rank.lt(10),
             !Post::rank.lt(10),
@@ -453,6 +453,12 @@ async fn a_search_rejects_what_only_sql_can_run(app: Application) -> laravel::Re
         assert_eq!(
             error(Post::search("rust").order_by(db::raw!("rank * 2").desc())).await,
             "a search of `Post` can't order by an expression; order by a field marked `#[search(sortable)]`"
+        );
+        // The database runs no request, so an engine's own filter would silently drop.
+        assert_eq!(
+            error(Post::search("rust").options(json!({ "filter": "rank = 1" }))).await,
+            "the `database` engine runs a search of `Post` as a query, so it has no request for `options`; use \
+             `filter` and `limit`, or set `SEARCH_ENGINE` to an engine that keeps an index"
         );
 
         Ok(())

@@ -21,7 +21,7 @@ use crate::error::ErrorContext as _;
 pub(crate) const BATCH: usize = 100;
 
 /// A semantic search's least similarity without `min_similarity`.
-pub(crate) const DEFAULT_MIN_SIMILARITY: f64 = 0.6;
+pub(crate) const DEFAULT_MIN_SIMILARITY: f64 = 0.4;
 
 /// How many text matches and semantic matches a hybrid search fuses, and so how many matches it
 /// has at most.

@@ -251,14 +251,15 @@ async fn semantic_and_hybrid_searches_rank_by_meaning(app: Application, batches:
             hybrid(Memo::search("pasta").hybrid()).await?,
             "Spaghetti for dessert, How I make carbonara"
         );
-        // Each is first in one ranking and second in the other, so the newest key wins the tie.
+        // Each is first in one ranking and second in the other, so the newest key wins the tie. The
+        // carbonara is only 0.5 similar to `dessert`, so it comes last.
         assert_eq!(
             hybrid(Memo::search("dessert").hybrid()).await?,
-            "Spaghetti for dessert, Chocolate cake"
+            "Spaghetti for dessert, Chocolate cake, How I make carbonara"
         );
         assert_eq!(
             hybrid(Memo::search("dessert").hybrid().weights(1.0, 2.0)).await?,
-            "Chocolate cake, Spaghetti for dessert"
+            "Chocolate cake, Spaghetti for dessert, How I make carbonara"
         );
         assert_eq!(
             hybrid(
@@ -267,11 +268,11 @@ async fn semantic_and_hybrid_searches_rank_by_meaning(app: Application, batches:
                     .when_some(Some(2.0), |search, semantic| search.weights(1.0, semantic))
             )
             .await?,
-            "Chocolate cake, Spaghetti for dessert"
+            "Chocolate cake, Spaghetti for dessert, How I make carbonara"
         );
         assert_eq!(
             hybrid(Memo::search("dessert").hybrid().weights(2.0, 1.0)).await?,
-            "Spaghetti for dessert, Chocolate cake"
+            "Spaghetti for dessert, Chocolate cake, How I make carbonara"
         );
         assert_eq!(
             hybrid(Memo::search("pasta").hybrid().limit(1)).await?,
