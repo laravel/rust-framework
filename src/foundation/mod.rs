@@ -30,7 +30,7 @@ use crate::schedule::ScheduleInternals as _;
 use std::future::Future;
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use futures_util::FutureExt;
 
@@ -107,7 +107,8 @@ pub struct Application {
     router: axum::Router,
     shared: Arc<App>,
     providers: Providers,
-    log_layers: Arc<logging::PendingLayers>,
+    /// The layers that [`init_logging`](Self::init_logging) installs, until it takes them.
+    log_layers: Arc<Mutex<Option<LogLayers>>>,
     dotenv: DotEnv,
 }
 
@@ -1037,11 +1038,8 @@ fn register(
         provider.provider.register(&mut registrar);
     }
     registrar.provider(None);
-    registrar.discover_services("app");
-    registrar.events.discover("app");
+    registrar.discover("app");
     registrar.auth.discover("app");
-    registrar.commands.discover("app");
-    registrar.schedule.discover("app", config);
     #[cfg(feature = "database")]
     registrar.seeders.discover("app");
     for register in registrations {
@@ -1105,25 +1103,9 @@ fn register(
     let ticks = std::mem::take(&mut registrar.ticks);
     registrar.instance(ticks);
     #[cfg(feature = "database")]
-    {
-        let migrations = std::mem::take(&mut registrar.migrations);
-        migrations.validate().map_err(StartupError::Migrations)?;
-        registrar.instance(migrations);
-        if !registrar.is_bound::<crate::db::SchemaDumps>() {
-            registrar.instance(crate::db::SchemaDumps::default());
-        }
-        let refreshes = registrar.is_bound::<crate::db::migrations::refresh::RefreshDatabase>();
-        if refreshes && config.app.env != crate::config::app::Environment::Testing {
-            return Err(StartupError::RefreshDatabase(config.app.env.as_str().to_owned()));
-        }
-        if !refreshes && registrar.is_bound::<crate::db::seeders::SeedOnce>() {
-            return Err(StartupError::SeedOnce);
-        }
-        let seeders = std::mem::take(&mut registrar.seeders);
-        seeders.validate().map_err(StartupError::Seeders)?;
-        registrar.instance(seeders);
-    }
-    registrar.register_events();
+    register_database(&mut registrar, config)?;
+    let events = std::mem::take(&mut registrar.events);
+    registrar.instance(events);
 
     Ok(Registered {
         registrar,
@@ -1134,6 +1116,32 @@ fn register(
         queue: queue_drivers,
         workflow: workflow_drivers,
     })
+}
+
+/// Bind the migrations, schema dumps, and seeders, and check that the test database options fit
+/// the environment.
+#[cfg(feature = "database")]
+fn register_database(registrar: &mut Registrar, config: &Config) -> Result<(), StartupError> {
+    let migrations = std::mem::take(&mut registrar.migrations);
+    migrations.validate().map_err(StartupError::Migrations)?;
+    registrar.instance(migrations);
+    if !registrar.is_bound::<crate::db::SchemaDumps>() {
+        registrar.instance(crate::db::SchemaDumps::default());
+    }
+
+    let refreshes = registrar.is_bound::<crate::db::migrations::refresh::RefreshDatabase>();
+    if refreshes && config.app.env != crate::config::app::Environment::Testing {
+        return Err(StartupError::RefreshDatabase(config.app.env.as_str().to_owned()));
+    }
+    if !refreshes && registrar.is_bound::<crate::db::seeders::SeedOnce>() {
+        return Err(StartupError::SeedOnce);
+    }
+
+    let seeders = std::mem::take(&mut registrar.seeders);
+    seeders.validate().map_err(StartupError::Seeders)?;
+    registrar.instance(seeders);
+
+    Ok(())
 }
 
 fn assemble(
@@ -1264,7 +1272,7 @@ fn assemble(
         router,
         shared,
         providers: application_providers,
-        log_layers: Arc::new(logging::PendingLayers::new(log_layers)),
+        log_layers: Arc::new(Mutex::new(Some(log_layers))),
         dotenv,
     })
 }

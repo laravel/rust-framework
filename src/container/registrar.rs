@@ -142,11 +142,6 @@ impl Registrar {
         self.services.is_bound::<T>()
     }
 
-    pub(crate) fn register_events(&mut self) {
-        let events = std::mem::take(&mut self.events);
-        self.instance(events);
-    }
-
     /// Returns the application's final configuration, after every config file has run.
     #[must_use]
     pub fn config(&self) -> &Config {
@@ -686,7 +681,7 @@ impl Registrar {
         self
     }
 
-    pub(crate) fn discover_services(&mut self, crate_name: &str) {
+    fn discover_services(&mut self, crate_name: &str) {
         if !self.discovered_crates.insert(crate_name.to_owned()) {
             return;
         }

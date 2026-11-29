@@ -1,7 +1,7 @@
 use std::fmt;
 use std::io::IsTerminal;
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::PoisonError;
 
 use serde_json::{Map, Value};
 use tracing::level_filters::LevelFilter;
@@ -97,23 +97,6 @@ impl fmt::Debug for LogLayers {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct PendingLayers(Mutex<Option<LogLayers>>);
-
-impl PendingLayers {
-    pub(crate) const fn new(layers: LogLayers) -> Self {
-        Self(Mutex::new(Some(layers)))
-    }
-
-    fn take(&self) -> LogLayers {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .unwrap_or_default()
-    }
-}
-
 /// Keeps the logger writing until it's dropped.
 ///
 /// Background threads write the log lines, and dropping the guard flushes them. With the
@@ -187,7 +170,12 @@ impl Application {
             writers.push(guard);
         }
 
-        let pending = self.log_layers.take();
+        let pending = self
+            .log_layers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .unwrap_or_default();
         layers.extend(pending.layers);
 
         #[cfg(feature = "opentelemetry")]
@@ -459,37 +447,10 @@ impl<'writer, const CHANNEL: usize> FormatFields<'writer> for ChannelFields<CHAN
 /// as it is.
 struct Quoted<'a, V>(&'a mut V);
 
+// Numbers, booleans, and bytes reach `record_debug` through `Visit`'s defaults, and never need quotes...
 impl<V: tracing::field::Visit> tracing::field::Visit for Quoted<'_, V> {
-    fn record_f64(&mut self, field: &tracing::field::Field, value: f64) {
-        self.0.record_f64(field, value);
-    }
-
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-        self.0.record_i64(field, value);
-    }
-
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.0.record_u64(field, value);
-    }
-
-    fn record_i128(&mut self, field: &tracing::field::Field, value: i128) {
-        self.0.record_i128(field, value);
-    }
-
-    fn record_u128(&mut self, field: &tracing::field::Field, value: u128) {
-        self.0.record_u128(field, value);
-    }
-
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.0.record_bool(field, value);
-    }
-
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
         self.0.record_str(field, value);
-    }
-
-    fn record_bytes(&mut self, field: &tracing::field::Field, value: &[u8]) {
-        self.0.record_bytes(field, value);
     }
 
     fn record_error(&mut self, field: &tracing::field::Field, value: &(dyn std::error::Error + 'static)) {
@@ -953,7 +914,7 @@ fn is_operation_span(metadata: &Metadata<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use std::io;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     use serde_json::Value;
 
