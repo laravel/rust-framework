@@ -3,7 +3,7 @@
 //!
 //! - `#[laravel::model::model]`, `#[laravel::model::factory]`, `#[laravel::model::morph]` and
 //!   `#[laravel::model::join_row]`
-//! - `laravel::model::Fill`, and `laravel::model::{create!, row!, update!}`
+//! - `laravel::model::Fill`, and `laravel::model::{create!, row!, update!, world!}`
 
 mod factory;
 mod fill;
@@ -11,6 +11,7 @@ mod join_row;
 mod model;
 mod morph;
 mod relation;
+mod world;
 mod write;
 
 use laravel_rust_macro_support::{self as syntax, NoArguments, attribute, expand};
@@ -74,4 +75,9 @@ pub fn row(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn update(input: TokenStream) -> TokenStream {
     expand(input, write::expand_update)
+}
+
+#[proc_macro]
+pub fn world(input: TokenStream) -> TokenStream {
+    expand(input, world::expand)
 }

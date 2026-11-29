@@ -312,6 +312,26 @@ impl Faker {
         &items[self.state.with_rng(|rng| rng.random_range(0..items.len()))]
     }
 
+    /// Returns a random number of distinct `items`, within `count`, in random order, such as
+    /// `fake.pick_many(&tags, 0..=3)`.
+    ///
+    /// The count never exceeds `items.len()`, so picking 3 to 6 of 4 users returns at most 4.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `count` holds no number, such as `3..3`, or has no upper bound.
+    #[track_caller]
+    pub fn pick_many<'a, T>(&mut self, items: &'a [T], count: impl RangeBounds<usize>) -> Vec<&'a T> {
+        let count = random_count(&count).min(items.len());
+        let mut indexes: Vec<usize> = (0..items.len()).collect();
+        for picked in 0..count {
+            let swap = fake::rand::random_range(picked..items.len());
+            indexes.swap(picked, swap);
+        }
+
+        indexes[..count].iter().map(|&index| &items[index]).collect()
+    }
+
     /// Returns a time within `span` before [`laravel::now()`](crate::now), such as
     /// `fake.past(30.days())`.
     ///
@@ -670,6 +690,37 @@ impl Unique<'_> {
             .find(|value| self.0.state.claim(method, value))
             .expect("numbered values don't run out")
     }
+}
+
+/// Returns a random number within `count`, such as one of 5 to 12 for `5..=12`.
+///
+/// # Panics
+///
+/// Panics when `count` holds no number, such as `3..3`, or has no upper bound.
+#[track_caller]
+pub(crate) fn random_count(count: &impl RangeBounds<usize>) -> usize {
+    let low = match count.start_bound() {
+        Bound::Included(&low) => low,
+        Bound::Excluded(&low) => low + 1,
+        Bound::Unbounded => 0,
+    };
+    let high = match count.end_bound() {
+        Bound::Included(&high) => Some(high),
+        Bound::Excluded(&high) => high.checked_sub(1),
+        Bound::Unbounded => panic!("a count needs an upper bound, such as `0..=4`"),
+    };
+    let high = high
+        .filter(|&high| low <= high)
+        .expect("a count needs a range with at least one number");
+
+    fake::rand::random_range(low..=high)
+}
+
+/// The number of rows that a `world!` repeat such as `[Comment { .. }; 0..=4]` creates.
+#[doc(hidden)]
+#[track_caller]
+pub fn __world_count(count: impl RangeBounds<usize>) -> usize {
+    random_count(&count)
 }
 
 /// Returns the low and high ends of `range`, both inclusive.

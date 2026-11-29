@@ -49,7 +49,7 @@ pub use self::factory::Factories;
 #[doc(hidden)]
 pub use self::factory::{__for_morph, Children, MorphShared, ParentQuery, Scope, Shared};
 pub use self::factory::{ChildrenQuery, Factory, ForMorph, ForParent, IntoChildren, IntoModels, Many};
-pub use self::faker::{FakeInteger, Faker, Unique};
+pub use self::faker::{__world_count, FakeInteger, Faker, Unique};
 pub use self::join_row::{IntoJoinValue, JoinRow, JoinValues, Joined, JoinedQuery};
 #[doc(hidden)]
 pub use self::join_row::{JoinColumn, JoinItem};

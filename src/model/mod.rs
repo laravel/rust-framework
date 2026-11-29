@@ -44,12 +44,12 @@ pub use laravel_database::model::{
     __Reaches, __ReachesRows, __Related, __RelationMethod, __Text, __Variant, __concat_fields, __create_many, __delete,
     __destroy, __distinct_morphs, __find, __first_or_create, __for_morph, __fresh, __hop, __insert, __is, __key,
     __load, __method_id, __morph_pair, __prefixed_bytes, __prefixed_len, __prefixed_names, __query, __refresh,
-    __require_columns, __serde, __stamp, __update_or_create, __update_values, __upsert, __value, AnyRelation,
-    Assignments, Children, ColumnsOf, CreateBuilder, Decrement, Definition, Embed, FillRef, FillTarget, Hop, Increment,
-    Inverse, IsMorphQuery, JoinColumn, JoinItem, JoinMorph, JoinMorphField, JoinMorphPath, JoinRows, JoinTable,
-    MassUpdateBuilder, MorphField, MorphPair, MorphParent, MorphShared, MorphSlot, MorphToRelation, Null, OfMany,
-    Parent, ParentQuery, QueryTable, RelationKeys, Scope, SerdeRename, Shared, Slot, UpdateBuilder, Updates, Variant,
-    joined,
+    __require_columns, __serde, __stamp, __update_or_create, __update_values, __upsert, __value, __world_count,
+    AnyRelation, Assignments, Children, ColumnsOf, CreateBuilder, Decrement, Definition, Embed, FillRef, FillTarget,
+    Hop, Increment, Inverse, IsMorphQuery, JoinColumn, JoinItem, JoinMorph, JoinMorphField, JoinMorphPath, JoinRows,
+    JoinTable, MassUpdateBuilder, MorphField, MorphPair, MorphParent, MorphShared, MorphSlot, MorphToRelation, Null,
+    OfMany, Parent, ParentQuery, QueryTable, RelationKeys, Scope, SerdeRename, Shared, Slot, UpdateBuilder, Updates,
+    Variant, joined,
 };
 #[doc(inline)]
 pub use laravel_database::model::{
@@ -629,6 +629,85 @@ pub use laravel_rust_model_macros::row;
 /// # Ok(()) }
 /// ```
 pub use laravel_rust_model_macros::update;
+
+/// Creates a set of related models from their [factories](factory), described as nested
+/// [`create!`] literals, in one transaction on the default connection.
+///
+/// The block is a list of statements, each ending with `;`:
+///
+/// - `User { name: "Taylor" }` creates a row from `User::factory()`, with the fields overriding
+///   the factory's columns. `User { .. }` uses the factory's columns alone.
+/// - `User::factory().unverified() { name: "Abigail" }` starts the row from a factory with
+///   states. The definition runs first, then the states, then the fields.
+/// - `[User { .. }; 20]` creates 20 rows, and `[Comment { .. }; 0..=4]` creates a random number
+///   of rows in the range. `[Role { .. }, Role { .. }]` creates each listed row.
+/// - `let taylor = User { .. };` binds the created model, or the `Vec` of models, so later
+///   statements can use it, and `let [owner, member] = [Role { .. }, Role { .. }];` binds each
+///   row of a list.
+/// - `insert [Comment { .. }; 10_000];` writes the rows with [`Many::insert`] and binds nothing.
+///
+/// A field takes what its setter takes in `create!`, and a binding passes by reference, so
+/// `owner: taylor` sets the parent to `taylor`. Inside each field, `fake` is the [`Faker`] and
+/// `index` is the row's position in its repeat, counting from 0. Each field runs once for each
+/// row, so `assignee: fake.pick(&users)` picks again for every task.
+///
+/// A relation field holds related rows:
+///
+/// - `owner: User { .. }` creates a new parent for each row.
+/// - `tasks: [Task { .. }; 5..=12]` creates children through a `#[has_many]` or
+///   `#[belongs_to_many]` relation, drawing the count again for each parent row.
+/// - `tags: [Tag { .. }, fake.pick_many(&tags, 0..=3)]` creates or attaches each item through
+///   the relation, as [`Factory::has`] does. An item may pair models with join-row values, as in
+///   `(taylor, joined!(Membership { role: "owner" }))`. A `#[has_one]` child is a one-item list,
+///   such as `profile: [Profile { .. }]`.
+///
+/// Every statement [recycles](Factory::recycle) the models that earlier statements bound. A parent
+/// that a row doesn't set, and that its factory's definition would create, such as a comment's
+/// `user`, is one of the bound models of its type. A parent the row sets, including a new one
+/// such as `owner: User { .. }`, is used as given.
+///
+/// The block returns a future of a struct with a public field for each binding:
+///
+/// ```no_run
+/// # use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model, world};
+/// # #[model] pub struct User { pub id: i64, pub name: String, #[has_many] pub posts: HasMany<Post> }
+/// # #[model] pub struct Post { pub id: i64, pub user_id: i64, pub title: String, #[belongs_to] pub user: BelongsTo<User>, #[has_many] pub comments: HasMany<Comment> }
+/// # #[model] pub struct Comment { pub id: i64, pub post_id: i64, pub user_id: i64, pub body: String, #[belongs_to] pub post: BelongsTo<Post>, #[belongs_to] pub user: BelongsTo<User> }
+/// # #[factory(User)] pub struct UserFactory;
+/// # impl UserFactory { fn definition(fake: &mut Faker) -> impl IntoCreate<User> { create!(User { name: fake.name() }) } }
+/// # #[factory(Post)] pub struct PostFactory;
+/// # impl PostFactory { fn definition(fake: &mut Faker) -> impl IntoCreate<Post> { create!(Post { title: fake.sentence(), user: User::factory() }) } }
+/// # #[factory(Comment)] pub struct CommentFactory;
+/// # impl CommentFactory { fn definition(fake: &mut Faker) -> impl IntoCreate<Comment> { create!(Comment { body: fake.sentence(), post: Post::factory(), user: User::factory() }) } }
+/// # async fn example() -> laravel::Result<()> {
+/// let world = world! {
+///     let taylor = User { name: "Taylor" };
+///     let readers = [User { .. }; 10];
+///
+///     [Post {
+///         user: taylor,
+///         title: format!("Post {}", index + 1),
+///         comments: [Comment { user: fake.pick(&readers) }; 0..=4],
+///     }; 3];
+/// }
+/// .await?;
+///
+/// assert_eq!(world.readers.len(), 10);
+/// # Ok(()) }
+/// ```
+///
+/// A factory's closures outlive the block, so a value from outside the block moves into the
+/// closure of the field that names it. Clone a value that several fields use.
+///
+/// # Errors
+///
+/// Returns the first error from a create or an insert, after rolling back the block's rows.
+///
+/// # Panics
+///
+/// Panics outside an application context, when a range count holds no number, such as `3..3`,
+/// and in the cases where [`Factory::has`] panics.
+pub use laravel_rust_model_macros::world;
 
 #[doc(hidden)]
 pub use self::route::{

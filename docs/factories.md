@@ -15,6 +15,9 @@
     - [Recycling models](#recycling-models)
 - [After creating callbacks](#after-creating-callbacks)
 - [Inserting many rows](#inserting-many-rows)
+- [Creating many related models at once](#creating-many-related-models-at-once)
+    - [Sharing rows between statements](#sharing-rows-between-statements)
+    - [Using a world in tests](#using-a-world-in-tests)
 - [Fake data](#fake-data)
     - [Unique values](#unique-values)
     - [Passwords](#passwords)
@@ -478,6 +481,112 @@ Comment::factory()
 
 `insert` sets timestamps automatically, but skips model hooks, events, and `after_creating` callbacks. Because it cannot create nested parent rows, supply existing parents via `recycle`, `for_`, or explicit foreign keys in a state; otherwise the call returns an error before executing.
 
+<a name="creating-many-related-models-at-once"></a>
+## Creating many related models at once
+
+When your seed data has several levels, such as teams with members and projects, projects with tasks, and tasks with comments, chaining `count`, `has`, and `recycle` for each level reads from the inside out, and drawing a different number of tasks for each project needs a loop. The `world!` macro lets you write the whole graph the way it's shaped, as nested [`create!`](models.md#creating-models) literals. Each literal creates its rows from the model's factory:
+
+```rust
+// database/seeders/mod.rs
+use laravel::db::seeder;
+use laravel::model::{joined, world};
+
+use crate::models::{Comment, Membership, Project, Tag, Task, Team, User};
+
+#[seeder(default, without_events)]
+pub async fn database() -> laravel::Result<()> {
+    world! {
+        let tags = [Tag { .. }; 8];
+
+        let taylor = User { name: "Taylor Otwell", email: "taylor@laravel.com" };
+        let users = [User { .. }; 20];
+
+        [Team {
+            owner: taylor,
+            members: [
+                (taylor, joined!(Membership { role: "owner" })),
+                (fake.pick_many(&users, 3..=6), joined!(Membership { role: "member" })),
+            ],
+            projects: [Project {
+                tags: [fake.pick_many(&tags, 0..=3)],
+                tasks: [Task {
+                    title: format!("Task {}", index + 1),
+                    assignee: fake.pick(&users),
+                    comments: [Comment { .. }; 0..=4],
+                }; 5..=12],
+            }; 2..=4],
+        }; 3];
+    }
+    .await?;
+
+    Ok(())
+}
+```
+
+This seeder creates 8 tags, 21 users, and 3 teams owned by Taylor. Each team gets 2 to 4 projects, each project gets 5 to 12 tasks, and each task gets up to 4 comments. A range such as `5..=12` is drawn again for every parent, so one project might have 6 tasks and the next 11.
+
+The block is a list of statements, each ending with a semicolon:
+
+- `User { name: "Taylor" }` creates one row. The factory's definition fills every column the literal leaves out, and `User { .. }` uses the definition alone.
+- `[User { .. }; 20]` creates 20 rows, using Rust's array repeat syntax.
+- `let taylor = User { .. };` binds the created model so later statements can use it, as `owner: taylor` does above.
+- `insert [Comment { .. }; 10_000];` writes the rows with [`insert`](#inserting-many-rows) instead of creating models.
+
+Inside any field, `fake` is the factory's [`Faker`](#fake-data), and `index` is the row's position in its repeat, starting at 0. Each field runs once for every row, so `assignee: fake.pick(&users)` picks a different user for each task.
+
+To start a literal from a [factory state](#factory-states), call the state before the braces. The definition runs first, then the states, then the literal's fields, so the fields always win:
+
+```rust
+world! {
+    let abigail = User::factory().unverified() { name: "Abigail" };
+
+    [Post::factory().published() { user: abigail }; 5];
+}
+.await?;
+```
+
+Relationship fields take related rows in brackets. `tasks: [Task { .. }; 5..=12]` creates children through a `#[has_many]` relationship, and a list such as `tags: [Tag { name: "rust" }, fake.pick_many(&tags, 0..=3)]` creates or attaches each item. To set values on the join rows, pair the models with `joined!` or [`db::values!`](#belongs-to-many), as the `members` field does. A `#[has_one]` child is a one-item list, such as `profile: [Profile { .. }]`.
+
+The whole block runs in one transaction on your default connection, so if any statement fails, none of its rows are kept.
+
+<a name="sharing-rows-between-statements"></a>
+### Sharing rows between statements
+
+Every statement [recycles](#recycling-models) the models that earlier statements bound. In the seeder above, `CommentFactory`'s definition creates a user for each comment, but because `users` and `taylor` are already bound, each comment's author is one of those 21 users instead of a new one. You don't need to pass the users to every level of the graph yourself.
+
+A parent you set in the literal is used as given. `owner: taylor` makes Taylor the owner, and `owner: User { .. }` creates a new user for each team, even when other users are bound.
+
+<a name="using-a-world-in-tests"></a>
+### Using a world in tests
+
+`world!` returns a struct with a public field for each binding, so a test can create exactly the rows it needs and read them back by name:
+
+```rust
+// tests/tasks.rs
+use laravel::model::world;
+use laravel::testing::prelude::*;
+
+use app::models::{Task, User};
+
+#[laravel::test]
+async fn assignees_can_complete_their_tasks(app: Application) -> laravel::Result<()> {
+    let world = world! {
+        let alice = User { .. };
+        let task = Task { assignee: alice };
+    }
+    .await?;
+
+    app.post(&format!("/tasks/{}/complete", world.task.id))
+        .acting_as(&world.alice)
+        .await
+        .assert_redirect();
+
+    Ok(())
+}
+```
+
+The task's project, and the project's team, come from their factories' definitions. The team's owner is `alice`, because she's the only user the block bound.
+
 <a name="fake-data"></a>
 ## Fake data
 
@@ -491,6 +600,7 @@ Factory definitions, states, and sequences receive a `Faker` instance that gener
 | `number(1..=100)`, `decimal(1..=999, 2)`, `float(0.0..=5.0)` | An integer, `Decimal`, or `f64` in the range |
 | `boolean(25)` | `true` 25% of the time |
 | `pick(&["draft", "review", "live"])` | One of the items |
+| `pick_many(&tags, 0..=3)` | A random number of distinct items, in random order |
 | `past(30.days())`, `future(1.week())`, `between(start, end)` | A `Timestamp` before, after, or between times |
 | `past_date(30.days())`, `future_date(1.year())`, `date_between(start, end)` | A `Date` before, after, or between calendar dates |
 | `company()`, `street_address()`, `city()`, `state()`, `postal_code()`, `country()`, `country_code()`, `phone_number()` | Address book data |

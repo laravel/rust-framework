@@ -125,6 +125,37 @@ pub async fn posts() -> laravel::Result<()> {
 
 When seeding thousands of rows that you do not need returned as model instances, call [`insert`](factories.md#inserting-many-rows) on the factory instead of `create` to write rows in bulk statements rather than one insert per record.
 
+When your seed data has several levels of relationships, such as teams with projects, tasks, and comments, you may describe it in one `world!` block instead of chaining factories:
+
+```rust
+// database/seeders/teams.rs
+use laravel::db::seeder;
+use laravel::model::world;
+
+use crate::models::{Comment, Project, Task, Team, User};
+
+#[seeder]
+pub async fn teams() -> laravel::Result<()> {
+    world! {
+        let users = [User { .. }; 20];
+
+        [Team {
+            projects: [Project {
+                tasks: [Task {
+                    assignee: fake.pick(&users),
+                    comments: [Comment { .. }; 0..=4],
+                }; 5..=12],
+            }; 2..=4],
+        }; 3];
+    }
+    .await?;
+
+    Ok(())
+}
+```
+
+Each team's owner and each comment's author is one of the 20 users. To learn more about bindings, states, and attaching related rows, check out the factories guide's section on [creating many related models at once](factories.md#creating-many-related-models-at-once).
+
 <a name="calling-additional-seeders"></a>
 ### Calling additional seeders
 
