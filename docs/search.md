@@ -817,7 +817,7 @@ let posts = Post::search(terms)
 
 On Meilisearch and Turbopuffer, a semantic search evaluates at most the first 1,000 matches, so pages past them are empty.
 
-Filters, `with`, `limit`, and pagination work as they do in a text search. Because similarity determines the order, calling `order_by`, `latest`, or `oldest` after `semantic` doesn't compile, and adding an order before `semantic` fails at runtime with an error naming the conflict. A semantic search still requires terms, so handle an empty search box before calling `Post::search`, as [empty searches](#empty-searches) describes.
+Filters, `with`, `limit`, and pagination work as they do in a text search. Because similarity determines the order, a semantic search with `order_by`, `latest`, or `oldest` fails with an error naming the conflict. A semantic search still requires terms, so handle an empty search box before calling `Post::search`, as [empty searches](#empty-searches) describes.
 
 <a name="hybrid-search"></a>
 ### Hybrid search

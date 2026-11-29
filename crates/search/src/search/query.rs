@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::marker::PhantomData;
 use std::panic::Location;
 use std::sync::Arc;
 
@@ -65,59 +64,11 @@ use crate::pagination::{Paginate, Paginator, SimplePaginator, paginate_with, sim
 /// when there's nothing to search for.
 ///
 /// [`semantic`](Self::semantic) and [`hybrid`](Self::hybrid) rank the results by meaning instead,
-/// which leaves the orders out: calling `order_by`, `latest`, or `oldest` after either doesn't
-/// compile.
-///
-/// ```compile_fail,E0599
-/// # use laravel::model::model;
-/// # use laravel::search::Searchable;
-/// # use laravel::time::Timestamp;
-/// # #[model(searchable)]
-/// # pub struct Post {
-/// #     pub id: i64,
-/// #     #[search]
-/// #     pub title: String,
-/// #     #[search(sort)]
-/// #     pub created_at: Timestamp,
-/// #     #[search(embedding, dimensions = 3)]
-/// #     pub embedding: Option<laravel::db::Vector>,
-/// # }
-/// # impl Searchable for Post {}
-/// let posts = Post::search("pasta").semantic().latest(Post::created_at);
-/// ```
-///
-/// [`min_similarity`](Query::min_similarity) belongs to a semantic or hybrid search, and
-/// [`weights`](Query::weights) to a hybrid one, so neither compiles elsewhere:
-///
-/// ```compile_fail,E0599
-/// # use laravel::model::model;
-/// # use laravel::search::Searchable;
-/// # #[model(searchable)]
-/// # pub struct Post {
-/// #     pub id: i64,
-/// #     #[search]
-/// #     pub title: String,
-/// # }
-/// # impl Searchable for Post {}
-/// let posts = Post::search("pasta").min_similarity(0.7);
-/// ```
-///
-/// ```compile_fail,E0599
-/// # use laravel::model::model;
-/// # use laravel::search::Searchable;
-/// # #[model(searchable)]
-/// # pub struct Post {
-/// #     pub id: i64,
-/// #     #[search]
-/// #     pub title: String,
-/// #     #[search(embedding, dimensions = 3)]
-/// #     pub embedding: Option<laravel::db::Vector>,
-/// # }
-/// # impl Searchable for Post {}
-/// let posts = Post::search("pasta").semantic().weights(1.0, 2.0);
-/// ```
+/// so a semantic or hybrid search with an order fails when it runs. So do
+/// [`min_similarity`](Self::min_similarity) on a text search and [`weights`](Self::weights) on a
+/// search that isn't hybrid.
 #[must_use = "a search does nothing until it runs"]
-pub struct Query<M: Model, S: SearchMode = TextSearch> {
+pub struct Query<M: Model> {
     terms: String,
     /// `indexed(M::query())` with the relations that `with` loads, which the results come from.
     base: Builder<M>,
@@ -125,60 +76,31 @@ pub struct Query<M: Model, S: SearchMode = TextSearch> {
     orders: Vec<Order>,
     limit: Option<u64>,
     options: Map<String, Json>,
-    /// The private fields don't share the names of `min_similarity` and `weights`, so a call on
-    /// the wrong mode points at the method rather than at a field.
-    least_similarity: f64,
-    ranking_weights: (f64, f64),
-    mode: PhantomData<fn() -> S>,
+    mode: Mode,
+    min_similarity: Option<f64>,
+    weights: Option<(f64, f64)>,
 }
 
-/// How a [`Query`] ranks its results: [`TextSearch`], [`SemanticSearch`], or [`HybridSearch`].
-pub trait SearchMode: sealed::Mode {}
+/// How a [`Query`] ranks its results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Text,
+    Semantic,
+    Hybrid,
+}
 
-/// A search that matches the terms against the text fields, which `Post::search(terms)` starts.
-#[derive(Debug, Clone, Copy)]
-pub struct TextSearch;
-
-/// A search by meaning, which [`Query::semantic`] starts.
-#[derive(Debug, Clone, Copy)]
-pub struct SemanticSearch;
-
-/// A search by both text and meaning, which [`Query::hybrid`] starts.
-#[derive(Debug, Clone, Copy)]
-pub struct HybridSearch;
-
-impl SearchMode for TextSearch {}
-impl SearchMode for SemanticSearch {}
-impl SearchMode for HybridSearch {}
-
-mod sealed {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Kind {
-        Text,
-        Semantic,
-        Hybrid,
-    }
-
-    pub trait Mode: Send + Sync + 'static {
-        const KIND: Kind;
-    }
-
-    impl Mode for super::TextSearch {
-        const KIND: Kind = Kind::Text;
-    }
-
-    impl Mode for super::SemanticSearch {
-        const KIND: Kind = Kind::Semantic;
-    }
-
-    impl Mode for super::HybridSearch {
-        const KIND: Kind = Kind::Hybrid;
+impl Mode {
+    /// The name of a search of this mode in messages, such as `semantic search`.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Text => "text search",
+            Self::Semantic => "semantic search",
+            Self::Hybrid => "hybrid search",
+        }
     }
 }
 
-use sealed::Kind as ModeKind;
-
-impl<M: Model, S: SearchMode> Clone for Query<M, S> {
+impl<M: Model> Clone for Query<M> {
     fn clone(&self) -> Self {
         Self {
             terms: self.terms.clone(),
@@ -187,40 +109,27 @@ impl<M: Model, S: SearchMode> Clone for Query<M, S> {
             orders: self.orders.clone(),
             limit: self.limit,
             options: self.options.clone(),
-            least_similarity: self.least_similarity,
-            ranking_weights: self.ranking_weights,
-            mode: PhantomData,
+            mode: self.mode,
+            min_similarity: self.min_similarity,
+            weights: self.weights,
         }
     }
 }
 
-impl<M: Model, S: SearchMode> fmt::Debug for Query<M, S> {
+impl<M: Model> fmt::Debug for Query<M> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut debug = formatter.debug_struct("Query");
-        debug
+        formatter
+            .debug_struct("Query")
             .field("model", &M::META.name)
-            .field("mode", &mode_name::<S>())
+            .field("mode", &self.mode.name())
             .field("terms", &self.terms)
             .field("filters", &self.filters)
             .field("orders", &self.orders)
             .field("limit", &self.limit)
-            .field("options", &self.options);
-        if S::KIND != ModeKind::Text {
-            debug.field("min_similarity", &self.least_similarity);
-        }
-        if S::KIND == ModeKind::Hybrid {
-            debug.field("weights", &self.ranking_weights);
-        }
-        debug.finish_non_exhaustive()
-    }
-}
-
-/// The name of a search of mode `S` in messages, such as `semantic search`.
-const fn mode_name<S: SearchMode>() -> &'static str {
-    match S::KIND {
-        ModeKind::Text => "text search",
-        ModeKind::Semantic => "semantic search",
-        ModeKind::Hybrid => "hybrid search",
+            .field("options", &self.options)
+            .field("min_similarity", &self.min_similarity)
+            .field("weights", &self.weights)
+            .finish_non_exhaustive()
     }
 }
 
@@ -234,9 +143,9 @@ impl<M: Searchable> Query<M> {
             orders: Vec::new(),
             limit: None,
             options: Map::new(),
-            least_similarity: semantic::DEFAULT_MIN_SIMILARITY,
-            ranking_weights: (1.0, 1.0),
-            mode: PhantomData,
+            mode: Mode::Text,
+            min_similarity: None,
+            weights: None,
         }
     }
 
@@ -285,8 +194,9 @@ impl<M: Searchable> Query<M> {
     /// `app.search().embed_with(..)`. The results are the rows whose similarity is at least
     /// [`min_similarity`](Query::min_similarity), 0.6 by default. Similarity is the order, so a
     /// search that already has an order fails when it runs.
-    pub fn semantic(self) -> Query<M, SemanticSearch> {
-        self.into_mode()
+    pub const fn semantic(mut self) -> Self {
+        self.mode = Mode::Semantic;
+        self
     }
 
     /// Rank the results by both text and meaning: the first 1,000 text matches and the first
@@ -294,51 +204,26 @@ impl<M: Searchable> Query<M> {
     /// ranking counting as [`weights`](Query::weights) says.
     ///
     /// It needs what [`semantic`](Self::semantic) needs, and has at most 1,000 results.
-    pub fn hybrid(self) -> Query<M, HybridSearch> {
-        self.into_mode()
-    }
-
-    fn into_mode<T: SearchMode>(self) -> Query<M, T> {
-        Query {
-            terms: self.terms,
-            base: self.base,
-            filters: self.filters,
-            orders: self.orders,
-            limit: self.limit,
-            options: self.options,
-            least_similarity: self.least_similarity,
-            ranking_weights: self.ranking_weights,
-            mode: PhantomData,
-        }
-    }
-}
-
-impl<M: Searchable> Query<M, SemanticSearch> {
-    /// Keep the results whose cosine similarity to the terms is at least `similarity`, from 0 to
-    /// 1. It's 0.6 by default.
-    pub const fn min_similarity(mut self, similarity: f64) -> Self {
-        self.least_similarity = similarity;
-        self
-    }
-}
-
-impl<M: Searchable> Query<M, HybridSearch> {
-    /// Keep the semantic matches whose cosine similarity to the terms is at least `similarity`,
-    /// from 0 to 1. It's 0.6 by default.
-    pub const fn min_similarity(mut self, similarity: f64) -> Self {
-        self.least_similarity = similarity;
+    pub const fn hybrid(mut self) -> Self {
+        self.mode = Mode::Hybrid;
         self
     }
 
-    /// Set how much the text ranking and the semantic ranking count, each a positive number. Both
-    /// count as 1 by default, so `weights(1.0, 2.0)` counts the semantic ranking twice as much.
+    /// Keep the results of a semantic search, or the semantic matches of a hybrid one, whose
+    /// cosine similarity to the terms is at least `similarity`, from 0 to 1. It's 0.6 by default.
+    pub const fn min_similarity(mut self, similarity: f64) -> Self {
+        self.min_similarity = Some(similarity);
+        self
+    }
+
+    /// Set how much a hybrid search's text ranking and semantic ranking count, each a positive
+    /// number. Both count as 1 by default, so `weights(1.0, 2.0)` counts the semantic ranking
+    /// twice as much.
     pub const fn weights(mut self, text: f64, semantic: f64) -> Self {
-        self.ranking_weights = (text, semantic);
+        self.weights = Some((text, semantic));
         self
     }
-}
 
-impl<M: Searchable, S: SearchMode> Query<M, S> {
     /// Keep the results that meet `condition`. Each call adds to the earlier conditions with
     /// `and`. A `None` adds no condition.
     pub fn filter(mut self, condition: impl IntoCondition) -> Self {
@@ -644,12 +529,10 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
             .iter()
             .map(|order| rules.order(order))
             .collect::<Result<_>>()?;
-        let what = mode_name::<S>();
-        if S::KIND != ModeKind::Text {
-            self.check_meaning(&sort)?;
-        }
+        let what = self.mode.name();
+        self.check_mode(&sort)?;
         let engine = engine::current().await?;
-        if engine.is_none() && S::KIND != ModeKind::Text {
+        if engine.is_none() && self.mode != Mode::Text {
             // The database compares the model's own embeddings. A remote engine may embed the
             // documents itself, and fails when it doesn't...
             if index.embedding().is_none() {
@@ -657,9 +540,10 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
             }
             engine::database::compares_vectors(&self.base, what)?;
         }
-        let ranking = match S::KIND {
-            ModeKind::Text => Ranking::Text,
-            ModeKind::Semantic | ModeKind::Hybrid => {
+        let min_similarity = self.min_similarity.unwrap_or(semantic::DEFAULT_MIN_SIMILARITY);
+        let ranking = match self.mode {
+            Mode::Text => Ranking::Text,
+            Mode::Semantic | Mode::Hybrid => {
                 // The `discard` engine finds nothing, so it doesn't embed the terms.
                 let vector = match index.embedding() {
                     Some(_) if !engine::discards() => semantic::embed(&index, model, what, vec![self.terms.clone()])
@@ -667,17 +551,15 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
                         .pop(),
                     _ => None,
                 };
-                if S::KIND == ModeKind::Semantic {
-                    Ranking::Semantic {
-                        vector,
-                        min_similarity: self.least_similarity,
-                    }
+                let (text_weight, semantic_weight) = self.weights.unwrap_or((1.0, 1.0));
+                if self.mode == Mode::Semantic {
+                    Ranking::Semantic { vector, min_similarity }
                 } else {
                     Ranking::Hybrid {
                         vector,
-                        min_similarity: self.least_similarity,
-                        text_weight: self.ranking_weights.0,
-                        semantic_weight: self.ranking_weights.1,
+                        min_similarity,
+                        text_weight,
+                        semantic_weight,
                     }
                 }
             }
@@ -703,31 +585,42 @@ impl<M: Searchable, S: SearchMode> Query<M, S> {
         Ok(Prepared::Engine(engine, Box::new(request)))
     }
 
-    /// Fail unless a semantic or hybrid search has no order, a similarity from 0 to 1, and
-    /// positive weights.
-    fn check_meaning(&self, sort: &[Sort]) -> Result<()> {
-        let (model, what) = (M::META.name, mode_name::<S>());
-        if let Some(order) = sort.first() {
+    /// Fail unless the mode, the orders, the similarity, and the weights agree: a text search has
+    /// no similarity or weights, a semantic or hybrid search no order and a similarity from 0 to
+    /// 1, and only a hybrid search positive weights.
+    fn check_mode(&self, sort: &[Sort]) -> Result<()> {
+        let (model, what) = (M::META.name, self.mode.name());
+        if self.mode == Mode::Text {
+            if self.min_similarity.is_some() {
+                return Err(crate::error::fail(format!(
+                    "`min_similarity` sets the least similarity of a semantic or hybrid search, but the search of \
+                     `{model}` is a text search; call `semantic` or `hybrid`, or remove `min_similarity`"
+                )));
+            }
+        } else if let Some(order) = sort.first() {
             return Err(crate::error::fail(format!(
                 "a {what} of `{model}` ranks its matches by similarity, so it can't also order them by `{}`; \
                  remove `order_by`, `latest`, or `oldest`, or search with text alone",
                 order.field
             )));
         }
-        if !(0.0..=1.0).contains(&self.least_similarity) {
+        if let Some(similarity) = self.min_similarity
+            && !(0.0..=1.0).contains(&similarity)
+        {
             return Err(crate::error::fail(format!(
-                "`min_similarity` takes a cosine similarity from 0 to 1, but the search of `{model}` passed {}",
-                self.least_similarity
+                "`min_similarity` takes a cosine similarity from 0 to 1, but the search of `{model}` passed {similarity}"
             )));
         }
-        let (text, meaning) = self.ranking_weights;
-        if S::KIND == ModeKind::Hybrid && !(text > 0.0 && meaning > 0.0) {
-            return Err(crate::error::fail(format!(
+        match self.weights {
+            Some(_) if self.mode != Mode::Hybrid => Err(crate::error::fail(format!(
+                "`weights` weighs a hybrid search's text and semantic rankings, but the search of `{model}` is a \
+                 {what}; call `hybrid`, or remove `weights`"
+            ))),
+            Some((text, meaning)) if !(text > 0.0 && meaning > 0.0) => Err(crate::error::fail(format!(
                 "`weights` takes positive weights, but the search of `{model}` passed {text} and {meaning}"
-            )));
+            ))),
+            _ => Ok(()),
         }
-
-        Ok(())
     }
 
     /// What answers `request` on the `database` engine: a model query for a text or a semantic

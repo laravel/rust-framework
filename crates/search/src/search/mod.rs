@@ -19,7 +19,7 @@ pub use self::index::{
     __with_embedding,
 };
 pub use self::index::{Document, Field, Index, Kind, Text};
-pub use self::query::{HybridSearch, Query, SearchMode, SemanticSearch, TextSearch};
+pub use self::query::Query;
 #[doc(hidden)]
 pub use self::sync::__Registration;
 pub use self::sync::{IntoSync, check_registrations, listen, sync, without_syncing};

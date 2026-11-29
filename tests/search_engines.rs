@@ -1368,9 +1368,7 @@ mod meaning {
         Ok(vec![lunch, baking])
     }
 
-    pub(super) async fn dish_titles<S: search::SearchMode>(
-        query: search::Query<Dish, S>,
-    ) -> laravel::Result<Vec<String>> {
+    pub(super) async fn dish_titles(query: search::Query<Dish>) -> laravel::Result<Vec<String>> {
         Ok(query.get().await?.into_iter().map(|dish| dish.title).collect())
     }
 
@@ -2701,7 +2699,7 @@ mod live {
         titles.into_iter().map(Into::into).collect()
     }
 
-    async fn memo_titles<S: search::SearchMode>(query: search::Query<Memo, S>) -> laravel::Result<Vec<String>> {
+    async fn memo_titles(query: search::Query<Memo>) -> laravel::Result<Vec<String>> {
         Ok(query.get().await?.into_iter().map(|memo| memo.title).collect())
     }
 

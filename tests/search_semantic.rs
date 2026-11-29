@@ -192,9 +192,8 @@ async fn semantic_and_hybrid_searches_rank_by_meaning(app: Application, batches:
     app.scope(async || {
         assert_eq!(stored(notes[2].id).await?, Some(vec![2.0, 2.0, 0.0, 1.0].into()));
 
-        let search = async |query: laravel::search::Query<Memo, search::SemanticSearch>| {
-            Ok::<_, laravel::Error>(titles(&query.get().await?).join(", "))
-        };
+        let search =
+            async |query: laravel::search::Query<Memo>| Ok::<_, laravel::Error>(titles(&query.get().await?).join(", "));
         assert_eq!(
             search(Memo::search("pasta").semantic()).await?,
             "How I make carbonara, Spaghetti for dessert"
@@ -215,7 +214,6 @@ async fn semantic_and_hybrid_searches_rank_by_meaning(app: Application, batches:
             search(Memo::search("pasta").semantic().limit(1)).await?,
             "How I make carbonara"
         );
-        // `when` keeps the mode, so its clauses may call the mode's own methods.
         assert_eq!(
             search(
                 Memo::search("pasta")
@@ -226,9 +224,8 @@ async fn semantic_and_hybrid_searches_rank_by_meaning(app: Application, batches:
             "How I make carbonara"
         );
 
-        let hybrid = async |query: laravel::search::Query<Memo, search::HybridSearch>| {
-            Ok::<_, laravel::Error>(titles(&query.get().await?).join(", "))
-        };
+        let hybrid =
+            async |query: laravel::search::Query<Memo>| Ok::<_, laravel::Error>(titles(&query.get().await?).join(", "));
         // The text matches only the spaghetti's body, and both rankings place it.
         assert_eq!(
             hybrid(Memo::search("pasta").hybrid()).await?,
@@ -423,6 +420,16 @@ async fn semantic_searches_name_what_stops_them() -> laravel::Result<()> {
         assert_eq!(
             error(Memo::search("pasta").semantic().min_similarity(1.5).get().await).await,
             "`min_similarity` takes a cosine similarity from 0 to 1, but the search of `Memo` passed 1.5"
+        );
+        assert_eq!(
+            error(Memo::search("pasta").min_similarity(0.7).get().await).await,
+            "`min_similarity` sets the least similarity of a semantic or hybrid search, but the search of `Memo` \
+             is a text search; call `semantic` or `hybrid`, or remove `min_similarity`"
+        );
+        assert_eq!(
+            error(Memo::search("pasta").semantic().weights(1.0, 2.0).get().await).await,
+            "`weights` weighs a hybrid search's text and semantic rankings, but the search of `Memo` is a semantic \
+             search; call `hybrid`, or remove `weights`"
         );
         assert_eq!(
             error(Memo::search("pasta").hybrid().weights(0.0, 1.0).get().await).await,
