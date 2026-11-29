@@ -74,34 +74,11 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
 
     let is_reload_stream = kernel.app.config.app.debug && method == Method::GET && path == crate::view::reload::PATH;
 
-    let otel_method = super::telemetry::http_method(method.as_str());
     // Load balancers poll the health check, and the reload stream stays open, so neither is worth a span...
     let span = if is_health_check || is_reload_stream {
-        tracing::Span::none()
+        Span::none()
     } else {
-        let span = tracing::info_span!(
-            target: REQUEST_TARGET,
-            "request",
-            id = %id,
-            method = %method,
-            path = %path,
-            route = tracing::field::Empty,
-            otel.name = otel_method.name,
-            otel.kind = "server",
-            otel.status_code = tracing::field::Empty,
-            http.request.method = otel_method.attribute,
-            http.request.method_original = otel_method.original,
-            http.route = tracing::field::Empty,
-            http.response.status_code = tracing::field::Empty,
-            url.path = %path,
-            url.scheme = origin.split_once("://").map(|(scheme, _)| scheme),
-        );
-        #[cfg(feature = "opentelemetry")]
-        super::telemetry::continue_trace(&span, request.headers());
-        request
-            .extensions_mut()
-            .insert(super::telemetry::RequestSpan(span.clone()));
-        span
+        request_span(&mut request, &id, &origin)
     };
 
     if let Some(RecordRoot(recorded)) = request.extensions().get::<RecordRoot>() {
@@ -173,6 +150,37 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
         line.status = status;
     }
     response.map(|body| Body::new(Logged { body, line, status }))
+}
+
+/// The request's span, which its handler, its log lines, and its OpenTelemetry trace run in.
+fn request_span(request: &mut axum::extract::Request, id: &RequestId, origin: &str) -> Span {
+    let method = request.method();
+    let path = request.uri().path();
+    let otel_method = super::telemetry::http_method(method.as_str());
+    let span = tracing::info_span!(
+        target: REQUEST_TARGET,
+        "request",
+        id = %id,
+        method = %method,
+        path = %path,
+        route = tracing::field::Empty,
+        otel.name = otel_method.name,
+        otel.kind = "server",
+        otel.status_code = tracing::field::Empty,
+        http.request.method = otel_method.attribute,
+        http.request.method_original = otel_method.original,
+        http.route = tracing::field::Empty,
+        http.response.status_code = tracing::field::Empty,
+        url.path = %path,
+        url.scheme = origin.split_once("://").map(|(scheme, _)| scheme),
+    );
+    #[cfg(feature = "opentelemetry")]
+    super::telemetry::continue_trace(&span, request.headers());
+    request
+        .extensions_mut()
+        .insert(super::telemetry::RequestSpan(span.clone()));
+
+    span
 }
 
 /// `499`, nginx's status for a client that closed the connection before the response was sent.
