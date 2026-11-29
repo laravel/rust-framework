@@ -664,6 +664,20 @@ pub fn validate(config: &QueueConfig) -> Result<(), String> {
     callback::check_names()
 }
 
+/// Run `work` once the current database transaction commits, or now outside a transaction, so a
+/// worker or a queue fake never sees a job for data that rolled back.
+#[doc(hidden)]
+pub async fn after_commit<F, Fut>(work: F) -> Result<()>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: Future<Output = Result<()>> + Send + 'static,
+{
+    #[cfg(feature = "database")]
+    return crate::db::after_commit(work).await;
+    #[cfg(not(feature = "database"))]
+    work().await
+}
+
 /// Resolve the application's queue manager from its context.
 ///
 /// # Panics

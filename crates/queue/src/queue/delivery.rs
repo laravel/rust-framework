@@ -3,7 +3,6 @@
 
 use super::QueueManagerInternals as _;
 use std::fmt;
-use std::future::Future;
 use std::time::Duration;
 
 use super::{Attempt, Job, JobOptions};
@@ -178,17 +177,4 @@ pub async fn dispatch<J: Job>(
     }
 
     dispatch.await.map(drop)
-}
-
-/// Record a faked delivery when a real one would reach the queue: once the active transaction
-/// commits.
-pub async fn record<F, Fut>(record: F) -> Result<()>
-where
-    F: FnOnce() -> Fut + Send + 'static,
-    Fut: Future<Output = Result<()>> + Send + 'static,
-{
-    #[cfg(feature = "database")]
-    return crate::db::after_commit(record).await;
-    #[cfg(not(feature = "database"))]
-    return record().await;
 }

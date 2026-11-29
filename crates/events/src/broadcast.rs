@@ -383,7 +383,7 @@ fn deliver(
             if now {
                 return record().await;
             }
-            return delivery::record(record).await;
+            return crate::queue::after_commit(record).await;
         }
         let Some((queue_connection, queue)) = queue else {
             return publish(connection, &message).await;

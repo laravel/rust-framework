@@ -364,7 +364,7 @@ impl Rendered {
                 recording.record(self.mailable, mailer, self.email, delivery);
                 Ok(())
             };
-            return delivery::record(record).await;
+            return crate::queue::after_commit(record).await;
         }
 
         let job = Deliver {

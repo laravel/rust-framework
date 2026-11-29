@@ -107,12 +107,9 @@ impl BatchSpec {
     ) -> Result<BatchId> {
         let id = self.id;
         let values = context.values();
-        let dispatch = move || self.dispatch(context, values, continuation);
 
-        #[cfg(feature = "database")]
-        crate::db::after_commit(move || async move { dispatch().await.map(drop) }).await?;
-        #[cfg(not(feature = "database"))]
-        dispatch().await?;
+        super::after_commit(move || async move { self.dispatch(context, values, continuation).await.map(drop) })
+            .await?;
         Ok(id)
     }
 
@@ -293,12 +290,7 @@ impl Bulk {
         let manager = QueueManager::of(context.services());
         let push = move || async move { manager.bulk(&connection, &queue, &payloads).await };
 
-        #[cfg(feature = "database")]
-        let pushed = crate::db::after_commit(push).await;
-        #[cfg(not(feature = "database"))]
-        let pushed = push().await;
-
-        pushed.map_err(|error| (error, members))
+        super::after_commit(push).await.map_err(|error| (error, members))
     }
 }
 

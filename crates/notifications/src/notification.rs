@@ -711,7 +711,7 @@ impl<'a, N: Sync, T: Notification<N>> IntoFuture for PendingQueue<'a, N, T> {
                     recording.record(notification, deliveries, true);
                     Ok(())
                 };
-                return delivery::record(record).await;
+                return crate::queue::after_commit(record).await;
             }
             for message in deliveries.into_iter().flat_map(|(_, messages)| messages) {
                 message.queue(&context, &self.placement, type_name::<T>()).await?;
