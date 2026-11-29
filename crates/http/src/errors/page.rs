@@ -102,7 +102,7 @@ fn request_context(request: &Request) -> String {
     let headers: Vec<(&str, String)> = request
         .headers()
         .iter()
-        .filter(|(name, _)| !matches!(name.as_str(), "cookie" | "authorization"))
+        .filter(|(name, _)| !matches!(name.as_str(), "cookie" | "authorization" | "proxy-authorization"))
         .map(|(name, value)| (name.as_str(), String::from_utf8_lossy(value.as_bytes()).into_owned()))
         .collect();
     let mut context = rows("Headers", &headers);

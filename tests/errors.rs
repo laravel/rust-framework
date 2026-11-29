@@ -519,6 +519,7 @@ async fn debug_pages_highlight_the_callers_source_from_the_app_base_path() {
 
     app.get("/broken")
         .header("authorization", "Bearer hidden-token")
+        .header("proxy-authorization", "Basic hidden-proxy-token")
         .header("cookie", "secret=hidden-cookie")
         .header("x-note", "<b>header</b>")
         .await
@@ -534,6 +535,7 @@ async fn debug_pages_highlight_the_callers_source_from_the_app_base_path() {
         .assert_dont_see_html("<script>alert('source')</script>")
         .assert_see_html("&lt;b&gt;header&lt;/b&gt;")
         .assert_dont_see("hidden-token")
+        .assert_dont_see("hidden-proxy-token")
         .assert_dont_see("hidden-cookie");
 
     std::fs::remove_file(file).unwrap();
