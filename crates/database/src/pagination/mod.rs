@@ -402,6 +402,16 @@ impl<T> Paginator<T> {
 }
 
 impl<T> SimplePaginator<T> {
+    /// The page of `items`, fetched with one item more than the page holds, which tells whether
+    /// another page follows.
+    #[cfg(feature = "database")]
+    fn of(mut items: Vec<T>, pages: Pages) -> Self {
+        let has_more = items.len() as u64 > pages.per_page;
+        items.truncate(usize::try_from(pages.per_page).unwrap_or(usize::MAX));
+
+        Self { items, has_more, pages }
+    }
+
     /// Return the items on this page.
     pub fn items(&self) -> &[T] {
         &self.items
@@ -780,18 +790,12 @@ where
         let pages = Pages::new(urls, requested.as_deref(), per_page);
         Box::pin(async move {
             let Some(offset) = pages.fetched_offset() else {
-                return Ok(SimplePaginator {
-                    items: Vec::new(),
-                    has_more: false,
-                    pages,
-                });
+                return Ok(SimplePaginator::of(Vec::new(), pages));
             };
             let limit = pages.per_page.saturating_add(1).min(MAX_ROWS);
-            let mut items = fetch(query.offset(offset).limit(limit)).await?;
-            let has_more = items.len() as u64 > pages.per_page;
-            items.truncate(usize::try_from(pages.per_page).unwrap_or(usize::MAX));
+            let items = fetch(query.offset(offset).limit(limit)).await?;
 
-            Ok(SimplePaginator { items, has_more, pages })
+            Ok(SimplePaginator::of(items, pages))
         })
     })
 }
@@ -831,11 +835,9 @@ where
         let pages = Pages::new(urls, requested.as_deref(), per_page);
         Box::pin(async move {
             let offset = pages.offset().min(MAX_ROWS);
-            let mut items = fetch(offset, pages.per_page.saturating_add(1).min(MAX_ROWS)).await?;
-            let has_more = items.len() as u64 > pages.per_page;
-            items.truncate(usize::try_from(pages.per_page).unwrap_or(usize::MAX));
+            let items = fetch(offset, pages.per_page.saturating_add(1).min(MAX_ROWS)).await?;
 
-            Ok(SimplePaginator { items, has_more, pages })
+            Ok(SimplePaginator::of(items, pages))
         })
     })
 }
