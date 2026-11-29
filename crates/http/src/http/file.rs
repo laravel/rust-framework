@@ -175,17 +175,7 @@ impl http_body::Body for DeleteAfterSend {
                     std::task::Poll::Ready(None) => {
                         let path = std::mem::take(&mut this.path);
                         this.state = DeleteState::Deleting(Box::pin(async move {
-                            if let Err(error) = tokio::fs::remove_file(&path).await
-                                && error.kind() != std::io::ErrorKind::NotFound
-                            {
-                                crate::foundation::telemetry::logging(&error, || {
-                                    tracing::warn!(
-                                        path = %path.display(),
-                                        %error,
-                                        "a file sent with `delete_after_send` couldn't be deleted"
-                                    )
-                                });
-                            }
+                            warn_unless_deleted(&path, tokio::fs::remove_file(&path).await);
                         }));
                     }
                     other => return other,
@@ -220,16 +210,7 @@ impl Drop for DeleteAfterSend {
         if path.as_os_str().is_empty() {
             return;
         }
-        let delete = move || {
-            if let Err(error) = std::fs::remove_file(&path)
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                crate::foundation::telemetry::logging(
-                    &error,
-                    || tracing::warn!(path = %path.display(), %error, "a file sent with `delete_after_send` couldn't be deleted"),
-                );
-            }
-        };
+        let delete = move || warn_unless_deleted(&path, std::fs::remove_file(&path));
 
         // Avoid blocking a Tokio worker thread if the response body is dropped early.
         match tokio::runtime::Handle::try_current() {
@@ -238,6 +219,16 @@ impl Drop for DeleteAfterSend {
             }
             Err(_) => delete(),
         }
+    }
+}
+
+fn warn_unless_deleted(path: &std::path::Path, deleted: std::io::Result<()>) {
+    if let Err(error) = deleted
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::foundation::telemetry::logging(&error, || {
+            tracing::warn!(path = %path.display(), %error, "a file sent with `delete_after_send` couldn't be deleted");
+        });
     }
 }
 

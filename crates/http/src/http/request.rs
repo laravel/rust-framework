@@ -50,10 +50,9 @@ use crate::str::Str;
 /// }
 /// ```
 ///
-/// Middleware receive a `Request` too. In middleware, the input holds only the query string until
-/// something reads the body with [`load_input`](Self::load_input), [`merge`](Self::merge), or
-/// [`replace`](Self::replace). Later middleware and the handler see the input as each middleware
-/// leaves it.
+/// Middleware receive a `Request` too. In middleware, the body input is empty until something
+/// reads the body with [`load_input`](Self::load_input). Later middleware and the handler see the
+/// input as each middleware leaves it.
 ///
 /// To change the input whenever it's read, without reading the body yourself, use
 /// [`transform_input`](Self::transform_input), as
@@ -154,8 +153,8 @@ struct LoadedInput {
 struct HiddenPasswords(Vec<Vec<String>>);
 
 impl Request {
-    /// Wrap a request from the `http` crate and take its query string as input. If middleware
-    /// already read input from the body, that input comes along too.
+    /// Wrap a request from the `http` crate. If middleware already read input from the body, that
+    /// input comes along too.
     pub fn from_http(request: http::Request<Body>) -> Self {
         let (mut parts, body) = request.into_parts();
 

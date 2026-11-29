@@ -593,9 +593,6 @@ pub(crate) fn get_input<'a>(input: &'a InputObject, path: &str) -> Option<&'a In
     if let Some(value) = input.get(path) {
         return Some(value);
     }
-    if !path.contains('.') {
-        return None;
-    }
     let mut segments = path.split('.');
     let mut value = input.get(segments.next()?)?;
 
@@ -610,26 +607,15 @@ pub(crate) fn get_input<'a>(input: &'a InputObject, path: &str) -> Option<&'a In
     Some(value)
 }
 
-fn get_mut<'a>(input: &'a mut Map<String, Value>, path: &str) -> Option<&'a mut Value> {
-    let mut segments = path.split('.');
-    let mut value = input.get_mut(segments.next()?)?;
-
-    for segment in segments {
-        value = match value {
-            Value::Object(object) => object.get_mut(segment)?,
-            Value::Array(items) => items.get_mut(segment.parse::<usize>().ok()?)?,
-            _ => return None,
-        };
-    }
-
-    Some(value)
-}
-
-pub(crate) fn get_mut_segments<'a>(input: &'a mut Map<String, Value>, segments: &[String]) -> Option<&'a mut Value> {
+pub(crate) fn get_mut_segments<'a, S: AsRef<str>>(
+    input: &'a mut Map<String, Value>,
+    segments: &[S],
+) -> Option<&'a mut Value> {
     let (first, rest) = segments.split_first()?;
-    let mut value = input.get_mut(first)?;
+    let mut value = input.get_mut(first.as_ref())?;
 
     for segment in rest {
+        let segment = segment.as_ref();
         value = match value {
             Value::Object(object) => object.get_mut(segment)?,
             Value::Array(items) => items.get_mut(segment.parse::<usize>().ok()?)?,
@@ -643,30 +629,16 @@ pub(crate) fn get_mut_segments<'a>(input: &'a mut Map<String, Value>, segments: 
 /// Remove the value at a dot-notation path. A list item becomes `null`
 /// instead, so the items after it keep their indexes.
 pub fn forget(input: &mut Map<String, Value>, path: &str) {
-    let Some((parent, key)) = path.rsplit_once('.') else {
-        input.remove(path);
-        return;
-    };
-
-    match get_mut(input, parent) {
-        Some(Value::Object(object)) => {
-            object.remove(key);
-        }
-        Some(Value::Array(items)) => {
-            if let Some(item) = key.parse::<usize>().ok().and_then(|index| items.get_mut(index)) {
-                *item = Value::Null;
-            }
-        }
-        _ => {}
-    }
+    forget_segments(input, &path.split('.').collect::<Vec<_>>());
 }
 
 /// Remove the value at exact path segments, without splitting map keys on `.`. A list item becomes
 /// `null` instead, so the items after it keep their indexes.
-pub(crate) fn forget_segments(input: &mut Map<String, Value>, segments: &[String]) {
+pub(crate) fn forget_segments<S: AsRef<str>>(input: &mut Map<String, Value>, segments: &[S]) {
     let Some((last, parents)) = segments.split_last() else {
         return;
     };
+    let last = last.as_ref();
     if parents.is_empty() {
         input.remove(last);
         return;

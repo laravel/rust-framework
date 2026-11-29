@@ -20,12 +20,11 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::{self, BoxStream, Stream, StreamExt};
 use http::HeaderValue;
 use jiff::ZonedDateTimeArithmetic;
-use laravel_core::errors::panic;
 use tokio::sync::mpsc;
-use tracing::Instrument;
 
 use super::html::Html;
 use super::response_headers::PendingHeaders;
+use super::streamed::{produce_failed, report, spawn_producer};
 
 /// A stream of server-sent events, sent as a response.
 ///
@@ -127,17 +126,9 @@ impl EventStream {
         let produced = produce(Sender(sender));
 
         let producer = async move {
-            let error = match panic::catch_unwind(produced).await {
-                Ok(Ok(())) => return,
-                Ok(Err(error)) if error.is::<ClientGone>() => return,
-                Ok(Err(error)) => error,
-                Err(panicked) => panic::into_error(&*panicked),
-            };
-
-            if let Some(context) = Context::current() {
-                context.report(error);
+            if produce_failed(produced).await {
+                let _ = failures.send(ChannelItem::Failed).await;
             }
-            let _ = failures.send(ChannelItem::Failed).await;
         };
 
         let events = stream::unfold(receiver, |mut receiver| async move {
@@ -147,9 +138,7 @@ impl EventStream {
         Self {
             events: events.boxed(),
             producer: Some(producer.boxed()),
-            keep_alive: Duration::from_secs(15),
-            end: Some(Event::from("</stream>")),
-            headers: PendingHeaders::default(),
+            ..Self::new(stream::empty::<Event>())
         }
     }
 
@@ -204,13 +193,8 @@ impl std::fmt::Debug for EventStream {
 
 impl IntoResponse for EventStream {
     fn into_response(self) -> Response {
-        let context = Context::current();
         if let Some(producer) = self.producer {
-            let producer = producer.instrument(tracing::Span::current());
-            match context.as_ref() {
-                Some(context) => tokio::spawn(context.clone().scope(producer)),
-                None => tokio::spawn(producer),
-            };
+            spawn_producer(producer);
         }
 
         let end = self.end;
@@ -226,7 +210,7 @@ impl IntoResponse for EventStream {
         })
         .filter_map(|event| std::future::ready(event.into_sse()))
         .map(Ok::<_, Infallible>);
-        let events = match context.as_ref() {
+        let events = match Context::current() {
             Some(context) => events.take_until(context.shutdown()).boxed(),
             None => events.boxed(),
         };
@@ -283,9 +267,7 @@ impl Event {
         match self.sse() {
             Ok(event) => Some(event),
             Err(error) => {
-                if let Some(context) = Context::current() {
-                    context.report(error);
-                }
+                report(error);
                 None
             }
         }
