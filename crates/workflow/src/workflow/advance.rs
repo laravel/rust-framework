@@ -136,20 +136,14 @@ async fn advance_claimed(
     let Some(driven) = renewing(&*store, id, &lease, drive(&run, handle)).await else {
         return Ok(Advanced::Lost);
     };
-    let ending = run.state().ending.take();
+    let mut ending = run.state().ending.take();
     let now = now();
     let attributes = run.attributes();
     if attributes != record.attributes && !matches!(ending, Some(Ending::Store(_) | Ending::Lost)) {
         match store.set_attributes(id, &lease, attributes).await {
             Ok(true) => {}
-            Ok(false) => return Ok(Advanced::Lost),
-            Err(error) => {
-                let _ = store
-                    .release(id, &lease, Outcome::Waiting { wake_at: Some(now) }, now)
-                    .await;
-
-                return Err(error);
-            }
+            Ok(false) => ending = Some(Ending::Lost),
+            Err(error) => ending = Some(Ending::Store(error)),
         }
     }
     match (ending, driven) {
