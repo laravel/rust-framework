@@ -78,16 +78,6 @@ impl SessionInternals for Session {
     }
 }
 
-impl Session {
-    /// Make this session the session of the request that `context` belongs to.
-    pub(crate) fn bind(&self, context: &Context) {
-        if let Some(request) = context.request() {
-            let current = request.local::<Current>();
-            *current.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(self.clone());
-        }
-    }
-}
-
 impl<S: Send + Sync> FromRequestParts<S> for Session {
     type Rejection = Error;
 
@@ -130,6 +120,14 @@ impl Session {
         Ok(Self {
             store: Arc::new(Mutex::new(store)),
         })
+    }
+
+    /// Make this session the session of the request that `context` belongs to.
+    pub(crate) fn bind(&self, context: &Context) {
+        if let Some(request) = context.request() {
+            let current = request.local::<Current>();
+            *current.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(self.clone());
+        }
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -213,12 +211,7 @@ impl Session {
     /// Remove every value except the CSRF token. Forms and the `XSRF-TOKEN` cookie keep sending
     /// that token until the session is invalidated.
     pub fn flush(&self) {
-        let mut store = self.store();
-        let token = store.attributes.remove("_token");
-        store.attributes.clear();
-        if let Some(token) = token {
-            store.attributes.insert("_token".to_owned(), token);
-        }
+        self.store().attributes.retain(|key, _| key == "_token");
     }
 
     /// A copy of every value in the session, including the framework's own keys, such as
