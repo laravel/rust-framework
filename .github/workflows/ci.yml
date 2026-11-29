@@ -102,20 +102,21 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-      - name: Test workspace
-        run: cargo test --workspace --all-features
-
       - name: Wait for MinIO
         run: timeout 60 sh -c 'until curl -sf http://127.0.0.1:9000/minio/health/live; do sleep 1; done'
 
-      - name: Test external services
+      - name: Test workspace and external services
         run: |
-          cargo test --all-features --test integration -- --ignored \
+          cargo test --workspace --all-features --lib --bins --tests -- --include-ignored \
+            --skip ignored_tests_do_not_run \
             --skip storage_laravel_cloud:: \
             --skip search_engines::live:: \
             --skip redis::cluster_connections_route_concurrent_commands_across_nodes \
             --skip cache_redis::values_spread_across_the_nodes_of_a_cluster \
             --skip queue_redis::each_queue_keeps_its_jobs_on_one_node_of_a_cluster
+
+      - name: Doctests
+        run: cargo test --workspace --all-features --doc
 
   minimal-features:
     name: Minimal features
