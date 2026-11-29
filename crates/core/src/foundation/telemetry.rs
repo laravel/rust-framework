@@ -144,6 +144,34 @@ pub struct Summarizer(pub fn(&(dyn std::error::Error + 'static)) -> Option<Summa
 
 inventory::collect!(Summarizer);
 
+/// A JSON error can quote the value it couldn't encode or decode, so it exports only which it was.
+/// Parsing reports a position, from line 1. Encoding and converting a `serde_json::Value` don't,
+/// so a positionless error is a decode error when it carries one of serde's own deserializing
+/// messages, and an encode error otherwise.
+fn json_summary(error: &(dyn std::error::Error + 'static)) -> Option<Summary> {
+    const DECODING: [&str; 7] = [
+        "invalid type:",
+        "invalid value:",
+        "invalid length",
+        "unknown variant",
+        "unknown field",
+        "missing field",
+        "duplicate field",
+    ];
+    let error = error.downcast_ref::<serde_json::Error>()?;
+    let decoding = error.line() > 0
+        || error.is_eof()
+        || (error.is_data() && DECODING.iter().any(|message| error.to_string().starts_with(message)));
+
+    Some(if decoding {
+        Summary::new("decode", "JSON decode failed")
+    } else {
+        Summary::new("encode", "JSON encode failed")
+    })
+}
+
+inventory::submit! { Summarizer(json_summary) }
+
 /// A failure that [`fail`] can export: an [`Error`](crate::Error), any standard error, or a
 /// [`Summary`] for a failure without an error. The `error` module implements it for errors.
 pub trait Failure {
@@ -322,5 +350,25 @@ mod propagation {
                 self.0.insert(name, value);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_errors_summarize_as_decode_or_encode_without_their_values() {
+        let kind = |error: serde_json::Error| json_summary(&error).unwrap().error_type;
+        let parsed = serde_json::from_str::<u64>(r#""secret""#).unwrap_err();
+        let converted = serde_json::from_value::<u64>(serde_json::json!("secret")).unwrap_err();
+        let missing =
+            serde_json::from_value::<std::collections::HashMap<String, u64>>(serde_json::json!(1)).unwrap_err();
+        let keyed = serde_json::to_string(&std::collections::HashMap::from([((1, 2), 3)])).unwrap_err();
+
+        assert_eq!(
+            [kind(parsed), kind(converted), kind(missing), kind(keyed)],
+            ["decode", "decode", "decode", "encode"]
+        );
     }
 }

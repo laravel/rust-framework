@@ -38,8 +38,11 @@ const REDIS_ARGUMENT: &str = "PlantedRedisArgument";
 const RESPONSE_BODY: &str = "PlantedResponseBody";
 const QUERY_VALUE: &str = "PlantedQueryValue";
 const CACHED: &str = "PlantedCachedValue";
+const SLACK_VALUE: &str = "PlantedSlackValue";
+const CONTEXT_VALUE: &str = "PlantedContextValue";
+const SLACK_SECRET: &str = "slack-signing-secret";
 
-const MARKERS: [&str; 11] = [
+const MARKERS: [&str; 13] = [
     ADDRESS,
     PHONE,
     SUBJECT,
@@ -51,6 +54,8 @@ const MARKERS: [&str; 11] = [
     RESPONSE_BODY,
     QUERY_VALUE,
     CACHED,
+    SLACK_VALUE,
+    CONTEXT_VALUE,
 ];
 
 /// The fields a framework log line may export, shared with Laravel for Go.
@@ -99,6 +104,56 @@ impl SpanExporter for Exported {
         self.0.lock().unwrap().extend(batch);
         Ok(())
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Refund {
+    invoice: u64,
+}
+
+#[laravel::slack::action(name = "tests.policy.refund")]
+impl Refund {
+    async fn handle(self, _interaction: &laravel::slack::Interaction) -> laravel::Result<()> {
+        Ok(())
+    }
+}
+
+/// A value whose serialization fails with an error that quotes it.
+struct Unserializable;
+
+impl serde::Serialize for Unserializable {
+    fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom(format!(
+            "{CONTEXT_VALUE} can't be serialized"
+        )))
+    }
+}
+
+/// A Slack `block_actions` request for a Refund button whose value no longer decodes, signed with
+/// `SLACK_SECRET`: its body, timestamp, and signature.
+fn stale_slack_click() -> (String, String, String) {
+    use hmac::{Hmac, KeyInit, Mac};
+
+    let payload = json!({
+        "type": "block_actions",
+        "user": { "id": "U777", "team_id": "T1" },
+        "container": { "type": "message", "channel_id": "C0123", "message_ts": "1.2" },
+        "actions": [{
+            "type": "button",
+            "action_id": "tests.policy.refund#1",
+            "value": json!({ "invoice": SLACK_VALUE }).to_string(),
+        }],
+    });
+    let body = serde_urlencoded::to_string([("payload", payload.to_string())]).unwrap();
+    let timestamp = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs().to_string();
+    let mut mac = <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(SLACK_SECRET.as_bytes()).unwrap();
+    mac.update(format!("v0:{timestamp}:{body}").as_bytes());
+
+    (
+        body,
+        timestamp,
+        format!("v0={}", hex::encode(mac.finalize().into_bytes())),
+    )
 }
 
 #[derive(Queueable)]
@@ -202,6 +257,7 @@ async fn plant() -> laravel::Result<&'static str> {
     let _ = laravel::cache::get::<i64>("planted").await;
     let _ = laravel::cache::many::<i64>(["planted", "absent"]).await;
     tracing::info!(order = 7, "the app logs its own line");
+    laravel::context::add("planted", Unserializable);
 
     let _ = client::get("https://failing.test/charges").ensure_successful().await;
     client::get(format!("https://search.test/?q={QUERY_VALUE}&page=2")).await?;
@@ -286,11 +342,13 @@ async fn exported_spans_hold_no_planted_values_and_match_their_conventions() {
                 .sms
                 .add_sender("telnyx", Telnyx::new("KEY_TEST").from("+15555550100"));
             config.queue.failed = FailedJobs::Discard;
+            config.slack.signing_secret = Some(SLACK_SECRET.into());
         })
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
                 route.get("/plant", plant);
                 route.post("/charge", charge);
+                route.post("/slack/interactions", laravel::slack::interactions);
                 route.post("/refund", async || {
                     Err::<String, _>(laravel::Error::msg("the refund gateway timed out"))
                 });
@@ -313,6 +371,14 @@ async fn exported_spans_hold_no_planted_values_and_match_their_conventions() {
     app.get("/gateway").await.assert_status(502);
     app.get("/unavailable").await.assert_status(503);
     app.command("exits").await.assert_exit_code(3);
+    let (body, timestamp, signature) = stale_slack_click();
+    app.post("/slack/interactions")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("x-slack-request-timestamp", &timestamp)
+        .header("x-slack-signature", &signature)
+        .body(body)
+        .await
+        .assert_ok();
     drop(logs);
     let spans = exported.0.lock().unwrap().clone();
 
@@ -571,6 +637,23 @@ async fn exported_spans_hold_no_planted_values_and_match_their_conventions() {
         event_of("POST /refund", "laravel::errors").name,
         "the refund gateway timed out",
         "a reported application error's line keeps its message"
+    );
+    let error_of = |event: &opentelemetry::trace::Event| {
+        event
+            .attributes
+            .iter()
+            .find(|attribute| attribute.key.as_str() == "error")
+            .map(|attribute| attribute.value.to_string())
+    };
+    assert_eq!(
+        error_of(event_of("POST /slack/interactions", "laravel::slack::interaction")).as_deref(),
+        Some("JSON decode failed"),
+        "a stale Slack action's decode error exports its summary"
+    );
+    assert_eq!(
+        error_of(event_of("GET /plant", "laravel::context::values")).as_deref(),
+        Some("JSON encode failed"),
+        "a context value's encode error exports its summary"
     );
     let refused = spans
         .iter()
