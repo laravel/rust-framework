@@ -198,7 +198,6 @@ pub struct __Registration {
     sync_row: fn(Json, Wait) -> BoxFuture<'static, Result<bool>>,
     sync_chunk: fn(Vec<Json>) -> BoxFuture<'static, Result<()>>,
     import: fn(bool) -> BoxFuture<'static, Result<Imported>>,
-    flush: fn() -> BoxFuture<'static, Result<()>>,
     index_of: fn() -> Index,
 }
 
@@ -214,7 +213,6 @@ impl __Registration {
             sync_row: sync_row::<M>,
             sync_chunk: sync_chunk::<M>,
             import: import::<M>,
-            flush: flush::<M>,
             index_of: Index::of::<M>,
         }
     }
@@ -245,11 +243,6 @@ impl __Registration {
     /// Index and embed every row that `indexed` returns, after flushing the index when `fresh`.
     pub(crate) fn import(&self, fresh: bool) -> BoxFuture<'static, Result<Imported>> {
         (self.import)(fresh)
-    }
-
-    /// Remove every document from the index.
-    pub(crate) fn flush(&self) -> BoxFuture<'static, Result<()>> {
-        (self.flush)()
     }
 
     /// The model's index, with the current application's prefix.
@@ -579,15 +572,6 @@ fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Imported>> {
         } else {
             Imported::Embedded { rows, queued }
         })
-    })
-}
-
-fn flush<M: Searchable>() -> BoxFuture<'static, Result<()>> {
-    Box::pin(async move {
-        let Some(target) = engine::current().await? else {
-            return Ok(());
-        };
-        target.flush(&Index::of::<M>()).await
     })
 }
 

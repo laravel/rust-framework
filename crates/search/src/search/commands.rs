@@ -1,7 +1,9 @@
 //! The `search:import`, `search:flush`, `search:index`, and `search:delete-index` commands.
 
+use std::sync::Arc;
+
 use super::config::Search as Settings;
-use super::engine;
+use super::engine::{self, ErasedEngine};
 use super::sync::{__Registration, Imported};
 use crate::Result;
 use crate::console::{Commands, Console, clap};
@@ -69,13 +71,10 @@ struct Flush {
 impl Flush {
     async fn handle(self, console: &mut Console) -> Result<()> {
         let registration = find(&self.model)?;
-        let name = registration.index_of().name;
-        match indexless().await? {
-            Some(engine) => console.info(no_indexes(engine)),
-            None => {
-                registration.flush().await?;
-                console.success(format!("Index `{name}` flushed."));
-            }
+        if let Some(engine) = indexed_engine(console).await? {
+            let index = registration.index_of();
+            engine.flush(&index).await?;
+            console.success(format!("Index `{}` flushed.", index.name));
         }
 
         Ok(())
@@ -102,11 +101,7 @@ impl SyncIndex {
             Some(model) => vec![find(model)?],
             None => __Registration::all().collect(),
         };
-        if let Some(engine) = indexless().await? {
-            console.info(no_indexes(engine));
-            return Ok(());
-        }
-        let Some(engine) = engine::current().await? else {
+        let Some(engine) = indexed_engine(console).await? else {
             return Ok(());
         };
         if registrations.is_empty() {
@@ -151,11 +146,7 @@ impl DeleteIndex {
         };
         // Any name succeeds on every engine, so a deploy script that deletes an index after a
         // rename runs in every environment, and runs again.
-        if let Some(engine) = indexless().await? {
-            console.info(no_indexes(engine));
-            return Ok(());
-        }
-        let Some(engine) = engine::current().await? else {
+        let Some(engine) = indexed_engine(console).await? else {
             return Ok(());
         };
         engine.delete_index(&name).await?;
@@ -179,16 +170,17 @@ fn searchable_models() -> String {
     models.join(", ")
 }
 
-/// The name of the configured engine when it keeps no indexes: `database`, which searches each
-/// model's table, or `discard`, which keeps nothing.
-async fn indexless() -> Result<Option<&'static str>> {
-    Ok(if engine::current().await?.is_none() {
-        Some("database")
-    } else if engine::discards() {
-        Some("discard")
-    } else {
-        None
-    })
+/// The configured engine, or `None` after saying there's nothing to do when it keeps no indexes:
+/// `database`, which searches each model's table, or `discard`, which keeps nothing.
+async fn indexed_engine(console: &mut Console) -> Result<Option<Arc<dyn ErasedEngine>>> {
+    let name = match engine::current().await? {
+        Some(_) if engine::discards() => "discard",
+        Some(engine) => return Ok(Some(engine)),
+        None => "database",
+    };
+    console.info(no_indexes(name));
+
+    Ok(None)
 }
 
 fn find(model: &str) -> Result<&'static __Registration> {
