@@ -1037,11 +1037,8 @@ fn register(
         provider.provider.register(&mut registrar);
     }
     registrar.provider(None);
-    registrar.discover_services("app");
-    registrar.events.discover("app");
+    registrar.discover("app");
     registrar.auth.discover("app");
-    registrar.commands.discover("app");
-    registrar.schedule.discover("app", config);
     #[cfg(feature = "database")]
     registrar.seeders.discover("app");
     for register in registrations {
@@ -1123,7 +1120,8 @@ fn register(
         seeders.validate().map_err(StartupError::Seeders)?;
         registrar.instance(seeders);
     }
-    registrar.register_events();
+    let events = std::mem::take(&mut registrar.events);
+    registrar.instance(events);
 
     Ok(Registered {
         registrar,
