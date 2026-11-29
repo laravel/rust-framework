@@ -1691,7 +1691,7 @@ mod tests {
             (
                 "tables = \"users\"",
                 "struct User { id: i64 }",
-                "takes `table`, `connection`, `route_key`, `morph` and `hooks`",
+                "takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
             ),
             (
                 "table = \"a\", table = \"b\"",
@@ -1702,7 +1702,7 @@ mod tests {
             (
                 "hooks = true",
                 "struct User { id: i64 }",
-                "takes `table`, `connection`, `route_key`, `morph` and `hooks`",
+                "takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
             ),
             (
                 "route_key = \"slug\"",
