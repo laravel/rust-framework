@@ -19,13 +19,11 @@ mod tests;
 pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
     let Settings { form, authorize } = settings(&input.attrs)?;
     let container = names(&input.attrs)?;
-    let Data::Struct(data) = &input.data else {
-        return Err(syn::Error::new_spanned(
-            &input,
-            "`Validate` requires a struct with named fields",
-        ));
-    };
-    let Fields::Named(fields) = &data.fields else {
+    let Data::Struct(syn::DataStruct {
+        fields: Fields::Named(fields),
+        ..
+    }) = &input.data
+    else {
         return Err(syn::Error::new_spanned(
             &input,
             "`Validate` requires a struct with named fields",
@@ -228,13 +226,11 @@ pub(crate) fn expand_query(input: DeriveInput) -> syn::Result<TokenStream> {
         ));
     }
     let container = names(&input.attrs)?;
-    let Data::Struct(data) = &input.data else {
-        return Err(syn::Error::new_spanned(
-            &input,
-            "`#[laravel::query]` requires a struct with named fields",
-        ));
-    };
-    let Fields::Named(fields) = &data.fields else {
+    let Data::Struct(syn::DataStruct {
+        fields: Fields::Named(fields),
+        ..
+    }) = &input.data
+    else {
         return Err(syn::Error::new_spanned(
             &input,
             "`#[laravel::query]` requires a struct with named fields",
