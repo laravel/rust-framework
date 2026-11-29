@@ -306,11 +306,23 @@ pub(crate) fn expand(
 ) -> syn::Result<TokenStream> {
     let index = searchable.index.clone().unwrap_or_else(|| table.clone());
     let (key_ty, key_name) = (&key.ty, &key.name);
-    if let Some(marked) = marked
+    if let Some(on_key) = marked
         .iter()
         .find(|marked| marked.ident == &key.ident && marked.mark.text.is_some())
     {
-        return Err(key_marked_text(marked.mark.span, name, &key.ident));
+        // The model expands as if its key were unmarked, so code that uses the model compiles
+        // and the mark's error is the only one.
+        let error = key_marked_text(on_key.mark.span, name, &key.ident).into_compile_error();
+        let rest: Vec<Marked<'_>> = marked
+            .iter()
+            .filter(|marked| marked.ident != &key.ident)
+            .map(|marked| Marked {
+                mark: marked.mark.clone(),
+                ..*marked
+            })
+            .collect();
+        let expanded = expand(name, vis, table, searchable, &rest, key).unwrap_or_else(syn::Error::into_compile_error);
+        return Ok(quote!(#expanded #error));
     }
     let mut embeddings = marked.iter().filter(|marked| marked.mark.embedding.is_some());
     if let (Some(first), Some(second)) = (embeddings.next(), embeddings.next()) {
@@ -362,6 +374,7 @@ pub(crate) fn expand(
             impl ::laravel::search::__Declared for #name {
                 const __INDEX: &'static str = #index;
                 const __KEY: ::laravel::search::Kind = <#key_ty as ::laravel::search::__FieldType>::KIND;
+                const __KEY_NAME: &'static str = #key_name;
                 const __FIELDS: &'static [::laravel::search::Field] = #fields;
                 const __DOCUMENT: ::core::option::Option<&'static str> = ::core::option::Option::Some(#document_name);
 
@@ -370,11 +383,8 @@ pub(crate) fn expand(
                 }
             }
 
-            // A document's text field can't be the model's key...
-            const _: () = ::laravel::search::__document_key(
-                <#document as ::laravel::search::__Document>::__FIELDS,
-                #key_name,
-            );
+            // The document's text fields aren't the model's key, and hold text...
+            const _: () = <#document as ::laravel::search::__Checked<#name>>::__CHECKED;
         }
     } else {
         if !marked.iter().any(|marked| marked.mark.text.is_some()) {
@@ -385,6 +395,7 @@ pub(crate) fn expand(
             impl ::laravel::search::__Declared for #name {
                 const __INDEX: &'static str = #index;
                 const __KEY: ::laravel::search::Kind = <#key_ty as ::laravel::search::__FieldType>::KIND;
+                const __KEY_NAME: &'static str = #key_name;
                 const __FIELDS: &'static [::laravel::search::Field] = &[#(#fields),*];
                 const __DOCUMENT: ::core::option::Option<&'static str> = ::core::option::Option::None;
 
@@ -473,8 +484,30 @@ pub(crate) fn derive_document(item: syn::DeriveInput) -> syn::Result<TokenStream
     if !marked.iter().any(|marked| marked.mark.text.is_some()) {
         return Err(needs_text(&item.ident, "a search document"));
     }
-    let (fields, texts, body) = declare(&marked);
+    let (fields, _, body) = declare(&marked);
     let name = &item.ident;
+    // Each check panics at its field, and only the model knows its key, so the model evaluates
+    // them. The key's error replaces the text error of a key such as a `Uuid`.
+    let checks = marked
+        .iter()
+        .filter(|marked| marked.mark.text.is_some())
+        .map(|Marked { ident, ty, name, .. }| {
+            let key = format!(
+                "`{ident}` is the model's key, which a search doesn't match as text: remove its `#[search]`, \
+                 `prefix`, or `full_text` mark, and look a row up by its key in your handler when a query is an ID"
+            );
+            let text = format!(
+                "`#[search]` matches text, and `{ident}` isn't text: match a `String` field as text, or mark a field \
+                 of another type `#[search(filter)]` or `#[search(sort)]`"
+            );
+            quote_spanned! {ident.span()=>
+                if ::laravel::search::__is_key::<__M>(#name) {
+                    ::core::panic!(#key);
+                } else if !::laravel::search::__is_text::<#ty>() {
+                    ::core::panic!(#text);
+                }
+            }
+        });
 
     Ok(quote! {
         impl ::laravel::search::__Document for #name {
@@ -485,7 +518,9 @@ pub(crate) fn derive_document(item: syn::DeriveInput) -> syn::Result<TokenStream
             }
         }
 
-        const _: () = { #(#texts)* };
+        impl<__M: ::laravel::search::__Declared> ::laravel::search::__Checked<__M> for #name {
+            const __CHECKED: () = { #(#checks)* };
+        }
     })
 }
 

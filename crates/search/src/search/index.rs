@@ -125,6 +125,8 @@ pub type __Values = Map<String, Json>;
 pub trait __Declared {
     const __INDEX: &'static str;
     const __KEY: Kind;
+    /// The key's column name.
+    const __KEY_NAME: &'static str;
     const __FIELDS: &'static [Field];
     /// The name of the document struct that builds the model's documents, from whose `From` any
     /// column may feed them.
@@ -241,32 +243,36 @@ pub(crate) fn json_vector(json: &Json) -> Option<Vector> {
     label = "a field marked to match as text",
     note = "match a `String` field as text, or mark a field of another type `#[search(filter)]` or `#[search(sort)]`"
 )]
-pub trait __Text {}
+pub trait __SearchText {}
 
-impl __Text for String {}
+impl __SearchText for String {}
 
-impl<T: __Text> __Text for Option<T> {}
+impl<T: __SearchText> __SearchText for Option<T> {}
 
 /// Fails to compile unless `T` is text, for a field that a search matches as text.
 #[doc(hidden)]
-pub const fn __text<T: __Text>() {}
+pub const fn __text<T: __SearchText>() {}
 
-/// Panics, at compile time, when a search document marks a field named `key`, the model's key, to
-/// match as text.
+/// The compile-time checks of a search document's text fields against the model `M` it documents,
+/// which `#[derive(search::Document)]` writes at each field and `#[model(searchable(document = ..))]`
+/// evaluates: a text field isn't the model's key, and holds text.
 #[doc(hidden)]
-pub const fn __document_key(fields: &[Field], key: &str) {
-    let mut i = 0;
-    while i < fields.len() {
-        let field = &fields[i];
-        if field.text.is_some() && same(field.name.as_bytes(), key.as_bytes()) {
-            panic!(
-                "a document field named after the model's key is the key, which a search doesn't match as text: \
-                 remove its `#[search]`, `prefix`, or `full_text` mark, and look a row up by its key in your handler \
-                 when a query is an ID"
-            );
-        }
-        i += 1;
-    }
+pub trait __Checked<M: __Declared> {
+    const __CHECKED: ();
+}
+
+/// Whether `name` is the key's column name of `M`.
+#[doc(hidden)]
+#[must_use]
+pub const fn __is_key<M: __Declared>(name: &str) -> bool {
+    same(M::__KEY_NAME.as_bytes(), name.as_bytes())
+}
+
+/// Whether a search matches `T` as text.
+#[doc(hidden)]
+#[must_use]
+pub const fn __is_text<T: __FieldType>() -> bool {
+    matches!(T::KIND, Kind::Text)
 }
 
 /// A search document's `fields` followed by the model's `embedding` field, for a model with both.

@@ -17,7 +17,8 @@ pub use self::fake::{Fakes, SearchFake, fake};
 pub use self::filter::{Filter, Operator, Sort};
 #[doc(hidden)]
 pub use self::index::{
-    __Declared, __Document, __Embedding, __FieldType, __Text, __Values, __document_key, __text, __with_embedding,
+    __Checked, __Declared, __Document, __Embedding, __FieldType, __SearchText, __Values, __is_key, __is_text, __text,
+    __with_embedding,
 };
 pub use self::index::{Document, Field, Index, Kind, Text};
 pub use self::query::{HybridSearch, Query, SearchMode, SemanticSearch, TextSearch};

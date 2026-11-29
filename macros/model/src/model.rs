@@ -236,7 +236,11 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                     }
                 })
                 .collect();
-            Some(crate::search::expand(name, vis, &table, searchable, &marked, key)?)
+            // A mark's error leaves the model declared, so the code that uses it reports nothing more.
+            Some(
+                crate::search::expand(name, vis, &table, searchable, &marked, key)
+                    .unwrap_or_else(syn::Error::into_compile_error),
+            )
         }
     };
 
@@ -1639,6 +1643,30 @@ mod tests {
         }
     }
 
+    /// A text mark on the key is an error, and the model still expands with its search, as if the
+    /// key were unmarked, so code that uses the model reports nothing more.
+    #[test]
+    fn a_text_mark_on_the_key_fails_and_keeps_the_model() {
+        for (input, message) in [
+            (
+                "struct Post { #[search] id: i64, #[search] title: String }",
+                "`id` is `Post`'s key, which a search doesn't match as text: remove its `#[search]`, `prefix`, or \
+                 `full_text` mark, and look a row up by its key in your handler when a query is an ID",
+            ),
+            (
+                "struct Post { #[key] #[search(prefix, filter)] slug: String, #[search] title: String }",
+                "`slug` is `Post`'s key, which a search doesn't match as text",
+            ),
+        ] {
+            let options = syn::parse_str::<Options>("searchable").unwrap();
+            let output = expand(options, syn::parse_str(input).unwrap()).unwrap().to_string();
+            assert_eq!(output.matches("compile_error").count(), 1, "{input}");
+            assert!(output.contains(message), "{input}");
+            assert!(output.contains("struct Post {"), "{input}");
+            assert!(output.contains("__Declared for Post"), "{input}");
+        }
+    }
+
     #[test]
     fn invalid_models_have_actionable_errors() {
         for (options, input, message) in [
@@ -1686,17 +1714,6 @@ mod tests {
                 "",
                 "struct User { id: i64, github_token: Option<crypt::Encrypted<String>> }",
                 "`github_token` is encrypted, so its value stays on the server: mark the field `#[serde(skip)]`",
-            ),
-            (
-                "searchable",
-                "struct Post { #[search] id: i64, #[search] title: String }",
-                "`id` is `Post`'s key, which a search doesn't match as text: remove its `#[search]`, `prefix`, or \
-                 `full_text` mark, and look a row up by its key in your handler when a query is an ID",
-            ),
-            (
-                "searchable",
-                "struct Post { #[key] #[search(prefix, filter)] slug: String, #[search] title: String }",
-                "`slug` is `Post`'s key, which a search doesn't match as text",
             ),
             ("table = 1", "struct User { id: i64 }", "`table` is a string"),
             (
