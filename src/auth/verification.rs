@@ -196,10 +196,10 @@ impl<U: MustVerifyEmail> EmailVerification<U> {
         }
 
         self.provider.mark_email_as_verified(&user).await?;
-        match self.provider.find(&user.auth_id()).await? {
-            Some(user) => Ok(user),
-            None => Err(super::unauthenticated()),
-        }
+        self.provider
+            .find(&user.auth_id())
+            .await?
+            .ok_or_else(super::unauthenticated)
     }
 }
 
