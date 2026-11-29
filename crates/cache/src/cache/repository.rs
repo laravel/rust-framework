@@ -718,11 +718,8 @@ impl Repository {
     /// The key's value, and the span of the read, which a memoized value doesn't have.
     async fn read(&self, key: &str) -> Result<(Option<String>, tracing::Span)> {
         let prefixed = self.key(key);
-        let memos = self.memos(context());
-        if let Some(value) = memos
-            .as_ref()
-            .and_then(|context| context.local::<crate::cache::Memos>().get(self.id, &prefixed))
-        {
+        let memos = self.memos();
+        if let Some(value) = memos.as_ref().and_then(|memos| memos.get(self.id, &prefixed)) {
             return Ok((value, tracing::Span::none()));
         }
 
@@ -732,10 +729,8 @@ impl Repository {
         span.record("cache.hit", value.is_some());
         span.in_scope(|| self.retrieved(key, value.is_some(), started.elapsed()));
 
-        if let Some(context) = memos {
-            context
-                .local::<crate::cache::Memos>()
-                .remember(self.id, prefixed, value.clone());
+        if let Some(memos) = memos {
+            memos.remember(self.id, prefixed, value.clone());
         }
 
         Ok((value, span))
@@ -748,14 +743,10 @@ impl Repository {
         logged: impl Fn(&str) -> bool,
     ) -> Result<(Vec<Option<String>>, tracing::Span)> {
         let prefixed: Vec<String> = keys.iter().map(|key| self.key(key)).collect();
-        let memos = self.memos(context());
+        let memos = self.memos();
         let mut values: Vec<Option<Option<String>>> = prefixed
             .iter()
-            .map(|key| {
-                memos
-                    .as_ref()
-                    .and_then(|context| context.local::<crate::cache::Memos>().get(self.id, key))
-            })
+            .map(|key| memos.as_ref().and_then(|memos| memos.get(self.id, key)))
             .collect();
 
         let missing: Vec<usize> = (0..keys.len()).filter(|&index| values[index].is_none()).collect();
@@ -771,10 +762,8 @@ impl Repository {
                 if logged(&keys[index]) {
                     span.in_scope(|| self.retrieved(&keys[index], value.is_some(), duration));
                 }
-                if let Some(context) = &memos {
-                    context
-                        .local::<crate::cache::Memos>()
-                        .remember(self.id, prefixed[index].clone(), value.clone());
+                if let Some(memos) = &memos {
+                    memos.remember(self.id, prefixed[index].clone(), value.clone());
                 }
                 values[index] = Some(value);
             }
@@ -784,8 +773,11 @@ impl Repository {
         Ok((values.into_iter().map(Option::flatten).collect(), read_span))
     }
 
-    fn memos(&self, context: Context) -> Option<Context> {
-        self.memoized.then_some(context)
+    fn memos(&self) -> Option<Arc<crate::cache::Memos>> {
+        // Find the context even without a memo, so every read panics outside an application...
+        let context = context();
+
+        self.memoized.then(|| context.local::<crate::cache::Memos>())
     }
 
     fn forget_memoized<'a>(&self, context: &Context, keys: impl IntoIterator<Item = &'a str>) {
