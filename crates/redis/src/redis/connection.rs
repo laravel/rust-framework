@@ -409,7 +409,7 @@ impl Connection {
                 "Redis command executed",
             ),
             Some((summary, error)) => {
-                crate::foundation::telemetry::logging_text(error.clone(), error.clone(), summary, || {
+                crate::foundation::telemetry::logging_text(error.clone(), summary, || {
                     tracing::debug!(
                         target: crate::foundation::telemetry::REDIS_TARGET,
                         connection = %self.0.name,
