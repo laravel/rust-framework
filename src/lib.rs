@@ -229,6 +229,37 @@ pub use laravel_rust_macros::test;
 /// ```
 pub use laravel_rust_http_macros::input;
 
+/// Declare a struct that a request's query string fills.
+///
+/// The struct derives `Deserialize`, [`Validate`](crate::validation::Validate), and
+/// [`QueryInput`](crate::http::QueryInput), so handlers may extract it with
+/// [`Query<T>`](crate::http::Query) or read it with [`Request::query`](crate::http::Request::query).
+///
+/// Fields with a fallback (`Option<T>`, [`Sometimes<T>`](crate::validation::Sometimes),
+/// `#[default]`, `#[default = expr]`, or `#[serde(default)]`) are lenient: missing, blank
+/// (`?q=`), wrong-type (`?page=abc`), or rule-failing (`?page=0`) values fall back to `None`,
+/// `Missing`, or their default. Fields without a fallback are required and fail with `400 Bad
+/// Request` when missing or invalid.
+///
+/// ```
+/// use laravel::prelude::*;
+///
+/// #[laravel::query]
+/// pub struct Search {
+///     #[default]
+///     pub q: String,
+///     #[default = 1]
+///     #[validate(min_value = 1)]
+///     pub page: u32,
+///     pub tag: Option<String>,
+/// }
+///
+/// async fn index(Query(search): Query<Search>) -> String {
+///     format!("{} (page {})", search.q, search.page)
+/// }
+/// ```
+pub use laravel_rust_http_macros::query;
+
 /// Make a notification from the `impl` block that holds its `mail` and `sms` methods.
 ///
 /// Importing `laravel::notification` brings in both this attribute and the module. The

@@ -226,16 +226,15 @@ use laravel::view::View;
 
 use crate::models::User;
 
-#[derive(Deserialize)]
+#[laravel::query]
 pub struct Search {
-    q: Option<String>,
+    #[default]
+    q: String,
     fragment: Option<String>,
 }
 
-pub async fn results(request: Request) -> laravel::Result<View> {
-    let search: Search = request.query()?;
-    let term = search.q.as_deref().unwrap_or_default();
-    let users = User::query().filter(User::name.contains(term)).get().await?;
+pub async fn results(Query(search): Query<Search>) -> laravel::Result<View> {
+    let users = User::query().filter(User::name.contains(&search.q)).get().await?;
 
     Ok(view("users.index", data! { users }).fragment("results"))
 }
@@ -244,10 +243,8 @@ pub async fn results(request: Request) -> laravel::Result<View> {
 If a single handler serves both full page loads and partial updates, call `fragment_if` to render only the block when a condition is true:
 
 ```rust
-pub async fn index(request: Request) -> laravel::Result<View> {
-    let search: Search = request.query()?;
-    let term = search.q.as_deref().unwrap_or_default();
-    let users = User::query().filter(User::name.contains(term)).get().await?;
+pub async fn index(Query(search): Query<Search>) -> laravel::Result<View> {
+    let users = User::query().filter(User::name.contains(&search.q)).get().await?;
 
     let partial = search.fragment.as_deref() == Some("results");
 

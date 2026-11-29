@@ -3,7 +3,7 @@ use serde::de::DeserializeOwned;
 
 use super::invalid_input::submitted_form;
 use super::messages::Message;
-use super::{InvalidInput, Rules, ValidatesRequest, Validation, ValidationError, typed};
+use super::{InvalidInput, QueryInput, Rules, ValidatesRequest, Validation, ValidationError, typed};
 use crate::error::{Error, Result};
 use crate::http::Request;
 use crate::http::input::{InputObject, InputValue};
@@ -126,7 +126,7 @@ impl Request {
                 validation.reject(conflict);
             }
             let decoded = std::cell::Cell::new(None);
-            decode_validated(input, &rules, validation, T::lenient(), &|input, message| {
+            decode_validated(input, validation, &|input, message| {
                 decoded.set(Some(typed::deserialize_input_with::<T>(input, message)?));
                 Ok(())
             })
@@ -159,37 +159,49 @@ impl Request {
             .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
     }
 
-    /// Deserializes the query string alone into a type, ignoring the body, so a body field can't
-    /// stand in for a query parameter. Values are parsed from text as [`parse`](Self::parse)
-    /// parses them, and input middleware such as `TrimStrings` and `ConvertEmptyStringsToNull`
-    /// apply.
+    /// Deserializes and validates the query string alone into a [`QueryInput`] type, ignoring the
+    /// body, so a body field can't stand in for a query parameter. Values are parsed from text as
+    /// [`parse`](Self::parse) parses them, and input middleware such as `TrimStrings` and
+    /// `ConvertEmptyStringsToNull` apply.
     ///
-    /// Use `Option<T>` for optional parameters that a form may submit blank, such as `?q=` or
-    /// `?page=`. Because `ConvertEmptyStringsToNull` turns an empty string into `null`, an
-    /// `Option<T>` reads it as `None`.
+    /// Mark the struct with `#[laravel::query]`. Fields with a fallback (`Option<T>`,
+    /// `#[default]`, `#[default = expr]`, or `#[serde(default)]`) are lenient: missing, blank
+    /// (`?q=`), or invalid (`?page=abc`) values fall back to `None` or their default. Fields
+    /// without a fallback are required.
     ///
     /// ```no_run
     /// # async fn index(request: laravel::http::Request) -> laravel::Result<()> {
-    /// #[derive(serde::Deserialize)]
+    /// #[laravel::query]
     /// struct Search {
-    ///     q: Option<String>,
-    ///     page: Option<u32>,
+    ///     #[default]
+    ///     q: String,
+    ///     #[default = 1]
+    ///     page: u32,
     /// }
     ///
-    /// let search: Search = request.query()?;
-    /// let page = search.page.unwrap_or(1);
-    /// # let _ = page;
+    /// let search: Search = request.query().await?;
+    /// # let _ = (search.q, search.page);
     /// # Ok(())
     /// # }
     /// ```
     ///
     /// # Errors
     ///
-    /// Returns a `400 Bad Request` wrapping an [`InvalidInput`] that names each parameter that
-    /// doesn't fit its field's type. API clients receive a `400` JSON response with the field
-    /// errors, and browsers receive a `400` error page rather than a redirect.
-    pub fn query<T: DeserializeOwned>(&self) -> Result<T> {
-        typed::deserialize_input(&self.query_input()).map_err(|invalid| Error::new(StatusCode::BAD_REQUEST, invalid))
+    /// Returns a `400 Bad Request` wrapping an [`InvalidInput`] when a required parameter (one
+    /// without `Option` or a default) is missing, blank, or invalid, or when so many fields fail
+    /// that validation stops early. API clients receive a `400` JSON response with the field
+    /// errors, and browsers receive a `400` error page rather than a redirect. Any operational
+    /// failure from an async validation rule (such as a database outage) is returned with its
+    /// original error.
+    pub async fn query<T: DeserializeOwned + QueryInput>(&self) -> Result<T> {
+        let input = self.query_input();
+        let rules = T::declared_rules();
+        let validation = rules.validate_input(&input, Some(self)).await?;
+        validation
+            .decode_query(&rules, &input, T::__lenient(), |input, message| {
+                typed::deserialize_input_with::<T>(input, message)
+            })
+            .map_err(|invalid| Error::new(StatusCode::BAD_REQUEST, invalid))
     }
 }
 
@@ -200,20 +212,8 @@ type DecodingMessage<'a> = dyn Fn(&[String], &Message) -> String + 'a;
 type Decode<'a> = dyn Fn(&InputObject, &DecodingMessage<'_>) -> Result<(), InvalidInput> + 'a;
 
 /// Decode validated `input` with `decode`, which takes the input and the message for a value that
-/// doesn't decode. A lenient decode leaves out each field that failed. It names no type to decode
-/// into, so it compiles once for every validated type.
-fn decode_validated(
-    input: &InputObject,
-    rules: &Rules,
-    validation: Validation,
-    lenient: bool,
-    decode: &Decode<'_>,
-) -> Result<(), InvalidInput> {
-    let decode = |input: &InputObject| decode(input, &|path, message| validation.decoding_message(path, message));
-    if lenient {
-        validation.without_failed_fields(rules, input, decode)
-    } else {
-        let decoded = decode(input);
-        validation.finish(decoded)
-    }
+/// doesn't decode. It names no type to decode into, so it compiles once for every validated type.
+fn decode_validated(input: &InputObject, validation: Validation, decode: &Decode<'_>) -> Result<(), InvalidInput> {
+    let decoded = decode(input, &|path, message| validation.decoding_message(path, message));
+    validation.finish(decoded)
 }

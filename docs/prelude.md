@@ -34,7 +34,7 @@ Most examples in these docs assume this import.
 
 The prelude includes the types most handlers and route files use:
 
-- `Request`, `Response`, `Redirect`, `Json`, and `StatusCode`
+- `Request`, `Response`, `Redirect`, `Json`, `Query`, and `StatusCode`
 - `Router` and `Params` for your routes
 - `Session`, `Inject`, and `Application`
 - `Valid` for [validated input](validation.md#validation-quickstart), and `Authenticated` for [the logged-in user](authentication.md#retrieving-the-logged-in-user)

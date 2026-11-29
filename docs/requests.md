@@ -260,7 +260,7 @@ Laravel's default middleware trim whitespace from every input value except passw
 <a name="query-string-input"></a>
 ### Query string input
 
-A search or listing page usually reads its filters from the query string, such as `/products?status=archived&max_price=50`. To deserialize only the query string (ignoring any request body), call `query`. Like `parse`, it converts query values into dates, enums, numbers, and other typed fields:
+A search or listing page usually reads its filters from the query string, such as `/products?status=archived&max_price=50`. Mark a struct with `#[laravel::query]` and take a `Query<T>` argument in your handler. It reads only the query string, ignoring any body the request has, and parses text into dates, enums, numbers, and other typed fields:
 
 ```rust
 use laravel::prelude::*;
@@ -273,26 +273,32 @@ pub enum Status {
     Archived,
 }
 
-#[derive(Deserialize)]
+#[laravel::query]
 pub struct ProductFilters {
+    #[default]
+    q: String,
+    #[default = 1]
+    #[validate(min_value = 1)]
+    page: u32,
     status: Option<Status>,
     max_price: Option<f64>,
     since: Option<Date>,
 }
 
-pub async fn index(request: Request) -> laravel::Result<String> {
-    let filters: ProductFilters = request.query()?;
+pub async fn index(Query(filters): Query<ProductFilters>) -> String {
     let max_price = filters.max_price.unwrap_or(100.0);
 
     // List the products...
 
-    Ok(format!("Products up to {max_price}"))
+    format!("Page {} for '{}' up to {max_price}", filters.page, filters.q)
 }
 ```
 
-Use `Option<T>` for query parameters a client may omit or leave blank, such as `?q=` from a search form. Because Laravel's default middleware turns empty strings into `null`, an `Option<T>` decodes both a missing parameter and a blank one as `None`.
+`#[laravel::query]` is lenient for every field with a fallback (`Option<T>`, `#[default]`, or `#[default = value]`). When a user submits a blank search form (`?q=&page=`) or opens a stale bookmark (`?status=deleted&page=abc`), Laravel drops the bad parameter and uses `None` or the field's default instead of failing the page. You may also attach `#[validate(..)]` rules, such as `#[validate(min_value = 1)]` above, so `?page=0` falls back to `1`.
 
-If a query parameter doesn't match its field's type (such as `status=deleted`), `query` fails with a `400 Bad Request` error wrapping [`InvalidInput`](errors.md#invalid-input): API clients receive a `400` JSON response listing the field errors, and browsers see a `400` error page rather than a redirect. For search and listing pages where invalid filters from bookmarks or hand-edited URLs should be ignored instead of failing, use [`#[validate(lenient)]`](validation.md#lenient-input).
+A field without `Option` or `#[default]` is required (for example, `code: String` on an OAuth callback). If a required parameter is missing, blank, or invalid, Laravel fails with a `400 Bad Request` error wrapping [`InvalidInput`](errors.md#invalid-input): API clients receive a `400` JSON response that lists each field's errors, and browsers receive a `400` error page rather than a redirect.
+
+Because `Query<T>` doesn't read the request body, it may appear in any position in your handler's arguments, including before `Valid<T>` or `Request`. When your handler already takes `Request`, you may also call `request.query::<ProductFilters>().await?` directly.
 
 <a name="the-raw-body-and-json"></a>
 ### The raw body and JSON

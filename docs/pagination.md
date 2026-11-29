@@ -199,16 +199,15 @@ By default, pagination URLs inherit the current request path and append only the
 let users = User::query().order_by(User::name).paginate(15).await?.with_query_string();
 ```
 
-To preserve only specific parameters, pass them to `appends`. It accepts key-value pairs such as `[("view", "grid")]` or a serializable struct such as your validated filters, omitting `None` fields. Marking the filter form [`lenient`](validation.md#lenient-input) ensures an invalid bookmark parameter such as `?sort=bogus` is ignored instead of redirecting away from the page:
+To preserve only specific parameters, pass them to `appends`. It accepts key-value pairs such as `[("view", "grid")]` or a serializable struct such as your query filters, omitting `None` fields. Using [`#[laravel::query]`](requests.md#query-string-input) ensures an invalid bookmark parameter such as `?sort=bogus` is ignored instead of failing the page:
 
 ```rust
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde::Serialize;
 
-#[laravel::input]
+#[laravel::query]
 #[derive(Serialize)]
-#[validate(anyone, lenient)]
 pub struct Filters {
     #[validate(max_length = 100)]
     search: Option<String>,
@@ -216,7 +215,7 @@ pub struct Filters {
     sort: Option<String>,
 }
 
-pub async fn index(Valid(filters): Valid<Filters>) -> laravel::Result<Page> {
+pub async fn index(Query(filters): Query<Filters>) -> laravel::Result<Page> {
     let users = User::query()
         .filter(filters.search.as_ref().map(|term| User::name.like(format!("%{term}%"))))
         .order_by(User::name)

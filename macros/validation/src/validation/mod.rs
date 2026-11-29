@@ -17,12 +17,7 @@ mod settings;
 mod tests;
 
 pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
-    let Settings {
-        form,
-        authorize,
-        lenient,
-    } = settings(&input.attrs)?;
-    let defaults_fields = serde_default(&input.attrs);
+    let Settings { form, authorize } = settings(&input.attrs)?;
     let container = names(&input.attrs)?;
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new_spanned(
@@ -99,15 +94,6 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             continue;
         }
         let ident = field.ident.as_ref().expect("named field");
-        if lenient && !nullable && sometimes_field.is_none() && !defaults_fields && !serde_default(&field.attrs) {
-            return Err(syn::Error::new_spanned(
-                &field.ty,
-                format!(
-                    "a lenient input leaves out a field that fails, so `{ident}` must be an `Option` or a `Sometimes`, \
-                     or have `#[serde(default)]`"
-                ),
-            ));
-        }
         if parsed.builtins.contains("current_password") {
             validated_only.push(ident);
         }
@@ -214,13 +200,6 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
     let name = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     let authorize = authorize.map(|authorize| authorize.implementation(&input));
-    let lenient_override = lenient.then(|| {
-        quote!(
-            fn lenient() -> bool {
-                true
-            }
-        )
-    });
     Ok(quote! {
         impl #impl_generics ::laravel::validation::Validate for #name #ty_generics #where_clause {
             fn declared_rules() -> ::laravel::validation::Rules {
@@ -233,12 +212,74 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
 
             #form
 
-            #lenient_override
-
             #input_path
         }
 
         #authorize
+    })
+}
+
+pub(crate) fn expand_query(input: DeriveInput) -> syn::Result<TokenStream> {
+    let Settings { form, authorize } = settings(&input.attrs)?;
+    if form.is_some() || authorize.is_some() {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "query structs don't use form authorization or form names",
+        ));
+    }
+    let container = names(&input.attrs)?;
+    let Data::Struct(data) = &input.data else {
+        return Err(syn::Error::new_spanned(
+            &input,
+            "`#[laravel::query]` requires a struct with named fields",
+        ));
+    };
+    let Fields::Named(fields) = &data.fields else {
+        return Err(syn::Error::new_spanned(
+            &input,
+            "`#[laravel::query]` requires a struct with named fields",
+        ));
+    };
+
+    let lenient = if serde_default(&input.attrs) {
+        quote!(::laravel::validation::__private::Lenient::All)
+    } else {
+        let mut lenient_fields = Vec::new();
+        for field in &fields.named {
+            let names_field = names(&field.attrs)?;
+            if names_field.skip {
+                continue;
+            }
+            let has_fallback = option_inner(&field.ty).is_some()
+                || sometimes_inner(&field.ty).is_some()
+                || serde_default(&field.attrs);
+            if !has_fallback {
+                continue;
+            }
+            let original = field
+                .ident
+                .as_ref()
+                .expect("named field")
+                .to_string()
+                .trim_start_matches("r#")
+                .to_owned();
+            let field_name = match names_field.rename {
+                Some(name) => name,
+                None => rename(&original, container.rename_all.as_ref())?,
+            };
+            lenient_fields.push(field_name);
+        }
+        quote!(::laravel::validation::__private::Lenient::Fields(&[#(#lenient_fields),*]))
+    };
+
+    let name = &input.ident;
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    Ok(quote! {
+        impl #impl_generics ::laravel::http::QueryInput for #name #ty_generics #where_clause {
+            fn __lenient() -> ::laravel::validation::__private::Lenient {
+                #lenient
+            }
+        }
     })
 }
 

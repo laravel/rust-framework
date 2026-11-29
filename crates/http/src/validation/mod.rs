@@ -34,6 +34,8 @@ pub mod messages;
 mod numeric;
 pub use numeric::Number;
 mod presence;
+mod query;
+pub use query::{Lenient, Query, QueryInput};
 mod request;
 mod responses;
 mod rules;
@@ -149,19 +151,6 @@ pub trait Validate {
         "default"
     }
 
-    /// Returns whether validation leaves out each top-level field that fails its rules or doesn't
-    /// decode, instead of failing the request.
-    ///
-    /// The default is `false`. `#[validate(lenient)]` on the derived type returns `true`, and
-    /// requires every field to be an `Option` or a [`Sometimes`], or to have `#[serde(default)]`.
-    /// A field that's left out decodes as `None`, `Missing`, or its default. Rules that read
-    /// another field, such as `required_without`, see the value the request sent, even when that
-    /// field is left out. Authorization still runs and fails as usual.
-    #[must_use]
-    fn lenient() -> bool {
-        false
-    }
-
     /// The input path of a path of Rust field names, such as `shippingAddress.postalCode` for
     /// `shipping_address.postal_code` in a type with `#[serde(rename_all = "camelCase")]`. The derive
     /// uses it to resolve the fields its rules name. A segment it doesn't know stays as written.
@@ -187,10 +176,6 @@ impl<T: Validate> Validate for Box<T> {
 
     fn form() -> &'static str {
         T::form()
-    }
-
-    fn lenient() -> bool {
-        T::lenient()
     }
 
     fn __input_path(path: &str) -> String {
@@ -1430,39 +1415,58 @@ impl Validation {
         }
     }
 
-    /// The input decoded without each top-level field that failed its rules or doesn't decode. A
-    /// failed field is left out under every name `rules` gives it, so serde can't read an alias's
-    /// value in its place. It fails when the input still doesn't decode with every failed field
-    /// left out, and when so many fields failed that validation stopped before checking the rest.
-    pub(crate) fn without_failed_fields<T>(
-        &self,
+    /// The query input decoded without each lenient top-level field that failed its rules or
+    /// doesn't decode. A failed lenient field is left out under every name `rules` gives it, so
+    /// serde can't read an alias's value in its place. Required (non-lenient) fields keep their
+    /// rule and decoding errors. Fails when so many fields failed that validation stopped before
+    /// checking the rest.
+    pub(crate) fn decode_query<T>(
+        mut self,
         rules: &Rules,
         input: &InputObject,
-        decode: impl Fn(&InputObject) -> Result<T, InvalidInput>,
+        lenient: Lenient,
+        decode: impl Fn(&InputObject, &dyn Fn(&[String], &Message) -> String) -> Result<T, InvalidInput>,
     ) -> Result<T, InvalidInput> {
         if self.errors.is_full() {
-            return Err(self.errors.clone());
+            return Err(self.errors);
         }
-        let fields = |invalid: &InvalidInput| -> Vec<String> {
-            let fields = invalid
-                .errors()
-                .keys()
-                .map(|path| path.split('.').next().unwrap_or_default());
-            fields.flat_map(|field| rules.names(field)).map(str::to_owned).collect()
-        };
+
         let mut input = input.clone();
-        let mut failed = fields(&self.errors);
-        loop {
-            for field in &failed {
-                input.shift_remove(field);
+        let mut strict_errors = InvalidInput::new();
+        for (path, messages) in self.errors.errors() {
+            let root = path.split('.').next().unwrap_or_default();
+            if lenient.contains(rules, root) {
+                for name in rules.names(root) {
+                    input.shift_remove(name);
+                }
+            } else {
+                for message in messages {
+                    strict_errors.add(path, message);
+                }
             }
-            let invalid = match decode(&input) {
-                Ok(decoded) => return Ok(decoded),
+        }
+        self.errors = strict_errors;
+
+        loop {
+            let decoded = decode(&input, &|path, message| self.decoding_message(path, message));
+            let invalid = match decoded {
+                Ok(decoded) => return self.finish(Ok(decoded)),
                 Err(invalid) => invalid,
             };
-            failed = fields(&invalid);
-            if !failed.iter().any(|field| input.contains_key(field)) {
-                return Err(invalid);
+
+            let mut removed = false;
+            for path in invalid.errors().keys() {
+                let root = path.split('.').next().unwrap_or_default();
+                if lenient.contains(rules, root) {
+                    for name in rules.names(root) {
+                        if input.shift_remove(name).is_some() {
+                            removed = true;
+                        }
+                    }
+                }
+            }
+            if !removed {
+                return self.finish(Err(invalid));
             }
         }
     }

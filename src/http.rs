@@ -31,4 +31,6 @@ pub use laravel_http::http::{
     JsonStream, Layer, Method, Middleware, MiddlewareConfig, MiddlewareGroup, Next, NoContent, PendingStore, Redirect,
     Request, RequestId, Response, Sender, StatusCode, Streamed, UploadedFile, client, header, layer, redirect, sse,
 };
+#[doc(inline)]
+pub use laravel_http::validation::{Query, QueryInput};
 pub use laravel_rust_http_macros::middleware;

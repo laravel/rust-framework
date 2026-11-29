@@ -186,11 +186,11 @@ async fn applications_choose_between_a_fragment_and_the_whole_page() {
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
                 route.get("/users", |request: Request| async move {
-                    #[derive(serde::Deserialize)]
+                    #[laravel::query]
                     struct Fragment {
                         fragment: Option<String>,
                     }
-                    let fragment = request.query::<Fragment>().ok().and_then(|query| query.fragment);
+                    let fragment = request.query::<Fragment>().await.ok().and_then(|query| query.fragment);
                     view("users.index", data! { users => ["Taylor", "Abigail"] })
                         .fragment_if(fragment.as_deref() == Some("list"), "list")
                         .with_header("x-result", "users")

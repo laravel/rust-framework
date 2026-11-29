@@ -10,3 +10,8 @@ use proc_macro::TokenStream;
 pub fn validate(input: TokenStream) -> TokenStream {
     expand(input, validation::expand)
 }
+
+#[proc_macro_derive(QueryInput, attributes(validate, serde))]
+pub fn query_input(input: TokenStream) -> TokenStream {
+    expand(input, validation::expand_query)
+}

@@ -443,9 +443,8 @@ fn struct_level_misuse_names_the_struct_settings() {
         ),
         (
             quote!(#[validate(trusted)]),
-            "unknown struct setting `trusted`; the struct takes `form = \"...\"`, `anyone`, `authenticated`, `authorize(...)`, or `lenient`",
+            "unknown struct setting `trusted`; the struct takes `form = \"...\"`, `anyone`, `authenticated`, or `authorize(...)`",
         ),
-        (quote!(#[validate(lenient, lenient)]), "the input is already lenient"),
         (quote!(#[validate(required)]), "validation rules belong on input fields"),
         (quote!(#[validate(nested)]), "validation rules belong on input fields"),
         (quote!(#[validate(Slug)]), "validation rules belong on input fields"),
@@ -460,51 +459,52 @@ fn struct_level_misuse_names_the_struct_settings() {
 }
 
 #[test]
-fn a_lenient_input_needs_every_field_to_be_able_to_be_left_out() {
-    let accepted = expand(
+fn query_input_marks_fields_with_fallbacks_lenient_and_rejects_form_settings() {
+    let expanded = expand_query(
         syn::parse2(quote!(
-            #[validate(anyone, lenient)]
+            #[serde(rename_all = "camelCase")]
             struct Filters {
                 status: Option<Status>,
                 assignee: Sometimes<Option<i64>>,
                 #[serde(default)]
-                labels: Vec<i64>,
+                max_price: u32,
                 #[serde(skip)]
                 page_size: u32,
+                code: String,
             }
         ))
         .unwrap(),
     )
-    .is_ok();
-    assert!(accepted);
-
-    let defaulted = quote!(
-        #[validate(lenient)]
-        #[serde(default)]
-        struct Filters {
-            labels: Vec<i64>,
-        }
+    .unwrap()
+    .to_string();
+    assert!(
+        expanded.contains("Lenient :: Fields (& [\"status\" , \"assignee\" , \"maxPrice\"])"),
+        "{expanded}"
     );
-    assert!(expand(syn::parse2(defaulted).unwrap()).is_ok());
 
-    let error = expand(
+    let all = expand_query(
         syn::parse2(quote!(
-            #[validate(lenient)]
+            #[serde(default)]
             struct Filters {
                 labels: Vec<i64>,
             }
         ))
         .unwrap(),
     )
-    .err()
-    .map(|error| error.to_string());
-    assert_eq!(
-        error.as_deref(),
-        Some(
-            "a lenient input leaves out a field that fails, so `labels` must be an `Option` or a `Sometimes`, or \
-             have `#[serde(default)]`"
-        )
-    );
+    .unwrap()
+    .to_string();
+    assert!(all.contains("Lenient :: All"), "{all}");
+
+    for attr in [quote!(#[validate(anyone)]), quote!(#[validate(form = "search")])] {
+        let error = expand_query(syn::parse2(quote!(#attr struct Filters { q: Option<String> })).unwrap())
+            .err()
+            .map(|error| error.to_string());
+        assert_eq!(
+            error.as_deref(),
+            Some("query structs don't use form authorization or form names"),
+            "{attr}"
+        );
+    }
 }
 
 #[test]

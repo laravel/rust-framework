@@ -234,7 +234,7 @@ pub async fn unsubscribe(request: Request) -> laravel::Result<Redirect> {
 ```
 
 > [!WARNING]
-> The signature covers the URL, not the request body. `parse` and `Valid<T>` merge the body over the query string, so a form or JSON field with the same name as a query parameter replaces the signed value. Read signed values from route parameters, or from the query string alone with [`request.query()`](requests.md#query-string-input).
+> The signature covers the URL, not the request body. `parse` and `Valid<T>` merge the body over the query string, so a form or JSON field with the same name as a query parameter replaces the signed value. Read signed values from route parameters, or from the query string alone with [`Query<T>`](requests.md#query-string-input) or `request.query()`.
 
 Some email providers automatically append tracking parameters, such as `utm_source`, to links in outgoing emails, which invalidates the signature. To allow specific query parameters on a single route, pass them to `ValidateSignature::ignore(...)`:
 

@@ -641,11 +641,11 @@ On a page with [several forms](#pages-with-several-forms), errors you add are au
 
 A list page often reads its filters from the query string, as in `/issues?priority=high&assignee=7`. Users bookmark and share those URLs, so a filter may arrive with a value that's no longer valid. Redirecting back doesn't help a user who opened a bookmark, because there's no previous page with a form to show the error on. It's better to drop the bad filter and show the list.
 
-To do that, add `lenient` to the struct's `#[validate(..)]` attribute. A lenient input leaves out each field that fails its rules or doesn't decode, such as an unknown enum value or `assignee=abc` for an `i64`, and the handler receives the rest:
+Mark your filter struct with `#[laravel::query]` and extract it with `Query<T>`. Every field with a fallback (`Option<T>`, `#[default]`, or `#[default = value]`) is lenient: if a parameter is blank, doesn't decode (such as an unknown enum value or `assignee=abc` for an `i64`), or fails its `#[validate(..)]` rules, Laravel drops that field and uses its fallback while keeping the rest:
 
 ```rust
 use laravel::inertia::{self, Page, props};
-use laravel::validation::Valid;
+use laravel::prelude::*;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -654,26 +654,29 @@ pub enum Priority {
     High,
 }
 
-#[laravel::input]
+#[laravel::query]
 #[derive(Serialize)]
-#[validate(anyone, lenient)]
 pub struct IssueFilters {
     priority: Option<Priority>,
     assignee: Option<i64>,
+    #[default]
     #[validate(max_length = 100)]
-    q: Option<String>,
-    #[serde(default)]
+    q: String,
+    #[default = 1]
+    #[validate(min_value = 1)]
+    page: u32,
+    #[default]
     labels: Vec<i64>,
 }
 
-pub async fn index(Valid(filters): Valid<IssueFilters>) -> Page {
+pub async fn index(Query(filters): Query<IssueFilters>) -> Page {
     // Query the issues that match the filters...
 
     inertia::render("Issues/Index", props! { filters })
 }
 ```
 
-`/issues?priority=bogus&assignee=7` reaches the handler with `priority` as `None` and `assignee` as `Some(7)`. Every field of a lenient input must be an `Option` or a `Sometimes`, or have `#[serde(default)]`, so it has a value when it's left out. A `Sometimes` field that fails is `Missing`. Authorization still runs, so `authenticated` and `authorize(..)` reject a request as usual.
+`/issues?priority=bogus&assignee=7&page=0` reaches the handler with `priority` as `None`, `assignee` as `Some(7)`, and `page` as `1`. Fields without `Option` or `#[default]` stay required and respond with `400 Bad Request` when missing or invalid. To learn more, check out [query string input](requests.md#query-string-input).
 
 The handler passes the filters back to the page, so the page can show which ones are applied. Inertia sends props to the browser as JSON, so `IssueFilters` and `Priority` also derive `Serialize`.
 

@@ -4,8 +4,7 @@ use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
 #[cfg(feature = "minijinja")]
 use laravel::http::StatusCode;
-use laravel::http::client::Attachment;
-use laravel::http::{Json, Redirect, Request, UploadedFile};
+use laravel::http::{Json, Redirect, Request};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use laravel::validation::{Rule, Rules, Sometimes, Valid, Validate, ValidatesRequest, ValidationError, invalid};
@@ -1076,16 +1075,20 @@ enum Priority {
     High,
 }
 
-#[derive(Deserialize, Serialize, Validate)]
-#[validate(anyone, lenient)]
+#[laravel::query]
+#[derive(Serialize)]
 struct LenientFilters {
     priority: Option<Priority>,
     assignee: Option<i64>,
+    #[default]
     #[validate(max_length = 10)]
-    q: Option<String>,
+    q: String,
+    #[default = 1]
+    #[validate(min_value = 1)]
+    page: u32,
     #[serde(skip_serializing)]
     status: Sometimes<String>,
-    #[serde(default)]
+    #[default]
     labels: Vec<i64>,
 }
 
@@ -1096,45 +1099,37 @@ struct StrictFilters {
     assignee: Option<i64>,
 }
 
-#[derive(Deserialize, Serialize, Validate)]
-#[validate(anyone, lenient)]
+#[laravel::query]
+#[derive(Serialize)]
 struct TaggedFilters {
-    #[serde(default)]
+    #[default]
     #[validate(each(max_length = 1))]
     tags: Vec<String>,
     #[validate(max_length = 3)]
     q: Option<String>,
 }
 
-#[derive(Deserialize, Serialize, Validate)]
-#[validate(anyone, lenient)]
+#[laravel::query]
+#[derive(Serialize)]
 struct SortedFilters {
     #[serde(alias = "order")]
     #[validate(one_of("name", "created_at"))]
     sort: Option<String>,
 }
 
-#[derive(Deserialize, Validate)]
-#[validate(anyone, lenient)]
-struct OptionalAvatar {
-    #[validate(image)]
-    avatar: Option<UploadedFile>,
-}
-
-#[derive(Deserialize, Validate)]
-#[validate(lenient)]
-struct ForbiddenFilters {
-    #[expect(dead_code, reason = "only validated")]
-    priority: Option<Priority>,
-}
-
-impl ValidatesRequest for ForbiddenFilters {
-    async fn authorize(_: &Request) -> laravel::Result<bool> {
-        Ok(false)
-    }
+#[laravel::query]
+#[derive(Serialize)]
+struct CallbackQuery {
+    #[validate(min_length = 4)]
+    code: String,
+    #[default = 1]
+    #[validate(min_value = 1)]
+    page: u32,
 }
 
 fn filters_app() -> Application {
+    use laravel::http::Query;
+
     Application::configure()
         .replace_env(Env::default())
         .with_config(|config, _| {
@@ -1143,44 +1138,63 @@ fn filters_app() -> Application {
         })
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
-                route.get("/lenient", |Valid(filters): Valid<LenientFilters>| async move {
+                route.get("/lenient", |Query(filters): Query<LenientFilters>| async move {
                     Json(json!({ "filters": filters, "status": filters.status.present() }))
                 });
                 route.get("/strict", |Valid(filters): Valid<StrictFilters>| async move {
                     Json(filters)
                 });
-                route.get("/tagged", |Valid(filters): Valid<TaggedFilters>| async move {
+                route.get("/tagged", |Query(filters): Query<TaggedFilters>| async move {
                     Json(filters)
                 });
-                route.get("/sorted", |Valid(filters): Valid<SortedFilters>| async move {
+                route.get("/sorted", |Query(filters): Query<SortedFilters>| async move {
                     Json(filters)
                 });
-                route.post("/avatar", |Valid(input): Valid<OptionalAvatar>| async move {
-                    Json(json!({ "avatar": input.avatar.is_some() }))
-                });
-                route.get("/forbidden", |Valid(_): Valid<ForbiddenFilters>| async { "shown" });
+                route.get(
+                    "/callback",
+                    |Query(query): Query<CallbackQuery>| async move { Json(query) },
+                );
+            });
+            routing.api(|route: &mut Router| {
+                route.get(
+                    "/callback",
+                    |Query(query): Query<CallbackQuery>| async move { Json(query) },
+                );
+                route.post(
+                    "/query-before-body",
+                    |Query(filters): Query<LenientFilters>, Valid(body): Valid<StrictFilters>| async move {
+                        Json(json!({ "query": filters, "body": body }))
+                    },
+                );
             });
         })
         .create()
 }
 
 #[tokio::test]
-async fn a_lenient_input_leaves_out_the_fields_that_fail() {
+async fn a_query_struct_leaves_out_lenient_fields_that_fail_and_applies_defaults() {
     let app = filters_app();
 
-    app.get("/lenient?priority=bogus&assignee=abc&q=a+long+search&status=&labels[]=1&labels[]=x")
+    app.get("/lenient?priority=bogus&assignee=abc&q=a+long+search&page=0&status=&labels[]=1&labels[]=x")
         .header("referer", "/projects")
         .await
         .assert_ok()
         .assert_exact_json(json!({
-            "filters": { "priority": null, "assignee": null, "q": null, "labels": [] },
+            "filters": { "priority": null, "assignee": null, "q": "", "page": 1, "labels": [] },
             "status": null,
         }));
-    app.get("/lenient?priority=high&assignee=7&q=crash&status=open&labels[]=3")
+    app.get("/lenient?q=&page=abc")
         .await
         .assert_ok()
         .assert_exact_json(json!({
-            "filters": { "priority": "high", "assignee": 7, "q": "crash", "labels": [3] },
+            "filters": { "priority": null, "assignee": null, "q": "", "page": 1, "labels": [] },
+            "status": null,
+        }));
+    app.get("/lenient?priority=high&assignee=7&q=crash&page=3&status=open&labels[]=3")
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({
+            "filters": { "priority": "high", "assignee": 7, "q": "crash", "page": 3, "labels": [3] },
             "status": "open",
         }));
     app.get("/lenient?priority=bogus&assignee=7")
@@ -1190,7 +1204,7 @@ async fn a_lenient_input_leaves_out_the_fields_that_fail() {
 }
 
 #[tokio::test]
-async fn a_lenient_input_leaves_out_a_failed_field_under_every_name() {
+async fn a_query_struct_leaves_out_a_failed_field_under_every_name() {
     let app = filters_app();
 
     app.get("/sorted?order=name")
@@ -1204,25 +1218,7 @@ async fn a_lenient_input_leaves_out_a_failed_field_under_every_name() {
 }
 
 #[tokio::test]
-async fn a_lenient_input_leaves_out_an_uploaded_file_that_fails() {
-    let app = filters_app();
-    let upload = |contents: &'static [u8]| {
-        app.post("/avatar")
-            .attach("avatar", Attachment::from_data(contents, "avatar.png"))
-    };
-
-    upload(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
-        .await
-        .assert_ok()
-        .assert_exact_json(json!({ "avatar": true }));
-    upload(b"<?php")
-        .await
-        .assert_ok()
-        .assert_exact_json(json!({ "avatar": false }));
-}
-
-#[tokio::test]
-async fn a_strict_input_still_redirects_and_a_lenient_one_still_authorizes() {
+async fn a_query_struct_requires_fields_without_a_fallback_and_works_before_valid() {
     let app = filters_app();
 
     app.get("/strict?priority=bogus&assignee=7")
@@ -1230,18 +1226,45 @@ async fn a_strict_input_still_redirects_and_a_lenient_one_still_authorizes() {
         .await
         .assert_redirect_to("/projects")
         .assert_invalid(&["priority"]);
-    app.get("/forbidden?priority=bogus").await.assert_status(403);
+
+    app.get("/callback?code=abcd&page=abc")
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({ "code": "abcd", "page": 1 }));
+
+    app.get("/callback?code=&page=abc")
+        .header("referer", "/login")
+        .await
+        .assert_status(400);
+
+    app.get("/api/callback?code=ab&page=0")
+        .await
+        .assert_status(400)
+        .assert_json_path(
+            "errors",
+            json!({ "code": ["The code field must be at least 4 characters."] }),
+        );
+
+    app.post("/api/query-before-body?q=freight&page=abc")
+        .json(json!({ "priority": "high", "assignee": 42 }))
+        .await
+        .assert_ok()
+        .assert_json_path("query.q", "freight")
+        .assert_json_path("query.page", 1)
+        .assert_json_path("query.priority", serde_json::Value::Null)
+        .assert_json_path("body.priority", "high")
+        .assert_json_path("body.assignee", 42);
 }
 
 #[tokio::test]
-async fn a_lenient_input_fails_when_too_many_fields_fail_to_check_the_rest() {
+async fn a_query_struct_fails_with_400_when_too_many_fields_fail_to_check_the_rest() {
     let app = filters_app();
     let tags = "tags[]=xx&".repeat(1_000);
 
     app.get(format!("/tagged?{tags}q=far+too+long"))
         .header("referer", "/projects")
         .await
-        .assert_redirect_to("/projects");
+        .assert_status(400);
     app.get("/tagged?tags[]=xx&tags[]=a&q=far+too+long")
         .await
         .assert_ok()

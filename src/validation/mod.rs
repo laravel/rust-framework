@@ -114,7 +114,6 @@ pub use laravel_http::validation::{
 /// - `#[validate(anyone)]`, `#[validate(authenticated)]`, and `#[validate(authorize(..))]`
 ///   implement [`ValidatesRequest`].
 /// - `#[validate(form = "login")]` sets [`Validate::form`].
-/// - `#[validate(lenient)]` sets [`Validate::lenient`].
 ///
 /// ```
 /// use laravel::validation::Validate;
@@ -177,6 +176,8 @@ pub use self::database::{DatabaseRules, Exists, Unique};
 #[doc(hidden)]
 pub mod __private {
     pub use laravel_http::validation::__private::{Children, UnvalidatedChildren, ValidatedChildren, serde, value};
+    pub use laravel_http::validation::Lenient;
+    pub use laravel_rust_validation_macros::QueryInput;
 
     #[cfg(feature = "database")]
     pub use super::database::{RouteCondition, route_key};

@@ -131,11 +131,12 @@ fn routes(route: &mut Router) {
         Ok::<_, laravel::Error>("valid")
     });
     route.get("/query", |request: Request| async move {
-        #[derive(serde::Deserialize, serde::Serialize)]
+        #[laravel::query]
+        #[derive(serde::Serialize)]
         struct Query {
             name: Option<String>,
         }
-        request.query::<Query>().map(Json)
+        request.query::<Query>().await.map(Json)
     });
     route.get("/token", |request: Request| async move {
         Ok::<_, laravel::Error>(request.session()?.token())
@@ -1252,12 +1253,12 @@ fn cookie_session_app(env: laravel::config::app::Environment) -> (Application, A
         .with_routing(|routing, _| {
             routing.web(|route: &mut Router| {
                 route.post("/notes", |session: Session, request: Request| async move {
-                    #[derive(serde::Deserialize)]
+                    #[laravel::query]
                     struct Length {
-                        #[serde(default)]
+                        #[default]
                         length: usize,
                     }
-                    let length = request.query::<Length>().map_or(0, |query| query.length);
+                    let length = request.query::<Length>().await.map_or(0, |query| query.length);
                     session.flash("_old_input", json!({ "body": "x".repeat(length) }));
                     "saved"
                 });

@@ -20,14 +20,16 @@ enum Status {
     Archived,
 }
 
-#[derive(Debug, Deserialize)]
+#[laravel::query]
+#[derive(Debug)]
 struct Value<T> {
     value: T,
 }
 
-#[test]
-fn the_query_string_is_read_as_types() {
-    #[derive(Debug, Deserialize)]
+#[tokio::test]
+async fn the_query_string_is_read_as_types() {
+    #[laravel::query]
+    #[derive(Debug)]
     struct Search {
         status: Option<Status>,
         max_price: f64,
@@ -41,7 +43,7 @@ fn the_query_string_is_read_as_types() {
         &[],
     );
 
-    let search: Search = request.query().unwrap();
+    let search: Search = request.query().await.unwrap();
 
     assert_eq!(search.status, Some(Status::Archived));
     assert_eq!(search.max_price, 9.99);
@@ -53,7 +55,8 @@ fn the_query_string_is_read_as_types() {
 
 #[tokio::test]
 async fn the_query_string_ignores_the_body() {
-    #[derive(Debug, Deserialize)]
+    #[laravel::query]
+    #[derive(Debug)]
     struct Filter {
         role: Option<String>,
     }
@@ -65,13 +68,14 @@ async fn the_query_string_ignores_the_body() {
     );
     post.load_input().await.unwrap();
 
-    assert_eq!(post.query::<Filter>().unwrap().role.as_deref(), Some("member"));
-    assert_eq!(request("/users", &[]).query::<Filter>().unwrap().role, None);
+    assert_eq!(post.query::<Filter>().await.unwrap().role.as_deref(), Some("member"));
+    assert_eq!(request("/users", &[]).query::<Filter>().await.unwrap().role, None);
 }
 
-#[test]
-fn query_parameters_that_dont_fit_their_type_are_bad_requests() {
-    #[derive(Debug, Deserialize)]
+#[tokio::test]
+async fn required_query_parameters_that_dont_fit_their_type_are_bad_requests() {
+    #[laravel::query]
+    #[derive(Debug)]
     #[expect(dead_code, reason = "only deserialized")]
     struct Search {
         status: Status,
@@ -79,7 +83,7 @@ fn query_parameters_that_dont_fit_their_type_are_bad_requests() {
     }
     let request = request("/search?status=deleted&page=two", &[]);
 
-    let error = request.query::<Search>().unwrap_err();
+    let error = request.query::<Search>().await.unwrap_err();
 
     assert_eq!(error.status(), 400);
     let errors = error
@@ -90,20 +94,20 @@ fn query_parameters_that_dont_fit_their_type_are_bad_requests() {
     assert!(errors.contains_key("page"));
 }
 
-#[test]
-fn unsigned_input_uses_the_types_full_range() {
+#[tokio::test]
+async fn unsigned_input_uses_the_types_full_range() {
     let request = request(&format!("/?value={}", u128::MAX), &[]);
 
-    assert_eq!(request.query::<Value<u128>>().unwrap().value, u128::MAX);
-    assert_eq!(request.query::<Value<u64>>().unwrap_err().status(), 400);
+    assert_eq!(request.query::<Value<u128>>().await.unwrap().value, u128::MAX);
+    assert_eq!(request.query::<Value<u64>>().await.unwrap_err().status(), 400);
 }
 
-#[test]
-fn floats_that_overflow_the_requested_type_are_bad_requests() {
+#[tokio::test]
+async fn floats_that_overflow_the_requested_type_are_bad_requests() {
     let request = request("/?value=1e100", &[]);
 
-    assert_eq!(request.query::<Value<f32>>().unwrap_err().status(), 400);
-    assert_eq!(request.query::<Value<f64>>().unwrap().value, 1e100);
+    assert_eq!(request.query::<Value<f32>>().await.unwrap_err().status(), 400);
+    assert_eq!(request.query::<Value<f64>>().await.unwrap().value, 1e100);
 }
 
 #[test]
@@ -487,6 +491,7 @@ async fn greeting(request: &Request) -> String {
 
     let name = request
         .query::<Value<String>>()
+        .await
         .map(|name| name.value)
         .unwrap_or_default();
     format!("Hello, {name}")
@@ -558,24 +563,42 @@ fn numbered_input_decodes_into_a_list_in_index_order() {
 }
 
 #[tokio::test]
-async fn query_handles_blank_optional_parameters_and_returns_400_without_redirecting() {
+async fn query_drops_invalid_lenient_parameters_and_returns_400_for_required_ones() {
     use laravel::config::session::Driver;
     use laravel::crypt::{Cipher, Encrypter};
+    use laravel::http::Query;
     use laravel::testing::MakesHttpRequests;
 
-    #[derive(Debug, Deserialize)]
+    #[laravel::query]
+    #[derive(Debug)]
     struct Search {
-        q: Option<String>,
-        page: Option<u32>,
+        #[default]
+        q: String,
+        #[default = 1]
+        page: u32,
         status: Option<Status>,
     }
 
-    async fn search(request: Request) -> laravel::Result<laravel::http::Json<serde_json::Value>> {
-        let search: Search = request.query()?;
-        Ok(laravel::http::Json(serde_json::json!({
+    #[laravel::query]
+    #[derive(Debug)]
+    struct RequiredSearch {
+        status: Status,
+        page: u32,
+    }
+
+    async fn search(Query(search): Query<Search>) -> laravel::http::Json<serde_json::Value> {
+        laravel::http::Json(serde_json::json!({
             "q": search.q,
             "page": search.page,
             "status": search.status.map(|status| format!("{status:?}")),
+        }))
+    }
+
+    async fn required_search(request: Request) -> laravel::Result<laravel::http::Json<serde_json::Value>> {
+        let search: RequiredSearch = request.query().await?;
+        Ok(laravel::http::Json(serde_json::json!({
+            "page": search.page,
+            "status": format!("{:?}", search.status),
         })))
     }
 
@@ -588,9 +611,11 @@ async fn query_handles_blank_optional_parameters_and_returns_400_without_redirec
         .with_routing(|routing, _| {
             routing.web(|route| {
                 route.get("/search", search);
+                route.get("/required", required_search);
             });
             routing.api(|route| {
                 route.get("/search", search);
+                route.get("/required", required_search);
             });
         })
         .create();
@@ -598,14 +623,19 @@ async fn query_handles_blank_optional_parameters_and_returns_400_without_redirec
     app.get("/search?q=&page=")
         .await
         .assert_ok()
-        .assert_json(serde_json::json!({ "q": null, "page": null, "status": null }));
+        .assert_json(serde_json::json!({ "q": "", "page": 1, "status": null }));
 
-    app.get("/search?status=deleted&page=two")
-        .header("referer", "/search")
+    app.get("/search?q=freight&status=deleted&page=two")
+        .await
+        .assert_ok()
+        .assert_json(serde_json::json!({ "q": "freight", "page": 1, "status": null }));
+
+    app.get("/required?status=deleted&page=two")
+        .header("referer", "/required")
         .await
         .assert_status(400);
 
-    app.get("/api/search?status=deleted&page=two")
+    app.get("/api/required?status=deleted&page=two")
         .await
         .assert_status(400)
         .assert_json_path("errors.status", serde_json::json!(["The selected status is invalid."]))
