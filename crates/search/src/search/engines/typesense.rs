@@ -80,6 +80,16 @@ impl Engine for Typesense {
         if documents.is_empty() {
             return Ok(());
         }
+        // An upsert without the optional vector keeps the document's old one in the vector index,
+        // so a row that lost its embedding is deleted first, and imported again without one.
+        if index.dimensions.is_some() {
+            let unembedded: Vec<Json> = documents
+                .iter()
+                .filter(|document| document.fields.get(EMBEDDING_COLUMN).is_none_or(Json::is_null))
+                .map(|document| document.key.clone())
+                .collect();
+            self.delete(index, &unembedded).await?;
+        }
         let mut body = String::new();
         for document in documents {
             body.push_str(&serde_json::to_string(&self::document(document))?);

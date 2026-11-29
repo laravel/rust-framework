@@ -1346,6 +1346,11 @@ mod meaning {
                 lines[4],
                 json!({ "id": "5", "title": " ", "body": "", "category": "dinner" })
             );
+            // An upsert without a vector keeps the old one in Typesense's vector index, so the
+            // memo is deleted before it's imported.
+            let deletes = sent_to(&http, "DELETE /collections/memos/documents");
+            assert_eq!(deletes.len(), 1);
+            assert_eq!(query(&deletes[0]), BTreeMap::from([("filter_by".into(), "id:=[`5`]".into())]));
 
             // Laravel keeps Typesense's order.
             let found = Memo::search("pasta").semantic().limit(10).get().await?;
@@ -2493,18 +2498,23 @@ mod live {
             )
             .await?;
 
-            // A memo without text has no embedding, and a search without terms still lists it.
-            let blank = create!(Memo {
-                title: " ",
-                body: "",
-                category: "dinner",
-                views: 0
+            // The carbonara means pasta most, until its text is blanked. It then has no embedding,
+            // and a search without terms still lists it. Meilisearch and Turbopuffer rank it last
+            // by meaning, and Typesense leaves it out.
+            let mut carbonara = Memo::query()
+                .filter(Memo::title.eq("How I make carbonara"))
+                .first()
+                .await?
+                .expect("the carbonara exists");
+            update!(carbonara { title: " ", body: "" }).await?;
+            let blank = carbonara.id;
+            eventually(true, async || {
+                let found = Memo::search("pasta").semantic().keys().await?;
+                eprintln!("the semantic search for pasta found {found:?} after blanking {blank}");
+                Ok(!found[..found.len().saturating_sub(1)].contains(&blank))
             })
             .await?;
-            eventually(true, async || Ok(Memo::search("").keys().await?.contains(&blank.id))).await?;
-            // Meilisearch and Turbopuffer rank it last by meaning, and Typesense leaves it out.
-            let found = Memo::search("pasta").semantic().keys().await?;
-            assert!(!found[..found.len() - 1].contains(&blank.id), "{found:?}");
+            assert!(Memo::search("").keys().await?.contains(&blank));
 
             Ok(())
         })
