@@ -663,7 +663,7 @@ use crate::services::openai;
 
 Once registered, Laravel embeds a post whenever it [syncs](#keeping-the-index-in-sync), at most 100 posts per call. On the `database` engine, which keeps no separate index, Laravel still embeds posts after `create!` and after any `update!` that changes a marked field, and saves each embedding to the `embedding` column with a query that doesn't trigger another sync. A sync that retries, such as after the search service failed, calls your embedder again, so an embedder that caches embeddings by their text saves those calls too. To embed posts that already exist in your database, run [`search:import`](#importing-and-flushing).
 
-By default, Laravel embeds only the text fields marked for search: the model's fields marked `#[search]`, `prefix`, `full_text`, or `weight`, or the text fields of its [document struct](#documents-with-other-fields), such as an author's name. It joins the ones that aren't empty with blank lines. A field you don't mark, such as a password hash, is never embedded or sent to the index. If you want to embed different text, such as only the title when a post body exceeds your embedding model's token limit, implement `embedding_input`. Because Laravel can't tell which columns `embedding_input` reads, returning `Some` causes the model to sync on every update:
+By default, Laravel embeds only the text fields marked for search: the model's fields marked `#[search]`, `prefix`, `full_text`, or `weight`, or the text fields of its [document struct](#documents-with-other-fields), such as an author's name. It joins the ones that aren't empty with blank lines. A field you don't mark, such as a password hash, is never embedded or sent to the index. If you want to embed different text, such as only the title when a post body exceeds your embedding model's token limit, implement `embedding_input`. Because Laravel can't tell which columns `embedding_input` reads, returning `Some` causes the model to sync on every update, unless the model also defines [`needs_reindex`](#keeping-the-index-in-sync), which then decides instead:
 
 ```rust
 use laravel::search::Searchable;
@@ -814,11 +814,13 @@ use laravel::model::Changes;
 use laravel::search::Searchable;
 
 impl Searchable for Post {
-    fn needs_reindex(changes: &Changes<Self>) -> bool {
+    fn needs_reindex(&self, changes: &Changes<Self>) -> bool {
         changes.has(Post::title) || changes.has(Post::author_id)
     }
 }
 ```
+
+If the model also defines `embedding_input`, `needs_reindex` decides instead.
 
 If the search engine fails during a sync, such as when the search service is unreachable, the database write still succeeds because the row is already saved. Instead of failing the write, Laravel [reports](errors.md#reporting-errors) the sync error with the model name and key, and `create!`, `update!`, `delete`, or the surrounding transaction returns as usual. Once the service recovers, pass the affected rows to `search::sync` or run `search:import` to resync the table. Because you call `search::sync` directly, it returns sync errors to the caller.
 

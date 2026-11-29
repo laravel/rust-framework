@@ -22,6 +22,27 @@ pub struct Memo {
 
 impl Searchable for Memo {}
 
+/// A memo that embeds its own text, and syncs only when its title changes.
+#[model(table = "memos", searchable(index = "titled_memos", embedding(dimensions = 4)))]
+pub struct TitledMemo {
+    pub id: i64,
+    #[search]
+    pub title: String,
+    pub body: String,
+    pub category: String,
+    pub views: i64,
+}
+
+impl Searchable for TitledMemo {
+    fn embedding_input(&self) -> Option<String> {
+        Some(format!("{}: {}", self.title, self.body))
+    }
+
+    fn needs_reindex(&self, changes: &laravel::model::Changes<Self>) -> bool {
+        changes.has(TitledMemo::title)
+    }
+}
+
 #[model(searchable)]
 pub struct Plain {
     pub id: i64,
@@ -341,6 +362,21 @@ async fn semantic_and_hybrid_searches_rank_by_meaning(app: Application, batches:
             151,
             "the imported rows and the spaghetti match pasta, and the blank carbonara has no embedding"
         );
+
+        assert_eq!(taken(&batches), [["spaghetti"]], "the search embeds its terms");
+
+        // `needs_reindex` decides which updates sync, even when `embedding_input` returns `Some`.
+        let mut titled = TitledMemo::find(notes[3].id).await?.expect("the memo exists");
+        update!(titled {
+            body: "A trip by train."
+        })
+        .await?;
+        assert!(taken(&batches).is_empty(), "an update of the body alone embeds nothing");
+        update!(titled {
+            title: "Packing for Kyoto"
+        })
+        .await?;
+        assert_eq!(taken(&batches), [["Packing for Kyoto: A trip by train."]]);
         Ok::<_, laravel::Error>(())
     })
     .await

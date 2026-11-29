@@ -67,11 +67,15 @@ pub trait Searchable: Model + __Declared {
     /// Whether an update with `changes` should sync the model.
     ///
     /// The default syncs when the update changes the key or a field marked `#[search(..)]`. A
-    /// model whose [`indexed`](Self::indexed) filters its rows, or that has a search document,
-    /// syncs on every update, because Laravel can't tell which columns those read.
+    /// model whose [`indexed`](Self::indexed) filters its rows, that has a search document, or
+    /// whose [`embedding_input`](Self::embedding_input) returns `Some`, syncs on every update,
+    /// because Laravel can't tell which columns those read. An override decides on its own.
     #[must_use]
-    fn needs_reindex(changes: &Changes<Self>) -> bool {
-        if Self::__DOCUMENT.is_some() || !Self::indexed(crate::model::__query::<Self>()).filters().is_empty() {
+    fn needs_reindex(&self, changes: &Changes<Self>) -> bool {
+        if Self::__DOCUMENT.is_some()
+            || (Self::__DIMENSIONS.is_some() && self.embedding_input().is_some())
+            || !Self::indexed(crate::model::__query::<Self>()).filters().is_empty()
+        {
             return true;
         }
 
@@ -103,9 +107,10 @@ pub trait Searchable: Model + __Declared {
     /// }
     /// ```
     ///
-    /// Blank text stores no embedding, so a semantic search doesn't find the row. Laravel can't
-    /// tell which columns your text reads, so a row whose `embedding_input` returns `Some` syncs on
-    /// every update.
+    /// Blank text stores no embedding, so a semantic search doesn't find the row on the `database`
+    /// engine. Laravel can't tell which columns your text reads, so a row whose `embedding_input`
+    /// returns `Some` syncs on every update, unless [`needs_reindex`](Self::needs_reindex) is
+    /// overridden.
     ///
     /// Laravel calls it only for a model that declares embeddings. A model without them ignores it,
     /// including when a search engine embeds its documents with its own model.

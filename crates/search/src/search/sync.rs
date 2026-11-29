@@ -305,8 +305,7 @@ async fn created<M: Searchable>(event: Event<Created<M>>) -> Result<()> {
 }
 
 async fn updated<M: Searchable>(event: Event<Updated<M>>) -> Result<()> {
-    let custom_embedding = embeds::<M>() && event.model.embedding_input().is_some();
-    if !custom_embedding && !M::needs_reindex(&event.changes) {
+    if !event.model.needs_reindex(&event.changes) {
         return Ok(());
     }
     changed::<M>(&event.model).await
