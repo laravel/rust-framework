@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::messages::{Message, display_json_value, display_value};
+use super::messages::{Message, display_value};
 use super::{Field, blank};
 use crate::http::input::InputValue;
 
@@ -53,7 +53,7 @@ pub(super) fn unless_equals(
     (!condition_matches(actual, value) && !valid(field.value)).then(|| {
         Message::rule(rule)
             .with("other", field.other_label(other))
-            .with(parameter, display_json_value(value))
+            .with(parameter, display_value(&InputValue::from(value.clone())))
     })
 }
 

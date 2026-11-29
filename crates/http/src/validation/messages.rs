@@ -1,5 +1,4 @@
 use indexmap::IndexMap;
-use serde_json::Value;
 
 use crate::http::input::InputValue;
 use crate::str::Str;
@@ -144,22 +143,6 @@ pub(super) fn display_value(value: &InputValue) -> String {
         InputValue::File(file) => file.client_name().to_owned(),
         InputValue::Number(number) if number.is_i64() => number.as_i64().expect("the number is an integer").to_string(),
         InputValue::Number(number) => float_text(
-            number
-                .as_str()
-                .parse()
-                .expect("JSON numbers have valid floating-point syntax"),
-        ),
-    }
-}
-
-pub(super) fn display_json_value(value: &Value) -> String {
-    match value {
-        Value::Null => "empty".to_owned(),
-        Value::Array(_) | Value::Object(_) => "array".to_owned(),
-        Value::String(value) => value.clone(),
-        Value::Bool(value) => value.to_string(),
-        Value::Number(number) if number.is_i64() => number.as_i64().expect("the number is an integer").to_string(),
-        Value::Number(number) => float_text(
             number
                 .as_str()
                 .parse()

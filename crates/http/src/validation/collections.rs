@@ -2,10 +2,8 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
-use serde_json::Value;
-
 use super::Field;
-use super::messages::{Message, display_json_value};
+use super::messages::{Message, display_value};
 use crate::http::input::InputValue;
 
 pub(super) fn min_items(field: &Field<'_>, min: usize) -> Option<Message> {
@@ -53,27 +51,27 @@ pub(super) fn required_keys(field: &Field<'_>, keys: &[String]) -> Option<Messag
         .then(|| Message::rule("required_keys").with("values", keys.join(", ")))
 }
 
-pub(super) fn contains(field: &Field<'_>, values: &[Value]) -> Option<Message> {
+pub(super) fn contains(field: &Field<'_>, values: &[InputValue]) -> Option<Message> {
     collection(field.value)
         .is_none_or(|items| {
             !values
                 .iter()
-                .all(|value| items.iter().any(|item| InputKey::Input(item) == InputKey::Json(value)))
+                .all(|value| items.iter().any(|item| same_input(item, value)))
         })
         .then(|| Message::rule("contains"))
 }
 
-pub(super) fn doesnt_contain(field: &Field<'_>, values: &[Value]) -> Option<Message> {
+pub(super) fn doesnt_contain(field: &Field<'_>, values: &[InputValue]) -> Option<Message> {
     collection(field.value)
         .is_none_or(|items| {
             values
                 .iter()
-                .any(|value| items.iter().any(|item| InputKey::Input(item) == InputKey::Json(value)))
+                .any(|value| items.iter().any(|item| same_input(item, value)))
         })
         .then(|| {
             Message::rule("doesnt_contain").with(
                 "values",
-                values.iter().map(display_json_value).collect::<Vec<_>>().join(", "),
+                values.iter().map(display_value).collect::<Vec<_>>().join(", "),
             )
         })
 }
@@ -85,7 +83,7 @@ pub(super) fn distinct(field: &Field<'_>) -> Option<Message> {
             let mut seen = HashSet::with_capacity(items.len());
             items
                 .into_iter()
-                .any(|value| !seen.insert(InputKey::Input(value)))
+                .any(|value| !seen.insert(Distinct(value)))
                 .then(|| Message::rule("distinct"))
         },
     )
@@ -124,24 +122,21 @@ fn collection(value: Option<&InputValue>) -> Option<Vec<&InputValue>> {
     }
 }
 
-#[derive(Clone, Copy)]
-enum InputKey<'a> {
-    Input(&'a InputValue),
-    Json(&'a Value),
-}
+struct Distinct<'a>(&'a InputValue);
 
-impl PartialEq for InputKey<'_> {
+impl PartialEq for Distinct<'_> {
     fn eq(&self, other: &Self) -> bool {
-        match (*self, *other) {
-            (Self::Input(left), Self::Input(right)) => same_input(left, right),
-            (Self::Input(left), Self::Json(right)) | (Self::Json(right), Self::Input(left)) => {
-                same_input_json(left, right)
-            }
-            (Self::Json(left), Self::Json(right)) => left == right,
-        }
+        same_input(self.0, other.0)
     }
 }
-impl Eq for InputKey<'_> {}
+
+impl Eq for Distinct<'_> {}
+
+impl Hash for Distinct<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        hash_input(self.0, state);
+    }
+}
 
 fn same_input(left: &InputValue, right: &InputValue) -> bool {
     match (left, right) {
@@ -156,34 +151,6 @@ fn same_input(left: &InputValue, right: &InputValue) -> bool {
                     .all(|(key, value)| right.get(key).is_some_and(|right| same_input(value, right)))
         }
         _ => left == right,
-    }
-}
-
-fn same_input_json(left: &InputValue, right: &Value) -> bool {
-    match (left, right) {
-        (InputValue::Null, Value::Null) => true,
-        (InputValue::Bool(left), Value::Bool(right)) => left == right,
-        (InputValue::Number(left), Value::Number(right)) => super::numeric::same_number(left, right),
-        (InputValue::String(left), Value::String(right)) => left == right,
-        (InputValue::Array(left), Value::Array(right)) => {
-            left.len() == right.len() && left.iter().zip(right).all(|(l, r)| same_input_json(l, r))
-        }
-        (InputValue::Object(left), Value::Object(right)) => {
-            left.len() == right.len()
-                && left
-                    .iter()
-                    .all(|(key, value)| right.get(key).is_some_and(|right| same_input_json(value, right)))
-        }
-        _ => false,
-    }
-}
-
-impl Hash for InputKey<'_> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        match *self {
-            Self::Input(value) => hash_input(value, state),
-            Self::Json(value) => hash_json(value, state),
-        }
     }
 }
 
@@ -226,45 +193,6 @@ fn hash_input<H: Hasher>(value: &InputValue, state: &mut H) {
         InputValue::File(file) => {
             6_u8.hash(state);
             file.path().hash(state);
-        }
-    }
-}
-
-fn hash_json<H: Hasher>(value: &Value, state: &mut H) {
-    match value {
-        Value::Null => 0_u8.hash(state),
-        Value::Bool(value) => {
-            1_u8.hash(state);
-            value.hash(state);
-        }
-        Value::Number(value) => {
-            2_u8.hash(state);
-            value.is_f64().hash(state);
-            match super::numeric::Decimal::parse(&value.to_string()) {
-                Some(decimal) => decimal.hash(state),
-                None => value.to_string().hash(state),
-            }
-        }
-        Value::String(value) => {
-            3_u8.hash(state);
-            value.hash(state);
-        }
-        Value::Array(values) => {
-            4_u8.hash(state);
-            values.len().hash(state);
-            for value in values {
-                hash_json(value, state);
-            }
-        }
-        Value::Object(values) => {
-            5_u8.hash(state);
-            values.len().hash(state);
-            let mut entries: Vec<_> = values.iter().collect();
-            entries.sort_unstable_by_key(|(key, _)| *key);
-            for (key, value) in entries {
-                key.hash(state);
-                hash_json(value, state);
-            }
         }
     }
 }

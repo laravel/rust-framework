@@ -8,7 +8,7 @@ use futures_util::{FutureExt, future::BoxFuture};
 use serde_json::Value;
 
 use super::messages::Message;
-use super::{Field, Number, RuleError, ValidationRule};
+use super::{Field, InputValue, Number, RuleError, ValidationRule};
 
 /// A built-in or custom input validation rule.
 ///
@@ -48,6 +48,10 @@ pub struct RuleValue(Value);
 impl RuleValue {
     pub(super) fn into_json(self) -> Value {
         self.0
+    }
+
+    fn into_input(value: impl Into<Self>) -> InputValue {
+        InputValue::from(value.into().0)
     }
 }
 
@@ -255,8 +259,8 @@ enum Kind {
     List,
     AllowedKeys(Vec<String>),
     RequiredKeys(Vec<String>),
-    Contains(Vec<Value>),
-    DoesntContain(Vec<Value>),
+    Contains(Vec<InputValue>),
+    DoesntContain(Vec<InputValue>),
     Distinct,
 
     File,
@@ -1266,7 +1270,7 @@ impl Rule {
     /// let numbers = Rules::new().field("values", [Rule::contains([1, 2])]);
     /// ```
     pub fn contains(values: impl IntoIterator<Item = impl Into<RuleValue>>) -> Self {
-        Self(Kind::Contains(values.into_iter().map(|value| value.into().0).collect()))
+        Self(Kind::Contains(values.into_iter().map(RuleValue::into_input).collect()))
     }
 
     /// Rejects a submitted array or object that contains any of these values.
@@ -1280,7 +1284,7 @@ impl Rule {
     /// ```
     pub fn doesnt_contain(values: impl IntoIterator<Item = impl Into<RuleValue>>) -> Self {
         Self(Kind::DoesntContain(
-            values.into_iter().map(|value| value.into().0).collect(),
+            values.into_iter().map(RuleValue::into_input).collect(),
         ))
     }
 
@@ -1588,7 +1592,7 @@ impl Kind {
                 presence::with_others(field, "missing_with_all", others, all_present, missing)
             }
 
-            Self::String => (!field.value.is_some_and(super::InputValue::is_string)).then(|| Message::rule("string")),
+            Self::String => (!field.value.is_some_and(InputValue::is_string)).then(|| Message::rule("string")),
             Self::StringType => text::string_type(field).map(Message::implied_by_type),
             Self::Password => text::string_type(field).or_else(|| text::password(field)),
             Self::MinLength(min) => text::min_length(field, *min),
