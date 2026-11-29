@@ -614,8 +614,7 @@ where
         entry.tries = tries;
         match output {
             Ok(value) => {
-                entry.output =
-                    Some(serde_json::to_string(&value).map_err(crate::foundation::telemetry::Encoding::from)?);
+                entry.output = Some(serde_json::to_string(&value)?);
                 entry.finished_at = Some(now());
                 run.record(entry).await?;
                 run.pass(Kind::Step, &name);

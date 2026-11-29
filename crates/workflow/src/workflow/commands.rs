@@ -139,7 +139,7 @@ impl List {
                     finished_at: run.finished_at,
                 })
                 .collect();
-            console.line(serde_json::to_string(&listed).map_err(crate::foundation::telemetry::Encoding::from)?);
+            console.line(serde_json::to_string(&listed)?);
             return Ok(());
         }
         if runs.is_empty() {
@@ -189,10 +189,7 @@ impl Show {
         let id = run.id;
         let entries = store.entries(id).await?;
         if self.json {
-            console.line(
-                serde_json::to_string(&super::RunInfo::new(run, entries))
-                    .map_err(crate::foundation::telemetry::Encoding::from)?,
-            );
+            console.line(serde_json::to_string(&super::RunInfo::new(run, entries))?);
             return Ok(0);
         }
 

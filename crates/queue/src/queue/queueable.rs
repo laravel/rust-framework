@@ -83,7 +83,7 @@ macro_rules! __serde_queueable {
             Self: ::serde::Serialize + ::serde::de::DeserializeOwned + Send + Sync,
         {
             fn __store(&self, _: &mut $crate::queue::__queueable::ModelRows) -> $crate::Result<::serde_json::Value> {
-                Ok(::serde_json::to_value(self).map_err($crate::queue::__queueable::Encoding::from)?)
+                Ok(::serde_json::to_value(self)?)
             }
 
             fn __assemble(

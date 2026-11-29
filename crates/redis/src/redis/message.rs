@@ -67,7 +67,7 @@ impl Message {
     }
 }
 
-pub(super) fn body(value: impl Serialize) -> Result<String, crate::foundation::telemetry::Encoding> {
+pub(super) fn body(value: impl Serialize) -> serde_json::Result<String> {
     Ok(match serde_json::to_value(value)? {
         serde_json::Value::String(text) => text,
         other => other.to_string(),

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -98,7 +99,7 @@ pub struct Message {
     attachments: Vec<Attachment>,
     headers: Vec<(String, String)>,
     tags: Vec<(String, String)>,
-    options: Vec<(&'static str, Result<Value, crate::foundation::telemetry::Encoding>)>,
+    options: Vec<(&'static str, Result<Value, Arc<serde_json::Error>>)>,
 }
 
 /// The recipients a send adds to a message, from `mail::to`, `cc`, and `bcc`.
@@ -251,10 +252,8 @@ impl Message {
         reason = "options are builder arguments, as in `.with(resend::Topic::new(..))`"
     )]
     pub fn with<T: TransportOption>(mut self, option: T) -> Self {
-        self.options.push((
-            T::NAME,
-            serde_json::to_value(&option).map_err(crate::foundation::telemetry::Encoding::from),
-        ));
+        self.options
+            .push((T::NAME, serde_json::to_value(&option).map_err(Arc::new)));
         self
     }
 

@@ -162,7 +162,6 @@ impl Context {
         let value = match serde_json::to_value(value) {
             Ok(value) => value,
             Err(error) => {
-                let error = crate::foundation::telemetry::Encoding::from(error);
                 crate::foundation::telemetry::logging(
                     &error,
                     || tracing::error!(key, %error, "the context value can't be serialized as JSON, so it wasn't added"),

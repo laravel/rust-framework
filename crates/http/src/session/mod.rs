@@ -399,7 +399,6 @@ impl Store {
 
 fn to_json(key: &str, value: impl Serialize) -> Option<Value> {
     serde_json::to_value(value)
-        .map_err(crate::foundation::telemetry::Encoding::from)
         .inspect_err(|error| {
             crate::foundation::telemetry::logging(
                 error,

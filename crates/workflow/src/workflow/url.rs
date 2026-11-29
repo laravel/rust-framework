@@ -63,7 +63,7 @@ pub fn resume_url<T: Serialize>(token: impl Into<Token<T>>, value: T) -> Result<
     let url = ResumeUrl::new(
         &Context::expect("laravel::workflow::resume_url()"),
         token.into().into(),
-        Some(serde_json::to_string(&value).map_err(crate::foundation::telemetry::Encoding::from)?),
+        Some(serde_json::to_string(&value)?),
     );
     url.check()?;
 

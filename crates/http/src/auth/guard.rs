@@ -83,10 +83,7 @@ impl<U: Authenticatable> ErasedGuard for Definition<U> {
         Box::pin(async move {
             let id = Auth::<U>::of(request.parts()).await?.id().await?;
 
-            Ok(id
-                .map(serde_json::to_value)
-                .transpose()
-                .map_err(crate::foundation::telemetry::Encoding::from)?)
+            Ok(id.map(serde_json::to_value).transpose()?)
         })
     }
 
@@ -622,9 +619,9 @@ impl<U: Authenticatable> Auth<U> {
         };
 
         self.start_session(state, &user)?;
-        state.session.destroy_other_sessions(
-            serde_json::to_value(user.auth_id()).map_err(crate::foundation::telemetry::Encoding::from)?,
-        );
+        state
+            .session
+            .destroy_other_sessions(serde_json::to_value(user.auth_id())?);
         if let Some(token) = self.remember_token(state, &user) {
             self.queue_remember_cookie(state, &user, token)?;
         }
@@ -744,8 +741,7 @@ impl<U: Authenticatable> Auth<U> {
             id: user.auth_id(),
             token: token.clone(),
             fingerprint: fingerprint(user, state.encrypter.key()),
-        })
-        .map_err(crate::foundation::telemetry::Encoding::from)?;
+        })?;
         cookies.queue(Cookie::new(COOKIE, value).forever());
         self.current().remember_token = Some(token);
 

@@ -204,7 +204,7 @@ impl Backend {
                     data: saved.attributes,
                     expires: now().saturating_add(lifetime.as_secs()),
                 };
-                let value = serde_json::to_string(&payload).map_err(crate::foundation::telemetry::Encoding::from)?;
+                let value = serde_json::to_string(&payload)?;
                 if let Some(encrypter) = encrypter {
                     ensure_browsers_keep(&config.session.cookie, &value, encrypter, config)?;
                 }
@@ -265,7 +265,7 @@ fn decode(payload: &str, encrypter: Option<&Encrypter>) -> Map<String, Value> {
 }
 
 fn encode(attributes: &Map<String, Value>, encrypter: Option<&Encrypter>) -> Result<String> {
-    let json = serde_json::to_string(attributes).map_err(crate::foundation::telemetry::Encoding::from)?;
+    let json = serde_json::to_string(attributes)?;
 
     match encrypter {
         Some(encrypter) => Ok(encrypter.encrypt_string(&json)?),

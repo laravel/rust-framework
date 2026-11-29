@@ -266,7 +266,7 @@ mod sealed {
                 return Ok(Json::Bool(false));
             };
 
-            let json = serde_json::to_value(value).map_err(crate::foundation::telemetry::Encoding::from)?;
+            let json = serde_json::to_value(value)?;
             if json == Json::Bool(false) {
                 return Err(crate::error::fail(
                     "a rich feature value can't serialize to `false`, which is stored as inactive",

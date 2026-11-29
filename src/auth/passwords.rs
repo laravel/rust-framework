@@ -278,9 +278,7 @@ impl<U: Authenticatable> Passwords<U> {
         let user = self.provider.find(&user.auth_id()).await?.ok_or_else(invalid)?;
 
         if let Some(session) = &self.session {
-            session.destroy_other_sessions(
-                serde_json::to_value(user.auth_id()).map_err(crate::foundation::telemetry::Encoding::from)?,
-            );
+            session.destroy_other_sessions(serde_json::to_value(user.auth_id())?);
         }
 
         Ok(user)

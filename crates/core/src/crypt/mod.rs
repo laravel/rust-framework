@@ -566,12 +566,6 @@ pub enum EncryptError {
     Random(getrandom::Error),
 }
 
-inventory::submit! {
-    crate::foundation::telemetry::Summarizer(|error| {
-        matches!(error.downcast_ref(), Some(EncryptError::Serialize(_))).then(crate::foundation::telemetry::Summary::encode)
-    })
-}
-
 /// A payload couldn't be decrypted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]

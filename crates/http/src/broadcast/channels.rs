@@ -45,7 +45,7 @@ impl Member {
         }
         Ok(Self {
             id,
-            info: serde_json::to_value(info).map_err(crate::foundation::telemetry::Encoding::from)?,
+            info: serde_json::to_value(info)?,
         })
     }
 }
@@ -290,7 +290,6 @@ impl Channels {
                     "user_id": member.id,
                     "user_info": member.info,
                 }))
-                .map_err(crate::foundation::telemetry::Encoding::from)
             })
             .transpose()?;
         let response = super::grant(settings, &socket, &wire, channel_data);

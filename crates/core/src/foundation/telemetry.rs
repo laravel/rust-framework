@@ -125,11 +125,6 @@ impl Summary {
         Self::new(status.as_str(), status.canonical_reason().unwrap_or("Unknown Status"))
     }
 
-    /// A JSON error from the framework serializing a value, which can quote it.
-    pub fn encode() -> Self {
-        Self::new("encode", "JSON encode failed")
-    }
-
     /// A command or process that exited with a failing code without an error.
     pub fn exit_code(code: i64) -> Self {
         Self::new(code.to_string(), format!("exited with code {code}"))
@@ -149,41 +144,30 @@ pub struct Summarizer(pub fn(&(dyn std::error::Error + 'static)) -> Option<Summa
 
 inventory::collect!(Summarizer);
 
-/// A JSON error from the framework serializing a value, such as a context value, a session, a
-/// cache value, a job, or a broadcast payload. A span exports it as `JSON encode failed`, and every
-/// other JSON error as `JSON decode failed`, because either can quote the value. It displays as
-/// the JSON error, which is its source, so logs keep the full message.
-#[derive(Clone, Debug)]
-pub struct Encoding(std::sync::Arc<serde_json::Error>);
-
-impl From<serde_json::Error> for Encoding {
-    fn from(error: serde_json::Error) -> Self {
-        Self(std::sync::Arc::new(error))
-    }
-}
-
-impl std::fmt::Display for Encoding {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.0, f)
-    }
-}
-
-impl std::error::Error for Encoding {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&*self.0)
-    }
-}
-
-/// Where a JSON error happened decides its direction: the framework's serialization paths mark
-/// theirs as [`Encoding`], and an unmarked JSON error comes from decoding.
+/// A JSON error can quote the value it couldn't encode or decode, so it exports only which it was.
+/// Parsing reports a position, from line 1. Encoding and converting a `serde_json::Value` don't,
+/// so a positionless error is a decode error when it carries one of serde's own deserializing
+/// messages, and an encode error otherwise.
 fn json_summary(error: &(dyn std::error::Error + 'static)) -> Option<Summary> {
-    if error.is::<Encoding>() {
-        return Some(Summary::encode());
-    }
+    const DECODING: [&str; 7] = [
+        "invalid type:",
+        "invalid value:",
+        "invalid length",
+        "unknown variant",
+        "unknown field",
+        "missing field",
+        "duplicate field",
+    ];
+    let error = error.downcast_ref::<serde_json::Error>()?;
+    let decoding = error.line() > 0
+        || error.is_eof()
+        || (error.is_data() && DECODING.iter().any(|message| error.to_string().starts_with(message)));
 
-    error
-        .is::<serde_json::Error>()
-        .then(|| Summary::new("decode", "JSON decode failed"))
+    Some(if decoding {
+        Summary::new("decode", "JSON decode failed")
+    } else {
+        Summary::new("encode", "JSON encode failed")
+    })
 }
 
 inventory::submit! { Summarizer(json_summary) }
@@ -374,23 +358,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn json_errors_summarize_by_where_they_happened_without_their_values() {
-        let kind = |error: &(dyn std::error::Error + 'static)| json_summary(error).unwrap();
+    fn json_errors_summarize_as_decode_or_encode_without_their_values() {
+        let kind = |error: serde_json::Error| json_summary(&error).unwrap().error_type;
         let parsed = serde_json::from_str::<u64>(r#""secret""#).unwrap_err();
         let converted = serde_json::from_value::<u64>(serde_json::json!("secret")).unwrap_err();
-        let custom = <serde_json::Error as serde::de::Error>::custom("secret");
-        let encoded =
-            Encoding::from(serde_json::to_string(&std::collections::HashMap::from([((1, 2), 3)])).unwrap_err());
+        let missing =
+            serde_json::from_value::<std::collections::HashMap<String, u64>>(serde_json::json!(1)).unwrap_err();
+        let keyed = serde_json::to_string(&std::collections::HashMap::from([((1, 2), 3)])).unwrap_err();
 
         assert_eq!(
-            [kind(&parsed), kind(&converted), kind(&custom), kind(&encoded)]
-                .map(|summary| (summary.error_type, summary.description)),
-            [
-                ("decode".into(), "JSON decode failed".into()),
-                ("decode".into(), "JSON decode failed".into()),
-                ("decode".into(), "JSON decode failed".into()),
-                ("encode".into(), "JSON encode failed".into()),
-            ]
+            [kind(parsed), kind(converted), kind(missing), kind(keyed)],
+            ["decode", "decode", "decode", "encode"]
         );
     }
 }

@@ -313,7 +313,7 @@ fn decode_sum<S: Decode + Serialize + Default>(row: Option<&AnyRow>) -> Result<s
         Some(row) => row.try_get::<Option<S>>(AGGREGATE)?.unwrap_or_default(),
         None => S::default(),
     };
-    Ok(serde_json::to_value(sum).map_err(crate::foundation::telemetry::Encoding::from)?)
+    Ok(serde_json::to_value(sum)?)
 }
 
 /// Decodes a maximum, minimum, or average. The value is null when no row has a value.
@@ -322,5 +322,5 @@ fn decode_value<V: Decode + Serialize>(row: Option<&AnyRow>) -> Result<serde_jso
         Some(row) => row.try_get::<Option<V>>(AGGREGATE)?,
         None => None,
     };
-    Ok(serde_json::to_value(value).map_err(crate::foundation::telemetry::Encoding::from)?)
+    Ok(serde_json::to_value(value)?)
 }

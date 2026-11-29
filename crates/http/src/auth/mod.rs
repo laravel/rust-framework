@@ -767,12 +767,10 @@ pub fn services(extensions: &http::Extensions) -> Result<&Services> {
 ///
 /// Fails when `id` can't be serialized to JSON.
 pub fn id_string<Id: Serialize>(id: &Id) -> Result<String> {
-    Ok(
-        match serde_json::to_value(id).map_err(crate::foundation::telemetry::Encoding::from)? {
-            serde_json::Value::String(id) => id,
-            id => id.to_string(),
-        },
-    )
+    Ok(match serde_json::to_value(id)? {
+        serde_json::Value::String(id) => id,
+        id => id.to_string(),
+    })
 }
 
 fn provider<P: UserProvider>(services: Services) -> BoxFuture<'static, Result<Arc<dyn Provider<P::User>>>> {

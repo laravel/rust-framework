@@ -38,8 +38,7 @@ pub async fn publish(settings: &Reverb, message: &super::Message) -> crate::Resu
             channels,
             data: &message.data,
             socket_id: message.socket.as_deref(),
-        })
-        .map_err(crate::foundation::telemetry::Encoding::from)?;
+        })?;
         let query = signed_query(settings, &path, &body, crate::now().timestamp().as_second());
         let response = CLIENT
             .post(&endpoint)

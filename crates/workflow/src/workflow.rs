@@ -224,7 +224,7 @@ pub fn resume<T: Serialize>(
 ) -> impl std::future::Future<Output = Result<Resumed>> + Send + 'static {
     let context = Context::expect("laravel::workflow::resume()");
     let token = String::from(token.into());
-    let value = serde_json::to_string(&value).map_err(crate::foundation::telemetry::Encoding::from);
+    let value = serde_json::to_string(&value);
 
     async move {
         let value = value?;

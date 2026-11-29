@@ -195,7 +195,7 @@ impl Message {
                 name.escape_debug()
             )));
         }
-        let payload = serde_json::to_value(payload).map_err(crate::foundation::telemetry::Encoding::from)?;
+        let payload = serde_json::to_value(payload)?;
         if !payload.is_object() {
             return Err(crate::error::fail(format!(
                 "a broadcast payload must be a JSON object, not `{payload}`"
@@ -205,7 +205,7 @@ impl Message {
         Ok(Self {
             name,
             channels,
-            data: serde_json::to_string(&payload).map_err(crate::foundation::telemetry::Encoding::from)?,
+            data: serde_json::to_string(&payload)?,
             socket: None,
         })
     }
