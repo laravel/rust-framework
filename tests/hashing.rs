@@ -91,7 +91,7 @@ fn rounds_set_out_of_range_in_code_stop_the_application_from_starting() {
 #[test]
 fn stored_hashes_are_redacted_in_debug_output() {
     #[derive(Debug)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "the test reads the fields only through `Debug`")]
     struct User {
         email: String,
         password: PasswordHash,
