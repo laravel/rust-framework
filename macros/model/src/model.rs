@@ -1645,6 +1645,7 @@ mod tests {
 
     /// A text mark on the key is an error, and the model still expands with its search, as if the
     /// key were unmarked, so code that uses the model reports nothing more.
+    #[cfg(feature = "search")]
     #[test]
     fn a_text_mark_on_the_key_fails_and_keeps_the_model() {
         for (input, message) in [
