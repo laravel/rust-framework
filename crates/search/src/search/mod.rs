@@ -24,9 +24,7 @@ pub use self::query::Query;
 pub use self::sync::__Registration;
 pub use self::sync::{IntoSync, check_registrations, listen, sync, without_syncing};
 
-use crate::db::{
-    Builder, BuilderInternals as _, ConditionInternals as _, ConditionView, ExprInternals as _, ExprView, ListView,
-};
+use crate::db::{Builder, BuilderInternals as _};
 use crate::model::{Changes, Model};
 
 /// A model whose rows a search can find, declared with `#[model(searchable)]`.
@@ -69,26 +67,18 @@ pub trait Searchable: Model + __Declared {
 
     /// Whether an update with `changes` should sync the model.
     ///
-    /// The default syncs when the update changes the key, a field marked `#[search(..)]`, or a
-    /// column that [`indexed`](Self::indexed) filters on. When `indexed` filters with a condition
-    /// whose columns Laravel can't read, such as `db::raw!` or a relation's `has`, every update
-    /// syncs. So does every update of a model with a search document, whose `From` may read any
-    /// column.
+    /// The default syncs when the update changes the key or a field marked `#[search(..)]`. A
+    /// model whose [`indexed`](Self::indexed) filters its rows, or that has a search document,
+    /// syncs on every update, because Laravel can't tell which columns those read.
     #[must_use]
     fn needs_reindex(changes: &Changes<Self>) -> bool {
-        if Self::__DOCUMENT.is_some() {
+        if Self::__DOCUMENT.is_some() || !Self::indexed(crate::model::__query::<Self>()).filters().is_empty() {
             return true;
         }
-        let query = Self::indexed(crate::model::__query::<Self>());
-        let Some(filtered) = filtered_columns(query.filters()) else {
-            return true;
-        };
 
-        changes.columns().any(|column| {
-            column == Self::META.key.name()
-                || Self::__FIELDS.iter().any(|field| field.name == column)
-                || filtered.contains(&column)
-        })
+        changes
+            .columns()
+            .any(|column| column == Self::META.key.name() || Self::__FIELDS.iter().any(|field| field.name == column))
     }
 
     /// The text that a sync embeds for this row, for a model with a field marked
@@ -126,47 +116,4 @@ pub trait Searchable: Model + __Declared {
     fn embedding_input(&self) -> Option<String> {
         None
     }
-}
-
-/// The names of the columns that `conditions` read, or `None` when one of them reads columns that
-/// its view doesn't show, such as raw SQL.
-fn filtered_columns(conditions: &[crate::db::Condition]) -> Option<Vec<&str>> {
-    fn expr<'a>(view: ExprView<'a>, columns: &mut Vec<&'a str>) -> Option<()> {
-        match view {
-            ExprView::Column(column) => columns.push(column.name),
-            ExprView::Value(_) => {}
-            ExprView::Sql(_) => return None,
-        }
-        Some(())
-    }
-    fn condition<'a>(view: ConditionView<'a>, columns: &mut Vec<&'a str>) -> Option<()> {
-        match view {
-            ConditionView::All(conditions) | ConditionView::Any(conditions) => {
-                conditions.iter().try_for_each(|inner| condition(inner.view(), columns))
-            }
-            ConditionView::Not(inner) => condition(inner.view(), columns),
-            ConditionView::Compare(left, _, right) => {
-                expr(left, columns)?;
-                expr(right, columns)
-            }
-            ConditionView::In(left, ListView::Items(items)) => {
-                expr(left, columns)?;
-                items.iter().try_for_each(|item| expr(item.view(), columns))
-            }
-            ConditionView::Null(inner) => expr(inner, columns),
-            ConditionView::Between(inner, low, high) => {
-                expr(inner, columns)?;
-                expr(low, columns)?;
-                expr(high, columns)
-            }
-            ConditionView::In(_, ListView::Subquery) | ConditionView::Sql(_) => None,
-        }
-    }
-
-    let mut columns = Vec::new();
-    for filter in conditions {
-        condition(filter.view(), &mut columns)?;
-    }
-
-    Some(columns)
 }

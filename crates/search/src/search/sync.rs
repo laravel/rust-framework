@@ -11,6 +11,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
+use sha2::{Digest, Sha256};
 
 use super::Searchable;
 use super::config::Search as Settings;
@@ -21,7 +22,7 @@ use super::index::{Document, Index, Kind, key_json, vector_json};
 use super::semantic;
 use crate::Result;
 use crate::db::{Builder, Values, Vector, col};
-use crate::error::{ErrorContext as _, ErrorInternals as _};
+use crate::error::ErrorContext as _;
 use crate::event::{Dispatcher, Event};
 use crate::model::{Created, Deleted, Model, Updated};
 use crate::queue::{Attempt, Job, JobOptions};
@@ -121,12 +122,7 @@ pub async fn sync<M: Searchable>(rows: impl IntoSync<M>) -> Result<()> {
     let queued = Settings::current().queue;
     for chunk in keys.chunks(CHUNK) {
         if queued {
-            crate::queue::dispatch(SyncChunk {
-                index: M::__INDEX.to_owned(),
-                keys: chunk.to_vec(),
-                keep_embeddings: false,
-            })
-            .await?;
+            dispatch_chunk::<M>(chunk.to_vec(), false).await?;
         } else {
             write::<M>(target.as_ref(), chunk.to_vec(), false).await?;
         }
@@ -331,7 +327,6 @@ async fn changed<M: Searchable>(model: &M) -> Result<()> {
         return Ok(());
     }
     let key = key_json::<M>(M::META.key.get(model))?;
-    let written_at = laravel_core::event::dispatched_from();
     crate::db::after_commit(move || async move {
         if let Err(error) = sync_written::<M>(key.clone()).await {
             let model = M::META.name;
@@ -345,10 +340,7 @@ async fn changed<M: Searchable>(model: &M) -> Result<()> {
                 "the write of `{model}` {key} is saved, but syncing it failed, so the index may be stale; sync the \
                  row again with `search::sync`, or run `search:import {model}`{embeddings}"
             ));
-            crate::report(match written_at {
-                Some(location) => error.returned_at(location),
-                None => error,
-            });
+            crate::report(error);
         }
         Ok(())
     })
@@ -360,9 +352,10 @@ async fn sync_written<M: Searchable>(key: Json) -> Result<()> {
         return Ok(());
     }
     if Settings::current().queue {
-        crate::queue::dispatch(SyncRow {
+        crate::queue::dispatch(SyncRows {
             index: M::__INDEX.to_owned(),
-            key,
+            keys: vec![key],
+            keep_embeddings: false,
         })
         .await?;
         return Ok(());
@@ -612,12 +605,7 @@ fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Imported>> {
                     .iter()
                     .map(|model| key_json::<M>(M::META.key.get(model)))
                     .collect::<Result<Vec<_>>>()?;
-                crate::queue::dispatch(SyncChunk {
-                    index: M::__INDEX.to_owned(),
-                    keys,
-                    keep_embeddings: !fresh,
-                })
-                .await?;
+                dispatch_chunk::<M>(keys, !fresh).await?;
             } else {
                 embedded += index_rows(target.as_ref(), &index, &models, !fresh).await?;
             }
@@ -647,55 +635,24 @@ fn flush<M: Searchable>() -> BoxFuture<'static, Result<()>> {
     })
 }
 
-/// The queued sync of one written row, debounced by its index and key.
-#[derive(Serialize, Deserialize)]
-struct SyncRow {
-    index: String,
-    key: Json,
+/// Queue the sync of up to 500 rows, from [`sync`] or `search:import`, to run without waiting
+/// for more writes.
+async fn dispatch_chunk<M: Searchable>(keys: Vec<Json>, keep_embeddings: bool) -> Result<()> {
+    crate::queue::dispatch(SyncRows {
+        index: M::__INDEX.to_owned(),
+        keys,
+        keep_embeddings,
+    })
+    .delay(Duration::ZERO)
+    .await?;
+
+    Ok(())
 }
 
-crate::queue::__queueable::serde_queueable!(SyncRow);
-
-impl Job for SyncRow {
-    const NAME: &'static str = "laravel.search.sync.v1";
-
-    /// A row's sync releases itself every 2 seconds while another sync of the row holds its lock,
-    /// so it keeps retrying for 10 minutes rather than for a number of tries, and fails for good
-    /// after 10 errors.
-    fn options() -> JobOptions {
-        let settings = Settings::current();
-        JobOptions::new()
-            .retry_for(ExactDuration::from(Duration::from_secs(600)))
-            .max_errors(10)
-            .backoff(backoff())
-            .debounce_for(settings.debounce_for)
-            .max_wait(settings.max_wait)
-    }
-
-    /// The prefixed index name and the key, so applications with different `SEARCH_PREFIX`es that
-    /// share a cache don't debounce each other's syncs.
-    fn debounce_id(&self) -> String {
-        format!("{}{}:{}", Settings::current().prefix, self.index, self.key)
-    }
-
-    /// A failure names the row, as an inline sync's report does, so the failed job says which row
-    /// to sync again.
-    async fn handle(self, attempt: &Attempt) -> Result<()> {
-        let registration = __Registration::find(&self.index)?;
-        let row = format!("syncing `{}` {}", registration.model(), self.key);
-        if !(registration.sync_row)(self.key, Wait::Skip).await.context(row)? {
-            attempt.release(Duration::from_secs(2));
-        }
-
-        Ok(())
-    }
-}
-
-inventory::submit! { crate::queue::__Registration::new::<SyncRow>() }
-
-/// The queued sync of up to 500 rows, from [`sync`] or `search:import`, which isn't debounced.
+/// The queued sync of rows: one written row, debounced by its index and key, or up to 500 rows
+/// from [`sync`] or `search:import`, which run without waiting.
 #[derive(Serialize, Deserialize)]
-struct SyncChunk {
+struct SyncRows {
     index: String,
     keys: Vec<Json>,
     /// Embed only the rows without an embedding, as `search:import` does without `--fresh`.
@@ -703,31 +660,55 @@ struct SyncChunk {
     keep_embeddings: bool,
 }
 
-crate::queue::__queueable::serde_queueable!(SyncChunk);
+crate::queue::__queueable::serde_queueable!(SyncRows);
 
-impl Job for SyncChunk {
-    const NAME: &'static str = "laravel.search.sync-chunk.v1";
+impl Job for SyncRows {
+    const NAME: &'static str = "laravel.search.sync";
 
+    /// A row's sync releases itself for a second while another sync of the row holds its lock,
+    /// and each release counts as one of its tries.
     fn options() -> JobOptions {
-        JobOptions::new().tries(10).backoff(backoff())
+        let settings = Settings::current();
+        JobOptions::new()
+            .tries(10)
+            .backoff(backoff())
+            .debounce_for(settings.debounce_for)
+            .max_wait(settings.max_wait)
     }
 
-    /// A failure names the model and the first keys, so the failed job says which rows to sync
-    /// again.
-    async fn handle(self, _attempt: &Attempt) -> Result<()> {
+    /// The prefixed index name and the key, so applications with different `SEARCH_PREFIX`es that
+    /// share a cache don't debounce each other's syncs. A chunk's ID holds a hash of its keys,
+    /// and the chunk runs without waiting, so only the same chunk replaces it.
+    fn debounce_id(&self) -> String {
+        let keys = match self.keys.as_slice() {
+            [key] => key.to_string(),
+            keys => {
+                let joined: Vec<String> = keys.iter().map(ToString::to_string).collect();
+                hex::encode(Sha256::digest(joined.join(",")))
+            }
+        };
+        format!("{}{}:{keys}", Settings::current().prefix, self.index)
+    }
+
+    /// A failure names the model and the rows, so the failed job says which rows to sync again.
+    async fn handle(self, attempt: &Attempt) -> Result<()> {
         let registration = __Registration::find(&self.index)?;
+        let model = registration.model();
+        if let [key] = self.keys.as_slice() {
+            let row = format!("syncing `{model}` {key}");
+            if !(registration.sync_row)(key.clone(), Wait::Skip).await.context(row)? {
+                attempt.release(Duration::from_secs(1));
+            }
+            return Ok(());
+        }
         let mut keys: Vec<String> = self.keys.iter().take(3).map(ToString::to_string).collect();
         if self.keys.len() > 3 {
             keys.push(format!("and {} more", self.keys.len() - 3));
         }
-        let (rows, keys) = match self.keys.len() {
-            1 => ("row", format!("the key {}", keys.join(", "))),
-            _ => ("rows", format!("the keys {}", keys.join(", "))),
-        };
         let rows = format!(
-            "syncing {} `{}` {rows}, with {keys}",
+            "syncing {} `{model}` rows, with the keys {}",
             self.keys.len(),
-            registration.model()
+            keys.join(", ")
         );
         (registration.sync_chunk)(self.keys, self.keep_embeddings)
             .await
@@ -735,4 +716,4 @@ impl Job for SyncChunk {
     }
 }
 
-inventory::submit! { crate::queue::__Registration::new::<SyncChunk>() }
+inventory::submit! { crate::queue::__Registration::new::<SyncRows>() }

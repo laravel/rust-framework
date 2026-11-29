@@ -3030,6 +3030,7 @@ name = "laravel-rust-search"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "hex",
  "inventory",
  "jiff 1.0.0",
  "laravel-rust",
@@ -3042,6 +3043,7 @@ dependencies = [
  "laravel-rust-queue",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "tokio",
  "ulid",
  "uuid",

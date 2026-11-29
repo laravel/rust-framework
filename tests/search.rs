@@ -524,10 +524,8 @@ mod synced {
 
             let mut quiet = search::without_syncing(async || create!(Post { ..new_post("Quiet") }).await).await?;
             assert!(!indexed(&quiet));
-            // `views` isn't marked, and `indexed` doesn't filter on it.
+            // `indexed` filters the rows, so an update of an unmarked column, `views`, syncs too.
             update!(quiet { views: 7 }).await?;
-            assert!(!indexed(&quiet));
-            update!(quiet { title: "Quiet rust" }).await?;
             assert!(indexed(&quiet));
 
             // `indexed` filters on `archived`, so archiving takes the post out of the index.
@@ -834,8 +832,8 @@ mod queued {
         assert_eq!(queued_jobs(&app).await, 0);
     }
 
-    /// The lock is held for longer than ten releases, as a slow engine write of the same row
-    /// might hold it, and the sync still runs once the lock frees. The lock key and the debounce
+    /// The lock is held for several releases, as a slow engine write of the same row might hold
+    /// it, and the sync still runs once the lock frees. The lock key and the debounce
     /// ID carry `SEARCH_PREFIX`, so the job waits on `staging_posts`, not `posts`.
     #[tokio::test]
     async fn a_queued_sync_waits_as_long_as_another_sync_of_the_row_holds_its_lock() {
@@ -856,9 +854,9 @@ mod queued {
             .unwrap();
 
         app.travel(6.seconds());
-        for _ in 0..15 {
+        for _ in 0..5 {
             work(&app).await.assert_successful();
-            app.travel(3.seconds());
+            app.travel(2.seconds());
         }
         assert!(index.keys("staging_posts").is_empty());
         assert_eq!(

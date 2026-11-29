@@ -25,10 +25,12 @@ laravel_database = { workspace = true, features = ["database"] }
 laravel_events = { workspace = true, features = ["database"] }
 laravel_queue = { workspace = true, features = ["database"] }
 futures-util.workspace = true
+hex.workspace = true
 inventory.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 ulid.workspace = true
 uuid.workspace = true

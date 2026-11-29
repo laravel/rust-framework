@@ -841,7 +841,7 @@ Typesense and Turbopuffer reflect a synced write as soon as it returns. Meilisea
 
 Each sync re-reads the row through [`indexed`](#choosing-which-rows-are-searchable). If `indexed` still returns the row, Laravel sends its marked fields to the index. If it doesn't, such as when a post is unpublished or deleted, Laravel removes the row from the index.
 
-An update syncs only when it changes a marked field, the primary key, or a column that `indexed` filters on. Updating an unmarked column such as a view count skips syncing, while unpublishing a post syncs right away. If a sync depends on another column, such as a foreign key read through a relationship, override `needs_reindex`:
+An update syncs only when it changes a marked field or the primary key, so updating an unmarked column such as a view count skips syncing. A model whose `indexed` filters its rows, or that has a [search document](#documents-with-other-fields), syncs on every update, because Laravel can't tell which columns those read. To choose which updates sync, such as when a sync depends on a foreign key read through a relationship, override `needs_reindex`:
 
 ```rust
 use laravel::model::Changes;
@@ -869,7 +869,7 @@ SEARCH_QUEUE=true
 
 When an editor saves a post several times in a minute, the index only needs the final version. Laravel [debounces](queues.md#debounced-jobs) each row's sync so the job waits 5 seconds for further writes to the same row, while still running after at most 1 minute if edits keep arriving. With `SEARCH_QUEUE=true`, the write only dispatches the sync job. When the search service fails, such as during a brief outage, a queued sync waits 1 second, then 5 seconds, then 30 seconds between each later attempt. A row's sync and a bulk sync's job each try 10 times before they fail like any other queued job. The failed job's error names the model and the keys it synced, such as ``syncing `Post` 42: …``, so you know which rows to sync again.
 
-Each single-row sync also acquires a lock on that row in your default [cache](cache.md) store so an older, slower sync can't overwrite a newer one. If a queued sync finds the row locked, it releases back onto the queue and retries for up to 10 minutes. Because both debouncing and row locks live in your cache, use a shared cache store such as `database` or `redis` in production.
+Each single-row sync also acquires a lock on that row in your default [cache](cache.md) store so an older, slower sync can't overwrite a newer one. If a queued sync finds the row locked, it releases back onto the queue for a second, which counts as one of its 10 tries. Because both debouncing and row locks live in your cache, use a shared cache store such as `database` or `redis` in production.
 
 To adjust the debounce windows, create a `src/config/search.rs` [configuration file](configuration.md#config-files) and register it in `src/config/mod.rs`:
 
