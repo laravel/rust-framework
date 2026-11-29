@@ -273,13 +273,16 @@ impl Document {
         })
     }
 
-    /// The value of the column `name`, which may be the key.
-    pub(crate) fn get(&self, key: &str, name: &str) -> Option<&Json> {
-        if name == key {
-            Some(&self.key)
-        } else {
-            self.fields.get(name)
-        }
+    /// The values of `fields` that hold text, joined with blank lines, skipping blank ones.
+    pub(crate) fn text<'a>(&self, fields: impl IntoIterator<Item = &'a Field>) -> String {
+        fields
+            .into_iter()
+            .filter_map(|field| match self.fields.get(field.name) {
+                Some(Json::String(text)) if !text.trim().is_empty() => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 }
 

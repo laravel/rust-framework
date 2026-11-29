@@ -451,7 +451,9 @@ async fn embed_rows<M: Searchable>(
     let mut texts = Vec::new();
     let mut embedded = Vec::new();
     for (position, (model, document)) in models.iter().zip(documents.iter()).enumerate() {
-        let text = model.embedding_input().unwrap_or_else(|| text_of(index, document));
+        let text = model
+            .embedding_input()
+            .unwrap_or_else(|| document.text(index.fields.iter().filter(|field| field.text.is_some())));
         if !text.trim().is_empty() {
             texts.push(text);
             embedded.push(position);
@@ -475,20 +477,6 @@ async fn embed_rows<M: Searchable>(
     }
 
     Ok(())
-}
-
-/// The document's text fields that hold text, joined with blank lines, skipping blank ones.
-fn text_of(index: &Index, document: &Document) -> String {
-    index
-        .fields
-        .iter()
-        .filter(|field| field.text.is_some())
-        .filter_map(|field| match document.get(index.key, field.name) {
-            Some(Json::String(text)) if !text.trim().is_empty() => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
 }
 
 /// Write `vector`, or NULL, to `model`'s embedding column with a query on the model's connection,
