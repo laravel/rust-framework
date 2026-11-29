@@ -1146,8 +1146,6 @@ pub trait AnyRelation<P: Model, N: Model>: Send + Sync + 'static {
     /// Returns the relation's name, such as `User::posts`.
     fn name(&self) -> &'static str;
 
-    fn parent_column(&self) -> Expr;
-
     /// Returns a query of the related rows of one parent.
     fn query(&self, parent: &P) -> Builder<N>;
 
@@ -1764,6 +1762,11 @@ where
     K: Clone + Eq + Hash + Decode + IntoExpr + Send + Sync + 'static,
     S: Slot<N>,
 {
+    /// Returns the parent's column that holds the shared key.
+    fn parent_column(&self) -> Expr {
+        col(format!("{}.{}", P::META.table, self.parent_column))
+    }
+
     /// Returns the related-side column that holds the parent's key.
     fn through_column(&self) -> Expr {
         self.through_on(self.intermediate())
@@ -1817,7 +1820,7 @@ where
     /// A relation with a `filter` also keeps only the rows that meet it. A through relation keeps
     /// only the intermediate rows that meet its first relation's `filter`.
     fn joined(&self, query: Builder<N>, intermediate: &str) -> Builder<N> {
-        let query = query.filter(self.filter.and_then(|filter| filter()));
+        let query = query.filter(self.condition());
         match &self.kind {
             Kind::Has { morph: Some(morph), .. } => query.filter(morph.condition()),
             Kind::Has { morph: None, .. } | Kind::BelongsTo(_) => query,
@@ -2002,10 +2005,6 @@ where
 {
     fn name(&self) -> &'static str {
         self.name
-    }
-
-    fn parent_column(&self) -> Expr {
-        col(format!("{}.{}", P::META.table, self.parent_column))
     }
 
     fn query(&self, parent: &P) -> Builder<N> {
