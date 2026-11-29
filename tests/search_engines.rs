@@ -397,7 +397,6 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
                         "filterableAttributes": ["rank", "id", "published"],
                         "sortableAttributes": ["rank", "id"],
                         "rankingRules": ["sort", "words", "typo", "proximity", "attributeRank", "wordPosition", "exactness"],
-                        "pagination": { "maxTotalHits": 10000 },
                     })),
             )
             .with("meili.test/tasks/1", json!({ "uid": 1, "status": "succeeded" }))
@@ -488,7 +487,6 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
                 "searchableAttributes": ["title", "body"],
                 "filterableAttributes": ["id", "published", "rank"],
                 "sortableAttributes": ["id", "rank"],
-                "pagination": { "maxTotalHits": 10000 },
                 "rankingRules": ["sort", "words", "typo", "proximity", "attributeRank", "wordPosition", "exactness"],
             })
         );
@@ -542,7 +540,6 @@ async fn meilisearch_sets_up_its_own_embedder_once() {
                         "filterableAttributes": ["id", "published", "rank"],
                         "sortableAttributes": ["id", "rank"],
                         "rankingRules": ["sort", "words", "typo", "proximity", "attributeRank", "wordPosition", "exactness"],
-                        "pagination": { "maxTotalHits": 10000 },
                         "embedders": { "laravel": {
                             "source": "openAi",
                             "model": "text-embedding-3-small",
@@ -695,27 +692,6 @@ async fn meilisearch_flushes_only_an_index_that_exists() {
         .assert_error_output_contains("Index `articles` doesn't exist, so there's nothing to flush.");
     let sent: Vec<String> = http.sent().iter().map(path).collect();
     assert_eq!(sent, ["GET /indexes/articles"]);
-}
-
-/// Meilisearch counts every match but returns only the first 10,000, so a paginator's total
-/// stops there and its last page has results.
-#[tokio::test]
-async fn meilisearch_totals_stop_at_the_results_it_returns() {
-    let directory = crate::support::TempDir::new("search-meilisearch-total");
-    let app = app(&directory, meilisearch()).await;
-    let _http = app
-        .scope(async || {
-            client::fake()
-                .with("*/search", json!({ "hits": [{ "id": 1 }], "totalHits": 10_600 }))
-                .prevent_stray_requests()
-        })
-        .await;
-
-    let page = app.get("/api/articles?q=rust").await.assert_ok().json();
-    assert_eq!(
-        (page["total"].clone(), page["last_page"].clone()),
-        (json!(10_000), json!(10))
-    );
 }
 
 /// An engine's failure names the application's line that ran the search, not the framework's.
@@ -1054,7 +1030,6 @@ async fn search_index_changes_an_index_in_place_or_says_how_to_rebuild_it() {
                             "filterableAttributes": ["id", "published", "rank"],
                             "sortableAttributes": ["id", "rank"],
                             "rankingRules": ["sort", "words"],
-                            "pagination": { "maxTotalHits": 10000 },
                             "embedders": { "laravel": { "source": "huggingFace", "model": "BAAI/bge-small-en-v1.5" } },
                         }))
                         .push(json!({ "taskUid": 3 })),
@@ -1446,7 +1421,6 @@ mod meaning {
                     "searchableAttributes": ["title", "body"],
                     "filterableAttributes": ["id", "category"],
                     "sortableAttributes": ["id", "category"],
-                    "pagination": { "maxTotalHits": 10000 },
                     "rankingRules": ["sort", "words", "typo", "proximity", "attributeRank", "wordPosition", "exactness"],
                     "embedders": { "embedding": { "source": "userProvided", "dimensions": 4 } },
                 })

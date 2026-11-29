@@ -522,8 +522,6 @@ pub async fn index(request: Request) -> laravel::Result<Json<Paginator<Post>>> {
 
 `paginate` counts every matching row so it can display the total number of pages. If you only need previous and next links, call `simple_paginate` to skip the count.
 
-Meilisearch and Turbopuffer return at most the first 10,000 results of a text search, so `paginate` stops there.
-
 <a name="empty-searches"></a>
 ### Empty searches
 

@@ -121,13 +121,10 @@ impl Engine for Meilisearch {
             .flatten()
             .map(|hit| hit[index.key].clone())
             .collect();
-        // Meilisearch counts every match but returns only the first `maxTotalHits`, so the total
-        // stops there and a paginator's last page has results...
         let total = raw["totalHits"]
             .as_u64()
             .or_else(|| raw["estimatedTotalHits"].as_u64())
-            .unwrap_or_default()
-            .min(MAX_TOTAL_HITS);
+            .unwrap_or_default();
 
         Ok(Hits::new(keys, total).raw(raw))
     }
@@ -354,9 +351,6 @@ fn scored(index: &Index, result: &Json) -> Vec<(Json, f64)> {
 /// Meilisearch's ranking rules before an index's settings change them.
 const DEFAULT_RULES: [&str; 6] = ["words", "typo", "proximity", "attribute", "sort", "exactness"];
 
-/// How many matches a search's pages reach.
-const MAX_TOTAL_HITS: u64 = 10_000;
-
 /// The name of the embedder that `search:index` sets up from `MEILISEARCH_EMBEDDING_SOURCE`.
 const LARAVEL_EMBEDDER: &str = "laravel";
 
@@ -385,8 +379,6 @@ fn settings(index: &Index, embedder: Option<&MeilisearchEmbedder>) -> Map<String
     settings.insert("searchableAttributes".into(), json!(searchable));
     settings.insert("filterableAttributes".into(), json!(marked(|field| field.filter)));
     settings.insert("sortableAttributes".into(), json!(marked(|field| field.sort)));
-    // Pages reach the first 10,000 matches, as on Turbopuffer, rather than Meilisearch's 1,000.
-    settings.insert("pagination".into(), json!({ "maxTotalHits": MAX_TOTAL_HITS }));
     if let Some((field, dimensions)) = index.embedding() {
         settings.insert(
             "embedders".into(),
