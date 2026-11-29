@@ -14,7 +14,7 @@ use crate::http::client::{self, PendingRequest};
 use crate::search::config::TypesenseEngine as Settings;
 use crate::search::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
 use crate::search::filter::{Filter, Operator};
-use crate::search::index::{Document, Field, Index, Kind};
+use crate::search::index::{Document, EMBEDDING_COLUMN, Field, Index, Kind};
 use crate::search::semantic::by_similarity;
 
 /// The most results Typesense returns from one request.
@@ -85,7 +85,7 @@ impl Engine for Typesense {
         }
         let mut body = String::new();
         for document in documents {
-            body.push_str(&serde_json::to_string(&self::document(index, document))?);
+            body.push_str(&serde_json::to_string(&self::document(document))?);
             body.push('\n');
         }
         let results = match self.import(index, &body).await? {
@@ -236,10 +236,10 @@ impl Engine for Typesense {
 
 impl Typesense {
     /// The collection's schema, from the marks: each field's type from its Rust type, `facet`
-    /// for a filter, `sort` for a sort, and an optional `float[]` with the embedding's
+    /// for a filter, `sort` for a sort, and an optional `float[]` `embedding` with the model's
     /// dimensions. Typesense's `id` is the key, so it isn't a field. With
-    /// `TYPESENSE_EMBEDDING_MODEL`, a model without an embedding field gets an `embedding` field
-    /// that Typesense embeds from the text fields.
+    /// `TYPESENSE_EMBEDDING_MODEL`, a model without embeddings gets an `embedding` field that
+    /// Typesense embeds from the text fields.
     fn schema(&self, index: &Index) -> Json {
         let mut fields: Vec<Json> = index
             .fields
@@ -248,20 +248,23 @@ impl Typesense {
             .map(|field| {
                 // `sort` is explicit, because Typesense sorts numbers by default, so dropping
                 // the mark changes the field...
-                let mut schema = json!({
+                json!({
                     "name": field.name,
                     "type": kind(field.kind),
                     "facet": field.filter,
                     "optional": field.optional,
                     "sort": field.sort,
-                });
-                if let Kind::Vector { dimensions } = field.kind {
-                    schema["num_dim"] = json!(dimensions);
-                }
-                schema
+                })
             })
             .collect();
-        if let (None, Some(model)) = (index.embedding(), &self.settings.embedding_model) {
+        if let Some(dimensions) = index.dimensions {
+            fields.push(json!({
+                "name": EMBEDDING_COLUMN,
+                "type": "float[]",
+                "num_dim": dimensions,
+                "optional": true,
+            }));
+        } else if let Some(model) = &self.settings.embedding_model {
             let from: Vec<&str> = queried(index).iter().map(|field| field.name).collect();
             fields.push(json!({
                 "name": NATIVE_FIELD,
@@ -273,15 +276,15 @@ impl Typesense {
         json!({ "name": index.name, "fields": fields })
     }
 
-    /// Set the parameters of a semantic search: a `vector_query` of the embedding field, with the
+    /// Set the parameters of a semantic search: a `vector_query` of the `embedding` field, with the
     /// terms' embedding when the application embeds, and the least similarity as a distance
     /// threshold. Returns whether the search has a vector query.
     fn semantic(&self, index: &Index, search: &Search, parameters: &mut Map<String, Json>) -> Result<bool> {
         let Some((vector, min_similarity)) = meaning(search) else {
             return Ok(false);
         };
-        let (column, components) = match (index.embedding(), &self.settings.embedding_model) {
-            (Some((field, _)), _) => {
+        let (column, components) = match (index.dimensions, &self.settings.embedding_model) {
+            (Some(_), _) => {
                 // A semantic search matches every document by its vector...
                 parameters.insert("q".into(), json!("*"));
                 let components: Vec<String> = vector
@@ -289,7 +292,7 @@ impl Typesense {
                     .flat_map(|vector| vector.iter())
                     .map(ToString::to_string)
                     .collect();
-                (field.name, components.join(","))
+                (EMBEDDING_COLUMN, components.join(","))
             }
             (None, Some(_)) => {
                 parameters.insert("query_by".into(), json!(NATIVE_FIELD));
@@ -561,18 +564,15 @@ const fn kind(kind: Kind) -> &'static str {
         Kind::Integer | Kind::Timestamp | Kind::Date => "int64",
         Kind::Float => "float",
         Kind::Bool => "bool",
-        Kind::Vector { .. } => "float[]",
     }
 }
 
-/// A document with the key as its text `id`. The embedding field is optional, and Typesense
+/// A document with the key as its text `id`. The `embedding` field is optional, and Typesense
 /// rejects a `null` vector, so a row without an embedding leaves it out.
-fn document(index: &Index, document: &Document) -> Json {
+fn document(document: &Document) -> Json {
     let mut object = document.fields.clone();
-    if let Some((field, _)) = index.embedding()
-        && object.get(field.name).is_some_and(Json::is_null)
-    {
-        object.remove(field.name);
+    if object.get(EMBEDDING_COLUMN).is_some_and(Json::is_null) {
+        object.remove(EMBEDDING_COLUMN);
     }
     object.remove("id");
     object.insert("id".to_owned(), Json::String(key_text(&document.key)));
@@ -667,7 +667,7 @@ fn guarded(index: &Index, field: &str, expression: String) -> Result<String> {
         // The least `float`, which Typesense stores in 32 bits...
         Kind::Float => format!("{field}:>=-3.4028234e38"),
         Kind::Bool => format!("{field}:=[true,false]"),
-        Kind::Text | Kind::Id | Kind::Vector { .. } => {
+        Kind::Text | Kind::Id => {
             return Err(crate::error::fail(format!(
                 "Typesense matches `!=` and `is_not_in` of `{field}` on documents without a value, and can't tell \
                  them apart for text, but a search follows SQL and leaves them out; filter `{field}` with `eq` or \

@@ -108,7 +108,7 @@ pub enum Ranking {
     /// The documents whose embedding's cosine similarity to `vector`, the terms' embedding, is at
     /// least `min_similarity`, most similar first.
     Semantic {
-        /// The embedding of the terms, or `None` when the model has no embedding field and the
+        /// The embedding of the terms, or `None` when the model declares no embeddings and the
         /// engine embeds the documents and the terms itself.
         vector: Option<Vector>,
         /// The least cosine similarity of a match, from 0 to 1.
@@ -314,10 +314,10 @@ impl Drivers {
     /// A later registration replaces the earlier one.
     ///
     /// Laravel calls it with at most 100 texts at a time, in the application's context, when it
-    /// syncs a model with an embedding field and when a semantic or hybrid search runs, except on
-    /// the `discard` engine, which embeds nothing. It returns one embedding for each text, in
-    /// order, each with the dimensions of the model's `#[search(embedding, dimensions = N)]`
-    /// field:
+    /// syncs a model that declares embeddings and when a semantic or hybrid search runs, except
+    /// on the `discard` engine, which embeds nothing. It returns one embedding for each text, in
+    /// order, each with the dimensions of the model's
+    /// `#[model(searchable(embedding(dimensions = N)))]`:
     ///
     /// ```
     /// use laravel::Application;
@@ -452,7 +452,7 @@ pub(crate) mod database {
 
     use super::super::Searchable;
     use super::super::filter::Filter;
-    use super::super::index::{Index, Text};
+    use super::super::index::{EMBEDDING_COLUMN, Index, Text};
     use super::Search;
 
     /// The query that answers `search`: `base` with the text conditions, the filters, and the
@@ -557,15 +557,22 @@ pub(crate) mod database {
         min_similarity: f64,
         search: &Search,
     ) -> Result<Builder<M>> {
-        let (field, _) = index
-            .embedding()
-            .ok_or_else(|| super::super::semantic::no_embedding_field("semantic search", M::META.name))?;
+        if index.dimensions.is_none() {
+            return Err(super::super::semantic::no_embedding_field(
+                "semantic search",
+                M::META.name,
+            ));
+        }
         let mut query = base;
         for filter in filters {
             query = query.filter(filter.clone());
         }
         query = query
-            .similar_to(col(format!("{}.{}", M::META.table, field.name)), vector, min_similarity)
+            .similar_to(
+                col(format!("{}.{EMBEDDING_COLUMN}", M::META.table)),
+                vector,
+                min_similarity,
+            )
             .order_by(M::META.key.expr().desc());
         if let Some(limit) = search.limit {
             query = query.offset(search.offset).limit(limit);

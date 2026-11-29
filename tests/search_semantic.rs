@@ -8,7 +8,7 @@ use laravel::model::{create, model, update};
 use laravel::search::{self, Searchable};
 use laravel::testing::prelude::*;
 
-#[model(searchable)]
+#[model(searchable(embedding(dimensions = 4)))]
 pub struct Memo {
     pub id: i64,
     #[search]
@@ -18,8 +18,6 @@ pub struct Memo {
     #[search(filter, sort)]
     pub category: String,
     pub views: i64,
-    #[search(embedding, dimensions = 4)]
-    pub embedding: Option<Vector>,
 }
 
 impl Searchable for Memo {}
@@ -168,7 +166,6 @@ pub(crate) async fn seed_memos() -> laravel::Result<Vec<Memo>> {
                 body,
                 category,
                 views: 0,
-                embedding: None
             })
             .await?,
         );
@@ -309,10 +306,10 @@ async fn semantic_and_hybrid_searches_rank_by_meaning(app: Application, batches:
         assert_eq!(taken(&batches), [["Chocolate carbonara\n\nGuanciale and eggs."]]);
         assert_eq!(stored(carbonara.id).await?, Some(vec![1.0, 1.0, 0.0, 1.0].into()));
 
-        // Blank text stores no embedding, and asks the embedder for nothing.
+        // Blank text asks the embedder for nothing, and keeps the stored embedding.
         update!(carbonara { title: " ", body: "" }).await?;
         assert!(taken(&batches).is_empty());
-        assert_eq!(stored(carbonara.id).await?, None);
+        assert_eq!(stored(carbonara.id).await?, Some(vec![1.0, 1.0, 0.0, 1.0].into()));
 
         // A muted write keeps the stored embedding; `search::sync` embeds the rows it's given.
         let mut cake = notes[1].clone();
@@ -331,22 +328,17 @@ async fn semantic_and_hybrid_searches_rank_by_meaning(app: Application, batches:
     })
     .await?;
 
+    // An import embeds every row again, except the carbonara, whose text is blank.
     app.command("search:import Memo")
         .await
         .assert_successful()
-        .assert_error_output_contains("150 `Memo` rows without an embedding embedded.");
-    assert_eq!(sizes(&batches), [100, 50]);
-    // The carbonara's text is blank, so it stays without an embedding and isn't counted.
-    app.command("search:import Memo")
-        .await
-        .assert_successful()
-        .assert_error_output_contains("0 `Memo` rows without an embedding embedded.");
-    assert!(taken(&batches).is_empty());
+        .assert_error_output_contains("154 `Memo` rows imported into index `memos`.");
+    assert_eq!(sizes(&batches), [100, 53]);
     app.scope(async || {
         assert_eq!(
             Memo::search("spaghetti").semantic().keys().await?.len(),
-            151,
-            "the imported rows and the spaghetti match pasta"
+            152,
+            "the imported rows, the spaghetti, and the carbonara's kept embedding match pasta"
         );
         Ok::<_, laravel::Error>(())
     })
@@ -443,11 +435,10 @@ async fn semantic_searches_name_what_stops_them() -> laravel::Result<()> {
         );
         assert_eq!(
             Plain::search("pasta").semantic().get().await.unwrap_err().to_string(),
-            "a semantic search of `Plain` compares embeddings, but `Plain` has no embedding field; mark an \
-             `Option<db::Vector>` field `#[search(embedding, dimensions = N)]`, such as `#[search(embedding, \
-             dimensions = 1536)] pub embedding: Option<db::Vector>`, and register an embedder with \
-             `app.search().embed_with(..)`, or search with Meilisearch, Typesense, or Turbopuffer and set its \
-             embedding variable, so the engine embeds the documents itself"
+            "a semantic search of `Plain` compares embeddings, but `Plain` declares none; declare them with \
+             `#[model(searchable(embedding(dimensions = 1536)))]`, add an `embedding` vector column to its table, \
+             and register an embedder with `app.search().embed_with(..)`, or search with Meilisearch, Typesense, \
+             or Turbopuffer and set its embedding variable, so the engine embeds the documents itself"
         );
 
         Ok(())
@@ -456,7 +447,7 @@ async fn semantic_searches_name_what_stops_them() -> laravel::Result<()> {
 }
 
 /// The `discard` engine keeps and finds nothing, so a sync, an import, and a semantic search never
-/// call the embedder, and tests of a model with an embedding field don't reach the embedding
+/// call the embedder, and tests of a model that declares embeddings don't reach the embedding
 /// provider.
 #[tokio::test]
 async fn the_discard_engine_never_calls_the_embedder() -> laravel::Result<()> {
@@ -467,7 +458,7 @@ async fn the_discard_engine_never_calls_the_embedder() -> laravel::Result<()> {
             title: "Pasta carbonara"
         })
         .await?;
-        assert_eq!(Memo::find(memo.id).await?.expect("the memo").embedding, None);
+        assert_eq!(stored(memo.id).await?, None);
         assert!(Memo::search("pasta").semantic().get().await?.is_empty());
         assert!(Memo::search("pasta").hybrid().get().await?.is_empty());
         Ok::<_, laravel::Error>(())
@@ -478,32 +469,6 @@ async fn the_discard_engine_never_calls_the_embedder() -> laravel::Result<()> {
         .assert_successful()
         .assert_error_output_contains("The `discard` engine keeps no indexes, so there's nothing to do.");
     assert!(taken(&batches).is_empty());
-
-    Ok(())
-}
-
-/// `search:import --fresh` embeds every row again, such as after a change of embedding model,
-/// on the `database` engine.
-#[cfg(feature = "database-postgres")]
-#[tokio::test]
-#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database with the pgvector extension available"]
-async fn a_fresh_import_embeds_every_row_again() -> laravel::Result<()> {
-    let url = std::env::var("LARAVEL_TEST_POSTGRES_URL")?;
-    let connection = crate::support::fresh_database(&url, "laravel_search_semantic_fresh").await?;
-    let (app, batches) = app(connection, true);
-    app.scope(seed).await?;
-    assert_eq!(sizes(&batches), [1, 1, 1, 1], "each write embedded its row");
-
-    app.command("search:import Memo")
-        .await
-        .assert_successful()
-        .assert_error_output_contains("0 `Memo` rows without an embedding embedded.");
-    assert!(taken(&batches).is_empty());
-    app.command("search:import Memo --fresh")
-        .await
-        .assert_successful()
-        .assert_error_output_contains("4 `Memo` rows embedded again.");
-    assert_eq!(sizes(&batches), [4]);
 
     Ok(())
 }
@@ -519,7 +484,6 @@ async fn embedding_needs_an_embedder() -> laravel::Result<()> {
                 body: "",
                 category: "dinner",
                 views: 0,
-                embedding: None
             })
             .await
         })
@@ -537,7 +501,7 @@ async fn embedding_needs_an_embedder() -> laravel::Result<()> {
 }
 
 #[tokio::test]
-async fn an_embedder_returns_one_embedding_of_the_marked_dimensions_for_each_text() -> laravel::Result<()> {
+async fn an_embedder_returns_one_embedding_of_the_declared_dimensions_for_each_text() -> laravel::Result<()> {
     for (embeddings, message) in [
         (
             vec![],
@@ -545,8 +509,8 @@ async fn an_embedder_returns_one_embedding_of_the_marked_dimensions_for_each_tex
         ),
         (
             vec![Vector::from(vec![1.0, 0.0, 0.0])],
-            "the embedder returned an embedding of 3 dimensions for `Memo`, whose `embedding` field is marked \
-             `dimensions = 4`; mark the dimensions your embedding model returns",
+            "the embedder returned an embedding of 3 dimensions for `Memo`, which declares \
+             `embedding(dimensions = 4)`; declare the dimensions your embedding model returns",
         ),
     ] {
         let app = Application::configure()
@@ -568,7 +532,6 @@ async fn an_embedder_returns_one_embedding_of_the_marked_dimensions_for_each_tex
                     body: "",
                     category: "dinner",
                     views: 0,
-                    embedding: None
                 })
                 .await
             })

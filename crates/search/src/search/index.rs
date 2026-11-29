@@ -5,7 +5,7 @@ use serde_json::{Map, Number, Value as Json};
 use super::Searchable;
 use super::config::Search as Settings;
 use crate::Result;
-use crate::db::{Value, Vector};
+use crate::db::Value;
 use crate::model::Model;
 
 /// A searchable model's index: its name, its key, and its marked fields, which every engine reads
@@ -22,7 +22,15 @@ pub struct Index {
     pub key_kind: Kind,
     /// The model's fields marked `#[search(..)]`, in field order.
     pub fields: &'static [Field],
+    /// The dimensions of `#[model(searchable(embedding(dimensions = N)))]`, for a model whose
+    /// rows the application embeds. Each document then holds the row's embedding under
+    /// [`EMBEDDING_COLUMN`], when the row's text isn't blank.
+    pub dimensions: Option<u32>,
 }
+
+/// The column of an embedding model's table, and the field of its documents, that holds each row's
+/// embedding.
+pub const EMBEDDING_COLUMN: &str = "embedding";
 
 impl Index {
     /// The index of `M`, named with the current application's prefix.
@@ -34,6 +42,7 @@ impl Index {
             key: M::META.key.name(),
             key_kind: M::__KEY,
             fields: M::__FIELDS,
+            dimensions: M::__DIMENSIONS,
         }
     }
 
@@ -48,16 +57,6 @@ impl Index {
     #[must_use]
     pub fn optional(&self, name: &str) -> bool {
         self.field(name).is_some_and(|field| field.optional)
-    }
-
-    /// The field marked `#[search(embedding, dimensions = N)]`, which holds each row's embedding,
-    /// and its dimensions.
-    #[must_use]
-    pub fn embedding(&self) -> Option<(&Field, u32)> {
-        self.fields.iter().find_map(|field| match field.kind {
-            Kind::Vector { dimensions } => Some((field, dimensions)),
-            _ => None,
-        })
     }
 }
 
@@ -108,12 +107,6 @@ pub enum Kind {
     Date,
     /// A `Uuid` or `Ulid`, stored as text.
     Id,
-    /// An `Option<db::Vector>` marked `#[search(embedding, dimensions = N)]`, the row's embedding,
-    /// stored as an array of numbers.
-    Vector {
-        /// How many numbers each embedding has.
-        dimensions: u32,
-    },
 }
 
 /// A document's field values by name, which the macros build.
@@ -131,6 +124,8 @@ pub trait __Declared {
     /// The name of the document struct that builds the model's documents, from whose `From` any
     /// column may feed them.
     const __DOCUMENT: Option<&'static str>;
+    /// The dimensions of the rows' embeddings, for a model the application embeds.
+    const __DIMENSIONS: Option<u32>;
 
     /// The values of the marked fields, by column name.
     fn __fields(&self) -> Map<String, Json>;
@@ -194,24 +189,6 @@ impl<T: __FieldType> __FieldType for Option<T> {
     }
 }
 
-/// The type of a field marked `#[search(embedding, dimensions = N)]`.
-#[doc(hidden)]
-#[diagnostic::on_unimplemented(
-    message = "`#[search(embedding)]` stores the row's embedding, and `{Self}` isn't an `Option<db::Vector>`",
-    label = "a field marked `#[search(embedding, dimensions = N)]`",
-    note = "mark an `Option<db::Vector>` field, which is `None` until the row is embedded"
-)]
-pub trait __Embedding {
-    /// The embedding as the index stores it: an array of numbers, or `null`.
-    fn __json(&self) -> Json;
-}
-
-impl __Embedding for Option<Vector> {
-    fn __json(&self) -> Json {
-        self.as_deref().map_or(Json::Null, vector_json)
-    }
-}
-
 /// An embedding as an array of JSON numbers.
 pub(crate) fn vector_json(vector: &[f32]) -> Json {
     Json::Array(
@@ -259,33 +236,6 @@ pub const fn __is_key<M: __Declared>(name: &str) -> bool {
 #[must_use]
 pub const fn __is_text<T: __FieldType>() -> bool {
     matches!(T::KIND, Kind::Text)
-}
-
-/// A search document's `fields` followed by the model's `embedding` field, for a model with both.
-///
-/// # Panics
-///
-/// Panics, at compile time, when `N` isn't one more than the number of `fields`, or when the
-/// document has a field with the embedding's name.
-#[doc(hidden)]
-#[must_use]
-pub const fn __with_embedding<const N: usize>(fields: &[Field], embedding: Field) -> [Field; N] {
-    assert!(
-        N == fields.len() + 1,
-        "one slot for each document field and the embedding"
-    );
-    let mut all = [embedding; N];
-    let mut position = 0;
-    while position < fields.len() {
-        assert!(
-            !same(fields[position].name.as_bytes(), embedding.name.as_bytes()),
-            "the search document has a field with the name of the model's embedding field; rename one of them"
-        );
-        all[position] = fields[position];
-        position += 1;
-    }
-
-    all
 }
 
 const fn same(left: &[u8], right: &[u8]) -> bool {

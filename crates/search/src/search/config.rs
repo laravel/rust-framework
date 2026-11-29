@@ -169,7 +169,7 @@ pub struct MeilisearchEngine {
     /// The API key, sent as a bearer token, or `None` for a server without a master key.
     pub key: Option<String>,
     /// The embedder that embeds the documents and the terms of semantic and hybrid searches, for
-    /// models without an embedding field, or `None` for none.
+    /// models that declare no embeddings, or `None` for none.
     pub embedder: Option<MeilisearchEmbedder>,
 }
 
@@ -198,8 +198,8 @@ impl fmt::Debug for MeilisearchEngine {
     }
 }
 
-/// The embedder that Meilisearch embeds documents and search terms with, for models without an
-/// embedding field.
+/// The embedder that Meilisearch embeds documents and search terms with, for models that declare
+/// no embeddings.
 ///
 /// `search:index` sets up a Hugging Face or OpenAI embedder named `laravel` in each such model's
 /// index, whose document template joins the model's text fields with blank lines. Meilisearch
@@ -358,7 +358,7 @@ pub struct TypesenseEngine {
     /// The API key, which Typesense requires.
     pub api_key: Option<String>,
     /// A model that Typesense embeds the text fields and the terms of semantic and hybrid
-    /// searches with, such as `ts/all-MiniLM-L12-v2`, for models without an embedding field. The
+    /// searches with, such as `ts/all-MiniLM-L12-v2`, for models that declare no embeddings. The
     /// collection then has an `embedding` field that Typesense fills.
     pub embedding_model: Option<String>,
 }
@@ -410,7 +410,7 @@ pub struct TurbopufferEngine {
     /// The API's URL, or `None` for the region's, `https://{region}.turbopuffer.com`.
     pub base_url: Option<String>,
     /// A model that Turbopuffer embeds the text fields and the terms of semantic and hybrid
-    /// searches with, for models without an embedding field. The namespace then has an
+    /// searches with, for models that declare no embeddings. The namespace then has an
     /// `embedding_input` attribute that Turbopuffer embeds.
     pub embedding_model: Option<String>,
 }

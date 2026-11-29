@@ -9,7 +9,7 @@ use crate::http::client::{self, Error as HttpError, PendingRequest, Response};
 use crate::search::config::{MeilisearchEmbedder, MeilisearchEngine as Settings};
 use crate::search::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
 use crate::search::filter::{Filter, Operator};
-use crate::search::index::{Document, Field, Index};
+use crate::search::index::{Document, EMBEDDING_COLUMN, Field, Index};
 use crate::search::semantic::by_similarity;
 
 pub(crate) struct Meilisearch {
@@ -49,9 +49,9 @@ impl Engine for Meilisearch {
                 object.insert(index.key.to_owned(), document.key.clone());
                 // Meilisearch reads a userProvided embedder's vectors from `_vectors`, and `null`
                 // for a row without one...
-                if let Some((field, _)) = index.embedding() {
-                    let vector = object.remove(field.name).unwrap_or(Json::Null);
-                    object.insert("_vectors".into(), json!({ field.name: vector }));
+                if index.dimensions.is_some() {
+                    let vector = object.remove(EMBEDDING_COLUMN).unwrap_or(Json::Null);
+                    object.insert("_vectors".into(), json!({ EMBEDDING_COLUMN: vector }));
                 }
                 Json::Object(object)
             })
@@ -270,10 +270,10 @@ impl Meilisearch {
         let Some((vector, min_similarity)) = meaning(search) else {
             return Ok(());
         };
-        let embedder = match (index.embedding(), &self.settings.embedder) {
-            (Some((field, _)), _) => {
+        let embedder = match (index.dimensions, &self.settings.embedder) {
+            (Some(_), _) => {
                 body.insert("vector".into(), json!(vector));
-                field.name.to_owned()
+                EMBEDDING_COLUMN.to_owned()
             }
             (None, Some(MeilisearchEmbedder::Named(name))) => name.clone(),
             (None, Some(MeilisearchEmbedder::HuggingFace { .. } | MeilisearchEmbedder::OpenAi { .. })) => {
@@ -347,7 +347,7 @@ const LARAVEL_EMBEDDER: &str = "laravel";
 
 /// The settings that the marks derive: the text fields to search, highest weight first, then the
 /// key and the fields to filter on, the key and the fields to sort by, and a `userProvided`
-/// embedder named after the embedding field. A model without one gets the configured Hugging Face
+/// embedder named `embedding` for a model that declares embeddings. A model without them gets the configured Hugging Face
 /// or OpenAI embedder, named `laravel`, which embeds the text fields in field order, joined with
 /// blank lines.
 fn settings(index: &Index, embedder: Option<&MeilisearchEmbedder>) -> Map<String, Json> {
@@ -370,10 +370,10 @@ fn settings(index: &Index, embedder: Option<&MeilisearchEmbedder>) -> Map<String
     settings.insert("searchableAttributes".into(), json!(searchable));
     settings.insert("filterableAttributes".into(), json!(marked(|field| field.filter)));
     settings.insert("sortableAttributes".into(), json!(marked(|field| field.sort)));
-    if let Some((field, dimensions)) = index.embedding() {
+    if let Some(dimensions) = index.dimensions {
         settings.insert(
             "embedders".into(),
-            json!({ field.name: { "source": "userProvided", "dimensions": dimensions } }),
+            json!({ EMBEDDING_COLUMN: { "source": "userProvided", "dimensions": dimensions } }),
         );
     } else if let Some(embedder) = embedder {
         let template = index

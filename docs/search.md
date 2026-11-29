@@ -238,7 +238,6 @@ Each field mark controls how the index treats that field:
 | `#[search(weight = 3)]` | Text whose matches rank higher than lighter fields on engines that rank by weight. |
 | `#[search(filter)]` | A value that a search may filter on. |
 | `#[search(sort)]` | A value that a search may order by. |
-| `#[search(embedding, dimensions = 1536)]` | The row's vector embedding, for [semantic search](#semantic-search). |
 
 On the `database` engine, a `full_text` field requires a full-text index on PostgreSQL, MySQL, and MariaDB. Create it in the table's migration with [`table.full_text`](schema.md#creating-indexes):
 
@@ -580,7 +579,27 @@ Semantic search matches posts by meaning. An embedding model converts each post'
 <a name="embedding-your-models"></a>
 ### Embedding your models
 
-Laravel stores each model's embedding in a vector column on its table. Add the column in a migration with the number of dimensions your embedding model produces, such as 1,536 for OpenAI's `text-embedding-3-small`. Make the column nullable because a post has no embedding until Laravel embeds it:
+To make a model's posts searchable by meaning, declare its embeddings in `#[model(..)]` with the number of dimensions your embedding model produces, such as 1,536 for OpenAI's `text-embedding-3-small`:
+
+```rust
+use laravel::model::model;
+use laravel::search::Searchable;
+
+#[model(searchable(embedding(dimensions = 1536)))]
+pub struct Post {
+    pub id: i64,
+    #[search(weight = 3)]
+    pub title: String,
+    #[search(full_text)]
+    pub body: String,
+}
+
+impl Searchable for Post {}
+```
+
+A model with a [document struct](#documents-with-other-fields) declares its embeddings beside the document, as in `#[model(searchable(document = PostDocument, embedding(dimensions = 1536)))]`.
+
+On the `database` engine, Laravel stores each post's embedding in an `embedding` column on the posts table. The model doesn't need a field for it. Add the column in a migration with the same number of dimensions, and make it nullable because a post has no embedding until Laravel embeds it. Only PostgreSQL with the pgvector extension and MariaDB 11.7 or later can hold this column. On MySQL and SQLite, `table.vector` returns an error:
 
 ```rust
 table.vector("embedding", 1536).nullable();
@@ -592,47 +611,7 @@ On PostgreSQL, a semantic search of a large table runs faster with a vector inde
 table.vector("embedding", 1536).nullable().index();
 ```
 
-Next, add an `Option<Vector>` field to your model and mark it with `embedding` and the matching dimension count:
-
-```rust
-use laravel::db::Vector;
-use laravel::model::model;
-use laravel::search::Searchable;
-
-#[model(searchable)]
-pub struct Post {
-    pub id: i64,
-    #[search(weight = 3)]
-    pub title: String,
-    #[search(full_text)]
-    pub body: String,
-    #[search(embedding, dimensions = 1536)]
-    pub embedding: Option<Vector>,
-}
-
-impl Searchable for Post {}
-```
-
-A model that uses a [document struct](#documents-with-other-fields) keeps its embedding field on the model too, because Laravel stores each embedding in the model's table column. The embedding field is the only `#[search]` mark on that model, while the document struct holds the remaining field marks:
-
-```rust
-use laravel::db::Vector;
-use laravel::model::{BelongsTo, model};
-
-use crate::models::User;
-
-#[model(searchable(document = PostDocument))]
-pub struct Post {
-    pub id: i64,
-    pub user_id: i64,
-    pub title: String,
-    pub body: String,
-    #[search(embedding, dimensions = 1536)]
-    pub embedding: Option<Vector>,
-    #[belongs_to]
-    pub user: BelongsTo<User>,
-}
-```
+On Meilisearch, Typesense, and Turbopuffer, Laravel sends each post's embedding to the index along with the post's other fields, so the posts table needs no `embedding` column. After declaring the embeddings, run `search:index` so the index has a vector field, then run [`search:import`](#importing-and-flushing) to embed your existing posts.
 
 Laravel doesn't call an embedding provider itself, so your application registers an embedder function that takes a `Vec<String>` and returns one `Vector` per input text in the same order. API clients such as this one live in `src/services/`. For example, this `embed` function in `src/services/openai.rs` calls OpenAI's embeddings API:
 
@@ -693,7 +672,7 @@ use crate::services::openai;
 })
 ```
 
-Once registered, Laravel embeds a post whenever it [syncs](#keeping-the-index-in-sync), at most 100 posts per call, and saves each embedding to the `embedding` column with a query that doesn't trigger another sync. That includes the `database` engine, which maintains no separate index but still embeds posts after `create!` and after any `update!` that changes a marked field. A sync that retries, such as after the search service failed, calls your embedder again, so an embedder that caches embeddings by their text saves those calls too. To embed posts that already exist in your database, run [`search:import`](#importing-and-flushing).
+Once registered, Laravel embeds a post whenever it [syncs](#keeping-the-index-in-sync), at most 100 posts per call. On the `database` engine, which keeps no separate index, Laravel still embeds posts after `create!` and after any `update!` that changes a marked field, and saves each embedding to the `embedding` column with a query that doesn't trigger another sync. A sync that retries, such as after the search service failed, calls your embedder again, so an embedder that caches embeddings by their text saves those calls too. To embed posts that already exist in your database, run [`search:import`](#importing-and-flushing).
 
 By default, Laravel embeds only the text fields marked for search: the model's fields marked `#[search]`, `prefix`, `full_text`, or `weight`, or the text fields of its [document struct](#documents-with-other-fields), such as an author's name. It joins the ones that aren't empty with blank lines. A field you don't mark, such as a password hash, is never embedded or sent to the index. If you want to embed different text, such as only the title when a post body exceeds your embedding model's token limit, implement `embedding_input`. Because Laravel can't tell which columns `embedding_input` reads, returning `Some` causes the model to sync on every update:
 
@@ -707,9 +686,7 @@ impl Searchable for Post {
 }
 ```
 
-When the text to embed is blank, Laravel skips calling your embedder and stores `NULL`, so semantic searches don't return that post.
-
-Laravel stores each embedding in the model's vector column, which only PostgreSQL with the pgvector extension and MariaDB 11.7 or later can hold. On MySQL and SQLite, the migration's `table.vector` returns an error, so a model with an embedding field needs PostgreSQL or MariaDB on every engine, including `discard`, and in your tests. On Meilisearch, Typesense, and Turbopuffer, run `search:index` after adding the embedding mark so the index includes the vector field, then run `search:import` to send your posts' embeddings to the index.
+When the text to embed is blank, Laravel skips calling your embedder and doesn't store an embedding for that post.
 
 <a name="searching-by-meaning"></a>
 ### Searching by meaning
@@ -774,7 +751,7 @@ On every engine, Laravel fuses the two rankings by each post's position. Because
 <a name="letting-the-engine-embed"></a>
 ### Letting the engine embed
 
-If you prefer not to call an embedding provider from your application, Meilisearch, Typesense, and Turbopuffer can generate embeddings for your documents and search terms themselves. Leave out the embedding field and `embed_with`, and configure the engine's embedding variable instead. `semantic` and `hybrid` then work as usual, and Laravel ignores `embedding_input`. If a model has an embedding field while the engine's embedding variable is set, Laravel embeds that model with your embedder and stores the embeddings in its column, and the engine doesn't embed it.
+If you prefer not to call an embedding provider from your application, Meilisearch, Typesense, and Turbopuffer can generate embeddings for your documents and search terms themselves. Leave out the model's `embedding(..)` declaration and `embed_with`, and configure the engine's embedding variable instead. `semantic` and `hybrid` then work as usual, and Laravel ignores `embedding_input`. If a model declares its embeddings while the engine's embedding variable is set, Laravel embeds that model with your embedder, and the engine doesn't embed it.
 
 On **Typesense**, set `TYPESENSE_EMBEDDING_MODEL` to a model Typesense supports, such as its built-in `ts/all-MiniLM-L12-v2`, then run `laravel search:index`. The command adds an `embedding` field that Typesense computes from your model's text fields:
 
@@ -830,7 +807,7 @@ If you'd rather set up the embedder in each index's settings yourself, such as o
 MEILISEARCH_EMBEDDER=posts
 ```
 
-Running a semantic search on a model that has neither an embedding field nor the engine's embedding variable fails with an error naming both ways to configure embeddings.
+Running a semantic search on a model that neither declares its embeddings nor has the engine's embedding variable set fails with an error naming both ways to configure embeddings.
 
 <a name="keeping-the-index-in-sync"></a>
 ## Keeping the index in sync
@@ -856,7 +833,7 @@ impl Searchable for Post {
 
 If the search engine fails during a sync, such as when the search service is unreachable, the database write still succeeds because the row is already saved. Instead of failing the write, Laravel [reports](errors.md#reporting-errors) the sync error with the model name and key, and `create!`, `update!`, `delete`, or the surrounding transaction returns as usual. Once the service recovers, pass the affected rows to `search::sync` or run `search:import` to resync the table. Because you call `search::sync` directly, it returns sync errors to the caller.
 
-The `database` engine queries the table directly and has no separate index to sync, except for embedding models with an [embedding field](#embedding-your-models).
+The `database` engine queries the table directly and has no separate index to sync, except for the embeddings of a model that [declares them](#embedding-your-models).
 
 <a name="queueing-syncs"></a>
 ### Queueing syncs
@@ -961,9 +938,9 @@ laravel search:import Post --fresh
 laravel search:flush Post
 ```
 
-Meilisearch flushes an index by deleting all of its documents, while Typesense and Turbopuffer delete the collection or namespace, which the next write or `search:index` recreates. The `database` and `discard` engines keep no indexes, so on them `search:import` and `search:flush` report that there's nothing to do.
+Meilisearch flushes an index by deleting all of its documents, while Typesense and Turbopuffer delete the collection or namespace, which the next write or `search:index` recreates. The `database` and `discard` engines keep no indexes, so on them `search:flush` reports that there's nothing to do, and so does `search:import`, except for a model that declares its embeddings on the `database` engine.
 
-For a model with an [embedding field](#embedding-your-models), `search:import` embeds only rows whose embedding column is `NULL` and sends existing stored embeddings for all other rows without re-embedding them. On the `database` engine, `search:import` reads only the rows missing an embedding and embeds them. After you switch embedding models, change the text a model embeds, such as its `#[search]`, `prefix`, and `full_text` marks or its `embedding_input`, or when a failed sync left some rows with stale embeddings, pass `--fresh` to embed every row again, on every engine.
+For a model that [declares its embeddings](#embedding-your-models), `search:import` embeds every row again, on every engine but `discard`, and stores the embeddings in the `embedding` column on the `database` engine. Run it after you switch embedding models or change the text a model embeds, such as its `#[search]`, `prefix`, and `full_text` marks or its `embedding_input`. Embedding every row calls your embedding provider once per 100 rows, so expect it to take a while on a large table.
 
 <a name="custom-engines"></a>
 ## Custom engines
@@ -1077,7 +1054,7 @@ async fn the_search_page_finds_published_posts(app: Application) -> laravel::Res
 }
 ```
 
-A model with an [embedding field](#embedding-your-models) calls your embedder each time it syncs, even on the `database` engine, so these tests would call your embedding provider. When a test doesn't care about search, such as a test of a post's edit form, run it on the `discard` engine instead. The `discard` engine indexes nothing, finds nothing, and never calls your embedder. To use it for every test, change the `SEARCH_ENGINE` override in `src/testing.rs`:
+A model that [declares its embeddings](#embedding-your-models) calls your embedder each time it syncs, even on the `database` engine, so these tests would call your embedding provider. When a test doesn't care about search, such as a test of a post's edit form, run it on the `discard` engine instead. The `discard` engine indexes nothing, finds nothing, and never calls your embedder. To use it for every test, change the `SEARCH_ENGINE` override in `src/testing.rs`:
 
 ```rust
 // src/testing.rs

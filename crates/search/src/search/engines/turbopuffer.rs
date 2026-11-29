@@ -12,7 +12,7 @@ use crate::http::client::{self, Error as HttpError, PendingRequest, Response};
 use crate::search::config::TurbopufferEngine as Settings;
 use crate::search::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
 use crate::search::filter::{Filter, Operator};
-use crate::search::index::{Document, Field, Index, Kind};
+use crate::search::index::{Document, EMBEDDING_COLUMN, Field, Index, Kind};
 use crate::search::semantic::by_similarity;
 
 /// The most results Turbopuffer returns from one query, counting the ones it skips.
@@ -74,7 +74,7 @@ impl Turbopuffer {
     async fn send(&self, index: &Index, mut body: Map<String, Json>) -> Result<Result<Response, HttpError>> {
         check_name(&index.name)?;
         body.insert("schema".into(), self.schema(index));
-        if index.embedding().is_some() || self.native(index).is_some() {
+        if index.dimensions.is_some() || self.native(index).is_some() {
             body.insert("distance_metric".into(), json!("cosine_distance"));
         }
         let request = client::post(self.namespace(&index.name, "")).json(body);
@@ -88,7 +88,7 @@ impl Engine for Turbopuffer {
         if documents.is_empty() {
             return Ok(());
         }
-        let embedding = index.embedding().map(|(field, _)| field.name);
+        let embedding = index.dimensions.map(|_| EMBEDDING_COLUMN);
         let mut rows = Vec::new();
         let mut unembedded = Vec::new();
         for document in documents {
@@ -274,9 +274,9 @@ impl Engine for Turbopuffer {
 
 impl Turbopuffer {
     /// The model that Turbopuffer embeds the namespace's text with: `TURBOPUFFER_EMBEDDING_MODEL`,
-    /// when the model has no embedding field.
+    /// when the model doesn't declare embeddings.
     fn native(&self, index: &Index) -> Option<&str> {
-        match index.embedding() {
+        match index.dimensions {
             Some(_) => None,
             None => self.settings.embedding_model.as_deref(),
         }
@@ -292,8 +292,8 @@ impl Turbopuffer {
         let Some((vector, min_similarity)) = meaning(search) else {
             return Ok(Hits::new(Vec::new(), 0));
         };
-        let nearest = match (index.embedding(), self.native(index)) {
-            (Some((field, _)), _) => json!([field.name, "ANN", vector]),
+        let nearest = match (index.dimensions, self.native(index)) {
+            (Some(_), _) => json!([EMBEDDING_COLUMN, "ANN", vector]),
             (None, Some(_)) => json!([NATIVE_INPUT, "ANN", ["Embed", search.terms]]),
             (None, None) => {
                 return Err(needs_embeddings(
@@ -357,7 +357,7 @@ impl Turbopuffer {
     /// The namespace's schema, from the marks: `id` typed by the key, each other marked field
     /// typed by its Rust type, full-text search on each text field, which a filter mark makes
     /// filterable, and an ANN index on the embedding. With `TURBOPUFFER_EMBEDDING_MODEL`, a model
-    /// without an embedding field gets an attribute of its text that Turbopuffer embeds.
+    /// without embeddings gets an attribute of its text that Turbopuffer embeds.
     fn schema(&self, index: &Index) -> Json {
         let mut schema = schema(index);
         if let Some(model) = self.native(index) {
@@ -445,13 +445,6 @@ fn schema(index: &Index) -> Json {
             Kind::Integer | Kind::Timestamp | Kind::Date => "int",
             Kind::Float => "float",
             Kind::Bool => "bool",
-            Kind::Vector { dimensions } => {
-                schema.insert(
-                    field.name.to_owned(),
-                    json!({ "type": format!("[{dimensions}]f32"), "ann": true }),
-                );
-                continue;
-            }
         };
         let value = if field.text.is_some() && field.kind == Kind::Text {
             json!({ "type": "string", "full_text_search": true, "filterable": field.filter })
@@ -459,6 +452,12 @@ fn schema(index: &Index) -> Json {
             json!(kind)
         };
         schema.insert(field.name.to_owned(), value);
+    }
+    if let Some(dimensions) = index.dimensions {
+        schema.insert(
+            EMBEDDING_COLUMN.to_owned(),
+            json!({ "type": format!("[{dimensions}]f32"), "ann": true }),
+        );
     }
 
     Json::Object(schema)

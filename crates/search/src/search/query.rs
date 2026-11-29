@@ -173,13 +173,11 @@ impl<M: Searchable> Query<M> {
     /// ```no_run
     /// # use laravel::model::model;
     /// # use laravel::search::Searchable;
-    /// # #[model(searchable)]
+    /// # #[model(searchable(embedding(dimensions = 1536)))]
     /// # pub struct Post {
     /// #     pub id: i64,
     /// #     #[search]
     /// #     pub title: String,
-    /// #     #[search(embedding, dimensions = 1536)]
-    /// #     pub embedding: Option<laravel::db::Vector>,
     /// # }
     /// # impl Searchable for Post {}
     /// # async fn example() -> laravel::Result<()> {
@@ -187,9 +185,8 @@ impl<M: Searchable> Query<M> {
     /// # Ok(()) }
     /// ```
     ///
-    /// The model needs an `Option<db::Vector>` field marked
-    /// `#[search(embedding, dimensions = N)]`, and the application an embedder from
-    /// `app.search().embed_with(..)`. The results are the rows whose similarity is at least
+    /// The model needs `#[model(searchable(embedding(dimensions = N)))]` and an `embedding` vector
+    /// column, and the application an embedder from `app.search().embed_with(..)`. The results are the rows whose similarity is at least
     /// [`min_similarity`](Query::min_similarity), 0.6 by default. Similarity is the order, so a
     /// search that already has an order fails when it runs.
     pub const fn semantic(mut self) -> Self {
@@ -313,13 +310,11 @@ impl<M: Searchable> Query<M> {
     /// ```no_run
     /// # use laravel::model::model;
     /// # use laravel::search::Searchable;
-    /// # #[model(searchable)]
+    /// # #[model(searchable(embedding(dimensions = 1536)))]
     /// # pub struct Post {
     /// #     pub id: i64,
     /// #     #[search]
     /// #     pub title: String,
-    /// #     #[search(embedding, dimensions = 1536)]
-    /// #     pub embedding: Option<laravel::db::Vector>,
     /// # }
     /// # impl Searchable for Post {}
     /// # async fn example() -> laravel::Result<()> {
@@ -519,7 +514,7 @@ impl<M: Searchable> Query<M> {
         if engine.is_none() && self.mode != Mode::Text {
             // The database compares the model's own embeddings. A remote engine may embed the
             // documents itself, and fails when it doesn't...
-            if index.embedding().is_none() {
+            if index.dimensions.is_none() {
                 return Err(semantic::no_embedding_field(what, model));
             }
             engine::database::compares_vectors(&self.base, what)?;
@@ -529,7 +524,7 @@ impl<M: Searchable> Query<M> {
             Mode::Text => Ranking::Text,
             Mode::Semantic | Mode::Hybrid => {
                 // The `discard` engine finds nothing, so it doesn't embed the terms.
-                let vector = match index.embedding() {
+                let vector = match index.dimensions {
                     Some(_) if !engine::discards() => semantic::embed(&index, model, what, vec![self.terms.clone()])
                         .await?
                         .pop(),

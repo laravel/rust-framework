@@ -99,13 +99,13 @@ fn nearest(search: &Search, matches: Vec<(Json, f64)>) -> Hits {
     Hits::new(page, total)
 }
 
-/// The error of a semantic or hybrid search on `engine` of a model without an embedding field,
+/// The error of a semantic or hybrid search on `engine` of a model that declares no embeddings,
 /// when the engine doesn't embed either. `native` says how the engine would.
 fn needs_embeddings(engine: &str, index: &Index, native: &str) -> crate::Error {
     let model = index.model;
     crate::error::fail(format!(
-        "a semantic or hybrid search of `{model}` on {engine} needs embeddings; mark an `Option<db::Vector>` field \
-         of `{model}` `#[search(embedding, dimensions = N)]` and register an embedder with \
+        "a semantic or hybrid search of `{model}` on {engine} needs embeddings; declare them with \
+         `#[model(searchable(embedding(dimensions = 1536)))]` and register an embedder with \
          `app.search().embed_with(..)`, or set {native}"
     ))
 }

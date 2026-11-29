@@ -21,8 +21,7 @@ struct Import {
     /// The model's struct name, such as `Post`, or its index's name.
     #[arg(value_name = "MODEL")]
     model: String,
-    /// Remove every document from the index first, and embed every row again rather than only
-    /// the rows without an embedding.
+    /// Remove every document from the index first.
     #[arg(long)]
     fresh: bool,
 }
@@ -36,21 +35,14 @@ impl Import {
         match registration.import(self.fresh).await? {
             Imported::Nothing => console.info(no_indexes("database")),
             Imported::Discarded => console.info(no_indexes("discard")),
-            Imported::Embedded {
-                rows: count,
-                queued,
-                fresh,
-            } => console.success(format!(
-                "{count} `{model}` {}{} {}{}.",
-                rows(count),
-                if fresh { "" } else { " without an embedding" },
-                if queued { "queued for embedding" } else { "embedded" },
-                if fresh { " again" } else { "" }
-            )),
-            Imported::Indexed { rows: count, queued } => console.success(format!(
+            Imported::Rows { rows: count, queued } => console.success(format!(
                 "{count} `{model}` {} {} index `{}`.",
                 rows(count),
-                if queued { "queued for" } else { "imported into" },
+                if queued {
+                    "queued for import into"
+                } else {
+                    "imported into"
+                },
                 registration.index_of().name
             )),
         }

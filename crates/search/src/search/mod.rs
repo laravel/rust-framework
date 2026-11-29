@@ -15,10 +15,9 @@ pub use self::engine::{Drivers, Engine, EngineDefinition, Engines, Hits, Ranking
 pub use self::filter::{Filter, Operator, Sort};
 #[doc(hidden)]
 pub use self::index::{
-    __Checked, __Declared, __Document, __Embedding, __FieldType, __SearchText, __Values, __is_key, __is_text, __text,
-    __with_embedding,
+    __Checked, __Declared, __Document, __FieldType, __SearchText, __Values, __is_key, __is_text, __text,
 };
-pub use self::index::{Document, Field, Index, Kind, Text};
+pub use self::index::{Document, EMBEDDING_COLUMN, Field, Index, Kind, Text};
 pub use self::query::Query;
 #[doc(hidden)]
 pub use self::sync::__Registration;
@@ -81,8 +80,8 @@ pub trait Searchable: Model + __Declared {
             .any(|column| column == Self::META.key.name() || Self::__FIELDS.iter().any(|field| field.name == column))
     }
 
-    /// The text that a sync embeds for this row, for a model with a field marked
-    /// `#[search(embedding, dimensions = N)]`.
+    /// The text that a sync embeds for this row, for a model that declares
+    /// `#[model(searchable(embedding(dimensions = N)))]`.
     ///
     /// The default, `None`, embeds the fields that a search matches as text, joined with blank
     /// lines and skipping blank ones. Return `Some` to embed other text:
@@ -90,14 +89,12 @@ pub trait Searchable: Model + __Declared {
     /// ```no_run
     /// # use laravel::model::model;
     /// # use laravel::search::Searchable;
-    /// # #[model(searchable)]
+    /// # #[model(searchable(embedding(dimensions = 1536)))]
     /// # pub struct Recipe {
     /// #     pub id: i64,
     /// #     #[search]
     /// #     pub title: String,
     /// #     pub ingredients: String,
-    /// #     #[search(embedding, dimensions = 1536)]
-    /// #     pub embedding: Option<laravel::db::Vector>,
     /// # }
     /// impl Searchable for Recipe {
     ///     fn embedding_input(&self) -> Option<String> {
@@ -110,7 +107,7 @@ pub trait Searchable: Model + __Declared {
     /// tell which columns your text reads, so a row whose `embedding_input` returns `Some` syncs on
     /// every update.
     ///
-    /// Laravel calls it only for a model with an embedding field. A model without one ignores it,
+    /// Laravel calls it only for a model that declares embeddings. A model without them ignores it,
     /// including when a search engine embeds its documents with its own model.
     #[must_use]
     fn embedding_input(&self) -> Option<String> {

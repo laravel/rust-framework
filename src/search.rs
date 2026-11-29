@@ -39,7 +39,6 @@
 //! | `#[search(weight = 3)]` | Text whose matches rank higher than other text's |
 //! | `#[search(filter)]` | A value that a search may filter on |
 //! | `#[search(sort)]` | A value that a search may order by |
-//! | `#[search(embedding, dimensions = 1536)]` | The row's embedding, an `Option<db::Vector>` that semantic and hybrid searches compare |
 //!
 //! `SEARCH_ENGINE` chooses the engine, and `database`, the default, searches the model's table.
 //! Laravel syncs a searchable model's index after each `create!`, `update!`, `delete`, and
@@ -134,38 +133,11 @@
 //! # impl Searchable for Post {}
 //! ```
 //!
-//! An embedding mark needs the vector's dimensions, stands alone, and goes on an
-//! `Option<db::Vector>`:
+//! A model declares its embeddings in `#[model(..)]` and keeps them in the table's `embedding`
+//! column, which it doesn't map, so an `embedding` mark is a compile error, and so is
+//! `embedding` without its dimensions:
 //!
 //! ```compile_fail
-//! # use laravel::model::model;
-//! # use laravel::search::Searchable;
-//! #[model(searchable)]
-//! pub struct Post {
-//!     pub id: i64,
-//!     #[search]
-//!     pub title: String,
-//!     #[search(embedding)]
-//!     pub embedding: Option<laravel::db::Vector>,
-//! }
-//! # impl Searchable for Post {}
-//! ```
-//!
-//! ```compile_fail
-//! # use laravel::model::model;
-//! # use laravel::search::Searchable;
-//! #[model(searchable)]
-//! pub struct Post {
-//!     pub id: i64,
-//!     #[search]
-//!     pub title: String,
-//!     #[search(embedding, dimensions = 3, filter)]
-//!     pub embedding: Option<laravel::db::Vector>,
-//! }
-//! # impl Searchable for Post {}
-//! ```
-//!
-//! ```compile_fail,E0277
 //! # use laravel::model::model;
 //! # use laravel::search::Searchable;
 //! #[model(searchable)]
@@ -174,7 +146,19 @@
 //!     #[search]
 //!     pub title: String,
 //!     #[search(embedding, dimensions = 3)]
-//!     pub embedding: laravel::db::Vector,
+//!     pub embedding: Option<laravel::db::Vector>,
+//! }
+//! # impl Searchable for Post {}
+//! ```
+//!
+//! ```compile_fail
+//! # use laravel::model::model;
+//! # use laravel::search::Searchable;
+//! #[model(searchable(embedding))]
+//! pub struct Post {
+//!     pub id: i64,
+//!     #[search]
+//!     pub title: String,
 //! }
 //! # impl Searchable for Post {}
 //! ```
@@ -187,13 +171,12 @@ use crate::foundation::ServiceProvider;
 pub use laravel_rust_model_macros::Document;
 #[doc(hidden)]
 pub use laravel_search::search::{
-    __Checked, __Declared, __Document, __Embedding, __FieldType, __Registration, __SearchText, __Values, __is_key,
-    __is_text, __text, __with_embedding,
+    __Checked, __Declared, __Document, __FieldType, __Registration, __SearchText, __Values, __is_key, __is_text, __text,
 };
 #[doc(inline)]
 pub use laravel_search::search::{
-    Document, Drivers, Engine, EngineDefinition, Field, Filter, Hits, Index, IntoSync, Kind, Operator, Query, Ranking,
-    Search, Searchable, Sort, SyncedIndex, Text, sync, without_syncing,
+    Document, Drivers, EMBEDDING_COLUMN, Engine, EngineDefinition, Field, Filter, Hits, Index, IntoSync, Kind,
+    Operator, Query, Ranking, Search, Searchable, Sort, SyncedIndex, Text, sync, without_syncing,
 };
 
 pub(crate) struct SearchServiceProvider;

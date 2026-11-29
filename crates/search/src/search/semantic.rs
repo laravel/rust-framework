@@ -67,12 +67,12 @@ pub(crate) fn no_embedder(what: &str, model: &str) -> crate::Error {
 }
 
 /// The embeddings of `texts` from the application's embedder, at most [`BATCH`] at a time, after
-/// checking that there's one for each text with the dimensions of `index`'s embedding field.
+/// checking that there's one for each text with the dimensions that `index`'s model declares.
 pub(crate) async fn embed(index: &Index, model: &str, what: &str, texts: Vec<String>) -> Result<Vec<Vector>> {
     let Some(embedder) = Embedder::current() else {
         return Err(no_embedder(what, model));
     };
-    let Some((field, dimensions)) = index.embedding() else {
+    let Some(dimensions) = index.dimensions else {
         return Err(no_embedding_field(what, model));
     };
     let mut all = Vec::with_capacity(texts.len());
@@ -90,10 +90,9 @@ pub(crate) async fn embed(index: &Index, model: &str, what: &str, texts: Vec<Str
         }
         if let Some(vector) = vectors.iter().find(|vector| vector.len() != dimensions as usize) {
             return Err(crate::error::fail(format!(
-                "the embedder returned an embedding of {} dimensions for `{model}`, whose `{}` field is marked \
-                 `dimensions = {dimensions}`; mark the dimensions your embedding model returns",
-                vector.len(),
-                field.name
+                "the embedder returned an embedding of {} dimensions for `{model}`, which declares \
+                 `embedding(dimensions = {dimensions})`; declare the dimensions your embedding model returns",
+                vector.len()
             )));
         }
         all.extend(vectors);
@@ -103,14 +102,13 @@ pub(crate) async fn embed(index: &Index, model: &str, what: &str, texts: Vec<Str
 }
 
 /// The error of a search of `model`, as `what` describes, that compares embeddings when the model
-/// has no embedding field.
+/// doesn't declare an embedding.
 pub(crate) fn no_embedding_field(what: &str, model: &str) -> crate::Error {
     crate::error::fail(format!(
-        "a {what} of `{model}` compares embeddings, but `{model}` has no embedding field; mark an \
-         `Option<db::Vector>` field `#[search(embedding, dimensions = N)]`, such as `#[search(embedding, \
-         dimensions = 1536)] pub embedding: Option<db::Vector>`, and register an embedder with \
-         `app.search().embed_with(..)`, or search with Meilisearch, Typesense, or Turbopuffer and set its \
-         embedding variable, so the engine embeds the documents itself"
+        "a {what} of `{model}` compares embeddings, but `{model}` declares none; declare them with \
+         `#[model(searchable(embedding(dimensions = 1536)))]`, add an `embedding` vector column to its table, and \
+         register an embedder with `app.search().embed_with(..)`, or search with Meilisearch, Typesense, or \
+         Turbopuffer and set its embedding variable, so the engine embeds the documents itself"
     ))
 }
 

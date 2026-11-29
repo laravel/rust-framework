@@ -136,15 +136,13 @@ async fn tickets_filter_on_their_keys() -> laravel::Result<()> {
     Ok(())
 }
 
-/// A model with both a search document and an embedding: the document holds the author's name,
-/// and the model holds the embedding of the document's text.
-#[model(searchable(document = DishDocument))]
+/// A model with both a search document and embeddings: the document holds the author's name,
+/// and the table's `embedding` column holds the embedding of the document's text.
+#[model(searchable(document = DishDocument, embedding(dimensions = 4)))]
 pub struct Dish {
     pub id: i64,
     pub author_id: i64,
     pub title: String,
-    #[search(embedding, dimensions = 4)]
-    pub embedding: Option<db::Vector>,
     #[belongs_to]
     pub author: BelongsTo<Author>,
 }
@@ -1142,8 +1140,7 @@ mod meaning {
                 title: " ",
                 body: "",
                 category: "dinner",
-                views: 0,
-                embedding: None
+                views: 0
             })
             .await?,
         );
@@ -1166,14 +1163,12 @@ mod meaning {
         .await?;
         let lunch = create!(Dish {
             author_id: grannies.id,
-            title: "Sunday lunch",
-            embedding: None
+            title: "Sunday lunch"
         })
         .await?;
         let baking = create!(Dish {
             author_id: bakery.id,
-            title: "Sunday baking",
-            embedding: None
+            title: "Sunday baking"
         })
         .await?;
 
@@ -1192,7 +1187,10 @@ mod meaning {
         let app = app("search_document_meaning", EngineConfig::Database).await;
         app.scope(async || {
             let dishes = seed_dishes().await?;
-            let stored = Dish::find(dishes[0].id).await?.expect("the lunch").embedding;
+            let stored: Option<db::Vector> = db::table("dishes")
+                .filter(db::col("id").eq(dishes[0].id))
+                .value("embedding")
+                .await?;
             assert_eq!(stored, Some(vec![1.0, 0.0, 0.0, 1.0].into()));
             assert_eq!(
                 dish_titles(Dish::search("pasta grannies").semantic()).await?,
@@ -1344,7 +1342,7 @@ mod meaning {
                 (json!([{ "id": 3 }]), json!({ "id": 2, "_rankingScore": 0.9 }))
             );
 
-            // Articles have no embedding field, so Meilisearch embeds the terms with its own embedder.
+            // Articles declare no embeddings, so Meilisearch embeds the terms with its own embedder.
             let found = Article::search("rust").semantic().min_similarity(0.5).limit(10).get().await?;
             assert_eq!(titles(&found), ["Go concurrency", "Rust for web developers"]);
             assert_eq!(
@@ -1427,7 +1425,7 @@ mod meaning {
                 .prevent_stray_requests();
 
             seed_memos().await?;
-            // Typesense rejects a `null` vector, so the memo without text has no embedding field.
+            // Typesense rejects a `null` vector, so the memo without text has no `embedding` field.
             let lines: Vec<Value> = sent_to(&http, "POST /collections/memos/documents/import")
                 .iter()
                 .map(|request| serde_json::from_slice(request.body().strip_suffix(b"\n").unwrap()).unwrap())
@@ -1452,7 +1450,7 @@ mod meaning {
                 .keys()
                 .await?;
             assert_eq!(fused, [3, 1]);
-            // Articles have no embedding field, so Typesense embeds them and the terms with
+            // Articles declare no embeddings, so Typesense embeds them and the terms with
             // `TYPESENSE_EMBEDDING_MODEL`.
             let found = Article::search("rust").semantic().limit(10).get().await?;
             assert_eq!(titles(&found), ["Go concurrency", "Rust for web developers"]);
@@ -1571,7 +1569,7 @@ mod meaning {
                     { "name": "title", "type": "string", "facet": false, "optional": false, "sort": false },
                     { "name": "body", "type": "string", "facet": false, "optional": false, "sort": false },
                     { "name": "category", "type": "string", "facet": true, "optional": false, "sort": true },
-                    { "name": "embedding", "type": "float[]", "facet": false, "optional": true, "sort": false, "num_dim": 4 },
+                    { "name": "embedding", "type": "float[]", "num_dim": 4, "optional": true },
                 ])
             );
             assert_eq!(
@@ -1721,7 +1719,7 @@ mod meaning {
                 ]
             );
 
-            // Articles have no embedding field, so Turbopuffer embeds their text fields, joined, and
+            // Articles declare no embeddings, so Turbopuffer embeds their text fields, joined, and
             // the terms with `TURBOPUFFER_EMBEDDING_MODEL`.
             create!(Article {
                 title: "Turbopuffer notes",
@@ -2528,8 +2526,7 @@ mod live {
                 title: "Spaghetti dessert again",
                 body: "Pasta with chocolate.",
                 category: "dessert",
-                views: 0,
-                embedding: None
+                views: 0
             })
             .await?;
             eventually(
