@@ -6,6 +6,7 @@ use jiff::Timestamp;
 use super::{Driver, JobId, LEASE, QueueSizes, Reservation, ReservedJob};
 use crate::clock::system_timestamp;
 use crate::config::queue::{DatabaseFailedJobs, DatabaseQueue};
+use crate::container::{Container, ContainerInternals as _};
 use crate::db::{AnyConnection, Builder, Condition, DatabaseManager, Expr, Values, col, values};
 use crate::error::Result;
 
@@ -335,12 +336,14 @@ fn failed_job((id, connection, queue, payload, error, failed_at): FailedRow) -> 
     })
 }
 
-fn connection(database: &DatabaseManager, name: Option<&str>) -> Result<AnyConnection> {
-    name.map_or_else(|| database.default_connection(), |name| database.connection(name))
+pub(crate) fn manager(services: &Container) -> Result<Arc<DatabaseManager>> {
+    services
+        .built::<DatabaseManager>()
+        .ok_or_else(|| crate::error::fail("the database queue needs the database manager"))
 }
 
-pub(super) fn is_valid_table(table: &str) -> bool {
-    crate::db::identifier::is_identifier_path(table)
+pub(crate) fn connection(database: &DatabaseManager, name: Option<&str>) -> Result<AnyConnection> {
+    name.map_or_else(|| database.default_connection(), |name| database.connection(name))
 }
 
 fn count(value: i64) -> u32 {

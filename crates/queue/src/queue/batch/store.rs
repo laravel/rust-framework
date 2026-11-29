@@ -5,7 +5,7 @@ use super::{Batch, BatchId, BatchSpec, Created, Ended, Options, Reached};
 use crate::Result;
 use crate::clock::system_timestamp;
 use crate::db::{AnyConnection, Builder, Values, col, values};
-use crate::queue::{JobId, QueueManager};
+use crate::queue::{JobId, QueueManager, database};
 
 /// How many jobs' rows one statement inserts or updates, within every database's limit on
 /// placeholders.
@@ -36,14 +36,11 @@ type BatchRow = (
 
 impl Store {
     pub(crate) fn open(manager: &QueueManager) -> Result<Self> {
-        let database = manager.database()?;
+        let database = database::manager(&manager.services)?;
         let config = &manager.config.batches;
 
         Ok(Self {
-            connection: match &config.connection {
-                Some(name) => database.connection(name)?,
-                None => database.default_connection()?,
-            },
+            connection: database::connection(&database, config.connection.as_deref())?,
             table: config.table.clone(),
             jobs_table: config.jobs_table.clone(),
         })
