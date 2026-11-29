@@ -177,14 +177,7 @@ impl<'a> Schema<'a> {
     /// Returns an error when the query fails.
     #[track_caller]
     pub fn has_column(self, table: impl Into<String>, column: impl Into<String>) -> BoxFuture<'a, Result<bool>> {
-        let columns = self.columns(table);
-        let column = column.into();
-        Box::pin(async move {
-            Ok(columns
-                .await?
-                .iter()
-                .any(|other| other.name.eq_ignore_ascii_case(&column)))
-        })
+        self.has_columns(table, column.into())
     }
 
     /// Return whether a table has an index or a primary key that matches `index`. A name matches
