@@ -233,6 +233,8 @@ Each field mark controls how the index treats that field:
 | `#[search(filter)]` | A value that a search may filter on. |
 | `#[search(sort)]` | A value that a search may order by. |
 
+The table describes the `database` engine. Meilisearch and Typesense match words and the starts of words, with typo tolerance, rather than any part of a field, so `onara` doesn't find "Editorial Carbonara" there. A `prefix` field on those engines also matches the start of a later word in it, so `otw` finds "Taylor Otwell". Turbopuffer matches whole words, and the last word of the terms as the start of a longer word. Turbopuffer can't order a search that has terms, so `order_by`, `latest`, and `oldest` fail there. Order an empty search instead.
+
 On the `database` engine, a `full_text` field requires a full-text index on PostgreSQL, MySQL, and MariaDB. Create it in the table's migration with [`table.full_text`](schema.md#creating-indexes):
 
 ```rust
@@ -257,7 +259,7 @@ tx.schema()
     .await?;
 ```
 
-Text marks apply to `String` fields. Putting `#[search]` on another type, such as a `bool`, produces a compile error suggesting `filter` or `sort` instead. The model's primary key is always stored in the index, and a search may filter on it or order by it without a mark. Marking the key `#[search]`, `prefix`, or `full_text` is a compile error, because a search doesn't match keys as text. When a query may be an ID, look the row up by its key in your handler instead.
+Text marks apply to `String` fields. Putting `#[search]` on another type, such as a `bool`, produces a compile error suggesting `filter` or `sort` instead. The model's primary key is always stored in the index, and a search may filter on it or order by it without a mark. Typesense stores the key as text, so a search there can't order by the key or filter it with `lt`, `le`, `gt`, or `ge`, only with `eq`, `ne`, `is_in`, and `is_not_in`. Marking the key `#[search]`, `prefix`, or `full_text` is a compile error, because a search doesn't match keys as text. When a query may be an ID, look the row up by its key in your handler instead.
 
 <a name="naming-the-index"></a>
 ### Naming the index
@@ -534,7 +536,7 @@ let posts = Post::search(terms)
     .await?;
 ```
 
-When you need more of the engine's response than the loaded models, such as Meilisearch's highlighted snippets, call `raw` instead of `get`. It returns the engine's full JSON response as a `serde_json::Value`:
+When you need more of the engine's response than the loaded models, such as Meilisearch's highlighted snippets, call `raw` instead of `get`. It returns the engine's full JSON response as a `serde_json::Value`. On Typesense, Laravel asks for only each document's `id`, so pass an `include_fields` option, such as `json!({ "include_fields": "title,body" })`, to see more of each document in `raw`:
 
 ```rust
 use serde_json::json;
@@ -547,14 +549,21 @@ let response = Post::search(terms)
 
 An option with the same name as a parameter Laravel sets replaces Laravel's value, so an engine's filter option, such as Meilisearch's `filter`, replaces the search's own filters, and a paging option, such as `limit`, replaces the page that Laravel asks for.
 
-A filter option is also how you combine conditions with OR. In this example on Meilisearch, a reader sees published posts and their own drafts. The option replaces the filter Laravel builds, so it holds every condition the search needs:
+A filter option is also how you combine conditions with OR. Because the option replaces every filter Laravel builds, including a tenant filter such as `team_id`, it must hold each condition the search needs. In this example on Meilisearch, a reader sees their team's posts that are shared or that they wrote, with `shared` and `user_id` marked `filter`, as `team_id` is:
 
 ```rust
+let filter = format!(
+    "team_id = {} AND (shared = true OR user_id = {})",
+    user.team_id, user.id
+);
+
 let posts = Post::search(terms)
-    .options(json!({ "filter": format!("published = true OR user_id = {}", user.id) }))
+    .options(json!({ "filter": filter }))
     .get()
     .await?;
 ```
+
+On Typesense, the option is `filter_by`, which writes OR as `||`. On Turbopuffer, the option is `filters`, which takes an `["Or", [...]]` condition, as [Turbopuffer's filtering docs](https://turbopuffer.com/docs/query#filtering) describe.
 
 The `database` engine sends no HTTP request, so it ignores `options` and fails if you call `raw`. A filter passed in `options` doesn't narrow a search there either, so a test on the `database` engine finds the posts the option would leave out.
 
@@ -748,7 +757,7 @@ On **Typesense**, set `TYPESENSE_EMBEDDING_MODEL` to a model Typesense supports,
 TYPESENSE_EMBEDDING_MODEL=ts/all-MiniLM-L12-v2
 ```
 
-On **Turbopuffer**, set `TURBOPUFFER_EMBEDDING_MODEL` to one of [Turbopuffer's embedding models](https://turbopuffer.com/docs/embedding) available in your region. Laravel writes each post's text fields, joined with blank lines, to an `embedding_input` attribute that Turbopuffer embeds. Because Turbopuffer bills per embedded token, run `laravel search:import` once to embed existing rows rather than on every deploy:
+On **Turbopuffer**, set `TURBOPUFFER_EMBEDDING_MODEL` to one of [Turbopuffer's embedding models](https://turbopuffer.com/docs/embedding) available in your region. Laravel writes each post's text fields, joined with blank lines, to an `embedding_input` attribute that Turbopuffer embeds. Because Turbopuffer bills per embedded token, run `laravel search:import` once to embed existing rows rather than on every deploy. If the namespace already holds documents from before you set `TURBOPUFFER_EMBEDDING_MODEL`, Turbopuffer refuses the next writes, so rebuild the namespace with `search:delete-index`, `search:index`, and `search:import`:
 
 ```ini
 TURBOPUFFER_EMBEDDING_MODEL=nvidia/nemotron-3-embed-8b
@@ -1055,7 +1064,7 @@ A model that [declares its embeddings](#embedding-your-models) calls your embedd
 ])
 ```
 
-The behavior of a dedicated search service, such as Typesense's typo tolerance, only shows up against the real service. Keep those tests in a small group in their own file, such as `tests/search_engines.rs`, and mark each one `#[ignore]`. Only `#[ignore]` keeps them out of a plain `cargo test`, because Cargo runs every file in `tests/`. Each test overrides the `database` engine that `src/testing.rs` pins by passing `SEARCH_ENGINE` to `with_envs`, which replaces a variable of the same name. Give these tests their own `SEARCH_PREFIX` that includes your application's name, such as `test_blog_`, so flushing the index never touches your development index or another application's indexes on a shared account. For example, this test runs against a local Typesense server, which needs no account:
+The behavior of a dedicated search service, such as Typesense's typo tolerance, only shows up against the real service. Keep those tests in a small group in their own file, such as `tests/search_engines.rs`, and mark each one `#[ignore]`. Only `#[ignore]` keeps them out of a plain `cargo test`, because Cargo runs every file in `tests/`. Each test overrides the `database` engine that `src/testing.rs` pins by passing `SEARCH_ENGINE` to `with_envs`, which replaces a variable of the same name. Give these tests their own `SEARCH_PREFIX` that includes your application's name, such as `test_blog_`, so deleting the index never touches your development index or another application's indexes on a shared account. For example, this test runs against a local Typesense server, which needs no account:
 
 ```rust
 // tests/search_engines.rs
@@ -1074,11 +1083,13 @@ fn app_on_typesense() -> Application {
 #[laravel::test(app = app_on_typesense)]
 #[ignore = "needs Typesense"]
 async fn typesense_tolerates_typos(app: Application) -> laravel::Result<()> {
-    app.command("search:flush Post").await.assert_successful();
     app.command("search:index Post").await.assert_successful();
     let post = create!(Post { title: "Carbonara at home" }).await?;
 
-    assert_eq!(Post::search("carbonra").keys().await?, [post.id]);
+    let found = Post::search("carbonra").keys().await;
+    app.command("search:delete-index Post").await.assert_successful();
+
+    assert_eq!(found?, [post.id]);
 
     Ok(())
 }
