@@ -736,10 +736,9 @@ where
         info.elapsed = started.elapsed().into();
         drop(session);
 
-        let result = match result {
+        let result = match (result, pooled) {
             // Fresh connections let the next query reach the new primary after a failover, even without a replay...
-            Err(error) if pooled.is_some() && super::is_lost_connection(&error) => {
-                let connection = pooled.expect("only pooled queries enter this branch");
+            (Err(error), Some(connection)) if super::is_lost_connection(&error) => {
                 connection.disconnect();
                 let Some(retry_arguments) = retry_arguments else {
                     return Err(error);
@@ -754,7 +753,7 @@ where
                 info.elapsed += started.elapsed();
                 result
             }
-            result => result,
+            (result, _) => result,
         };
 
         let value = result?;
@@ -1218,77 +1217,36 @@ fn parse_cte(scanner: &mut SqlScanner<'_>) -> Option<(String, Option<String>)> {
 fn parse_table_for_op(op: &str, scanner: &mut SqlScanner<'_>) -> Option<String> {
     match op {
         "SELECT" | "DELETE" => scanner.find_table_after_from(),
-        "INSERT" | "REPLACE" => loop {
+        "INSERT" | "REPLACE" => {
             let token = scanner.next();
-            if matches!(token, SqlToken::Eof | SqlToken::Semicolon) {
-                return None;
-            }
+            let mut token = scanner.skip_keywords(token, &["IGNORE", "LOW_PRIORITY", "DELAYED", "HIGH_PRIORITY"]);
             if token.is_keyword("INTO") {
-                let next = scanner.next();
-                return scanner.read_table(next);
+                token = scanner.next();
             }
-            if token.is_keyword("OR") {
-                let _ = scanner.next();
-                continue;
-            }
-            if token.is_keyword("IGNORE")
-                || token.is_keyword("LOW_PRIORITY")
-                || token.is_keyword("DELAYED")
-                || token.is_keyword("HIGH_PRIORITY")
-            {
-                continue;
-            }
-            return scanner.read_table(token);
-        },
-        "UPDATE" => loop {
+            scanner.read_table(token)
+        }
+        "UPDATE" => {
             let token = scanner.next();
-            if matches!(token, SqlToken::Eof | SqlToken::Semicolon) {
-                return None;
-            }
-            if token.is_keyword("OR") {
-                let _ = scanner.next();
-                continue;
-            }
-            if token.is_keyword("LOW_PRIORITY") || token.is_keyword("IGNORE") || token.is_keyword("ONLY") {
-                continue;
-            }
-            return scanner.read_table(token);
-        },
+            let token = scanner.skip_keywords(token, &["LOW_PRIORITY", "IGNORE", "ONLY"]);
+            scanner.read_table(token)
+        }
         "MERGE" => {
-            let mut token = scanner.next();
-            if token.is_keyword("INTO") {
-                token = scanner.next();
-            }
-            if token.is_keyword("ONLY") {
-                token = scanner.next();
-            }
+            let token = scanner.next();
+            let token = scanner.skip_keywords(token, &["INTO", "ONLY"]);
             scanner.read_table(token)
         }
         "TRUNCATE" => {
-            let mut token = scanner.next();
-            if token.is_keyword("TABLE") {
-                token = scanner.next();
-            }
-            if token.is_keyword("ONLY") {
-                token = scanner.next();
-            }
+            let token = scanner.next();
+            let token = scanner.skip_keywords(token, &["TABLE", "ONLY"]);
             scanner.read_table(token)
         }
         "CREATE" | "ALTER" | "DROP" => {
-            let mut token = scanner.next();
-            while op == "CREATE"
-                && (token.is_keyword("TEMP")
-                    || token.is_keyword("TEMPORARY")
-                    || token.is_keyword("UNLOGGED")
-                    || token.is_keyword("GLOBAL")
-                    || token.is_keyword("LOCAL"))
-            {
-                token = scanner.next();
-            }
+            let token = scanner.next();
+            let token = scanner.skip_keywords(token, &["TEMP", "TEMPORARY", "UNLOGGED", "GLOBAL", "LOCAL"]);
             if !token.is_keyword("TABLE") {
                 return None;
             }
-            token = scanner.next();
+            let mut token = scanner.next();
             if token.is_keyword("IF") {
                 token = scanner.next();
                 if token.is_keyword("NOT") {
@@ -1299,9 +1257,7 @@ fn parse_table_for_op(op: &str, scanner: &mut SqlScanner<'_>) -> Option<String> 
                 }
                 token = scanner.next();
             }
-            if token.is_keyword("ONLY") {
-                token = scanner.next();
-            }
+            let token = scanner.skip_keywords(token, &["ONLY"]);
             scanner.read_table(token)
         }
         _ => None,
@@ -1403,6 +1359,19 @@ impl<'a> SqlScanner<'a> {
                     return Some(name);
                 }
             }
+        }
+    }
+
+    /// The first token from `token` on that isn't one of `keywords` or part of SQLite's
+    /// `OR <conflict>` clause.
+    fn skip_keywords(&mut self, mut token: SqlToken<'a>, keywords: &[&str]) -> SqlToken<'a> {
+        loop {
+            if token.is_keyword("OR") {
+                self.next();
+            } else if !keywords.iter().any(|keyword| token.is_keyword(keyword)) {
+                return token;
+            }
+            token = self.next();
         }
     }
 

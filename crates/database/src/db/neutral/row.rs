@@ -45,7 +45,7 @@ use super::value::Value;
 /// Every [`Decode`] type maps from a row with exactly one column, so `select_as::<i64>()`
 /// reads one value from each row. Use `Option<T>` when the column can be SQL NULL.
 ///
-/// A tuple of 1 to 12 [`Decode`] types maps from a row with one column per element, by position.
+/// A tuple of 1 to 16 [`Decode`] types maps from a row with one column per element, by position.
 /// A row with a different number of columns fails.
 ///
 /// ```no_run
@@ -250,48 +250,39 @@ impl AnyRow {
         }
         let kind = dispatch!(self, AnyRow, row => row.try_get_raw(index)?.type_info().name().to_owned());
 
-        Ok(match (self, kind.as_str()) {
+        Ok(match self {
             #[cfg(feature = "database-postgres")]
-            (Self::Postgres(_), "BOOL") => self.try_get::<bool>(index)?.into(),
-            #[cfg(feature = "database-postgres")]
-            (Self::Postgres(_), "INT2" | "INT4" | "INT8") => self.try_get::<i64>(index)?.into(),
-            #[cfg(feature = "database-postgres")]
-            (Self::Postgres(_), "FLOAT4" | "FLOAT8") => self.try_get::<f64>(index)?.into(),
-            #[cfg(feature = "database-postgres")]
-            (Self::Postgres(_), "NUMERIC") => self.try_get::<Decimal>(index)?.into(),
-            #[cfg(feature = "database-postgres")]
-            (Self::Postgres(_), "TIMESTAMPTZ") => self.try_get::<Timestamp>(index)?.into(),
-            #[cfg(feature = "database-postgres")]
-            (Self::Postgres(_), "TIMESTAMP") => self.try_get::<DateTime>(index)?.into(),
-            #[cfg(feature = "database-postgres")]
-            (Self::Postgres(_), "DATE") => self.try_get::<Date>(index)?.into(),
-            #[cfg(feature = "database-postgres")]
-            (Self::Postgres(_), "TIME") => self.try_get::<Time>(index)?.into(),
-            #[cfg(feature = "database-postgres")]
-            (Self::Postgres(_), "UUID") => self.try_get::<Uuid>(index)?.into(),
+            Self::Postgres(_) => match kind.as_str() {
+                "BOOL" => self.try_get::<bool>(index)?.into(),
+                "INT2" | "INT4" | "INT8" => self.try_get::<i64>(index)?.into(),
+                "FLOAT4" | "FLOAT8" => self.try_get::<f64>(index)?.into(),
+                "NUMERIC" => self.try_get::<Decimal>(index)?.into(),
+                "TIMESTAMPTZ" => self.try_get::<Timestamp>(index)?.into(),
+                "TIMESTAMP" => self.try_get::<DateTime>(index)?.into(),
+                "DATE" => self.try_get::<Date>(index)?.into(),
+                "TIME" => self.try_get::<Time>(index)?.into(),
+                "UUID" => self.try_get::<Uuid>(index)?.into(),
+                _ => self.try_get::<String>(index)?.into(),
+            },
             #[cfg(feature = "database-mysql")]
-            (Self::MySql(_), kind) if kind.contains("UNSIGNED") => self.try_get::<u64>(index)?.into(),
-            #[cfg(feature = "database-mysql")]
-            (Self::MySql(_), "BOOLEAN") => self.try_get::<bool>(index)?.into(),
-            #[cfg(feature = "database-mysql")]
-            (Self::MySql(_), kind) if kind.ends_with("INT") || kind == "YEAR" => self.try_get::<i64>(index)?.into(),
-            #[cfg(feature = "database-mysql")]
-            (Self::MySql(_), "FLOAT" | "DOUBLE") => self.try_get::<f64>(index)?.into(),
-            #[cfg(feature = "database-mysql")]
-            (Self::MySql(_), "DECIMAL") => self.try_get::<Decimal>(index)?.into(),
-            #[cfg(feature = "database-mysql")]
-            (Self::MySql(_), "TIMESTAMP") => self.try_get::<Timestamp>(index)?.into(),
-            #[cfg(feature = "database-mysql")]
-            (Self::MySql(_), "DATETIME") => self.try_get::<DateTime>(index)?.into(),
-            #[cfg(feature = "database-mysql")]
-            (Self::MySql(_), "DATE") => self.try_get::<Date>(index)?.into(),
-            #[cfg(feature = "database-mysql")]
-            (Self::MySql(_), "TIME") => self.try_get::<Time>(index)?.into(),
+            Self::MySql(_) => match kind.as_str() {
+                kind if kind.contains("UNSIGNED") => self.try_get::<u64>(index)?.into(),
+                "BOOLEAN" => self.try_get::<bool>(index)?.into(),
+                kind if kind.ends_with("INT") || kind == "YEAR" => self.try_get::<i64>(index)?.into(),
+                "FLOAT" | "DOUBLE" => self.try_get::<f64>(index)?.into(),
+                "DECIMAL" => self.try_get::<Decimal>(index)?.into(),
+                "TIMESTAMP" => self.try_get::<Timestamp>(index)?.into(),
+                "DATETIME" => self.try_get::<DateTime>(index)?.into(),
+                "DATE" => self.try_get::<Date>(index)?.into(),
+                "TIME" => self.try_get::<Time>(index)?.into(),
+                _ => self.try_get::<String>(index)?.into(),
+            },
             #[cfg(feature = "database-sqlite")]
-            (Self::Sqlite(_), "INTEGER") => self.try_get::<i64>(index)?.into(),
-            #[cfg(feature = "database-sqlite")]
-            (Self::Sqlite(_), "REAL") => self.try_get::<f64>(index)?.into(),
-            _ => self.try_get::<String>(index)?.into(),
+            Self::Sqlite(_) => match kind.as_str() {
+                "INTEGER" => self.try_get::<i64>(index)?.into(),
+                "REAL" => self.try_get::<f64>(index)?.into(),
+                _ => self.try_get::<String>(index)?.into(),
+            },
         })
     }
 }

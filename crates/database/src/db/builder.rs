@@ -18,13 +18,11 @@ pub use self::compile::Sql;
 pub(crate) use self::compile::{Fragment, Parameters, render, search_language, sql_name};
 pub use self::execute::{IntoRows, IntoUpdates, MultipleRecordsFound, RecordNotFound};
 pub use self::expr::{
-    Condition, Direction, Expr, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoSelections, Order,
-    OrderColumn, Raw, Search, Selection, Source, Values, Vector, all, any, col, excluded, exists, expr, random, search,
-    vector,
+    Condition, Direction, Expr, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoSelections,
+    Operator, Order, OrderColumn, Raw, Search, Selection, Source, Values, Vector, all, any, col, excluded, exists,
+    expr, random, search, vector,
 };
-pub use self::internals::{
-    BuilderInternals, ColumnTest, ConditionInternals, ExprInternals, Operator, OrderInternals, Test,
-};
+pub use self::internals::{BuilderInternals, ColumnTest, ConditionInternals, ExprInternals, OrderInternals, Test};
 pub(crate) use self::model::{Creates, Entries, Loader, Timestamps};
 
 pub(crate) use self::expr::{ColumnName, ExprKind, Requalify, SourceKind, row_number};

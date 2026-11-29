@@ -617,13 +617,20 @@ impl Aggregate {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Comparison {
+/// The operator of a comparison, such as `col("votes").gt(100)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operator {
+    /// `=`
     Eq,
+    /// `<>`
     Ne,
+    /// `<`
     Lt,
+    /// `<=`
     Le,
+    /// `>`
     Gt,
+    /// `>=`
     Ge,
 }
 
@@ -661,43 +668,43 @@ impl Expr {
     /// Compare with `=`, which holds when this expression equals `other`. Comparing with a NULL
     /// value, such as `None::<i64>`, matches the rows where this expression is NULL.
     pub fn eq(self, other: impl IntoExpr) -> Condition {
-        self.compare(Comparison::Eq, other)
+        self.compare(Operator::Eq, other)
     }
 
     /// Compare with `<>`, which holds when this expression doesn't equal `other`. Comparing with a
     /// NULL value, such as `None::<i64>`, matches the rows where this expression isn't NULL.
     pub fn ne(self, other: impl IntoExpr) -> Condition {
-        self.compare(Comparison::Ne, other)
+        self.compare(Operator::Ne, other)
     }
 
     /// Compare with `<`, which holds when this expression is less than `other`.
     pub fn lt(self, other: impl IntoExpr) -> Condition {
-        self.compare(Comparison::Lt, other)
+        self.compare(Operator::Lt, other)
     }
 
     /// Compare with `<=`, which holds when this expression is less than or equal to `other`.
     pub fn le(self, other: impl IntoExpr) -> Condition {
-        self.compare(Comparison::Le, other)
+        self.compare(Operator::Le, other)
     }
 
     /// Compare with `>`, which holds when this expression is greater than `other`.
     pub fn gt(self, other: impl IntoExpr) -> Condition {
-        self.compare(Comparison::Gt, other)
+        self.compare(Operator::Gt, other)
     }
 
     /// Compare with `>=`, which holds when this expression is greater than or equal to `other`.
     pub fn ge(self, other: impl IntoExpr) -> Condition {
-        self.compare(Comparison::Ge, other)
+        self.compare(Operator::Ge, other)
     }
 
-    fn compare(self, comparison: Comparison, other: impl IntoExpr) -> Condition {
+    fn compare(self, operator: Operator, other: impl IntoExpr) -> Condition {
         let other = other.into_expr();
         let is_null =
             matches!(&other.0, ExprKind::Null) || matches!(&other.0, ExprKind::Value(value) if value.is_null());
-        match comparison {
-            Comparison::Eq if is_null => self.is_null(),
-            Comparison::Ne if is_null => !self.is_null(),
-            comparison => Condition(ConditionKind::Compare(self, comparison, other)),
+        match operator {
+            Operator::Eq if is_null => self.is_null(),
+            Operator::Ne if is_null => !self.is_null(),
+            operator => Condition(ConditionKind::Compare(self, operator, other)),
         }
     }
 
@@ -1142,7 +1149,7 @@ pub(crate) enum ConditionKind {
     /// Empty means false.
     Any(Vec<Condition>),
     Not(Box<Condition>),
-    Compare(Expr, Comparison, Expr),
+    Compare(Expr, Operator, Expr),
     In(Expr, List),
     Null(Expr),
     Distinct(Expr, Expr),
@@ -1237,15 +1244,13 @@ impl Condition {
                     ..equality
                 })
                 .collect(),
-            ConditionKind::Compare(
-                Expr(ExprKind::Column(column)),
-                Comparison::Eq,
-                value @ Expr(ExprKind::Value(_)),
-            ) => column
-                .named()
-                .map(|name| Equality::new(column, name, value.clone()))
-                .into_iter()
-                .collect(),
+            ConditionKind::Compare(Expr(ExprKind::Column(column)), Operator::Eq, value @ Expr(ExprKind::Value(_))) => {
+                column
+                    .named()
+                    .map(|name| Equality::new(column, name, value.clone()))
+                    .into_iter()
+                    .collect()
+            }
             ConditionKind::Null(Expr(ExprKind::Column(column))) => column
                 .named()
                 .map(|name| Equality::new(column, name, Expr(ExprKind::Null)))

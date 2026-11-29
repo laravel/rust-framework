@@ -225,6 +225,9 @@ address!(IpAddr, Ipv4Addr, Ipv6Addr);
 
 macro_rules! primitive {
     ($type:ty, $variant:ident) => {
+        primitive!($type, $variant, std::convert::identity);
+    };
+    ($type:ty, $variant:ident, $convert:expr) => {
         impl Nullable for $type {
             fn null() -> Value<'static> {
                 Value::$variant(None)
@@ -232,26 +235,32 @@ macro_rules! primitive {
         }
         impl From<$type> for Value<'_> {
             fn from(value: $type) -> Self {
-                Self::$variant(Some(value))
+                Self::$variant(Some(($convert)(value)))
             }
         }
         impl From<&$type> for Value<'_> {
             fn from(value: &$type) -> Self {
-                Self::$variant(Some(*value))
+                (*value).into()
             }
         }
         impl From<&&$type> for Value<'_> {
             fn from(value: &&$type) -> Self {
-                Self::$variant(Some(**value))
+                (**value).into()
             }
         }
     };
 }
 
 primitive!(bool, Boolean);
+primitive!(i8, SmallInteger, i16::from);
 primitive!(i16, SmallInteger);
 primitive!(i32, Integer);
 primitive!(i64, BigInteger);
+primitive!(u8, UnsignedInteger, u64::from);
+primitive!(u16, UnsignedInteger, u64::from);
+primitive!(u32, UnsignedInteger, u64::from);
+primitive!(u64, UnsignedInteger);
+primitive!(usize, UnsignedInteger, |value| value as u64);
 primitive!(f32, Real);
 primitive!(f64, Double);
 primitive!(Date, Date);
@@ -285,26 +294,6 @@ impl From<&&ZonedDateTime> for Value<'_> {
         (*value).into()
     }
 }
-
-macro_rules! unsigned {
-    ($($type:ty),+ => $convert:expr) => { $(
-        impl Nullable for $type {
-            fn null() -> Value<'static> { Value::UnsignedInteger(None) }
-        }
-        impl From<$type> for Value<'_> {
-            fn from(value: $type) -> Self { Self::UnsignedInteger(Some(($convert)(value))) }
-        }
-        impl From<&$type> for Value<'_> {
-            fn from(value: &$type) -> Self { (*value).into() }
-        }
-        impl From<&&$type> for Value<'_> {
-            fn from(value: &&$type) -> Self { (**value).into() }
-        }
-    )+ };
-}
-
-unsigned!(u8, u16, u32, u64 => u64::from);
-unsigned!(usize => |value| value as u64);
 
 #[cfg(any(feature = "database-postgres", feature = "database-sqlite"))]
 #[derive(Debug)]
@@ -383,24 +372,6 @@ impl<'a> From<&&'a Decimal> for Value<'a> {
     }
 }
 
-impl From<i8> for Value<'_> {
-    fn from(value: i8) -> Self {
-        Self::SmallInteger(Some(value.into()))
-    }
-}
-
-impl From<&i8> for Value<'_> {
-    fn from(value: &i8) -> Self {
-        Self::SmallInteger(Some((*value).into()))
-    }
-}
-
-impl From<&&i8> for Value<'_> {
-    fn from(value: &&i8) -> Self {
-        Self::SmallInteger(Some((**value).into()))
-    }
-}
-
 impl Nullable for crate::db::Vector {
     fn null() -> Value<'static> {
         Value::Vector(None)
@@ -422,12 +393,6 @@ impl<'a> From<&'a crate::db::Vector> for Value<'a> {
 impl<'a> From<&&'a crate::db::Vector> for Value<'a> {
     fn from(value: &&'a crate::db::Vector) -> Self {
         Self::Vector(Some(Cow::Borrowed(*value)))
-    }
-}
-
-impl Nullable for i8 {
-    fn null() -> Value<'static> {
-        Value::SmallInteger(None)
     }
 }
 

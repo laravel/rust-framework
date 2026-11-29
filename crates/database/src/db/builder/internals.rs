@@ -1,7 +1,7 @@
 //! What the framework's search crate reads from conditions, orders, and model queries, to filter
 //! and order a search on an engine that isn't SQL. `laravel` doesn't export these traits.
 
-use super::expr::{ColumnName, Comparison, ConditionKind, ExprKind, List};
+use super::expr::{ConditionKind, ExprKind, List, Operator};
 use super::{Builder, Condition, Direction, Expr, Order};
 use crate::Result;
 use crate::db::{Driver, Value};
@@ -34,23 +34,6 @@ pub enum Test<'a> {
         /// Whether the column equals none of them, as `is_not_in` builds.
         negated: bool,
     },
-}
-
-/// The operator of a [`Test::Compare`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Operator {
-    /// `=`
-    Eq,
-    /// `<>`
-    Ne,
-    /// `<`
-    Lt,
-    /// `<=`
-    Le,
-    /// `>`
-    Gt,
-    /// `>=`
-    Ge,
 }
 
 /// Reads a [`Condition`] on one column.
@@ -91,8 +74,8 @@ impl ConditionInternals for Condition {
     fn column_test(&self) -> Option<ColumnTest<'_>> {
         let (column, test) = match &self.0 {
             ConditionKind::Typed(condition, _) => return condition.column_test(),
-            ConditionKind::Compare(column, comparison, Expr(ExprKind::Value(value))) => {
-                (column, Test::Compare(operator(*comparison), value))
+            ConditionKind::Compare(column, operator, Expr(ExprKind::Value(value))) => {
+                (column, Test::Compare(*operator, value))
             }
             ConditionKind::Null(column) => (column, Test::Null { negated: false }),
             ConditionKind::In(column, List::Items(items)) => (
@@ -150,10 +133,7 @@ impl<M> BuilderInternals for Builder<M> {
 /// The qualifiers and name of `expr`, when it names a column.
 fn named(expr: &Expr) -> Option<(&[String], &str)> {
     match &expr.0 {
-        ExprKind::Column(column) => match &column.name {
-            ColumnName::Named(name) => Some((&column.qualifiers, name)),
-            ColumnName::Star => None,
-        },
+        ExprKind::Column(column) => Some((&column.qualifiers, column.named()?)),
         _ => None,
     }
 }
@@ -167,15 +147,4 @@ fn values(items: &[Expr]) -> Option<Vec<&Value<'static>>> {
             _ => None,
         })
         .collect()
-}
-
-const fn operator(comparison: Comparison) -> Operator {
-    match comparison {
-        Comparison::Eq => Operator::Eq,
-        Comparison::Ne => Operator::Ne,
-        Comparison::Lt => Operator::Lt,
-        Comparison::Le => Operator::Le,
-        Comparison::Gt => Operator::Gt,
-        Comparison::Ge => Operator::Ge,
-    }
 }

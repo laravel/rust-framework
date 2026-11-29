@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use super::expr::{
-    Aggregate, Arithmetic, Case, ColumnName, ColumnRef, Comparison, Condition, ConditionKind, Escape, Expr, ExprKind,
-    Function, JsonKey, JsonPath, List, Order, Raw, RawPart, Search, SearchMode, Source, SourceKind, Target, Values,
+    Aggregate, Arithmetic, Case, ColumnName, ColumnRef, Condition, ConditionKind, Escape, Expr, ExprKind, Function,
+    JsonKey, JsonPath, List, Operator, Order, Raw, RawPart, Search, SearchMode, Source, SourceKind, Target, Values,
     union_alias,
 };
 use super::{Direction, JoinKind, Lock, Select, Strength, Wait};
@@ -251,24 +251,17 @@ impl Compiler<'_> {
         self.filter(" where ", &query.filter)?;
         if !query.group_by.is_empty() {
             self.sql.push_str(" group by ");
-            for (index, expr) in query.group_by.iter().enumerate() {
-                self.separator(index, ", ");
-                self.expr(expr)?;
-            }
+            self.list(&query.group_by)?;
         }
         self.filter(" having ", &query.having)
     }
 
     /// SQLite rejects parenthesized union members, so it selects from each as a subquery.
     fn union_member(&mut self, member: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
-        self.sql.push_str(match self.driver {
-            Driver::Postgres | Driver::MySql | Driver::MariaDb => "(",
-            Driver::Sqlite => "select * from (",
-        });
-        member(self)?;
-        self.sql.push(')');
-
-        Ok(())
+        if self.driver == Driver::Sqlite {
+            self.sql.push_str("select * from ");
+        }
+        self.parenthesized(member)
     }
 
     /// A row without a vector has no distance, so it sorts after every row that has one, in both
@@ -349,15 +342,13 @@ impl Compiler<'_> {
                 }
             }
             SourceKind::Subquery { query, alias } => {
-                self.sql.push('(');
-                self.select(query)?;
-                self.sql.push_str(") as ");
+                self.parenthesized(|compiler| compiler.select(query))?;
+                self.sql.push_str(" as ");
                 self.identifier(alias);
             }
             SourceKind::Union { all, queries } => {
-                self.sql.push('(');
-                self.union(*all, queries)?;
-                self.sql.push_str(") as ");
+                self.parenthesized(|compiler| compiler.union(*all, queries))?;
+                self.sql.push_str(" as ");
                 self.identifier(union_alias(queries));
             }
             SourceKind::Raw(raw) => self.raw(raw)?,
@@ -390,7 +381,7 @@ impl Compiler<'_> {
             ConditionKind::All(conditions) => self.group(conditions, Group::And, group),
             ConditionKind::Any(conditions) => self.group(conditions, Group::Or, group),
             ConditionKind::Not(inner) => self.negation(inner),
-            ConditionKind::Compare(left, comparison, right) => self.compare(left, *comparison, right),
+            ConditionKind::Compare(left, operator, right) => self.compare(left, *operator, right),
             ConditionKind::In(expr, list) => self.is_in(expr, list, false),
             ConditionKind::Null(expr) => self.is_null(expr, false),
             ConditionKind::Distinct(left, right) => self.distinct(left, right, false),
@@ -401,10 +392,7 @@ impl Compiler<'_> {
             ConditionKind::JsonHasKey(expr) => self.json_has_key(expr),
             ConditionKind::Search(search) => self.search(search, false),
             ConditionKind::Expr(expr @ Expr(ExprKind::Raw(_))) if group != Group::Top => {
-                self.sql.push('(');
-                self.expr(expr)?;
-                self.sql.push(')');
-                Ok(())
+                self.parenthesized(|compiler| compiler.expr(expr))
             }
             ConditionKind::Expr(expr) => self.expr(expr),
             ConditionKind::Typed(condition, _) => self.condition(condition, group),
@@ -444,23 +432,21 @@ impl Compiler<'_> {
             ConditionKind::Like(expr, pattern, escape, case) => self.like(expr, pattern, *escape, *case, true),
             ConditionKind::Exists(query) => self.exists(query, true),
             _ => {
-                self.sql.push_str("not (");
-                self.condition(inner, Group::Top)?;
-                self.sql.push(')');
-                Ok(())
+                self.sql.push_str("not ");
+                self.parenthesized(|compiler| compiler.condition(inner, Group::Top))
             }
         }
     }
 
-    fn compare(&mut self, left: &Expr, comparison: Comparison, right: &Expr) -> Result<()> {
+    fn compare(&mut self, left: &Expr, operator: Operator, right: &Expr) -> Result<()> {
         let operand = self.compared(left, &[right])?;
-        self.sql.push_str(match comparison {
-            Comparison::Eq => " = ",
-            Comparison::Ne => " <> ",
-            Comparison::Lt => " < ",
-            Comparison::Le => " <= ",
-            Comparison::Gt => " > ",
-            Comparison::Ge => " >= ",
+        self.sql.push_str(match operator {
+            Operator::Eq => " = ",
+            Operator::Ne => " <> ",
+            Operator::Lt => " < ",
+            Operator::Le => " <= ",
+            Operator::Gt => " > ",
+            Operator::Ge => " >= ",
         });
         self.operand(right, operand)
     }
@@ -527,9 +513,8 @@ impl Compiler<'_> {
             }
             List::Subquery(query) => {
                 self.expr(expr)?;
-                self.sql.push_str(if negated { " not in (" } else { " in (" });
-                self.select(query)?;
-                self.sql.push(')');
+                self.sql.push_str(if negated { " not in " } else { " in " });
+                self.parenthesized(|compiler| compiler.select(query))?;
             }
         }
 
@@ -599,11 +584,8 @@ impl Compiler<'_> {
     }
 
     fn exists(&mut self, query: &Select, negated: bool) -> Result<()> {
-        self.sql.push_str(if negated { "not exists (" } else { "exists (" });
-        self.select(query)?;
-        self.sql.push(')');
-
-        Ok(())
+        self.sql.push_str(if negated { "not exists " } else { "exists " });
+        self.parenthesized(|compiler| compiler.select(query))
     }
 
     /// Write the left side of a comparison, and decide how the values compared with it bind.
@@ -686,28 +668,20 @@ impl Compiler<'_> {
                 self.expr(expr)?;
                 self.sql.push(')');
             }
-            ExprKind::Subquery(query) => {
-                self.sql.push('(');
-                self.select(query)?;
-                self.sql.push(')');
-            }
+            ExprKind::Subquery(query) => self.parenthesized(|compiler| compiler.select(query))?,
             ExprKind::Condition(condition) => {
-                self.sql.push('(');
-                self.condition(condition, Group::Top)?;
-                self.sql.push(')');
+                self.parenthesized(|compiler| compiler.condition(condition, Group::Top))?;
             }
             ExprKind::JsonLength(expr) => self.json_length(expr)?,
             ExprKind::Relevance(search) => self.search(search, true)?,
             ExprKind::Null => self.sql.push_str("null"),
             ExprKind::Vector(embedding) => self.vector(embedding)?,
             ExprKind::CosineDistance(left, right) => match self.driver {
-                Driver::Postgres => {
-                    self.sql.push('(');
-                    self.expr(left)?;
-                    self.sql.push_str(" <=> ");
-                    self.expr(right)?;
-                    self.sql.push(')');
-                }
+                Driver::Postgres => self.parenthesized(|compiler| {
+                    compiler.expr(left)?;
+                    compiler.sql.push_str(" <=> ");
+                    compiler.expr(right)
+                })?,
                 Driver::MariaDb => {
                     self.sql.push_str("vec_distance_cosine(");
                     self.expr(left)?;
@@ -731,13 +705,12 @@ impl Compiler<'_> {
                 let _ = write!(self.sql, " else {} end", matches.len());
             }
             ExprKind::RowNumber(partition, order) => {
-                self.sql.push_str("row_number() over (partition by ");
-                for (index, expr) in partition.iter().enumerate() {
-                    self.separator(index, ", ");
-                    self.expr(expr)?;
-                }
-                self.order_by(order, false)?;
-                self.sql.push(')');
+                self.sql.push_str("row_number() over ");
+                self.parenthesized(|compiler| {
+                    compiler.sql.push_str("partition by ");
+                    compiler.list(partition)?;
+                    compiler.order_by(order, false)
+                })?;
             }
             ExprKind::Raw(raw) => self.raw(raw)?,
         }
@@ -776,12 +749,7 @@ impl Compiler<'_> {
                 self.column_name(column);
                 Ok(())
             }
-            _ => {
-                self.sql.push('(');
-                self.expr(expr)?;
-                self.sql.push(')');
-                Ok(())
-            }
+            _ => self.parenthesized(|compiler| compiler.expr(expr)),
         }
     }
 
@@ -1088,12 +1056,9 @@ impl Compiler<'_> {
                     SearchMode::Phrase => return Err(search_mode_error("phrase", "PostgreSQL")),
                     SearchMode::Websearch => return Err(search_mode_error("websearch", "PostgreSQL")),
                 };
-                self.sql.push_str("match (");
-                for (index, column) in search.columns.iter().enumerate() {
-                    self.separator(index, ", ");
-                    self.expr(column)?;
-                }
-                self.sql.push_str(") against (");
+                self.sql.push_str("match ");
+                self.parenthesized(|compiler| compiler.list(&search.columns))?;
+                self.sql.push_str(" against (");
                 self.bind(Value::Text(Some(search.terms.clone().into())));
                 self.sql.push_str(mode);
                 self.sql.push(')');
@@ -1230,39 +1195,26 @@ impl Compiler<'_> {
                     self.sql.push(')');
                 }
             }
-            Driver::MySql | Driver::MariaDb => {
+            Driver::MySql | Driver::MariaDb | Driver::Sqlite => {
                 self.sql.push_str("json_set(");
                 self.identifier(name);
                 for (json, value) in writes {
                     self.sql.push_str(", ");
                     self.json_path(json)?;
                     self.sql.push_str(", ");
-                    match &value.0 {
-                        ExprKind::Value(Value::Boolean(Some(value))) => {
-                            self.sql.push_str(if *value { "true" } else { "false" });
-                        }
-                        ExprKind::Value(json @ Value::Json(Some(_))) => {
-                            self.sql.push_str("json_extract(");
-                            self.bind(Value::Text(Some(json.to_json()?.to_string().into())));
-                            self.sql.push_str(", '$')");
-                        }
-                        _ => self.expr(value)?,
-                    }
-                }
-                self.sql.push(')');
-            }
-            Driver::Sqlite => {
-                self.sql.push_str("json_set(");
-                self.identifier(name);
-                for (json, value) in writes {
-                    self.sql.push_str(", ");
-                    self.json_path(json)?;
-                    self.sql.push_str(", ");
-                    match &value.0 {
-                        ExprKind::Value(value) => {
+                    match (self.driver, &value.0) {
+                        (Driver::Sqlite, ExprKind::Value(value)) => {
                             self.sql.push_str("json(");
                             self.bind(Value::Text(Some(value.to_json()?.to_string().into())));
                             self.sql.push(')');
+                        }
+                        (_, ExprKind::Value(Value::Boolean(Some(value)))) => {
+                            self.sql.push_str(if *value { "true" } else { "false" });
+                        }
+                        (_, ExprKind::Value(json @ Value::Json(Some(_)))) => {
+                            self.sql.push_str("json_extract(");
+                            self.bind(Value::Text(Some(json.to_json()?.to_string().into())));
+                            self.sql.push_str(", '$')");
                         }
                         _ => self.expr(value)?,
                     }
@@ -1347,12 +1299,7 @@ impl Compiler<'_> {
             self.sql.push_str(") values ");
             for (index, row) in rows.iter().enumerate() {
                 self.separator(index, ", ");
-                self.sql.push('(');
-                for (index, value) in row.iter().enumerate() {
-                    self.separator(index, ", ");
-                    self.expr(value)?;
-                }
-                self.sql.push(')');
+                self.parenthesized(|compiler| compiler.list(row.iter().copied()))?;
             }
         }
 
@@ -1372,12 +1319,9 @@ impl Compiler<'_> {
                 }
                 match self.driver {
                     Driver::Postgres | Driver::Sqlite => {
-                        self.sql.push_str(" on conflict (");
-                        for (index, column) in unique_by.iter().enumerate() {
-                            self.separator(index, ", ");
-                            self.expr(column)?;
-                        }
-                        self.sql.push_str(") do update set ");
+                        self.sql.push_str(" on conflict ");
+                        self.parenthesized(|compiler| compiler.list(unique_by))?;
+                        self.sql.push_str(" do update set ");
                     }
                     Driver::MySql => self.sql.push_str(" as `excluded` on duplicate key update "),
                     Driver::MariaDb => self.sql.push_str(" on duplicate key update "),
@@ -1494,6 +1438,23 @@ impl Compiler<'_> {
                 RawPart::Value(value) => self.bind(value.clone()),
             }
         }
+
+        Ok(())
+    }
+
+    fn list<'e>(&mut self, items: impl IntoIterator<Item = &'e Expr>) -> Result<()> {
+        for (index, item) in items.into_iter().enumerate() {
+            self.separator(index, ", ");
+            self.expr(item)?;
+        }
+
+        Ok(())
+    }
+
+    fn parenthesized(&mut self, inner: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        self.sql.push('(');
+        inner(self)?;
+        self.sql.push(')');
 
         Ok(())
     }
