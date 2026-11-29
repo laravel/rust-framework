@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use super::Env;
+use super::{Env, Section};
 
 /// Each social login provider's OAuth client, and the settings of the built-in providers.
 ///
@@ -37,49 +37,25 @@ use super::Env;
 /// assert!(social.client("google").is_none());
 /// assert_eq!(social.microsoft_tenant, "common");
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Section)]
 pub struct Social {
     /// The OAuth clients, by provider name with each `-` written as `_`, such as `github` or
     /// `github_enterprise`. [`client`](Self::client) looks one up by the provider's name.
+    #[env(with = clients_from_env)]
     pub clients: BTreeMap<String, Credentials>,
     /// The GitHub server that the `github` provider logs users in with. Set it to a GitHub
     /// Enterprise Server's address, or to a mock's in browser tests. The provider then reads
     /// profiles from the server's API at `/api/v3`.
+    #[env("GITHUB_URL", default = "https://github.com")]
     pub github_url: String,
     /// The Microsoft tenant that users log in through. Use `common` for work and personal
     /// accounts, `organizations` for work accounts, `consumers` for personal accounts, or a
     /// tenant's ID or domain.
+    #[env("MICROSOFT_TENANT", default = "common")]
     pub microsoft_tenant: String,
 }
 
-impl Default for Social {
-    fn default() -> Self {
-        Self {
-            clients: BTreeMap::new(),
-            github_url: "https://github.com".to_owned(),
-            microsoft_tenant: "common".to_owned(),
-        }
-    }
-}
-
 impl Social {
-    /// Reads the section from the environment, starting from its defaults. Every pair of
-    /// `{PROVIDER}_CLIENT_ID` and `{PROVIDER}_CLIENT_SECRET` variables becomes a client.
-    pub fn from_env(env: &Env) -> Self {
-        let clients = env
-            .keys()
-            .filter_map(|key| key.strip_suffix("_CLIENT_ID"))
-            .filter(|prefix| !prefix.is_empty())
-            .filter_map(|prefix| Some((prefix.to_ascii_lowercase(), Credentials::from_env(env, prefix)?)))
-            .collect();
-
-        Self {
-            clients,
-            github_url: env.get("GITHUB_URL").unwrap_or_else(|| "https://github.com".to_owned()),
-            microsoft_tenant: env.get("MICROSOFT_TENANT").unwrap_or_else(|| "common".to_owned()),
-        }
-    }
-
     /// Returns the provider's OAuth client, or `None` when its client ID or secret isn't set.
     #[must_use]
     pub fn client(&self, provider: &str) -> Option<&Credentials> {
@@ -91,6 +67,18 @@ impl Social {
     pub fn env_prefix(provider: &str) -> String {
         key(provider).to_ascii_uppercase()
     }
+}
+
+/// Every pair of `{PROVIDER}_CLIENT_ID` and `{PROVIDER}_CLIENT_SECRET` variables becomes a client.
+fn clients_from_env(env: &Env) -> Option<BTreeMap<String, Credentials>> {
+    let clients: BTreeMap<_, _> = env
+        .keys()
+        .filter_map(|key| key.strip_suffix("_CLIENT_ID"))
+        .filter(|prefix| !prefix.is_empty())
+        .filter_map(|prefix| Some((prefix.to_ascii_lowercase(), Credentials::from_env(env, prefix)?)))
+        .collect();
+
+    (!clients.is_empty()).then_some(clients)
 }
 
 fn key(provider: &str) -> String {
