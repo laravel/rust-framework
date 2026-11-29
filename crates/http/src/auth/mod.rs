@@ -549,8 +549,13 @@ impl AuthConfig {
     /// });
     /// ```
     pub fn discover(&mut self, crate_name: &str) -> &mut Self {
-        if self.marks.discover(crate_name) {
-            pages::discover(self, crate_name);
+        if self.marks.discovered.insert(crate_name.to_owned()) {
+            for page in inventory::iter::<__Page>
+                .into_iter()
+                .filter(|page| page.crate_name == crate_name)
+            {
+                (page.register)(self);
+            }
         }
         self
     }
