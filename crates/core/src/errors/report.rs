@@ -48,14 +48,23 @@ pub(crate) fn log(error: &Error, console_rendered: bool) {
             .location()
             .map(ToString::to_string)
     });
-    CONSOLE_RENDERED.set(console_rendered);
-    tracing::error!(
-        target: "laravel::errors",
-        r#type = error.type_name(),
-        location = location.map(tracing::field::display),
-        causes = (!causes.is_empty()).then(|| tracing::field::display(serde_json::Value::Array(causes))),
-        "{error}"
-    );
+    let log = || {
+        tracing::error!(
+            target: "laravel::errors",
+            r#type = error.type_name(),
+            location = location.map(tracing::field::display),
+            causes = (!causes.is_empty()).then(|| tracing::field::display(serde_json::Value::Array(causes))),
+            "{error}"
+        );
+    };
+    if console_rendered { log_rendered(log) } else { log() }
+}
+
+/// Logs the lines that `log` writes as lines the console printed already, so the stderr and stdout
+/// log channels that write text leave them out.
+pub fn log_rendered(log: impl FnOnce()) {
+    CONSOLE_RENDERED.set(true);
+    log();
     CONSOLE_RENDERED.set(false);
 }
 
@@ -63,7 +72,7 @@ thread_local! {
     static CONSOLE_RENDERED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether the reported error that this thread is logging is one the console printed already, so
+/// Whether the line that this thread is logging is one the console printed already, so
 /// the stderr and stdout log channels that write text leave its line out. Log formatters run on the thread that
 /// logs the event, so the line needs no field of its own to say so.
 pub fn console_rendered() -> bool {

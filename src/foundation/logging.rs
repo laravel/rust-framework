@@ -337,7 +337,7 @@ where
     F: FormatEvent<S, N>,
 {
     fn format_event(&self, ctx: &FmtContext<'_, S, N>, mut writer: Writer<'_>, event: &Event<'_>) -> fmt::Result {
-        if self.console && event.metadata().target() == "laravel::errors" && crate::errors::report::console_rendered() {
+        if self.console && crate::errors::report::console_rendered() {
             return Ok(());
         }
 

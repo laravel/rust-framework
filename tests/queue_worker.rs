@@ -12,6 +12,7 @@ use laravel::queue::{Attempt, JobId, QueueSizes, job};
 use laravel::rate_limit::{self, Limit};
 use laravel::testing::{MakesConsoleRequests, TestCommandResult};
 use laravel::time::{Timestamp, ToSpan};
+use serde_json::json;
 
 use crate::queue::Records;
 use crate::queue::database::{create_failed_table, create_table};
@@ -103,6 +104,16 @@ impl SendNewsletterSoon {
         rate_limit::attempt("newsletter", Limit::per_minute(1)).await??;
 
         Ok(())
+    }
+}
+
+#[derive(Queueable)]
+struct ChargeCard;
+
+#[job(retry_for = 1.minutes(), backoff = 45.seconds())]
+impl ChargeCard {
+    async fn handle(self) -> laravel::Result<()> {
+        Err(laravel::abort_with(503, "the payment gateway is down"))
     }
 }
 
@@ -665,16 +676,41 @@ mod sqlite {
         assert_eq!(failures[0].error, "the job ran longer than its timeout of 100ms");
     }
 
+    /// An attempt that will retry logs a warning with the job and its error, and only the last
+    /// failure is reported, with the context values the job added.
     #[tokio::test]
-    async fn job_errors_are_reported_with_the_context_values_the_job_added() {
+    async fn a_job_warns_on_each_retry_and_reports_only_its_last_failure() {
         let (_directory, url) = sqlite("queue-reported-context");
         let app = application(url).await;
         dispatch(&app, Transcode).await;
 
+        let (lines, _guard) = crate::logging::Lines::capture();
         work(&app, "").await.assert_successful();
         assert_eq!(
             reported(&app).await,
-            ["the codec is missing with step Some(\"transcoding\")"; 2]
+            ["the codec is missing with step Some(\"transcoding\")"]
+        );
+        let retries: Vec<_> = lines
+            .json()
+            .into_iter()
+            .filter(|line| line["target"] == "laravel::queue" && line["level"] == "WARN")
+            .map(|line| {
+                (
+                    line["fields"]["message"].clone(),
+                    line["fields"]["job"].clone(),
+                    line["fields"]["attempt"].clone(),
+                    line["fields"]["retry_in_ms"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            retries,
+            [(
+                json!("The job failed and will be retried: the codec is missing"),
+                json!("integration::queue_worker::Transcode"),
+                json!(1),
+                json!(0),
+            )]
         );
     }
 
@@ -764,6 +800,25 @@ mod sqlite {
             "{}",
             failures[1].error
         );
+    }
+
+    /// A failure whose retry would come back past `retry_for` fails now, so the failed job keeps
+    /// the attempt's error instead of one saying the window has passed.
+    #[tokio::test]
+    async fn a_job_that_would_retry_past_its_retry_for_fails_with_its_error() {
+        let (_directory, url) = sqlite("queue-retry-for-cause");
+        let app = application(url).await;
+        dispatch(&app, ChargeCard).await;
+
+        work(&app, "").await.assert_error_output_contains(" retrying  ");
+        app.travel(45.seconds());
+        work(&app, "").await.assert_error_output_contains(" failed  ");
+        let failures = failed(&app).await;
+        assert_eq!(failures.len(), 1);
+        let error = "`integration::queue_worker::ChargeCard` has run out of its `retry_for`, so it won't be retried: \
+                     the payment gateway is down";
+        assert_eq!(failures[0].error, error);
+        assert_eq!(reported(&app).await, [format!("{error} with step None")]);
     }
 
     #[tokio::test]
