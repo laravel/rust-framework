@@ -38,12 +38,7 @@ impl Parse for Options {
 }
 
 pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<TokenStream> {
-    if !item.generics.params.is_empty() || item.generics.where_clause.is_some() {
-        return Err(syn::Error::new_spanned(
-            &item.generics,
-            "`#[join_row]` requires a struct without generic parameters",
-        ));
-    }
+    crate::without_generics(&item.generics, "`#[join_row]` requires a struct")?;
     let Fields::Named(fields) = &mut item.fields else {
         return Err(syn::Error::new_spanned(
             &item.ident,

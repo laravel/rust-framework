@@ -12,12 +12,7 @@ pub(crate) fn expand(model: Path, item: ItemStruct) -> syn::Result<TokenStream> 
             "`#[factory]` goes on a unit struct, such as `pub struct UserFactory;`; it adds the fields itself",
         ));
     }
-    if !item.generics.params.is_empty() || item.generics.where_clause.is_some() {
-        return Err(syn::Error::new_spanned(
-            &item.generics,
-            "`#[factory]` requires a struct without generic parameters",
-        ));
-    }
+    crate::without_generics(&item.generics, "`#[factory]` requires a struct")?;
 
     let ItemStruct { attrs, vis, ident, .. } = &item;
     let laravel = quote!(::laravel::model);
