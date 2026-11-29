@@ -6,8 +6,7 @@ pub mod attachment;
 mod drivers;
 mod email;
 mod fake;
-#[doc(hidden)]
-pub mod message;
+mod message;
 #[doc(hidden)]
 pub mod pending;
 mod recipients;
@@ -15,8 +14,7 @@ pub mod resend;
 #[cfg(feature = "ses")]
 mod ses;
 mod text;
-#[doc(hidden)]
-pub mod transport;
+mod transport;
 
 use std::collections::BTreeMap;
 use std::fmt;

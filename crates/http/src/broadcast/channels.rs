@@ -245,17 +245,7 @@ impl Channels {
             .input("channel_name")
             .and_then(crate::http::input::InputValue::as_str)
             .ok_or_else(|| crate::abort_with(400, "Broadcast authorization requires a `channel_name` string."))?;
-        let (kind, logical) = if wire.starts_with("private-encrypted-") {
-            return Err(crate::abort(403));
-        } else if let Some(name) = wire.strip_prefix("private-") {
-            super::Channel::private(name).map_err(|_| crate::abort_with(400, "Invalid broadcast channel name."))?;
-            (Kind::Private, name)
-        } else if let Some(name) = wire.strip_prefix("presence-") {
-            super::Channel::presence(name).map_err(|_| crate::abort_with(400, "Invalid broadcast channel name."))?;
-            (Kind::Presence, name)
-        } else {
-            return Err(crate::abort(403));
-        };
+        let (kind, logical) = requested_channel(wire)?;
         let (route, captures) = self
             .routes
             .iter()
@@ -295,6 +285,23 @@ impl Channels {
         let response = super::grant(settings, &socket, &wire, channel_data);
         Ok(axum::Json(response).into_response())
     }
+}
+
+/// The kind and name of the channel a subscription asks to join. Only private and presence
+/// channels need authorization, and encrypted channels aren't supported, so others are forbidden...
+fn requested_channel(wire: &str) -> Result<(Kind, &str)> {
+    let (kind, name, channel) = if wire.starts_with("private-encrypted-") {
+        return Err(crate::abort(403));
+    } else if let Some(name) = wire.strip_prefix("private-") {
+        (Kind::Private, name, super::Channel::private(name))
+    } else if let Some(name) = wire.strip_prefix("presence-") {
+        (Kind::Presence, name, super::Channel::presence(name))
+    } else {
+        return Err(crate::abort(403));
+    };
+    channel.map_err(|_| crate::abort_with(400, "Invalid broadcast channel name."))?;
+
+    Ok((kind, name))
 }
 
 impl Route {

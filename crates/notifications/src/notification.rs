@@ -630,7 +630,7 @@ impl<'a, N: Sync, T: Notification<N>> IntoFuture for PendingSend<'a, N, T> {
             let context = Context::expect_for("laravel::notification::send()", self.caller);
             let deliveries = prepare(&context, &self.notification, &self.notifiables)?;
 
-            if let Some(recording) = Fakes::of(&context).active() {
+            if let Some(recording) = context.part::<Fakes>().active() {
                 recording.record(self.notification, with_routes::<N, T>(deliveries), false);
                 return Ok(());
             }
@@ -699,7 +699,7 @@ impl<'a, N: Sync, T: Notification<N>> IntoFuture for PendingQueue<'a, N, T> {
             let context = Context::expect_for("laravel::notification::queue()", self.caller);
             let deliveries = prepare(&context, &self.notification, &self.notifiables)?;
 
-            if let Some(recording) = Fakes::of(&context).active() {
+            if let Some(recording) = context.part::<Fakes>().active() {
                 for (_, messages) in &deliveries {
                     for message in messages {
                         message.queue_placement(&context, &self.placement)?;
