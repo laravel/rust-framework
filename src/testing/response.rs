@@ -13,7 +13,10 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use super::find_error;
-use super::json::{AssertableJson, Match, descend, difference, find_fragment, pretty, sorted, structure_difference};
+use super::json::{
+    AssertableJson, Match, descend, difference, entries, fail, find_fragment, pretty, rejection, sorted,
+    structure_difference, subject, to_json,
+};
 use crate::error::Error;
 use crate::errors::Handled;
 use crate::foundation::Application;
@@ -127,9 +130,11 @@ impl TestResponse {
     /// # }
     /// ```
     pub fn cookie(&self, name: &str) -> Option<String> {
-        self.set_cookies()
-            .find(|cookie| cookie.name() == name)
-            .map(|cookie| self.plaintext(&cookie))
+        self.set_cookie(name).map(|cookie| self.plaintext(&cookie))
+    }
+
+    fn set_cookie(&self, name: &str) -> Option<cookie::Cookie<'static>> {
+        self.set_cookies().find(|cookie| cookie.name() == name)
     }
 
     pub(super) fn set_cookies(&self) -> impl Iterator<Item = cookie::Cookie<'static>> {
@@ -177,7 +182,7 @@ impl TestResponse {
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_cookie(&self, name: &str, expected: &str) -> &Self {
-        let cookie = self.set_cookies().find(|cookie| cookie.name() == name);
+        let cookie = self.set_cookie(name);
         let actual = cookie
             .as_ref()
             .filter(|cookie| !self.removes(cookie))
@@ -205,7 +210,7 @@ impl TestResponse {
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_cookie_expired(&self, name: &str) -> &Self {
-        let cookie = self.set_cookies().find(|cookie| cookie.name() == name);
+        let cookie = self.set_cookie(name);
         assert!(
             cookie.as_ref().is_some_and(|cookie| self.removes(cookie)),
             "expected the response to remove the `{name}` cookie, but {}\n\n{}",
@@ -226,7 +231,7 @@ impl TestResponse {
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_cookie_present(&self, name: &str) -> &Self {
-        let cookie = self.set_cookies().find(|cookie| cookie.name() == name);
+        let cookie = self.set_cookie(name);
         assert!(
             cookie.as_ref().is_some_and(|cookie| !self.removes(cookie)),
             "expected the response to set the `{name}` cookie, but {}\n\n{}",
@@ -251,7 +256,7 @@ impl TestResponse {
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn assert_cookie_missing(&self, name: &str) -> &Self {
-        if let Some(cookie) = self.set_cookies().find(|cookie| cookie.name() == name) {
+        if let Some(cookie) = self.set_cookie(name) {
             panic!(
                 "expected the response not to set the `{name}` cookie, but it {}\n\n{}",
                 if self.removes(&cookie) { "removes it" } else { "sets it" },
@@ -448,7 +453,7 @@ impl TestResponse {
         let expected = expected.as_ref();
         self.assert_redirect();
 
-        let expected_url = self.root_url().and_then(|root| root.join(expected).ok());
+        let expected_url = self.resolve(expected);
         let location = self.location();
         assert!(
             expected_url.is_some() && location == expected_url,
@@ -605,7 +610,7 @@ impl TestResponse {
         }
 
         let expected = self.route_url(handler, parameters);
-        let expected_url = self.root_url().and_then(|root| root.join(&expected).ok());
+        let expected_url = self.resolve(&expected);
         let unsigned_query: Vec<&str> = location
             .query()
             .unwrap_or_default()
@@ -633,9 +638,12 @@ impl TestResponse {
     }
 
     pub(super) fn location(&self) -> Option<Url> {
-        let page = self.root_url()?.join(&self.path).ok()?;
+        self.resolve(&self.path)?.join(self.header("location")?).ok()
+    }
 
-        page.join(self.header("location")?).ok()
+    /// A path or URL resolved against the request's scheme and host.
+    fn resolve(&self, url: &str) -> Option<Url> {
+        self.root_url()?.join(url).ok()
     }
 
     /// Assert a header's value.
@@ -874,19 +882,20 @@ impl TestResponse {
 
     #[track_caller]
     fn assert_json_against(&self, expected: impl Serialize, matching: Match) -> &Self {
-        let expected = serde_json::to_value(expected).expect("the expected JSON should serialize");
+        let expected = to_json(expected);
         let (actual, expected) = match matching {
             Match::Similar => (sorted(&self.json()), sorted(&expected)),
             Match::Contains | Match::Exact => (self.json(), expected),
         };
 
         if let Some(difference) = difference(&actual, &expected, "", matching) {
-            panic!(
-                "expected the JSON response to {}:\n{}\n\nbut {difference}, in:\n{}\n\n{}",
-                matching.wanted(),
-                pretty(&expected),
-                pretty(&actual),
-                self.outline()
+            self.fail_json(
+                &actual,
+                format_args!(
+                    "expected the JSON response to {}:\n{}\n\nbut {difference}, in",
+                    matching.wanted(),
+                    pretty(&expected)
+                ),
             );
         }
         self
@@ -929,29 +938,25 @@ impl TestResponse {
     pub fn assert_json_count_at(&self, path: &str, count: usize) -> &Self {
         let actual = self.json();
         let value = descend(&actual, path);
-        let length = value.and_then(|value| match value {
-            Value::Array(items) => Some(items.len()),
-            Value::Object(object) => Some(object.len()),
-            _ => None,
-        });
+        let length = value.and_then(entries).map(|entries| entries.len());
+        if length == Some(count) {
+            return self;
+        }
+
         let target = if path.is_empty() {
             "the JSON response".to_owned()
         } else {
             format!("`{path}` of the JSON response")
         };
-
-        assert!(
-            length == Some(count),
-            "expected {target} to have {count} items, but {}:\n{}\n\n{}",
-            match (value, length) {
-                (None, _) => "it's missing".to_owned(),
-                (Some(value), None) => format!("it's {value}"),
-                (Some(_), Some(length)) => format!("it has {length}"),
-            },
-            pretty(&actual),
-            self.outline()
-        );
-        self
+        let problem = match (value, length) {
+            (None, _) => "it's missing".to_owned(),
+            (Some(value), None) => format!("it's {value}"),
+            (Some(_), Some(length)) => format!("it has {length}"),
+        };
+        self.fail_json(
+            &actual,
+            format_args!("expected {target} to have {count} items, but {problem}"),
+        )
     }
 
     /// Assert the value at a dot-notation path of the JSON body.
@@ -961,17 +966,19 @@ impl TestResponse {
     /// Panics when the assertion fails, or the body isn't JSON.
     #[track_caller]
     pub fn assert_json_path(&self, path: &str, expected: impl Serialize) -> &Self {
-        let expected = serde_json::to_value(expected).expect("the expected JSON should serialize");
+        let expected = to_json(expected);
         let actual = self.json();
         let value = descend(&actual, path);
 
-        assert!(
-            value == Some(&expected),
-            "expected `{path}` of the JSON response to be {expected}, but it's {}:\n{}\n\n{}",
-            value.map_or_else(|| "missing".to_owned(), ToString::to_string),
-            pretty(&actual),
-            self.outline()
-        );
+        if value != Some(&expected) {
+            self.fail_json(
+                &actual,
+                format_args!(
+                    "expected `{path}` of the JSON response to be {expected}, but it's {}",
+                    shown(value)
+                ),
+            );
+        }
         self
     }
 
@@ -1012,10 +1019,9 @@ impl TestResponse {
     pub fn assert_json_missing_path(&self, path: &str) -> &Self {
         let actual = self.json();
         if let Some(value) = descend(&actual, path) {
-            panic!(
-                "expected the JSON response to have no `{path}`, but it's {value}:\n{}\n\n{}",
-                pretty(&actual),
-                self.outline()
+            self.fail_json(
+                &actual,
+                format_args!("expected the JSON response to have no `{path}`, but it's {value}"),
             );
         }
         self
@@ -1040,16 +1046,18 @@ impl TestResponse {
     /// Panics when the assertion fails, or the body isn't JSON.
     #[track_caller]
     pub fn assert_json_fragment(&self, fragment: impl Serialize) -> &Self {
-        let fragment = serde_json::to_value(fragment).expect("the expected JSON should serialize");
+        let fragment = to_json(fragment);
         let actual = self.json();
 
-        assert!(
-            find_fragment(&actual, &fragment, "").is_some(),
-            "expected the JSON response to contain the fragment:\n{}\n\nin:\n{}\n\n{}",
-            pretty(&fragment),
-            pretty(&actual),
-            self.outline()
-        );
+        if find_fragment(&actual, &fragment, "").is_none() {
+            self.fail_json(
+                &actual,
+                format_args!(
+                    "expected the JSON response to contain the fragment:\n{}\n\nin",
+                    pretty(&fragment)
+                ),
+            );
+        }
         self
     }
 
@@ -1062,20 +1070,17 @@ impl TestResponse {
     /// Panics when the assertion fails, or the body isn't JSON.
     #[track_caller]
     pub fn assert_json_missing(&self, fragment: impl Serialize) -> &Self {
-        let fragment = serde_json::to_value(fragment).expect("the expected JSON should serialize");
+        let fragment = to_json(fragment);
         let actual = self.json();
 
         if let Some(path) = find_fragment(&actual, &fragment, "") {
-            let at = if path.is_empty() {
-                "the JSON".to_owned()
-            } else {
-                format!("`{path}`")
-            };
-            panic!(
-                "expected the JSON response not to contain the fragment:\n{}\n\nbut {at} contains it, in:\n{}\n\n{}",
-                pretty(&fragment),
-                pretty(&actual),
-                self.outline()
+            self.fail_json(
+                &actual,
+                format_args!(
+                    "expected the JSON response not to contain the fragment:\n{}\n\nbut {} contains it, in",
+                    pretty(&fragment),
+                    subject(&path)
+                ),
             );
         }
         self
@@ -1120,15 +1125,16 @@ impl TestResponse {
 
     #[track_caller]
     fn assert_structure(&self, structure: impl Serialize, exact: bool) -> &Self {
-        let structure = serde_json::to_value(structure).expect("the expected structure should serialize");
+        let structure = to_json(structure);
         let actual = self.json();
 
         if let Some(difference) = structure_difference(&actual, &structure, "", exact) {
-            panic!(
-                "expected the JSON response to have the structure:\n{}\n\nbut {difference}, in:\n{}\n\n{}",
-                pretty(&structure),
-                pretty(&actual),
-                self.outline()
+            self.fail_json(
+                &actual,
+                format_args!(
+                    "expected the JSON response to have the structure:\n{}\n\nbut {difference}, in",
+                    pretty(&structure)
+                ),
             );
         }
         self
@@ -1172,25 +1178,25 @@ impl TestResponse {
         value: Option<&Value>,
         check: impl FnOnce(T) -> bool,
     ) {
-        let Some(value) = value else {
-            panic!(
-                "expected {subject} to pass the check, but it's missing\n\n{}",
-                self.summary()
-            );
+        let rejection = match value {
+            Some(value) => rejection(value, check),
+            None => Some("pass the check, but it's missing".to_owned()),
         };
-        let read = serde_json::from_value(value.clone()).unwrap_or_else(|error| {
-            panic!(
-                "expected {subject} to read as `{}`, but it's {value}: {error}\n\n{}",
-                std::any::type_name::<T>(),
-                self.summary()
-            )
-        });
+        if let Some(rejection) = rejection {
+            panic!("expected {subject} to {rejection}\n\n{}", self.summary());
+        }
+    }
 
+    #[track_caller]
+    fn assert_equals(&self, subject: &str, actual: Option<&Value>, expected: impl Serialize) -> &Self {
+        let expected = to_json(expected);
         assert!(
-            check(read),
-            "expected {subject} to pass the check, but it's {value}\n\n{}",
+            actual == Some(&expected),
+            "expected {subject} to be {expected}, but it's {}\n\n{}",
+            shown(actual),
             self.summary()
         );
+        self
     }
 
     /// Assert that the response is an Inertia page, and return the page for assertions on its
@@ -1352,16 +1358,8 @@ impl TestResponse {
     ///
     /// Panics when the assertion fails.
     #[track_caller]
-    pub fn assert_view_has(&self, name: &str, expected: impl serde::Serialize) -> &Self {
-        let expected = serde_json::to_value(expected).expect("the expected value should serialize");
-        let actual = self.view_data(name);
-        assert!(
-            actual == Some(&expected),
-            "expected the view data `{name}` to be {expected}, but it's {}\n\n{}",
-            actual.map_or_else(|| "missing".to_owned(), ToString::to_string),
-            self.summary()
-        );
-        self
+    pub fn assert_view_has(&self, name: &str, expected: impl Serialize) -> &Self {
+        self.assert_equals(&format!("the view data `{name}`"), self.view_data(name), expected)
     }
 
     /// Assert that the view's own data has a value of any kind at this dot-notation key.
@@ -1612,15 +1610,7 @@ impl TestResponse {
     #[track_caller]
     pub fn assert_session_has(&self, key: &str, expected: impl Serialize) -> &Self {
         self.expect_session();
-        let expected = serde_json::to_value(expected).expect("the expected value should serialize");
-        let actual = self.session(key);
-        assert!(
-            actual == Some(&expected),
-            "expected the session's `{key}` to be {expected}, but it's {}\n\n{}",
-            actual.map_or_else(|| "missing".to_owned(), ToString::to_string),
-            self.summary()
-        );
-        self
+        self.assert_equals(&format!("the session's `{key}`"), self.session(key), expected)
     }
 
     /// Assert that the session has no value for a key, or has `null` for it.
@@ -1698,15 +1688,11 @@ impl TestResponse {
     #[track_caller]
     pub fn assert_session_has_input(&self, path: &str, expected: impl Serialize) -> &Self {
         self.expect_session();
-        let expected = serde_json::to_value(expected).expect("the expected value should serialize");
-        let actual = self.session(&format!("{OLD_INPUT}.{path}"));
-        assert!(
-            actual == Some(&expected),
-            "expected the old input `{path}` to be {expected}, but it's {}\n\n{}",
-            actual.map_or_else(|| "missing".to_owned(), ToString::to_string),
-            self.summary()
-        );
-        self
+        self.assert_equals(
+            &format!("the old input `{path}`"),
+            self.session(&format!("{OLD_INPUT}.{path}")),
+            expected,
+        )
     }
 
     /// Assert that the response flashed no old input at this dot-notation path, such as for a
@@ -1814,7 +1800,7 @@ impl TestResponse {
     /// `tickets.0.id`.
     ///
     /// Returns `None` when the response isn't a view, or the view didn't receive the value.
-    pub fn view_data(&self, name: &str) -> Option<&serde_json::Value> {
+    pub fn view_data(&self, name: &str) -> Option<&Value> {
         let (first, rest) = name.split_once('.').unwrap_or((name, ""));
 
         descend(self.view.as_ref()?.data.get(first)?, rest)
@@ -2019,6 +2005,11 @@ impl TestResponse {
         summary
     }
 
+    #[track_caller]
+    fn fail_json(&self, actual: &Value, message: std::fmt::Arguments<'_>) -> ! {
+        fail(actual, &self.outline(), message)
+    }
+
     fn outline(&self) -> String {
         let mut outline = self.status_line();
         self.diagnose(&mut outline);
@@ -2089,6 +2080,11 @@ impl Drop for TestResponse {
             );
         }
     }
+}
+
+/// A value for a failure message, which names a missing value.
+fn shown(value: Option<&Value>) -> String {
+    value.map_or_else(|| "missing".to_owned(), ToString::to_string)
 }
 
 fn has_errors(forms: &Value) -> bool {
