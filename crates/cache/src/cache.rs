@@ -262,11 +262,7 @@ impl CacheManager {
 
                 Ok(Arc::new(failover::FailoverStore::new(name, stores)))
             }
-            StoreConfig::Custom(store) => Err(crate::error::fail(format!(
-                "cache store `{name}` uses driver `{}`, which isn't registered",
-                store.driver
-            ))),
-            _ => unreachable!("every cache store the configuration defines is handled above"),
+            _ => unreachable!("boot checks that every custom store's driver is registered"),
         }
     }
 
