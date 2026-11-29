@@ -266,7 +266,7 @@ tx.schema()
     .await?;
 ```
 
-Text marks apply to `String` fields. Putting `#[search]` on another type, such as a `bool`, produces a compile error suggesting `filter` or `sort` instead. The one exception is the primary key: marking an integer, UUID, or ULID key with `#[search]` lets a search for `42` find the row whose ID is 42, on every engine. The key matches only when the whole search is the key, so `4` doesn't find row 42, the first characters of a UUID don't find its row, and `42 compiler` doesn't find row 42 by its key. The key matches in any spelling its type accepts, such as a UUID in upper case or without its hyphens. The key is always stored in the index, and a search may filter on it without a `filter` mark.
+Text marks apply to `String` fields. Putting `#[search]` on another type, such as a `bool`, produces a compile error suggesting `filter` or `sort` instead. The model's primary key is always stored in the index, and a search may filter on it or order by it without a mark.
 
 <a name="naming-the-index"></a>
 ### Naming the index
@@ -370,39 +370,6 @@ let posts = Post::search("rust")
     .filter(db::col("author").eq("Taylor"))
     .get()
     .await?;
-```
-
-A model with a document struct marks every field a search reads on the document, including the key. For example, to let a search for a ticket's UUID find the ticket, add the key to the document and mark it `#[search]`. A filter on the key still compares the model's `id` field, so it takes a `Uuid`:
-
-```rust
-use laravel::model::model;
-use laravel::search::{self, Searchable};
-use laravel::str::Uuid;
-
-#[model(searchable(document = TicketDocument))]
-pub struct Ticket {
-    pub id: Uuid,
-    pub title: String,
-}
-
-#[derive(search::Document)]
-pub struct TicketDocument {
-    #[search]
-    id: Uuid,
-    #[search]
-    title: String,
-}
-
-impl From<&Ticket> for TicketDocument {
-    fn from(ticket: &Ticket) -> Self {
-        TicketDocument {
-            id: ticket.id,
-            title: ticket.title.clone(),
-        }
-    }
-}
-
-impl Searchable for Ticket {}
 ```
 
 A document's `From` implementation can read any column on the model, so every update to the post triggers a sync. To sync only when the columns the document reads change, override [`needs_reindex`](#keeping-the-index-in-sync).
@@ -874,8 +841,6 @@ let posts = Post::search(terms)
 ```
 
 `min_similarity` sets the minimum similarity for the semantic half of a hybrid search, so a post that matches neither the reader's words nor their meaning never appears. A hybrid search returns at most 1,000 results, so pages beyond them are empty.
-
-If the model's key is [marked `#[search]`](#marking-fields) and the reader searches for a key, such as an order number pasted into a help center, the row with that key comes first, followed by the semantic matches. An embedding of the bare number means nothing to the model, so without this rule the row could rank below unrelated posts.
 
 On every engine, Laravel fuses the two rankings by each post's position. Because each engine ranks text matches differently, as [how each engine matches](#how-each-engine-matches) describes, hybrid ordering can still vary across engines.
 
