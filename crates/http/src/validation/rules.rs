@@ -127,46 +127,16 @@ enum Kind {
     Accepted,
     Declined,
     Prohibits(Vec<String>),
-    RequiredIf {
-        field: String,
-        value: Value,
-    },
-    AcceptedIf {
-        field: String,
-        value: Value,
-    },
-    DeclinedIf {
-        field: String,
-        value: Value,
-    },
-    PresentIf {
-        field: String,
-        value: Value,
-    },
-    MissingIf {
-        field: String,
-        value: Value,
-    },
-    ProhibitedIf {
-        field: String,
-        value: Value,
-    },
-    RequiredUnless {
-        field: String,
-        value: Value,
-    },
-    PresentUnless {
-        field: String,
-        value: Value,
-    },
-    MissingUnless {
-        field: String,
-        value: Value,
-    },
-    ProhibitedUnless {
-        field: String,
-        value: Value,
-    },
+    RequiredIf(String, Value),
+    AcceptedIf(String, Value),
+    DeclinedIf(String, Value),
+    PresentIf(String, Value),
+    MissingIf(String, Value),
+    ProhibitedIf(String, Value),
+    RequiredUnless(String, Value),
+    PresentUnless(String, Value),
+    MissingUnless(String, Value),
+    ProhibitedUnless(String, Value),
     RequiredIfAccepted(String),
     RequiredIfDeclined(String),
     ProhibitedIfAccepted(String),
@@ -1078,19 +1048,13 @@ impl Rule {
     /// # }
     /// ```
     pub fn required_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::RequiredIf {
-            field: field.into(),
-            value: value.into().0,
-        })
+        Self(Kind::RequiredIf(field.into(), value.into().0))
     }
 
     /// Requires a nonempty value unless another field has a given value. The values compare as for
     /// [`Rule::required_if`].
     pub fn required_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::RequiredUnless {
-            field: field.into(),
-            value: value.into().0,
-        })
+        Self(Kind::RequiredUnless(field.into(), value.into().0))
     }
 
     /// Requires a nonempty value when any of the named fields has a nonempty value.
@@ -1126,19 +1090,13 @@ impl Rule {
     /// Rejects a nonempty value when another field has a given value. The values compare as for
     /// [`Rule::required_if`].
     pub fn prohibited_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::ProhibitedIf {
-            field: field.into(),
-            value: value.into().0,
-        })
+        Self(Kind::ProhibitedIf(field.into(), value.into().0))
     }
 
     /// Requires an empty value unless another field has a given value. The values compare as for
     /// [`Rule::required_if`].
     pub fn prohibited_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::ProhibitedUnless {
-            field: field.into(),
-            value: value.into().0,
-        })
+        Self(Kind::ProhibitedUnless(field.into(), value.into().0))
     }
 
     /// Requires an empty value when another field is accepted.
@@ -1159,37 +1117,25 @@ impl Rule {
     /// Requires an accepted value, as [`Rule::accepted`] checks, when another field has a given
     /// value. The values compare as for [`Rule::required_if`].
     pub fn accepted_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::AcceptedIf {
-            field: field.into(),
-            value: value.into().0,
-        })
+        Self(Kind::AcceptedIf(field.into(), value.into().0))
     }
 
     /// Requires a declined value, as [`Rule::declined`] checks, when another field has a given
     /// value. The values compare as for [`Rule::required_if`].
     pub fn declined_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::DeclinedIf {
-            field: field.into(),
-            value: value.into().0,
-        })
+        Self(Kind::DeclinedIf(field.into(), value.into().0))
     }
 
     /// Requires the field to be submitted when another field has a given value. The values compare
     /// as for [`Rule::required_if`].
     pub fn present_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::PresentIf {
-            field: field.into(),
-            value: value.into().0,
-        })
+        Self(Kind::PresentIf(field.into(), value.into().0))
     }
 
     /// Requires the field to be submitted unless another field has a given value. The values
     /// compare as for [`Rule::required_if`].
     pub fn present_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::PresentUnless {
-            field: field.into(),
-            value: value.into().0,
-        })
+        Self(Kind::PresentUnless(field.into(), value.into().0))
     }
 
     /// Requires the field to be submitted when any of the named fields is submitted.
@@ -1205,19 +1151,13 @@ impl Rule {
     /// Requires the field to be missing when another field has a given value. The values compare
     /// as for [`Rule::required_if`].
     pub fn missing_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::MissingIf {
-            field: field.into(),
-            value: value.into().0,
-        })
+        Self(Kind::MissingIf(field.into(), value.into().0))
     }
 
     /// Requires the field to be missing unless another field has a given value. The values compare
     /// as for [`Rule::required_if`].
     pub fn missing_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::MissingUnless {
-            field: field.into(),
-            value: value.into().0,
-        })
+        Self(Kind::MissingUnless(field.into(), value.into().0))
     }
 
     /// Requires the field to be missing when any of the named fields is submitted.
@@ -1472,19 +1412,6 @@ pub trait DatabaseRule: fmt::Debug + Send + Sync + 'static {
     fn check<'a>(&'a self, field: &'a Field<'a>) -> BoxFuture<'a, crate::Result<Option<Message>>>;
 }
 
-/// Converts a [`Regex`] you built yourself, such as with [`RegexBuilder`](regex::RegexBuilder),
-/// into a rule. Like [`Rule::regex`], the rule passes when the pattern matches anywhere in the
-/// text.
-///
-/// ```
-/// use laravel::validation::{Rule, regex::RegexBuilder};
-///
-/// let pattern = RegexBuilder::new(r"\A[a-z]+\z").size_limit(1 << 16).build()?;
-/// let rule = Rule::from(pattern);
-/// # Ok::<(), laravel::validation::regex::Error>(())
-/// ```
-///
-/// [`Regex`]: regex::Regex
 /// Converts password requirements into a rule for one field, in place of the application's
 /// defaults that [`Rule::password`] checks.
 ///
@@ -1499,6 +1426,19 @@ impl From<super::PasswordRule> for Rule {
     }
 }
 
+/// Converts a [`Regex`] you built yourself, such as with [`RegexBuilder`](regex::RegexBuilder),
+/// into a rule. Like [`Rule::regex`], the rule passes when the pattern matches anywhere in the
+/// text.
+///
+/// ```
+/// use laravel::validation::{Rule, regex::RegexBuilder};
+///
+/// let pattern = RegexBuilder::new(r"\A[a-z]+\z").size_limit(1 << 16).build()?;
+/// let rule = Rule::from(pattern);
+/// # Ok::<(), laravel::validation::regex::Error>(())
+/// ```
+///
+/// [`Regex`]: regex::Regex
 impl From<regex::Regex> for Rule {
     fn from(pattern: regex::Regex) -> Self {
         Self(Kind::Regex(pattern))
@@ -1537,28 +1477,22 @@ impl Kind {
             Self::Accepted => presence::expect(field, "accepted", accepted),
             Self::Declined => presence::expect(field, "declined", declined),
             Self::Prohibits(others) => presence::prohibits(field, others),
-            Self::RequiredIf { field: other, value } => presence::required_if(field, other, value),
-            Self::AcceptedIf { field: other, value } => {
-                presence::if_equals(field, "accepted_if", other, value, accepted)
-            }
-            Self::DeclinedIf { field: other, value } => {
-                presence::if_equals(field, "declined_if", other, value, declined)
-            }
-            Self::PresentIf { field: other, value } => presence::if_equals(field, "present_if", other, value, present),
-            Self::MissingIf { field: other, value } => presence::if_equals(field, "missing_if", other, value, missing),
-            Self::ProhibitedIf { field: other, value } => {
-                presence::if_equals(field, "prohibited_if", other, value, empty)
-            }
-            Self::RequiredUnless { field: other, value } => {
+            Self::RequiredIf(other, value) => presence::required_if(field, other, value),
+            Self::AcceptedIf(other, value) => presence::if_equals(field, "accepted_if", other, value, accepted),
+            Self::DeclinedIf(other, value) => presence::if_equals(field, "declined_if", other, value, declined),
+            Self::PresentIf(other, value) => presence::if_equals(field, "present_if", other, value, present),
+            Self::MissingIf(other, value) => presence::if_equals(field, "missing_if", other, value, missing),
+            Self::ProhibitedIf(other, value) => presence::if_equals(field, "prohibited_if", other, value, empty),
+            Self::RequiredUnless(other, value) => {
                 presence::unless_equals(field, "required_unless", "values", other, value, filled)
             }
-            Self::PresentUnless { field: other, value } => {
+            Self::PresentUnless(other, value) => {
                 presence::unless_equals(field, "present_unless", "value", other, value, present)
             }
-            Self::MissingUnless { field: other, value } => {
+            Self::MissingUnless(other, value) => {
                 presence::unless_equals(field, "missing_unless", "value", other, value, missing)
             }
-            Self::ProhibitedUnless { field: other, value } => {
+            Self::ProhibitedUnless(other, value) => {
                 presence::unless_equals(field, "prohibited_unless", "values", other, value, empty)
             }
             Self::RequiredIfAccepted(other) => {
@@ -1687,20 +1621,20 @@ impl Kind {
             Self::Custom(rule) => rule.rule.implicit(),
             Self::FromType(rule) => rule.implicit(),
             Self::Required
-            | Self::RequiredIf { .. }
+            | Self::RequiredIf(..)
             | Self::RequiredWith(_)
             | Self::Filled
             | Self::Present
             | Self::Missing
             | Self::Accepted
             | Self::Declined
-            | Self::AcceptedIf { .. }
-            | Self::DeclinedIf { .. }
-            | Self::PresentIf { .. }
-            | Self::PresentUnless { .. }
-            | Self::MissingIf { .. }
-            | Self::MissingUnless { .. }
-            | Self::RequiredUnless { .. }
+            | Self::AcceptedIf(..)
+            | Self::DeclinedIf(..)
+            | Self::PresentIf(..)
+            | Self::PresentUnless(..)
+            | Self::MissingIf(..)
+            | Self::MissingUnless(..)
+            | Self::RequiredUnless(..)
             | Self::RequiredWithAll(_)
             | Self::RequiredWithout(_)
             | Self::RequiredWithoutAll(_)
@@ -1712,8 +1646,8 @@ impl Kind {
             | Self::RequiredIfDeclined(_) => true,
             Self::Bail
             | Self::Prohibited
-            | Self::ProhibitedIf { .. }
-            | Self::ProhibitedUnless { .. }
+            | Self::ProhibitedIf(..)
+            | Self::ProhibitedUnless(..)
             | Self::ProhibitedIfAccepted(_)
             | Self::ProhibitedIfDeclined(_)
             | Self::Prohibits(_)
@@ -1792,8 +1726,8 @@ impl Kind {
             | Self::Mimes(_)
             | Self::Extensions(_)
             | Self::MinKilobytes(_)
-            | Self::MaxKilobytes(_) => false,
-            Self::Database(_) => false,
+            | Self::MaxKilobytes(_)
+            | Self::Database(_) => false,
         }
     }
 }
