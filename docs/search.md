@@ -547,17 +547,6 @@ let response = Post::search(terms)
 
 Typesense's hits hold only each post's `id` unless you name more fields with `include_fields`, such as `options(json!({ "include_fields": "id,title" }))`.
 
-A hybrid search sends a text query and a semantic query together, so `raw` returns their answers under `results`, the text answers first. Meilisearch and Turbopuffer answer each query once, so on them a hybrid `raw` holds two answers:
-
-```rust
-let response = Post::search(terms).hybrid().raw().await?;
-
-let text_hits = &response["results"][0]["hits"];
-let semantic_hits = &response["results"][1]["hits"];
-```
-
-Typesense answers each query in four pages of 250 hits, so its hybrid `raw` holds eight answers: the four text pages, then the four semantic pages.
-
 An option with the same name as a parameter Laravel sets replaces Laravel's value, so an engine's filter option, such as Meilisearch's `filter`, replaces the search's own filters, and a paging option, such as `limit`, replaces the page that Laravel asks for.
 
 The `database` engine sends no HTTP request, so it ignores `options` and fails if you call `raw`. A filter passed in `options` doesn't narrow a search there either. To combine conditions in a way that works on every engine, pass them to `filter` and group them with `|` and `&`. For example, this search finds published posts in either of two categories:
@@ -701,7 +690,7 @@ let posts = Post::search("pasta recipes")
     .await?;
 ```
 
-Closeness is measured by cosine similarity, where 1 represents identical meaning and values fall toward 0 for unrelated text. By default, a semantic search keeps posts whose similarity is at least `0.6` and puts equally similar posts newest key first on every engine. Pass `min_similarity` to tighten or relax that cutoff:
+Closeness is measured by cosine similarity, where 1 represents identical meaning and values fall toward 0 for unrelated text. On the `database` engine, a semantic search keeps posts whose similarity is at least `0.6` by default. Meilisearch, Typesense, and Turbopuffer rank every post by similarity and apply their own cutoff, if any. Pass `min_similarity` to set the cutoff yourself:
 
 ```rust
 let posts = Post::search(terms)
@@ -721,14 +710,12 @@ let posts = Post::search(terms)
     .await?;
 ```
 
-On Meilisearch and Turbopuffer, a semantic search evaluates at most the first 1,000 matches, so pages past them are empty.
-
 Filters, `with`, `limit`, and pagination work as they do in a text search. Because similarity determines the order, a semantic search with `order_by`, `latest`, or `oldest` fails with an error naming the conflict. A semantic or hybrid search with blank terms fails, because there's no meaning to compare, so search with text alone when the search box is empty.
 
 <a name="hybrid-search"></a>
 ### Hybrid search
 
-A semantic search can miss a post that contains an exact keyword or product code, while a text search misses posts that express the same idea in different words. Calling `hybrid` combines both: Laravel takes the first 1,000 text matches and the first 1,000 semantic matches and merges their rankings so posts that score well in both appear first:
+A semantic search can miss a post that contains an exact keyword or product code, while a text search misses posts that express the same idea in different words. Calling `hybrid` combines both, merging the text ranking and the semantic ranking so posts that score well in both appear first:
 
 ```rust
 let posts = Post::search(terms).hybrid().paginate(15).await?;
@@ -744,9 +731,9 @@ let posts = Post::search(terms)
     .await?;
 ```
 
-`min_similarity` sets the minimum similarity for the semantic half of a hybrid search, so a post that matches neither the reader's words nor their meaning never appears. A hybrid search returns at most 1,000 results, so pages beyond them are empty.
+`min_similarity` sets the minimum similarity for the semantic half of a hybrid search, so a post that matches neither the reader's words nor their meaning never appears.
 
-On every engine, Laravel fuses the two rankings by each post's position. Because each engine ranks text matches differently, hybrid ordering can still vary across engines.
+Each engine merges the two rankings its own way, so the same search may order posts differently on each. The `database` engine merges the first 1,000 text matches and the first 1,000 semantic matches by each post's position in them, so a hybrid search there returns at most 1,000 results.
 
 <a name="letting-the-engine-embed"></a>
 ### Letting the engine embed

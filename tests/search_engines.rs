@@ -578,7 +578,7 @@ async fn meilisearch_sets_up_its_own_embedder_once() {
         );
         assert_eq!(sent[2].json::<Value>()?["embedders"], json!({ "laravel": embedder }));
         let search = sent[6].json::<Value>()?;
-        assert_eq!(search["hybrid"], json!({ "embedder": "laravel", "semanticRatio": 1 }));
+        assert_eq!(search["hybrid"], json!({ "embedder": "laravel", "semanticRatio": 1.0 }));
         assert_eq!(search["vector"], Value::Null, "Meilisearch embeds the terms");
         Ok::<_, laravel::Error>(())
     })
@@ -1235,28 +1235,18 @@ mod meaning {
                 }
             };
             let http = client::fake()
-                // The cake and the spaghetti are equally similar, and Meilisearch puts the older
-                // one first.
-                .with(
-                    "meili.test/indexes/memos/search",
-                    json!({ "hits": [
-                        { "id": 1, "_rankingScore": 1.0 },
-                        { "id": 2, "_rankingScore": 0.85 },
-                        { "id": 3, "_rankingScore": 0.85 },
-                    ] }),
-                )
-                // The text query finds the spaghetti, and the semantic query the cake and the
-                // spaghetti.
-                .with(
-                    "meili.test/multi-search",
-                    json!({ "results": [
-                        { "indexUid": "memos", "hits": [{ "id": 3 }] },
-                        { "indexUid": "memos", "hits": [{ "id": 2, "_rankingScore": 0.9 }, { "id": 3, "_rankingScore": 0.8 }] },
-                    ] }),
-                )
+                // Meilisearch answers every search of the memos with its own order, and a
+                // filtered one with the desserts.
+                .with("meili.test/indexes/memos/search", |request: &Request| {
+                    if request.json::<Value>().unwrap().get("filter").is_some() {
+                        json!({ "hits": [{ "id": 3 }, { "id": 2 }] })
+                    } else {
+                        json!({ "hits": [{ "id": 1 }, { "id": 3 }, { "id": 2 }] })
+                    }
+                })
                 .with(
                     "meili.test/indexes/articles/search",
-                    json!({ "hits": [{ "id": 2, "_rankingScore": 0.9 }, { "id": 1, "_rankingScore": 0.8 }] }),
+                    json!({ "hits": [{ "id": 2 }, { "id": 1 }] }),
                 )
                 .with("meili.test/indexes/memos", 404)
                 .with("meili.test/indexes/articles", 404)
@@ -1282,30 +1272,26 @@ mod meaning {
             );
             assert_eq!(upserts[4].json::<Value>()?[0]["_vectors"], json!({ "embedding": null }));
 
-            // Laravel orders the matches by score, and the newer spaghetti before the cake.
+            // A semantic search keeps Meilisearch's order, and sends a ranking score threshold
+            // only when the search sets one.
             let found = Memo::search("pasta").semantic().limit(10).get().await?;
             assert_eq!(
                 memo_titles(&found),
                 ["How I make carbonara", "Spaghetti for dessert", "Chocolate cake"]
             );
-            let found = Memo::search("pasta").semantic().limit(1).get().await?;
-            assert_eq!(memo_titles(&found), ["How I make carbonara"]);
-            // The least similarity of 0.6 is a ranking score of 0.8, and Laravel reads the first
-            // 1,000 matches to order them itself.
             assert_eq!(
                 sent_to(&http, "POST /indexes/memos/search")[0].json::<Value>()?,
                 json!({
                     "q": "pasta",
-                    "limit": 1000,
+                    "hitsPerPage": 10,
+                    "page": 1,
                     "attributesToRetrieve": ["id"],
                     "vector": PASTA,
-                    "hybrid": { "embedder": "embedding", "semanticRatio": 1 },
-                    "rankingScoreThreshold": 0.8,
-                    "showRankingScore": true,
+                    "hybrid": { "embedder": "embedding", "semanticRatio": 1.0 },
                 })
             );
 
-            // Laravel fuses the two queries: the spaghetti's 1/61 + 3/62 beats the cake's 3/61.
+            // A hybrid search is one search whose semantic ratio is the semantic weight's share.
             let fused = Memo::search("pasta")
                 .hybrid()
                 .weights(1.0, 3.0)
@@ -1313,33 +1299,23 @@ mod meaning {
                 .get()
                 .await?;
             assert_eq!(memo_titles(&fused), ["Spaghetti for dessert", "Chocolate cake"]);
-            let text = json!({
-                "indexUid": "memos",
-                "q": "pasta",
-                "filter": "category = \"dessert\"",
-                "limit": 1000,
-                "attributesToRetrieve": ["id"],
-            });
-            let mut semantic = text.clone();
-            semantic["vector"] = json!(PASTA);
-            semantic["hybrid"] = json!({ "embedder": "embedding", "semanticRatio": 1 });
-            semantic["rankingScoreThreshold"] = json!(0.8);
-            semantic["showRankingScore"] = json!(true);
             assert_eq!(
-                sent_to(&http, "POST /multi-search")[0].json::<Value>()?,
-                json!({ "queries": [text, semantic] })
+                sent_to(&http, "POST /indexes/memos/search")[1].json::<Value>()?,
+                json!({
+                    "q": "pasta",
+                    "filter": "category = \"dessert\"",
+                    "hitsPerPage": 1000,
+                    "page": 1,
+                    "attributesToRetrieve": ["id"],
+                    "vector": PASTA,
+                    "hybrid": { "embedder": "embedding", "semanticRatio": 0.75 },
+                })
             );
 
-            // A semantic search's `raw` is Meilisearch's one answer, and a hybrid search's holds
-            // both of the multi-search's answers.
+            // `raw` is Meilisearch's one answer.
             assert_eq!(
-                Memo::search("pasta").semantic().raw().await?["hits"][2],
-                json!({ "id": 3, "_rankingScore": 0.85 })
-            );
-            let raw = Memo::search("pasta").hybrid().raw().await?;
-            assert_eq!(
-                (raw["results"][0]["hits"].clone(), raw["results"][1]["hits"][0].clone()),
-                (json!([{ "id": 3 }]), json!({ "id": 2, "_rankingScore": 0.9 }))
+                Memo::search("pasta").hybrid().raw().await?["hits"],
+                json!([{ "id": 1 }, { "id": 3 }, { "id": 2 }])
             );
 
             // Articles declare no embeddings, so Meilisearch embeds the terms with its own embedder.
@@ -1349,11 +1325,11 @@ mod meaning {
                 sent_to(&http, "POST /indexes/articles/search")[0].json::<Value>()?,
                 json!({
                     "q": "rust",
-                    "limit": 1000,
+                    "hitsPerPage": 10,
+                    "page": 1,
                     "attributesToRetrieve": ["id"],
-                    "hybrid": { "embedder": "articles-embedder", "semanticRatio": 1 },
-                    "rankingScoreThreshold": 0.75,
-                    "showRankingScore": true,
+                    "hybrid": { "embedder": "articles-embedder", "semanticRatio": 1.0 },
+                    "rankingScoreThreshold": 0.5,
                 })
             );
 
@@ -1436,12 +1412,9 @@ mod meaning {
                 json!({ "id": "5", "title": " ", "body": "", "category": "dinner" })
             );
 
-            // Both memos are equally similar, so the newest comes first, though Typesense lists the
-            // oldest first.
+            // Laravel keeps Typesense's order.
             let found = Memo::search("pasta").semantic().limit(10).get().await?;
-            assert_eq!(memo_titles(&found), ["Spaghetti for dessert", "How I make carbonara"]);
-            // Laravel fuses the text and semantic rankings, so the memo that ranks first by
-            // meaning, which counts three times as much, comes first.
+            assert_eq!(memo_titles(&found), ["How I make carbonara", "Spaghetti for dessert"]);
             let fused = Memo::search("pasta")
                 .hybrid()
                 .weights(1.0, 3.0)
@@ -1449,109 +1422,65 @@ mod meaning {
                 .limit(10)
                 .keys()
                 .await?;
-            assert_eq!(fused, [3, 1]);
+            assert_eq!(fused, [1, 3]);
             // Articles declare no embeddings, so Typesense embeds them and the terms with
             // `TYPESENSE_EMBEDDING_MODEL`.
             let found = Article::search("rust").semantic().limit(10).get().await?;
             assert_eq!(titles(&found), ["Go concurrency", "Rust for web developers"]);
             Article::search("rust").hybrid().limit(10).get().await?;
 
-            let requests: Vec<Value> = sent_to(&http, "POST /multi_search")
+            // Each search is one page of one multi-search. A hybrid search's `vector_query` holds
+            // the semantic weight's share as `alpha`, and Typesense fuses the rankings itself.
+            let searches: Vec<Value> = sent_to(&http, "POST /multi_search")
                 .iter()
                 .map(|request| request.json::<Value>().unwrap()["searches"].clone())
                 .collect();
-            // A semantic search reads the first 1,000 matches in four pages of 250, and a hybrid
-            // search reads the first 1,000 text and semantic matches each, in one request, and
-            // Laravel pages them.
-            for semantic in [&requests[0], &requests[2]] {
-                let pages: Vec<&str> = semantic
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|search| search["page"].as_str().unwrap())
-                    .collect();
-                assert_eq!(pages, ["1", "2", "3", "4"]);
-            }
-            for hybrid in [&requests[1], &requests[3]] {
-                let pages: Vec<&str> = hybrid
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|search| search["page"].as_str().unwrap())
-                    .collect();
-                assert_eq!(pages, ["1", "2", "3", "4", "1", "2", "3", "4"]);
-                assert!(hybrid.as_array().unwrap().iter().all(|search| search["per_page"] == "250"));
-            }
-            let searches = [
-                requests[0][0].clone(),
-                requests[1][0].clone(),
-                requests[1][4].clone(),
-                requests[2][0].clone(),
-                requests[3][0].clone(),
-                requests[3][4].clone(),
-            ];
             assert_eq!(
                 searches,
                 [
-                    json!({
+                    json!([{
                         "collection": "memos",
                         "q": "*",
                         "query_by": "title,body",
                         "include_fields": "id",
-                        "vector_query": "embedding:([1,0,0,1], k: 1000, distance_threshold: 0.4)",
+                        "vector_query": "embedding:([1,0,0,1], k: 1000)",
                         "exclude_fields": "embedding",
                         "page": "1",
-                        "per_page": "250",
-                    }),
-                    json!({
+                        "per_page": "10",
+                    }]),
+                    json!([{
                         "collection": "memos",
                         "q": "pasta",
                         "query_by": "title,body",
                         "include_fields": "id",
-                        "page": "1",
-                        "per_page": "250",
-                    }),
-                    json!({
-                        "collection": "memos",
-                        "q": "*",
-                        "query_by": "title,body",
-                        "include_fields": "id",
-                        "vector_query": "embedding:([1,0,0,1], k: 1000, distance_threshold: 0.5)",
+                        "vector_query": "embedding:([1,0,0,1], k: 1000, alpha: 0.75, distance_threshold: 0.5)",
                         "exclude_fields": "embedding",
                         "page": "1",
-                        "per_page": "250",
-                    }),
-                    json!({
+                        "per_page": "10",
+                    }]),
+                    json!([{
                         "collection": "articles",
                         "q": "rust",
                         "query_by": "embedding",
                         "prefix": "false",
                         "include_fields": "id",
-                        "vector_query": "embedding:([], k: 1000, distance_threshold: 0.4)",
+                        "vector_query": "embedding:([], k: 1000)",
                         "exclude_fields": "embedding",
                         "page": "1",
-                        "per_page": "250",
-                    }),
-                    json!({
+                        "per_page": "10",
+                    }]),
+                    json!([{
                         "collection": "articles",
                         "q": "rust",
-                        "query_by": "title,body",
-                        "query_by_weights": "3,1",
+                        "query_by": "title,body,embedding",
+                        "query_by_weights": "3,1,0",
+                        "prefix": "true,true,false",
                         "include_fields": "id",
-                        "page": "1",
-                        "per_page": "250",
-                    }),
-                    json!({
-                        "collection": "articles",
-                        "q": "rust",
-                        "query_by": "embedding",
-                        "prefix": "false",
-                        "include_fields": "id",
-                        "vector_query": "embedding:([], k: 1000, distance_threshold: 0.4)",
+                        "vector_query": "embedding:([], k: 1000, alpha: 0.5)",
                         "exclude_fields": "embedding",
                         "page": "1",
-                        "per_page": "250",
-                    }),
+                        "per_page": "10",
+                    }]),
                 ]
             );
 
@@ -1605,8 +1534,6 @@ mod meaning {
             }),
         )
         .await;
-        // Cosine distances of 0, 0.29, 0.29, and 0.78, so the Japan memo is less than 0.6 similar,
-        // and Turbopuffer puts the older of the equally close cake and spaghetti first.
         let neighbors = json!([
             { "id": 1, "$dist": 0 },
             { "id": 2, "$dist": 0.29 },
@@ -1620,9 +1547,12 @@ mod meaning {
                     .with(
                         "gcp-us-central1.turbopuffer.com/v2/namespaces/memos/query",
                         move |request: &Request| {
-                            if request.json::<Value>().unwrap().get("queries").is_some() {
-                                // BM25 finds the spaghetti.
-                                json!({ "results": [{ "rows": [{ "id": 3, "$dist": 2.4 }] }, { "rows": neighbors }] })
+                            let body = request.json::<Value>().unwrap();
+                            if body.get("aggregate_by").is_some() {
+                                json!({ "aggregations": { "count": 4 } })
+                            } else if body.get("queries").is_some() {
+                                // Reciprocal rank fusion answers with one list.
+                                json!({ "results": [{ "rows": [{ "id": 3 }, { "id": 2 }] }] })
                             } else {
                                 json!({ "rows": neighbors })
                             }
@@ -1674,29 +1604,24 @@ mod meaning {
                 json!({ "deletes": [5], "schema": schema, "distance_metric": "cosine_distance" })
             );
 
-            // Laravel orders the neighbors, and the newer spaghetti before the cake.
+            // Laravel keeps Turbopuffer's order, and ignores `min_similarity`.
             let found = Memo::search("pasta").semantic().limit(10).get().await?;
             assert_eq!(
                 memo_titles(&found),
-                ["How I make carbonara", "Spaghetti for dessert", "Chocolate cake"]
+                ["How I make carbonara", "Chocolate cake", "Spaghetti for dessert", "Packing for Japan"]
             );
             let page = Memo::search("pasta").semantic().paginate(1).await?;
             assert_eq!(
                 (memo_titles(page.items()), page.total()),
-                (vec!["How I make carbonara"], 3)
+                (vec!["How I make carbonara"], 4)
             );
-            // The spaghetti's 1/61 + 3/62 beats the carbonara's 3/61 and the cake's 3/63, and the
-            // Japan memo is left out.
             let fused = Memo::search("pasta")
                 .hybrid()
                 .weights(1.0, 3.0)
                 .filter(Memo::category.eq("dessert"))
                 .get()
                 .await?;
-            assert_eq!(
-                memo_titles(&fused),
-                ["Spaghetti for dessert", "How I make carbonara", "Chocolate cake"]
-            );
+            assert_eq!(memo_titles(&fused), ["Spaghetti for dessert", "Chocolate cake"]);
 
             let queries: Vec<Value> = sent_to(&http, "POST /v2/namespaces/memos/query")
                 .iter()
@@ -1706,16 +1631,20 @@ mod meaning {
             assert_eq!(
                 queries,
                 [
-                    json!({ "rank_by": ["embedding", "ANN", PASTA], "limit": 1000 }),
-                    json!({ "rank_by": ["embedding", "ANN", PASTA], "limit": 1000 }),
-                    json!({ "queries": [
-                        {
-                            "rank_by": ["Sum", [["Sum", [["title", "BM25", "pasta"], ["title", "BM25", "pasta", { "last_as_prefix": true }]]], ["Sum", [["body", "BM25", "pasta"], ["body", "BM25", "pasta", { "last_as_prefix": true }]]]]],
-                            "filters": filters,
-                            "limit": 1000,
-                        },
-                        { "rank_by": ["embedding", "ANN", PASTA], "filters": filters, "limit": 1000 },
-                    ] }),
+                    json!({ "rank_by": ["embedding", "ANN", PASTA], "limit": 10 }),
+                    json!({ "rank_by": ["embedding", "ANN", PASTA], "limit": 1 }),
+                    json!({ "aggregate_by": { "count": ["Count"] } }),
+                    json!({
+                        "queries": [
+                            {
+                                "rank_by": ["Sum", [["Sum", [["title", "BM25", "pasta"], ["title", "BM25", "pasta", { "last_as_prefix": true }]]], ["Sum", [["body", "BM25", "pasta"], ["body", "BM25", "pasta", { "last_as_prefix": true }]]]]],
+                                "filters": filters,
+                                "limit": 1000,
+                            },
+                            { "rank_by": ["embedding", "ANN", PASTA], "filters": filters, "limit": 1000 },
+                        ],
+                        "rerank_by": ["RRF", { "weights": [1.0, 3.0] }],
+                    }),
                 ]
             );
 
@@ -1742,7 +1671,7 @@ mod meaning {
             assert_eq!(titles(&found), ["Go concurrency", "Rust for web developers"]);
             assert_eq!(
                 sent_to(&http, "POST /v2/namespaces/articles/query")[0].json::<Value>()?,
-                json!({ "rank_by": ["embedding_input", "ANN", ["Embed", "rust"]], "limit": 1000 })
+                json!({ "rank_by": ["embedding_input", "ANN", ["Embed", "rust"]], "limit": 10 })
             );
             Ok::<_, laravel::Error>(())
         })
@@ -2495,33 +2424,37 @@ mod live {
             app.command("search:index Memo").await.assert_successful();
             crate::search_semantic::seed_memos().await?;
 
+            // Without `min_similarity`, each engine ranks every memo by similarity.
             let pasta = || Memo::search("pasta");
-            eventually(names(["How I make carbonara", "Spaghetti for dessert"]), async || {
-                memo_titles(pasta().semantic()).await
-            })
+            eventually(
+                names([
+                    "How I make carbonara",
+                    "Spaghetti for dessert",
+                    "Packing for Japan",
+                    "Chocolate cake",
+                ]),
+                async || memo_titles(pasta().semantic()).await,
+            )
             .await?;
-            eventually(names(["How I make carbonara"]), async || {
-                memo_titles(pasta().semantic().min_similarity(0.8)).await
-            })
-            .await?;
-            eventually(names(["Spaghetti for dessert"]), async || {
+            eventually(names(["Spaghetti for dessert", "Chocolate cake"]), async || {
                 memo_titles(pasta().semantic().filter(Memo::category.eq("dessert"))).await
             })
             .await?;
-            // Only the spaghetti's text says pasta, and it's second by meaning, so it leads the
-            // fusion. Every engine keeps only the semantic matches at least 0.6 similar, so
-            // neither Japan nor the cake is found.
-            eventually(names(["Spaghetti for dessert", "How I make carbonara"]), async || {
-                memo_titles(pasta().hybrid()).await
-            })
-            .await?;
+            // The spaghetti's text says pasta, and the carbonara means it most, so they lead each
+            // engine's merge, in the engine's own order.
+            let mut found = memo_titles(pasta().hybrid()).await?;
+            eprintln!("the hybrid search for pasta found {found:?}");
+            found.truncate(2);
+            found.sort();
+            assert_eq!(found, ["How I make carbonara", "Spaghetti for dessert"]);
             let page = app.get("/api/memos?q=pasta&page=2").await.assert_ok().json();
             assert_eq!(
                 (page["total"].clone(), page["data"][0]["title"].clone()),
-                (json!(2), json!("Spaghetti for dessert"))
+                (json!(4), json!("Spaghetti for dessert"))
             );
 
-            // The twin embeds as the spaghetti does, `[2, 2, 0, 1]`, so the newer twin comes first.
+            // The twin embeds as the spaghetti does, `[2, 2, 0, 1]`, so the two tie in the engine's
+            // own order.
             create!(Memo {
                 title: "Spaghetti dessert again",
                 body: "Pasta with chocolate.",
@@ -2535,7 +2468,11 @@ mod live {
                     "Spaghetti dessert again",
                     "Spaghetti for dessert",
                 ]),
-                async || memo_titles(pasta().semantic()).await,
+                async || {
+                    let mut found = memo_titles(pasta().semantic().limit(3)).await?;
+                    found[1..].sort();
+                    Ok(found)
+                },
             )
             .await?;
 
@@ -2564,7 +2501,7 @@ mod live {
             seed_dishes().await?;
 
             eventually(names(["Sunday lunch"]), async || {
-                dish_titles(Dish::search("pasta grannies").semantic()).await
+                dish_titles(Dish::search("pasta grannies").semantic().limit(1)).await
             })
             .await?;
             eventually(names(["Sunday baking"]), async || {
@@ -2620,11 +2557,12 @@ mod live {
                 Ok((count, found))
             })
             .await?;
-            // Hello World is less than 0.6 similar to carbonara, and doesn't say it. Typesense fuses
-            // the two rankings itself, so the order of the three is each engine's own.
+            // Hello World neither says carbonara nor means it, so it comes last. Each engine merges
+            // the two rankings itself, so the order of the other three is its own.
             let found = Article::search("carbonara").hybrid().get().await?;
             eprintln!("the hybrid search for carbonara found {:?}", titles(&found));
             let mut found = titles(&found);
+            assert_eq!(found.pop(), Some("Hello World"));
             found.sort_unstable();
             assert_eq!(
                 found,

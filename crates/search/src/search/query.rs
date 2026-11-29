@@ -185,27 +185,33 @@ impl<M: Searchable> Query<M> {
     /// # Ok(()) }
     /// ```
     ///
-    /// The model needs `#[model(searchable(embedding(dimensions = N)))]` and an `embedding` vector
-    /// column, and the application an embedder from `app.search().embed_with(..)`. The results are the rows whose similarity is at least
-    /// [`min_similarity`](Query::min_similarity), 0.6 by default. Similarity is the order, so a
-    /// search that already has an order fails when it runs.
+    /// The model needs `#[model(searchable(embedding(dimensions = N)))]`, and the application an
+    /// embedder from `app.search().embed_with(..)`, or the engine its own embedding model. On the
+    /// `database` engine, the results are the rows whose similarity is at least
+    /// [`min_similarity`](Query::min_similarity), 0.6 by default. Other engines apply their own
+    /// cutoff, if any, without `min_similarity`. Similarity is the order, so a search that already
+    /// has an order fails when it runs.
     pub const fn semantic(mut self) -> Self {
         self.mode = Mode::Semantic;
         self
     }
 
-    /// Rank the results by both text and meaning: the first 1,000 text matches and the first
-    /// 1,000 semantic matches, fused so the rows that both rankings place high come first, each
-    /// ranking counting as [`weights`](Query::weights) says.
+    /// Rank the results by both text and meaning, so the rows that both rankings place high come
+    /// first, each ranking counting as [`weights`](Query::weights) says. Each engine merges the
+    /// two rankings its own way. The `database` engine merges the first 1,000 text matches and
+    /// the first 1,000 semantic matches by each row's rank in them, so it has at most 1,000
+    /// results.
     ///
-    /// It needs what [`semantic`](Self::semantic) needs, and has at most 1,000 results.
+    /// It needs what [`semantic`](Self::semantic) needs.
     pub const fn hybrid(mut self) -> Self {
         self.mode = Mode::Hybrid;
         self
     }
 
     /// Keep the results of a semantic search, or the semantic matches of a hybrid one, whose
-    /// cosine similarity to the terms is at least `similarity`, from 0 to 1. It's 0.6 by default.
+    /// cosine similarity to the terms is at least `similarity`, from 0 to 1. It's 0.6 by default
+    /// on the `database` engine. Meilisearch takes it as a ranking score threshold, Typesense as
+    /// a distance threshold of `1 - similarity`, and Turbopuffer ignores it.
     pub const fn min_similarity(mut self, similarity: f64) -> Self {
         self.min_similarity = Some(similarity);
         self
@@ -302,15 +308,10 @@ impl<M: Searchable> Query<M> {
 
     /// Return the engine's whole response to the search, as JSON, without loading models.
     ///
-    /// A text or semantic search returns the engine's one answer. A hybrid search sends its text
-    /// query and its semantic query in one request, so it returns their answers, the text
-    /// answers first, under `results`. Meilisearch and Turbopuffer answer each query once, and
-    /// Typesense answers each in four pages of 250:
-    ///
     /// ```no_run
     /// # use laravel::model::model;
     /// # use laravel::search::Searchable;
-    /// # #[model(searchable(embedding(dimensions = 1536)))]
+    /// # #[model(searchable)]
     /// # pub struct Post {
     /// #     pub id: i64,
     /// #     #[search]
@@ -318,11 +319,10 @@ impl<M: Searchable> Query<M> {
     /// # }
     /// # impl Searchable for Post {}
     /// # async fn example() -> laravel::Result<()> {
-    /// let response = Post::search("pasta").hybrid().raw().await?;
+    /// let response = Post::search("pasta").raw().await?;
     ///
-    /// // On Meilisearch, the hits of each query...
-    /// let text_hits = &response["results"][0]["hits"];
-    /// let semantic_hits = &response["results"][1]["hits"];
+    /// // On Meilisearch, the hits...
+    /// let hits = &response["hits"];
     /// # Ok(()) }
     /// ```
     ///
@@ -519,7 +519,7 @@ impl<M: Searchable> Query<M> {
             }
             engine::database::compares_vectors(&self.base, what)?;
         }
-        let min_similarity = self.min_similarity.unwrap_or(semantic::DEFAULT_MIN_SIMILARITY);
+        let min_similarity = self.min_similarity;
         let ranking = match self.mode {
             Mode::Text => Ranking::Text,
             Mode::Semantic | Mode::Hybrid => {
@@ -615,7 +615,7 @@ impl<M: Searchable> Query<M> {
                 index,
                 &self.filters,
                 vector,
-                *min_similarity,
+                min_similarity.unwrap_or(semantic::DEFAULT_MIN_SIMILARITY),
                 &request,
             )?)),
             Ranking::Hybrid {
@@ -630,7 +630,8 @@ impl<M: Searchable> Query<M> {
                     ..request.clone()
                 };
                 let text = engine::database::query(base.clone(), index, &self.filters, &[], &window)?;
-                let meaning = engine::database::semantic(base, index, &self.filters, vector, *min_similarity, &window)?;
+                let min_similarity = min_similarity.unwrap_or(semantic::DEFAULT_MIN_SIMILARITY);
+                let meaning = engine::database::semantic(base, index, &self.filters, vector, min_similarity, &window)?;
                 Prepared::Fused(Rankings {
                     text: keys_of::<M>(&text.pluck(M::META.key).await?)?,
                     text_weight: *text_weight,

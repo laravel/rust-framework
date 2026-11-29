@@ -6,14 +6,13 @@
 
 use serde_json::{Map, Value as Json, json};
 
-use super::{FUSED, found, fuse, meaning, merge, missing, needs_embeddings, segment, successful, text_fields, window};
+use super::{found, meaning, merge, missing, needs_embeddings, segment, successful, text_fields, weights, window};
 use crate::Result;
 use crate::http::client::{self, Error as HttpError, PendingRequest, Response};
 use crate::search::config::TurbopufferEngine as Settings;
-use crate::search::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
+use crate::search::engine::{Engine, Hits, Search, SyncedIndex};
 use crate::search::filter::{Filter, Operator};
 use crate::search::index::{Document, EMBEDDING_COLUMN, Field, Index, Kind};
-use crate::search::semantic::by_similarity;
 
 /// The most results Turbopuffer returns from one query, counting the ones it skips.
 const MAX_WINDOW: u64 = 10_000;
@@ -157,16 +156,34 @@ impl Engine for Turbopuffer {
             .filter
             .as_ref()
             .map(|filter| self::filter(index, &filter.clone().without_not()));
-        if meaning(search).is_some() {
-            return self.semantic(index, search, &fields, filters).await;
-        }
+        let semantic = meaning(search).is_some();
         let (offset, limit) = window(search);
 
         // A page past the first 10,000 matches, such as one a reader typed into the URL, is
         // empty, and still counts them...
         let mut raw = json!({ "rows": [] });
         let mut keys: Vec<Json> = Vec::new();
-        if offset < MAX_WINDOW {
+        if offset < MAX_WINDOW && semantic {
+            // A semantic or hybrid query has no offset, so it reads the matches up to the end of
+            // the page and keeps the page.
+            let end = (offset + limit).min(MAX_WINDOW);
+            let body = self.semantic(index, search, &fields, filters.as_ref(), end)?;
+            let Some(found) = self.query(index, body).await? else {
+                return Ok(missing());
+            };
+            // A reranked multi-query answers with one list, under its first result.
+            let rows = if found["rows"].is_array() {
+                &found["rows"]
+            } else {
+                &found["results"][0]["rows"]
+            };
+            keys = ids(rows)
+                .into_iter()
+                .take(usize::try_from(end).unwrap_or(usize::MAX))
+                .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+                .collect();
+            raw = found;
+        } else if offset < MAX_WINDOW {
             let mut body = Map::new();
             let ranking = match order {
                 _ if !blank => rank_by(&fields, &search.terms),
@@ -199,9 +216,10 @@ impl Engine for Turbopuffer {
         }
 
         // BM25 ranks only the rows with one of the terms' tokens or a word that starts with the
-        // last one, so the count matches those rows, and blank terms count every row.
+        // last one, so the count matches those rows. Blank terms and a nearest-neighbor query rank
+        // every row, so they count every row.
         let mut count: Vec<Json> = Vec::new();
-        if !blank {
+        if !blank && !semantic {
             let mut matches: Vec<Json> = fields
                 .iter()
                 .map(|field| json!([field.name, "ContainsAnyToken", search.terms, { "last_as_prefix": true }]))
@@ -282,18 +300,21 @@ impl Turbopuffer {
         }
     }
 
-    /// Run a semantic or hybrid search. A semantic search reads the first 1,000 nearest
-    /// neighbors, keeps those whose cosine distance is at most 1 minus the least similarity,
-    /// because a query has no distance threshold, and orders and pages them in Laravel, so equally
-    /// close rows come newest first, as on the `database` engine. A hybrid search sends a query of the first 1,000 BM25 matches and one of the first 1,000
-    /// nearest neighbors together, keeps the close neighbors, and fuses both rankings as the
-    /// `database` engine does.
-    async fn semantic(&self, index: &Index, search: &Search, fields: &[&Field], filters: Option<Json>) -> Result<Hits> {
-        let Some((vector, min_similarity)) = meaning(search) else {
-            return Ok(Hits::new(Vec::new(), 0));
-        };
+    /// The query of a semantic or hybrid search's first `limit` matches, as Scout sends it. A
+    /// semantic search ranks by the nearest neighbors to the terms' embedding, and a hybrid
+    /// search sends a BM25 query and that nearest-neighbor query in one multi-query, which
+    /// Turbopuffer fuses by reciprocal rank fusion with the search's weights. Turbopuffer has no
+    /// similarity threshold, so it ignores `min_similarity`.
+    fn semantic(
+        &self,
+        index: &Index,
+        search: &Search,
+        fields: &[&Field],
+        filters: Option<&Json>,
+        limit: u64,
+    ) -> Result<Json> {
         let nearest = match (index.dimensions, self.native(index)) {
-            (Some(_), _) => json!([EMBEDDING_COLUMN, "ANN", vector]),
+            (Some(_), _) => json!([EMBEDDING_COLUMN, "ANN", meaning(search).and_then(|(vector, _)| vector)]),
             (None, Some(_)) => json!([NATIVE_INPUT, "ANN", ["Embed", search.terms]]),
             (None, None) => {
                 return Err(needs_embeddings(
@@ -303,55 +324,24 @@ impl Turbopuffer {
                 ));
             }
         };
-        let hybrid = matches!(search.ranking, Ranking::Hybrid { .. });
-        let query = |rank_by: Json, limit: u64| -> Result<Map<String, Json>> {
+        let query = |rank_by: Json| {
             let mut query = Map::new();
             query.insert("rank_by".into(), rank_by);
-            if let Some(filters) = &filters {
+            if let Some(filters) = filters {
                 query.insert("filters".into(), filters.clone());
             }
             query.insert("limit".into(), json!(limit));
             merge(&mut query, search);
-            Ok(query)
-        };
-        let body = if hybrid {
-            let mut body = Map::new();
-            body.insert(
-                "queries".into(),
-                json!([query(rank_by(fields, &search.terms), FUSED)?, query(nearest, FUSED)?]),
-            );
-            body
-        } else {
-            query(nearest, FUSED)?
-        };
-        let Some(raw) = self.query(index, Json::Object(body)).await? else {
-            return Ok(missing());
+            Json::Object(query)
         };
 
-        // Cosine distance is 1 minus the similarity...
-        let similar = |rows: &Json| -> Vec<(Json, f64)> {
-            rows.as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|row| {
-                    let distance = row["$dist"].as_f64()?;
-                    (distance <= 1.0 - min_similarity).then(|| (row["id"].clone(), 1.0 - distance))
-                })
-                .collect()
-        };
-        if hybrid {
-            let [text, semantic] = [&raw["results"][0]["rows"], &raw["results"][1]["rows"]];
-            if !text.is_array() || !semantic.is_array() {
-                return Err(crate::error::fail(format!(
-                    "Turbopuffer's answer to a query of namespace `{}` isn't two query results: {raw}",
-                    index.name
-                )));
-            }
-            let semantic = by_similarity(similar(semantic));
-            return Ok(fuse(search, &ids(text), &semantic).raw(raw));
-        }
-
-        Ok(super::nearest(search, similar(&raw["rows"])).raw(raw))
+        Ok(match weights(search) {
+            Some((text, semantic)) => json!({
+                "queries": [query(rank_by(fields, &search.terms)), query(nearest)],
+                "rerank_by": ["RRF", { "weights": [text, semantic] }],
+            }),
+            None => query(nearest),
+        })
     }
 
     /// The namespace's schema, from the marks: `id` typed by the key, each other marked field

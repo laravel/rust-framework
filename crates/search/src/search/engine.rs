@@ -105,23 +105,23 @@ pub struct Search {
 pub enum Ranking {
     /// The documents whose text fields match the terms, most relevant first.
     Text,
-    /// The documents whose embedding's cosine similarity to `vector`, the terms' embedding, is at
-    /// least `min_similarity`, most similar first.
+    /// The documents closest to `vector`, the terms' embedding, most similar first.
     Semantic {
         /// The embedding of the terms, or `None` when the model declares no embeddings and the
         /// engine embeds the documents and the terms itself.
         vector: Option<Vector>,
-        /// The least cosine similarity of a match, from 0 to 1.
-        min_similarity: f64,
+        /// The least cosine similarity of a match, from 0 to 1, or `None` for the engine's own
+        /// cutoff, if any.
+        min_similarity: Option<f64>,
     },
-    /// The first 1,000 text matches and the first 1,000 semantic matches, fused by weighted
-    /// reciprocal rank: the key at rank `r` of a ranking, counting from 1, scores
-    /// `weight / (60 + r)`, and the highest sums come first.
+    /// The text matches and the semantic matches, merged by the engine with each ranking's
+    /// weight.
     Hybrid {
         /// The embedding of the terms, or `None` when the engine embeds them itself.
         vector: Option<Vector>,
-        /// The least cosine similarity of a semantic match, from 0 to 1.
-        min_similarity: f64,
+        /// The least cosine similarity of a semantic match, from 0 to 1, or `None` for the
+        /// engine's own cutoff, if any.
+        min_similarity: Option<f64>,
         /// How much the text ranking counts.
         text_weight: f64,
         /// How much the semantic ranking counts.

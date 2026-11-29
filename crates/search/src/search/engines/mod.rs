@@ -50,53 +50,35 @@ impl Engine for Discard {
     }
 }
 
-/// How many text matches and semantic matches a hybrid search reads, and so how many results it
-/// has at most.
-const FUSED: u64 = super::semantic::FUSED as u64;
-
 /// What a semantic or hybrid search compares: the terms' embedding, or `None` when the engine
-/// embeds the terms, and the least similarity of a match. `None` for a text search.
-const fn meaning(search: &Search) -> Option<(Option<&Vector>, f64)> {
+/// embeds the terms, and the least similarity of a match, when the search sets one. `None` for a
+/// text search.
+const fn meaning(search: &Search) -> Option<(Option<&Vector>, Option<f64>)> {
     match &search.ranking {
         Ranking::Semantic { vector, min_similarity }
         | Ranking::Hybrid {
             vector, min_similarity, ..
         } => Some((vector.as_ref(), *min_similarity)),
-        _ => None,
+        Ranking::Text => None,
     }
 }
 
-/// Fuse a hybrid search's `text` and `semantic` keys, best first, and return its window of them.
-fn fuse(search: &Search, text: &[Json], semantic: &[Json]) -> Hits {
-    let (text_weight, semantic_weight) = match &search.ranking {
+/// A hybrid search's text and semantic weights, or `None` for another search.
+const fn weights(search: &Search) -> Option<(f64, f64)> {
+    match search.ranking {
         Ranking::Hybrid {
             text_weight,
             semantic_weight,
             ..
-        } => (*text_weight, *semantic_weight),
-        _ => (1.0, 1.0),
-    };
-
-    super::semantic::fuse(
-        &[(text, text_weight), (semantic, semantic_weight)],
-        search.offset,
-        search.limit,
-    )
+        } => Some((text_weight, semantic_weight)),
+        _ => None,
+    }
 }
 
-/// The window of a semantic search's `matches`, each a key and its similarity, ordered by
-/// [`by_similarity`](super::semantic::by_similarity). The total counts every match.
-fn nearest(search: &Search, matches: Vec<(Json, f64)>) -> Hits {
-    let keys = super::semantic::by_similarity(matches);
-    let total = keys.len() as u64;
-    let (offset, limit) = window(search);
-    let page = keys
-        .into_iter()
-        .skip(usize::try_from(offset).unwrap_or(usize::MAX))
-        .take(usize::try_from(limit).unwrap_or(usize::MAX))
-        .collect();
-
-    Hits::new(page, total)
+/// How much of a semantic or hybrid search's ranking is semantic: 1 for a semantic search, and
+/// the semantic weight's share of both weights for a hybrid one.
+fn semantic_ratio(search: &Search) -> f64 {
+    weights(search).map_or(1.0, |(text, semantic)| semantic / (text + semantic))
 }
 
 /// The error of a semantic or hybrid search on `engine` of a model that declares no embeddings,

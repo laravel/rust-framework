@@ -7,15 +7,15 @@
 use serde_json::{Map, Value as Json, json};
 
 use super::{
-    FUSED, found, fuse, key_text, meaning, merge, missing, needs_embeddings, segment, successful, text_fields, window,
+    found, key_text, meaning, merge, missing, needs_embeddings, segment, semantic_ratio, successful, text_fields,
+    weights, window,
 };
 use crate::Result;
 use crate::http::client::{self, PendingRequest};
 use crate::search::config::TypesenseEngine as Settings;
-use crate::search::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
+use crate::search::engine::{Engine, Hits, Search, SyncedIndex};
 use crate::search::filter::{Filter, Operator};
 use crate::search::index::{Document, EMBEDDING_COLUMN, Field, Index, Kind};
-use crate::search::semantic::by_similarity;
 
 /// The most results Typesense returns from one request.
 const MAX_PER_PAGE: u64 = 250;
@@ -23,9 +23,6 @@ const MAX_PER_PAGE: u64 = 250;
 /// How many nearest neighbors a semantic or hybrid search asks for at least, so it counts up to
 /// that many matches.
 const NEIGHBORS: u64 = 1000;
-
-/// The field that holds the embedding Typesense computes with `TYPESENSE_EMBEDDING_MODEL`.
-const NATIVE_FIELD: &str = "embedding";
 
 pub(crate) struct Typesense {
     settings: Settings,
@@ -122,11 +119,6 @@ impl Engine for Typesense {
     }
 
     async fn search(&self, index: &Index, search: &Search) -> Result<Hits> {
-        match search.ranking {
-            Ranking::Hybrid { .. } => return self.hybrid(index, search).await,
-            Ranking::Semantic { .. } => return self.nearest(index, search).await,
-            Ranking::Text => {}
-        }
         let mut parameters = text_parameters(index, search)?;
         let vector = self.semantic(index, search, &mut parameters)?;
 
@@ -267,7 +259,7 @@ impl Typesense {
         } else if let Some(model) = &self.settings.embedding_model {
             let from: Vec<&str> = queried(index).iter().map(|field| field.name).collect();
             fields.push(json!({
-                "name": NATIVE_FIELD,
+                "name": EMBEDDING_COLUMN,
                 "type": "float[]",
                 "embed": { "from": from, "model_config": { "model_name": model } },
             }));
@@ -276,29 +268,48 @@ impl Typesense {
         json!({ "name": index.name, "fields": fields })
     }
 
-    /// Set the parameters of a semantic search: a `vector_query` of the `embedding` field, with the
-    /// terms' embedding when the application embeds, and the least similarity as a distance
-    /// threshold. Returns whether the search has a vector query.
+    /// Set the parameters of a semantic or hybrid search, as Scout does, and return whether the
+    /// search has a vector query. With the application's embeddings, a semantic search matches
+    /// every document by its vector, and a hybrid search queries the text fields beside it. With
+    /// Typesense's embeddings, a semantic search queries the `embedding` field with the terms, and
+    /// a hybrid search queries it after the text fields, with a weight of 0. The `vector_query`
+    /// holds the terms' embedding when the application embeds, how many neighbors to count, a
+    /// hybrid search's `alpha`, the semantic weight's share of both weights, and the least
+    /// similarity, when the search sets one, as a distance threshold.
     fn semantic(&self, index: &Index, search: &Search, parameters: &mut Map<String, Json>) -> Result<bool> {
         let Some((vector, min_similarity)) = meaning(search) else {
             return Ok(false);
         };
-        let (column, components) = match (index.dimensions, &self.settings.embedding_model) {
+        let hybrid = weights(search).is_some();
+        let components = match (index.dimensions, &self.settings.embedding_model) {
             (Some(_), _) => {
-                // A semantic search matches every document by its vector...
-                parameters.insert("q".into(), json!("*"));
+                if !hybrid {
+                    parameters.insert("q".into(), json!("*"));
+                }
                 let components: Vec<String> = vector
                     .iter()
                     .flat_map(|vector| vector.iter())
                     .map(ToString::to_string)
                     .collect();
-                (EMBEDDING_COLUMN, components.join(","))
+                components.join(",")
             }
-            (None, Some(_)) => {
-                parameters.insert("query_by".into(), json!(NATIVE_FIELD));
+            (None, Some(_)) if !hybrid => {
+                // Remote embedders refuse a prefix search of the embedding field.
+                parameters.insert("query_by".into(), json!(EMBEDDING_COLUMN));
                 parameters.remove("query_by_weights");
                 parameters.insert("prefix".into(), json!("false"));
-                (NATIVE_FIELD, String::new())
+                String::new()
+            }
+            (None, Some(_)) => {
+                let query_by = parameters["query_by"].as_str().unwrap_or_default().to_owned();
+                let fields = query_by.split(',').count();
+                parameters.insert("query_by".into(), json!(format!("{query_by},{EMBEDDING_COLUMN}")));
+                if let Some(Json::String(weights)) = parameters.get("query_by_weights") {
+                    let weights = format!("{weights},0");
+                    parameters.insert("query_by_weights".into(), json!(weights));
+                }
+                parameters.insert("prefix".into(), json!(format!("{}false", "true,".repeat(fields))));
+                String::new()
             }
             (None, None) => {
                 return Err(needs_embeddings(
@@ -309,117 +320,20 @@ impl Typesense {
             }
         };
         let (offset, limit) = window(search);
+        let mut options = vec![format!("k: {}", (offset + limit).max(NEIGHBORS))];
+        if hybrid {
+            options.push(format!("alpha: {}", semantic_ratio(search)));
+        }
+        if let Some(min_similarity) = min_similarity {
+            options.push(format!("distance_threshold: {}", 1.0 - min_similarity));
+        }
         parameters.insert(
             "vector_query".into(),
-            json!(format!(
-                "{column}:([{components}], k: {}, distance_threshold: {})",
-                (offset + limit).max(NEIGHBORS),
-                1.0 - min_similarity
-            )),
+            json!(format!("{EMBEDDING_COLUMN}:([{components}], {})", options.join(", "))),
         );
-        parameters.insert("exclude_fields".into(), json!(column));
+        parameters.insert("exclude_fields".into(), json!(EMBEDDING_COLUMN));
 
         Ok(true)
-    }
-
-    /// Run a semantic search as one multi-search of the first 1,000 nearest neighbors, in four
-    /// pages of 250, and order and page them in Laravel, newest key first among equally similar
-    /// documents, as on Meilisearch and Turbopuffer. Typesense puts the oldest first. `raw` is
-    /// the first page's answer.
-    async fn nearest(&self, index: &Index, search: &Search) -> Result<Hits> {
-        let nearest = Search {
-            offset: 0,
-            limit: Some(FUSED),
-            ..search.clone()
-        };
-        let mut parameters = text_parameters(index, &nearest)?;
-        self.semantic(index, &nearest, &mut parameters)?;
-        let searches: Vec<Json> = (1..=FUSED / MAX_PER_PAGE)
-            .map(|page| {
-                let mut one = parameters.clone();
-                one.insert("page".into(), json!(page));
-                one.insert("per_page".into(), json!(MAX_PER_PAGE));
-                merge(&mut one, search);
-                searched(index, one)
-            })
-            .collect();
-        let request = client::post(self.url("/multi_search")).json(json!({ "searches": searches }));
-        let mut raw: Json = successful(self.request(request).send().await)?.json()?;
-        let results = raw["results"].as_array_mut().map(std::mem::take).unwrap_or_default();
-        if results.len() != searches.len() {
-            return Err(crate::error::fail(format!(
-                "Typesense's answer to a multi-search of collection `{}` isn't {} search results: {raw}",
-                index.name,
-                searches.len()
-            )));
-        }
-        let mut first = None;
-        let mut similar = Vec::new();
-        for result in results {
-            let Some(result) = self::result(index, result)? else {
-                return Ok(missing());
-            };
-            similar.extend(similarities(&result));
-            first.get_or_insert(result);
-        }
-
-        Ok(super::nearest(search, similar).raw(first.unwrap_or_default()))
-    }
-
-    /// Run a hybrid search as one multi-search of the text query's first 1,000 matches and the
-    /// semantic query's, each in four pages of 250, and fuse them as the `database` engine does.
-    /// Typesense fuses a hybrid query itself, but its pages of one repeat rows, so Laravel pages
-    /// the fused matches.
-    async fn hybrid(&self, index: &Index, search: &Search) -> Result<Hits> {
-        let Some((vector, min_similarity)) = meaning(search) else {
-            return Ok(Hits::new(Vec::new(), 0));
-        };
-        let text = text_parameters(index, search)?;
-        let mut semantic = text.clone();
-        let nearest = Search {
-            ranking: Ranking::Semantic {
-                vector: vector.cloned(),
-                min_similarity,
-            },
-            offset: 0,
-            limit: Some(FUSED),
-            ..search.clone()
-        };
-        self.semantic(index, &nearest, &mut semantic)?;
-        let mut searches = Vec::new();
-        for parameters in [&text, &semantic] {
-            for page in 1..=FUSED / MAX_PER_PAGE {
-                let mut one = parameters.clone();
-                one.insert("page".into(), json!(page));
-                one.insert("per_page".into(), json!(MAX_PER_PAGE));
-                merge(&mut one, search);
-                searches.push(searched(index, one));
-            }
-        }
-        let request = client::post(self.url("/multi_search")).json(json!({ "searches": searches }));
-        let mut raw: Json = successful(self.request(request).send().await)?.json()?;
-        let (mut text, mut similar) = (Vec::new(), Vec::new());
-        let results = raw["results"].as_array_mut().map(std::mem::take).unwrap_or_default();
-        if results.len() != searches.len() {
-            return Err(crate::error::fail(format!(
-                "Typesense's answer to a multi-search of collection `{}` isn't {} search results: {raw}",
-                index.name,
-                searches.len()
-            )));
-        }
-        for (position, result) in results.iter().enumerate() {
-            let Some(result) = self::result(index, result.clone())? else {
-                let empty = vec![json!({ "hits": [], "found": 0 }); searches.len()];
-                return Ok(Hits::new(Vec::new(), 0).raw(json!({ "results": empty })));
-            };
-            if position < searches.len() / 2 {
-                text.extend(ids(&result));
-            } else {
-                similar.extend(similarities(&result));
-            }
-        }
-
-        Ok(fuse(search, &text, &by_similarity(similar)).raw(json!({ "results": results })))
     }
 
     /// One page of the search with `parameters`, or `None` when the collection is missing. A
@@ -445,22 +359,6 @@ impl Typesense {
         let mut answer: Json = successful(self.request(request).send().await)?.json()?;
         result(index, answer["results"][0].take())
     }
-}
-
-/// Each hit of a semantic search's `result`, as its key and its similarity to the terms: 1 minus
-/// its cosine distance.
-fn similarities(result: &Json) -> Vec<(Json, f64)> {
-    result["hits"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|hit| {
-            (
-                hit["document"]["id"].clone(),
-                1.0 - hit["vector_distance"].as_f64().unwrap_or(1.0),
-            )
-        })
-        .collect()
 }
 
 /// One search of a `multi_search` of the collection, with each parameter as text, as a query

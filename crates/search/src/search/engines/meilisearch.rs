@@ -3,14 +3,13 @@
 
 use serde_json::{Map, Value as Json, json};
 
-use super::{FUSED, found, fuse, meaning, merge, missing, needs_embeddings, segment as encode, successful, window};
+use super::{found, meaning, merge, missing, needs_embeddings, segment as encode, semantic_ratio, successful, window};
 use crate::Result;
-use crate::http::client::{self, Error as HttpError, PendingRequest, Response};
+use crate::http::client::{self, PendingRequest};
 use crate::search::config::{MeilisearchEmbedder, MeilisearchEngine as Settings};
-use crate::search::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
+use crate::search::engine::{Engine, Hits, Search, SyncedIndex};
 use crate::search::filter::{Filter, Operator};
 use crate::search::index::{Document, EMBEDDING_COLUMN, Field, Index};
-use crate::search::semantic::by_similarity;
 
 pub(crate) struct Meilisearch {
     settings: Settings,
@@ -75,11 +74,6 @@ impl Engine for Meilisearch {
     }
 
     async fn search(&self, index: &Index, search: &Search) -> Result<Hits> {
-        match search.ranking {
-            Ranking::Hybrid { .. } => return self.hybrid(index, search).await,
-            Ranking::Semantic { .. } => return self.nearest(index, search).await,
-            Ranking::Text => {}
-        }
         let (offset, limit) = window(search);
         let mut body = Map::new();
         body.insert("q".into(), json!(search.terms));
@@ -99,6 +93,7 @@ impl Engine for Meilisearch {
             }
             body.insert("sort".into(), json!(sort));
         }
+        self.semantic(index, search, &mut body)?;
         // `page` and `hitsPerPage` make Meilisearch count every match, so `totalHits` is exact.
         if limit > 0 && offset % limit == 0 {
             body.insert("hitsPerPage".into(), json!(limit));
@@ -197,75 +192,10 @@ impl Engine for Meilisearch {
 }
 
 impl Meilisearch {
-    /// Run a semantic search for its first 1,000 matches with their ranking scores, and order
-    /// and page them in Laravel, so equally similar documents come newest first, as on the
-    /// `database` engine.
-    async fn nearest(&self, index: &Index, search: &Search) -> Result<Hits> {
-        let mut body = Map::new();
-        body.insert("q".into(), json!(search.terms));
-        if let Some(filter) = &search.filter {
-            body.insert("filter".into(), json!(expression(index, filter)?));
-        }
-        body.insert("limit".into(), json!(FUSED));
-        body.insert("attributesToRetrieve".into(), json!([index.key]));
-        self.semantic(index, search, &mut body)?;
-        merge(&mut body, search);
-
-        let request = client::post(self.index_url(&index.name, "/search")).json(body);
-        let Some(response) = found(self.request(request).send().await)? else {
-            return Ok(missing());
-        };
-        let raw: Json = response.json()?;
-
-        Ok(super::nearest(search, scored(index, &raw)).raw(raw))
-    }
-
-    /// Run a hybrid search as one multi-search of two queries: a plain search of the terms for
-    /// the first 1,000 text matches, and the semantic search for the first 1,000 matches at least
-    /// the least similarity similar. Laravel fuses them as the `database` engine does, so the
-    /// text query doesn't embed the terms.
-    async fn hybrid(&self, index: &Index, search: &Search) -> Result<Hits> {
-        let mut text = Map::new();
-        text.insert("indexUid".into(), json!(index.name));
-        text.insert("q".into(), json!(search.terms));
-        if let Some(filter) = &search.filter {
-            text.insert("filter".into(), json!(expression(index, filter)?));
-        }
-        text.insert("limit".into(), json!(FUSED));
-        text.insert("attributesToRetrieve".into(), json!([index.key]));
-        merge(&mut text, search);
-        let mut semantic = text.clone();
-        self.semantic(index, search, &mut semantic)?;
-
-        let request = client::post(self.url("/multi-search")).json(json!({ "queries": [text, semantic] }));
-        let Some(response) = multi_found(self.request(request).send().await)? else {
-            return Ok(missing());
-        };
-        let raw: Json = response.json()?;
-        let keys = |result: &Json| -> Vec<Json> {
-            result["hits"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|hit| hit[index.key].clone())
-                .collect()
-        };
-        let [text, semantic] = [&raw["results"][0], &raw["results"][1]];
-        if !text.is_object() || !semantic.is_object() {
-            return Err(crate::error::fail(format!(
-                "Meilisearch's answer to a multi-search of index `{}` isn't two search results: {raw}",
-                index.name
-            )));
-        }
-
-        let semantic = by_similarity(scored(index, semantic));
-
-        Ok(fuse(search, &keys(text), &semantic).raw(raw))
-    }
-
-    /// Add the parameters of a semantic search to `body`: the embedder, the terms' embedding
-    /// when the application embeds, and the least similarity, which Meilisearch takes as a
-    /// ranking score. A semantic hit scores `(1 + cosine similarity) / 2`.
+    /// Add the parameters of a semantic or hybrid search to `body`, as Scout does: the embedder
+    /// with its semantic ratio, 1 for a semantic search and the semantic weight's share of both
+    /// weights for a hybrid one, the terms' embedding when the application embeds, and the least
+    /// similarity, when the search sets one, as the ranking score threshold.
     fn semantic(&self, index: &Index, search: &Search, body: &mut Map<String, Json>) -> Result<()> {
         let Some((vector, min_similarity)) = meaning(search) else {
             return Ok(());
@@ -288,12 +218,13 @@ impl Meilisearch {
                 ));
             }
         };
-        body.insert("hybrid".into(), json!({ "embedder": embedder, "semanticRatio": 1 }));
         body.insert(
-            "rankingScoreThreshold".into(),
-            json!(f64::midpoint(1.0, min_similarity)),
+            "hybrid".into(),
+            json!({ "embedder": embedder, "semanticRatio": semantic_ratio(search) }),
         );
-        body.insert("showRankingScore".into(), json!(true));
+        if let Some(min_similarity) = min_similarity {
+            body.insert("rankingScoreThreshold".into(), json!(min_similarity));
+        }
 
         Ok(())
     }
@@ -322,21 +253,6 @@ impl Meilisearch {
             }
         }
     }
-}
-
-/// The keys of a search result's hits with their ranking scores.
-fn scored(index: &Index, result: &Json) -> Vec<(Json, f64)> {
-    result["hits"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|hit| {
-            (
-                hit[index.key].clone(),
-                hit["_rankingScore"].as_f64().unwrap_or_default(),
-            )
-        })
-        .collect()
 }
 
 /// Meilisearch's ranking rules before an index's settings change them.
@@ -510,22 +426,5 @@ fn value(field: &str, value: &Json) -> Result<String> {
         _ => Err(crate::error::fail(format!(
             "Meilisearch can't compare `{field}` with {value}; filter on whether it has a value with `is_null` instead"
         ))),
-    }
-}
-
-/// A multi-search's response, or `None` when its index doesn't exist. Meilisearch answers a
-/// multi-search of a missing index with a `400` whose code is `index_not_found`, rather than the
-/// `404` of a search of one index.
-fn multi_found(response: Result<Response, HttpError>) -> Result<Option<Response>> {
-    match response {
-        Ok(response)
-            if response.status() == 400
-                && response
-                    .json::<Json>()
-                    .is_ok_and(|body| body["code"] == "index_not_found") =>
-        {
-            Ok(None)
-        }
-        response => found(response),
     }
 }

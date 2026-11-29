@@ -118,8 +118,7 @@ pub(crate) fn no_embedding_field(what: &str, model: &str) -> crate::Error {
 /// Each ranking gives the key at rank `r`, counting from 1, `weight / (60 + r)`, and the keys with
 /// the highest sums come first, with ties newest key first. Each ranking counts its first
 /// [`FUSED`] keys, and a key that repeats within one ranking counts once. The fused list holds at
-/// most [`FUSED`] keys, so a window past them is empty and still reports the total. Every engine
-/// that fuses a hybrid search's rankings itself calls this.
+/// most [`FUSED`] keys, so a window past them is empty and still reports the total.
 pub(crate) fn fuse(rankings: &[(&[Json], f64)], offset: u64, limit: Option<u64>) -> Hits {
     let mut scores: HashMap<String, f64> = HashMap::new();
     let mut keys: Vec<(String, Json)> = Vec::new();
@@ -155,26 +154,9 @@ pub(crate) fn fuse(rankings: &[(&[Json], f64)], offset: u64, limit: Option<u64>)
     )
 }
 
-/// Order `matches`, each a key and its similarity, most similar first, and the newest key first
-/// among equally similar ones, as the `database` engine does. An engine that orders ties
-/// another way then returns the same order.
-pub(crate) fn by_similarity(mut matches: Vec<(Json, f64)>) -> Vec<Json> {
-    matches.sort_by(|(a, a_similarity), (b, b_similarity)| {
-        b_similarity
-            .partial_cmp(a_similarity)
-            .unwrap_or(Ordering::Equal)
-            .then_with(|| compare_keys(b, a))
-    });
-    matches.into_iter().map(|(key, _)| key).collect()
-}
-
-/// Order two keys of one model: numbers by value, the text of integers, as some engines return
-/// integer keys, by value too, and other keys by their text.
-pub(crate) fn compare_keys(a: &Json, b: &Json) -> Ordering {
-    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+/// Order two keys of one model: numbers by value, and other keys by their text.
+fn compare_keys(a: &Json, b: &Json) -> Ordering {
     match (a, b) {
-        // Integer keys have no leading zeros, so the longer one is larger...
-        (Json::String(a), Json::String(b)) if digits(a) && digits(b) => a.len().cmp(&b.len()).then_with(|| a.cmp(b)),
         (Json::Number(a), Json::Number(b)) => match (a.as_i64(), b.as_i64(), a.as_u64(), b.as_u64()) {
             (Some(a), Some(b), ..) => a.cmp(&b),
             (.., Some(a), Some(b)) => a.cmp(&b),
