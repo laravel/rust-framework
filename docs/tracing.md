@@ -95,6 +95,7 @@ Laravel names each span and attaches attributes following OpenTelemetry's semant
 | Each attempt of a [workflow step](workflows.md#steps) | `step` and the step's name, such as `step charge card` |
 | Each attempt of an [outgoing HTTP request](http-client.md) | The HTTP method, such as `GET`, or `HTTP` for a non-standard method |
 | Each [database](database.md) query | The SQL operation and table, such as `SELECT orders`, or the operation alone when no table applies |
+| Each [database transaction](database.md#transactions) begun, committed, or rolled back | `BEGIN`, `COMMIT`, or `ROLLBACK`, and `SAVEPOINT` or `RELEASE` for a nested transaction |
 | Each [cache](cache.md) operation | The operation name, such as `cache.get` |
 | Each [Redis](redis.md) command or pipeline | The command name, such as `GET`, or `PIPELINE` |
 | Each [email](mail.md#tracing-and-logging) rendered and sent | `mail.render` or `mail.send` |

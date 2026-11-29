@@ -271,43 +271,49 @@ impl<'c, DB: Backend> Query<'c, DB> {
     }
 
     fn span(&self) -> tracing::Span {
-        let system = match self.source.entry().driver::<DB>() {
-            Driver::Postgres => "postgresql",
-            Driver::MariaDb => "mariadb",
-            Driver::MySql => "mysql",
-            Driver::Sqlite => "sqlite",
-        };
-        let span = tracing::debug_span!(
-            target: crate::foundation::telemetry::DB_TARGET,
-            "db_query",
-            otel.name = system,
-            otel.kind = "client",
-            otel.status_code = tracing::field::Empty,
-            db.system.name = system,
-            db.operation.name = tracing::field::Empty,
-            db.collection.name = tracing::field::Empty,
-            db.query.text = tracing::field::Empty,
-        );
-
-        if span.is_disabled() {
-            return span;
-        }
-        if let Some(text) = super::sanitize::sanitize(self.sql.as_str(), self.source.entry().driver::<DB>()) {
-            span.record("db.query.text", text.as_str());
-        }
-        if let Some((operation, collection)) = statement_target(self.sql.as_str()) {
-            span.record("db.operation.name", operation.as_str());
-            if let Some(collection) = collection {
-                let name = format!("{operation} {collection}");
-                span.record("otel.name", name.as_str());
-                span.record("db.collection.name", collection.as_str());
-            } else {
-                span.record("otel.name", operation.as_str());
-            }
-        }
-
-        span
+        span(self.source.entry().driver::<DB>(), self.sql.as_str())
     }
+}
+
+/// The span of one statement: a query, or a transaction's `BEGIN`, `COMMIT`, `ROLLBACK`, or
+/// savepoint command.
+pub(super) fn span(driver: Driver, sql: &str) -> tracing::Span {
+    let system = match driver {
+        Driver::Postgres => "postgresql",
+        Driver::MariaDb => "mariadb",
+        Driver::MySql => "mysql",
+        Driver::Sqlite => "sqlite",
+    };
+    let span = tracing::debug_span!(
+        target: crate::foundation::telemetry::DB_TARGET,
+        "db_query",
+        otel.name = system,
+        otel.kind = "client",
+        otel.status_code = tracing::field::Empty,
+        db.system.name = system,
+        db.operation.name = tracing::field::Empty,
+        db.collection.name = tracing::field::Empty,
+        db.query.text = tracing::field::Empty,
+    );
+
+    if span.is_disabled() {
+        return span;
+    }
+    if let Some(text) = super::sanitize::sanitize(sql, driver) {
+        span.record("db.query.text", text.as_str());
+    }
+    if let Some((operation, collection)) = statement_target(sql) {
+        span.record("db.operation.name", operation.as_str());
+        if let Some(collection) = collection {
+            let name = format!("{operation} {collection}");
+            span.record("otel.name", name.as_str());
+            span.record("db.collection.name", collection.as_str());
+        } else {
+            span.record("otel.name", operation.as_str());
+        }
+    }
+
+    span
 }
 
 /// How a query uses its connection: reading, or writing and marking records modified before it

@@ -1068,7 +1068,7 @@ use laravel::time::ToSpan;
 })
 ```
 
-The listener receives a `QueryInfo` for every successful query across all connections, exposing `connection`, `sql`, `elapsed`, `location`, and `bindings`. Each entry in `query.bindings` provides the parameter's Rust `type_name` while leaving `value` as `None` by default so passwords and tokens stay out of your logs.
+The listener receives a `QueryInfo` for every successful query across all connections, including the begins, commits, rollbacks, and savepoints of [transactions](#transactions), exposing `connection`, `sql`, `elapsed`, `location`, and `bindings`. Each entry in `query.bindings` provides the parameter's Rust `type_name` while leaving `value` as `None` by default so passwords and tokens stay out of your logs.
 
 <a name="native-sqlx-access"></a>
 ## Native SQLx access

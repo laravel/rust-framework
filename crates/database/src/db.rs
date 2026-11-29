@@ -1089,7 +1089,8 @@ where
     async move { connection?.transaction_with_attempts(attempts, callback).await }
 }
 
-/// Call `callback` after each successful query on every connection.
+/// Call `callback` after each successful query on every connection, including the begins, commits,
+/// rollbacks, and savepoints of transactions.
 ///
 /// The callback receives the query's [`QueryInfo`], which hides each bound value unless the query
 /// bound it with `bind_visible`. Register listeners once, such as in a `booted` callback.

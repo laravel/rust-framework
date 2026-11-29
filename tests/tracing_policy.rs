@@ -226,6 +226,22 @@ async fn plant() -> laravel::Result<&'static str> {
     let missing = format!(r#"select "id" from "missing" where "status" = '{LITERAL}'"#);
     let _ = connection.query(db::sqlx::AssertSqlSafe(missing)).select().await;
 
+    // Nested savepoints, and a commit that a deferred foreign key fails, which Laravel rolls back...
+    db::query!(
+        connection,
+        r#"create table "refunds" ("order_id" integer references "orders" ("id") deferrable initially deferred)"#
+    )
+    .statement()
+    .await?;
+    let mut tx = connection.begin().await?;
+    db::query!(tx, r#"insert into "refunds" ("order_id") values (404)"#)
+        .insert()
+        .await?;
+    let mut outer = tx.begin().await?;
+    outer.begin().await?.commit().await?;
+    outer.rollback().await?;
+    let _ = tx.commit().await;
+
     #[cfg(feature = "database-postgres")]
     if let Ok(url) = std::env::var("LARAVEL_TEST_POSTGRES_URL") {
         let postgres = DatabaseManager::new(&Database::default(), "/tmp")
@@ -444,6 +460,30 @@ async fn exported_spans_hold_no_planted_values_and_match_their_conventions() {
             .has("db.query.text", r#"select "id" from "missing" where "status" = ?"#)
             .has("db.response.status_code", "1")
             .fails("1", "database error 1"),
+        Row::new("BEGIN", SpanKind::Client)
+            .has("db.system.name", "sqlite")
+            .has("db.operation.name", "BEGIN")
+            .has("db.query.text", "BEGIN"),
+        Row::new("SAVEPOINT", SpanKind::Client)
+            .with("db.query.text", "SAVEPOINT _sqlx_savepoint_1")
+            .has("db.system.name", "sqlite")
+            .has("db.operation.name", "SAVEPOINT"),
+        Row::new("SAVEPOINT", SpanKind::Client).with("db.query.text", "SAVEPOINT _sqlx_savepoint_2"),
+        Row::new("RELEASE", SpanKind::Client)
+            .has("db.operation.name", "RELEASE")
+            .has("db.query.text", "RELEASE SAVEPOINT _sqlx_savepoint_2"),
+        Row::new("ROLLBACK", SpanKind::Client)
+            .with("db.query.text", "ROLLBACK TO SAVEPOINT _sqlx_savepoint_1")
+            .has("db.operation.name", "ROLLBACK"),
+        Row::new("COMMIT", SpanKind::Client)
+            .has("db.system.name", "sqlite")
+            .has("db.operation.name", "COMMIT")
+            .has("db.query.text", "COMMIT")
+            .has("db.response.status_code", "787")
+            .fails("787", "database error 787"),
+        Row::new("ROLLBACK", SpanKind::Client)
+            .with("db.query.text", "ROLLBACK")
+            .has("db.system.name", "sqlite"),
         Row::new("cache.get", SpanKind::Client)
             .with("cache.key", "planted")
             .fails("decode", "cache decode failed"),

@@ -160,12 +160,16 @@ async fn charge() -> laravel::Result<String> {
         db::query!(connection, r#"select "status" from "orders" where "id" = {id}"#)
             .select()
             .await?;
-        db::query!(connection, r#"update "orders" set "status" = {paid} where "id" = {id}"#)
+        let mut tx = connection.begin().await?;
+        db::query!(tx, r#"update "orders" set "status" = {paid} where "id" = {id}"#)
             .update()
             .await?;
-        db::query!(connection, r#"delete from "orders" where "id" = {id}"#)
+        let mut savepoint = tx.begin().await?;
+        db::query!(savepoint, r#"delete from "orders" where "id" = {id}"#)
             .delete()
             .await?;
+        savepoint.commit().await?;
+        tx.commit().await?;
         let _ = db::query!(connection, "select * from missing_table").select().await;
     }
     laravel::mail::to("taylor@laravel.com")
@@ -451,6 +455,50 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
             let attributes = attributes_of(span);
             assert_eq!(attributes["db.operation.name"], Value::from(operation));
             assert_eq!(attributes["db.collection.name"], Value::from(table));
+        }
+
+        // A transaction's steps are spans of their own, in order, under the request...
+        let mut steps: Vec<_> = spans
+            .iter()
+            .filter(|span| {
+                [
+                    "BEGIN",
+                    "UPDATE orders",
+                    "SAVEPOINT",
+                    "DELETE orders",
+                    "RELEASE",
+                    "COMMIT",
+                ]
+                .contains(&&*span.name)
+            })
+            .collect();
+        steps.sort_by_key(|span| span.start_time);
+        assert_eq!(
+            steps
+                .iter()
+                .map(|span| (span.name.to_string(), attributes_of(span)["db.query.text"].to_string()))
+                .collect::<Vec<_>>(),
+            [
+                ("BEGIN", "BEGIN"),
+                ("UPDATE orders", r#"update "orders" set "status" = ? where "id" = ?"#),
+                ("SAVEPOINT", "SAVEPOINT _sqlx_savepoint_1"),
+                ("DELETE orders", r#"delete from "orders" where "id" = ?"#),
+                ("RELEASE", "RELEASE SAVEPOINT _sqlx_savepoint_1"),
+                ("COMMIT", "COMMIT"),
+            ]
+            .map(|(name, text)| (name.to_owned(), text.to_owned()))
+        );
+        for step in steps {
+            assert_eq!(step.span_kind, SpanKind::Client, "{}", step.name);
+            assert_eq!(step.parent_span_id, request.span_context.span_id(), "{}", step.name);
+            assert_eq!(step.status, Status::Unset, "{}", step.name);
+            let attributes = attributes_of(step);
+            assert_eq!(attributes["db.system.name"], Value::from("sqlite"));
+            assert_eq!(
+                attributes["db.operation.name"],
+                Value::from(step.name.split(' ').next().unwrap().to_owned())
+            );
+            assert!(!attributes.contains_key("db.collection.name") || step.name.contains(' '));
         }
 
         let failed_query = spans

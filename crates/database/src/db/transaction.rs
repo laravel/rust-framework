@@ -18,7 +18,7 @@ use super::callbacks::{self, Frame};
 use super::pools::Lease;
 use super::query::Source;
 use super::routing::ActiveTransaction;
-use super::{Backend, Connection, Query, QueryInfo};
+use super::{Backend, Connection, Entry, Query, QueryInfo};
 
 /// Where a transaction's physical connection stands. Only code holding the connection's lock reads
 /// or changes it.
@@ -192,11 +192,12 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         };
         let frame = Frame::new(connection.entry.id, Box::new(handle), parent.as_ref());
 
-        erased(async {
+        let begun = erased(async {
             // Locking the outer level fails while another branch of a `join!` holds a savepoint open.
-            outer.lock().await?.lifecycle(Lifecycle::Begin).await
+            outer.lock().await?.lifecycle(Lifecycle::Begin, &connection.entry).await
         })
         .await?;
+        connection.entry.record_query(&begun);
         if let Some(parent) = parent {
             parent.nest(Arc::clone(&frame));
         }
@@ -419,13 +420,16 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     async fn finish_commit(mut self) -> Result<Vec<callbacks::Callback>> {
         let committed = erased(async {
             match self.level.pinned.lock().await {
-                Ok(mut locked) => locked.lifecycle(Lifecycle::Commit).await.map(Ok),
+                Ok(mut locked) => locked
+                    .lifecycle(Lifecycle::Commit, &self.connection.entry)
+                    .await
+                    .map(Ok),
                 Err(unusable) => Ok(Err(unusable)),
             }
         })
         .await;
         match committed {
-            Ok(Ok(())) => {}
+            Ok(Ok(committed)) => self.connection.entry.record_query(&committed),
             Ok(Err(unusable)) => {
                 self.rollback().await?;
                 return Err(unusable);
@@ -470,25 +474,31 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     async fn roll_back(mut self, error: Option<&Error>) -> Result<()> {
         let rolled_back = erased(async {
             let Some(mut locked) = self.level.pinned.lock_for_rollback().await else {
-                return Ok(());
+                return Ok(None);
             };
             if let Some(error) = error {
                 locked.record(error);
             }
             if !locked.state().is_usable() {
-                return Ok(());
+                return Ok(None);
             }
             // Rolling back past an open savepoint would leave that savepoint's owner with a dead level...
             if let Err(error) = locked.ensure_innermost() {
                 locked.physical.state = State::Uncertain(Uncertainty::Abandoned);
                 return Err(error);
             }
-            locked.lifecycle(Lifecycle::Rollback).await
+            locked
+                .lifecycle(Lifecycle::Rollback, &self.connection.entry)
+                .await
+                .map(Some)
         })
         .await;
         self.level.open = false;
         self.level.frame.abort();
-        rolled_back
+        if let Ok(Some(rolled_back)) = &rolled_back {
+            self.connection.entry.record_query(rolled_back);
+        }
+        rolled_back.map(drop)
     }
 }
 
@@ -827,17 +837,38 @@ impl<DB: Backend> Locked<DB> {
         }
     }
 
-    /// Begin, commit or roll back the innermost level.
-    async fn lifecycle(&mut self, command: Lifecycle) -> Result<()> {
+    /// Begin, commit or roll back the innermost level, as a statement of its own: it has a span, and
+    /// the returned details reach query listeners once the caller lets go of the lock.
+    async fn lifecycle(&mut self, command: Lifecycle, entry: &Entry) -> Result<QueryInfo> {
         // An interrupted command leaves the whole physical transaction's state uncertain...
         self.physical.state = State::Uncertain(Uncertainty::Lifecycle);
+        let driver = entry.driver::<DB>();
+        // The statement SQLx sends, which is a savepoint's below the root level...
+        let depth = self.physical.depth;
+        let sql = match command {
+            Lifecycle::Begin => sqlx_core::transaction::begin_ansi_transaction_sql(depth),
+            Lifecycle::Commit => sqlx_core::transaction::commit_ansi_transaction_sql(depth),
+            Lifecycle::Rollback => sqlx_core::transaction::rollback_ansi_transaction_sql(depth),
+        };
+        let span = super::query::span(driver, sql.as_str());
         let connection: &mut DB::Connection = &mut self.physical.connection;
-        let result = match command {
-            Lifecycle::Begin => DB::TransactionManager::begin(connection, None).await,
-            Lifecycle::Commit => DB::TransactionManager::commit(connection).await,
-            Lifecycle::Rollback => DB::TransactionManager::rollback(connection).await,
-        }
+        let started = std::time::Instant::now();
+        let result = tracing::Instrument::instrument(
+            async {
+                match command {
+                    Lifecycle::Begin => DB::TransactionManager::begin(connection, None).await,
+                    Lifecycle::Commit => DB::TransactionManager::commit(connection).await,
+                    Lifecycle::Rollback => DB::TransactionManager::rollback(connection).await,
+                }
+            },
+            span.clone(),
+        )
+        .await
         .map_err(Error::from);
+        let elapsed = started.elapsed();
+        if let Err(error) = &result {
+            crate::foundation::telemetry::fail(&span, error);
+        }
         // A database that rejects a begin or commit still has the transaction open, so it can roll back.
         // A failed rollback leaves nothing to fall back on...
         let answered = match &result {
@@ -858,7 +889,16 @@ impl<DB: Backend> Locked<DB> {
                 self.physical.connection.mark_clean();
             }
         }
-        result
+        result.map(|()| QueryInfo {
+            connection: entry.name.clone(),
+            driver,
+            sql: sql.as_str().to_owned(),
+            bindings: Vec::new(),
+            read: false,
+            joined_transaction: false,
+            elapsed: elapsed.into(),
+            location: Location::caller(),
+        })
     }
 }
 
