@@ -647,12 +647,12 @@ async fn exported_spans_hold_no_planted_values_and_match_their_conventions() {
     };
     assert_eq!(
         error_of(event_of("POST /slack/interactions", "laravel::slack::interaction")).as_deref(),
-        Some("JSON decode failed"),
+        Some("JSON error"),
         "a stale Slack action's decode error exports its summary"
     );
     assert_eq!(
         error_of(event_of("GET /plant", "laravel::context::values")).as_deref(),
-        Some("JSON encode failed"),
+        Some("JSON error"),
         "a context value's encode error exports its summary"
     );
     let refused = spans

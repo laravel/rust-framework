@@ -37,7 +37,7 @@
 //! | An outgoing request's body that isn't the expected JSON | `decode` | `HTTP response decode failed` |
 //! | A Resend or Telnyx rejection | The status, such as `422` | `Resend rejected the email with HTTP 422` |
 //! | A cache read whose value can't be decoded | `decode` | `cache decode failed` |
-//! | A JSON error, which can quote the value | `decode` or `encode` | `JSON decode failed` or `JSON encode failed` |
+//! | A JSON error, which can quote the value | `json` | `JSON error` |
 //! | A request's `5xx` response without an error, or an `abort` without a message | The status, such as `502` | The status's reason, such as `Bad Gateway` |
 //! | A command's or scheduled process's failing exit code | The code, such as `3` | `exited with code 3` |
 //! | A scheduled process that a signal ended | `signal` | `the process exited with a signal` |
