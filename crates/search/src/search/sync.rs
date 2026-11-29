@@ -202,7 +202,7 @@ pub struct __Registration {
     sync_row: fn(Json, Wait) -> BoxFuture<'static, Result<bool>>,
     sync_chunk: fn(Vec<Json>, bool) -> BoxFuture<'static, Result<()>>,
     import: fn(bool) -> BoxFuture<'static, Result<Imported>>,
-    flush: fn() -> BoxFuture<'static, Result<bool>>,
+    flush: fn() -> BoxFuture<'static, Result<()>>,
     index_of: fn() -> Index,
 }
 
@@ -252,9 +252,8 @@ impl __Registration {
         (self.import)(fresh)
     }
 
-    /// Remove every document from the index. Returns whether the index existed, which it never
-    /// does on the `database` engine.
-    pub(crate) fn flush(&self) -> BoxFuture<'static, Result<bool>> {
+    /// Remove every document from the index.
+    pub(crate) fn flush(&self) -> BoxFuture<'static, Result<()>> {
         (self.flush)()
     }
 
@@ -639,10 +638,10 @@ fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Imported>> {
     })
 }
 
-fn flush<M: Searchable>() -> BoxFuture<'static, Result<bool>> {
+fn flush<M: Searchable>() -> BoxFuture<'static, Result<()>> {
     Box::pin(async move {
         let Some(target) = engine::current().await? else {
-            return Ok(false);
+            return Ok(());
         };
         target.flush(&Index::of::<M>()).await
     })

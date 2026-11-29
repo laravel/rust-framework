@@ -151,7 +151,7 @@ impl Engine for Typesense {
             merge(&mut page, search);
             start += wanted;
             let Some(raw) = self.page(index, page, vector).await? else {
-                return Ok(missing(&["hits"]));
+                return Ok(missing());
             };
             let hits = ids(&raw);
             total = raw["found"].as_u64().unwrap_or_default();
@@ -166,7 +166,7 @@ impl Engine for Typesense {
         Ok(Hits::new(keys, total).raw(first.unwrap_or_default()))
     }
 
-    async fn flush(&self, index: &Index) -> Result<bool> {
+    async fn flush(&self, index: &Index) -> Result<()> {
         // Scout flushes a collection by deleting it, and the next write creates it again.
         self.delete_index(&index.name).await
     }
@@ -226,10 +226,11 @@ impl Engine for Typesense {
         Ok(SyncedIndex::Updated)
     }
 
-    async fn delete_index(&self, name: &str) -> Result<bool> {
+    async fn delete_index(&self, name: &str) -> Result<()> {
         let request = client::delete(self.collection(name, ""));
+        found(self.request(request).send().await)?;
 
-        Ok(found(self.request(request).send().await)?.is_some())
+        Ok(())
     }
 }
 
@@ -353,7 +354,7 @@ impl Typesense {
         let mut similar = Vec::new();
         for result in results {
             let Some(result) = self::result(index, result)? else {
-                return Ok(missing(&["hits"]));
+                return Ok(missing());
             };
             similar.extend(similarities(&result));
             first.get_or_insert(result);

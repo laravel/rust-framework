@@ -676,24 +676,6 @@ async fn meilisearch_quotes_text_and_returns_the_raw_response() {
     .unwrap();
 }
 
-/// Meilisearch accepts the deletion of a missing index's documents as a task that fails later,
-/// so `search:flush` asks for the index first, and says when there's nothing to flush.
-#[tokio::test]
-async fn meilisearch_flushes_only_an_index_that_exists() {
-    let directory = crate::support::TempDir::new("search-meilisearch-flush");
-    let app = app(&directory, meilisearch()).await;
-    let http = app
-        .scope(async || client::fake().with("*", 404).prevent_stray_requests())
-        .await;
-
-    app.command("search:flush Article")
-        .await
-        .assert_successful()
-        .assert_error_output_contains("Index `articles` doesn't exist, so there's nothing to flush.");
-    let sent: Vec<String> = http.sent().iter().map(path).collect();
-    assert_eq!(sent, ["GET /indexes/articles"]);
-}
-
 /// An engine's failure names the application's line that ran the search, not the framework's.
 #[tokio::test]
 async fn a_failed_search_points_at_the_line_that_ran_it() {
@@ -1087,79 +1069,16 @@ async fn a_search_for_a_uuid_matches_text_not_keys() {
 }
 
 /// A search of an index that doesn't exist, such as one just flushed, finds nothing, and its `raw`
-/// is an empty response of the engine's usual shape rather than `null`.
+/// is `null`.
 #[tokio::test]
-async fn a_missing_index_answers_an_empty_response() {
-    for (engine, raw) in [
-        (meilisearch(), json!({ "hits": [] })),
-        (typesense(), json!({ "hits": [] })),
-        (turbopuffer(), json!({ "rows": [] })),
-    ] {
+async fn a_missing_index_finds_nothing() {
+    for engine in [meilisearch(), typesense(), turbopuffer()] {
         let directory = crate::support::TempDir::new("search-missing-index");
         let app = app(&directory, engine).await;
         app.scope(async || {
             let _http = client::fake().with("*", 404).prevent_stray_requests();
-            assert_eq!(Article::search("rust").raw().await?, raw);
+            assert_eq!(Article::search("rust").raw().await?, Value::Null);
             assert!(Article::search("rust").get().await?.is_empty());
-            Ok::<_, laravel::Error>(())
-        })
-        .await
-        .unwrap();
-    }
-}
-
-/// A hybrid search of a missing index finds nothing too, and its `raw` has the shape of a
-/// present index's answer. Each engine answers a multi-search of a missing index as its server
-/// does: Meilisearch with a `400` whose code is `index_not_found`, Typesense with a `404` in each
-/// result, and Turbopuffer with a `404`.
-#[tokio::test]
-async fn a_hybrid_search_of_a_missing_index_answers_an_empty_response() {
-    let typesense_404 = json!({ "results": vec![json!({ "code": 404, "error": "Collection not found" }); 8] });
-    for (engine, route, answer, raw) in [
-        (
-            EngineConfig::Meilisearch(MeilisearchEngine {
-                host: "http://meili.test".into(),
-                key: None,
-                embedder: Some(MeilisearchEmbedder::HuggingFace {
-                    model: "BAAI/bge-small-en-v1.5".into(),
-                }),
-            }),
-            "*/multi-search",
-            client::response().status(400).json(json!({
-                "message": "Inside `.queries[0]`: Index `articles` not found.",
-                "code": "index_not_found",
-                "type": "invalid_request",
-            })),
-            json!({ "results": [{ "hits": [] }, { "hits": [] }] }),
-        ),
-        (
-            EngineConfig::Typesense(TypesenseEngine {
-                embedding_model: Some("ts/all-MiniLM-L12-v2".into()),
-                ..typesense_settings()
-            }),
-            "*/multi_search",
-            client::response().json(typesense_404),
-            json!({ "results": vec![json!({ "hits": [], "found": 0 }); 8] }),
-        ),
-        (
-            EngineConfig::Turbopuffer(TurbopufferEngine {
-                embedding_model: Some("nvidia/nemotron-3-embed-8b".into()),
-                ..turbopuffer_settings()
-            }),
-            "*",
-            client::response().status(404),
-            json!({ "results": [{ "rows": [] }, { "rows": [] }] }),
-        ),
-    ] {
-        let directory = crate::support::TempDir::new("search-missing-index-hybrid");
-        let app = app(&directory, engine).await;
-        app.scope(async || {
-            let _http = client::fake()
-                .with(route, answer)
-                .with("*", 404)
-                .prevent_stray_requests();
-            assert_eq!(Article::search("rust").hybrid().raw().await?, raw);
-            assert!(Article::search("rust").hybrid().get().await?.is_empty());
             Ok::<_, laravel::Error>(())
         })
         .await
@@ -1975,7 +1894,7 @@ async fn the_database_engine_rejects_a_document_field_that_isnt_a_column() {
 
 /// `search:delete-index` deletes an index that no model uses by exactly its name, with the
 /// prefix added unless the name starts with it, on each remote engine, and succeeds for a
-/// missing index of any name.
+/// missing index of any name with the same line.
 #[tokio::test]
 async fn deleting_an_index_no_model_uses() {
     for (engine, route) in [
@@ -2008,16 +1927,16 @@ async fn deleting_an_index_no_model_uses() {
         let deleted = format!("DELETE {route}");
         assert!(http.sent().iter().map(path).any(|sent| sent == deleted));
 
-        // A missing index is nothing to delete, whether a model uses its name or not, so the
-        // command runs again.
+        // A missing index succeeds too, whether a model uses its name or not, so the command runs
+        // again.
         app.command("search:delete-index Article")
             .await
             .assert_successful()
-            .assert_error_output_contains("Index `demo_articles` doesn't exist, so there's nothing to delete.");
+            .assert_error_output_contains("Index `demo_articles` deleted.");
         app.command("search:delete-index Articles")
             .await
             .assert_successful()
-            .assert_error_output_contains("Index `demo_Articles` doesn't exist, so there's nothing to delete.");
+            .assert_error_output_contains("Index `demo_Articles` deleted.");
     }
 }
 
@@ -2063,32 +1982,21 @@ async fn the_discard_engine_keeps_and_finds_nothing() {
     .unwrap();
 
     // It keeps no indexes, so the commands that manage them say so rather than claim success.
-    for (command, line) in [
-        (
-            "search:index Article",
-            "The `discard` engine keeps no indexes, so there's no index to create.",
-        ),
-        (
-            "search:flush Article",
-            "The `discard` engine keeps no indexes, so there's no index `articles` to flush.",
-        ),
-        (
-            "search:delete-index Article",
-            "The `discard` engine keeps no indexes, so there's no index `articles` to delete.",
-        ),
+    for command in [
+        "search:import Article",
+        "search:flush Article",
+        "search:delete-index Article",
+        "search:delete-index old_posts",
     ] {
         app.command(command)
             .await
             .assert_successful()
-            .assert_error_output_contains(line);
+            .assert_error_output_contains("The `discard` engine keeps no indexes, so there's nothing to do.");
     }
-    // An index no model uses, such as one a rename left behind, has nothing to delete either.
-    app.command("search:delete-index old_posts")
+    app.command("search:index Article")
         .await
         .assert_successful()
-        .assert_error_output_contains(
-            "The `discard` engine keeps no indexes, so there's no index `old_posts` to delete.",
-        );
+        .assert_error_output_contains("The `discard` engine keeps no indexes, so there's no index to create.");
 }
 
 mod custom {
@@ -2132,9 +2040,9 @@ mod custom {
             ))
         }
 
-        async fn flush(&self, index: &Index) -> laravel::Result<bool> {
+        async fn flush(&self, index: &Index) -> laravel::Result<()> {
             self.written.lock().unwrap().push(format!("flush {}", index.name));
-            Ok(true)
+            Ok(())
         }
 
         async fn sync_index(&self, index: &Index) -> laravel::Result<SyncedIndex> {
@@ -2142,9 +2050,9 @@ mod custom {
             Ok(SyncedIndex::UpToDate)
         }
 
-        async fn delete_index(&self, name: &str) -> laravel::Result<bool> {
+        async fn delete_index(&self, name: &str) -> laravel::Result<()> {
             self.written.lock().unwrap().push(format!("delete {name}"));
-            Ok(true)
+            Ok(())
         }
     }
 

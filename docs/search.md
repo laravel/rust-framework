@@ -150,9 +150,9 @@ To create or update a single model's index, pass its struct name or its index na
 laravel search:index Post
 ```
 
-You may pass the index name with or without `SEARCH_PREFIX`. With a prefix of `staging_`, both `laravel search:index staging_posts` and `laravel search:index posts` match `Post`. Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` and `discard` engines, which keep no indexes, `search:index` reports that there's no index to create, and `search:delete-index` reports that there's no index to delete.
+You may pass the index name with or without `SEARCH_PREFIX`. With a prefix of `staging_`, both `laravel search:index staging_posts` and `laravel search:index posts` match `Post`. Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` and `discard` engines, which keep no indexes, `search:index` reports that there's no index to create, and `search:delete-index` that there's nothing to do.
 
-A search of an index that doesn't exist finds nothing rather than failing, so a page keeps working before its first import. If searches on a new server find nothing at all, check that its `SEARCH_PREFIX` matches the prefix you created the indexes with.
+A search of an index that doesn't exist finds nothing rather than failing, and its `raw` is `null`, so a page keeps working before its first import. If searches on a new server find nothing at all, check that its `SEARCH_PREFIX` matches the prefix you created the indexes with.
 
 Some changes can't be made to an index that already holds documents. For example, Typesense refuses to turn a text field into a number when you change a field's type. When the engine refuses a change, `search:index` fails with the engine's reason and the commands that rebuild the index:
 
@@ -167,7 +167,7 @@ laravel search:delete-index Post
 laravel search:delete-index old_posts
 ```
 
-If the index doesn't exist, the command reports that there's nothing to delete and succeeds, on every engine and for any name, so a deploy script that deletes an old index may run again. A mistyped name succeeds too, so when you expect the command to delete an index, check that it reports the index as deleted.
+The command succeeds when the index doesn't exist, on every engine and for any name, so a deploy script that deletes an old index may run again.
 
 <a name="making-models-searchable"></a>
 ## Making models searchable
@@ -1028,7 +1028,7 @@ laravel search:import Post --fresh
 laravel search:flush Post
 ```
 
-Meilisearch flushes an index by deleting all of its documents, while Typesense and Turbopuffer delete the collection or namespace, which the next write or `search:index` recreates. If the index doesn't exist, `search:flush` reports that there's nothing to flush. The `database` and `discard` engines keep no indexes, so on them `search:import` and `search:flush` report that there is nothing to do.
+Meilisearch flushes an index by deleting all of its documents, while Typesense and Turbopuffer delete the collection or namespace, which the next write or `search:index` recreates. The `database` and `discard` engines keep no indexes, so on them `search:import` and `search:flush` report that there's nothing to do.
 
 For a model with an [embedding field](#embedding-your-models), `search:import` embeds only rows whose embedding column is `NULL` and sends existing stored embeddings for all other rows without re-embedding them. On the `database` engine, `search:import` reads only the rows missing an embedding and embeds them. After you switch embedding models, change the text a model embeds, such as its `#[search]`, `prefix`, and `full_text` marks or its `embedding_input`, or when a failed sync left some rows with stale embeddings, pass `--fresh` to embed every row again, on every engine.
 
@@ -1061,8 +1061,8 @@ impl Engine for Algolia {
         todo!()
     }
 
-    async fn flush(&self, index: &Index) -> laravel::Result<bool> {
-        // Remove every document, and return whether the index existed...
+    async fn flush(&self, index: &Index) -> laravel::Result<()> {
+        // Remove every document...
         todo!()
     }
 
@@ -1071,8 +1071,8 @@ impl Engine for Algolia {
         todo!()
     }
 
-    async fn delete_index(&self, name: &str) -> laravel::Result<bool> {
-        // Delete the index, and return whether it existed...
+    async fn delete_index(&self, name: &str) -> laravel::Result<()> {
+        // Delete the index, if it exists...
         todo!()
     }
 }

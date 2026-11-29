@@ -37,16 +37,16 @@ impl Engine for Discard {
         Ok(Hits::new(Vec::new(), 0))
     }
 
-    async fn flush(&self, _index: &Index) -> Result<bool> {
-        Ok(false)
+    async fn flush(&self, _index: &Index) -> Result<()> {
+        Ok(())
     }
 
     async fn sync_index(&self, _index: &Index) -> Result<SyncedIndex> {
         Ok(SyncedIndex::UpToDate)
     }
 
-    async fn delete_index(&self, _name: &str) -> Result<bool> {
-        Ok(false)
+    async fn delete_index(&self, _name: &str) -> Result<()> {
+        Ok(())
     }
 }
 
@@ -124,15 +124,9 @@ fn no_text_fields(engine: &str, index: &Index) -> crate::Error {
     ))
 }
 
-/// No hits from an index that doesn't exist, such as one just flushed, with an empty response of
-/// the engine's usual shape: each of `lists`, such as `hits`, empty, so `raw` reads like any search
-/// that found nothing.
-fn missing(lists: &[&str]) -> Hits {
-    let raw: serde_json::Map<String, Json> = lists
-        .iter()
-        .map(|list| ((*list).to_owned(), Json::Array(Vec::new())))
-        .collect();
-    Hits::new(Vec::new(), 0).raw(Json::Object(raw))
+/// No hits, and no response for `raw`, from an index that doesn't exist, such as one just flushed.
+fn missing() -> Hits {
+    Hits::new(Vec::new(), 0)
 }
 
 /// The response, or `None` for a `404`, which means the index doesn't exist.

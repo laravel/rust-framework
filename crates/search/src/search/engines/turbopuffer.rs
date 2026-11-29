@@ -162,7 +162,7 @@ impl Engine for Turbopuffer {
             body.insert("limit".into(), json!(limit.min(MAX_WINDOW - offset)));
             merge(&mut body, search);
             let Some(found) = self.query(index, Json::Object(body)).await? else {
-                return Ok(missing(&["rows"]));
+                return Ok(missing());
             };
             keys = ids(&found["rows"]);
             raw = found;
@@ -198,7 +198,7 @@ impl Engine for Turbopuffer {
         Ok(Hits::new(keys, total).raw(raw))
     }
 
-    async fn flush(&self, index: &Index) -> Result<bool> {
+    async fn flush(&self, index: &Index) -> Result<()> {
         // Scout flushes a namespace by deleting it, and the next write creates it again.
         self.delete_index(&index.name).await
     }
@@ -234,10 +234,11 @@ impl Engine for Turbopuffer {
         Ok(synced)
     }
 
-    async fn delete_index(&self, name: &str) -> Result<bool> {
+    async fn delete_index(&self, name: &str) -> Result<()> {
         let request = client::delete(self.namespace(name, ""));
+        found(self.request(request).send().await)?;
 
-        Ok(found(self.request(request).send().await)?.is_some())
+        Ok(())
     }
 }
 
@@ -294,11 +295,7 @@ impl Turbopuffer {
             query(nearest, FUSED)?
         };
         let Some(raw) = self.query(index, Json::Object(body)).await? else {
-            return Ok(if hybrid {
-                missing(&["rows"]).raw(json!({ "results": [{ "rows": [] }, { "rows": [] }] }))
-            } else {
-                missing(&["rows"])
-            });
+            return Ok(missing());
         };
 
         // Cosine distance is 1 minus the similarity...

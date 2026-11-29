@@ -34,10 +34,8 @@ impl Import {
         let model = registration.model();
         let rows = |count: u64| if count == 1 { "row" } else { "rows" };
         match registration.import(self.fresh).await? {
-            Imported::Nothing => console.info(format!(
-                "The `database` engine searches `{model}`'s table, so there's nothing to import."
-            )),
-            Imported::Discarded => console.info("The `discard` engine keeps no indexes, so there's nothing to import."),
+            Imported::Nothing => console.info(no_indexes("database")),
+            Imported::Discarded => console.info(no_indexes("discard")),
             Imported::Embedded {
                 rows: count,
                 queued,
@@ -76,11 +74,11 @@ impl Flush {
         let registration = find(&self.model)?;
         let name = registration.index_of().name;
         match indexless().await? {
-            Some(engine) => console.info(format!(
-                "The `{engine}` engine keeps no indexes, so there's no index `{name}` to flush."
-            )),
-            None if registration.flush().await? => console.success(format!("Index `{name}` flushed.")),
-            None => console.info(format!("Index `{name}` doesn't exist, so there's nothing to flush.")),
+            Some(engine) => console.info(no_indexes(engine)),
+            None => {
+                registration.flush().await?;
+                console.success(format!("Index `{name}` flushed."));
+            }
         }
 
         Ok(())
@@ -162,22 +160,22 @@ impl DeleteIndex {
         // Any name succeeds on every engine, so a deploy script that deletes an index after a
         // rename runs in every environment, and runs again.
         if let Some(engine) = indexless().await? {
-            console.info(format!(
-                "The `{engine}` engine keeps no indexes, so there's no index `{name}` to delete."
-            ));
+            console.info(no_indexes(engine));
             return Ok(());
         }
         let Some(engine) = engine::current().await? else {
             return Ok(());
         };
-        if engine.delete_index(&name).await? {
-            console.success(format!("Index `{name}` deleted."));
-        } else {
-            console.info(format!("Index `{name}` doesn't exist, so there's nothing to delete."));
-        }
+        engine.delete_index(&name).await?;
+        console.success(format!("Index `{name}` deleted."));
 
         Ok(())
     }
+}
+
+/// The line a command prints when `engine` keeps no indexes, so there's nothing to do.
+fn no_indexes(engine: &str) -> String {
+    format!("The `{engine}` engine keeps no indexes, so there's nothing to do.")
 }
 
 /// The searchable models' names, in order, each in backticks.

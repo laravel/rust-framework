@@ -476,7 +476,7 @@ async fn the_discard_engine_never_calls_the_embedder() -> laravel::Result<()> {
     app.command("search:import Memo --fresh")
         .await
         .assert_successful()
-        .assert_error_output_contains("The `discard` engine keeps no indexes, so there's nothing to import.");
+        .assert_error_output_contains("The `discard` engine keeps no indexes, so there's nothing to do.");
     assert!(taken(&batches).is_empty());
 
     Ok(())

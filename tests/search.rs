@@ -123,16 +123,18 @@ impl Engine for Memory {
         Ok(Hits::new(Vec::new(), 0))
     }
 
-    async fn flush(&self, index: &Index) -> laravel::Result<bool> {
-        Ok(self.indexes().remove(&index.name).is_some())
+    async fn flush(&self, index: &Index) -> laravel::Result<()> {
+        self.indexes().remove(&index.name);
+        Ok(())
     }
 
     async fn sync_index(&self, _index: &Index) -> laravel::Result<SyncedIndex> {
         Ok(SyncedIndex::UpToDate)
     }
 
-    async fn delete_index(&self, name: &str) -> laravel::Result<bool> {
-        Ok(self.indexes().remove(name).is_some())
+    async fn delete_index(&self, name: &str) -> laravel::Result<()> {
+        self.indexes().remove(name);
+        Ok(())
     }
 }
 
@@ -647,10 +649,6 @@ mod synced {
             .assert_successful()
             .assert_error_output_contains("Index `posts` flushed.");
         assert!(index.keys("posts").is_empty());
-        app.command("search:flush posts")
-            .await
-            .assert_successful()
-            .assert_error_output_contains("Index `posts` doesn't exist, so there's nothing to flush.");
 
         for command in ["search:import Comment", "search:index Comment", "search:flush Comment"] {
             app.command(command)
@@ -675,42 +673,29 @@ async fn the_database_engine_has_no_index_to_import() {
     let app = app(connection);
     app.scope(seed).await.unwrap();
 
-    app.command("search:import Post")
-        .await
-        .assert_successful()
-        .assert_error_output_contains("The `database` engine searches `Post`'s table, so there's nothing to import.");
-    for (command, line) in [
-        (
-            "search:index",
-            "The `database` engine keeps no indexes, so there's no index to create.",
-        ),
-        (
-            "search:flush Post",
-            "The `database` engine keeps no indexes, so there's no index `posts` to flush.",
-        ),
-        (
-            "search:delete-index Post",
-            "The `database` engine keeps no indexes, so there's no index `posts` to delete.",
-        ),
+    // The guide's step after renaming an index runs in every environment, so a deploy script
+    // with `search:delete-index old_posts` doesn't fail where the `database` engine keeps no
+    // indexes.
+    for command in [
+        "search:import Post",
+        "search:flush Post",
+        "search:delete-index Post",
+        "search:delete-index old_posts",
     ] {
         app.command(command)
             .await
             .assert_successful()
-            .assert_error_output_contains(line);
+            .assert_error_output_contains("The `database` engine keeps no indexes, so there's nothing to do.");
     }
+    app.command("search:index")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("The `database` engine keeps no indexes, so there's no index to create.");
     // `search:index` still fails for a model that doesn't exist.
     app.command("search:index Nope")
         .await
         .assert_failed()
         .assert_error_output_contains("no searchable model is called `Nope`; the searchable models are `");
-    // The guide's step after renaming an index runs in every environment, so a deploy script
-    // with it doesn't fail where the `database` engine keeps no indexes.
-    app.command("search:delete-index old_posts")
-        .await
-        .assert_successful()
-        .assert_error_output_contains(
-            "The `database` engine keeps no indexes, so there's no index `old_posts` to delete.",
-        );
 }
 
 mod queued {

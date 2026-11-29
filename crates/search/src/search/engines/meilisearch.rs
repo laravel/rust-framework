@@ -112,7 +112,7 @@ impl Engine for Meilisearch {
 
         let request = client::post(self.index_url(&index.name, "/search")).json(body);
         let Some(response) = found(self.request(request).send().await)? else {
-            return Ok(missing(&["hits"]));
+            return Ok(missing());
         };
         let raw: Json = response.json()?;
         let keys = raw["hits"]
@@ -129,14 +129,11 @@ impl Engine for Meilisearch {
         Ok(Hits::new(keys, total).raw(raw))
     }
 
-    async fn flush(&self, index: &Index) -> Result<bool> {
-        // Meilisearch accepts the deletion of a missing index's documents as a task that fails...
-        let existing = client::get(self.index_url(&index.name, ""));
-        if found(self.request(existing).send().await)?.is_none() {
-            return Ok(false);
-        }
+    async fn flush(&self, index: &Index) -> Result<()> {
         let request = client::delete(self.index_url(&index.name, "/documents"));
-        Ok(found(self.request(request).send().await)?.is_some())
+        found(self.request(request).send().await)?;
+
+        Ok(())
     }
 
     async fn sync_index(&self, index: &Index) -> Result<SyncedIndex> {
@@ -191,17 +188,11 @@ impl Engine for Meilisearch {
         Ok(synced.unwrap_or(SyncedIndex::Updated))
     }
 
-    /// Meilisearch accepts the deletion of a missing index and fails its task, so whether the
-    /// index exists comes from asking first.
-    async fn delete_index(&self, name: &str) -> Result<bool> {
-        let existing = client::get(self.index_url(name, ""));
-        if found(self.request(existing).send().await)?.is_none() {
-            return Ok(false);
-        }
+    async fn delete_index(&self, name: &str) -> Result<()> {
         let request = client::delete(self.index_url(name, ""));
         found(self.request(request).send().await)?;
 
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -222,7 +213,7 @@ impl Meilisearch {
 
         let request = client::post(self.index_url(&index.name, "/search")).json(body);
         let Some(response) = found(self.request(request).send().await)? else {
-            return Ok(missing(&["hits"]));
+            return Ok(missing());
         };
         let raw: Json = response.json()?;
 
@@ -248,7 +239,7 @@ impl Meilisearch {
 
         let request = client::post(self.url("/multi-search")).json(json!({ "queries": [text, semantic] }));
         let Some(response) = multi_found(self.request(request).send().await)? else {
-            return Ok(missing(&["hits"]).raw(json!({ "results": [{ "hits": [] }, { "hits": [] }] })));
+            return Ok(missing());
         };
         let raw: Json = response.json()?;
         let keys = |result: &Json| -> Vec<Json> {

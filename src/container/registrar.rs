@@ -200,9 +200,9 @@ impl Registrar {
     /// #   async fn upsert(&self, _: &Index, _: &[Document]) -> laravel::Result<()> { Ok(()) }
     /// #   async fn delete(&self, _: &Index, _: &[serde_json::Value]) -> laravel::Result<()> { Ok(()) }
     /// #   async fn search(&self, _: &Index, _: &Search) -> laravel::Result<Hits> { Ok(Hits::new(Vec::new(), 0)) }
-    /// #   async fn flush(&self, _: &Index) -> laravel::Result<bool> { Ok(true) }
+    /// #   async fn flush(&self, _: &Index) -> laravel::Result<()> { Ok(()) }
     /// #   async fn sync_index(&self, _: &Index) -> laravel::Result<SyncedIndex> { Ok(SyncedIndex::UpToDate) }
-    /// #   async fn delete_index(&self, _: &str) -> laravel::Result<bool> { Ok(true) }
+    /// #   async fn delete_index(&self, _: &str) -> laravel::Result<()> { Ok(()) }
     /// # }
     ///
     /// struct Package;
