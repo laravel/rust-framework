@@ -676,10 +676,6 @@ where
     let span = tracing::info_span!(
         target: crate::foundation::telemetry::WORKFLOW_TARGET,
         "step",
-        run = %run.id,
-        workflow = run.workflow,
-        step = %name,
-        attempt = i64::from(tries),
         workflow.run = %run.id,
         workflow.name = run.workflow,
         workflow.step = %name,

@@ -25,6 +25,7 @@ use crate::container::Inject;
 use crate::context::{Context, Internals};
 use crate::errors::panic;
 use crate::event;
+use crate::foundation::telemetry::untraced;
 
 pub fn register(commands: &mut Commands) {
     commands
@@ -190,7 +191,7 @@ impl Run {
                 Ok(()) = stop.changed() => {}
                 // The first tick reads the signal before any task starts.
                 _ = polls.tick(), if has_repeats && !finished => {
-                    interrupt.check().instrument(crate::foundation::telemetry::untraced()).await;
+                    interrupt.check().instrument(untraced()).await;
                 }
                 Some(completion) = running.next(), if !running.is_empty() => {
                     let (index, result): (usize, Result<(Option<Progress>, bool)>) = completion;
@@ -317,10 +318,7 @@ impl Invocation {
         self.context
             .of_application()
             .scope(async {
-                let overlap = match panic::catch(self.admit(index))
-                    .instrument(crate::foundation::telemetry::untraced())
-                    .await
-                {
+                let overlap = match panic::catch(self.admit(index)).await {
                     Ok(Admission::Admitted(overlap)) => overlap,
                     Ok(Admission::Skipped) => {
                         return Ok((None, emit(ScheduledTaskSkipped { task: task.info() }).await));
@@ -352,7 +350,7 @@ impl Invocation {
                         Ok((failed, task.execute(&self.invoke, self.captured).await))
                     })
                     .await;
-                    let released = release(overlap).await;
+                    let released = release(overlap).instrument(untraced()).await;
                     let (mut failed, mut result) = outcome?;
                     if let Err(error) = released {
                         result.error.get_or_insert(error);
@@ -397,22 +395,23 @@ impl Invocation {
         }
         let overlap = task.overlap_lock(store)?;
 
+        // The scheduler's own locks and claims aren't the application's work, unlike its filters...
         if let Some(lock) = &overlap
-            && lock.is_locked().await?
+            && lock.is_locked().instrument(untraced()).await?
         {
             return Ok(Admission::Skipped);
         }
 
         if task.on_one_runner
             && !*self.elections[index]
-                .get_or_try_init(|| task.runner_should_run(self.minute, store))
+                .get_or_try_init(|| task.runner_should_run(self.minute, store).instrument(untraced()))
                 .await?
         {
             return Ok(Admission::Skipped);
         }
 
         if let Some(lock) = &overlap
-            && !lock.acquire().await?
+            && !lock.acquire().instrument(untraced()).await?
         {
             return Ok(Admission::Skipped);
         }

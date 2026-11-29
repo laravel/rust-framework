@@ -88,13 +88,15 @@ impl Mailer {
         .await;
         finish(&span, &sent);
         if let Ok(sent) = &sent {
-            tracing::debug!(
-                target: MAIL_TARGET,
-                mailer = %self.name,
-                id = email.id(),
-                provider_id = sent.id(),
-                "Mail sent",
-            );
+            span.in_scope(|| {
+                tracing::debug!(
+                    target: MAIL_TARGET,
+                    mailer = %self.name,
+                    id = email.id(),
+                    provider_id = sent.id(),
+                    "Mail sent",
+                );
+            });
         }
 
         sent

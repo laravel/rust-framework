@@ -574,6 +574,9 @@ struct WorkSpan {
     object: &'static str,
     name_field: Option<&'static str>,
     omit: &'static [&'static str],
+    /// The namespace the span's fields share, such as `workflow.`, which the object's keys leave
+    /// out because the object is already named after it.
+    prefix: &'static str,
 }
 
 /// Framework work spans, shared between `channel_layer`'s span-retention filter and `JsonLine`.
@@ -584,6 +587,7 @@ const WORK_SPANS: &[WorkSpan] = &[
         object: "request",
         name_field: None,
         omit: &[],
+        prefix: "",
     },
     WorkSpan {
         target: COMMAND_TARGET,
@@ -591,6 +595,7 @@ const WORK_SPANS: &[WorkSpan] = &[
         object: "command",
         name_field: Some("command"),
         omit: &[],
+        prefix: "",
     },
     WorkSpan {
         target: QUEUE_TARGET,
@@ -598,6 +603,7 @@ const WORK_SPANS: &[WorkSpan] = &[
         object: "job",
         name_field: Some("job"),
         omit: &[],
+        prefix: "",
     },
     WorkSpan {
         target: SCHEDULE_TARGET,
@@ -605,6 +611,7 @@ const WORK_SPANS: &[WorkSpan] = &[
         object: "scheduled_task",
         name_field: Some("task"),
         omit: &[],
+        prefix: "",
     },
     WorkSpan {
         target: TICK_TARGET,
@@ -612,20 +619,23 @@ const WORK_SPANS: &[WorkSpan] = &[
         object: "tick",
         name_field: Some("tick"),
         omit: &[],
+        prefix: "",
     },
     WorkSpan {
         target: WORKFLOW_TARGET,
         span: "workflow",
         object: "workflow",
-        name_field: Some("workflow"),
+        name_field: Some("name"),
         omit: &[],
+        prefix: "workflow.",
     },
     WorkSpan {
         target: WORKFLOW_TARGET,
         span: "step",
         object: "workflow",
         name_field: None,
-        omit: &["run", "workflow"],
+        omit: &["run", "name"],
+        prefix: "workflow.",
     },
 ];
 
@@ -700,6 +710,15 @@ where
                 continue;
             };
 
+            if !spec.prefix.is_empty() {
+                span_fields = span_fields
+                    .into_iter()
+                    .map(|(key, value)| match key.strip_prefix(spec.prefix) {
+                        Some(key) => (key.to_owned(), value),
+                        None => (key, value),
+                    })
+                    .collect();
+            }
             for field in spec.omit {
                 span_fields.shift_remove(*field);
             }
@@ -919,10 +938,6 @@ fn is_telemetry_field(name: &str) -> bool {
             | "messaging.operation.type"
             | "messaging.destination.name"
             | "messaging.message.id"
-            | "workflow.run"
-            | "workflow.name"
-            | "workflow.step"
-            | "workflow.attempt"
     )
 }
 
@@ -992,18 +1007,18 @@ mod tests {
                 let _workflow = tracing::info_span!(
                     target: WORKFLOW_TARGET,
                     "workflow",
-                    run = "run-1",
-                    workflow = "orders.fulfil",
+                    workflow.run = "run-1",
+                    workflow.name = "orders.fulfil",
                 )
                 .entered();
                 tracing::warn!("advancing failed");
                 let _step = tracing::info_span!(
                     target: WORKFLOW_TARGET,
                     "step",
-                    run = "run-1",
-                    workflow = "orders.fulfil",
-                    step = "charge",
-                    attempt = 2,
+                    workflow.run = "run-1",
+                    workflow.name = "orders.fulfil",
+                    workflow.step = "charge",
+                    workflow.attempt = 2,
                 )
                 .entered();
                 tracing::warn!("step failed");

@@ -24,7 +24,9 @@
 //!
 //! Spans also keep the fields that log lines show, such as the request's `id`. A request's span
 //! ends when the server has sent the whole response, including a streamed body. A queue worker
-//! sends no spans for its own upkeep, so an idle worker sends nothing.
+//! sends no spans for its own upkeep, so an idle worker sends nothing, and the scheduler sends
+//! none for its overlap locks and runner claims. A scheduled task's `when` and `skip` filters
+//! are traced under `schedule:run`.
 //!
 //! # Trace context
 //!

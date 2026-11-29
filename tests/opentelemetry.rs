@@ -275,6 +275,20 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
                 .call(|| async { Ok(()) })
                 .name("skipped-task")
                 .when(|| async { false });
+            schedule
+                .call(|| async { Ok(()) })
+                .name("flagged")
+                .without_overlapping()
+                .on_one_runner()
+                .when(|| async {
+                    client::get("http://127.0.0.1:9/flags").await?;
+                    Ok(true)
+                });
+            schedule
+                .call(|| async { Ok(()) })
+                .name("locked")
+                .without_overlapping()
+                .on_one_runner();
         })
         .with_ticks(|ticks, _| {
             ticks
@@ -374,9 +388,12 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     assert_eq!(advance.parent_span_id, request.span_context.span_id());
     let workflow = find(&spans, "workflow orders.fulfil");
     assert_eq!(workflow.parent_span_id, advance.span_context.span_id());
-    assert_eq!(attributes_of(workflow)["workflow"], Value::from("orders.fulfil"));
     assert_eq!(attributes_of(workflow)["workflow.name"], Value::from("orders.fulfil"));
-    assert_eq!(attributes_of(workflow)["workflow.run"], attributes_of(workflow)["run"]);
+    assert_eq!(
+        keys_of(workflow),
+        ["workflow.name", "workflow.run"],
+        "a run's span exports each value once"
+    );
     assert_eq!(
         workflow.status,
         Status::error("the step `notify warehouse` failed: The warehouse is down"),
@@ -386,13 +403,15 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     assert_eq!(reserved.parent_span_id, workflow.span_context.span_id());
     assert_eq!(reserved.status, Status::Unset);
     let attributes = attributes_of(reserved);
-    assert_eq!(attributes["step"], Value::from("reserve stock"));
     assert_eq!(attributes["workflow.step"], Value::from("reserve stock"));
-    assert_eq!(attributes["attempt"], Value::I64(1));
     assert_eq!(attributes["workflow.attempt"], Value::I64(1));
-    assert_eq!(attributes["run"], attributes_of(workflow)["run"]);
-    assert_eq!(attributes["workflow.run"], attributes_of(workflow)["run"]);
+    assert_eq!(attributes["workflow.run"], attributes_of(workflow)["workflow.run"]);
     assert_eq!(attributes["workflow.name"], Value::from("orders.fulfil"));
+    assert_eq!(
+        keys_of(reserved),
+        ["workflow.attempt", "workflow.name", "workflow.run", "workflow.step"],
+        "a step's span exports each value once"
+    );
     assert_eq!(
         find(&spans, "step notify warehouse").status,
         Status::error("The warehouse is down")
@@ -536,8 +555,16 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
             span.span_context.trace_id() != request.span_context.trace_id()
                 && !matches!(
                     span.name.as_ref(),
-                    "report" | "schedule:run" | "cleanup" | "POST /orders/{order}/refund" | "flush-metrics" | "HTTP"
+                    "report"
+                        | "schedule:run"
+                        | "cleanup"
+                        | "flagged"
+                        | "locked"
+                        | "POST /orders/{order}/refund"
+                        | "flush-metrics"
+                        | "HTTP"
                 )
+                && attributes_of(span).get("url.full") != Some(&Value::from("http://127.0.0.1:9/flags"))
         })
         .map(|span| &span.name)
         .collect();
@@ -545,6 +572,20 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
         outside.is_empty(),
         "the worker has no span of its own, and its polling isn't traced: {outside:?}",
     );
+
+    let schedule_run = find(&spans, "schedule:run");
+    let flags = spans
+        .iter()
+        .find(|span| attributes_of(span).get("url.full") == Some(&Value::from("http://127.0.0.1:9/flags")))
+        .expect("a filter's request is traced");
+    assert_eq!(flags.parent_span_id, schedule_run.span_context.span_id());
+    assert!(matches!(flags.status, Status::Error { .. }), "{:?}", flags.status);
+    assert!(
+        flags.end_time > flags.start_time,
+        "the filter's request has a real duration"
+    );
+    assert!(matches!(find(&spans, "flagged").status, Status::Error { .. }));
+    assert_eq!(find(&spans, "locked").status, Status::Unset);
 
     let scheduled = find(&spans, "cleanup");
     assert_eq!(
@@ -576,6 +617,18 @@ fn find<'a>(spans: &'a [SpanData], name: &str) -> &'a SpanData {
         .iter()
         .find(|span| span.name == name)
         .unwrap_or_else(|| panic!("no span is named `{name}`: {names:?}"))
+}
+
+/// The span's attribute names, without the code location every span carries.
+fn keys_of(span: &SpanData) -> Vec<String> {
+    let mut keys: Vec<_> = span
+        .attributes
+        .iter()
+        .map(|attribute| attribute.key.to_string())
+        .filter(|key| !key.starts_with("code.") && key != "target" && !key.starts_with("thread."))
+        .collect();
+    keys.sort();
+    keys
 }
 
 fn attributes_of(span: &SpanData) -> HashMap<String, Value> {
